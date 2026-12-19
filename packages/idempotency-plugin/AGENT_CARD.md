@@ -38,5 +38,8 @@ export function registerPaymentRoutes(router: IRouterApi): void {
   the Redis URL through the project's Redis client.
 - `required: false` passes unkeyed requests; `response: 'status'` retains no body or headers.
 - `idempotentIngress({ topics, jobNames })` builds a factory for the host's `behaviors` array; work
-  outside its allow-list passes through.
+  outside its allow-list passes through. `@UseIngressBehaviors(idempotentIngress({...}))`
+  (`@setu-ts/decorator-plugin`) accepts the same factory on a decorated handler, resolved once at
+  registration; a queue-less subscription's consumer id is per process, so its dedupe records
+  survive a restart only with `queue` set.
 - `within` needs `transactional: { store }` to commit work and its idempotency record together.

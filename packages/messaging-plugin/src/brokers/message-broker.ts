@@ -61,14 +61,14 @@ export interface MessageBrokerAdapter extends IMessageBroker {
     options?: SubscribeOptions,
   ): Promise<ISubscription>;
   /**
-   * Subscribes in batches (M149 D8). OPTIONAL on the public
-   * {@linkcode IMessageBroker} — a custom broker may omit it — but REQUIRED on
-   * this internal seam: every first-party adapter implements it, and the
-   * custom adapter supplies it, refusing with
-   * `BatchConsumptionUnsupportedError` when the wrapped instance has no
-   * `subscribeBatch`. The decorators (`PipelinedBroker`, `TracedBroker`)
-   * forward it, so the batch path gets the same behaviour chain and consumer
-   * spans as the per-message path.
+   * Subscribes in batches (M149 D8). OPTIONAL on both the public
+   * {@linkcode IMessageBroker} and this internal seam: a custom broker may
+   * omit it, and the custom adapter and wrappers expose the member only when
+   * their wrapped broker does, so the registered `IMessageBroker` reports its
+   * absence before `@SubscribeBatch` registers. Every first-party adapter
+   * implements it. The decorators (`PipelinedBroker`, `TracedBroker`)
+   * forward it when present, so the batch path gets the same behaviour chain
+   * and consumer spans as the per-message path.
    *
    * @typeParam T - The message payload type
    * @param topic - Source topic
@@ -79,7 +79,7 @@ export interface MessageBrokerAdapter extends IMessageBroker {
    *   of range, BEFORE anything subscribes
    * @since 0.14.0
    */
-  subscribeBatch<T>(
+  subscribeBatch?<T>(
     topic: string,
     handler: BatchMessageHandler<T>,
     options?: BatchSubscribeOptions,

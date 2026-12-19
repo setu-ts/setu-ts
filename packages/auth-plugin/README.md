@@ -137,6 +137,27 @@ The outside-issuer verifier configured through `issuers` also uses fractional se
 and as not yet valid while `now + clockToleranceSec < nbf` (unchanged). The tolerance defaults to 30
 seconds and is at most 300 seconds.
 
+## Canonical base64url
+
+Every token this plugin reads decodes its base64url segments canonically: a signed value (the `sv1.`
+tokens behind signed URLs, password reset and email verification links), every JWT segment
+verification reads — header, payload and signature, the first-party `JwtService` and the
+outside-issuer verifier alike — a refresh token's payload, and the base64url fields of a passkey
+ceremony (`clientDataJSON`, `attestationObject`, `authenticatorData` and `signature`). Canonical
+means exactly the text the encoder writes: the alphabet `A-Z a-z 0-9 - _`, no `+`, `/` or `=`
+padding, and the spare bits of the last character zero. `atob` ignores spare bits, so one RSA
+signature — a 256-byte value, sixteen base64url spellings — can have fifteen spellings that decode
+to the same bytes; under the canonical rule a token verifies under exactly one spelling, and any
+other spelling of the same bytes gets the same answer as a tampered token — `signed.verify` reports
+`malformed`, a reset link answers `invalid`, JWT verification rejects. `JwtService.decode()`
+(`IJwtService.decode`) reads only the payload segment and answers `null` for a non-canonical
+payload, even though it verifies nothing; a non-canonical header or signature does not change its
+answer. So the multi-tenancy `JwtResolver`, which reads the tenant from the payload it decodes,
+resolves NO tenant for a token whose payload segment carries padding. Verification reads every JWT
+segment canonically. The decoder is internal, not an export: the rule is a behaviour. Tokens this
+plugin minted are canonical and keep verifying; an outside issuer that pads its signatures must
+stop.
+
 ## Strategies
 
 - **JwtStrategy** — passive bearer-token authentication. `jwt.header: 'cookie'` (any case) is

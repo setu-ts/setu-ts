@@ -23,14 +23,17 @@ import {
 } from '@setu-ts/common';
 import type {
   AuditIntegrityOptions,
+  AuditPluginIntegrityOptions,
   AuditPluginOptions,
   AuditRecordOptions,
+  AuditSecretKey,
   AuditStorageOptions,
   AuditStorageType,
   IAuditStorage,
 } from '../interfaces/index.ts';
 import { AuditService } from '../services/audit-service.ts';
 import { validateIntegrityOptions } from '../integrity/integrity.ts';
+import { isSecretKeyRef, resolveIntegrityKeys } from '../integrity/secret-keys.ts';
 import {
   subscribeToAuthenticationEvents,
   subscribeToDataChanges,
@@ -124,6 +127,11 @@ export function createStorage(
  * The default storage is `'memory'` (zero-dependency, non-durable). Explicitly
  * configure `'log'`, `'database'`, or `'file'` for other backends.
  *
+ * An integrity key entry may name a secret (`{ secretName }`) instead of
+ * carrying its bytes: the name is resolved at start — the secrets manager,
+ * then configuration, then the runtime environment — before the audit service
+ * is registered, and read once: rotating a named secret needs a restart.
+ *
  * @example
  * ```typescript
  * import { AuditPlugin } from '@setu-ts/audit-plugin';
@@ -136,6 +144,14 @@ export function createStorage(
  *   storage: 'database',
  *   options: { client: myDbClient },
  * }));
+ *
+ * // Integrity keys from the secrets manager (falls back to config, then env)
+ * app.register(AuditPlugin({
+ *   integrity: {
+ *     keys: { '2026-12': { secretName: 'AUDIT_SIGNING_KEY' } },
+ *     current: '2026-12',
+ *   },
+ * }));
  * ```
  * @param options - Plugin configuration
  * @returns The plugin instance
@@ -145,8 +161,14 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
   const backendOptions: AuditStorageOptions = options?.options ?? {};
   const redaction = resolveRedaction(options?.redaction);
   // Both validated WHEN THE FACTORY IS CALLED, so a malformed key set or
-  // entity list fails construction and never a request.
-  const integrity = validateIntegrity(options?.integrity);
+  // entity list fails construction and never a request. The integrity
+  // snapshot is the plugin's OWN frozen copy of the caller's entries: named
+  // entries are resolved at start, literal ones are ready here.
+  const integrity = validatePluginIntegrity(options?.integrity);
+  // At least one entry names a secret: the SECRETS and CONFIG edges below
+  // order those sources before this plugin, and `register` resolves the
+  // names before the audit service exists.
+  const namedKeys = integrity?.kind === 'named';
   const dataChanges = validateRecordDataChanges(options?.record);
   // The authentication family is a boolean arm, validated WHEN THE
   // FACTORY IS CALLED too: the declared type is `true`, so any other present
@@ -176,86 +198,195 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
     // The AUTH_EVENTS edge exists only with `record.authentication`,
     // ordering AuthPlugin — which registers the source when its `signIn`
     // option is configured — before this one.
+    // The SECRETS and CONFIG edges exist only when an entry names a secret:
+    // they order SecretsPlugin and ConfigPlugin — the sources start
+    // resolution reads — before this one. Without them no edge orders the
+    // three plugins.
     optionalDependencies: [
       'logger',
       ...(dataChanges === undefined ? [] : [dataChangesSource]),
       ...(authentication ? [CAPABILITIES.AUTH_EVENTS] : []),
+      ...(namedKeys ? [CAPABILITIES.SECRETS, CAPABILITIES.CONFIG] : []),
     ],
     provides: [CAPABILITIES.AUDIT],
     priority: PLUGIN_PRIORITY.NORMAL,
 
-    register(ctx: IPluginContext): void {
-      const storage = createStorage(storageType, backendOptions, ctx);
+    register(ctx: IPluginContext): void | Promise<void> {
       const runtime = ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
-      const service = new AuditService(storage, runtime, redaction, integrity);
+      // The service, the health indicator and the lifecycle hooks, once the
+      // integrity keys are final — literal at the factory call, named ones
+      // resolved at start. `CAPABILITIES.AUDIT` is registered ONLY here, so
+      // no entry is ever written unsigned or under a placeholder key.
+      // The storage is created here, AFTER any named key resolved: a start
+      // refused by a missing or short secret opens no storage, so nothing is
+      // left without the close hook below.
+      const complete = (keys: AuditIntegrityOptions | undefined): void => {
+        const storage = createStorage(storageType, backendOptions, ctx);
+        const service = new AuditService(storage, runtime, redaction, keys);
+        ctx.services.register(CAPABILITIES.AUDIT, service);
 
-      ctx.services.register(CAPABILITIES.AUDIT, service);
+        // H-70c-1: this reported `storage.isReady()` alone, which is a constant
+        // `true` for three of the four backends — so the indicator was in
+        // practice a literal `up`, and an audit sink that was configured but
+        // unreachable still read healthy while every record was being lost.
+        // It now reports BOTH signals: `isReady()` is lifecycle, the cached
+        // probe is reachability. A ready backend whose sink does not answer is
+        // `down`; a backend that cannot probe is `up` with
+        // `reachable: 'unknown'`, never a falsely affirmative `true`.
+        ctx.health.register('audit', createAuditIndicator(storage, storageType, ctx));
 
-      // H-70c-1: this reported `storage.isReady()` alone, which is a constant
-      // `true` for three of the four backends — so the indicator was in
-      // practice a literal `up`, and an audit sink that was configured but
-      // unreachable still read healthy while every record was being lost.
-      // It now reports BOTH signals: `isReady()` is lifecycle, the cached
-      // probe is reachability. A ready backend whose sink does not answer is
-      // `down`; a backend that cannot probe is `up` with
-      // `reachable: 'unknown'`, never a falsely affirmative `true`.
-      ctx.health.register('audit', createAuditIndicator(storage, storageType, ctx));
+        // The recording subscriptions open at `onInit` — the first
+        // phase at which the registry holds every capability, and still before
+        // the application serves — and close with the storage. Each unsubscribe
+        // stays `undefined` when its family is not configured or its refusal
+        // threw before subscribing, so the close hook needs no further guard.
+        let unsubscribeData: (() => void) | undefined;
+        let unsubscribeAuth: (() => void) | undefined;
+        if (dataChanges !== undefined || authentication) {
+          ctx.lifecycle.onInit(() => {
+            if (dataChanges !== undefined) {
+              unsubscribeData = subscribeToDataChanges(
+                ctx,
+                service,
+                storage,
+                dataChanges,
+                dataChangesSource,
+                auditTable,
+              );
+            }
+            if (authentication) {
+              unsubscribeAuth = subscribeToAuthenticationEvents(ctx, service);
+            }
+          });
+        }
 
-      // The recording subscriptions open at `onInit` — the first
-      // phase at which the registry holds every capability, and still before
-      // the application serves — and close with the storage. Each unsubscribe
-      // stays `undefined` when its family is not configured or its refusal
-      // threw before subscribing, so the close hook needs no further guard.
-      let unsubscribeData: (() => void) | undefined;
-      let unsubscribeAuth: (() => void) | undefined;
-      if (dataChanges !== undefined || authentication) {
-        ctx.lifecycle.onInit(() => {
-          if (dataChanges !== undefined) {
-            unsubscribeData = subscribeToDataChanges(
-              ctx,
-              service,
-              storage,
-              dataChanges,
-              dataChangesSource,
-              auditTable,
-            );
-          }
-          if (authentication) {
-            unsubscribeAuth = subscribeToAuthenticationEvents(ctx, service);
-          }
+        ctx.lifecycle.onClose(() => {
+          unsubscribeData?.();
+          unsubscribeAuth?.();
+          return storage.close();
         });
-      }
+      };
 
-      ctx.lifecycle.onClose(() => {
-        unsubscribeData?.();
-        unsubscribeAuth?.();
-        return storage.close();
-      });
+      if (integrity === undefined || integrity.kind === 'literal') {
+        // No entry names a secret: nothing to resolve — register stays
+        // SYNCHRONOUS and returns `undefined`, exactly as before.
+        complete(integrity?.integrity);
+        return;
+      }
+      // At least one entry names a secret: resolve them BEFORE the service is
+      // registered, so no entry is ever written unsigned or with a placeholder
+      // key. The value is read once here — a rotation needs a restart. A
+      // refusal (a secret not set, a key under the floor) rejects the start.
+      return resolveIntegrityKeys(integrity.integrity, ctx.services, runtime).then(complete);
     },
   };
 }
 
 /**
- * Validates the integrity options when the factory is called. No message,
- * log line or error ever contains key bytes — only the key id, which is an
- * identifier the operator chose, never a secret.
+ * The factory-time integrity snapshot: the caller's entries copied into the
+ * plugin's OWN frozen record, so a later mutation of the caller's record
+ * changes nothing. `literal` carries the whole set as literal bytes — no
+ * entry names a secret — and is what the `AuditService` signs with directly;
+ * `named` carries the set with its secret-naming entries, resolved at start
+ * by {@linkcode resolveIntegrityKeys}.
+ */
+type PluginIntegrity =
+  | { readonly kind: 'literal'; readonly integrity: AuditIntegrityOptions }
+  | { readonly kind: 'named'; readonly integrity: AuditPluginIntegrityOptions };
+
+/**
+ * The stand-in a secret-naming entry carries through the factory-time
+ * validation: the ONE measurement runs over every literal key and `current`
+ * at the factory call, and a named entry's bytes do not exist until start
+ * resolves them. The stand-in never signs anything — resolution replaces
+ * every named entry before the `AuditService` sees the set.
+ */
+const NAMED_KEY_STAND_IN = 'setu-audit-integrity-named-key-stand-in';
+
+/**
+ * Validates the integrity options when the factory is called, and copies the
+ * entries into the plugin's OWN frozen record — the caller's record is never
+ * kept, so mutating it afterwards changes nothing.
+ *
+ * ONE function checks every entry's form. A literal (`string` or
+ * `Uint8Array`) is measured by the SAME {@linkcode validateIntegrityOptions}
+ * the exported `AuditService` constructor runs — at least one key, the
+ * 32-byte minimum, `current` naming a key — with each secret-naming entry
+ * carrying a stand-in through that measurement; a `{ secretName }` entry must
+ * carry a non-empty string name, refused here with a `RangeError` naming the
+ * key id; any other entry is refused by the same measurement, with today's
+ * message, so neither entry point can run a weaker check and no second
+ * byte-length rule exists.
+ *
+ * No message, log line or error ever contains key bytes — only the key id
+ * and a secret NAME, both identifiers the operator chose, never a secret.
  *
  * @param integrity - The configured integrity options, or `undefined`
- * @returns The same options, or `undefined` when none are configured
- * @throws {RangeError} When `keys` is empty, a key is not a `string` or
- *   `Uint8Array` of at least 32 bytes, or `current` names no key
+ * @returns The frozen snapshot, or `undefined` when none are configured
+ * @throws {RangeError} When `keys` is empty, an entry has a malformed form,
+ *   a literal key is shorter than 32 bytes, or `current` names no key
  * @since 0.14.0
  */
-function validateIntegrity(
-  integrity: AuditIntegrityOptions | undefined,
-): AuditIntegrityOptions | undefined {
+function validatePluginIntegrity(
+  integrity: AuditPluginIntegrityOptions | undefined,
+): PluginIntegrity | undefined {
   if (integrity === undefined) return undefined;
-  // The SAME validation the exported AuditService
-  // constructor runs — at least one key, every key the declared shape and the
-  // 32-byte minimum, and `current` naming a configured key — in ONE function,
-  // so neither entry point can run a weaker one.
-  validateIntegrityOptions(integrity);
-  return integrity;
+  const entries = Object.entries(integrity.keys);
+  if (entries.length === 0) {
+    throw new RangeError('AuditPlugin integrity requires at least one key');
+  }
+  // The plugin's own copies: literals carry fresh bytes — a caller mutating
+  // its own `Uint8Array` after the factory call changes nothing — and named
+  // entries carry the name only. Both are null-prototype: the key ids are
+  // free strings the operator picks, so an own `__proto__` id (a JSON key)
+  // must become a real own property here, not run a prototype setter that
+  // silently drops it.
+  const keys: Record<string, string | Uint8Array | AuditSecretKey> = Object.create(null);
+  const measured: Record<string, string | Uint8Array> = Object.create(null);
+  let named = false;
+  for (const [keyId, key] of entries) {
+    // The declared union is what the TYPE says; a runtime caller can still
+    // hand over anything, so every entry is classified from a widened value.
+    const candidate: unknown = key;
+    if (typeof candidate === 'string' || candidate instanceof Uint8Array) {
+      const literal = typeof candidate === 'string' ? candidate : new Uint8Array(candidate);
+      keys[keyId] = literal;
+      measured[keyId] = literal;
+      continue;
+    }
+    if (isSecretKeyRef(candidate)) {
+      const secretName: unknown = (candidate as { readonly secretName: unknown }).secretName;
+      if (typeof secretName !== 'string' || secretName === '') {
+        throw new RangeError(
+          `AuditPlugin integrity key '${keyId}' names a secret, but its secretName is not a non-empty string`,
+        );
+      }
+      keys[keyId] = { secretName };
+      measured[keyId] = NAMED_KEY_STAND_IN;
+      named = true;
+      continue;
+    }
+    // Neither a literal nor a secret-naming ref: refused by the SAME one
+    // measurement, with today's message — one entry, measured by the one
+    // function. The cast only satisfies the call's type; the callee re-checks
+    // the shape from a widened value.
+    validateIntegrityOptions({
+      keys: { [keyId]: candidate as string | Uint8Array },
+      current: keyId,
+    });
+  }
+  // The ONE validation over the copy: every literal key's length, `current`
+  // naming a key of the set, the set non-empty.
+  validateIntegrityOptions({ keys: measured, current: integrity.current });
+  return named
+    ? {
+        kind: 'named',
+        integrity: Object.freeze({ keys: Object.freeze(keys), current: integrity.current }),
+      }
+    : {
+        kind: 'literal',
+        integrity: Object.freeze({ keys: Object.freeze(measured), current: integrity.current }),
+      };
 }
 
 /**

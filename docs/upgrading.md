@@ -12,6 +12,11 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Use a non-blank `@Subscribe` topic
+
+A blank or whitespace-only `@Subscribe` topic now refuses `start()` in the startup pre-pass; rename
+the topic.
+
 ### Align JSON responses with their schemas (`ResponseSchemaError`)
 
 **Who:** routes that declare parseable response schemas, including schemas declared for API
@@ -50,6 +55,48 @@ Replace unknown `backoff` values with `'fixed'` to keep the previous fixed waits
   cancellation still stops retries. The SDK keeps its own HTTP retry eligibility rules.
 - Custom providers must accept partial objects in `WrapOptions.retry`. Merge them over your default
   policy and require `limit` and `delay` when no default supplies them.
+
+### gRPC client errors stop the default retry (`retryOn`)
+
+**Who:** resilience users whose retried calls are gRPC clients.
+
+- A gRPC client error carries a retry hint the default predicate reads first: it repeats
+  `Unavailable`, `DeadlineExceeded`, `ResourceExhausted`, and stops on `NotFound`,
+  `InvalidArgument`, `PermissionDenied` and the other caller faults. A fault the SERVER never
+  answered — a connection reset or another transport fault — is still retried, as is a refused
+  stream or drain 503; the excessive-load refusal is NOT: marked final.
+- An application that relied on repeating those faults passes `retry: { retryOn: () => true }` to
+  its `wrap` — which needs the plugin's `defaultRetry`, or `limit` and `delay`
+  (`retry: { retryOn: () => true, limit: 3, delay: 100 }`), since a partial policy without
+  `defaultRetry` throws.
+
+### Sync workspace members for `transportPlugins({ grpc })` (`setu sync`)
+
+**Who:** workspace projects.
+
+- Every member's generated `src/transport/index.ts` changes, so `setu check` reports drift until
+  `setu sync` runs. Run it once at the workspace root.
+
+### Expect canonical base64url in verified tokens (`base64url`)
+
+**Who:** applications verifying outside-issuer JWTs, replaying tokens issued elsewhere, resolving
+tenants from JWT payloads, or receiving padded passkey/WebAuthn ceremony fields.
+
+- Signed values, every verified JWT segment, refresh tokens, session cookie segments and
+  passkey/WebAuthn fields (`clientDataJSON`, `attestationObject`, `authenticatorData`, `signature`)
+  decode as canonical base64url only: alphabet `A-Z a-z 0-9 - _`, no `+`, `/` or `=` padding, spare
+  bits zero. Other spellings are refused like tampering: `signed.verify` answers `malformed`, JWT
+  verification rejects, a reset link answers `invalid`, a cookie yields an empty session.
+- Outside issuers and passkey clients must stop padding base64url fields (`=`); Setu-minted tokens
+  keep verifying. `jwt.decode()` reads only the payload segment and answers `null` for non-canonical
+  payloads, so `JwtResolver` resolves no tenant; verification checks every segment canonically.
+
+### Narrow `MiddlewareLike` before calling it
+
+**Who:** code that consumes a `MiddlewareLike` value as a callable middleware function.
+
+- Check for a capability token (`typeof value === 'string'`) before calling it; `MiddlewareLike` now
+  includes `CapabilityToken`. Decorator callers pass tokens without changing anything.
 
 ### Split gateway handlers by event name (`@OnMessage`)
 
@@ -1778,6 +1825,13 @@ npmPreapprovedPackages:
 ```
 
 Yarn 1 has no such setting.
+
+### List gateway classes in `controllers`
+
+Class-level `@Roles`, `@Permissions`, `@Public`, `@RequirePolicy` and the scoped variants on a
+gateway class now refuse `start()` unless the class is listed in `controllers` (it also needs HTTP
+routes and `@Gateway(path, { guards })`, as before). List the class there, or drop the declaration.
+For an inherited declaration, list the declaring (base) class.
 
 ## 0.13.0
 

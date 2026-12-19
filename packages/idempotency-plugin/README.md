@@ -67,8 +67,9 @@ await app.start({ port: 3000 });
 
 **List `idempotent()` LAST in the route's `middleware` array — after guards and validation.** An
 unkeyed or invalid request that never reaches the store must not consume a key, and a request that
-fails validation must be retryable with the same key. `@Idempotent()` is appended last by the
-decorator plugin for the same reason.
+fails validation must be retryable with the same key. `@Idempotent()` is appended by the decorator
+plugin after every band of the route's chain except `@UseMiddleware` entries declared with
+`position: 'after-idempotency'`, for the same reason.
 
 ## The HTTP check order
 
@@ -168,6 +169,25 @@ id is per process, so a redelivery to another replica is not de-duplicated.
 
 On a listed topic or job with no key, the behaviour throws a named refusal: a queue job dead-letters
 after its attempts, and a broker redelivers per its own policy.
+
+**The decorator form.** A broker or queue handler written with `@setu-ts/decorator-plugin` passes
+the factory straight to `@UseIngressBehaviors` — it is resolved once per method at registration,
+against the service registry:
+
+```typescript
+import { Subscribe, UseIngressBehaviors } from '@setu-ts/decorator-plugin';
+import { idempotentIngress } from '@setu-ts/idempotency-plugin';
+
+class Orders {
+  @Subscribe('orders')
+  @UseIngressBehaviors(idempotentIngress({ topics: ['orders'] }))
+  onOrder(_message: unknown): void {}
+}
+```
+
+The idempotency plugin must be registered alongside it. A queue-less subscription's consumer id is
+unique per process, so its dedupe records survive a restart only when the subscription declares a
+`queue`.
 
 **Batches.** A batch delivery has no per-message idempotency key — its envelope carries no headers
 and its payload is an array — so a LISTED topic delivered as a batch is refused with a plain `Error`

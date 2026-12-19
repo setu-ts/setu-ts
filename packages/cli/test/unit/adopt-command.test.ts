@@ -1935,7 +1935,7 @@ describe('runAdoptCommand', () => {
           PROJECT['/work/svc/src/controllers/index.ts'],
         );
         expect(h.fs.read('/work/svc/apps/svc/src/transport/index.ts')).toContain(
-          'export function transportPlugins()',
+          'export function transportPlugins(options: TransportOptions = {}): readonly IPlugin[]',
         );
       }
     }
@@ -2457,7 +2457,9 @@ describe('the transport module an adopted project carries (OD1 B)', () => {
     expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
     const module = h.fs.read('/work/svc/apps/web/src/transport/index.ts');
     expect(module).toContain('export function runtimeOptions()');
-    expect(module).toContain('export function transportPlugins()');
+    expect(module).toContain(
+      'export function transportPlugins(options: TransportOptions = {}): readonly IPlugin[]',
+    );
     // Broker memory and RPC http: no messaging, queue, CSRF or gRPC arms.
     expect(module).not.toContain('export function messagingOptions()');
     expect(module).not.toContain('export function queueOptions()');

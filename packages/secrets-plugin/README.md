@@ -274,11 +274,13 @@ Create the key once with `generateCredentialsKey` and keep it in your secret sto
 `setu credentials init` creates the key and an empty file in one step: it writes the key into the
 project's dotenv file — `.dev.vars` on Cloudflare Workers, otherwise `.env`, or the `envFilePath`
 the configuration declares — a new file created owner-only, and prints the key only when the project
-loads no dotenv file. To create or edit the file, run a script with the helpers that reads the key
-from your shell; after `setu credentials init` the key is in that dotenv file, so load it into the
-environment first (`node --env-file=.env script.ts` on Node 22.18 or newer; add
-`--experimental-strip-types` on 22.15 to 22.17; `--env-file=.dev.vars` on Workers); never write the
-key into the repository:
+loads no dotenv file. Outside Cloudflare Workers, plugin commands (`setu commands` and any command a
+plugin registers) and `setu client` load that dotenv file before booting the application, so they
+read the key from it too; a key already set in the shell wins over the file. To create or edit the
+file, run a script with the helpers that reads the key from your shell; after
+`setu credentials init` the key is in that dotenv file, so load it into the environment first
+(`node --env-file=.env script.ts` on Node 22.18 or newer; add `--experimental-strip-types` on 22.15
+to 22.17; `--env-file=.dev.vars` on Workers); never write the key into the repository:
 
 ```typescript
 import { readFile, writeFile } from 'node:fs/promises';

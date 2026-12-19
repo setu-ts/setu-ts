@@ -8,10 +8,12 @@
  * @module
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { RetryPolicy } from '@setu-ts/common';
-import { withHttpStatusHint } from '@setu-ts/common';
+import type { IResilienceService, RetryPolicy } from '@setu-ts/common';
+import { withHttpStatusHint, withRetryHint } from '@setu-ts/common';
 import { defaultRetryOn, runWithRetry, validateRetryPolicy } from '../../src/patterns/retry.ts';
+import { ResiliencePlugin } from '../../src/plugin/resilience-plugin.ts';
 import { ResilienceService } from '../../src/services/resilience-service.ts';
+import { createFakeContext } from '../fixtures/fake-context.ts';
 import { FakeRuntime } from '../fixtures/fake-runtime.ts';
 
 const TIMER_MAX = 2_147_483_647;
@@ -257,6 +259,113 @@ describe('defaultRetryOn through the retry loop', () => {
     expect((caught as Error).message).toBe('cancelled mid-flight');
     expect(calls).toBe(1);
     expect(runtime.armedDelays).toEqual([]);
+  });
+});
+
+/**
+ * The retry hint is the default predicate's FIRST source: when the error
+ * carries the brand, its `retryable` is the answer and no status field is
+ * read. Each row below makes the two rules DISAGREE on purpose — a status
+ * that says one thing and a marker that says the opposite — so the tests pin
+ * the precedence in both directions rather than one rule that either source
+ * would satisfy.
+ */
+describe('the retry hint beats the status fields', () => {
+  /** An error carrying BOTH a marker and a numeric status. */
+  const branded = (retryable: boolean, status: number): Error =>
+    withRetryHint(Object.assign(new Error('failed'), { status }), { retryable });
+
+  it('stops retrying on a { retryable: false } marker even with status 503', async () => {
+    const runtime = new FakeRuntime();
+    const error = branded(false, 503);
+    let calls = 0;
+    let caught: unknown;
+    try {
+      await runWithRetry(
+        () => {
+          calls++;
+          return Promise.reject(error);
+        },
+        { limit: 3, delay: 10, backoff: 'fixed' },
+        runtime,
+      );
+    } catch (caughtError) {
+      caught = caughtError;
+    }
+    // The status alone would retry (5xx); the marker ends the sequence after
+    // the first attempt, with no backoff armed and the ORIGINAL error kept.
+    expect(calls).toBe(1);
+    expect(caught).toBe(error);
+    expect(runtime.armedDelays).toEqual([]);
+  });
+
+  it('retries on a { retryable: true } marker even with status 404', async () => {
+    const runtime = new FakeRuntime();
+    const error = branded(true, 404);
+    let calls = 0;
+    let caught: unknown;
+    try {
+      await runWithRetry(
+        () => {
+          calls++;
+          return Promise.reject(error);
+        },
+        { limit: 3, delay: 10, backoff: 'fixed' },
+        runtime,
+      );
+    } catch (caughtError) {
+      caught = caughtError;
+    }
+    // The status alone would refuse (4xx); the marker repeats it to the limit.
+    expect(calls).toBe(3);
+    expect(caught).toBe(error);
+    expect(runtime.armedDelays).toEqual([10, 10]);
+  });
+
+  it('still refuses a plain status 404 that carries no marker', async () => {
+    // The control for the precedence above: with no brand, the status rule
+    // answers exactly as it did before the marker existed.
+    const runtime = new FakeRuntime();
+    const error = Object.assign(new Error('failed'), { status: 404 });
+    let calls = 0;
+    let caught: unknown;
+    try {
+      await runWithRetry(
+        () => {
+          calls++;
+          return Promise.reject(error);
+        },
+        { limit: 3, delay: 10, backoff: 'fixed' },
+        runtime,
+      );
+    } catch (caughtError) {
+      caught = caughtError;
+    }
+    expect(calls).toBe(1);
+    expect(caught).toBe(error);
+    expect(runtime.armedDelays).toEqual([]);
+  });
+
+  it('applies the marker through the plugin wrap, counting the calls', async () => {
+    const { ctx, registeredServices } = createFakeContext();
+    ResiliencePlugin().register(ctx);
+    const service = registeredServices.get('resilience') as IResilienceService;
+    for (const [retryable, attempts] of [
+      [false, 1],
+      [true, 3],
+    ] as const) {
+      const error = withRetryHint(new Error('failed'), { retryable });
+      let calls = 0;
+      const guarded = service.wrap(
+        () => {
+          calls++;
+          return Promise.reject(error);
+        },
+        { retry: { limit: 3, delay: 1 } },
+      );
+      await expect(guarded()).rejects.toBe(error);
+      expect(calls).toBe(attempts);
+    }
   });
 });
 

@@ -203,8 +203,9 @@ export interface RetryPolicy {
    * Decides whether a failed attempt is retried at all; a `false` answer
    * ends the sequence and propagates the error. Defaults to retrying
    * everything except an aborted call and an error carrying a 4xx status
-   * other than 408, 425 and 429 — read from a numeric `statusCode`, then a
-   * numeric `status`, then the `common` status hint.
+   * other than 408, 425 and 429. The `common` retry hint is read first — a
+   * hinted 503 is not retried and a hinted 404 is — then a numeric
+   * `statusCode`, a numeric `status`, and the `common` status hint.
    *
    * @since 0.14.0
    */

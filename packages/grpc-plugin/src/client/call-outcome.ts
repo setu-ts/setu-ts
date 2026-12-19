@@ -48,6 +48,70 @@ export const GRPC_CODE: Readonly<
 /** The enum members Connect accepts after parsing a decimal integer prefix. */
 const GRPC_STATUS_CODES: ReadonlySet<number> = new Set(Object.values(GRPC_CODE));
 
+/**
+ * Whether a gRPC code may be repeated, as connect-es's code→HTTP table read
+ * through the default HTTP retry rule: a 4xx is retried only for 408, 425 and
+ * 429, and a 5xx always.
+ *
+ * The table is the rule's output, one row per code, so a reader can audit it
+ * without re-deriving it:
+ *
+ * | Code                | HTTP | Retried |
+ * | ------------------- | ---- | ------- |
+ * | `Unknown`           | 500  | yes     |
+ * | `DeadlineExceeded`  | 504  | yes     |
+ * | `ResourceExhausted` | 429  | yes     |
+ * | `Unimplemented`     | 501  | yes     |
+ * | `Internal`          | 500  | yes     |
+ * | `Unavailable`       | 503  | yes     |
+ * | `DataLoss`          | 500  | yes     |
+ * | `Canceled`          | 499  | no      |
+ * | `InvalidArgument`   | 400  | no      |
+ * | `NotFound`          | 404  | no      |
+ * | `AlreadyExists`     | 409  | no      |
+ * | `PermissionDenied`  | 403  | no      |
+ * | `FailedPrecondition`| 400  | no      |
+ * | `Aborted`           | 409  | no      |
+ * | `OutOfRange`        | 400  | no      |
+ * | `Unauthenticated`   | 401  | no      |
+ *
+ * `Internal` stays retryable: Connect raises it for a status it could not
+ * decode ("invalid grpc-status"), which is a transport fault, not a server
+ * answer — the same reading {@linkcode callOutcome} gives it.
+ */
+const RETRYABLE_BY_GRPC_CODE: ReadonlyMap<number, boolean> = new Map([
+  [GRPC_CODE.Unknown, true],
+  [GRPC_CODE.DeadlineExceeded, true],
+  [GRPC_CODE.ResourceExhausted, true],
+  [GRPC_CODE.Unimplemented, true],
+  [GRPC_CODE.Internal, true],
+  [GRPC_CODE.Unavailable, true],
+  [GRPC_CODE.DataLoss, true],
+  [GRPC_CODE.Canceled, false],
+  [GRPC_CODE.InvalidArgument, false],
+  [GRPC_CODE.NotFound, false],
+  [GRPC_CODE.AlreadyExists, false],
+  [GRPC_CODE.PermissionDenied, false],
+  [GRPC_CODE.FailedPrecondition, false],
+  [GRPC_CODE.Aborted, false],
+  [GRPC_CODE.OutOfRange, false],
+  [GRPC_CODE.Unauthenticated, false],
+]);
+
+/**
+ * Whether a gRPC code may be repeated: connect-es's code→HTTP table followed
+ * by the default HTTP rule (a 4xx is retried only for 408, 425 and 429, a 5xx
+ * always). A number outside the sixteen codes has NO OPINION and reads
+ * `true` — the same answer an unmarked error gets today, so an unknown code
+ * keeps the pre-existing behaviour rather than inventing a refusal.
+ *
+ * @param code - The gRPC code a Connect error carries
+ * @returns Whether the default retry predicate may make another attempt
+ */
+export function retryableGrpcCode(code: number): boolean {
+  return RETRYABLE_BY_GRPC_CODE.get(code) ?? true;
+}
+
 const FAILURE_CODES: ReadonlySet<number> = new Set([
   GRPC_CODE.Unavailable,
   GRPC_CODE.Unimplemented,
@@ -149,11 +213,21 @@ function hasInvalidGrpcStatus(error: unknown): boolean {
 }
 
 /**
- * Caller header faults (including an oversized refusal when no limit was known at call start),
- * and Connect's pre-send binary serialization and `writeMaxBytes` refusals
- * with no response metadata.
+ * Whether a call failed before anything was sent, through a fault of the
+ * CALLER: a refused request header (a connection-specific header on HTTP/2, a
+ * control character on HTTP/1.1), a header list the guard refused as too
+ * large when no limit was known when the call started, or Connect's own
+ * pre-send refusals — an input over `writeMaxBytes`, or a binary
+ * serialization failure — each with no response metadata. `callOutcome` uses
+ * this to report nothing against the instance, and the client's retry-hint
+ * marking uses it to brand the rejection `retryable: false`: shrinking the
+ * input is the caller's to do, and no other attempt can help.
+ *
+ * @param error - The rejected call
+ * @param code - The gRPC code the runtime reported for it
+ * @returns Whether the rejection is a send-side caller fault
  */
-function isPreSendFault(error: unknown, code: unknown): boolean {
+export function isPreSendFault(error: unknown, code: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   if (hasInvalidRequestHeaderCause(error)) return true;
   if (hasHeaderListTooLargeCause(error)) return true;

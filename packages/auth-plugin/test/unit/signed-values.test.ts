@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { SignedValuesService, lifetimeMs } from '../../src/signing/signed-values.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
+import { lenientDecode, spareBitVariants } from '../fixtures/base64url-variants.ts';
 
 const SECRET = 'signed-values-secret-at-least-32-bytes-long';
 const OTHER = 'another-signing-secret-at-least-32-bytes-long';
@@ -110,6 +111,27 @@ describe('SignedValuesService', () => {
         reason: 'invalid',
       });
     }
+  });
+
+  it('refuses every spare-bit variant of the token MAC, and keeps the canonical token', async () => {
+    const { signer } = service();
+    const token = await signer.sign('invite', { team: 't1' }, { expiresIn: 60 });
+    const [v, kid, payload, mac] = token.split('.') as [string, string, string, string];
+    const variants = spareBitVariants(mac);
+    // A 32-byte MAC carries 2 spare bits, so variants must exist or the loop
+    // below is vacuous.
+    expect(variants.length).toBeGreaterThan(0);
+    for (const variant of variants) {
+      // The variant decodes to the same MAC bytes, so without the
+      // canonicality check in decodeBase64Url it verifies exactly like the
+      // canonical token — an app keying on the token string sees two tokens.
+      expect(lenientDecode(variant), variant).toEqual(lenientDecode(mac));
+      expect(await signer.verify('invite', [v, kid, payload, variant].join('.')), variant).toEqual({
+        ok: false,
+        reason: 'malformed',
+      });
+    }
+    expect((await signer.verify('invite', token)).ok).toBe(true);
   });
 
   it('reports expiry from the injected clock, and only for a genuine token', async () => {

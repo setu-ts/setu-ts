@@ -30,6 +30,7 @@ import {
   ValidateBody,
   Version,
 } from '../../src/index.ts';
+import type { SetuClassDecorator } from '../../src/index.ts';
 import { DecoratorPlugin } from '../../src/plugin/decorator-plugin.ts';
 import { metadataStore } from '../../src/metadata/metadata-store.ts';
 import { createApplication } from '@setu-ts/kernel';
@@ -535,5 +536,40 @@ describe('DecoratorPlugin registration (integration)', () => {
       ctx,
     );
     expect(routes).toEqual([]);
+  });
+
+  it('refuses a method-only route decorator applied at class position, naming the class without the reserved key', async () => {
+    // TypeScript rejects `@Get('/orphan')` on a class; a JavaScript caller can
+    // still apply it there. The record lands under the reserved class-position
+    // key, and the refusal must name the class and the position — never the
+    // reserved key, whose NUL byte a terminal shows invisibly and some log
+    // sinks truncate at.
+    const atClassLevel = (decorator: unknown): SetuClassDecorator =>
+      decorator as SetuClassDecorator;
+
+    @atClassLevel(Get('/orphan'))
+    @Controller('/class-position-route')
+    class ClassPositionRoute {
+      list(): number[] {
+        return [];
+      }
+    }
+
+    const app = createApplication({
+      plugins: [RuntimePlugin(), DecoratorPlugin({ controllers: [ClassPositionRoute] })],
+    });
+    let error: unknown;
+    try {
+      await app.start();
+    } catch (caught) {
+      error = caught;
+    } finally {
+      await app.stop();
+    }
+    expect(error).toBeInstanceOf(Error);
+    const message = error instanceof Error ? error.message : String(error);
+    expect(message).toContain('ClassPositionRoute');
+    expect(message).toContain('class position');
+    expect(message).not.toContain('\u0000');
   });
 });
