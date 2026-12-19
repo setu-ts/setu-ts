@@ -168,11 +168,19 @@ export class AccountsStore implements AccountDirectory {
    * revokes the session it issues. Any other principal, such as a later
    * session check, reads the current stamp.
    *
+   * The recorded stamp is used once: sign-in and token issue each read it
+   * exactly once, and a later read of the same object (a refresh resolver
+   * that returns the stored principal, say) gets the current stamp, so a
+   * reset still ends that family.
+   *
    * @param principal - The principal being issued or checked
    * @returns The stamp, or `null` for an account that no longer exists
    */
   stampFor(principal: IPrincipal): string | null {
-    return this.#verifiedStamps.get(principal) ?? this.stamp(principal.id);
+    const verified = this.#verifiedStamps.get(principal);
+    if (verified === undefined) return this.stamp(principal.id);
+    this.#verifiedStamps.delete(principal);
+    return verified;
   }
 
   /**

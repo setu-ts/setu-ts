@@ -329,6 +329,38 @@ no `package.json` of a published package changes. The PR's merge gate is the one
 - The `accounts` smoke prints reset links → it reads them from the `log` provider in-process and
   prints nothing.
 
+## 8a. Design security review
+
+Written after implementation, when the committed-tree audit of the CodeRabbit fix range found the
+plan had none (2026-12-19). The examples are copied into real projects, so each trust boundary they
+show is reviewed as if it shipped.
+
+**Reviewed flows.** `accounts`: password sign-in (cookie session and `POST /token` pair), refresh,
+forgot/reset password, email verification, signed file links, audit trail, and `scripts/setup.ts`
+writing the sealed credentials file and `.env`. `rest-api` and `rest-api-decorators`: the CSV
+export. `background-jobs`: upload, job status and the per-user inbox. `di-decorators`: catalogue
+writes.
+
+**Assets.** Session and refresh credentials; the credentials key and audit key in `.env`; the sealed
+credentials file; each user's notifications; the people who open an exported CSV.
+
+**Attackers.** A holder of a user's old password racing that user's reset; another local user on the
+host reading `.env`; a second concurrent setup run; one signed-in user writing titles another user
+exports; one inbox user presenting another's cursor; any client sending malformed JSON.
+
+| Threat                                                                               | Resolution (a claim the audit checks)                                                                                                  |
+| ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
+| A sign-in whose hash check overlaps a reset issues a session that outlives the reset | The verifier reads hash and stamp in one synchronous step and binds the issued session or family to that stamp; the stamp is used once |
+| `.env` holding keys is readable by other users                                       | A new `.env` is written 0600 and an existing one is narrowed to 0600 before keys go in                                                 |
+| A concurrent setup replaces a credentials file another run wrote                     | The file is created exclusively (`wx`); the losing run writes nothing                                                                  |
+| A title runs as a spreadsheet formula in another user's export                       | Every title is quoted, and one starting `=`, `+`, `-`, `@`, tab or CR gets a leading `'`                                               |
+| An inbox cursor reveals or pages another user's notifications                        | The store scopes every read by recipient; a foreign or malformed cursor answers 400 with fixed text                                    |
+| A malformed body reaches a service and answers 500 or stores bad data                | `@ValidateBody` refuses it with 400 before the service runs                                                                            |
+
+**Audit obligations.** Drive each row above through the public surface with a positive control and a
+negative control (revert the resolution, watch the probe fail); show the reset race end to end on
+both the cookie session and the refresh family; confirm no password or token reaches the logs.
+
 ## 9. Out of scope
 
 - `apps/webhooks` and guarded fetch (the guarded-fetch milestone).

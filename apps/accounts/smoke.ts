@@ -498,6 +498,9 @@ describe('accounts example', () => {
     // against the current stamp, revokes it.
     const sessionStamp = createSessionStampReader(accounts);
     assert.equal(sessionStamp(principal), '0');
+    // Used once: a later read of the same object, such as a refresh resolver
+    // that hands the stored principal back, sees the reset.
+    assert.equal(sessionStamp(principal), '1');
     assert.equal(accounts.stamp('u1'), '1');
     assert.equal(sessionStamp({ id: 'u1', roles: ['user'] }), '1');
   });
