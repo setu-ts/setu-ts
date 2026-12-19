@@ -38,6 +38,19 @@
  */
 import type { Constructor } from '@setu-ts/common';
 
+/**
+ * The methods-map key a method-only decorator applied at CLASS position stores
+ * under, instead of `String(context.name)` — the class's own name, which a
+ * route METHOD may also be named (`class Chat` with a `@Get() Chat()` method
+ * would collide, and its method record would be misread as the class-position
+ * record). A declared method cannot collide with a NUL-prefixed key in
+ * practice: `String(context.name)` of a class member is an identifier or a
+ * quoted string, and neither may contain a NUL character. Internal only —
+ * never re-exported from `src/index.ts`; readers are `methodDecorator`'s write
+ * and `classLevelRecords`'s read of the class-position record.
+ */
+export const CLASS_POSITION_KEY = '\u0000class-position';
+
 import { metadataStore } from './metadata-store.ts';
 import { requireDecoratorMetadata } from './symbol-metadata.ts';
 import type { MetadataStore } from './metadata-store.ts';
@@ -121,7 +134,14 @@ export function methodDecorator(
   write: (store: MetadataStore, target: Constructor, handler: string) => void,
 ): SetuMethodDecorator {
   return (_value, context): void => {
-    const handler = String(context.name);
+    // Applied untyped at CLASS position — which the standard runtime hands a
+    // class context, though the decorator's declared type admits only the
+    // method kind — the write must not land under the class's own name: a
+    // route method may share it, and its record would then be misread as the
+    // class-position record. The reserved key (`CLASS_POSITION_KEY`) is the
+    // one no declared method can collide with in practice.
+    const appliedKind: string = (context as { readonly kind: string }).kind;
+    const handler = appliedKind === 'class' ? CLASS_POSITION_KEY : String(context.name);
     defer(requireDecoratorMetadata(context), (store, target) => {
       write(store, target, handler);
     });

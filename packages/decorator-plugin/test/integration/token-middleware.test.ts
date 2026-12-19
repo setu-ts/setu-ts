@@ -21,6 +21,7 @@ import type {
   NextFunction,
 } from '@setu-ts/common';
 import { createCapabilityToken, securityMetadataOf, withSecurityMetadata } from '@setu-ts/common';
+import { DiPlugin } from '@setu-ts/di-plugin';
 import { createApplication } from '@setu-ts/kernel';
 import { OpenApiPlugin } from '@setu-ts/openapi-plugin';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -35,13 +36,13 @@ import {
 } from '../../src/index.ts';
 
 /** Registers one value under one token, in the kernel registry. */
-function tokenPlugin(name: string, token: CapabilityToken, value: unknown): IPlugin {
+function tokenPlugin(name: string, token: CapabilityToken, value: object): IPlugin {
   return {
     name,
     version: '0.0.0',
     provides: [token],
     register(ctx: IPluginContext): void {
-      ctx.services.register(token, value as never);
+      ctx.services.register(token, value);
     },
   };
 }
@@ -177,6 +178,8 @@ describe('capability-token middleware', () => {
       await app.start();
     } catch (caught) {
       error = caught;
+    } finally {
+      await app.stop();
     }
     expect(error).toBeInstanceOf(TypeError);
     const message = error instanceof Error ? error.message : String(error);
@@ -208,6 +211,8 @@ describe('capability-token middleware', () => {
       await app.start();
     } catch (caught) {
       error = caught;
+    } finally {
+      await app.stop();
     }
     expect(error).toBeInstanceOf(TypeError);
     const message = error instanceof Error ? error.message : String(error);
@@ -248,6 +253,8 @@ describe('capability-token middleware', () => {
       await app.start();
     } catch (caught) {
       error = caught;
+    } finally {
+      await app.stop();
     }
     expect(error).toBeInstanceOf(TypeError);
     const message = error instanceof Error ? error.message : String(error);
@@ -283,6 +290,8 @@ describe('capability-token middleware', () => {
       await app.start();
     } catch (caught) {
       error = caught;
+    } finally {
+      await app.stop();
     }
     expect(error).toBeInstanceOf(TypeError);
     const message = error instanceof Error ? error.message : String(error);
@@ -484,6 +493,71 @@ describe('capability-token middleware', () => {
       expect(second.statusCode).toBe(200);
       // One fresh instance per request — the class form is never a singleton.
       expect(instances).toBe(2);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('retries a container-backed token whose provider graph completes after onInit', async () => {
+    // Slot resolution runs at onInit, in registration order — BEFORE a later
+    // plugin's onInit that finishes wiring the container. A container-backed
+    // token whose graph does not compile YET used to refuse the start here;
+    // unresolved slots now retry after the container closes, the same
+    // deferral the decorated-capability checks apply.
+    const token = createCapabilityToken('acme.late-graph');
+    let calls = 0;
+    const guarded: MiddlewareFunction = (_ctx: IRequestContext, next: NextFunction) => {
+      calls += 1;
+      return next();
+    };
+
+    @Controller('/late-graph')
+    class LateGraphController {
+      @Get('/')
+      @UseGuards(token)
+      list(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        DiPlugin(),
+        {
+          name: 'late-graph-provider',
+          version: '0.0.0',
+          register(ctx: IPluginContext): void {
+            // The guard's dependency is not registered yet: its graph does
+            // not compile at onInit, and only does after the wiring below.
+            ctx.container!.register(token, {
+              useFactory: (_dep: unknown) => guarded,
+              inject: ['late-graph-dep'],
+            });
+          },
+        },
+        DecoratorPlugin({ controllers: [LateGraphController as unknown as Constructor] }),
+        {
+          name: 'late-graph-wiring',
+          version: '0.0.0',
+          dependencies: ['decorator-plugin'],
+          register(ctx: IPluginContext): void {
+            // onInit hooks run in registration order: this runs AFTER the
+            // decorator plugin's slot resolution, before the close that
+            // DiPlugin queues in bootstrap.
+            ctx.lifecycle.onInit(() => {
+              ctx.container!.register('late-graph-dep', { useValue: 'dep' });
+            });
+          },
+        },
+      ],
+    });
+    await app.start();
+    try {
+      const response = await app.inject({ method: 'GET', url: 'http://localhost/late-graph' });
+      expect(response.statusCode).toBe(200);
+      // The retried slot resolved before serving: the guard ran.
+      expect(calls).toBe(1);
     } finally {
       await app.stop();
     }

@@ -152,11 +152,15 @@ export async function loadProjectDotenv(
   // fallback `resolveEnvFile` gives a configuration that declares none. A read
   // the bounded reader refuses (a symbolic link, over 1 MiB, not UTF-8) is NOT
   // a refusal of the command — `loadApp` imports the configuration as before —
-  // so the declaration is reported unknown once and nothing is read.
+  // so the declaration is reported unknown once and nothing is read. A
+  // filesystem-level failure (an errno code, matched by code and never by
+  // message text) is the environment's and propagates, as every other
+  // filesystem failure does.
   let configText: string | undefined;
   try {
     configText = await readExistingText(deps.fs, configPath);
-  } catch {
+  } catch (cause) {
+    if (isFileSystemFailure(cause)) throw cause;
     deps.error(cannotReadDeclaration(configPath));
     return;
   }

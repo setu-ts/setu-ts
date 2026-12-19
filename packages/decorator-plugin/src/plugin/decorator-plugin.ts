@@ -2038,7 +2038,22 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
       }
       if (middlewareSlots.length > 0) {
         ctx.lifecycle.onInit(() => {
-          resolveMiddlewareSlots(ctx, middlewareSlots);
+          // A container-backed token whose provider graph does not compile
+          // yet — a provider wired by a later onInit hook, for one — retries
+          // after the container closes, the same deferral the
+          // decorated-capability checks use; without a container every token
+          // resolves or refuses here.
+          if (ctx.container === undefined) {
+            resolveMiddlewareSlots(ctx, middlewareSlots);
+            return;
+          }
+          const deferredSlotRetries: Array<() => void> = [];
+          resolveMiddlewareSlots(ctx, middlewareSlots, deferredSlotRetries);
+          if (deferredSlotRetries.length > 0) {
+            afterContainerCloses(ctx, () => {
+              for (const retry of deferredSlotRetries) retry();
+            });
+          }
         });
       }
       replayCustomDecorators(ctx);

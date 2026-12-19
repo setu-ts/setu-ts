@@ -8,6 +8,7 @@ import type {
   IQueryBus,
   IQueue,
   IScheduler,
+  ProcessOptions,
 } from '@setu-ts/common';
 import { CqrsPlugin } from '@setu-ts/cqrs-plugin';
 import { EventsPlugin } from '@setu-ts/events-plugin';
@@ -25,6 +26,7 @@ import {
   Every,
   Get,
   OnEvent,
+  OnJobEvent,
   Processor,
   QueryHandler,
   Subscribe,
@@ -297,6 +299,41 @@ describe('decorated non-HTTP ingress through real plugins', () => {
       await queue.add('sub-job-listed', { id: 'job-1' });
       await until(() => received.length === 1, 'the subclass-registered processor');
       expect(received).toEqual(['job-1']);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses a @Processor option callback a constructor adds to the shared options object', async () => {
+    // cr-a11e0ea4: `@Processor` keeps its options by reference, and the
+    // decorator-only pre-pass reads them BEFORE construction — so a
+    // constructor that adds `onCompleted` to the shared object would be
+    // silently replaced by the `@OnJobEvent('completed')` binding built at
+    // registration. The build of the registration's options re-refuses the
+    // conflict: the same "Use one of the two" the pre-pass gives a literal
+    // option.
+    const procOpts: ProcessOptions = {};
+
+    class Jobs {
+      constructor() {
+        (procOpts as { onCompleted?: unknown }).onCompleted = () => {};
+      }
+
+      @Processor('ctor-proc-opts-job', procOpts)
+      process(): void {}
+
+      @OnJobEvent('completed')
+      done(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        QueuePlugin({ adapter: 'memory', pollIntervalMs: 5 }),
+        DecoratorPlugin({ ingress: [Jobs] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(/onCompleted.*Use one of the two/);
     } finally {
       await app.stop();
     }

@@ -401,6 +401,110 @@ describe('decorated messaging ingress through the real in-memory broker', () => 
     }
   });
 
+  it('refuses a @Subscription definition whose options is not an object', async () => {
+    // cr-f0083c01: `options: 42` used to start silently — the guard read only
+    // `topic` and `handler`.
+    class Broken {
+      @Subscription()
+      malformed(): unknown {
+        return { topic: 'orders.options-primitive', handler: () => {}, options: 42 };
+      }
+    }
+
+    const app = createApplication({
+      plugins: [RuntimePlugin(), MessagingPlugin(), DecoratorPlugin({ ingress: [Broken] })],
+    });
+    try {
+      const started = app.start();
+      await expect(started).rejects.toBeInstanceOf(TypeError);
+      await expect(started).rejects.toThrow(/Broken\.malformed/);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses a @Subscription definition whose queue is not a string', async () => {
+    class Broken {
+      @Subscription()
+      malformed(): unknown {
+        return { topic: 'orders.queue-number', handler: () => {}, options: { queue: 5 } };
+      }
+    }
+
+    const app = createApplication({
+      plugins: [RuntimePlugin(), MessagingPlugin(), DecoratorPlugin({ ingress: [Broken] })],
+    });
+    try {
+      const started = app.start();
+      await expect(started).rejects.toBeInstanceOf(TypeError);
+      await expect(started).rejects.toThrow(/Broken\.malformed/);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses fanOut together with queue in a @Subscription definition, naming the method', async () => {
+    // The conflict `@Subscribe` refuses in the pre-pass, refused here too:
+    // a broker-side refusal names neither the class nor the method.
+    class Broken {
+      @Subscription()
+      conflicted(): unknown {
+        return {
+          topic: 'orders.fanout-queue',
+          handler: () => {},
+          options: { fanOut: true, queue: 'g' },
+        };
+      }
+    }
+
+    const app = createApplication({
+      plugins: [RuntimePlugin(), MessagingPlugin(), DecoratorPlugin({ ingress: [Broken] })],
+    });
+    try {
+      const started = app.start();
+      await expect(started).rejects.toBeInstanceOf(TypeError);
+      await expect(started).rejects.toThrow(/Broken\.conflicted/);
+      await expect(started).rejects.toThrow(
+        /declares fanOut and queue together; a fanOut subscription is independent by definition/,
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('starts a @Subscription definition with a queue option and delivers', async () => {
+    const received: string[] = [];
+    class Consumers {
+      @Subscription()
+      orders(): {
+        readonly topic: string;
+        readonly handler: (message: unknown) => void;
+        readonly options: { readonly queue: string };
+      } {
+        return {
+          topic: 'orders.queued',
+          handler: (message: unknown) => {
+            received.push((message as { readonly id: string }).id);
+          },
+          options: { queue: 'consumers' },
+        };
+      }
+    }
+
+    const app = createApplication({
+      plugins: [RuntimePlugin(), MessagingPlugin(), DecoratorPlugin({ ingress: [Consumers] })],
+    });
+    await app.start();
+    try {
+      const broker = app.services.get<IMessageBroker>(CAPABILITIES.MESSAGING);
+      await broker.publish('orders.queued', { id: 'o-q1' });
+      await until(() => received.length === 1, 'the queued produced subscription');
+      expect(received).toEqual(['o-q1']);
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('delivers a real integration event through @Subscription and onIntegrationEvent', async () => {
     const orderPlaced = defineIntegrationEvent<{ readonly orderId: string }>({
       type: 'orders.placed',
@@ -439,8 +543,17 @@ describe('decorated messaging ingress through the real in-memory broker', () => 
     // the decorated method runs (DecoratorPlugin's onInit, which resolves the
     // factory and subscribes). MessagingPlugin's priority (NORMAL) beats
     // DecoratorPlugin's (LOW), and CAPABILITIES.MESSAGING sits in the
-    // decorator plugin's optionalDependencies.
+    // decorator plugin's optionalDependencies. The gate proves the AWAIT, not
+    // just the call: 'inbox-verified' lands only after the store's verify
+    // RESOLVED and the test released it, so a messaging onInit that called
+    // verify without awaiting it would let 'subscription-produced' pass the
+    // held gate first.
     const order: string[] = [];
+    let verifyEntered = false;
+    let releaseVerify: (() => void) | undefined;
+    const verifyHeld = new Promise<void>((resolve) => {
+      releaseVerify = resolve;
+    });
     const storeFactory = createDatabaseInboxStore();
     // A delegating wrapper, not a prototype trick: the real store uses
     // private fields, so every call must land on the built instance itself.
@@ -456,8 +569,11 @@ describe('decorated messaging ingress through the real in-memory broker', () => 
         stats: () => built.stats(),
         purge: (before, limit) => built.purge(before, limit),
         verify: () => {
-          order.push('inbox-verified');
-          return built.verify();
+          verifyEntered = true;
+          return built.verify().then(async () => {
+            await verifyHeld;
+            order.push('inbox-verified');
+          });
         },
       };
     };
@@ -495,8 +611,15 @@ describe('decorated messaging ingress through the real in-memory broker', () => 
         DecoratorPlugin({ ingress: [Consumers] }),
       ],
     });
-    await app.start();
+    const started = app.start();
+    // Start is in flight and the store's verify has been ENTERED, but the
+    // gate holds its completion: nothing downstream of the awaited verify
+    // may have run yet.
+    await until(() => verifyEntered, 'the inbox store verify');
     try {
+      expect(order).toEqual([]);
+      releaseVerify!();
+      await started;
       expect(order).toEqual(['inbox-verified', 'subscription-produced']);
       const broker = app.services.get<IMessageBroker>(CAPABILITIES.MESSAGING);
       await publishIntegrationEvent(createFakeRuntime(), broker, peopleHired, {

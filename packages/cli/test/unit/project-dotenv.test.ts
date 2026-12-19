@@ -316,6 +316,33 @@ describe('dotenv selection', () => {
     expect(err.lines).toEqual([UNREADABLE_LINE]);
     expect(env).toEqual({});
   });
+
+  it('propagates an errno failure while reading the configuration', async () => {
+    // An unreadable configuration (EACCES on the read, for one) is the
+    // environment's, not the bounded reader's refusal class: the command
+    // refuses — the same rule the declared-file reads follow — rather than
+    // booting silently without the declaration's values.
+    const fs = createFakeFs({ ...NODE_PROJECT, [CONFIG]: CONFIG_ABSENT, ...DOTENV_FILES });
+    const readFile = fs.readFile.bind(fs);
+    fs.readFile = (path: string) =>
+      path === CONFIG
+        ? Promise.reject(
+            Object.assign(new Error('EACCES: permission denied, read'), { code: 'EACCES' }),
+          )
+        : readFile(path);
+    const err = createRecorder();
+    const thrown = await loadProjectDotenv(
+      { fs, error: err.sink, env: {} },
+      '/app',
+      undefined,
+    ).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    );
+    expect(isFileSystemFailure(thrown)).toBe(true);
+    expect((thrown as Error).message).toContain('EACCES');
+    expect(err.lines).toEqual([]);
+  });
 });
 
 describe('the real process.env', () => {
@@ -325,7 +352,13 @@ describe('the real process.env', () => {
   const saved = new Map<string, string | undefined>();
 
   beforeEach(() => {
-    for (const key of usedKeys) saved.set(key, process.env[key]);
+    // A shell that exports one of the probe keys would win the precedence
+    // rule over every file, so each key starts unset whatever the
+    // environment carried in.
+    for (const key of usedKeys) {
+      saved.set(key, process.env[key]);
+      delete process.env[key];
+    }
   });
 
   afterEach(async () => {

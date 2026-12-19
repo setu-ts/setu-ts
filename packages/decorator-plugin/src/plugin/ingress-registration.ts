@@ -35,6 +35,7 @@ import {
 } from '@setu-ts/common';
 
 import { className } from '../internal.ts';
+import { CLASS_POSITION_KEY } from '../metadata/context-bridge.ts';
 import type {
   ControllerMetadata,
   IngressMetadata,
@@ -470,14 +471,15 @@ function refuseMultipleGatewayHandlers(
 /**
  * The class-level records of `owner`. A class can carry BOTH: a `@Controller`
  * record, and the class-position record a method-only decorator applied
- * untyped leaves under the class's own name. Either may carry a refused
- * decorator, so every refusal examines both.
+ * untyped lands in (under {@linkcode CLASS_POSITION_KEY}, never under the
+ * class's own name — a route method may share that name). Either may carry a
+ * refused decorator, so every refusal examines both.
  */
 function classLevelRecords(owner: Constructor): (ControllerMetadata | MethodMeta)[] {
   const records: (ControllerMetadata | MethodMeta)[] = [];
   const classRecord = metadataStore.getController(owner);
   if (classRecord !== undefined) records.push(classRecord);
-  const classPosition = metadataStore.getMethods(owner).get(className(owner));
+  const classPosition = metadataStore.getMethods(owner).get(CLASS_POSITION_KEY);
   if (classPosition !== undefined) records.push(classPosition);
   return records;
 }
@@ -904,8 +906,11 @@ function refuseProcessorOptionConflicts(
 /**
  * Builds the `ProcessOptions` one `@Processor` registration receives: the
  * declared options with the class's `@OnJobEvent` methods for that job name
- * mapped onto the matching callbacks. (The option-vs-`@OnJobEvent` conflict
- * is refused by the pre-pass; this builder only binds what survives it.)
+ * mapped onto the matching callbacks. The option-vs-`@OnJobEvent` conflict is
+ * re-refused HERE as well as in the pre-pass: `@Processor` keeps its `options`
+ * by reference, so a constructor that adds a callback to the shared object
+ * after the pre-pass ran would otherwise be silently replaced by the
+ * `@OnJobEvent` binding built below. One refusal function, two call sites.
  *
  * @param target - The decorated class
  * @param instance - The class instance the handlers bind to
@@ -919,6 +924,7 @@ function queueOptionsWithJobEvents(
   entry: Extract<IngressMetadata, { readonly kind: 'queue' }>,
   bindings: ReadonlyMap<string, JobEventBinding>,
 ): ProcessOptions {
+  refuseProcessorOptionConflicts(target, entry, bindings);
   const declared = entry.options ?? {};
   const callbacks: {
     onCompleted?: (job: IJob, result: unknown) => void | Promise<void>;
@@ -1008,15 +1014,28 @@ interface SubscriptionDefinitionLike {
 
 /**
  * Reports whether a `@Subscription` method's return is a usable definition:
- * an object with a non-blank string `topic` and a function `handler`.
+ * an object with a non-blank string `topic`, a function `handler`, and — when
+ * present — `options` shaped exactly like `SubscribeOptions` (`fanOut` is
+ * `true` or absent, `queue` is a string or absent). Any other `options` — a
+ * primitive, an array, a mistyped field — is refused, not ignored.
  */
 function isSubscriptionDefinition(value: unknown): value is SubscriptionDefinitionLike {
   if (typeof value !== 'object' || value === null) return false;
-  const candidate = value as { topic?: unknown; handler?: unknown };
+  const candidate = value as { topic?: unknown; handler?: unknown; options?: unknown };
+  if (
+    typeof candidate.topic !== 'string' ||
+    candidate.topic.trim().length === 0 ||
+    typeof candidate.handler !== 'function'
+  ) {
+    return false;
+  }
+  const options = candidate.options;
+  if (options === undefined) return true;
+  if (typeof options !== 'object' || options === null || Array.isArray(options)) return false;
+  const shaped = options as { queue?: unknown; fanOut?: unknown };
   return (
-    typeof candidate.topic === 'string' &&
-    candidate.topic.trim().length > 0 &&
-    typeof candidate.handler === 'function'
+    (shaped.queue === undefined || typeof shaped.queue === 'string') &&
+    (shaped.fanOut === undefined || shaped.fanOut === true)
   );
 }
 
@@ -1074,6 +1093,16 @@ async function resolveSubscriptionDefinition(
       `${className(target)}.${handler} is decorated with @Subscription, which requires the ` +
         'method to return a subscription definition ({ topic, handler, options? }) or a ' +
         'factory (services) => definition; it returned neither.',
+    );
+  }
+  // The subscribe-side decorators refuse fanOut with queue before any
+  // subscribe call; the definition form refuses it here with the same
+  // wording and the method's name, instead of leaving the conflict to a
+  // broker-side refusal that names neither class nor method.
+  if (produced.options?.fanOut === true && produced.options.queue !== undefined) {
+    throw new TypeError(
+      `${className(target)}.${handler} (@Subscription) declares fanOut and queue together; ` +
+        'a fanOut subscription is independent by definition and cannot join a queue group.',
     );
   }
   return produced;

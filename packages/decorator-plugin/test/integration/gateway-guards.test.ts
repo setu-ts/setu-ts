@@ -403,6 +403,108 @@ describe('gateway handshake guards', () => {
     }
   });
 
+  it('starts a gateway class whose route method shares the class name and carries @Roles', async () => {
+    // cr-16828a64: a method-position record used to be stored under the
+    // method's own name while the class-position reader looked the CLASS's
+    // name up in the same methods map — so a route METHOD named like its
+    // class (`Chat()`) was misread as class-level authorization and refused a
+    // start that carries nothing class-level. Method-position records now
+    // store under the reserved class-position key, so this is a plain route
+    // guard on an ordinary gateway class.
+    @Controller('/chat')
+    @Gateway('/ws')
+    class Chat {
+      @Get('/')
+      @Roles('admin')
+      Chat(): number {
+        return 1;
+      }
+
+      @OnMessage('x')
+      x(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        DecoratorPlugin({ controllers: [Chat], ingress: [Chat] }),
+      ],
+    });
+    try {
+      await app.start();
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('still refuses a genuine class-level @Roles on the same gateway shape', async () => {
+    // The reserved key must not swallow a real class-position declaration:
+    // `@Roles` applied at CLASS position records on the controller, and the
+    // gateway's three-part rule (listed, routes, handshake guards) still
+    // refuses it.
+    @Controller('/chat-class-roles')
+    @Gateway('/ws-class-roles')
+    @Roles('admin')
+    class ChatClassRoles {
+      @Get('/')
+      list(): number {
+        return 1;
+      }
+
+      @OnMessage('x')
+      x(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        DecoratorPlugin({ controllers: [ChatClassRoles], ingress: [ChatClassRoles] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        'ChatClassRoles uses @Roles, @Permissions, @Public, @RequirePolicy, @ScopedRoles or ' +
+          '@ScopedPermissions on a gateway. The class must be listed in `controllers`, have ' +
+          'HTTP routes, and declare @Gateway(path, { guards }) for the handshake. ChatClassRoles ' +
+          'declares no @Gateway(path, { guards }).',
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('still refuses class-level @UseGuards on the same gateway shape', async () => {
+    // And the pipeline-decorator refusal is untouched by the re-keying.
+    @Controller('/chat-class-guards')
+    @Gateway('/ws-class-guards')
+    @UseGuards(async (_ctx, next) => await next())
+    class ChatClassGuards {
+      @Get('/')
+      list(): number {
+        return 1;
+      }
+
+      @OnMessage('x')
+      x(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        WebSocketPlugin(),
+        DecoratorPlugin({ controllers: [ChatClassGuards], ingress: [ChatClassGuards] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        'ChatClassGuards uses @UseGuards with a gateway. A class-level @UseGuards would ' +
+          'guard only the HTTP routes, never the WebSocket handshake. Put @UseGuards on ' +
+          'each HTTP route method, and guard the upgrade with @Gateway(path, { guards }).',
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('refuses class-level @UseGuards on a guarded gateway class listed only in ingress', async () => {
     // Listed only in `ingress`, the class carries route metadata but registers
     // no routes — so its refusal carries the listing remedy beside the

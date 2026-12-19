@@ -314,6 +314,9 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#the-reserved-x-opt--header-prefix)).
 - **BREAKING — decorator-plugin** (#PENDING) — A blank or whitespace-only `@Subscribe` topic refuses
   `start()` ([upgrade step](docs/upgrading.md#use-a-non-blank-subscribe-topic)).
+- **BREAKING — decorator-plugin** (#PENDING) — A `@Subscription` definition whose `options` is not
+  shaped exactly like `SubscribeOptions`, or carries `fanOut` with `queue`, refuses `start()` naming
+  the class and method; a mistyped `options` used to start and be ignored.
 - **BREAKING — decorator-plugin** (#PENDING) — class-level `@Roles`, `@Permissions`, `@Public`,
   `@RequirePolicy` and scoped variants on a gateway class not listed in `controllers` refuse
   `start()` (routes and handshake guards were already required); before, a guarded gateway class
@@ -1205,14 +1208,21 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **decorator-plugin** (#PENDING) — The `@Processor`-option vs `@OnJobEvent` conflict refuses
+  `start()` again even when a constructor adds the callback to the shared options object after the
+  pre-pass read it: the options builder re-refuses before binding.
+- **decorator-plugin** (#PENDING) — A route method named like its class (`Chat()` on `class Chat`)
+  no longer reads as class-position authorization: method-only decorators applied at class position
+  store under a reserved key, so the false gateway refusal is gone and genuine class-position
+  records still refuse.
 - **decorator-plugin** (#PENDING) — `@Subscribe` behaviour envelopes carry `consumer` (the
   subscription's `queue`, else a per-subscription id unique to this process) like every other
   messaging ingress, so `idempotentIngress` works on a subscribed topic instead of refusing
   `consumer-missing`; dedupe records survive a restart only with `queue` set.
 - **cli** (#PENDING) — `setu commands`, plugin commands and `setu client` load dotenv files — config
   `envFilePath` paths, or `.env`; none on Workers or a Deno project without one. A shell value wins,
-  an earlier file beats a later; an unreadable file is named on stderr, skipped. On Bun that
-  fallback skips `.env.local`/`.env.<NODE_ENV>` and `${VAR}` expansion Bun start applies.
+  an earlier file beats a later; an unreadable file is named on stderr and skipped, a filesystem
+  failure still refuses. Bun skips `.env.local`/`.env.<NODE_ENV>` and `${VAR}` expansion.
 - **audit-plugin** (#PENDING) — `AuditPlugin({ integrity })` keys may name a secret:
   `{ secretName: 'AUDIT_SIGNING_KEY' }` (`AuditPluginIntegrityOptions`, `AuditSecretKey`), mixed
   with literal entries, resolves once at start — secrets capability, then config, then environment —
