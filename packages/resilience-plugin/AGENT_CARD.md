@@ -34,7 +34,7 @@ export function registerBillingRoutes(router: IRouterApi): void {
 
 - Retry overrides merge into `defaultRetry`; exponential defaults to full jitter. A retry hint
   answers first: gRPC clients brand server answers and own final refusals, not resets, cancels,
-  discovery failures or aborts. `maxDelay` caps it; `retryOn` picks failures.
+  discovery misses or aborts. `maxDelay` caps base backoff; `retryOn` filters.
 - Order: bulkhead → breaker → retry → timeout → function.
 - Breaker/bulkhead state is per `wrap`; retain the callable across requests.
 - A breaker policy is a count or rate arm, not both.

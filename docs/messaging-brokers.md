@@ -676,8 +676,10 @@ subscribers. On the other brokers a batch subscription is one more consumer and 
 topic away from its per-message subscribers.
 
 Ingress behaviours run once per batch with `kind: 'messaging-batch'`, the array as the payload and
-no `headers` member. A custom broker without the method is refused by the plugin's wrapper with
-`BatchConsumptionUnsupportedError` — never a silent per-message fallback. An
+no `headers` member. A custom broker without the method exposes none — never a silent per-message
+fallback: a direct caller checks `broker.subscribeBatch === undefined`, and a `@SubscribeBatch`
+method refuses `start()` with `BatchConsumptionUnsupportedError`. The method must exist when the
+instance is handed to the plugin. An
 [idempotency-plugin](https://github.com/setu-ts/setu-ts/tree/main/packages/idempotency-plugin)
 allow-listed topic delivered as a batch is refused with a plain `Error` naming the topic: a batch
 envelope carries no per-message idempotency key. Consume it per message, or take it off the

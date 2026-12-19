@@ -709,9 +709,11 @@ export interface IMessageBroker {
    * Settlement is per batch: resolving acknowledges every message and throwing
    * fails every message.
    *
-   * Optional: every first-party broker implements it. A custom broker that
-   * omits it is refused by the messaging plugin with a
-   * `BatchConsumptionUnsupportedError`.
+   * Optional: every first-party broker implements it. On a custom broker that
+   * omits it the member is absent, so a direct caller checks
+   * `broker.subscribeBatch === undefined` first, and a `@SubscribeBatch` method
+   * refuses `start()` with `BatchConsumptionUnsupportedError`. The method must
+   * exist when the broker instance is handed to the plugin.
    *
    * @typeParam T - The payload type
    * @param topic - Source topic

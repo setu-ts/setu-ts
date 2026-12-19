@@ -8603,8 +8603,9 @@ Streams `XREADGROUP COUNT`, NATS `fetch`, Service Bus `receiveMessages`, the Clo
 batch) and accumulated under `maxWaitMs` on RabbitMQ, Pub/Sub and memory. On Workers, publishes to a
 topic with a batch subscriber go only to batch subscribers. A delivery larger than `maxSize` is
 split by the one shared `chunkBatch` (a 250-message delivery reaches the handler as 100, 100, 50). A
-custom broker without the method is refused with `BatchConsumptionUnsupportedError` from the
-plugin's wrapper, naming it.
+custom broker without the method exposes none (it must exist when the instance is handed to the
+plugin): a direct caller checks `broker.subscribeBatch === undefined`, and a `@SubscribeBatch`
+method refuses `start()` with `BatchConsumptionUnsupportedError`.
 
 ### Request-Reply (RPC)
 
