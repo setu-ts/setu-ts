@@ -1,10 +1,10 @@
 # Resilience policies for calls with per-request arguments (`@setu-ts/common`, `@setu-ts/resilience-plugin`)
 
-> **Status:** Planning — D1 HELD for the maintainer's choice. Branch: `fix/resilience-call-args`,
-> cut from `origin/develop` at `d6a32d188`. `main` and `develop` are protected — all work
-> (implementation + fixes) stays on this one branch until it merges via a single PR into `develop`.
-> No ROADMAP entry: a defect in merged code (`fix/`), so the CLAUDE.md status line is the only
-> tracking edit.
+> **Status:** Planning — D1 decided: option A (maintainer, 2026-12-20). Branch:
+> `fix/resilience-call-args`, cut from `origin/develop` at `d6a32d188`. `main` and `develop` are
+> protected — all work (implementation + fixes) stays on this one branch until it merges via a
+> single PR into `develop`. No ROADMAP entry: a defect in merged code (`fix/`), so the CLAUDE.md
+> status line is the only tracking edit.
 
 ## 0. Objective & scope
 
@@ -56,7 +56,7 @@ uses it.
 
 ## 3. Design decisions
 
-### 3.1 D1 — the shape that runs a per-request call through shared state (HELD)
+### 3.1 D1 — the shape that runs a per-request call through shared state (decided: A)
 
 **Decision:** which public shape lets a call with per-request arguments run through one shared
 breaker, bulkhead and retry policy. **Context:** `HardenedCall<T>`
@@ -134,10 +134,10 @@ it per request), and only A lets several calls to one dependency share one break
 **Breaking for implementors:** a required `policy` member is added to the published
 `IResilienceService` interface; a custom implementation must add it — ships in minor `0.14.0`.
 
-| Exported symbol                        | Kind      | Consumer / real code path that READS it                                                                                                                                  |
-| -------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `IResilienceService.policy` (`common`) | method    | `ResilienceService.policy`; `apps/grpc-workspace` orders → billing on `feat/example-apps-new-features`; README Usage.                                                    |
-| `IResiliencePolicy` (`common`)         | interface | Return type of `policy`; `ResilienceService`; re-exported from `@setu-ts/resilience-plugin` beside `IResilienceService` if that barrel re-exports it (checked at build). |
+| Exported symbol                        | Kind      | Consumer / real code path that READS it                                                                                                                                                                    |
+| -------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `IResilienceService.policy` (`common`) | method    | `ResilienceService.policy`; `apps/grpc-workspace` orders → billing on `feat/example-apps-new-features`; README Usage.                                                                                      |
+| `IResiliencePolicy` (`common`)         | interface | Return type of `policy`; `ResilienceService`; imported from `@setu-ts/common`, like `IResilienceService`: the plugin barrel (`packages/resilience-plugin/src/index.ts:21-23`) re-exports no `common` type. |
 
 ### 4.1 Options — every option names its consumer
 
@@ -152,7 +152,6 @@ it per request), and only A lets several calls to one dependency share one break
 | `packages/common/src/services/resilience.ts`                    | `IResiliencePolicy`, `IResilienceService.policy`, JSDoc with an argument-carrying example. |
 | `packages/common/src/index.ts`                                  | Export `IResiliencePolicy`.                                                                |
 | `packages/resilience-plugin/src/services/resilience-service.ts` | `#buildChain`, `policy`, `wrap` routed through it.                                         |
-| `packages/resilience-plugin/src/index.ts`                       | Re-export `IResiliencePolicy` only if the barrel already re-exports `IResilienceService`.  |
 
 ## 6. Test plan (every `src/` file mapped; per-file 90% bar)
 
@@ -161,7 +160,6 @@ it per request), and only A lets several calls to one dependency share one break
 | `packages/resilience-plugin/test/unit/resilience-service.test.ts`            | `resilience-service.ts`                | §3.2 parity table; §3.4 hint cases; `policy(true options)` with and without defaults throws as `wrap` does; frozen result. `execute<T>(fn: ResilientCall<T>, signal?)`. |
 | `packages/resilience-plugin/test/integration/resilience-integration.test.ts` | `resilience-service.ts` via the plugin | §3.3 one breaker across calls with different arguments; separate policies separate; bulkhead shared; §3.6 negative test.                                                |
 | `packages/resilience-plugin/test/integration/cancellation.test.ts`           | `resilience-service.ts`                | §3.5 pre-aborted, mid-call, between retries, queued bulkhead — through `policy().execute`.                                                                              |
-| `packages/resilience-plugin/test/unit/barrel-exports.test.ts`                | `src/index.ts`                         | Type re-export, if added.                                                                                                                                               |
 | `packages/common/test/unit/index.test.ts`                                    | `common/src/index.ts`                  | `IResiliencePolicy` is exported (type-level).                                                                                                                           |
 
 ## 7. Verification gates
