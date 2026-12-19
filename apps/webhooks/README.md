@@ -53,8 +53,10 @@ h `Retry-After` cap, the 24 h rotation window and the failure limit that disable
 - `setu.config.ts` — the composition: the plugins, the receiver excluded from tenant resolution, the
   endpoint secrets as encrypted fields, and the routes' registration.
 - `src/modules/config.ts` — the `WEBHOOKS_*` section and the delivery constants.
-- `src/plugins/guarded-fetch.plugin.ts` — builds the ONE guarded fetch every delivery POSTs through,
-  from the configured trusted origins; refuses to start on a runtime without the factory.
+- `src/plugins/webhooks-fetch.plugin.ts` — builds the ONE guarded fetch every delivery POSTs
+  through, from the configured trusted origins; refuses to start on a runtime without the factory.
+  `setu.config.ts` registers it by hand, because tests pass it a fake `fetch`, so
+  `.setu-ts/check.json` silences `setu check`'s setu.E005 for this one file.
 - `src/modules/entities.ts` — the stored shapes: endpoint, delivery, receipt.
 - `src/modules/orders/orders.service.ts` — the business write and its integration event in one
   transaction, then `dispatch()`.

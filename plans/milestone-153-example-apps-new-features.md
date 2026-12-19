@@ -197,12 +197,15 @@ three clean twins now and the other five after the gaps are fixed.
   `@Idempotent` (`plugin/decorator-plugin.ts:1755`), and per-app state in route middleware
   (`decorators/pipeline.ts:36-47`). Building them now would mean a workaround in an example.
   `@OnJobEvent`, `@Delay` and `@Retryable` are shown when those twins land.
-- **`setu check` gate (maintainer, 2026-12-19, option A):** an agent starting from an example runs
-  `setu check` first, and no gate ran it over `apps/`; review found the twins and four changed
-  examples failing it while every gate passed. `test/apps-layout.test.ts` runs the CLI's
-  `setu check` in every example with a `setu.config.ts` and requires 0 errors and 0 warnings.
-  `SETU_CHECK_EXCEPTIONS` records `data-retention` and `webhooks`, which already fail on develop and
-  are fixed on their own `fix/` branch; an entry whose example passes fails the test.
+- **`setu check` gate (maintainer, 2026-12-19, options A then B):** an agent starting from an
+  example runs `setu check` first, and no gate ran it over `apps/`; review found the twins and four
+  changed examples failing it while every gate passed. `test/apps-layout.test.ts` runs the CLI's
+  `setu check` from source in every example with a `setu.config.ts`, requiring exit 0 with 0 errors
+  and 0 warnings; examples with nothing to check, and examples that silence a finding, are each
+  listed with a reason. `data-retention` and `webhooks`, which already failed on develop, are fixed
+  here (maintainer, option B): a `verifications.module.ts` and the generated plugin barrel in
+  `data-retention`; in `webhooks`, the plugin file renamed to its export and its hand registration
+  (tests pass a fake `fetch`) kept with a path-scoped setu.E005 silence.
 - **Why:** each new decorator appears where it reshapes the code, and the shared smoke proves
   parity.
 - **Test home:** §6.

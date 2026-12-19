@@ -395,32 +395,72 @@ const EXCEPTIONS: Readonly<Record<string, Partial<Record<RuleName, string>>>> = 
 };
 
 /**
- * Examples `setu check` still refuses, and why. An agent starting from an
- * example runs `setu check` first (its brief says so), so every example must
- * pass it. Each entry must still be needed: an entry whose example now passes
- * fails the test, so the list only shrinks.
+ * Examples `setu check` still refuses, with the finding ids it reports and why.
+ * An agent starting from an example runs `setu check` first (its brief says
+ * so), so every example must pass it. An entry whose example now passes fails
+ * the test, and so does one whose ids change, so the list only shrinks.
  */
-const SETU_CHECK_EXCEPTIONS: Readonly<Record<string, string>> = {
-  'data-retention':
-    'Fails on develop (E003, E006, E007 verifications.module.ts, E005 a hand-registered plugin); fixed on its own fix/ branch.',
+const SETU_CHECK_EXCEPTIONS: Readonly<
+  Record<string, { readonly ids: readonly string[]; readonly reason: string }>
+> = {};
+
+/**
+ * Examples that silence a `setu check` finding in `.setu-ts/check.json`, and
+ * why. A silence is an exception the CLI applies, so each one is listed here
+ * as well; an example that silences anything not listed fails the test.
+ */
+const SETU_CHECK_SILENCES: Readonly<Record<string, string>> = {
+  'durable-agent':
+    'setu.W006 for setu.config.ts: its DatabasePlugin is spread in from a support file, which setu check cannot see.',
   webhooks:
-    'Fails on develop (E003, E001 guarded-fetch.plugin.ts does not export GuardedFetchPlugin); fixed on its own fix/ branch.',
+    'setu.E005 for webhooks-fetch.plugin.ts: registered by hand, because tests pass it a fake fetch.',
 };
 
-/** The `setu check` summary counts, read from the CLI run in one example's folder. */
-async function setuCheck(
-  directory: string,
-): Promise<{ readonly errors: number; readonly warnings: number; readonly output: string }> {
-  const { stdout, stderr } = await run(process.execPath, [join(CLI, 'src/bin.ts'), 'check'], {
-    cwd: directory,
-    capture: 'file',
-    timeoutMs: 120_000,
-  });
+/**
+ * Examples with no CLI-owned seam, for which `setu check` reports "nothing to
+ * check": their pass proves nothing, so they are listed rather than counted.
+ */
+const NO_SEAM_EXAMPLES: Readonly<Record<string, string>> = {
+  'compiled-binary': 'A single-executable build of one route; no module or plugin barrel.',
+  minimal: 'One route composed by hand; no module or plugin barrel.',
+  'static-site': 'Static file serving only; no module or plugin barrel.',
+  'worker-pool': 'Worker tasks only; no module or plugin barrel.',
+};
+
+interface SetuCheckResult {
+  readonly code: number;
+  readonly errors: number;
+  readonly warnings: number;
+  readonly silenced: number;
+  /** The sorted, distinct finding ids, such as `setu.E003`. */
+  readonly ids: readonly string[];
+  readonly nothingToCheck: boolean;
+  readonly output: string;
+}
+
+/** Runs the CLI's `setu check` from source on one example folder. */
+async function setuCheck(directory: string): Promise<SetuCheckResult> {
+  const { code, stdout, stderr } = await run(
+    process.execPath,
+    ['--import', 'tsx', '--import', SOURCE_REGISTER, 'src/bin.ts', 'check', '--dir', directory],
+    { cwd: CLI, capture: 'file', timeoutMs: 60_000 },
+  );
   const output = `${stdout}${stderr}`;
-  const summary = /setu check: (\d+) error\(s\), (\d+) warning\(s\)/.exec(output);
+  const summary = /setu check: (\d+) error\(s\), (\d+) warning\(s\), (\d+) silenced/.exec(output);
   if (summary === null)
-    throw new Error(`setu check printed no summary in ${directory}:\n${output}`);
-  return { errors: Number(summary[1]), warnings: Number(summary[2]), output };
+    throw new Error(`setu check printed no summary for ${directory}:\n${output}`);
+  const ids = [
+    ...new Set([...output.matchAll(/^(?:error|warning) (setu\.[EW]\d+)/gm)].map((m) => m[1] ?? '')),
+  ].sort();
+  return {
+    code,
+    errors: Number(summary[1]),
+    warnings: Number(summary[2]),
+    silenced: Number(summary[3]),
+    ids,
+    nothingToCheck: output.includes('nothing to check'),
+    output,
+  };
 }
 
 // ---------------------------------------------------------------------- tests
@@ -518,6 +558,9 @@ describe('example applications follow the generated layout', () => {
   it('every example passes setu check, or is excepted with a reason', async () => {
     for (const name of Object.keys(SETU_CHECK_EXCEPTIONS)) expect(apps.has(name), name).toBe(true);
     const violations: string[] = [];
+    const noSeams: string[] = [];
+    const silencing: string[] = [];
+    let checked = 0;
     for (const [name, app] of apps) {
       // Only a project with a composition file is something `setu check` reads.
       if (!app.has(layout.configFile)) continue;
@@ -526,17 +569,32 @@ describe('example applications follow the generated layout', () => {
       const directory =
         member === undefined ? join(APPS, name) : join(APPS, container ?? '', 'apps', member);
       const result = await setuCheck(directory);
-      const clean = result.errors === 0 && result.warnings === 0;
+      if (result.silenced > 0) silencing.push(name);
+      if (result.nothingToCheck) {
+        noSeams.push(name);
+        continue;
+      }
+      checked += 1;
+      const clean = result.code === 0 && result.errors === 0 && result.warnings === 0;
       const exception = SETU_CHECK_EXCEPTIONS[name];
-      if (exception === undefined && !clean) {
-        violations.push(
-          `apps/${name}: setu check reported ${result.errors} error(s), ${result.warnings} warning(s):\n${result.output}`,
-        );
-      } else if (exception !== undefined && clean) {
+      if (exception === undefined) {
+        if (!clean)
+          violations.push(
+            `apps/${name}: setu check failed (exit ${result.code}):\n${result.output}`,
+          );
+      } else if (clean) {
         violations.push(`apps/${name}: the setu check exception is no longer needed; remove it`);
+      } else if (result.ids.join(',') !== [...exception.ids].sort().join(',')) {
+        violations.push(
+          `apps/${name}: setu check now reports ${result.ids.join(', ')}, not the excepted ${exception.ids.join(', ')}`,
+        );
       }
     }
     expect(violations).toEqual([]);
+    expect(noSeams.sort()).toEqual(Object.keys(NO_SEAM_EXAMPLES).sort());
+    expect(silencing.sort()).toEqual(Object.keys(SETU_CHECK_SILENCES).sort());
+    // The examples with a seam to check, so this test cannot pass having read none.
+    expect(checked).toBeGreaterThanOrEqual(20);
   }, 300_000);
 
   for (const rule of Object.keys(RULES) as RuleName[]) {

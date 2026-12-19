@@ -21,8 +21,8 @@ import { SchedulerPlugin } from '@setu-ts/scheduler-plugin';
 import { DecoratorPlugin } from '@setu-ts/decorator-plugin';
 import { errorHandler } from '@setu-ts/exceptions';
 import { databaseAuditClient } from './src/audit-db-client.ts';
-import { SerializableCheckPlugin } from './src/plugins/serializable-check.plugin.ts';
-import { registerModules } from './src/modules/index.ts';
+import { GENERATED_PLUGINS } from './src/plugins/index.ts';
+import { MODULES, registerModules } from './src/modules/index.ts';
 import { RETENTION_CONFIG } from './src/modules/verifications/verifications.retention.ts';
 import { VerificationsRetentionJob } from './src/modules/verifications/verifications.job.ts';
 
@@ -83,10 +83,11 @@ export function createApp(
       // shared lock so only one of them purges each night:
       //   SchedulerPlugin({ distributedLock: { enabled: true, storage: 'redis', url } })
       SchedulerPlugin(),
-      // Refuses to start unless the database runs serializable transactions,
-      // which every hold change and purge claim use (see the README).
-      SerializableCheckPlugin(),
-      DecoratorPlugin({ ingress: [VerificationsRetentionJob] }),
+      // The generated plugins: the serializable check in src/plugins/ refuses to start unless the
+      // database runs serializable transactions, which every hold change and
+      // purge claim use (see the README).
+      ...GENERATED_PLUGINS,
+      DecoratorPlugin({ modules: [...MODULES], ingress: [VerificationsRetentionJob] }),
       ...(devtool?.plugins ?? []),
     ],
     ...(devtool?.diagnostics !== undefined ? { diagnostics: devtool.diagnostics } : {}),

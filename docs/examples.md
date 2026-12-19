@@ -713,7 +713,7 @@ pnpm --dir apps/webhooks run smoke
   re-add, the fan-out, redelivery and the retention sweep.
 - [`deliveries.wiring.ts`](../apps/webhooks/src/modules/deliveries/deliveries.wiring.ts) — the
   plugin wiring: the inbox subscription, the queue processor and the hourly scheduler job.
-- [`guarded-fetch.plugin.ts`](../apps/webhooks/src/plugins/guarded-fetch.plugin.ts) — the ONE
+- [`webhooks-fetch.plugin.ts`](../apps/webhooks/src/plugins/webhooks-fetch.plugin.ts) — the ONE
   guarded fetch, built at startup; refuses to start on a runtime without the factory.
 - [`receiver.service.ts`](../apps/webhooks/src/modules/receiver/receiver.service.ts) — verification
   over the exact bytes and `webhook-id` de-duplication.
