@@ -590,7 +590,8 @@ whose permissions they do not hold — on invites, role changes, removals and cu
 Owner rules ride on top: only an owner grants `owner`, the last owner cannot leave or be demoted,
 and every write to a grant, an invitation or a custom-role row runs through a workspace-`version`
 fence that re-reads what the decision rests on and answers `409` to the loser of a race. Every rule
-is a file under `src/modules/` the developer owns, and the README maps each rule to its function.
+is a file under `src/` (`modules/`, `shared/access/`, `audit/`) the developer owns, and the README
+maps each rule to its function.
 
 ```bash
 pnpm --dir apps/teams run smoke

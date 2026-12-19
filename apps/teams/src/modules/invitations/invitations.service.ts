@@ -23,7 +23,7 @@
  *
  * The token never appears in an API response or a problem detail. Its ONE
  * log appearance is the delivery itself: this example runs the `'log'` mail
- * provider (which prints the envelope only), so the module logs the mailed
+ * provider (which prints the envelope only), so `main.ts` logs the mailed
  * link as the letter's body — nothing else ever logs the token.
  *
  * @module

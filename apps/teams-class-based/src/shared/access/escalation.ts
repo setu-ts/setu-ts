@@ -239,8 +239,8 @@ export class EscalationService {
    * must still exist, its permissions must still cover every permission the
    * operation requires (the role being granted, the target's current role, a
    * custom role's old and new definition), and an owner-only operation
-   * requires the re-read role to be `owner`. Refuses `403` with the same
-   * message shapes the pre-fence checks answer.
+   * requires the re-read role to be `owner`. Refuses `403` naming the lost role or
+   * permissions (an owner-only operation answers as the pre-fence check does).
    *
    * @param db - The database service
    * @param grants - The grant row helpers (the unit-of-work grant read)

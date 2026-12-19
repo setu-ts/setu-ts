@@ -102,8 +102,8 @@ describe('the audit trail', () => {
       body: { permissions: ['billing:manage'] },
     });
     assert.equal(refused.statusCode, 403);
-    // More refusal rows than the view shows, all newer than the change: any
-    // member can cause refusals in any number.
+    // More refusal rows than the view shows, all newer than the change: an
+    // admin can cause refusals in any number.
     const runtime = box.app.services.get(CAPABILITIES.RUNTIME);
     const audit = box.db.getRepository<Record<string, unknown>>(AUDIT_TABLE);
     const now = runtime.now();
@@ -147,7 +147,7 @@ describe('the audit trail', () => {
     );
   });
 
-  it('orders by a timestamp the driver returns as a string', async () => {
+  it('orders by a timestamp the driver returns as a string or a bigint', async () => {
     // A `bigint` column comes back as a bigint or a string on some drivers;
     // the merged view still sorts it as a number.
     const runtime = box.app.services.get(CAPABILITIES.RUNTIME);
@@ -171,6 +171,26 @@ describe('the audit trail', () => {
     const entries = trail.json<Array<Record<string, unknown>>>();
     assert.equal(entries[0]?.['resourceId'], 'acme:refusal-string-stamp');
     assert.equal(typeof entries[0]?.['timestamp'], 'number');
+    // …and one returned as a bigint.
+    await box.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).create({
+      id: runtime.uuid(),
+      timestamp: BigInt(runtime.now() + 6_000),
+      action: 'role-create',
+      resource: 'workspace',
+      resource_id: 'acme:refusal-bigint-stamp',
+      user_id: 'admin-1',
+      result: 'failure',
+      before: null,
+      after: null,
+      metadata: JSON.stringify({ workspace: TENANT, reason: 'escalation' }),
+    });
+    const again = await call(box, 'GET', '/audit', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+    });
+    const bigintEntries = again.json<Array<Record<string, unknown>>>();
+    assert.equal(bigintEntries[0]?.['resourceId'], 'acme:refusal-bigint-stamp');
+    assert.equal(typeof bigintEntries[0]?.['timestamp'], 'number');
     const stamps = entries.map((entry) => Number(entry['timestamp']));
     assert.deepEqual(
       stamps,
@@ -276,8 +296,8 @@ describe('the audit trail', () => {
     assert.ok(before.json<Array<unknown>>().length > 0);
 
     // More than the scan bound of rows per neighbour, ALL newer than every
-    // first-workspace row (which earlier tests seeded at their own now +
-    // 2 000): without the per-workspace window in the query they push this
+    // first-workspace row (which earlier tests seeded at most at their own
+    // now + 6 000): without the per-workspace window in the query they push this
     // workspace's view out entirely. Seeding the rows directly is what real
     // writes would record, deterministic where HTTP round-trips are not.
     const now = runtime.now();

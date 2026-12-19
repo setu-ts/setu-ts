@@ -5,8 +5,9 @@ framework feature. Scoped RBAC decides what a principal **holds** — "does this
 permission in this tenant" (see [Scoped Roles](./authorization.md#scoped-roles)); who may change a
 grant is a business rule, and business rules live in the application. This page walks one complete
 recipe, the [`teams`](../apps/teams) example. **Every rule below is application code you own and can
-change** — a file under `apps/teams/src/modules/` you can read, change or delete without touching a
-package; the class-based twin [`teams-class-based`](../apps/teams-class-based) behaves identically.
+change** — a file under `apps/teams/src/` (`modules/`, `shared/access/`, `audit/`) you can read,
+change or delete without touching a package; the class-based twin
+[`teams-class-based`](../apps/teams-class-based) behaves identically.
 
 ## The model
 
@@ -22,7 +23,9 @@ Five entities carry the whole feature:
 - `Invitation` — `email`, `role`, `status` (`pending`, `accepted` or `revoked`), `invitedBy`,
   `expiresAt`.
 - `User` — the signed-in principal's row, holding the stored email accept compares the invited
-  address against. There is no sign-up route; `main.ts` seeds three demo users on first start.
+  address against. The rule is only as strong as that email: it must be an address the user has
+  proved they control (this example seeds it; a real app verifies it at sign-up). There is no
+  sign-up route; `main.ts` seeds three demo users on first start.
 - `Workspace` — the row behind the concurrency fence below; `version` is what it checks.
 
 Both database sources only **read**; every row is written by the example's own services, and nothing
@@ -122,10 +125,11 @@ handler makes — so the checks outside the fence answer from a snapshot taken e
 is invisible to them. `assertActorStillAuthorised`, inside the fence, re-reads the actor's grant
 through the transaction's unit of work and decides from what the rows hold at commit time: the role
 must still exist, its permissions must still cover everything the operation requires, and an
-owner-only operation requires the re-read role to be `owner` (`403`, the same message shapes). In
-this composition the grant table is the only grant source, so the re-read sees every writer; a
-developer adding another grant source (a directory, a claims mapper) must extend the in-fence check
-to cover it.
+owner-only operation requires the re-read role to be `owner` (`403`, naming the lost role or
+permissions; the owner-only refusal answers as the check outside the fence does). In this
+composition the grant table is the only grant source, so the re-read sees every writer; a developer
+adding another grant source (a directory, a claims mapper) must extend the in-fence check to cover
+it.
 
 ## Invitations
 
@@ -235,12 +239,16 @@ no entry. `GET /audit` is owner-only (`requireScopedRole('owner')`, the same rol
 reasoning as above) and reads the trail back, bounded and PER WORKSPACE: every watched row's id
 carries its workspace prefix, so the view scans THIS workspace's changes and its refusal entries
 SEPARATELY — the most recent 1 000 rows of each — and returns at most 200 of each, merged newest
-first. Any member can cause refusals in any number, so a shared window would let a flood of refused
-requests push a real change out of the owner's view; separate windows keep the changes. Another
-workspace's rows never enter either scan. The view shows the most recent entries only; the trail
-keeps everything. The `[workspace:, workspace;)` id window relies on CODE-POINT ordering, so on a
-real database the column carrying the ids MUST use a binary collation — `COLLATE "C"` in PostgreSQL,
-a `_bin` collation in MySQL — because a locale collation would order text differently and make the
+first. An admin, a custom role holding a manage or invite permission, or a pending invitation's
+holder can cause refusals in any number, so a shared window would let a flood of refused requests
+push a real change out of the owner's view; separate windows keep the changes. Another workspace's
+rows never enter either scan. The view shows the most recent entries only — an admin's own permitted
+writes can still push an older change out of it — and does not page; the trail keeps everything.
+Older entries are read from the audit table directly (this workspace's id window and a timestamp
+range), or the developer adds paging to `listAuditEntries`, for example a `before` cursor applied to
+both scans. The `[workspace:, workspace;)` id window relies on CODE-POINT ordering, so on a real
+database the column carrying the ids MUST use a binary collation — `COLLATE "C"` in PostgreSQL, a
+`_bin` collation in MySQL — because a locale collation would order text differently and make the
 range empty (the view would answer `[]`); nothing leaks either way, since the rows are also filtered
 to the workspace after the scan.
 
@@ -289,7 +297,7 @@ Every rule above is a choice, and the file that makes it is yours:
 - Add a permission or role, or reshape the inheritance — `apps/teams/src/modules/catalogue.ts`
   (`TEAMS_PERMISSIONS`, `CATALOGUE_ROLES`); both the plugin and the escalation check read it, so a
   guard can never name a role the check does not know.
-- Let admins promote each other but keep `owner` grants owner-only —
+- Change who may grant or take away `owner` (owners only, today) —
   `apps/teams/src/modules/members/members.service.ts`, in `changeMemberRole`, where the
   `assertOwner` call sits.
 - Accept from any address, not just the invited one —

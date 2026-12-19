@@ -36,13 +36,14 @@ const WATCHED_ENTITIES: readonly string[] = ['RoleGrant', 'TenantRole', 'Invitat
 const REFUSAL_RESOURCE = 'workspace';
 
 /**
- * How many of the trail's most recent rows of ONE workspace a listing scans,
- * newest first. A workspace with more rows than this still serves the route;
- * only its changes older than the window are not shown.
+ * How many of the trail's most recent rows of ONE workspace a listing scans
+ * PER KIND (changes, refusals), newest first. A workspace with more rows than
+ * this still serves the route; only its entries older than the window are not
+ * shown.
  */
 export const AUDIT_SCAN_LIMIT = 1_000;
 
-/** How many entries one listing may return, newest first. */
+/** How many entries one listing returns PER KIND (changes, refusals), newest first. */
 export const AUDIT_VIEW_LIMIT = 200;
 
 /** One recorded change as the route returns it. */
@@ -214,7 +215,8 @@ function toEntries(rows: readonly Record<string, unknown>[], tenantId: string): 
  * scanned SEPARATELY — the most recent {@linkcode AUDIT_SCAN_LIMIT} watched-entity
  * rows and, apart, the most recent {@linkcode AUDIT_SCAN_LIMIT} refusal rows of
  * THIS workspace — and the view carries at most {@linkcode AUDIT_VIEW_LIMIT} of
- * each, so refused requests, which anyone with access can cause in any number,
+ * each, so refused requests — which an admin, a custom role holding a manage or
+ * invite permission, or a pending invitation's holder can cause in any number —
  * never push a recorded change out of the view. Anything older than its
  * window is kept by the trail but not shown here, and another workspace's
  * rows never enter either scan.
