@@ -36,6 +36,9 @@ npm start                                      # serves until stopped
 setu new my-app --example rest-api --dry-run
 ```
 
+`accounts` needs `npm run setup` once before `npm start`, to create its sealed credentials file and
+keys; its smoke seals its own and needs no setup.
+
 This downloads the example from GitHub at `v<CLI version>`, rewrites workspace dependencies to the
 CLI's framework range, and writes a standalone Node project. All downloads finish before writing; a
 failed download leaves the target untouched and names a template alternative. Dry-run lists the

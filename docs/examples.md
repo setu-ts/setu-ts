@@ -15,6 +15,9 @@ npm run smoke   # the example's own proof; exits when done
 npm start       # serves until stopped
 ```
 
+`accounts` needs `npm run setup` once before `npm start`, to create its sealed credentials file and
+keys; its smoke seals its own and needs no setup.
+
 <!-- version:history -->
 
 `--example` creates a standalone Node project, fetching the example from the GitHub release tag
@@ -299,13 +302,13 @@ authentication event into the memory database, each row signed with an HMAC-SHA-
 suppression-list interceptor cancels mail to a listed address before it reaches the provider, and a
 small plugin logs the `sending`/`sent`/`cancelled` lifecycle from `CAPABILITIES.MAIL_EVENTS`.
 
-`npm run setup` runs once before the first start: it seals the demo credentials into
-`config/credentials.json` and writes the keys into `.env` (gitignored) — the JWT, signing and
-session secrets come from the sealed file through `SETU_CREDENTIALS_KEY`, and the audit key is
-`AUDIT_INTEGRITY_KEY` in `.env`. The sealed file is encrypted, so a downloaded project may commit
-it; only the `.env` keys must stay out of git. The mailed links point at `APP_URL`;
-`GET /verify-email?token=…` and `GET /reset-password?token=…` are the pages they open. The log
-provider records only from/to/subject, so no console ever shows a link.
+The `setup` script (`npm run setup` in a downloaded project) runs once before the first start: it
+seals the demo credentials into `config/credentials.json` and writes the keys into `.env`
+(gitignored) — the JWT, signing and session secrets come from the sealed file through
+`SETU_CREDENTIALS_KEY`, and the audit key is `AUDIT_INTEGRITY_KEY` in `.env`. The sealed file is
+encrypted, so a downloaded project may commit it; only the `.env` keys must stay out of git. The
+mailed links point at `APP_URL`; `GET /verify-email?token=…` and `GET /reset-password?token=…` are
+the pages they open. The log provider records only from/to/subject, so no console ever shows a link.
 
 ```bash
 pnpm --dir apps/accounts run setup   # once: seals config/credentials.json and writes the keys to .env
