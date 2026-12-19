@@ -108,7 +108,8 @@ export function refusalOf(error: unknown): string | undefined {
  * @param reason - The refusal reason, when the catch names it itself (the
  *   pre-fence checks: `'escalation'`, `'owner-rule'`); omitted for fence
  *   catches, which read the error's own token
- * @param role - The role the refusal is about, when one is named
+ * @param role - The role the operation is about; a role the error itself
+ *   names (`'owner'` on the owner-rule and last-owner refusals) wins over it
  */
 export async function recordIfRefusal(
   refuse: (reason: string, role?: string) => Promise<void>,
@@ -118,10 +119,11 @@ export async function recordIfRefusal(
 ): Promise<void> {
   const refusal = refusalOf(error);
   if (refusal === undefined) return;
-  // When the caller names no role, the role the error names: the owner-rule
-  // and last-owner refusals carry the role they are about (`'owner'`). The
-  // authority refusals carry the actor's own role as `actorRole`, never as
-  // `role`, so it is not recorded as the role the operation was about.
+  // The role the error names wins: the owner-rule and last-owner refusals
+  // are about `'owner'` whatever the operation targeted. Otherwise the role
+  // the caller names, the one the operation is about. The authority
+  // refusals carry the actor's own role as `actorRole`, never as `role`, so
+  // it is never recorded as the role the operation was about.
   const named = error instanceof HttpError ? error.details?.['role'] : undefined;
-  await refuse(reason ?? refusal, role ?? (typeof named === 'string' ? named : undefined));
+  await refuse(reason ?? refusal, typeof named === 'string' ? named : role);
 }

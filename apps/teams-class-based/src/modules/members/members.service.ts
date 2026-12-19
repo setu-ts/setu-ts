@@ -263,7 +263,7 @@ export class MembersService {
       // Stale-state 409s (version moved, rows drifted) and the in-fence
       // authority 403 carry their refusal in `details.refusal`; each is
       // recorded here as its own write, outside the rolled-back fence.
-      await recordIfRefusal(refuse, error);
+      await recordIfRefusal(refuse, error, undefined, body.role);
       throw error;
     }
   }
@@ -382,7 +382,7 @@ export class MembersService {
         await this.grants.revokePendingInvitationsSentBy(unitOfWork, tenantId, targetUserId);
       });
     } catch (error) {
-      await recordIfRefusal(refuse, error);
+      await recordIfRefusal(refuse, error, undefined, grant.role);
       throw error;
     }
   }
@@ -453,7 +453,7 @@ export class MembersService {
         await this.grants.revokePendingInvitationsSentBy(unitOfWork, tenantId, userId);
       });
     } catch (error) {
-      await recordIfRefusal(refuse, error);
+      await recordIfRefusal(refuse, error, undefined, grant.role);
       throw error;
     }
     return { left: true };

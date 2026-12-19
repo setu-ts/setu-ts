@@ -24,14 +24,15 @@ and `DecoratorPlugin({ modules })`:
   default, so a revoked grant stops working on the next request.
 - `MailPlugin({ provider: 'log' })` — the invitation link is mailed as text. Tests and the smoke
   pass an interceptor through `createApp(options)` to capture the link without a mailbox.
-- `AuditPlugin({ storage: 'database', record: { dataChanges: …, before: true, attribute }, integrity: { keys } })`
+- `AuditPlugin({ storage: 'database', record: { dataChanges: { entities: …, before: true, attribute } }, integrity: { keys } })`
   — every write to a grant, a custom-role row or an invitation is recorded with its before state,
   inside the write's own transaction, **attributed to its actor** (`attribute` — the signed-in
-  principal plus `metadata.workspace`/`requestId`; the framework records no `userId` on its own, so
-  this is an application choice). Every 403/409 a service refuses with inside a workspace
-  (escalation, owner rules, an address-mismatched accept, and each named refusal inside the fence:
-  authority, last owner, duplicate invitation, existing member, invitation not pending, role taken
-  or in use, stale state) writes ONE `result: 'failure'` entry **as its own write**
+  principal plus `metadata.workspace` (none on the `POST /workspaces` bootstrap) and `requestId`;
+  the framework records no `userId` on its own, so this is an application choice). Every 403/409 a
+  service refuses with inside a workspace (escalation, owner rules, an address-mismatched accept,
+  and each named refusal inside the fence: authority, last owner, duplicate invitation, existing
+  member, invitation not pending, role taken or in use, stale state) writes ONE `result: 'failure'`
+  entry (its `role` is the role the operation was about, never the actor's own) **as its own write**
   (`src/shared/access/refusals.ts`), so a rolled-back change still leaves the refusal; a failure to
   write it never changes the response, and a failure that is NOT a refusal — a database outage, a
   bug — propagates unchanged and leaves no entry. Every entry is HMAC-stamped with `TEAMS_AUDIT_KEY`
@@ -39,10 +40,10 @@ and `DecoratorPlugin({ modules })`:
   any config validation); `verifyAuditEntries` detects edited or forged rows — not deleted ones
   (append-only storage for that). `GET /audit` (owner-only) reads the trail back. The scan is per
   workspace: every watched row's id carries its workspace prefix, so the view scans the most recent
-  1 000 rows of THIS workspace's watched entities and shows at most 200, newest first — the most
-  recent changes of this workspace only, and another workspace's writes never enter the scan; the
-  trail itself keeps everything. The `[workspace:, workspace;)` id window relies on code-point
-  ordering, so on a real database the column carrying the ids MUST use a binary collation
+  1 000 rows of THIS workspace's watched entities and refusal entries and shows at most 200, newest
+  first — the most recent changes of this workspace only, and another workspace's writes never enter
+  the scan; the trail itself keeps everything. The `[workspace:, workspace;)` id window relies on
+  code-point ordering, so on a real database the column carrying the ids MUST use a binary collation
   (`COLLATE "C"` in PostgreSQL, a `_bin` collation in MySQL) — a locale collation would make the
   range empty (nothing leaks either way; the rows are also filtered to the workspace after the
   scan). All of the audit behaviour — attribution fields, refusal recording, the signing key — lives

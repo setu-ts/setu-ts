@@ -17,7 +17,7 @@ import {
   TENANT,
 } from './support/app.ts';
 import type { Harness } from './support/app.ts';
-import { ROLE_GRANTS_ENTITY, TENANT_ROLES_ENTITY } from '../src/modules/entities.ts';
+import { AUDIT_TABLE, ROLE_GRANTS_ENTITY, TENANT_ROLES_ENTITY } from '../src/modules/entities.ts';
 import type { RoleGrant, TenantRole } from '../src/modules/entities.ts';
 
 describe('custom roles', () => {
@@ -50,6 +50,15 @@ describe('custom roles', () => {
   after(async () => {
     await box.app.stop();
   });
+
+  /** The newest failure entry for an action, its metadata parsed. */
+  async function lastRefusal(action: string): Promise<Record<string, unknown> | undefined> {
+    const rows = (
+      await box.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).findAll()
+    ).filter((row) => row['result'] === 'failure' && row['action'] === action);
+    const last = rows.at(-1);
+    return last === undefined ? undefined : JSON.parse(String(last['metadata']));
+  }
 
   it('creates a role, assigns it, and its permission takes effect', async () => {
     const created = await call(box, 'POST', '/roles/reader', {
@@ -91,6 +100,9 @@ describe('custom roles', () => {
       headers: bearer(ownerToken),
     });
     assert.equal(whileAssigned.statusCode, 409);
+    const inUse = await lastRefusal('role-delete');
+    assert.equal(inUse?.['reason'], 'role-in-use');
+    assert.equal(inUse?.['role'], 'reader');
 
     const removed = await call(box, 'DELETE', '/members/reader-1', {
       tenant: TENANT,
@@ -277,6 +289,11 @@ describe('custom roles', () => {
       body: { permissions: ['members:manage'] },
     });
     assert.equal(edited.statusCode, 403);
+    // The in-fence authority refusal names the role being edited, never the
+    // demoted caller's own role.
+    const refused = await lastRefusal('role-edit');
+    assert.equal(refused?.['reason'], 'authority');
+    assert.equal(refused?.['role'], 'notetaker');
     const rows = await box.db
       .getRepository<TenantRole>(TENANT_ROLES_ENTITY)
       .findAll({ where: { scopeId: TENANT, role: 'notetaker' } });

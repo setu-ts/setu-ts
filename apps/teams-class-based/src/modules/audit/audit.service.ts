@@ -11,7 +11,8 @@
  * its workspace prefix (`scopedRowId`), and the recorded `resource_id`
  * column sorts into the `[workspace:, workspace;)` window — no other
  * workspace's ids can land inside it. One listing scans at most the most
- * recent {@linkcode AUDIT_SCAN_LIMIT} rows of the watched entities for THIS
+ * recent {@linkcode AUDIT_SCAN_LIMIT} rows of the watched entities and the
+ * refusal entries for THIS
  * workspace (newest first) and returns at most {@linkcode AUDIT_VIEW_LIMIT}
  * of them. The view shows the most recent changes of THIS workspace only: a
  * change older than the scan window (pushed out by

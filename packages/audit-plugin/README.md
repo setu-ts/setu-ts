@@ -212,17 +212,18 @@ are the publisher), and a storage with `appendIn`. Only `storage: 'database'` ha
 `record` on `memory`, `log` or `file` refuses.
 
 Every recorded entry is
-`{ action: operation, resource: entity, resourceId, before, after, result: 'success' }`, written
-through the service's own logging path — redaction and integrity apply exactly as for `log()` — with
-the event's scope, so the audit row commits or rolls back with the change it records: no change
-without its audit row, and a storage failure rolls the change back with it. `resourceId` is the
-event's key when the write carried one — a string or number stringifies, a composite key becomes its
-canonical sorted-key JSON, an absent key is omitted — `before` when the event carries one, and
-`after` on every write but `delete`, which carries none. An entity with field encryption arrives
-masked: every encrypted field present in `before` or `after` is the fixed string `'[encrypted]'`, so
-the trail never stores its plaintext while the write's own return value keeps it. `before: true`
-costs one extra read per watched update and delete, never on `create` — the same read the
-data-change hooks make for their subscribers.
+`{ action: operation, resource: entity, resourceId, before, after, result: 'success' }`, plus the
+`userId` and `metadata` an `attribute` hook returns (see "Attributing changes"), written through the
+service's own logging path — redaction and integrity apply exactly as for `log()` — with the event's
+scope, so the audit row commits or rolls back with the change it records: no change without its
+audit row, and a storage failure rolls the change back with it. `resourceId` is the event's key when
+the write carried one — a string or number stringifies, a composite key becomes its canonical
+sorted-key JSON, an absent key is omitted — `before` when the event carries one, and `after` on
+every write but `delete`, which carries none. An entity with field encryption arrives masked: every
+encrypted field present in `before` or `after` is the fixed string `'[encrypted]'`, so the trail
+never stores its plaintext while the write's own return value keeps it. `before: true` costs one
+extra read per watched update and delete, never on `create` — the same read the data-change hooks
+make for their subscribers.
 
 Per-tenant database services are recorded too, but only under the DEFAULT `connection`: the tenant
 data store builds them with the default instance's data-change registry, so their writes emit
