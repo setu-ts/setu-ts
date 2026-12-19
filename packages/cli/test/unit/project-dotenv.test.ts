@@ -267,6 +267,29 @@ describe('dotenv selection', () => {
     expect(err.lines).toEqual([]);
   });
 
+  it('skips a looping dotenv link with one line instead of stopping the command', async () => {
+    // `.env -> .env` fails `realPath` with ELOOP before the bounded reader is
+    // reached. That is a symbolic link the loader refuses, so the file is
+    // named once and skipped, exactly as the reader's own link refusal is.
+    const fs = createFakeFs({ ...NODE_PROJECT, [CONFIG]: CONFIG_ABSENT, ...DOTENV_FILES });
+    const realPath = fs.realPath!.bind(fs);
+    fs.realPath = (path: string) =>
+      path === '/app/.env'
+        ? Promise.reject(
+            Object.assign(new Error('ELOOP: too many symbolic links encountered, realpath'), {
+              code: 'ELOOP',
+            }),
+          )
+        : realPath(path);
+    const err = createRecorder();
+    const env: Record<string, string | undefined> = {};
+    await loadProjectDotenv({ fs, error: err.sink, env }, '/app', undefined);
+    expect(err.lines).toHaveLength(1);
+    expect(err.lines[0]).toContain('/app/.env');
+    expect(err.lines[0]).not.toContain('ELOOP');
+    expect(Object.keys(env)).toEqual([]);
+  });
+
   it('keeps a set key, lets the first file win, and adds a key only the second file has', async () => {
     // The shell set SHARED before either file was read.
     const { env } = await runCase(

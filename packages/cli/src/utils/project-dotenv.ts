@@ -204,8 +204,14 @@ export async function loadProjectDotenv(
       // propagates, as every other filesystem failure does. The bounded
       // reader's own refusals also carry an errno `cause` (ELOOP behind the
       // link refusal), but those are plain errors, not containment refusals —
-      // they stay that file's skip, one line naming it.
-      if (cause instanceof PathEscapesProjectError && isFileSystemFailure(cause.cause)) {
+      // they stay that file's skip, one line naming it. A looping link fails
+      // `realPath` with ELOOP before the reader is reached; it is the same
+      // link refusal the reader gives, so it stays a skip too.
+      if (
+        cause instanceof PathEscapesProjectError &&
+        isFileSystemFailure(cause.cause) &&
+        !(cause.cause instanceof Error && 'code' in cause.cause && cause.cause.code === 'ELOOP')
+      ) {
         throw cause.cause;
       }
       if (isFileSystemFailure(cause)) throw cause;

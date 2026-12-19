@@ -153,12 +153,13 @@ class UpdatesGateway {
 methods always fail startup. On a gateway class, class-level HTTP authorization is accepted only
 when the class is listed in `controllers`, has HTTP routes and handshake guards; a gRPC class is
 refused. Class-level `@UseGuards` and `@UseMiddleware` are refused on a gateway class — the
-declaration would guard the HTTP routes only, never the handshake, so put `@UseGuards` on each HTTP
-route method instead — and on a gRPC class. On a class listed in `controllers` with HTTP routes
-whose ingress is queue, scheduler, event, messaging or CQRS they are accepted. A listed class with
-no HTTP routes is refused too: the declaration would guard nothing. For an inherited declaration,
-the declaring class is the one that must be listed with HTTP routes. An accepted class-level
-declaration guards the HTTP routes only; the handshake is guarded by `@Gateway(path, { guards })`.
+declaration would guard the HTTP routes only, never the handshake, so put the same decorator on each
+HTTP route method instead and guard the upgrade with `@Gateway(path, { guards })` — and on a gRPC
+class. On a class listed in `controllers` with HTTP routes whose ingress is queue, scheduler, event,
+messaging or CQRS they are accepted. A listed class with no HTTP routes is refused too: the
+declaration would guard nothing. For an inherited declaration, the declaring class is the one that
+must be listed with HTTP routes. An accepted class-level declaration guards the HTTP routes only;
+the handshake is guarded by `@Gateway(path, { guards })`.
 
 Register the provider plugins that a class uses (`QueuePlugin`, `SchedulerPlugin`, `EventsPlugin`,
 `MessagingPlugin`, `WebSocketPlugin`, or `CqrsPlugin`) alongside the decorator plugin:
