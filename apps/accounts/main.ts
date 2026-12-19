@@ -13,13 +13,7 @@ const runtime = createRuntimeServices();
 
 // Report startup failures without dumping error properties that may carry secrets.
 async function boot() {
-  // Read where the app would too: the environment, loaded from .env by the
-  // start script. Passed explicitly so the key's source is visible here.
-  const auditIntegrityKey = runtime.env['AUDIT_INTEGRITY_KEY'];
-  const app = await createApp(
-    undefined,
-    auditIntegrityKey === undefined ? {} : { auditIntegrityKey },
-  );
+  const app = createApp();
 
   // Install before start() so a signal can cancel startup.
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
@@ -60,7 +54,7 @@ const startup = boot().catch((error: unknown) => {
         'that holds SETU_CREDENTIALS_KEY. If the file already exists, it cannot ' +
         'be opened without its key: restore SETU_CREDENTIALS_KEY in .env, or ' +
         'delete config/credentials.json, remove the SETU_CREDENTIALS_KEY line ' +
-        'from .env (keep AUDIT_INTEGRITY_KEY) and run setup again.',
+        'from .env and run setup again.',
     );
   }
   return runtime.exit(1);

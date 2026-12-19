@@ -33,12 +33,7 @@ import {
   MailEventsLoggingPlugin,
   suppressionInterceptor,
 } from './src/mail/suppression.interceptor.ts';
-import {
-  AUDIT_INTEGRITY_KEYS,
-  AUDIT_KEY_ID,
-  AUDIT_TABLE,
-  auditIntegrityKeys,
-} from './src/audit/verify.ts';
+import { AUDIT_INTEGRITY, AUDIT_TABLE } from './src/audit/verify.ts';
 import { databaseAuditClient } from './src/audit/client.ts';
 import { registerModules } from './src/modules/index.ts';
 
@@ -51,31 +46,8 @@ const DEFAULT_APP_URL = 'http://localhost:3000';
 /** The remember-me lifetime: 30 days, in seconds. */
 const REMEMBER_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
 
-/** The shortest audit integrity key `AuditPlugin` accepts, in UTF-8 bytes. */
-const MIN_AUDIT_KEY_BYTES = 32;
-
 /** Default bound on the password routes: ten requests a minute per user or client address. */
 const DEFAULT_RATE_LIMIT = { max: 10, windowMs: 60_000 } as const;
-
-/**
- * The audit key from the option or the environment.
- *
- * @param option - The key an embedding caller passed
- * @param env - `AUDIT_INTEGRITY_KEY` from the runtime environment
- * @returns The key
- * @throws {Error} When it is missing or shorter than the 32 bytes the audit
- *   plugin requires
- */
-function resolveAuditKey(option: string | undefined, env: string | undefined): string {
-  const key = option ?? env;
-  if (key === undefined || new TextEncoder().encode(key).byteLength < MIN_AUDIT_KEY_BYTES) {
-    throw new Error(
-      'AUDIT_INTEGRITY_KEY is missing or shorter than 32 bytes, so the audit trail ' +
-        'cannot be signed. Run `npm run setup` to write one to .env, or set it in the environment.',
-    );
-  }
-  return key;
-}
 
 /** Bounds on the password routes, per signed-in user or anonymous client address. */
 export interface AccountsRateLimitOptions {
@@ -95,11 +67,6 @@ export interface AccountsAppOptions {
     readonly path?: string;
     readonly keyName?: string;
   };
-  /**
-   * The audit integrity key. Omitted, it is read from `AUDIT_INTEGRITY_KEY`
-   * in the environment, as `main.ts` does explicitly.
-   */
-  readonly auditIntegrityKey?: string;
   /** Receives every mail the log provider sends, for an in-process read-back. */
   readonly mailSink?: (message: OutgoingMail) => void;
   /**
@@ -130,11 +97,6 @@ export function createApp(
   // exist yet: the hasher and the mail link base read it here.
   const runtime = createRuntimeServices();
   const appUrl = (runtime.env['APP_URL'] ?? DEFAULT_APP_URL).replace(/\/$/, '');
-  // The audit key is read from the environment here (or passed by an embedding
-  // caller), because AuditPlugin takes its keys as a record when it is built.
-  // A missing or short one refuses here, before an application exists.
-  const auditKey = resolveAuditKey(options.auditIntegrityKey, runtime.env['AUDIT_INTEGRITY_KEY']);
-  const integrityKeys = auditIntegrityKeys(auditKey);
   const rateLimit = rateLimitMiddleware({
     windowMs: options.rateLimit?.windowMs ?? DEFAULT_RATE_LIMIT.windowMs,
     max: options.rateLimit?.max ?? DEFAULT_RATE_LIMIT.max,
@@ -156,13 +118,12 @@ export function createApp(
       : { keyName: options.credentialsFile.keyName }),
   };
 
-  // AuditPlugin validates this synchronously, so a missing or short key
-  // refuses above, before an application exists.
   const app = createApplication({
     plugins: [
       RuntimePlugin({ maxBodyBytes: 1_048_576 }),
       // The credentials file is read here, at start, with SETU_CREDENTIALS_KEY:
-      // JWT_SECRET, SIGNING_SECRET and SESSION_SECRET come from it.
+      // JWT_SECRET, SIGNING_SECRET, SESSION_SECRET and AUDIT_SIGNING_KEY come
+      // from it.
       SecretsPlugin({
         provider: 'credentials-file',
         options: { credentialsFile },
@@ -203,7 +164,8 @@ export function createApp(
       DatabasePlugin({ type: 'memory' }),
       // After the auth plugin: recording authentication subscribes to its
       // AUTH_EVENTS source. Rows go to the memory database, with a keyed MAC
-      // per entry that `GET /audit/verify` checks.
+      // per entry that `GET /audit/verify` checks. The key is the named secret
+      // AUDIT_SIGNING_KEY, resolved at start: a missing or short one refuses it.
       AuditPlugin({
         storage: 'database',
         options: {
@@ -211,15 +173,13 @@ export function createApp(
           table: AUDIT_TABLE,
         },
         record: { authentication: true },
-        integrity: { keys: integrityKeys, current: AUDIT_KEY_ID },
+        integrity: AUDIT_INTEGRITY,
       }),
       // Logs the mail lifecycle: sending, sent, cancelled (and failed).
       MailEventsLoggingPlugin(),
     ],
   });
 
-  // The same record the plugin signs under, for GET /audit/verify.
-  app.services.register(AUDIT_INTEGRITY_KEYS, integrityKeys);
   // The limiter the password routes share; registered before the routes are.
   app.services.register(ACCOUNTS_RATE_LIMIT, rateLimit);
 

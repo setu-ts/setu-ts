@@ -17,7 +17,7 @@ npm run smoke   # drives the routes in process; prints no links
 | File                                          | What it holds                                                    |
 | --------------------------------------------- | ---------------------------------------------------------------- |
 | `setu.config.ts`                              | The composition and the app's own registered services            |
-| `scripts/setup.ts`                            | Creates the sealed credentials file, its key and the audit key   |
+| `scripts/setup.ts`                            | Creates the sealed credentials file and its key                  |
 | `src/modules/accounts/accounts.controller.ts` | Sign-up, sign-in, forgot/reset, verify, `/accounts/me`, `/token` |
 | `src/modules/accounts/accounts.pages.ts`      | The HTML the mailed verification and reset links open            |
 | `src/modules/accounts/accounts.service.ts`    | The in-memory account directory and the password verifier        |
@@ -30,27 +30,26 @@ npm run smoke   # drives the routes in process; prints no links
 
 ## Credentials and the audit key
 
-`JWT_SECRET`, `SIGNING_SECRET` and `SESSION_SECRET` come from an encrypted credentials file, not
-from plain environment variables: `SecretsPlugin({ provider: 'credentials-file' })` decrypts
-`config/credentials.json` at start with the key in `SETU_CREDENTIALS_KEY`. The audit key is
-separate: `AUDIT_INTEGRITY_KEY` lives in `.env` beside `SETU_CREDENTIALS_KEY`.
+`JWT_SECRET`, `SIGNING_SECRET`, `SESSION_SECRET` and the audit key `AUDIT_SIGNING_KEY` come from an
+encrypted credentials file, not from plain environment variables:
+`SecretsPlugin({ provider: 'credentials-file' })` decrypts `config/credentials.json` at start with
+the key in `SETU_CREDENTIALS_KEY`.
 
-The audit plugin takes its keys as a record when it is built, so this example reads
-`AUDIT_INTEGRITY_KEY` from the environment, as the audit-plugin README does. A missing or short key
-is refused when the app is built.
+The audit plugin names its key by secret
+(`integrity: { keys: { 'audit-key': { secretName: 'AUDIT_SIGNING_KEY' } } }`) and resolves it
+through the secrets capability at start. A missing key, or one under 32 bytes, refuses the start
+with a message that names the key id and the secret, never the value.
 
-`npm run setup` fills what is missing: it generates a credentials key, appends it to `.env` as
-`SETU_CREDENTIALS_KEY`, writes a fresh `AUDIT_INTEGRITY_KEY` there when `.env` assigns none (a
-commented or empty line assigns none), and seals three freshly generated, different random secrets
-into `config/credentials.json`. Run it again and it changes nothing; it never overwrites an existing
-file or key line. `.env` holds the keys and is ignored by git (the `.gitignore` a downloaded project
-gets already lists it); `config/credentials.json` is sealed with AES-256-GCM, so it may be
-committed. The keys must not be: keep them in your deployment's secret store.
+`npm run setup` generates a credentials key, appends it to `.env` as `SETU_CREDENTIALS_KEY`, and
+seals four freshly generated, different random secrets into `config/credentials.json`. Run it again
+and it changes nothing; it never overwrites an existing file or key line. `.env` holds the key and
+is ignored by git (the `.gitignore` a downloaded project gets already lists it);
+`config/credentials.json` is sealed with AES-256-GCM, so it may be committed. The key must not be:
+keep it in your deployment's secret store.
 
 If `SETU_CREDENTIALS_KEY` is lost or wrong, the sealed file cannot be opened: restore the right key
 in `.env`, or delete `config/credentials.json`, remove any `SETU_CREDENTIALS_KEY` line from `.env`
-(keep `AUDIT_INTEGRITY_KEY`) and run `npm run setup` again (the secrets in it are random demo
-values).
+and run `npm run setup` again (the secrets in it are random demo values).
 
 ## Rate limits
 
@@ -107,7 +106,7 @@ separate plugin subscribes to `CAPABILITIES.MAIL_EVENTS` and logs `sending`, `se
 ## Audit integrity
 
 `AuditPlugin` records every authentication event (`record: { authentication: true }`) into the
-memory database, signing each entry with an HMAC-SHA-256 under `AUDIT_INTEGRITY_KEY` from `.env`.
-`GET /audit/verify` reads the rows back through `DatabaseAuditStorage` and checks them with
-`verifyAuditEntries`: an untouched trail is `valid: true`, and one edited row reports
-`mac-mismatch`. This detects edits, not deletions.
+memory database, signing each entry with an HMAC-SHA-256 under `AUDIT_SIGNING_KEY` from the
+credentials file. `GET /audit/verify` reads the key back through the secrets capability and the rows
+through `DatabaseAuditStorage` and checks them with `verifyAuditEntries`: an untouched trail is
+`valid: true`, and one edited row reports `mac-mismatch`. This detects edits, not deletions.

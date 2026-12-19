@@ -47,7 +47,6 @@ describe('accounts example', () => {
   let scratch: string;
   let credentialsPath: string;
   let credentialsKey: string;
-  let auditKey: string;
   let mails: OutgoingMail[];
   let events: MailEvent[];
   let unsubscribe: (() => void) | undefined;
@@ -57,9 +56,6 @@ describe('accounts example', () => {
     scratch = await mkdtemp(join(tmpdir(), 'setu-accounts-'));
     credentialsPath = join(scratch, 'credentials.json');
     credentialsKey = generateCredentialsKey(runtime);
-    // The audit key is an environment value, as `main.ts` passes it; the
-    // smoke generates its own instead of reading a developer's shell.
-    auditKey = generateCredentialsKey(runtime);
     // The same envelope `npm run setup` writes, sealed in-process with a key
     // this smoke keeps only in the environment.
     await writeFile(
@@ -71,6 +67,7 @@ describe('accounts example', () => {
           JWT_SECRET: 'accounts-example-jwt-secret-at-least-32-bytes',
           SIGNING_SECRET: 'accounts-example-signing-secret-at-least-32-bytes',
           SESSION_SECRET: 'accounts-example-session-secret-at-least-32-bytes',
+          AUDIT_SIGNING_KEY: 'accounts-example-audit-signing-key-at-least-32-bytes',
         },
         (length) => runtime.randomBytes(length),
       ),
@@ -81,7 +78,6 @@ describe('accounts example', () => {
     app = await createTestApp({
       app: createApp(undefined, {
         credentialsFile: { path: credentialsPath },
-        auditIntegrityKey: auditKey,
         // The smoke's own traffic (many sign-ups and sign-ins) stays well
         // under the limit; the rate-limit case below runs its own app.
         rateLimit: { max: 1_000 },
@@ -205,13 +201,23 @@ describe('accounts example', () => {
     return false;
   }
 
+  /** Every message along an error's cause chain, joined: start wraps plugin errors. */
+  function messages(error: unknown): string {
+    const parts: string[] = [];
+    let current: unknown = error;
+    for (let depth = 0; depth < 5 && current instanceof Error; depth++) {
+      parts.push(current.message);
+      current = current.cause;
+    }
+    return parts.join(' | ');
+  }
+
   it('starts from a sealed credentials file and refuses a wrong key', async () => {
     // The application in `before` already started from the sealed file. A
     // second one, with a different key, must refuse to start.
     process.env[KEY_NAME] = generateCredentialsKey(createRuntimeServices());
     const refused = createApp(undefined, {
       credentialsFile: { path: credentialsPath },
-      auditIntegrityKey: auditKey,
     });
     try {
       await assert.rejects(refused.start(), isCredentialsFileError);
@@ -221,28 +227,45 @@ describe('accounts example', () => {
     }
   });
 
-  it('refuses to build without a usable audit integrity key', () => {
-    const refused = (error: unknown): boolean =>
-      error instanceof Error &&
-      error.message.includes('AUDIT_INTEGRITY_KEY') &&
-      error.message.includes('npm run setup');
-    assert.throws(
-      () =>
-        createApp(undefined, {
-          credentialsFile: { path: credentialsPath },
-          auditIntegrityKey: 'x'.repeat(31),
-        }),
-      refused,
-    );
-    const saved = process.env['AUDIT_INTEGRITY_KEY'];
-    delete process.env['AUDIT_INTEGRITY_KEY'];
+  it('refuses to start without a usable audit signing key in the credentials file', async () => {
+    const runtime = createRuntimeServices();
+    const secrets = {
+      JWT_SECRET: 'accounts-example-jwt-secret-at-least-32-bytes',
+      SIGNING_SECRET: 'accounts-example-signing-secret-at-least-32-bytes',
+      SESSION_SECRET: 'accounts-example-session-secret-at-least-32-bytes',
+    };
+    // The audit plugin falls back to the environment; the case needs it unset.
+    const saved = process.env['AUDIT_SIGNING_KEY'];
+    delete process.env['AUDIT_SIGNING_KEY'];
     try {
-      assert.throws(
-        () => createApp(undefined, { credentialsFile: { path: credentialsPath } }),
-        refused,
-      );
+      for (const [label, record, expected] of [
+        ['missing', secrets, 'which is not set'],
+        ['short', { ...secrets, AUDIT_SIGNING_KEY: 'x'.repeat(31) }, '32 bytes'],
+      ] as const) {
+        const path = join(scratch, `credentials-${label}.json`);
+        await writeFile(
+          path,
+          await sealCredentials(runtime.subtle, credentialsKey, record, (length) =>
+            runtime.randomBytes(length),
+          ),
+        );
+        const refused = createApp(undefined, { credentialsFile: { path } });
+        try {
+          await assert.rejects(
+            refused.start(),
+            (error: unknown) =>
+              error instanceof Error &&
+              messages(error).includes("'AUDIT_SIGNING_KEY'") &&
+              messages(error).includes(expected) &&
+              !messages(error).includes('x'.repeat(31)),
+            label,
+          );
+        } finally {
+          await refused.stop();
+        }
+      }
     } finally {
-      if (saved !== undefined) process.env['AUDIT_INTEGRITY_KEY'] = saved;
+      if (saved !== undefined) process.env['AUDIT_SIGNING_KEY'] = saved;
     }
   });
 
@@ -271,7 +294,6 @@ describe('accounts example', () => {
     const limited = await createTestApp({
       app: createApp(undefined, {
         credentialsFile: { path: credentialsPath },
-        auditIntegrityKey: auditKey,
         // One budget shared by the four routes; two requests exhaust it.
         rateLimit: { max: 2, windowMs: 60_000 },
       }),

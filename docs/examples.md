@@ -303,12 +303,12 @@ suppression-list interceptor cancels mail to a listed address before it reaches 
 small plugin logs the `sending`/`sent`/`cancelled` lifecycle from `CAPABILITIES.MAIL_EVENTS`.
 
 The `setup` script (`npm run setup` in a downloaded project) runs once before the first start: it
-seals the demo credentials into `config/credentials.json` and writes the keys into `.env`
-(gitignored) — the JWT, signing and session secrets come from the sealed file through
-`SETU_CREDENTIALS_KEY`, and the audit key is `AUDIT_INTEGRITY_KEY` in `.env`. The sealed file is
-encrypted, so a downloaded project may commit it; only the `.env` keys must stay out of git. The
-mailed links point at `APP_URL`; `GET /verify-email?token=…` and `GET /reset-password?token=…` are
-the pages they open. The log provider records only from/to/subject, so no console ever shows a link.
+seals the demo credentials into `config/credentials.json` and writes the key that opens it into
+`.env` (gitignored) — the JWT, signing and session secrets and the audit key `AUDIT_SIGNING_KEY` all
+come from the sealed file through `SETU_CREDENTIALS_KEY`. The sealed file is encrypted, so a
+downloaded project may commit it; only the `.env` key must stay out of git. The mailed links point
+at `APP_URL`; `GET /verify-email?token=…` and `GET /reset-password?token=…` are the pages they open.
+The log provider records only from/to/subject, so no console ever shows a link.
 
 ```bash
 pnpm --dir apps/accounts run setup   # once: seals config/credentials.json and writes the keys to .env
