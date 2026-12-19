@@ -373,9 +373,10 @@ registry. At `onInit` the plugin calls the method once, calls a factory return w
 registry, and passes the result to `broker.subscribe(topic, handler, options)`. The refusals that
 name the class and method: a return that is neither — a blank topic, a non-function handler,
 `undefined`, or `options` that is not shaped exactly like `SubscribeOptions` (`fanOut` is `true` or
-absent, `queue` a string or absent) — is a `TypeError`; `fanOut: true` together with `queue` is a
-`TypeError` carrying the same wording `@Subscribe` refuses in the pre-pass; a throw from the method,
-and a factory that throws or whose promise rejects, are `Error`s carrying the original as `cause`.
+absent, `queue` a string or absent, and no other key — an unknown key is named in the refusal) — is
+a `TypeError`; `fanOut: true` together with `queue` is a `RangeError` carrying the same wording and
+error class `@Subscribe` refuses in the pre-pass; a throw from the method, and a factory that throws
+or whose promise rejects, are `Error`s carrying the original as `cause`.
 
 ```typescript
 import { DecoratorPlugin, Subscription } from '@setu-ts/decorator-plugin';

@@ -498,18 +498,15 @@ describe('capability-token middleware', () => {
     }
   });
 
-  it('retries a container-backed token whose provider graph completes after onInit', async () => {
-    // Slot resolution runs at onInit, in registration order — BEFORE a later
-    // plugin's onInit that finishes wiring the container. A container-backed
-    // token whose graph does not compile YET used to refuse the start here;
-    // unresolved slots now retry after the container closes, the same
-    // deferral the decorated-capability checks apply.
+  it("refuses the start when a container-backed token's dependency is wired by a later plugin, naming the fix", async () => {
+    // Slot resolution runs once at onInit, in registration order — BEFORE a
+    // later plugin's onInit that finishes wiring the container. The refusal
+    // names the remedy: a container-backed token is NOT retried after the
+    // container closes, because the route's security brands would then reach
+    // the onBootstrap readers (OpenAPI, the auth policy scan, MCP discovery)
+    // only after they had already read them.
     const token = createCapabilityToken('acme.late-graph');
-    let calls = 0;
-    const guarded: MiddlewareFunction = (_ctx: IRequestContext, next: NextFunction) => {
-      calls += 1;
-      return next();
-    };
+    const guarded: MiddlewareFunction = (_ctx: IRequestContext, next: NextFunction) => next();
 
     @Controller('/late-graph')
     class LateGraphController {
@@ -529,7 +526,7 @@ describe('capability-token middleware', () => {
           version: '0.0.0',
           register(ctx: IPluginContext): void {
             // The guard's dependency is not registered yet: its graph does
-            // not compile at onInit, and only does after the wiring below.
+            // not compile at DecoratorPlugin's onInit.
             ctx.container!.register(token, {
               useFactory: (_dep: unknown) => guarded,
               inject: ['late-graph-dep'],
@@ -543,8 +540,8 @@ describe('capability-token middleware', () => {
           dependencies: ['decorator-plugin'],
           register(ctx: IPluginContext): void {
             // onInit hooks run in registration order: this runs AFTER the
-            // decorator plugin's slot resolution, before the close that
-            // DiPlugin queues in bootstrap.
+            // decorator plugin's slot resolution, so the graph is still
+            // incomplete when the slot resolves — and the start refuses.
             ctx.lifecycle.onInit(() => {
               ctx.container!.register('late-graph-dep', { useValue: 'dep' });
             });
@@ -552,12 +549,145 @@ describe('capability-token middleware', () => {
         },
       ],
     });
+    let error: unknown;
+    try {
+      await app.start();
+    } catch (caught) {
+      error = caught;
+    } finally {
+      await app.stop();
+    }
+    expect(error).toBeInstanceOf(TypeError);
+    // The cause is kept: the container's own validation error.
+    expect((error as Error).cause).toBeInstanceOf(Error);
+    const message = error instanceof Error ? error.message : String(error);
+    expect(message).toBe(
+      'Route GET /late-graph (LateGraphController.list) is declared with the capability ' +
+        "token 'acme.late-graph' as middleware, but the provider for 'acme.late-graph' " +
+        'could not be resolved. If a plugin supplies one of its dependencies, register ' +
+        'that plugin before DecoratorPlugin.',
+    );
+  });
+
+  it('resolves a container-backed token whose dependency is wired before DecoratorPlugin', async () => {
+    // The same plugins with the supplying plugin registered BEFORE
+    // DecoratorPlugin: every plugin's register() runs before any onInit hook,
+    // so the dependency is in the container when the slot resolves, the graph
+    // compiles, and the guard runs on the request.
+    const token = createCapabilityToken('acme.early-graph');
+    let calls = 0;
+    const guarded: MiddlewareFunction = (_ctx: IRequestContext, next: NextFunction) => {
+      calls += 1;
+      return next();
+    };
+
+    @Controller('/early-graph')
+    class EarlyGraphController {
+      @Get('/')
+      @UseGuards(token)
+      list(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        DiPlugin(),
+        {
+          name: 'early-graph-wiring',
+          version: '0.0.0',
+          register(ctx: IPluginContext): void {
+            // Registered BEFORE DecoratorPlugin: the dependency lands in the
+            // container during the registration pass, ahead of every onInit.
+            ctx.container!.register('early-graph-dep', { useValue: 'dep' });
+          },
+        },
+        {
+          name: 'early-graph-provider',
+          version: '0.0.0',
+          register(ctx: IPluginContext): void {
+            ctx.container!.register(token, {
+              useFactory: (_dep: unknown) => guarded,
+              inject: ['early-graph-dep'],
+            });
+          },
+        },
+        DecoratorPlugin({ controllers: [EarlyGraphController as unknown as Constructor] }),
+      ],
+    });
     await app.start();
     try {
-      const response = await app.inject({ method: 'GET', url: 'http://localhost/late-graph' });
+      const response = await app.inject({ method: 'GET', url: 'http://localhost/early-graph' });
       expect(response.statusCode).toBe(200);
-      // The retried slot resolved before serving: the guard ran.
+      // The slot resolved at onInit: the guard ran once for the request.
       expect(calls).toBe(1);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('resolves a transient container-backed token once per application, not once per route', async () => {
+    // Two routes name one token: each DISTINCT token resolves ONCE, so the
+    // transient factory runs once and both routes share the one resolved
+    // middleware — a per-route resolution would call the factory twice and
+    // give each route its own instance.
+    const token = createCapabilityToken('acme.transient-guard');
+    let factoryCalls = 0;
+    let guardRuns = 0;
+    const guarded: MiddlewareFunction = (_ctx: IRequestContext, next: NextFunction) => {
+      guardRuns += 1;
+      return next();
+    };
+
+    @Controller('/transient')
+    class TransientController {
+      @Get('/one')
+      @UseGuards(token)
+      one(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+
+      @Get('/two')
+      @UseGuards(token)
+      two(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        DiPlugin(),
+        {
+          name: 'transient-provider',
+          version: '0.0.0',
+          register(ctx: IPluginContext): void {
+            ctx.container!.register(
+              token,
+              {
+                useFactory: () => {
+                  factoryCalls += 1;
+                  return guarded;
+                },
+              },
+              { scope: 'transient' },
+            );
+          },
+        },
+        DecoratorPlugin({ controllers: [TransientController as unknown as Constructor] }),
+      ],
+    });
+    await app.start();
+    try {
+      const first = await app.inject({ method: 'GET', url: 'http://localhost/transient/one' });
+      const second = await app.inject({ method: 'GET', url: 'http://localhost/transient/two' });
+      expect(first.statusCode).toBe(200);
+      expect(second.statusCode).toBe(200);
+      // The factory ran ONCE for the two routes: one resolution per
+      // application, shared by every slot that names the token.
+      expect(factoryCalls).toBe(1);
+      expect(guardRuns).toBe(2);
     } finally {
       await app.stop();
     }

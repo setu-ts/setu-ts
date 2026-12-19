@@ -62,6 +62,7 @@ import {
 import { validateResponseShaping } from '../decorators/response-status.ts';
 import type { ResponseShaping } from '../decorators/response-status.ts';
 
+import { CLASS_POSITION_KEY } from '../metadata/context-bridge.ts';
 import {
   bindByRuntimeConstructor,
   bindIfDecoratedInstance,
@@ -645,12 +646,20 @@ function applyResponseShaping(response: IResponse, shaping: ResponseShaping): vo
 
 /** Binds the actual instance method, including constructor-installed overrides. */
 function bindControllerMethod(
+  target: Constructor,
   instance: unknown,
   handlerName: string,
 ): (...args: unknown[]) => unknown {
   const fn = (instance as Record<string, unknown>)[handlerName];
   if (typeof fn !== 'function') {
-    throw new Error(`Handler '${handlerName}' is not a method on the controller instance.`);
+    // The class-position record (`CLASS_POSITION_KEY`) names no member, and
+    // its NUL byte must never reach a message: name the class and the
+    // position instead of the reserved key.
+    const named =
+      handlerName === CLASS_POSITION_KEY
+        ? `${className(target)} (class position)`
+        : `'${handlerName}'`;
+    throw new Error(`Handler ${named} is not a method on the controller instance.`);
   }
   return fn.bind(instance) as (...args: unknown[]) => unknown;
 }
@@ -671,6 +680,7 @@ function bindControllerMethod(
  * the second.
  */
 function createHandler(
+  target: Constructor,
   instance: unknown,
   handlerName: string,
   params: readonly ParameterMetadata[],
@@ -681,9 +691,9 @@ function createHandler(
   let deferredMethod: ((...args: unknown[]) => unknown) | undefined;
   const method =
     resolveInstance === undefined
-      ? bindControllerMethod(instance, handlerName)
+      ? bindControllerMethod(target, instance, handlerName)
       : (...args: unknown[]): unknown => {
-          deferredMethod ??= bindControllerMethod(resolveInstance(), handlerName);
+          deferredMethod ??= bindControllerMethod(target, resolveInstance(), handlerName);
           return deferredMethod(...args);
         };
   const handler: RouteHandler = async (ctx) => {
@@ -1700,6 +1710,7 @@ function registerController(
     }
     const shaping = validateResponseShaping(route, routeLabel(target, route, labelPath));
     const handler = createHandler(
+      target,
       instance,
       route.handler,
       route.params,
@@ -2038,22 +2049,7 @@ export function DecoratorPlugin(options?: DecoratorPluginOptions): IPlugin {
       }
       if (middlewareSlots.length > 0) {
         ctx.lifecycle.onInit(() => {
-          // A container-backed token whose provider graph does not compile
-          // yet — a provider wired by a later onInit hook, for one — retries
-          // after the container closes, the same deferral the
-          // decorated-capability checks use; without a container every token
-          // resolves or refuses here.
-          if (ctx.container === undefined) {
-            resolveMiddlewareSlots(ctx, middlewareSlots);
-            return;
-          }
-          const deferredSlotRetries: Array<() => void> = [];
-          resolveMiddlewareSlots(ctx, middlewareSlots, deferredSlotRetries);
-          if (deferredSlotRetries.length > 0) {
-            afterContainerCloses(ctx, () => {
-              for (const retry of deferredSlotRetries) retry();
-            });
-          }
+          resolveMiddlewareSlots(ctx, middlewareSlots);
         });
       }
       replayCustomDecorators(ctx);

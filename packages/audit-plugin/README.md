@@ -244,8 +244,8 @@ the stamp `integrity: { keyId, mac }`, the MAC as 64 lowercase hex characters. C
 entry is either a literal key — a string, counted as its UTF-8 bytes, or a `Uint8Array` — or
 `{ secretName: 'AUDIT_SIGNING_KEY' }` naming a secret that holds the bytes, and the two forms mix
 freely in one `keys` record. Every literal key must be at least 32 bytes, and `current` must name
-one of the entries: an empty key set, a short literal key or an unknown `current` throws
-`RangeError` when `AuditPlugin(...)` is called — the same check the exported `AuditService`
+one of the entries: an empty key set, a short literal key, a malformed entry or an unknown `current`
+throws `RangeError` when `AuditPlugin(...)` is called — the same check the exported `AuditService`
 constructor runs, so neither can bypass the minimum — and no message, log line or error ever
 contains key bytes, only the key id, an identifier the operator chose.
 

@@ -19,9 +19,8 @@
  */
 import type { CapabilityToken, IPluginContext, MiddlewareFunction } from '@setu-ts/common';
 
-import type { MiddlewareEntry } from '../internal.ts';
-import type { ProviderLookup } from './provider-lookup.ts';
 import { providerFor } from './provider-lookup.ts';
+import type { MiddlewareEntry } from '../internal.ts';
 
 /**
  * One capability-token middleware entry awaiting its per-application
@@ -151,8 +150,8 @@ function resolveMiddlewareToken(
   ctx: IPluginContext,
   token: CapabilityToken,
   label: string,
-  found: ProviderLookup = providerFor(ctx, token),
 ): MiddlewareFunction {
+  const found = providerFor(ctx, token);
   if (found.state === 'absent') {
     throw new TypeError(
       `${label} is declared with the capability token '${token}' as middleware, but no ` +
@@ -171,7 +170,8 @@ function resolveMiddlewareToken(
   if (found.state === 'unresolved') {
     throw new TypeError(
       `${label} is declared with the capability token '${token}' as middleware, but the ` +
-        `provider for '${token}' could not be resolved.`,
+        `provider for '${token}' could not be resolved. If a plugin supplies one of its ` +
+        'dependencies, register that plugin before DecoratorPlugin.',
       { cause: found.cause },
     );
   }
@@ -203,10 +203,6 @@ function resolveMiddlewareToken(
  *
  * @param ctx - The plugin context
  * @param slots - Every token slot this application's routes declared
- * @param deferred - When supplied together with a container, a slot whose
- *   container provider is UNRESOLVED — its graph does not compile yet — is
- *   pushed here as a retry closure instead of refusing; the caller runs the
- *   retries after the container closes. Every other refusal is immediate.
  * @throws {TypeError} When a token is unregistered, scope-bound,
  * unresolvable, not a function, or a class — naming the token, the class and
  * the method
@@ -214,24 +210,12 @@ function resolveMiddlewareToken(
 export function resolveMiddlewareSlots(
   ctx: IPluginContext,
   slots: readonly TokenMiddlewareSlot[],
-  deferred?: Array<() => void>,
 ): void {
   const resolvedByToken = new Map<CapabilityToken, MiddlewareFunction>();
   for (const slot of slots) {
     let resolved = resolvedByToken.get(slot.token);
     if (resolved === undefined) {
-      // One lookup decides: an UNRESOLVED container provider — its graph does
-      // not compile yet, because a later onInit hook still wires it — retries
-      // after the container closes when a deferral exists, exactly like the
-      // decorated-capability checks defer. Every other state resolves or
-      // refuses here, and an unresolved token with no container to close
-      // refuses now too.
-      const found = providerFor(ctx, slot.token);
-      if (found.state === 'unresolved' && deferred !== undefined && ctx.container !== undefined) {
-        deferred.push(() => resolveMiddlewareSlots(ctx, [slot], undefined));
-        continue;
-      }
-      resolved = resolveMiddlewareToken(ctx, slot.token, slot.label, found);
+      resolved = resolveMiddlewareToken(ctx, slot.token, slot.label);
       resolvedByToken.set(slot.token, resolved);
     }
     slot.resolved = resolved;

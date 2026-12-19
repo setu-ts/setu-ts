@@ -443,9 +443,36 @@ describe('decorated messaging ingress through the real in-memory broker', () => 
     }
   });
 
+  it('refuses a @Subscription definition whose options carry an unknown key, naming the key', async () => {
+    // cr-L3: the guard read only `queue` and `fanOut`, so a case typo passed
+    // and was ignored — a silent non-fanOut, non-grouped subscription. The
+    // resolver now refuses any key outside `SubscribeOptions`, naming it.
+    class Broken {
+      @Subscription()
+      mistyped(): unknown {
+        return { topic: 'orders.options-typo', handler: () => {}, options: { fanout: true } };
+      }
+    }
+
+    const app = createApplication({
+      plugins: [RuntimePlugin(), MessagingPlugin(), DecoratorPlugin({ ingress: [Broken] })],
+    });
+    try {
+      const started = app.start();
+      await expect(started).rejects.toBeInstanceOf(TypeError);
+      await expect(started).rejects.toThrow(/Broken\.mistyped/);
+      await expect(started).rejects.toThrow(/unknown option 'fanout'/);
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('refuses fanOut together with queue in a @Subscription definition, naming the method', async () => {
     // The conflict `@Subscribe` refuses in the pre-pass, refused here too:
-    // a broker-side refusal names neither the class nor the method.
+    // a broker-side refusal names neither the class nor the method. The
+    // pre-pass throws a RangeError for it, and so does this form — the same
+    // wording AND error class, so `instanceof RangeError` cannot split by
+    // decorator.
     class Broken {
       @Subscription()
       conflicted(): unknown {
@@ -462,7 +489,7 @@ describe('decorated messaging ingress through the real in-memory broker', () => 
     });
     try {
       const started = app.start();
-      await expect(started).rejects.toBeInstanceOf(TypeError);
+      await expect(started).rejects.toBeInstanceOf(RangeError);
       await expect(started).rejects.toThrow(/Broken\.conflicted/);
       await expect(started).rejects.toThrow(
         /declares fanOut and queue together; a fanOut subscription is independent by definition/,
@@ -612,11 +639,14 @@ describe('decorated messaging ingress through the real in-memory broker', () => 
       ],
     });
     const started = app.start();
-    // Start is in flight and the store's verify has been ENTERED, but the
-    // gate holds its completion: nothing downstream of the awaited verify
-    // may have run yet.
-    await until(() => verifyEntered, 'the inbox store verify');
     try {
+      // Start is in flight and the store's verify has been ENTERED, but the
+      // gate holds its completion: nothing downstream of the awaited verify
+      // may have run yet. The wait sits INSIDE the try, and the finally
+      // releases the gate and settles the start: a timeout here (verify never
+      // entered) must not leak the app into the worker or leave the start
+      // pending with an unhandled rejection.
+      await until(() => verifyEntered, 'the inbox store verify');
       expect(order).toEqual([]);
       releaseVerify!();
       await started;
@@ -641,6 +671,8 @@ describe('decorated messaging ingress through the real in-memory broker', () => 
         .findAll();
       expect(people).toHaveLength(1);
     } finally {
+      releaseVerify?.();
+      await started.catch(() => {});
       await app.stop();
     }
   });

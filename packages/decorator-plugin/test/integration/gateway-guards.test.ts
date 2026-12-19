@@ -408,9 +408,10 @@ describe('gateway handshake guards', () => {
     // method's own name while the class-position reader looked the CLASS's
     // name up in the same methods map — so a route METHOD named like its
     // class (`Chat()`) was misread as class-level authorization and refused a
-    // start that carries nothing class-level. Method-position records now
-    // store under the reserved class-position key, so this is a plain route
-    // guard on an ordinary gateway class.
+    // start that carries nothing class-level. It is the CLASS-position records
+    // that moved to the reserved class-position key (method records still
+    // store under the method name), so this is a plain route guard on an
+    // ordinary gateway class.
     @Controller('/chat')
     @Gateway('/ws')
     class Chat {

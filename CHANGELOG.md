@@ -314,9 +314,6 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#the-reserved-x-opt--header-prefix)).
 - **BREAKING — decorator-plugin** (#PENDING) — A blank or whitespace-only `@Subscribe` topic refuses
   `start()` ([upgrade step](docs/upgrading.md#use-a-non-blank-subscribe-topic)).
-- **BREAKING — decorator-plugin** (#PENDING) — A `@Subscription` definition whose `options` is not
-  shaped exactly like `SubscribeOptions`, or carries `fanOut` with `queue`, refuses `start()` naming
-  the class and method; a mistyped `options` used to start and be ignored.
 - **BREAKING — decorator-plugin** (#PENDING) — class-level `@Roles`, `@Permissions`, `@Public`,
   `@RequirePolicy` and scoped variants on a gateway class not listed in `controllers` refuse
   `start()` (routes and handshake guards were already required); before, a guarded gateway class
@@ -389,6 +386,9 @@ All notable changes to this project are documented here. The format follows
   `(services) => definition` factory, e.g. `onIntegrationEvent` with an inbox — that the method
   returns through `broker.subscribe`; a malformed return, a throw from the method, and a factory
   that throws or rejects all refuse `start()` naming the class and method.
+- **decorator-plugin** (#PENDING) — A `@Subscription` definition's `options` carry only the
+  `SubscribeOptions` fields: an unknown key refuses `start()` naming the class, the method and the
+  key, and `fanOut` with `queue` refuses with the `RangeError` `@Subscribe` throws for it.
 - **decorator-plugin** (#PENDING) — `@UseIngressBehaviors` accepts a `RegistryFactory` producing an
   `IIngressBehavior` (e.g. `idempotentIngress(...)`), resolved once at registration against the
   service registry; a throwing factory refuses `start()` naming the class and method.
@@ -1220,9 +1220,9 @@ All notable changes to this project are documented here. The format follows
   messaging ingress, so `idempotentIngress` works on a subscribed topic instead of refusing
   `consumer-missing`; dedupe records survive a restart only with `queue` set.
 - **cli** (#PENDING) — `setu commands`, plugin commands and `setu client` load dotenv files — config
-  `envFilePath` paths, or `.env`; none on Workers or a Deno project without one. A shell value wins,
-  an earlier file beats a later; an unreadable file is named on stderr and skipped, a filesystem
-  failure still refuses. Bun skips `.env.local`/`.env.<NODE_ENV>` and `${VAR}` expansion.
+  `envFilePath` paths, or `.env`; none on Workers or Deno without one. A shell value wins, an
+  earlier file beats a later; an unreadable file is named on stderr, skipped; a filesystem failure
+  still refuses. On Bun the CLI's load skips `.env.local`/`.env.<NODE_ENV>` and `${VAR}` expansion.
 - **audit-plugin** (#PENDING) — `AuditPlugin({ integrity })` keys may name a secret:
   `{ secretName: 'AUDIT_SIGNING_KEY' }` (`AuditPluginIntegrityOptions`, `AuditSecretKey`), mixed
   with literal entries, resolves once at start — secrets capability, then config, then environment —

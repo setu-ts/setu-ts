@@ -131,10 +131,12 @@ function cannotReadDotenvFile(path: string): string {
  *   cannot be inspected, so the runtime — and with it which files are read —
  *   is unknown
  * @throws {Error} When a dotenv file cannot be read because the filesystem
- *   fails — an errno code, a permission error for one. A read the bounded
- *   reader refuses (a symbolic link, over 1 MiB, not UTF-8), or a declared
- *   path whose real resolution leaves the project, is reported once and that
- *   file is skipped, without refusing the command
+ *   fails — an errno code, a permission error for one. A filesystem failure
+ *   reading the configuration file (`--config`, or the project's own
+ *   `setu.config.ts`) propagates the same way and refuses the command. A read
+ *   the bounded reader refuses (a symbolic link, over 1 MiB, not UTF-8), or a
+ *   declared path whose real resolution leaves the project, is reported once
+ *   and that file is skipped, without refusing the command
  * @since 0.14.0
  */
 export async function loadProjectDotenv(

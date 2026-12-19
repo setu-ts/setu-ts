@@ -50,7 +50,14 @@ type Method = (...args: unknown[]) => unknown | Promise<unknown>;
 function methodOf(instance: unknown, target: Constructor, name: string): Method {
   const value = (instance as Record<string, unknown>)[name];
   if (typeof value !== 'function') {
-    throw new Error(`${className(target)}.${name} is decorated as ingress but is not a method.`);
+    // The class-position record (`CLASS_POSITION_KEY`) names no member, and
+    // its NUL byte must never reach a message: name the class and the
+    // position instead of the reserved key.
+    const named =
+      name === CLASS_POSITION_KEY
+        ? `${className(target)} (class position)`
+        : `${className(target)}.${name}`;
+    throw new Error(`${named} is decorated as ingress but is not a method.`);
   }
   return (...args: unknown[]): unknown | Promise<unknown> => value.apply(instance, args);
 }
@@ -998,6 +1005,17 @@ const MESSAGING_DECORATOR: Readonly<
 const NO_BEHAVIORS: readonly IIngressBehavior[] = [];
 
 /**
+ * The fields `SubscribeOptions` declares — `fanOut` and `queue` — and the
+ * ONLY keys a produced `@Subscription` definition's `options` may carry. ONE
+ * list the runtime check iterates: a key outside it refuses the start, naming
+ * the class, the method and the key, so a case typo (`fanout`) is caught where
+ * it is written instead of silently subscribing with neither fan-out nor a
+ * queue group. A field `SubscribeOptions` gains must be added here too, or
+ * every definition that sets it refuses.
+ */
+const SUBSCRIPTION_OPTION_FIELDS: readonly string[] = ['fanOut', 'queue'];
+
+/**
  * The structural shape a `@Subscription` method must produce — declared here,
  * in this package, because messaging-plugin's `SubscriptionDefinition` cannot
  * be imported (no plugin imports another plugin). It is checked structurally
@@ -1015,9 +1033,10 @@ interface SubscriptionDefinitionLike {
 /**
  * Reports whether a `@Subscription` method's return is a usable definition:
  * an object with a non-blank string `topic`, a function `handler`, and — when
- * present — `options` shaped exactly like `SubscribeOptions` (`fanOut` is
- * `true` or absent, `queue` is a string or absent). Any other `options` — a
- * primitive, an array, a mistyped field — is refused, not ignored.
+ * present — an `options` object whose two known fields are well-typed
+ * (`fanOut` is `true` or absent, `queue` a string or absent). A primitive or
+ * array `options`, or a mistyped known field, is refused here; keys OUTSIDE
+ * `SubscribeOptions` are refused by the resolver, which names the key.
  */
 function isSubscriptionDefinition(value: unknown): value is SubscriptionDefinitionLike {
   if (typeof value !== 'object' || value === null) return false;
@@ -1055,7 +1074,11 @@ function isSubscriptionDefinition(value: unknown): value is SubscriptionDefiniti
  *   throws or a factory throws or its promise rejects; the original error is
  *   the `cause`
  * @throws {TypeError} When the method (or its factory) produces neither a
- *   definition nor a factory
+ *   definition nor a factory, or the definition's `options` carry a key that
+ *   is not a `SubscribeOptions` field — naming the class, the method and the
+ *   key
+ * @throws {RangeError} When the definition declares `fanOut` together with
+ *   `queue`, as `@Subscribe`'s pre-pass does
  */
 async function resolveSubscriptionDefinition(
   target: Constructor,
@@ -1095,12 +1118,27 @@ async function resolveSubscriptionDefinition(
         'factory (services) => definition; it returned neither.',
     );
   }
-  // The subscribe-side decorators refuse fanOut with queue before any
-  // subscribe call; the definition form refuses it here with the same
-  // wording and the method's name, instead of leaving the conflict to a
-  // broker-side refusal that names neither class nor method.
+  // `options`, when present, carries ONLY `SubscribeOptions` fields: a case
+  // typo (`fanout`) used to pass and be ignored, silently subscribing with
+  // neither fan-out nor a queue group. The refusal names the key.
+  if (produced.options !== undefined) {
+    for (const key of Object.keys(produced.options)) {
+      if (!SUBSCRIPTION_OPTION_FIELDS.includes(key)) {
+        throw new TypeError(
+          `${className(target)}.${handler} (@Subscription) declares the unknown option ` +
+            `'${key}' in its options; a subscription definition carries only the ` +
+            `SubscribeOptions fields (${SUBSCRIPTION_OPTION_FIELDS.join(', ')}).`,
+        );
+      }
+    }
+  }
+  // The subscribe-side decorators refuse fanOut with queue in the pre-pass —
+  // a RangeError there, and the `SubscribeOptions.fanOut` contract documents
+  // the same class — so the definition form refuses it here with the same
+  // wording, class and the method's name, instead of leaving the conflict to
+  // a broker-side refusal that names neither class nor method.
   if (produced.options?.fanOut === true && produced.options.queue !== undefined) {
-    throw new TypeError(
+    throw new RangeError(
       `${className(target)}.${handler} (@Subscription) declares fanOut and queue together; ` +
         'a fanOut subscription is independent by definition and cannot join a queue group.',
     );

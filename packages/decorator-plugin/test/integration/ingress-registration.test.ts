@@ -36,6 +36,7 @@ import {
   UseMiddleware,
   UsePipelineBehaviors,
 } from '../../src/index.ts';
+import type { SetuClassDecorator } from '../../src/index.ts';
 import { DecoratorPlugin } from '../../src/plugin/decorator-plugin.ts';
 import { metadataStore } from '../../src/metadata/metadata-store.ts';
 
@@ -182,6 +183,42 @@ describe('decorated non-HTTP ingress through real plugins', () => {
     } finally {
       await app.stop();
     }
+  });
+
+  it('refuses a method-only ingress decorator applied at class position, naming the class without the reserved key', async () => {
+    // TypeScript rejects `@Subscribe('t')` on a class; a JavaScript caller can
+    // still apply it there. The record lands under the reserved class-position
+    // key, and the refusal must name the class and the position — never the
+    // reserved key, whose NUL byte a terminal shows invisibly and some log
+    // sinks truncate at.
+    const atClassLevel = (decorator: unknown): SetuClassDecorator =>
+      decorator as SetuClassDecorator;
+
+    @atClassLevel(Subscribe('class-position-topic'))
+    class ClassPositionSubscriber {
+      handle(): void {}
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MessagingPlugin(),
+        DecoratorPlugin({ ingress: [ClassPositionSubscriber] }),
+      ],
+    });
+    let error: unknown;
+    try {
+      await app.start();
+    } catch (caught) {
+      error = caught;
+    } finally {
+      await app.stop();
+    }
+    expect(error).toBeInstanceOf(Error);
+    const message = error instanceof Error ? error.message : String(error);
+    expect(message).toContain('ClassPositionSubscriber');
+    expect(message).toContain('class position');
+    expect(message).not.toContain('\u0000');
   });
 
   it('delivers a real memory-queue job to an @Processor method', async () => {

@@ -320,8 +320,13 @@ export function SubscribeBatch(
  * The definition shape is checked structurally at start: a non-blank string
  * `topic` and a function `handler` are required, and anything else —
  * including `undefined` — refuses `start()` with a `TypeError` naming the
- * class and method. The shape is declared in this package; it imports nothing
- * from the messaging plugin.
+ * class and method. `options`, when present, must carry only `SubscribeOptions`
+ * fields — `fanOut` (`true` or absent) and `queue` (a string or absent): an
+ * unknown key (a case typo, say) refuses `start()` with a `TypeError` naming
+ * the class, the method and the key, and `fanOut` together with `queue`
+ * refuses with the `RangeError` `@Subscribe` throws for the same conflict. The
+ * shape is declared in this package; it imports nothing from the messaging
+ * plugin.
  *
  * The method takes no arguments. One primary ingress per method, and no
  * ingress behaviours of its own: the broker's plugin-level pipeline already

@@ -43,11 +43,12 @@ import type { Constructor } from '@setu-ts/common';
  * under, instead of `String(context.name)` — the class's own name, which a
  * route METHOD may also be named (`class Chat` with a `@Get() Chat()` method
  * would collide, and its method record would be misread as the class-position
- * record). A declared method cannot collide with a NUL-prefixed key in
- * practice: `String(context.name)` of a class member is an identifier or a
- * quoted string, and neither may contain a NUL character. Internal only —
- * never re-exported from `src/index.ts`; readers are `methodDecorator`'s write
- * and `classLevelRecords`'s read of the class-position record.
+ * record). The key is RESERVED, not unreachable: a quoted member name can
+ * carry a NUL character (`'\0class-position'() {}` is legal), so a class
+ * declaring a member with exactly this name collides with it — that class is
+ * not supported. Internal only — never re-exported from `src/index.ts`;
+ * readers are `methodDecorator`'s write and `classLevelRecords`'s read of the
+ * class-position record.
  */
 export const CLASS_POSITION_KEY = '\u0000class-position';
 
@@ -138,8 +139,9 @@ export function methodDecorator(
     // class context, though the decorator's declared type admits only the
     // method kind — the write must not land under the class's own name: a
     // route method may share it, and its record would then be misread as the
-    // class-position record. The reserved key (`CLASS_POSITION_KEY`) is the
-    // one no declared method can collide with in practice.
+    // class-position record. The reserved key (`CLASS_POSITION_KEY`) is what
+    // a class declaring a member with exactly that name would collide with —
+    // not supported; see {@linkcode CLASS_POSITION_KEY}.
     const appliedKind: string = (context as { readonly kind: string }).kind;
     const handler = appliedKind === 'class' ? CLASS_POSITION_KEY : String(context.name);
     defer(requireDecoratorMetadata(context), (store, target) => {
