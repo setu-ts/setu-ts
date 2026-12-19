@@ -14,8 +14,9 @@ import './support/app.ts';
 /** The values the configuration must refuse at startup. */
 const REFUSED_TTLS: readonly string[] = ['', '0', '0s', '1.5', '401d', '500d', 'abc', '1h30m'];
 
-/** The values the configuration must accept (the signer takes them too). */
-const ACCEPTED_TTLS: readonly string[] = ['48h', '30s', '1', '400d'];
+/** The values the configuration must accept (the signer takes the NUMBER of
+ * seconds the parser computes, so zero-padded bare integers work too). */
+const ACCEPTED_TTLS: readonly string[] = ['48h', '30s', '1', '400d', '07', '0048'];
 
 describe('the TEAMS_INVITE_TTL configuration', () => {
   const original = process.env['TEAMS_INVITE_TTL'];
@@ -51,10 +52,42 @@ describe('the TEAMS_INVITE_TTL configuration', () => {
     assert.equal(parseTtlMs('30s'), 30_000);
     assert.equal(parseTtlMs('1'), 1_000);
     assert.equal(parseTtlMs('400d'), 400 * 24 * 3_600_000);
+    // Zero-padded bare integers are 7 and 48 SECONDS — the signer is given
+    // the number, so its stricter string grammar never sees them.
+    assert.equal(parseTtlMs('07'), 7_000);
+    assert.equal(parseTtlMs('0048'), 48_000);
     assert.throws(() => parseTtlMs(''));
     assert.throws(() => parseTtlMs('0'));
     assert.throws(() => parseTtlMs('0s'));
     assert.throws(() => parseTtlMs('1.5'));
     assert.throws(() => parseTtlMs('401d'));
+  });
+});
+
+describe('the token lifetime the signer receives (round-3)', () => {
+  it('signs a zero-padded TTL successfully — the signer gets the number of seconds', async () => {
+    process.env['TEAMS_INVITE_TTL'] = '07';
+    const support = await import('./support/app.ts');
+    const { seedUser, signIn, call, invite, bearer } = support;
+    const box = await support.startApp();
+    try {
+      await seedUser(box, 'ttl-owner-1', 'owner@acme.test');
+      const ownerToken = await signIn(box, 'ttl-owner-1');
+      const created = await call(box, 'POST', '/workspaces', {
+        headers: bearer(ownerToken),
+        body: { id: 'ttl', name: 'Ttl' },
+      });
+      assert.equal(created.statusCode, 201);
+      await seedUser(box, 'ttl-1', 'seven@acme.test');
+      const invited = await invite(box, ownerToken, 'seven@acme.test', 'viewer', 'ttl');
+      assert.equal(invited.statusCode, 201);
+      const invitedRow = await box.db
+        .getRepository<Record<string, unknown>>('Invitation')
+        .findAll({ where: { tenantId: 'ttl', email: 'seven@acme.test' } });
+      assert.equal(invitedRow[0]?.status, 'pending');
+    } finally {
+      await box.app.stop();
+      process.env['TEAMS_INVITE_TTL'] = '48h';
+    }
   });
 });

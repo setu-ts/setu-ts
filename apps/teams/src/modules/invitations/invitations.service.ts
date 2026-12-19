@@ -39,12 +39,13 @@ import type { IDatabaseService } from '@setu-ts/database-plugin';
 import { getConfigSection } from '@setu-ts/config-plugin';
 import { HttpError, badRequest, conflict, forbidden, notFound } from '@setu-ts/exceptions';
 import {
+  assertActorStillAuthorised,
   assertCanGrant,
   assertOwner,
   assertRolePermissionsUnchanged,
   rolePermissions,
 } from '../access/escalation.ts';
-import { assertActorGrantUnchanged, captureActorGrant, findGrantIn } from '../access/grants.ts';
+import { findGrantIn } from '../access/grants.ts';
 import { beginOwnerChange, commitOwnerChange } from '../access/workspace.ts';
 import { inviteLink, parseTtlMs, TEAMS_CONFIG } from '../config.ts';
 import { INVITATIONS_ENTITY, ROLE_GRANTS_ENTITY, scopedRowId, USERS_ENTITY } from '../entities.ts';
@@ -175,7 +176,11 @@ async function signAndMail(
         invitationId: row.id,
         tenantId,
       },
-      { expiresIn: inviteTtl, bind: inviteBinding(row) },
+      // The lifetime as a NUMBER of seconds — the same value the row's
+      // `expiresAt` stores, from the ONE parser (`parseTtlMs`). A zero-padded
+      // string such as `'07'` would pass the parser but the signer's string
+      // grammar refuses it; the number arm has one grammar: the parser's.
+      { expiresIn: parseTtlMs(inviteTtl) / 1000, bind: inviteBinding(row) },
     );
     await deps.mailer.send({
       to: row.email,
@@ -238,7 +243,6 @@ export async function inviteMember(
   if (invitedBy === undefined) throw forbidden('You are not signed in.');
 
   const fence = await beginOwnerChange(deps.db, tenantId);
-  const actor = await captureActorGrant(deps.db, tenantId, invitedBy);
 
   const permissions = await rolePermissions(deps.db, tenantId, body.role);
   if (permissions === undefined) throw badRequest(`Unknown role '${body.role}'.`);
@@ -246,14 +250,18 @@ export async function inviteMember(
   if (body.role === 'owner') await assertOwner(ctx, tenantId);
 
   const row = await commitOwnerChange(deps.db, fence, async (unitOfWork) => {
-    // The checks above were answered against this grant: a concurrent
-    // removal or demotion of the inviter refuses instead of leaving a
-    // pending invitation behind a member who can no longer stand behind it.
-    await assertActorGrantUnchanged(unitOfWork, tenantId, actor);
     // The invited role's definition again, through the unit of work: a
     // concurrent edit or delete refuses instead of inviting with a set that
     // was never approved.
     await assertRolePermissionsUnchanged(deps.db, unitOfWork, tenantId, body.role, permissions);
+    // The DECISIVE authority check, from the rows: the `can()` checks above
+    // answered from the guard's pre-request snapshot, so a demotion or
+    // removal that landed in the guard-to-fence window refuses here instead
+    // of minting an invitation the inviter can no longer stand behind.
+    await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, invitedBy, {
+      permissions,
+      ownerOnly: body.role === 'owner',
+    });
     const users = unitOfWork.getRepository<User>(USERS_ENTITY);
     const invitations = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
     // Refuse when the email already belongs to a member of this workspace.
@@ -328,10 +336,14 @@ export async function revokeInvitation(
   const userId = ctx.request.user?.id;
   if (userId === undefined) throw forbidden('You are not signed in.');
   const fence = await beginOwnerChange(deps.db, tenantId);
-  const actor = await captureActorGrant(deps.db, tenantId, userId);
 
   await commitOwnerChange(deps.db, fence, async (unitOfWork) => {
-    await assertActorGrantUnchanged(unitOfWork, tenantId, actor);
+    // The DECISIVE authority check, from the rows: the guard's
+    // `members:invite` answer is a pre-request snapshot.
+    await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, userId, {
+      permissions: ['members:invite'],
+      ownerOnly: false,
+    });
     const invitations = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
     const current = await invitations.findById(invitationId);
     if (current === null || current.tenantId !== tenantId) {

@@ -67,7 +67,11 @@ export function scopedRowIdLowerBound(tenantId: string): string {
  * `;` sorts directly above the separator, and every character the
  * workspace-id grammar admits is either below `:` (so a longer workspace id
  * such as `acme-extra` sorts below `acme:`) or above `;` (so it sorts above
- * the window) — no other workspace's id lands inside.
+ * the window) — no other workspace's id lands inside. Both bounds rely on
+ * CODE-POINT ordering: on a real database the column carrying these ids
+ * MUST use a binary collation (`COLLATE "C"` in PostgreSQL, a `_bin`
+ * collation in MySQL), because a locale collation would make the range
+ * empty.
  *
  * @param tenantId - The workspace
  * @returns `<workspace>;`

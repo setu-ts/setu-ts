@@ -9,70 +9,8 @@
  * @module
  */
 import type { IDatabaseService, IUnitOfWork } from '@setu-ts/database-plugin';
-import { conflict } from '@setu-ts/exceptions';
 import { ROLE_GRANTS_ENTITY, INVITATIONS_ENTITY, SCOPE_TYPE } from '../entities.ts';
 import type { Invitation, RoleGrant } from '../entities.ts';
-
-/**
- * The actor's grant, captured BEFORE the `can()` checks answer: those checks
- * were evaluated against this row, so the fence that commits the write
- * verifies the row is still exactly this one.
- */
-export interface ActorGrant {
-  /** The actor's principal id. */
-  readonly userId: string;
-  /** The grant's id, or `null` when the actor held no grant. */
-  readonly grantId: string | null;
-  /** The grant's role, or `null` when the actor held no grant. */
-  readonly role: string | null;
-}
-
-/**
- * Captures the actor's grant before the `can()` escalation and owner checks
- * run, so the fence can verify the checks were answered against a grant that
- * still stands at commit time.
- *
- * @param db - The database service
- * @param tenantId - The workspace
- * @param userId - The actor's principal id
- * @returns The captured grant (`null` id and role when the actor holds none —
- *   the `can()` checks refuse a permission-less actor anyway)
- */
-export async function captureActorGrant(
-  db: IDatabaseService,
-  tenantId: string,
-  userId: string,
-): Promise<ActorGrant> {
-  const grant = await findGrant(db, tenantId, userId);
-  return grant === null
-    ? { userId, grantId: null, role: null }
-    : { userId, grantId: grant.id, role: grant.role };
-}
-
-/**
- * Refuses (409) inside the fence when the actor's grant is gone or changed
- * since {@linkcode captureActorGrant}: the `can()` checks were answered
- * against it, and a demoted or removed actor must not finish an operation
- * they were authorised for under the old standing.
- *
- * @param unitOfWork - The open fence transaction
- * @param tenantId - The workspace
- * @param captured - The grant captured before the checks
- */
-export async function assertActorGrantUnchanged(
-  unitOfWork: IUnitOfWork,
-  tenantId: string,
-  captured: ActorGrant,
-): Promise<void> {
-  const current = await findGrantIn(unitOfWork, tenantId, captured.userId);
-  const unchanged =
-    captured.grantId === null
-      ? current === null
-      : current !== null && current.id === captured.grantId && current.role === captured.role;
-  if (!unchanged) {
-    throw conflict('Your own access changed while the operation was running; try again.');
-  }
-}
 
 /**
  * Finds a member's grant in one workspace, or `null` when they hold none.

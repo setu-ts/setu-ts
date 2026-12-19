@@ -8,6 +8,7 @@ import { after, before, describe, it } from 'node:test';
 import {
   bearer,
   call,
+  gateNextWorkspaceRead,
   invite,
   lastInvitedLinkParts,
   seedUser,
@@ -253,5 +254,32 @@ describe('custom roles', () => {
       body: { permissions: ['members:read'] },
     });
     assert.equal(catalogue.statusCode, 400);
+  });
+
+  it('refuses an edit whose caller the owner demotes inside the window', async () => {
+    // The route guard resolved the admin's grants before the handler ran; the
+    // demotion lands in the guard-to-fence window, where only the fence's
+    // row-decided authority check can see it.
+    gateNextWorkspaceRead(box, async () => {
+      const demoted = await call(box, 'PATCH', '/members/admin-1', {
+        tenant: TENANT,
+        headers: bearer(ownerToken),
+        body: { role: 'viewer' },
+      });
+      assert.equal(demoted.statusCode, 200);
+    });
+    // The edit's requirement includes `members:manage`, which the demoted
+    // caller's new role does not grant — a demotion to `viewer` would still
+    // hold everything editing THIS definition needs.
+    const edited = await call(box, 'PUT', '/roles/notetaker', {
+      tenant: TENANT,
+      headers: bearer(adminToken),
+      body: { permissions: ['members:manage'] },
+    });
+    assert.equal(edited.statusCode, 403);
+    const rows = await box.db
+      .getRepository<TenantRole>(TENANT_ROLES_ENTITY)
+      .findAll({ where: { scopeId: TENANT, role: 'notetaker' } });
+    assert.deepEqual(rows.map((row) => row.permission).sort(), ['members:read', 'projects:read']);
   });
 });

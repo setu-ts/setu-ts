@@ -107,19 +107,28 @@ export class AuditService {
   /**
    * Lists the workspace's recorded changes, newest first. The scan is the
    * trail's most recent {@linkcode AUDIT_SCAN_LIMIT} watched-entity rows of
-   * THIS workspace — selected in the query by the row ids' workspace prefix
-   * — and the view carries at most {@linkcode AUDIT_VIEW_LIMIT} of them: a
+   * THIS workspace — selected in the query by the row ids' workspace prefix —
+   * and the view carries at most {@linkcode AUDIT_VIEW_LIMIT} of them: a
    * change older than that window is kept by the trail but not shown here,
    * and another workspace's rows never enter the scan.
    *
+   * The `[workspace:, workspace;)` window relies on CODE-POINT ordering of
+   * `resource_id` (every id character is either below `:` or above `;`). On a
+   * real database the column MUST use a binary collation — `COLLATE "C"` in
+   * PostgreSQL, a `_bin` collation in MySQL — because a locale collation
+   * orders text differently and would make the range empty (the view answers
+   * `[]` for every workspace). Nothing leaks either way: the rows are also
+   * filtered to this workspace's tenant after the scan.
+   *
+   * @param deps - The resolved audit dependencies
    * @param tenantId - The workspace
    * @returns The entries
    */
   async listAuditEntries(tenantId: string): Promise<AuditEntryView[]> {
     // `in`/`gte`/`lt` are portable comparisons in the repository contracts
-    // (`FilterOperator`), so the watched rows of ONE workspace are one
-    // bounded query: the newest `AUDIT_SCAN_LIMIT` rows whose recorded id
-    // carries this workspace's prefix, newest first.
+    // (`FilterOperator`), so the watched rows of ONE workspace are one bounded
+    // query: the newest `AUDIT_SCAN_LIMIT` rows whose recorded id carries this
+    // workspace's prefix, newest first.
     const rows = await this.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).findAll({
       filter: {
         type: 'and',

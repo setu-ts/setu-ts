@@ -2,92 +2,31 @@
  * Row helpers over the grants and invitations — the ONE place that reads and
  * writes them. Every membership write (invite accept, role change, removal,
  * leave) goes through these, so the owner rules and the audit trail see the
- * same shapes on every path.
+ * same shapes on every path. The actor's AUTHORITY is re-decided inside the
+ * fence by `EscalationService.assertActorStillAuthorised`, which reads the
+ * grant through this class's unit-of-work lookup.
  *
  * Plain application code in `apps/teams-class-based/`; the developer owns and
  * changes it.
  *
  * @module
  */
-import type { IUnitOfWork } from '@setu-ts/database-plugin';
+import type { IUnitOfWork, IDatabaseService } from '@setu-ts/database-plugin';
 import { Injectable } from '@setu-ts/decorator-plugin';
-import { conflict } from '@setu-ts/exceptions';
 import { ROLE_GRANTS_ENTITY, INVITATIONS_ENTITY, SCOPE_TYPE } from '../entities.ts';
 import type { Invitation, RoleGrant } from '../entities.ts';
-import type { IDatabaseService } from '@setu-ts/database-plugin';
 
 /** The DI token `GrantsService` is registered under. */
 export const GRANTS_SERVICE = 'grants-service';
 
 /**
- * The actor's grant, captured BEFORE the `can()` checks answer: those checks
- * were evaluated against this row, so the fence that commits the write
- * verifies the row is still exactly this one.
- */
-export interface ActorGrant {
-  /** The actor's principal id. */
-  readonly userId: string;
-  /** The grant's id, or `null` when the actor held no grant. */
-  readonly grantId: string | null;
-  /** The grant's role, or `null` when the actor held no grant. */
-  readonly role: string | null;
-}
-
-/**
  * The grant and invitation row reads and writes: a member's grant
  * (`findGrant`, `findGrantIn`), the workspace's owner count
- * (`countOwnersIn`), the revocation of the pending invitations a member
- * sent (`revokePendingInvitationsSentBy`), and the actor-grant capture and
- * fence re-check (`captureActorGrant`, `assertActorGrantUnchanged`).
+ * (`countOwnersIn`), and the revocation of the pending invitations a member
+ * sent (`revokePendingInvitationsSentBy`).
  */
 @Injectable({ token: GRANTS_SERVICE })
 export class GrantsService {
-  /**
-   * Captures the actor's grant before the `can()` escalation and owner
-   * checks run, so the fence can verify the checks were answered against a
-   * grant that still stands at commit time.
-   *
-   * @param db - The database service
-   * @param tenantId - The workspace
-   * @param userId - The actor's principal id
-   * @returns The captured grant (`null` id and role when the actor holds
-   *   none — the `can()` checks refuse a permission-less actor anyway)
-   */
-  async captureActorGrant(
-    db: IDatabaseService,
-    tenantId: string,
-    userId: string,
-  ): Promise<ActorGrant> {
-    const grant = await this.findGrant(db, tenantId, userId);
-    return grant === null
-      ? { userId, grantId: null, role: null }
-      : { userId, grantId: grant.id, role: grant.role };
-  }
-
-  /**
-   * Refuses (409) inside the fence when the actor's grant is gone or changed
-   * since {@linkcode captureActorGrant}: the `can()` checks were answered
-   * against it, and a demoted or removed actor must not finish an operation
-   * they were authorised for under the old standing.
-   *
-   * @param unitOfWork - The open fence transaction
-   * @param tenantId - The workspace
-   * @param captured - The grant captured before the checks
-   */
-  async assertActorGrantUnchanged(
-    unitOfWork: IUnitOfWork,
-    tenantId: string,
-    captured: ActorGrant,
-  ): Promise<void> {
-    const current = await this.findGrantIn(unitOfWork, tenantId, captured.userId);
-    const unchanged =
-      captured.grantId === null
-        ? current === null
-        : current !== null && current.id === captured.grantId && current.role === captured.role;
-    if (!unchanged) {
-      throw conflict('Your own access changed while the operation was running; try again.');
-    }
-  }
   /**
    * Finds a member's grant in one workspace, or `null` when they hold none.
    *

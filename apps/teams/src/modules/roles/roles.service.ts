@@ -26,8 +26,11 @@ import { CAPABILITIES } from '@setu-ts/common';
 import type { IRequestContext, IRuntimeServices, IServiceRegistry } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
 import { badRequest, conflict, forbidden, notFound } from '@setu-ts/exceptions';
-import { assertCanGrant, samePermissions } from '../access/escalation.ts';
-import { assertActorGrantUnchanged, captureActorGrant } from '../access/grants.ts';
+import {
+  assertActorStillAuthorised,
+  assertCanGrant,
+  samePermissions,
+} from '../access/escalation.ts';
 import { beginOwnerChange, commitOwnerChange } from '../access/workspace.ts';
 import {
   CATALOGUE_ROLE_NAMES,
@@ -184,7 +187,6 @@ export async function createRole(
   const userId = ctx.request.user?.id;
   if (userId === undefined) throw forbidden('You are not signed in.');
   const fence = await beginOwnerChange(deps.db, tenantId);
-  const actor = await captureActorGrant(deps.db, tenantId, userId);
 
   assertValidRoleName(name);
   assertValidPermissions(body.permissions);
@@ -195,7 +197,13 @@ export async function createRole(
     throw conflict(`This workspace already defines a role named '${name}'.`);
   }
   await commitOwnerChange(deps.db, fence, async (unitOfWork) => {
-    await assertActorGrantUnchanged(unitOfWork, tenantId, actor);
+    // The DECISIVE authority check, from the rows: the `can()` check above
+    // answered from the guard's pre-request snapshot, so a demotion of the
+    // ACTOR in the guard-to-fence window refuses here.
+    await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, userId, {
+      permissions: body.permissions,
+      ownerOnly: false,
+    });
     // Re-check inside the fence: a concurrent definition of the same name
     // commits first, and this one refuses instead of doubling rows.
     const current = await unitOfWork
@@ -254,7 +262,6 @@ export async function updateRole(
   const userId = ctx.request.user?.id;
   if (userId === undefined) throw forbidden('You are not signed in.');
   const fence = await beginOwnerChange(deps.db, tenantId);
-  const actor = await captureActorGrant(deps.db, tenantId, userId);
 
   if (isCatalogueRole(name)) {
     throw badRequest('The built-in roles are fixed; define a custom role instead.');
@@ -272,7 +279,6 @@ export async function updateRole(
   await assertCanGrant(ctx, tenantId, currentDefinition);
 
   await commitOwnerChange(deps.db, fence, async (unitOfWork) => {
-    await assertActorGrantUnchanged(unitOfWork, tenantId, actor);
     // The current definition again, through the unit of work: the check
     // was answered against the set read outside.
     const current = await unitOfWork
@@ -289,6 +295,14 @@ export async function updateRole(
     ) {
       throw conflict(`The role '${name}' changed while the operation was running; try again.`);
     }
+    // The DECISIVE authority check, from the rows: the `can()` checks above
+    // answered from the guard's pre-request snapshot, so a demotion of the
+    // ACTOR in the guard-to-fence window refuses here. The requirement is
+    // the OLD and the NEW definition — stripping is granting in reverse.
+    await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, userId, {
+      permissions: [...body.permissions, ...currentDefinition],
+      ownerOnly: false,
+    });
     const roles = unitOfWork.getRepository<TenantRole>(TENANT_ROLES_ENTITY);
     for (const row of current) {
       await roles.delete(row.id);
@@ -337,7 +351,6 @@ export async function deleteRole(
   const userId = ctx.request.user?.id;
   if (userId === undefined) throw forbidden('You are not signed in.');
   const fence = await beginOwnerChange(deps.db, tenantId);
-  const actor = await captureActorGrant(deps.db, tenantId, userId);
 
   if (isCatalogueRole(name)) {
     throw badRequest('The built-in roles are fixed and cannot be deleted.');
@@ -347,7 +360,12 @@ export async function deleteRole(
     throw notFound(`No role named '${name}' is defined in this workspace.`);
 
   await commitOwnerChange(deps.db, fence, async (unitOfWork) => {
-    await assertActorGrantUnchanged(unitOfWork, tenantId, actor);
+    // The DECISIVE authority check, from the rows: the guard's `roles:manage`
+    // answer is a pre-request snapshot.
+    await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, userId, {
+      permissions: ['roles:manage'],
+      ownerOnly: false,
+    });
     // Re-check inside the fence: a concurrent assign (an accept), a
     // concurrent invite, or a concurrent edit changes what the outside
     // checks saw.

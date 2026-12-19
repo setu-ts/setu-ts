@@ -110,6 +110,14 @@ function namesTenant(
  * change older than that window is kept by the trail but not shown here,
  * and another workspace's rows never enter the scan.
  *
+ * The `[workspace:, workspace;)` window relies on CODE-POINT ordering of
+ * `resource_id` (every id character is either below `:` or above `;`). On a
+ * real database the column MUST use a binary collation — `COLLATE "C"` in
+ * PostgreSQL, a `_bin` collation in MySQL — because a locale collation
+ * orders text differently and would make the range empty (the view answers
+ * `[]` for every workspace). Nothing leaks either way: the rows are also
+ * filtered to this workspace's tenant after the scan.
+ *
  * @param deps - The resolved audit dependencies
  * @param tenantId - The workspace
  * @returns The entries

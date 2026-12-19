@@ -34,8 +34,12 @@ const UNIT_MS: Readonly<Record<string, number>> = {
  * the signed-values service applies to `expiresIn` (a bare integer number of
  * seconds, or a number with an `s`/`m`/`h`/`d` unit; greater than zero; at
  * most 400 days). The configuration schema refines through it, so a value
- * the signer would refuse stops the application, and the service uses it for
- * the row's `expiresAt` so the stored expiry agrees with the token's.
+ * the signer would refuse stops the application. The service passes the
+ * lifetime to the signer as the NUMBER of seconds this parser returns (the
+ * signer's string grammar refuses a zero-padded bare integer such as `'07'`
+ * that this parser accepts as 7 seconds; the number arm has one grammar —
+ * this parser's), and uses it for the row's `expiresAt`, so the stored
+ * expiry and the token's lifetime agree.
  *
  * @param ttl - The configured lifetime
  * @returns The lifetime in milliseconds, rounded to whole milliseconds

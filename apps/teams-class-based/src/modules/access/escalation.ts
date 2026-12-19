@@ -7,10 +7,24 @@
  * create/edit. The two grant writes OUTSIDE it are covered otherwise:
  * bootstrap makes the caller the first owner of a workspace that does not
  * exist yet (there is no standing to check), and accept honours the check
- * made at invite time — the invite's fence re-reads the inviter's own grant
- * before it commits, so an invitation cannot be minted by someone whose
- * standing vanished mid-flight. A route added later that writes a grant must
- * call `assertCanGrant` itself; nothing enforces that.
+ * made at invite time — the invite's fence re-decides the INVITER's
+ * authority from the rows, so an invitation cannot be minted by someone
+ * whose standing vanished mid-flight. A route added later that writes a
+ * grant must call `assertCanGrant` itself and the fence's
+ * {@linkcode EscalationService.assertActorStillAuthorised}; nothing
+ * enforces that.
+ *
+ * WHY the decisive check reads the rows: the route guard resolves the
+ * caller's grants ONCE per request, before any handler runs, and the
+ * evaluator serves that memo to every `can()` call the handler makes — so
+ * the checks outside the fence answer from a SNAPSHOT taken earlier in the
+ * request (or up to `ttlMs` old under a cache `timing`). A demotion that
+ * commits in the guard-to-fence window is invisible to them.
+ * `assertActorStillAuthorised`, inside the fence, re-reads the actor's grant
+ * through the transaction's unit of work and decides from what the rows hold
+ * at commit time. In this composition the grant table is the only grant
+ * source, so the re-read sees every writer; a developer adding another grant
+ * source must extend the in-fence check to cover it.
  *
  * The framework does not enforce any of this: scoped RBAC decides what a
  * principal HOLDS, and who may grant what is application policy. Every rule
@@ -37,9 +51,22 @@ import type { TenantRole } from '../entities.ts';
 export const ESCALATION_SERVICE = 'escalation-service';
 
 /**
+ * What a fenced operation requires of the actor. The pre-fence `can()` checks
+ * compute the same requirement from the request snapshot; this is what the
+ * fence re-decides from the rows.
+ */
+export interface ActorRequirement {
+  /** Every permission the operation grants or takes away. */
+  readonly permissions: readonly string[];
+  /** Whether only an `owner` may do it. */
+  readonly ownerOnly: boolean;
+}
+
+/**
  * The escalation and owner rules: the permission check
- * (`assertCanGrant`), the owner-role check (`assertOwner`), and the
- * permission lookup (`rolePermissions`) every writer of a grant runs first.
+ * (`assertCanGrant`), the owner-role check (`assertOwner`), the permission
+ * lookup (`rolePermissions`), and the fence's DECISIVE authority re-check
+ * (`assertActorStillAuthorised`).
  */
 @Injectable({ token: ESCALATION_SERVICE })
 export class EscalationService {
@@ -189,6 +216,60 @@ export class EscalationService {
       },
     );
     if (!isOwner) {
+      throw forbidden('Only an owner of this workspace can do that.');
+    }
+  }
+
+  /**
+   * The DECISIVE authority check, inside the fence. The route guard resolves
+   * the caller's grants once per request, before any handler runs, and the
+   * evaluator serves that memo to every `can()` call the handler makes — so
+   * `assertCanGrant` and `assertOwner` answer from a snapshot taken earlier
+   * in the request (or up to `ttlMs` old under a cache `timing`). A demotion
+   * that commits in the guard-to-fence window is invisible to them.
+   *
+   * This check re-reads the actor's grant through the transaction's unit of
+   * work and decides from the rows: the grant must still exist, its role
+   * must still exist, its permissions must still cover every permission the
+   * operation requires (the role being granted, the target's current role, a
+   * custom role's old and new definition), and an owner-only operation
+   * requires the re-read role to be `owner`. Refuses `403` with the same
+   * message shapes the pre-fence checks answer.
+   *
+   * @param db - The database service
+   * @param grants - The grant row helpers (the unit-of-work grant read)
+   * @param unitOfWork - The open fence transaction
+   * @param tenantId - The workspace
+   * @param userId - The actor's principal id
+   * @param required - What the operation requires of the actor
+   */
+  async assertActorStillAuthorised(
+    db: IDatabaseService,
+    grants: {
+      findGrantIn(
+        unitOfWork: IUnitOfWork,
+        tenantId: string,
+        userId: string,
+      ): Promise<{ role: string } | null>;
+    },
+    unitOfWork: IUnitOfWork,
+    tenantId: string,
+    userId: string,
+    required: ActorRequirement,
+  ): Promise<void> {
+    const grant = await grants.findGrantIn(unitOfWork, tenantId, userId);
+    if (grant === null) {
+      throw forbidden('You are not a member of this workspace.');
+    }
+    const held = await this.rolePermissions(db, tenantId, grant.role, unitOfWork);
+    if (held === undefined) {
+      throw forbidden(`Your role '${grant.role}' no longer exists.`);
+    }
+    const missing = required.permissions.filter((permission) => !held.includes(permission));
+    if (missing.length > 0) {
+      throw forbidden(`Your role no longer grants: ${missing.join(', ')}.`);
+    }
+    if (required.ownerOnly && grant.role !== 'owner') {
       throw forbidden('Only an owner of this workspace can do that.');
     }
   }

@@ -514,3 +514,104 @@ describe('decisions re-read inside the fence', () => {
     assert.equal(grants[0]?.role, 'member');
   });
 });
+
+describe('a demotion inside the guard window refuses', () => {
+  let box: Harness;
+  let ownerToken: string;
+  let adminToken: string;
+
+  before(async () => {
+    box = await startApp();
+    await seedUser(box, 'owner-1', 'owner@acme.test');
+    ownerToken = await signIn(box, 'owner-1');
+    const created = await call(box, 'POST', '/workspaces', {
+      headers: bearer(ownerToken),
+      body: { id: TENANT, name: 'Acme' },
+    });
+    assert.equal(created.statusCode, 201);
+    adminToken = await join(box, ownerToken, 'admin-1', 'admin');
+  });
+
+  after(async () => {
+    await box.app.stop();
+  });
+
+  it('refuses an invite whose caller the owner demotes inside the window', async () => {
+    // The route guard resolved the admin's grants before the handler ran; the
+    // demotion lands in the guard-to-fence window, where only the fence's
+    // row-decided authority check can see it.
+    gateNextWorkspaceRead(box, async () => {
+      const demoted = await call(box, 'PATCH', '/members/admin-1', {
+        tenant: TENANT,
+        headers: bearer(ownerToken),
+        body: { role: 'viewer' },
+      });
+      assert.equal(demoted.statusCode, 200);
+    });
+    await seedUser(box, 'friend-1', 'friend@acme.test');
+    const invited = await invite(box, adminToken, 'friend@acme.test', 'admin');
+    assert.equal(invited.statusCode, 403);
+    const pending = await box.db
+      .getRepository<Invitation>(INVITATIONS_ENTITY)
+      .findAll({ where: { tenantId: TENANT, invitedBy: 'admin-1' } });
+    assert.equal(pending.length, 0);
+  });
+
+  it('refuses a role change whose caller the owner demotes inside the window', async () => {
+    // Stand the admin back up for this case, then demote mid-window again.
+    const promoted = await call(box, 'PATCH', '/members/admin-1', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { role: 'admin' },
+    });
+    assert.equal(promoted.statusCode, 200);
+    await join(box, ownerToken, 'demoted-target-1', 'member');
+
+    gateNextWorkspaceRead(box, async () => {
+      const demoted = await call(box, 'PATCH', '/members/admin-1', {
+        tenant: TENANT,
+        headers: bearer(ownerToken),
+        body: { role: 'viewer' },
+      });
+      assert.equal(demoted.statusCode, 200);
+    });
+    const changed = await call(box, 'PATCH', '/members/demoted-target-1', {
+      tenant: TENANT,
+      headers: bearer(adminToken),
+      body: { role: 'viewer' },
+    });
+    assert.equal(changed.statusCode, 403);
+    const grants = await box.db
+      .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
+      .findAll({ where: { subject: 'demoted-target-1', scopeId: TENANT } });
+    assert.equal(grants[0]?.role, 'member');
+  });
+
+  it('refuses a removal whose caller the owner demotes inside the window', async () => {
+    const promoted = await call(box, 'PATCH', '/members/admin-1', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { role: 'admin' },
+    });
+    assert.equal(promoted.statusCode, 200);
+    await join(box, ownerToken, 'demoted-target-2', 'member');
+
+    gateNextWorkspaceRead(box, async () => {
+      const demoted = await call(box, 'PATCH', '/members/admin-1', {
+        tenant: TENANT,
+        headers: bearer(ownerToken),
+        body: { role: 'viewer' },
+      });
+      assert.equal(demoted.statusCode, 200);
+    });
+    const removed = await call(box, 'DELETE', '/members/demoted-target-2', {
+      tenant: TENANT,
+      headers: bearer(adminToken),
+    });
+    assert.equal(removed.statusCode, 403);
+    const grants = await box.db
+      .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
+      .findAll({ where: { subject: 'demoted-target-2', scopeId: TENANT } });
+    assert.equal(grants.length, 1);
+  });
+});

@@ -130,10 +130,8 @@ export class MembersService {
   ): Promise<MemberResponse> {
     const userId = ctx.request.user?.id;
     if (userId === undefined) throw forbidden('You are not signed in.');
-    // The version on entry, before any decision read; the actor's grant
-    // before the can() checks answer against it.
+    // The version on entry, before any decision read.
     const fence = await this.fence.beginOwnerChange(this.db, tenantId);
-    const actor = await this.grants.captureActorGrant(this.db, tenantId, userId);
 
     const grant = await this.grants.findGrant(this.db, tenantId, targetUserId);
     if (grant === null) throw notFound('That user is not a member of this workspace.');
@@ -172,7 +170,6 @@ export class MembersService {
           'The member\u2019s role changed while the operation was running; try again.',
         );
       }
-      await this.grants.assertActorGrantUnchanged(unitOfWork, tenantId, actor);
       // Both definitions again, through the unit of work: the escalation
       // checks were answered against the sets read outside.
       await this.escalation.assertRolePermissionsUnchanged(
@@ -188,6 +185,20 @@ export class MembersService {
         tenantId,
         grant.role,
         currentPermissions,
+      );
+      // The DECISIVE authority check, from the rows: the `can()` checks above
+      // answered from the guard's pre-request snapshot, so a demotion of the
+      // ACTOR in the guard-to-fence window refuses here.
+      await this.escalation.assertActorStillAuthorised(
+        this.db,
+        this.grants,
+        unitOfWork,
+        tenantId,
+        userId,
+        {
+          permissions: [...newPermissions, ...currentPermissions],
+          ownerOnly: grantsOwner || demotesOwner,
+        },
       );
       if (demotesOwner && (await this.grants.countOwnersIn(unitOfWork, tenantId)) <= 1) {
         throw conflict('The last owner of a workspace cannot be demoted.');
@@ -224,7 +235,6 @@ export class MembersService {
     const userId = ctx.request.user?.id;
     if (userId === undefined) throw forbidden('You are not signed in.');
     const fence = await this.fence.beginOwnerChange(this.db, tenantId);
-    const actor = await this.grants.captureActorGrant(this.db, tenantId, userId);
 
     const grant = await this.grants.findGrant(this.db, tenantId, targetUserId);
     if (grant === null) throw notFound('That user is not a member of this workspace.');
@@ -251,13 +261,26 @@ export class MembersService {
           'The member\u2019s role changed while the operation was running; try again.',
         );
       }
-      await this.grants.assertActorGrantUnchanged(unitOfWork, tenantId, actor);
       await this.escalation.assertRolePermissionsUnchanged(
         this.db,
         unitOfWork,
         tenantId,
         grant.role,
         currentPermissions,
+      );
+      // The DECISIVE authority check, from the rows: the `can()` checks above
+      // answered from the guard's pre-request snapshot, so a demotion of the
+      // ACTOR in the guard-to-fence window refuses here.
+      await this.escalation.assertActorStillAuthorised(
+        this.db,
+        this.grants,
+        unitOfWork,
+        tenantId,
+        userId,
+        {
+          permissions: currentPermissions ?? [],
+          ownerOnly: current.role === 'owner',
+        },
       );
       if (
         current.role === 'owner' &&

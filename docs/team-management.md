@@ -109,10 +109,23 @@ the check compare the scope against the resolved request tenant. The paths that 
 
 Two grant writes sit outside the check, covered otherwise: the bootstrap (`POST /workspaces`) makes
 the caller the first owner of a workspace that does not exist yet, so there is no standing to check;
-and accept honours the check made at invite time — the invite's fence re-reads the inviter's own
-grant before it commits, so an invitation cannot be minted by someone whose standing vanished
-mid-flight. A route you add later that writes a grant must call `assertCanGrant` itself; nothing
-enforces that. Any miss answers `403` naming the missing permissions, and nothing is written.
+and accept honours the check made at invite time — the invite's fence re-decides the INVITER's
+authority from the rows before it commits, so an invitation cannot be minted by someone whose
+standing vanished mid-flight. A route you add later that writes a grant must call `assertCanGrant`
+itself and the fence's `assertActorStillAuthorised`; nothing enforces that. Any miss answers `403`
+naming the missing permissions, and nothing is written.
+
+**Why the decisive check reads the rows.** The route guard resolves the caller's grants ONCE per
+request, before any handler runs, and the evaluator serves that memo to every `can()` call the
+handler makes — so the checks outside the fence answer from a snapshot taken earlier in the request
+(or up to `ttlMs` old under a cache `timing`). A demotion that commits in the guard-to-fence window
+is invisible to them. `assertActorStillAuthorised`, inside the fence, re-reads the actor's grant
+through the transaction's unit of work and decides from what the rows hold at commit time: the role
+must still exist, its permissions must still cover everything the operation requires, and an
+owner-only operation requires the re-read role to be `owner` (`403`, the same message shapes). In
+this composition the grant table is the only grant source, so the re-read sees every writer; a
+developer adding another grant source (a directory, a claims mapper) must extend the in-fence check
+to cover it.
 
 ## Invitations
 
@@ -120,11 +133,12 @@ enforces that. Any miss answers `403` naming the missing permissions, and nothin
 catalogue or as this workspace's custom role (`400` otherwise), runs the escalation check, refuses
 `owner` to a non-owner, and refuses (`409`) an email that is already a member or already has a
 pending invitation. Those last two checks and the row's creation commit inside the owner fence
-(below), which re-reads — through the transaction's unit of work — the inviter's own grant, the
-invited role's definition, the email's membership and the pending rows: on a database that
-serializes them, two concurrent invitations of one email cannot both create a pending row, and an
-inviter removed or demoted mid-flight leaves no working link behind. The token is signed **bound to
-the invitation row's state**, which is what makes it single-use:
+(below), which re-reads — through the transaction's unit of work — the invited role's definition,
+the email's membership and the pending rows, and re-decides the inviter's authority from the rows:
+on a database that serializes them, two concurrent invitations of one email cannot both create a
+pending row, an invited role deleted mid-flight refuses (`409`), and an inviter demoted or removed
+mid-flight refuses with `403` instead of leaving a working link behind. The token is signed **bound
+to the invitation row's state**, which is what makes it single-use:
 
 ```typescript
 import { CAPABILITIES } from '@setu-ts/common';
@@ -220,7 +234,12 @@ no entry. `GET /audit` is owner-only (`requireScopedRole('owner')`, the same rol
 reasoning as above) and reads the trail back, bounded and PER WORKSPACE: every watched row's id
 carries its workspace prefix, so the view scans the most recent 1 000 rows of THIS workspace's
 watched entities and returns at most 200, newest first — another workspace's rows never enter the
-scan. The view shows the most recent changes only; the trail keeps everything.
+scan. The view shows the most recent changes only; the trail keeps everything. The
+`[workspace:, workspace;)` id window relies on CODE-POINT ordering, so on a real database the column
+carrying the ids MUST use a binary collation — `COLLATE "C"` in PostgreSQL, a `_bin` collation in
+MySQL — because a locale collation would order text differently and make the range empty (the view
+would answer `[]`); nothing leaks either way, since the rows are also filtered to the workspace
+after the scan.
 
 ## Changing the rules
 
@@ -303,7 +322,7 @@ trail, positive and negative on every rule above.
 
 ```sh
 pnpm install
-cp .env.example .env                        # development secrets; a deployment injects its own
+cp apps/teams/.env.example apps/teams/.env  # development secrets; a deployment injects its own
 pnpm --dir apps/teams run smoke             # the end-to-end pass over real HTTP
 pnpm --dir apps/teams run test              # the rule tests, positive and negative
 pnpm --dir apps/teams run start             # the server on :3000, seeding ada, bo and cy once
@@ -311,11 +330,11 @@ pnpm --dir apps/teams run start             # the server on :3000, seeding ada, 
 
 There is no sign-up route: `start` seeds three demo users (`ada`, `bo`, `cy` with `ada@example.com`,
 `bo@example.com`, `cy@example.com`) the first time it runs on an empty database. Print a credential
-for one of them and call the API:
+for one of them and call the API — `scripts/token.ts` prints ONLY the token on stdout (the app's
+logs go to stderr), so a command substitution captures one line:
 
 ```sh
-pnpm --dir apps/teams run token ada   # a one-hour JWT for ada
-TOKEN=…                               # the printed token
+TOKEN=$(pnpm --dir apps/teams run token ada)   # a one-hour JWT for ada
 curl -s -X POST localhost:3000/workspaces \
   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"id":"acme","name":"Acme"}'
@@ -327,7 +346,8 @@ curl -s -X POST localhost:3000/invitations \
 The accept link arrives on the console as a `[demo mail to …]` line — the log mail provider prints
 only the envelope, so the demo entry point prints each letter's body (tests and `createApp` never
 do). It carries `workspace=<id>` — the client sends that as `x-tenant-id` — plus the invitation id
-and the token:
+and the token; the client URL-DECODES the link's `invitation` value before sending it (the link
+percent-encodes the row id's `:`):
 
 ```sh
 BO_TOKEN=$(pnpm --dir apps/teams run token bo)

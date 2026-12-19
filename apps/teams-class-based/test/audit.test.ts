@@ -153,50 +153,76 @@ describe('the audit trail', () => {
     assert.equal(pushedOut, undefined);
   });
 
-  it('leaves the view unchanged when another workspace writes past the bound', async () => {
-    // A second workspace, whose writes record under ITS id prefix. Seeding
-    // the rows directly is what 1 001 real writes would record — and it is
-    // deterministic where 500 HTTP round-trips are not.
-    await seedUser(box, 'other-owner-1', 'owner@other.test');
-    const otherToken = await signIn(box, 'other-owner-1');
-    const bootstrapped = await call(box, 'POST', '/workspaces', {
-      headers: bearer(otherToken),
-      body: { id: 'other', name: 'Other' },
-    });
-    assert.equal(bootstrapped.statusCode, 201);
+  it('leaves the view unchanged when neighbouring workspaces write past the bound', async () => {
+    // The id window's EDGES are the subject: workspaces whose ids sit next to
+    // `acme` in code-point order (`acme-x` sorts below `acme:`, `acmea` above
+    // `acme;`, `acmd` below the whole window) must never enter the view, and
+    // the owner's own entries must survive their writes.
+    const neighbours = ['acme-x', 'acmea', 'acmd', 'other'];
+    await seedUser(box, 'neighbour-owner-1', 'owner@neighbours.test');
+    const neighbourToken = await signIn(box, 'neighbour-owner-1');
+    for (const id of neighbours) {
+      const bootstrapped = await call(box, 'POST', '/workspaces', {
+        headers: bearer(neighbourToken),
+        body: { id, name: id },
+      });
+      assert.equal(bootstrapped.statusCode, 201);
+    }
 
     const runtime = box.app.services.get(CAPABILITIES.RUNTIME);
     const audit = box.db.getRepository<Record<string, unknown>>(AUDIT_TABLE);
-    const now = runtime.now();
-    // All NEWER than every row of the first workspace (which the previous
-    // test seeded at its own now + 2 000): without the per-workspace scan
-    // they push this workspace's view out entirely.
-    for (let at = 0; at < 1_001; at += 1) {
-      await audit.create({
-        id: runtime.uuid(),
-        timestamp: now + 10_000,
-        action: 'update',
-        resource: 'RoleGrant',
-        resource_id: `other:filler-grant-${at}`,
-        user_id: null,
-        result: 'success',
-        before: JSON.stringify({ scopeId: 'other' }),
-        after: JSON.stringify({ scopeId: 'other' }),
-        metadata: null,
-      });
-    }
-
+    // The owner's view BEFORE the neighbours write anything.
     const before = await call(box, 'GET', '/audit', {
       tenant: TENANT,
       headers: bearer(ownerToken),
     });
     assert.equal(before.statusCode, 200);
     assert.ok(before.json<Array<unknown>>().length > 0);
+
+    // More than the scan bound of rows per neighbour, ALL newer than every
+    // first-workspace row (which earlier tests seeded at their own now +
+    // 2 000): without the per-workspace window in the query they push this
+    // workspace's view out entirely. Seeding the rows directly is what real
+    // writes would record, deterministic where HTTP round-trips are not.
+    const now = runtime.now();
+    for (const id of neighbours) {
+      for (let at = 0; at < 1_001; at += 1) {
+        await audit.create({
+          id: runtime.uuid(),
+          timestamp: now + 10_000,
+          action: 'update',
+          resource: 'RoleGrant',
+          resource_id: `${id}:filler-grant-${at}`,
+          user_id: null,
+          result: 'success',
+          before: JSON.stringify({ scopeId: id }),
+          after: JSON.stringify({ scopeId: id }),
+          metadata: null,
+        });
+      }
+    }
+
     const after = await call(box, 'GET', '/audit', {
       tenant: TENANT,
       headers: bearer(ownerToken),
     });
     assert.equal(after.statusCode, 200);
-    assert.deepEqual(after.json<Array<unknown>>(), before.json<Array<unknown>>());
+    const entries = after.json<Array<Record<string, unknown>>>();
+    // The owner's view is byte-for-byte what it was before the neighbours
+    // wrote 4 x 1 001 rows past the bound.
+    assert.deepEqual(entries, before.json<Array<unknown>>());
+    // No entry from any neighbour — including the ids at the window's edges —
+    // appears in the view.
+    for (const id of neighbours) {
+      assert.equal(
+        entries.some((entry) => String(entry['resourceId']).startsWith(`${id}:`)),
+        false,
+      );
+    }
+    // …and the owner's own entries do.
+    assert.equal(
+      entries.every((entry) => String(entry['resourceId']).startsWith(`${TENANT}:`)),
+      true,
+    );
   });
 });

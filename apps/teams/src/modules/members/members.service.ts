@@ -19,13 +19,14 @@
  *   invitations they sent, in the same transaction.
  *
  * The `can()` checks run before the fence (they need the request context);
- * every fact they were answered against — the actor's own grant
- * (`captureActorGrant`), the target's grant and role, the current and new
- * role definitions, the owner count — is re-read INSIDE the fence through
- * the unit of work, so a concurrent promotion, demotion, removal or role
- * edit refuses with `409` instead of committing a decision made on stale
- * rows. The workspace version is read ON ENTRY (`beginOwnerChange`), before
- * those decision reads, so the fence protects what it verifies.
+ * the fence re-reads the DECISIVE facts through the unit of work — the
+ * actor's grant and what it still grants (`assertActorStillAuthorised`: the
+ * guard's grants are a snapshot taken earlier in the request), the target's
+ * grant and role, the current and new role definitions, the owner count —
+ * so a concurrent promotion, demotion, removal or role edit refuses instead
+ * of committing a decision made on stale rows. The workspace version is read
+ * ON ENTRY (`beginOwnerChange`), before those decision reads, so the fence
+ * protects what it verifies.
  *
  * @module
  */
@@ -34,14 +35,13 @@ import type { IRequestContext, IServiceRegistry } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
 import { badRequest, conflict, forbidden, notFound } from '@setu-ts/exceptions';
 import {
+  assertActorStillAuthorised,
   assertCanGrant,
   assertOwner,
   assertRolePermissionsUnchanged,
   rolePermissions,
 } from '../access/escalation.ts';
 import {
-  captureActorGrant,
-  assertActorGrantUnchanged,
   countOwnersIn,
   findGrant,
   findGrantIn,
@@ -127,10 +127,8 @@ export async function changeMemberRole(
 ): Promise<MemberResponse> {
   const userId = ctx.request.user?.id;
   if (userId === undefined) throw forbidden('You are not signed in.');
-  // The version on entry, before any decision read; the actor's grant before
-  // the can() checks answer against it.
+  // The version on entry, before any decision read.
   const fence = await beginOwnerChange(deps.db, tenantId);
-  const actor = await captureActorGrant(deps.db, tenantId, userId);
 
   const grant = await findGrant(deps.db, tenantId, targetUserId);
   if (grant === null) throw notFound('That user is not a member of this workspace.');
@@ -165,7 +163,6 @@ export async function changeMemberRole(
     if (current.role !== grant.role) {
       throw conflict('The member\u2019s role changed while the operation was running; try again.');
     }
-    await assertActorGrantUnchanged(unitOfWork, tenantId, actor);
     // Both definitions again, through the unit of work: the escalation
     // checks were answered against the sets read outside.
     await assertRolePermissionsUnchanged(deps.db, unitOfWork, tenantId, role, newPermissions);
@@ -176,6 +173,13 @@ export async function changeMemberRole(
       grant.role,
       currentPermissions,
     );
+    // The DECISIVE authority check, from the rows: the `can()` checks above
+    // answered from the guard's pre-request snapshot, so a demotion of the
+    // ACTOR in the guard-to-fence window refuses here.
+    await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, userId, {
+      permissions: [...newPermissions, ...currentPermissions],
+      ownerOnly: grantsOwner || demotesOwner,
+    });
     if (demotesOwner && (await countOwnersIn(unitOfWork, tenantId)) <= 1) {
       throw conflict('The last owner of a workspace cannot be demoted.');
     }
@@ -217,7 +221,6 @@ export async function removeMember(
   const userId = ctx.request.user?.id;
   if (userId === undefined) throw forbidden('You are not signed in.');
   const fence = await beginOwnerChange(deps.db, tenantId);
-  const actor = await captureActorGrant(deps.db, tenantId, userId);
 
   const grant = await findGrant(deps.db, tenantId, targetUserId);
   if (grant === null) throw notFound('That user is not a member of this workspace.');
@@ -241,7 +244,6 @@ export async function removeMember(
     if (current.role !== grant.role) {
       throw conflict('The member\u2019s role changed while the operation was running; try again.');
     }
-    await assertActorGrantUnchanged(unitOfWork, tenantId, actor);
     await assertRolePermissionsUnchanged(
       deps.db,
       unitOfWork,
@@ -249,6 +251,13 @@ export async function removeMember(
       grant.role,
       currentPermissions,
     );
+    // The DECISIVE authority check, from the rows: the `can()` checks above
+    // answered from the guard's pre-request snapshot, so a demotion of the
+    // ACTOR in the guard-to-fence window refuses here.
+    await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, userId, {
+      permissions: currentPermissions ?? [],
+      ownerOnly: current.role === 'owner',
+    });
     if (current.role === 'owner' && (await countOwnersIn(unitOfWork, tenantId)) <= 1) {
       throw conflict('The last owner of a workspace cannot be removed.');
     }
