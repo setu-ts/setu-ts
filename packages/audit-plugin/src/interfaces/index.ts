@@ -240,8 +240,11 @@ export interface AuditRecordOptions {
      * travels on the runtime's async context, so work a request schedules —
      * a timer, a `scheduler.delay()` job, an un-awaited promise — still sees
      * that request (and keeps it in memory until it runs) and is attributed
-     * to its actor; `undefined` arrives only for work NOT started from a
-     * request — a job armed at startup, a script, a lifecycle-hook write.
+     * to its actor. `undefined` arrives for work not started from a request
+     * (a job armed at startup, a script, a lifecycle-hook write) AND for
+     * writes outside the middleware onion the priority-15 context encloses —
+     * global middleware outside it (the application's error handler at
+     * priority 0, both halves) and `onRequest`/`onResponse`/`onError` hooks.
      * Its
      * `userId` (when a string) and `metadata` (when a plain object) are
      * merged into the entry; it cannot set or override `action`, `resource`,
@@ -253,7 +256,8 @@ export interface AuditRecordOptions {
      * its audit row.
      * Configuring it adds one global middleware (`audit-attribution`,
      * priority 15) that installs the request context into an async context
-     * for the whole pipeline, and refuses to start with
+     * for the middleware onion it encloses (inner middleware and route
+     * handler), and refuses to start with
      * `AuditAttributionUnavailableError` when the runtime exposes no
      * `createAsyncContext`. Without it nothing changes: no middleware, no
      * async context, and recorded entries carry no `userId` or `metadata`.

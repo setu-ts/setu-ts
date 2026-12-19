@@ -216,17 +216,34 @@ export class InvitationsService {
           `You have been invited to join a workspace with the role '${row.role}'. ` +
           `Accept your invitation: ${inviteLink(publicUrl, tenantId, row.id, token)}`,
       });
-    } catch (error) {
+    } catch (sendError) {
       // Without a mailed link the pending row is unreachable: revoke it (its
-      // own write) so inviting the address again is not refused with 409.
-      await this.db.getRepository<Invitation>(INVITATIONS_ENTITY).update(row.id, {
-        status: 'revoked',
-      });
+      // own write) so inviting the address again is not refused with 409 —
+      // WHEN the revoke write succeeds. If the revoke also fails, the row
+      // stays pending and blocks re-inviting: the answer names the way out
+      // and carries both failures. Neither error ever carries the token.
+      const revocation = this.db
+        .getRepository<Invitation>(INVITATIONS_ENTITY)
+        .update(row.id, { status: 'revoked' });
+      try {
+        await revocation;
+      } catch (revokeError) {
+        throw new HttpError(
+          503,
+          `The invitation mail could not be sent and the invitation could not be revoked: it is still pending and must be revoked (DELETE /invitations/${row.id}) before inviting again.`,
+          {
+            cause: new AggregateError([
+              sendError instanceof Error ? sendError : new Error(String(sendError)),
+              revokeError instanceof Error ? revokeError : new Error(String(revokeError)),
+            ]),
+          },
+        );
+      }
       throw new HttpError(
         503,
         'The invitation mail could not be sent; nothing is left pending — invite the address again.',
         {
-          cause: error instanceof Error ? error : undefined,
+          cause: sendError instanceof Error ? sendError : undefined,
         },
       );
     }
@@ -245,7 +262,9 @@ export class InvitationsService {
    * email's membership and the pending rows, and then creates the row. The
    * token is signed bound to the row's `id:status` and mailed as a link
    * carrying the workspace id; it is never returned. A signing or mailing
-   * failure revokes the row, so nothing is left pending.
+   * failure revokes the row, so nothing is left pending — when the revoke
+   * write succeeds; if the revoke also fails, the answer names the pending
+   * row and the way out.
    *
    * @param ctx - The request context (the acting principal, the inviter)
    * @param tenantId - The workspace to invite into
@@ -258,7 +277,8 @@ export class InvitationsService {
    *   invitation for it exists
    * @throws {HttpError} 403 when the inviter's access changed concurrently
    * @throws {HttpError} 503 when the mail could not be sent — the row is
-   *   revoked, so inviting again works
+   *   revoked (when the revoke write succeeds; if it also fails, the answer
+   *   names the pending row and the way out), so inviting again works
    */
   async inviteMember(
     ctx: IRequestContext,
@@ -322,7 +342,7 @@ export class InvitationsService {
           tenantId,
           invitedBy,
           {
-            permissions,
+            permissions: ['members:invite', ...permissions],
             ownerOnly: body.role === 'owner',
           },
         );
@@ -340,7 +360,20 @@ export class InvitationsService {
         const pending = await invitations.findAll({
           where: { tenantId, email, status: REDEEMABLE_STATUS },
         });
-        if (pending.length > 0) {
+        // A PENDING row whose deadline has passed is dead: nothing moves it
+        // out of `pending` on its own, so the fence does it here — the status
+        // change moves the token's binding, so the old link stops verifying —
+        // and only an UNEXPIRED pending row blocks the fresh invitation.
+        const nowForExpiry = this.runtime.now();
+        let live = 0;
+        for (const row of pending) {
+          if (row.expiresAt <= nowForExpiry) {
+            await invitations.update(row.id, { status: 'revoked' });
+          } else {
+            live += 1;
+          }
+        }
+        if (live > 0) {
           throw new HttpError(409, 'A pending invitation for that email already exists.', {
             refusal: 'duplicate-invitation',
           });
@@ -538,6 +571,13 @@ export class InvitationsService {
           throw new HttpError(409, 'The invitation was already handled.', {
             refusal: 'stale-state',
           });
+        }
+        // The ROW is the deadline: the signer rounds its lifetime up to a whole
+        // second, so the token can still verify for up to a second past
+        // `expiresAt`. Accepting past the row's own expiry answers 410, the
+        // same refusal an expired token gets.
+        if (current.expiresAt <= this.runtime.now()) {
+          invitationTokenProblem('expired');
         }
         if ((await this.grants.findGrantIn(unitOfWork, tenantId, user.id)) !== null) {
           throw new HttpError(409, 'You are already a member of this workspace.', {

@@ -694,3 +694,114 @@ describe('a demotion inside the guard window refuses', () => {
     assert.equal(grants.length, 1);
   });
 });
+
+describe('the fence re-checks the route’s own permission on member writes', () => {
+  let box: Harness;
+  let ownerToken: string;
+
+  before(async () => {
+    box = await startApp();
+    ownerToken = await bootstrapWorkspace(box, 'owner-1', TENANT);
+  });
+
+  after(async () => {
+    await box.app.stop();
+  });
+
+  /** Defines or re-defines a custom role through the API. */
+  async function defineRole(
+    name: string,
+    permissions: string[],
+    method: 'POST' | 'PUT' = 'POST',
+  ): Promise<void> {
+    const response = await call(box, method, `/roles/${name}`, {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { permissions },
+    });
+    assert.ok(response.statusCode < 300, `defineRole ${method} ${name}: ${response.statusCode}`);
+  }
+
+  it('changing a member after losing members:manage in the window refuses and writes nothing', async () => {
+    // The actor's role covers everything the change needs EXCEPT the route's
+    // own permission once the in-window edit lands: the pre-fence checks are
+    // answered from the guard's memo (the old definition) and pass, so the
+    // refusal can only come from the fence's row-decided re-check.
+    await defineRole('hr', ['projects:write', 'projects:read', 'members:read', 'members:manage']);
+    const hrToken = await join(box, ownerToken, 'hr-1', 'hr');
+    await join(box, ownerToken, 'hr-target', 'viewer');
+    gateNextWorkspaceRead(box, async () => {
+      await defineRole('hr', ['projects:write', 'projects:read', 'members:read'], 'PUT');
+    });
+    const changed = await call(box, 'PATCH', '/members/hr-target', {
+      tenant: TENANT,
+      headers: bearer(hrToken),
+      body: { role: 'member' },
+    });
+    assert.equal(changed.statusCode, 403);
+    const grants = await box.db
+      .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
+      .findAll({ where: { subject: 'hr-target', scopeId: TENANT } });
+    assert.equal(grants.length, 1);
+    assert.equal(grants[0]?.role, 'viewer');
+  });
+
+  it('removing a member after losing members:manage in the window refuses and writes nothing', async () => {
+    await defineRole('clerk', [
+      'projects:write',
+      'projects:read',
+      'members:read',
+      'members:manage',
+    ]);
+    const clerkToken = await join(box, ownerToken, 'clerk-1', 'clerk');
+    await join(box, ownerToken, 'clerk-target', 'viewer');
+    gateNextWorkspaceRead(box, async () => {
+      await defineRole('clerk', ['projects:write', 'projects:read', 'members:read'], 'PUT');
+    });
+    const removed = await call(box, 'DELETE', '/members/clerk-target', {
+      tenant: TENANT,
+      headers: bearer(clerkToken),
+    });
+    assert.equal(removed.statusCode, 403);
+    const grants = await box.db
+      .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
+      .findAll({ where: { subject: 'clerk-target', scopeId: TENANT } });
+    assert.equal(grants.length, 1);
+  });
+});
+describe('an actor whose membership is gone answers the membership refusal', () => {
+  let box: Harness;
+  let ownerToken: string;
+
+  before(async () => {
+    box = await startApp();
+    ownerToken = await bootstrapWorkspace(box, 'owner-1', TENANT);
+  });
+
+  after(async () => {
+    await box.app.stop();
+  });
+
+  it('an admin removed inside their own invite window answers 403 with the membership detail', async () => {
+    const adminToken = await join(box, ownerToken, 'removed-admin', 'admin');
+    // The admin's invite parks at its version read; the removal of the ADMIN
+    // lands inside that window. The fence's row-decided check re-reads the
+    // actor's grant first and finds it gone.
+    gateNextWorkspaceRead(box, async () => {
+      const removed = await call(box, 'DELETE', '/members/removed-admin', {
+        tenant: TENANT,
+        headers: bearer(ownerToken),
+      });
+      assert.equal(removed.statusCode, 204);
+    });
+    await seedUser(box, 'post-removed-guest', 'post-removed@acme.test');
+    const invited = await invite(box, adminToken, 'post-removed@acme.test', 'viewer');
+    assert.equal(invited.statusCode, 403);
+    const detail = invited.json<{ detail?: string }>().detail ?? '';
+    assert.match(detail, /You are not a member of this workspace/);
+    const pending = await box.db
+      .getRepository<Invitation>(INVITATIONS_ENTITY)
+      .findAll({ where: { tenantId: TENANT, email: 'post-removed@acme.test' } });
+    assert.equal(pending.length, 0);
+  });
+});

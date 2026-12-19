@@ -198,9 +198,10 @@ function ignoreRejection(): void {
  * thenable, so the caller still throws its own naming error.
  *
  * @param value - The hook's result, already known to be a non-null object
+ *   or a function
  * @returns `true` when the result must be refused as a thenable
  */
-function isThenable(value: object): boolean {
+function isThenable(value: object | (() => unknown)): boolean {
   let then: unknown;
   try {
     then = (value as { then?: unknown }).then;
@@ -208,10 +209,30 @@ function isThenable(value: object): boolean {
     return true;
   }
   if (typeof then !== 'function') return false;
+  let returned: unknown;
   try {
-    Reflect.apply(then, value, [undefined, ignoreRejection]);
+    returned = Reflect.apply(then, value, [undefined, ignoreRejection]);
   } catch {
     // A `then` that throws when called: nothing left to detach.
+    return true;
+  }
+  // An `async then()` (or one returning a promise) hands back a promise
+  // this call never sees; ITS rejection must be detached too — one level
+  // deep, without awaiting.
+  if ((typeof returned === 'object' && returned !== null) || typeof returned === 'function') {
+    let returnedThen: unknown;
+    try {
+      returnedThen = (returned as { then?: unknown }).then;
+    } catch {
+      return true;
+    }
+    if (typeof returnedThen === 'function') {
+      try {
+        Reflect.apply(returnedThen, returned, [undefined, ignoreRejection]);
+      } catch {
+        // Nothing further to detach.
+      }
+    }
   }
   return true;
 }
@@ -248,17 +269,17 @@ export function applyAttribution(
 ): void {
   if (attribution === undefined) return;
   const attributed = attribution.attribute(attribution.context.get());
+  // A thenable is refused FIRST — including a FUNCTION with a callable
+  // `then`, whose rejection would go unhandled if the shape check named it
+  // a non-object instead. Only after the detach can a plain function be
+  // refused as the non-object it is.
+  if ((typeof attributed === 'object' && attributed !== null) || typeof attributed === 'function') {
+    if (isThenable(attributed)) {
+      throw new TypeError('audit record.dataChanges.attribute must return synchronously');
+    }
+  }
   if (typeof attributed !== 'object' || attributed === null) {
     throw new TypeError('audit record.dataChanges.attribute must return an object');
-  }
-  // A thenable — an `async` hook reached from JavaScript, or any object
-  // with a `then` — would record no actor (its fields resolve later, here
-  // it is read now) and its rejection would go unhandled. A rejection
-  // handler is attached through its own `then` (so a rejection cannot crash
-  // the process later) and the write fails like every other bad return. A
-  // `then` that throws when read or called cannot replace that error.
-  if (isThenable(attributed)) {
-    throw new TypeError('audit record.dataChanges.attribute must return synchronously');
   }
   // An absent or explicitly `undefined` field contributes nothing; any
   // other wrong shape is the JavaScript caller's mistake, refused here. Each

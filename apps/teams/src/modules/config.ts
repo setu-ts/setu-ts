@@ -38,8 +38,9 @@ const UNIT_MS: Readonly<Record<string, number>> = {
  * lifetime to the signer as the NUMBER of seconds this parser returns (the
  * signer's string grammar refuses a zero-padded bare integer such as `'07'`
  * that this parser accepts as 7 seconds; the number arm has one grammar —
- * this parser's), and uses it for the row's `expiresAt`, so the stored
- * expiry and the token's lifetime agree.
+ * this parser's) and computes the row's `expiresAt` from it: the row and
+ * the token share the lifetime, and the ROW is the deadline — accept
+ * refuses past `expiresAt` even while the token still verifies.
  *
  * @param ttl - The configured lifetime
  * @returns The lifetime in milliseconds, rounded to whole milliseconds

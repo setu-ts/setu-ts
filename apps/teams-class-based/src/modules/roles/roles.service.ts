@@ -244,7 +244,7 @@ export class RolesService {
           tenantId,
           userId,
           {
-            permissions: body.permissions,
+            permissions: ['roles:manage', ...body.permissions],
             ownerOnly: false,
           },
         );
@@ -372,7 +372,7 @@ export class RolesService {
           tenantId,
           userId,
           {
-            permissions: [...body.permissions, ...currentDefinition],
+            permissions: ['roles:manage', ...body.permissions, ...currentDefinition],
             ownerOnly: false,
           },
         );
@@ -390,6 +390,22 @@ export class RolesService {
             permission,
             createdAt: now,
           });
+        }
+        // An edit that REMOVES a permission shrinks what the role's holders
+        // can stand behind — the same act as moving them to a smaller role,
+        // so their sent pending invitations stop being redeemable with them,
+        // in the same transaction (the re-role rule revokes unconditionally;
+        // so does this one whenever anything is taken away).
+        const removed = currentDefinition.filter(
+          (permission) => !body.permissions.includes(permission),
+        );
+        if (removed.length > 0) {
+          const holders = await unitOfWork
+            .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
+            .findAll({ where: { scopeType: 'tenant', scopeId: tenantId, role: name } });
+          for (const holder of holders) {
+            await this.grants.revokePendingInvitationsSentBy(unitOfWork, tenantId, holder.subject);
+          }
         }
       });
     } catch (error) {
@@ -475,7 +491,12 @@ export class RolesService {
         const pending = await unitOfWork
           .getRepository<Invitation>(INVITATIONS_ENTITY)
           .findAll({ where: { tenantId, role: name, status: 'pending' } });
-        if (pending.length > 0) {
+        // Only an UNEXPIRED pending invitation keeps the role in use: an
+        // expired one can never be accepted, and the invite fence revokes it
+        // when that address is invited again.
+        const nowForExpiry = this.runtime.now();
+        const live = pending.filter((row) => row.expiresAt > nowForExpiry);
+        if (live.length > 0) {
           throw new HttpError(
             409,
             `'${name}' is named by ${pending.length} pending invitation(s); revoke them first.`,

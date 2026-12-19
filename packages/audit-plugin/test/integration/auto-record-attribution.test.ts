@@ -440,6 +440,97 @@ describe('AuditPlugin record.dataChanges.attribute — a failing hook rolls the 
     }
   });
 
+  it('a function with a callable then fails synchronously and detaches its rejection', async () => {
+    // A FUNCTION with a callable `then` is a thenable: its rejection must be
+    // detached (no unhandled rejection) and the write must fail with the
+    // thenable TypeError — not the object-shape one that would skip the
+    // detach.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    const harness = await startHarness({
+      attribute: (() => {
+        const rejected = Promise.reject(new Error('callable-thenable-rejection'));
+        const fn = (() => undefined) as (() => void) & { then?: unknown };
+        fn.then = (onFulfilled?: unknown, onRejected?: unknown) =>
+          rejected.then(onFulfilled as never, onRejected as never);
+        return fn;
+      }) as unknown as AuditAttribution,
+    });
+    try {
+      const orders = harness.db.getRepository<Record<string, unknown>>('orders');
+      await expect(orders.create({ id: 'o1' })).rejects.toThrow(
+        'audit record.dataChanges.attribute must return synchronously',
+      );
+      expect(await orders.findById('o1')).toBeNull();
+      expect(await harness.audit.query()).toHaveLength(0);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      await harness.app.stop();
+    }
+  });
+
+  it('an object whose async then throws fails synchronously with nothing unhandled', async () => {
+    // The `then` call returns a promise when `then` is `async`; that hidden
+    // promise rejects, and the one-level detach must handle it.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    const harness = await startHarness({
+      attribute: (() => ({
+        // A `then` that RETURNS a rejected promise (what an `async then`
+        // that throws compiles to).
+        then(): Promise<void> {
+          return Promise.reject(new Error('async-then-throws'));
+        },
+      })) as unknown as AuditAttribution,
+    });
+    try {
+      const orders = harness.db.getRepository<Record<string, unknown>>('orders');
+      await expect(orders.create({ id: 'o2' })).rejects.toThrow(
+        'audit record.dataChanges.attribute must return synchronously',
+      );
+      expect(await orders.findById('o2')).toBeNull();
+      expect(await harness.audit.query()).toHaveLength(0);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      await harness.app.stop();
+    }
+  });
+
+  it('a plain function fails with the object-shape TypeError', async () => {
+    // A function WITHOUT a callable `then` is not a thenable: it is refused
+    // as the non-object it is.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    const harness = await startHarness({
+      attribute: (() => (): void => undefined) as unknown as AuditAttribution,
+    });
+    try {
+      const orders = harness.db.getRepository<Record<string, unknown>>('orders');
+      await expect(orders.create({ id: 'o3' })).rejects.toThrow(
+        'audit record.dataChanges.attribute must return an object',
+      );
+      expect(await harness.audit.query()).toHaveLength(0);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      await harness.app.stop();
+    }
+  });
+
   it('a hook returning a Promise fails the write and records nothing', async () => {
     // An `async` hook reached from JavaScript returns a thenable: the hook
     // must return synchronously. The write fails with the naming TypeError,

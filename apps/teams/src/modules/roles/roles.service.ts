@@ -42,6 +42,7 @@ import {
   samePermissions,
 } from '../../shared/access/escalation.ts';
 import { beginOwnerChange, commitOwnerChange } from '../../shared/access/workspace.ts';
+import { revokePendingInvitationsSentBy } from '../../shared/access/grants.ts';
 import { refusalRecorder, recordIfRefusal } from '../../shared/access/refusals.ts';
 import {
   CATALOGUE_ROLE_NAMES,
@@ -231,7 +232,7 @@ export async function createRole(
       // answered from the guard's pre-request snapshot, so a demotion of the
       // ACTOR in the guard-to-fence window refuses here.
       await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, userId, {
-        permissions: body.permissions,
+        permissions: ['roles:manage', ...body.permissions],
         ownerOnly: false,
       });
       // Re-check inside the fence: a concurrent definition of the same name
@@ -354,7 +355,7 @@ export async function updateRole(
       // ACTOR in the guard-to-fence window refuses here. The requirement is
       // the OLD and the NEW definition — stripping is granting in reverse.
       await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, userId, {
-        permissions: [...body.permissions, ...currentDefinition],
+        permissions: ['roles:manage', ...body.permissions, ...currentDefinition],
         ownerOnly: false,
       });
       const roles = unitOfWork.getRepository<TenantRole>(TENANT_ROLES_ENTITY);
@@ -371,6 +372,22 @@ export async function updateRole(
           permission,
           createdAt: now,
         });
+      }
+      // An edit that REMOVES a permission shrinks what the role's holders
+      // can stand behind — the same act as moving them to a smaller role,
+      // so their sent pending invitations stop being redeemable with them,
+      // in the same transaction (the re-role rule revokes unconditionally;
+      // so does this one whenever anything is taken away).
+      const removed = currentDefinition.filter(
+        (permission) => !body.permissions.includes(permission),
+      );
+      if (removed.length > 0) {
+        const holders = await unitOfWork
+          .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
+          .findAll({ where: { scopeType: 'tenant', scopeId: tenantId, role: name } });
+        for (const holder of holders) {
+          await revokePendingInvitationsSentBy(unitOfWork, tenantId, holder.subject);
+        }
       }
     });
   } catch (error) {
@@ -455,7 +472,12 @@ export async function deleteRole(
       const pending = await unitOfWork
         .getRepository<Invitation>(INVITATIONS_ENTITY)
         .findAll({ where: { tenantId, role: name, status: 'pending' } });
-      if (pending.length > 0) {
+      // Only an UNEXPIRED pending invitation keeps the role in use: an
+      // expired one can never be accepted, and the invite fence revokes it
+      // when that address is invited again.
+      const nowForExpiry = deps.runtime.now();
+      const live = pending.filter((row) => row.expiresAt > nowForExpiry);
+      if (live.length > 0) {
         throw new HttpError(
           409,
           `'${name}' is named by ${pending.length} pending invitation(s); revoke them first.`,

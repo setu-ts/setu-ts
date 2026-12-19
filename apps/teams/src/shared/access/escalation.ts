@@ -208,7 +208,12 @@ export async function assertOwner(ctx: IRequestContext, tenantId: string): Promi
  * fence re-decides from the rows.
  */
 export interface ActorRequirement {
-  /** Every permission the operation grants or takes away. */
+  /**
+   * Every permission the operation grants or takes away, PLUS the route's
+   * own permission (`members:invite`, `members:manage`, `roles:manage`) —
+   * a role edit can strip exactly that one permission inside the
+   * guard-to-fence window, so the fence re-checks it with the rest.
+   */
   readonly permissions: readonly string[];
   /** Whether only an `owner` may do it. */
   readonly ownerOnly: boolean;
@@ -225,10 +230,12 @@ export interface ActorRequirement {
  * This check re-reads the actor's grant through the transaction's unit of
  * work and decides from the rows: the grant must still exist, its role must
  * still exist, its permissions must still cover every permission the
- * operation requires (the role being granted, the target's current role, a
- * custom role's old and new definition), and an owner-only operation
- * requires the re-read role to be `owner`. Refuses `403` naming what was lost — the
- * membership, the role or the missing permissions (an owner-only operation answers as the pre-fence check does).
+ * operation requires — the route's own permission as well as the role
+ * permissions it grants or takes away (the role being granted, the target's
+ * current role, a custom role's old and new definition) — and an owner-only
+ * operation requires the re-read role to be `owner`. Refuses `403` naming
+ * what was lost — the membership, the role or the missing permissions (an
+ * owner-only operation answers as the pre-fence check does).
  *
  * In this composition the grant table is the only grant source, so the
  * re-read sees every writer; a developer adding another grant source must

@@ -8,7 +8,7 @@
  *
  * - Escalation: changing or removing a member requires every permission
  *   of the member's CURRENT role as well as of the NEW one, through the one
- *   `assertCanGrant` check (`../access/escalation.ts`). An actor who could
+ *   `assertCanGrant` check (`../../shared/access/escalation.ts`). An actor who could
  *   change a role they do not cover could otherwise swap themselves into it.
  *   The check is vacuous for a grant whose role no longer exists — changing
  *   such a member is refused, REMOVING them needs `members:manage` only.
@@ -222,7 +222,7 @@ export async function changeMemberRole(
       // answered from the guard's pre-request snapshot, so a demotion of the
       // ACTOR in the guard-to-fence window refuses here.
       await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, userId, {
-        permissions: [...newPermissions, ...currentPermissions],
+        permissions: ['members:manage', ...newPermissions, ...currentPermissions],
         ownerOnly: grantsOwner || demotesOwner,
       });
       if (demotesOwner && (await countOwnersIn(unitOfWork, tenantId)) <= 1) {
@@ -330,7 +330,7 @@ export async function removeMember(
       // answered from the guard's pre-request snapshot, so a demotion of the
       // ACTOR in the guard-to-fence window refuses here.
       await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, userId, {
-        permissions: currentPermissions ?? [],
+        permissions: ['members:manage', ...(currentPermissions ?? [])],
         ownerOnly: current.role === 'owner',
       });
       if (current.role === 'owner' && (await countOwnersIn(unitOfWork, tenantId)) <= 1) {

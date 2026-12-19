@@ -152,6 +152,54 @@ export function gateNextTransaction(harness: Harness, interleave: () => Promise<
  * @param interleave - The concurrent request(s) to complete inside the
  *   parked request's decision window
  */
+/**
+ * Arms a one-shot clock shift: `runtime.now()` returns the real time plus
+ * `offsetMs` until the returned restore function runs. The hook patches the
+ * SAME `IRuntimeServices` instance the production services resolve, so
+ * every clock read in the app shifts with it.
+ *
+ * @param harness - The running scenario
+ * @param offsetMs - The signed offset from the real clock, in milliseconds
+ * @returns The restore function (put the clock back)
+ */
+export function travelInTime(harness: Harness, offsetMs: number): () => void {
+  const runtime = harness.app.services.get(CAPABILITIES.RUNTIME) as unknown as {
+    now: () => number;
+  };
+  const realNow = runtime.now.bind(runtime);
+  runtime.now = (): number => realNow() + offsetMs;
+  return () => {
+    runtime.now = realNow;
+  };
+}
+
+/**
+ * Arms a one-shot write failure on a COMMITTED-store repository (outside any
+ * transaction): the next `update` call on `entity`'s repository rejects with
+ * a plain `Error('boom')` — a database outage, not an `HttpError` — and the
+ * override restores itself. Every other entity and method passes through.
+ *
+ * @param harness - The running scenario
+ * @param entity - The entity whose committed-store `update` fails once
+ */
+export function failNextRepositoryUpdate(harness: Harness, entity: string): void {
+  const db = harness.db as unknown as { getRepository: (name: string) => unknown };
+  const original = db.getRepository.bind(db);
+  let armed = true;
+  db.getRepository = (name: string) => {
+    const repo = original(name) as { update?: (...args: unknown[]) => Promise<unknown> };
+    if (!armed || name !== entity) return repo;
+    const failing = Object.create(repo) as Record<string, unknown>;
+    failing['update'] = (...args: unknown[]) => {
+      armed = false;
+      db.getRepository = original;
+      void args;
+      return Promise.reject(new Error('boom'));
+    };
+    return failing;
+  };
+}
+
 export function gateNextWorkspaceRead(harness: Harness, interleave: () => Promise<void>): void {
   const db = harness.db as unknown as {
     getRepository: (entity: string) => unknown;

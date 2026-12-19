@@ -123,13 +123,16 @@ request, before any handler runs, and the evaluator serves that memo to every `c
 handler makes — so the checks outside the fence answer from a snapshot taken earlier in the request
 (or up to `ttlMs` old under a cache `timing`). A demotion that commits in the guard-to-fence window
 is invisible to them. `assertActorStillAuthorised`, inside the fence, re-reads the actor's grant
-through the transaction's unit of work and decides from what the rows hold at commit time: the role
-must still exist, its permissions must still cover everything the operation requires, and an
-owner-only operation requires the re-read role to be `owner` (`403`, naming what was lost — the
-membership, the role or the missing permissions; the owner-only refusal answers as the check outside
-the fence does). In this composition the grant table is the only grant source, so the re-read sees
-every writer; a developer adding another grant source (a directory, a claims mapper) must extend the
-in-fence check to cover it.
+through the transaction's unit of work and decides from what the rows hold at commit time: the grant
+must still exist, its role must still exist, its permissions must still cover everything the
+operation requires — the route's own permission (`members:invite`, `members:manage`, `roles:manage`)
+as well as the role permissions the operation grants or takes away, so an edit that strips exactly
+the route permission inside the window refuses too — and an owner-only operation requires the
+re-read role to be `owner` (`403`, naming what was lost — the membership, the role or the missing
+permissions; the owner-only refusal answers as the check outside the fence does). In this
+composition the grant table is the only grant source, so the re-read sees every writer; a developer
+adding another grant source (a directory, a claims mapper) must extend the in-fence check to cover
+it.
 
 ## Invitations
 
@@ -174,13 +177,14 @@ inlined. Signed values are **not** single-use on their own — binding them to s
 redemption itself changes is the application's idea. The mailed link carries the workspace id and
 the invitation id beside the token (`?workspace=…&invitation=…&token=…`), because the token is
 verified against that row's CURRENT `id:status` binding; the client sends the workspace as
-`x-tenant-id`. If signing or mailing fails, the pending row is revoked in its own write, so nothing
-unreachable is left behind and inviting the address again works. The lifetime is `TEAMS_INVITE_TTL`
-(default `48h`); on acceptance an expired token answers `410` with a `detail` that starts with a
-named problem (`invitation-token-expired: …`) and a malformed or tampered one `400` — and no
-response or problem detail ever carries the token text. The example's one log appearance is
-deliberate: the `'log'` mail provider prints only the envelope, so `main.ts` prints each outgoing
-letter as a `[demo mail to …]` line (tests and `createApp` never do).
+`x-tenant-id`. If signing or mailing fails, the pending row is revoked in its own write — when that
+revoke write succeeds — so nothing unreachable is left behind and inviting the address again works;
+if the revoke also fails, the answer is `503` naming the still-pending row and its way out. The
+lifetime is `TEAMS_INVITE_TTL` (default `48h`); on acceptance an expired token answers `410` with a
+`detail` that starts with a named problem (`invitation-token-expired: …`) and a malformed or
+tampered one `400` — and no response or problem detail ever carries the token text. The example's
+one log appearance is deliberate: the `'log'` mail provider prints only the envelope, so `main.ts`
+prints each outgoing letter as a `[demo mail to …]` line (tests and `createApp` never do).
 
 Accepting (`POST /invitations/accept`, any signed-in user) keeps the order of refusals tight: a
 missing or foreign-tenant row is `400`, the same refusal an invalid token gets; the signed-in user's
@@ -188,9 +192,13 @@ stored email must equal the invited address, or `403`; then, inside the owner fe
 must still be pending, the caller must not already be a member, and the invited role must still
 exist — each `409` — before the status write and the `RoleGrant` insert commit together. A replayed
 link fails at the binding: the status it was signed against is gone. `DELETE /invitations/:id`
-(`members:invite`) revokes a pending invitation, stopping its mailed link the same way. And
-invitations do not outlive the standing of whoever sent them: when a member is removed, leaves, or
-is moved to another role, every pending invitation **they sent** is revoked in the same transaction.
+(`members:invite`) revokes a pending invitation, stopping its mailed link the same way. A PENDING
+row past its `expiresAt` never blocks a fresh invitation: the invite fence moves it to `revoked`
+(stopping its link the same way) and only an unexpired pending row answers `409` — and the
+role-delete check counts only unexpired pending invitations as "in use". And invitations do not
+outlive the standing of whoever sent them: when a member is removed, leaves, is moved to another
+role, or holds a custom role whose edit removes a permission, every pending invitation **they sent**
+is revoked in the same transaction.
 
 ## Owner rules and the version fence
 

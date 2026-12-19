@@ -15,10 +15,16 @@ import {
   signIn,
   startApp,
   TENANT,
+  travelInTime,
 } from './support/app.ts';
 import type { Harness } from './support/app.ts';
-import { AUDIT_TABLE, ROLE_GRANTS_ENTITY, TENANT_ROLES_ENTITY } from '../src/modules/entities.ts';
-import type { RoleGrant, TenantRole } from '../src/modules/entities.ts';
+import {
+  AUDIT_TABLE,
+  INVITATIONS_ENTITY,
+  ROLE_GRANTS_ENTITY,
+  TENANT_ROLES_ENTITY,
+} from '../src/modules/entities.ts';
+import type { Invitation, RoleGrant, TenantRole } from '../src/modules/entities.ts';
 
 describe('custom roles', () => {
   let box: Harness;
@@ -298,5 +304,217 @@ describe('custom roles', () => {
       .getRepository<TenantRole>(TENANT_ROLES_ENTITY)
       .findAll({ where: { scopeId: TENANT, role: 'notetaker' } });
     assert.deepEqual(rows.map((row) => row.permission).sort(), ['members:read', 'projects:read']);
+  });
+});
+
+describe('the fence re-checks the route’s own permission', () => {
+  let box: Harness;
+  let ownerToken: string;
+
+  before(async () => {
+    box = await startApp();
+    await seedUser(box, 'owner-1', 'owner-1@acme.test');
+    ownerToken = await signIn(box, 'owner-1');
+    const created = await call(box, 'POST', '/workspaces', {
+      headers: bearer(ownerToken),
+      body: { id: TENANT, name: 'Acme' },
+    });
+    assert.equal(created.statusCode, 201);
+  });
+
+  after(async () => {
+    await box.app.stop();
+  });
+
+  /** Defines or re-defines a custom role through the API. */
+  async function defineRole(
+    name: string,
+    permissions: string[],
+    method: 'POST' | 'PUT' = 'POST',
+  ): Promise<void> {
+    const response = await call(box, method, `/roles/${name}`, {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { permissions },
+    });
+    assert.ok(response.statusCode < 300, `defineRole ${method} ${name}: ${response.statusCode}`);
+  }
+
+  /** Joins a user with a custom role through a real invitation. */
+  async function joinWithRole(userId: string, role: string): Promise<string> {
+    await seedUser(box, userId, `${userId}@acme.test`);
+    const invited = await invite(box, ownerToken, `${userId}@acme.test`, role);
+    assert.equal(invited.statusCode, 201);
+    const token = await signIn(box, userId);
+    const parts = lastInvitedLinkParts(box);
+    const accepted = await call(box, 'POST', '/invitations/accept', {
+      tenant: TENANT,
+      headers: bearer(token),
+      body: { invitationId: parts.invitationId, token: parts.token },
+    });
+    assert.equal(accepted.statusCode, 200);
+    return token;
+  }
+
+  it('creating a role after losing roles:manage in the window refuses and writes nothing', async () => {
+    await defineRole('creator', ['projects:read', 'members:read', 'roles:manage']);
+    const actorToken = await joinWithRole('creator-1', 'creator');
+    gateNextWorkspaceRead(box, async () => {
+      await defineRole('creator', ['projects:read', 'members:read'], 'PUT');
+    });
+    const created = await call(box, 'POST', '/roles/never-defined', {
+      tenant: TENANT,
+      headers: bearer(actorToken),
+      body: { permissions: ['projects:read'] },
+    });
+    assert.equal(created.statusCode, 403);
+    const rows = await box.db
+      .getRepository<TenantRole>(TENANT_ROLES_ENTITY)
+      .findAll({ where: { scopeId: TENANT, role: 'never-defined' } });
+    assert.equal(rows.length, 0);
+  });
+
+  it('editing a role after losing roles:manage in the window refuses and writes nothing', async () => {
+    await defineRole('editor', ['projects:read', 'members:read', 'roles:manage']);
+    const actorToken = await joinWithRole('editor-1', 'editor');
+    await defineRole('target-role', ['projects:read']);
+    gateNextWorkspaceRead(box, async () => {
+      await defineRole('editor', ['projects:read', 'members:read'], 'PUT');
+    });
+    const updated = await call(box, 'PUT', '/roles/target-role', {
+      tenant: TENANT,
+      headers: bearer(actorToken),
+      body: { permissions: ['projects:read', 'members:read'] },
+    });
+    assert.equal(updated.statusCode, 403);
+    const rows = await box.db
+      .getRepository<TenantRole>(TENANT_ROLES_ENTITY)
+      .findAll({ where: { scopeId: TENANT, role: 'target-role' } });
+    assert.deepEqual(rows.map((row) => row.permission).sort(), ['projects:read']);
+  });
+});
+describe('a role edit that removes a permission revokes the invitations its holders sent', () => {
+  let box: Harness;
+  let ownerToken: string;
+
+  before(async () => {
+    box = await startApp();
+    await seedUser(box, 'owner-1', 'owner-1@acme.test');
+    ownerToken = await signIn(box, 'owner-1');
+    const created = await call(box, 'POST', '/workspaces', {
+      headers: bearer(ownerToken),
+      body: { id: TENANT, name: 'Acme' },
+    });
+    assert.equal(created.statusCode, 201);
+  });
+
+  after(async () => {
+    await box.app.stop();
+  });
+
+  it('the guest of a demoted recruiter can no longer accept the mailed link', async () => {
+    // The member set (projects:write plus the viewer set) plus the route
+    // permission: the recruiter may invite with any role it covers.
+    const created = await call(box, 'POST', '/roles/recruiter', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { permissions: ['projects:write', 'projects:read', 'members:read', 'members:invite'] },
+    });
+    assert.equal(created.statusCode, 201);
+    await seedUser(box, 'rec-owner-2', 'rec-owner-2@acme.test');
+    const invited = await invite(box, ownerToken, 'rec-owner-2@acme.test', 'recruiter');
+    assert.equal(invited.statusCode, 201);
+    const recruiterToken = await signIn(box, 'rec-owner-2');
+    const parts = lastInvitedLinkParts(box);
+    const accepted = await call(box, 'POST', '/invitations/accept', {
+      tenant: TENANT,
+      headers: bearer(recruiterToken),
+      body: { invitationId: parts.invitationId, token: parts.token },
+    });
+    assert.equal(accepted.statusCode, 200);
+
+    // The recruiter invites a guest as `member`; the mailed link is live.
+    await seedUser(box, 'guest-1', 'guest@acme.test');
+    const guestInvited = await invite(box, recruiterToken, 'guest@acme.test', 'member');
+    assert.equal(guestInvited.statusCode, 201);
+    const guestParts = lastInvitedLinkParts(box);
+
+    // The owner strips ONLY `members:invite` from the role: the recruiter
+    // can no longer stand behind the invitation, so it is revoked in the
+    // same transaction as the edit.
+    const edited = await call(box, 'PUT', '/roles/recruiter', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { permissions: ['projects:write', 'projects:read', 'members:read'] },
+    });
+    assert.equal(edited.statusCode, 200);
+
+    const guestToken = await signIn(box, 'guest-1');
+    const refused = await call(box, 'POST', '/invitations/accept', {
+      tenant: TENANT,
+      headers: bearer(guestToken),
+      body: { invitationId: guestParts.invitationId, token: guestParts.token },
+    });
+    // The revocation moved the row's status, so the token's binding no
+    // longer matches and the link refuses as invalid.
+    assert.equal(refused.statusCode, 400);
+    const grants = await box.db
+      .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
+      .findAll({ where: { subject: 'guest-1', scopeId: TENANT } });
+    assert.equal(grants.length, 0);
+    const rows = await box.db
+      .getRepository<Invitation>(INVITATIONS_ENTITY)
+      .findAll({ where: { tenantId: TENANT, email: 'guest@acme.test' } });
+    assert.equal(rows[0]?.status, 'revoked');
+  });
+});
+describe('a role named only by an EXPIRED invitation deletes fine', () => {
+  let box: Harness;
+  let ownerToken: string;
+
+  before(async () => {
+    box = await startApp();
+    await seedUser(box, 'owner-1', 'owner-1@acme.test');
+    ownerToken = await signIn(box, 'owner-1');
+    const created = await call(box, 'POST', '/workspaces', {
+      headers: bearer(ownerToken),
+      body: { id: TENANT, name: 'Acme' },
+    });
+    assert.equal(created.statusCode, 201);
+  });
+
+  after(async () => {
+    await box.app.stop();
+  });
+
+  it('the delete answers 204 while the expired row is still pending', async () => {
+    const created = await call(box, 'POST', '/roles/ephemeral', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { permissions: ['projects:read'] },
+    });
+    assert.equal(created.statusCode, 201);
+    await seedUser(box, 'eph-1', 'eph@acme.test');
+    const invited = await invite(box, ownerToken, 'eph@acme.test', 'ephemeral');
+    assert.equal(invited.statusCode, 201);
+    const row = invited.json<{ id: string; expiresAt: number }>();
+    // Nothing moves an expired row out of `pending`; the role-in-use check
+    // must count only UNEXPIRED pending invitations.
+    const restore = travelInTime(box, row.expiresAt + 1 - Date.now());
+    let deleted;
+    try {
+      const shiftedOwner = await signIn(box, 'owner-1');
+      deleted = await call(box, 'DELETE', '/roles/ephemeral', {
+        tenant: TENANT,
+        headers: bearer(shiftedOwner),
+      });
+    } finally {
+      restore();
+    }
+    assert.equal(deleted.statusCode, 204);
+    const rows = await box.db
+      .getRepository<TenantRole>(TENANT_ROLES_ENTITY)
+      .findAll({ where: { scopeId: TENANT, role: 'ephemeral' } });
+    assert.equal(rows.length, 0);
   });
 });

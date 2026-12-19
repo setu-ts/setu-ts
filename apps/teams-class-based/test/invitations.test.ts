@@ -9,7 +9,9 @@ import type { ISignedValues, MailInterceptor } from '@setu-ts/common';
 import {
   bearer,
   call,
+  failNextRepositoryUpdate,
   gateNextTransaction,
+  gateNextWorkspaceRead,
   invite,
   lastInvitedLink,
   lastInvitedLinkParts,
@@ -18,6 +20,7 @@ import {
   startApp,
   TENANT,
   TEAMS_PUBLIC_URL,
+  travelInTime,
   waitForExpiry,
 } from './support/app.ts';
 import type { Harness } from './support/app.ts';
@@ -533,5 +536,205 @@ describe('a signing or mailing failure leaves nothing pending', () => {
       .getRepository<Invitation>(INVITATIONS_ENTITY)
       .findAll({ where: { tenantId: TENANT, email: 'retry@acme.test', status: 'pending' } });
     assert.equal(pending.length, 1);
+  });
+});
+
+describe('the fence re-checks the route’s own permission on invite', () => {
+  let box: Harness;
+  let ownerToken: string;
+
+  before(async () => {
+    box = await startApp();
+    await seedUser(box, 'owner-1', 'owner-1@acme.test');
+    ownerToken = await signIn(box, 'owner-1');
+    const created = await call(box, 'POST', '/workspaces', {
+      headers: bearer(ownerToken),
+      body: { id: TENANT, name: 'Acme' },
+    });
+    assert.equal(created.statusCode, 201);
+  });
+
+  after(async () => {
+    await box.app.stop();
+  });
+
+  /** Defines or re-defines a custom role through the API. */
+  async function defineRole(
+    name: string,
+    permissions: string[],
+    method: 'POST' | 'PUT' = 'POST',
+  ): Promise<void> {
+    const response = await call(box, method, `/roles/${name}`, {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { permissions },
+    });
+    assert.ok(response.statusCode < 300, `defineRole ${method} ${name}: ${response.statusCode}`);
+  }
+
+  /** Joins a user with a custom role through a real invitation. */
+  async function joinWithRole(userId: string, role: string): Promise<string> {
+    await seedUser(box, userId, `${userId}@acme.test`);
+    const invited = await invite(box, ownerToken, `${userId}@acme.test`, role);
+    assert.equal(invited.statusCode, 201);
+    const token = await signIn(box, userId);
+    const parts = lastInvitedLinkParts(box);
+    const accepted = await call(box, 'POST', '/invitations/accept', {
+      tenant: TENANT,
+      headers: bearer(token),
+      body: { invitationId: parts.invitationId, token: parts.token },
+    });
+    assert.equal(accepted.statusCode, 200);
+    return token;
+  }
+
+  it('inviting after losing members:invite in the window refuses and writes nothing', async () => {
+    await defineRole('recruiter', ['projects:read', 'members:read', 'members:invite']);
+    const recruiterToken = await joinWithRole('recruiter-1', 'recruiter');
+    gateNextWorkspaceRead(box, async () => {
+      await defineRole('recruiter', ['projects:read', 'members:read'], 'PUT');
+    });
+    await seedUser(box, 'recruited-1', 'recruited@acme.test');
+    const invited = await invite(box, recruiterToken, 'recruited@acme.test', 'viewer');
+    assert.equal(invited.statusCode, 403);
+    const pending = await box.db
+      .getRepository<Invitation>(INVITATIONS_ENTITY)
+      .findAll({ where: { tenantId: TENANT, email: 'recruited@acme.test' } });
+    assert.equal(pending.length, 0);
+  });
+});
+
+describe('expired pending rows and the row deadline', () => {
+  let box: Harness;
+  let ownerToken: string;
+
+  before(async () => {
+    box = await startApp();
+    await seedUser(box, 'owner-1', 'owner-1@acme.test');
+    ownerToken = await signIn(box, 'owner-1');
+    const created = await call(box, 'POST', '/workspaces', {
+      headers: bearer(ownerToken),
+      body: { id: TENANT, name: 'Acme' },
+    });
+    assert.equal(created.statusCode, 201);
+  });
+
+  after(async () => {
+    await box.app.stop();
+  });
+
+  it('re-inviting after the deadline revokes the dead row and succeeds', async () => {
+    const first = await invite(box, ownerToken, 'exp-guest@acme.test', 'viewer');
+    assert.equal(first.statusCode, 201);
+    const firstRow = first.json<{ id: string; expiresAt: number }>();
+    // One millisecond past the row's own deadline. The shift puts existing
+    // JWTs past their own expiry, so the owner signs in again under the
+    // shifted clock.
+    const restore = travelInTime(box, firstRow.expiresAt + 1 - Date.now());
+    let second;
+    try {
+      const shiftedOwner = await signIn(box, 'owner-1');
+      second = await invite(box, shiftedOwner, 'exp-guest@acme.test', 'viewer');
+    } finally {
+      restore();
+    }
+    assert.equal(second.statusCode, 201);
+    const rows = await box.db
+      .getRepository<Invitation>(INVITATIONS_ENTITY)
+      .findAll({ where: { tenantId: TENANT, email: 'exp-guest@acme.test' } });
+    const oldRow = rows.find((row) => row.id === firstRow.id);
+    assert.equal(oldRow?.status, 'revoked');
+    const live = rows.filter((row) => row.status === 'pending');
+    assert.equal(live.length, 1);
+  });
+
+  it('accepting one millisecond past the row deadline answers 410', async () => {
+    const sent = await invite(box, ownerToken, 'deadline@acme.test', 'viewer');
+    assert.equal(sent.statusCode, 201);
+    const row = sent.json<{ id: string; expiresAt: number }>();
+    const parts = lastInvitedLinkParts(box);
+    await seedUser(box, 'deadline-1', 'deadline@acme.test');
+    // The token still verifies here (its lifetime rounds up), but the ROW is
+    // the deadline.
+    const restore = travelInTime(box, row.expiresAt + 1 - Date.now());
+    let accepted;
+    try {
+      // The accepting user signs in under the shifted clock (an existing
+      // JWT is past its own expiry after the shift).
+      const shiftedToken = await signIn(box, 'deadline-1');
+      accepted = await call(box, 'POST', '/invitations/accept', {
+        tenant: TENANT,
+        headers: bearer(shiftedToken),
+        body: { invitationId: parts.invitationId, token: parts.token },
+      });
+    } finally {
+      restore();
+    }
+    assert.equal(accepted.statusCode, 410);
+    const grants = await box.db
+      .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
+      .findAll({ where: { subject: 'deadline-1', scopeId: TENANT } });
+    assert.equal(grants.length, 0);
+  });
+});
+
+describe('a failed revoke after a failed delivery keeps the row pending', () => {
+  let box: Harness;
+  let ownerToken: string;
+  let failMail: boolean;
+
+  before(async () => {
+    const flaky: MailInterceptor = (message) => {
+      if (failMail) {
+        failMail = false;
+        throw new Error('the mail provider is down');
+      }
+      return message;
+    };
+    box = await startApp({ interceptors: [flaky] });
+    await seedUser(box, 'owner-1', 'owner-1@acme.test');
+    ownerToken = await signIn(box, 'owner-1');
+    const created = await call(box, 'POST', '/workspaces', {
+      headers: bearer(ownerToken),
+      body: { id: TENANT, name: 'Acme' },
+    });
+    assert.equal(created.statusCode, 201);
+  });
+
+  after(async () => {
+    await box.app.stop();
+  });
+
+  it('answers 503 naming the way out; the row is pending until it is revoked', async () => {
+    failMail = true;
+    failNextRepositoryUpdate(box, 'Invitation');
+    const failed = await call(box, 'POST', '/invitations', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { email: 'stuck@acme.test', role: 'viewer' },
+    });
+    assert.equal(failed.statusCode, 503);
+    const detail = failed.json<{ detail?: string }>().detail ?? '';
+    assert.match(detail, /still pending/);
+    assert.match(detail, /DELETE \/invitations\//);
+
+    const rows = await box.db
+      .getRepository<Invitation>(INVITATIONS_ENTITY)
+      .findAll({ where: { tenantId: TENANT, email: 'stuck@acme.test' } });
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.status, 'pending');
+
+    // The way out: revoke, then invite again.
+    const revoked = await call(box, 'DELETE', `/invitations/${rows[0]?.id ?? ''}`, {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+    });
+    assert.ok(revoked.statusCode >= 200 && revoked.statusCode < 300);
+    const retried = await call(box, 'POST', '/invitations', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { email: 'stuck@acme.test', role: 'viewer' },
+    });
+    assert.equal(retried.statusCode, 201);
   });
 });

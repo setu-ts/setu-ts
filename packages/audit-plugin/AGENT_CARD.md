@@ -43,8 +43,8 @@ export const audit = AuditPlugin({
 - `record.dataChanges` records listed entities' writes in their own transaction; needs
   `CAPABILITIES.DATA_CHANGES` and `storage: 'database'`; `connection` picks a named instance;
   per-tenant services record only from the default; `before: true` adds one read per watched
-  update/delete. `attribute` (synchronous; gets the request context, `undefined` outside one) adds
-  an `audit-attribution` middleware; no `createAsyncContext` fails registration with
+  update/delete. `attribute` (synchronous; gets the request context, `undefined` beyond priority 15)
+  adds an `audit-attribution` middleware; no `createAsyncContext` fails registration with
   `AuditAttributionUnavailableError`; a throwing, invalid or Promise result fails the write.
 - `bigint` stores as a decimal string, binary as base64; the MAC covers that form.
 - `integrity` HMAC-SHA-256-signs every entry; a key is a string or `Uint8Array` of at least 32 bytes

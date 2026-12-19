@@ -257,8 +257,12 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
  * the route handler — any watched write anywhere in the request is
  * attributed, including one whose principal authentication middleware (300)
  * sets long after this stage ran (the context OBJECT is installed, not a
- * snapshot). It stays outside the error-handler band (0), whose outermost
- * position belongs to the application.
+ * snapshot). The boundary is this onion: middleware outside it — the
+ * application's error handler at priority 0, both halves — and
+ * `onRequest`/`onResponse`/`onError` hooks run outside the installed
+ * context, so their writes reach the hook with `undefined`. It stays
+ * outside the error-handler band (0), whose outermost position belongs to
+ * the application.
  */
 const ATTRIBUTION_MIDDLEWARE_PRIORITY = 15;
 

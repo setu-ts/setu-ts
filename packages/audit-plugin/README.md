@@ -286,11 +286,15 @@ value. Redaction and integrity apply to the attributed entry exactly as for ever
 
 Without `attribute` nothing changes: no middleware, no async context, and recorded entries carry no
 `userId` or `metadata` of their own. Configuring it adds one global `audit-attribution` middleware
-that installs the request context into an async context for the whole pipeline, and refuses to start
-with `AuditAttributionUnavailableError` when the runtime exposes no `createAsyncContext` —
-attribution cannot silently degrade, because the application asked for it by name.
-`createAsyncContext` is provided on Node, Deno and Bun, and on Cloudflare Workers (with
-`nodejs_compat`).
+that installs the request context into an async context for the middleware onion it encloses — the
+inner middleware and the route handler — and refuses to start with
+`AuditAttributionUnavailableError` when the runtime exposes no `createAsyncContext` — attribution
+cannot silently degrade, because the application asked for it by name. `createAsyncContext` is
+provided on Node, Deno and Bun, and on Cloudflare Workers (with `nodejs_compat`). The boundary is
+the middleware onion at priority 15: global middleware OUTSIDE it — the application's error handler
+at priority 0 (its before-`next()` and after-`next()` halves) — and
+`onRequest`/`onResponse`/`onError` hooks run before the context is installed or after it is torn
+down, so writes from there reach the hook with `undefined`.
 
 ## Tamper evidence
 
