@@ -18,7 +18,7 @@ export const UPLOAD_LIMIT_BYTES = 1_048_576;
 /** Header naming the stored object, so a retry overwrites it instead of adding one. */
 export const IMPORT_KEY_HEADER = 'x-import-key';
 
-/** A caller-supplied import key: lowercase letters, digits and dashes, 1-64 characters. */
+/** A caller-supplied import key: 1-64 lowercase letters, digits and dashes, starting with a letter or digit. */
 const IMPORT_KEY = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 /** A bounded upload stream and the number of bytes that passed through it. */
@@ -73,7 +73,9 @@ export function limitUpload(
 export function importKeyOf(header: string | null, runtime: IRuntimeServices): string {
   if (header === null) return runtime.uuid();
   if (!IMPORT_KEY.test(header)) {
-    throw badRequest(`${IMPORT_KEY_HEADER} must be 1-64 lowercase letters, digits or dashes.`);
+    throw badRequest(
+      `${IMPORT_KEY_HEADER} must be 1-64 lowercase letters, digits or dashes, starting with a letter or digit.`,
+    );
   }
   return header;
 }

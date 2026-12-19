@@ -451,6 +451,12 @@ interface SetuCheckResult {
   readonly output: string;
 }
 
+/** The folder of a collected app: a workspace member `<container>/<member>` lives under the container's apps/. */
+function appDirectory(name: string): string {
+  const [container, member] = name.split('/');
+  return member === undefined ? join(APPS, name) : join(APPS, container ?? '', 'apps', member);
+}
+
 /** Runs the CLI's `setu check` from source on one example folder. */
 async function setuCheck(directory: string): Promise<SetuCheckResult> {
   const { code, stdout, stderr } = await run(
@@ -588,10 +594,17 @@ describe('example applications follow the generated layout', () => {
         { cwd: CLI, capture: 'file', timeoutMs: 60_000 },
       );
       const output = `${stdout}${stderr}`;
-      const summaries = [...output.matchAll(/setu check: (\d+) error\(s\), (\d+) warning\(s\)/g)];
+      const summaries = [
+        ...output.matchAll(/setu check: (\d+) error\(s\), (\d+) warning\(s\), (\d+) silenced/g),
+      ];
       expect(summaries.length, `apps/${container}:\n${output}`).toBeGreaterThan(0);
       for (const summary of summaries) {
-        expect([summary[1], summary[2]], `apps/${container}:\n${output}`).toEqual(['0', '0']);
+        // A container root lists no silences: a root `.setu-ts/check.json` would hide root findings.
+        expect([summary[1], summary[2], summary[3]], `apps/${container}:\n${output}`).toEqual([
+          '0',
+          '0',
+          '0',
+        ]);
       }
       expect(code, `apps/${container}:\n${output}`).toBe(0);
     }
@@ -606,10 +619,7 @@ describe('example applications follow the generated layout', () => {
     for (const [name, app] of apps) {
       // Only a project with a composition file is something `setu check` reads.
       if (!app.has(layout.configFile)) continue;
-      // A workspace member is collected as `<container>/<member>` and lives under the container's apps/.
-      const [container, member] = name.split('/');
-      const directory =
-        member === undefined ? join(APPS, name) : join(APPS, container ?? '', 'apps', member);
+      const directory = appDirectory(name);
       const result = await setuCheck(directory);
       if (result.silenced > 0) silencing.push(name);
       if (result.nothingToCheck) {
@@ -636,7 +646,7 @@ describe('example applications follow the generated layout', () => {
     expect(noSeams.sort()).toEqual(Object.keys(NO_SEAM_EXAMPLES).sort());
     expect(silencing.sort()).toEqual(Object.keys(SETU_CHECK_SILENCES).sort());
     for (const [name, expected] of Object.entries(SETU_CHECK_SILENCES)) {
-      const file = await readFile(join(APPS, name, '.setu-ts', 'check.json'), 'utf8');
+      const file = await readFile(join(appDirectory(name), '.setu-ts', 'check.json'), 'utf8');
       expect(JSON.parse(file), name).toEqual({ silence: expected.silence });
     }
     // The examples with a seam to check, so this test cannot pass having read none.

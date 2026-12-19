@@ -4,7 +4,7 @@ import { badRequest } from '@setu-ts/exceptions';
 /** The demo identity header. A real application takes the user from authentication. */
 const OWNER_HEADER = 'x-user';
 
-/** Demo owner ids: lowercase letters, digits and dashes, 1-32 characters. */
+/** Demo owner ids: 1-32 lowercase letters, digits and dashes, starting with a letter or digit. */
 const OWNER = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 /**
@@ -24,7 +24,9 @@ export function requireOwner(ctx: IRequestContext): string {
     throw badRequest(`${OWNER_HEADER} is required: this example has no authentication.`);
   }
   if (!OWNER.test(owner)) {
-    throw badRequest(`${OWNER_HEADER} must be 1-32 lowercase letters, digits or dashes.`);
+    throw badRequest(
+      `${OWNER_HEADER} must be 1-32 lowercase letters, digits or dashes, starting with a letter or digit.`,
+    );
   }
   return owner;
 }
