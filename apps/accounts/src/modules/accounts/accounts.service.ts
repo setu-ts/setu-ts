@@ -66,6 +66,12 @@ function normalizeEmail(email: string): string {
 export class AccountsStore implements AccountDirectory {
   readonly #byId = new Map<string, AccountUser>();
   readonly #idByEmail = new Map<string, string>();
+  /**
+   * The stamp each signed-in principal was verified against, keyed by the
+   * object the verifier returned, which auth-plugin passes unchanged to the
+   * session and refresh-token issuers.
+   */
+  readonly #verifiedStamps = new WeakMap<IPrincipal, string>();
 
   /**
    * Creates an account.
@@ -155,6 +161,31 @@ export class AccountsStore implements AccountDirectory {
     return user === undefined ? null : String(user.sessionVersion);
   }
 
+  /**
+   * The stamp a new session or refresh family is bound to. For a principal
+   * the password verifier returned, that is the stamp read together with the
+   * hash it checked, so a reset that lands while the hash check runs still
+   * revokes the session it issues. Any other principal, such as a later
+   * session check, reads the current stamp.
+   *
+   * @param principal - The principal being issued or checked
+   * @returns The stamp, or `null` for an account that no longer exists
+   */
+  stampFor(principal: IPrincipal): string | null {
+    return this.#verifiedStamps.get(principal) ?? this.stamp(principal.id);
+  }
+
+  /**
+   * Records the stamp a principal was verified against; only the password
+   * verifier calls it.
+   *
+   * @param principal - The object the verifier returns
+   * @param stamp - The stamp read with the hash it checked
+   */
+  recordVerifiedStamp(principal: IPrincipal, stamp: string): void {
+    this.#verifiedStamps.set(principal, stamp);
+  }
+
   /** A snapshot of the record as the account flows see it. */
   #record(user: AccountUser | undefined): AccountRecord | null {
     return user === undefined
@@ -185,11 +216,16 @@ export function createPasswordVerifier(
   accounts: AccountsStore,
 ): (identifier: string, secret: string) => Promise<IPrincipal | null> {
   return async (identifier, secret) => {
-    const record = await accounts.findByEmail(identifier);
-    const stored = record?.passwordHash ?? DUMMY_PASSWORD_HASH;
-    const matches = await hasher.verify(stored, secret);
-    return record !== null && record.passwordHash !== null && matches
-      ? { id: record.id, roles: ['user'] }
-      : null;
+    // The hash and the stamp are read in one synchronous step, before the
+    // hash check yields: a reset can land during the check, and the session
+    // must carry the stamp of the password that was checked, not the new one.
+    const user = accounts.findUserByEmail(identifier);
+    const hash = user?.passwordHash ?? null;
+    const stamp = user === undefined ? null : accounts.stamp(user.id);
+    const matches = await hasher.verify(hash ?? DUMMY_PASSWORD_HASH, secret);
+    if (user === undefined || hash === null || stamp === null || !matches) return null;
+    const principal: IPrincipal = { id: user.id, roles: ['user'] };
+    accounts.recordVerifiedStamp(principal, stamp);
+    return principal;
   };
 }

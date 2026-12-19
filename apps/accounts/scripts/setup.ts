@@ -10,7 +10,7 @@
  * Running this again changes nothing: an existing file is never overwritten,
  * and an existing key line is never replaced.
  */
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { parseEnv } from '@setu-ts/common';
 import { createRuntimeServices } from '@setu-ts/runtime';
 import { generateCredentialsKey, sealCredentials } from '@setu-ts/secrets-plugin';
@@ -121,7 +121,16 @@ async function setUp(
       runtime.randomBytes(length),
     );
     await mkdir('config', { recursive: true });
-    await writeFile(CREDENTIALS_FILE, `${sealed}\n`);
+    try {
+      // Exclusive: a file another run created since the check above is never replaced.
+      await writeFile(CREDENTIALS_FILE, `${sealed}\n`, { flag: 'wx' });
+    } catch (error) {
+      if (errorCode(error) !== 'EEXIST') throw error;
+      throw new Error(
+        `${CREDENTIALS_FILE} was created while setup ran, so nothing was written; run setup again.`,
+        { cause: error },
+      );
+    }
     wroteCredentials = true;
     nextEnv = append(nextEnv, KEY_NAME, key);
     added.push(KEY_NAME);
@@ -131,7 +140,14 @@ async function setUp(
     added.push(AUDIT_KEY_NAME);
   }
   try {
-    if (nextEnv !== currentEnv) await writeFile(ENV_FILE, nextEnv, { mode: 0o600 });
+    if (nextEnv !== currentEnv) {
+      // `mode` applies only when the write creates the file, so an existing
+      // `.env` is narrowed to its owner before the keys go into it.
+      await chmod(ENV_FILE, 0o600).catch((error: unknown) => {
+        if (errorCode(error) !== 'ENOENT') throw error;
+      });
+      await writeFile(ENV_FILE, nextEnv, { mode: 0o600 });
+    }
   } catch (error) {
     // A key without its file is unusable: leave neither behind.
     if (wroteCredentials) await rm(CREDENTIALS_FILE, { force: true });
@@ -140,4 +156,9 @@ async function setUp(
   console.log(
     `Created ${wroteCredentials ? CREDENTIALS_FILE : 'nothing'} and added ${added.join(' and ')} to ${ENV_FILE}.`,
   );
+}
+
+/** The `code` of a Node system error, or `undefined` for anything else. */
+function errorCode(error: unknown): unknown {
+  return typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
 }

@@ -143,8 +143,9 @@ export function createApp(
   const accounts = new AccountsStore();
   const hasher = new PasswordHasher(runtime);
   // One reader for cookie sessions and account flows: a reset bumps the
-  // account's version, which ends both.
-  const sessionStamp = (principal: IPrincipal): string | null => accounts.stamp(principal.id);
+  // account's version, which ends both. A principal fresh from the password
+  // verifier carries the stamp it was verified against.
+  const sessionStamp = (principal: IPrincipal): string | null => accounts.stampFor(principal);
 
   const credentialsFile = {
     path: options.credentialsFile?.path ?? DEFAULT_CREDENTIALS_FILE,

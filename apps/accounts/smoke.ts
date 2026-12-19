@@ -28,6 +28,7 @@ import { createTestApp } from '@setu-ts/testing';
 import { createApp } from './setu.config.ts';
 import { SUPPRESSED_ADDRESS } from './src/mail/suppression.interceptor.ts';
 import { AUDIT_TABLE } from './src/audit/verify.ts';
+import { AccountsStore, createPasswordVerifier } from './src/modules/accounts/accounts.service.ts';
 
 /** The variable the credentials-file provider reads its key from. */
 const KEY_NAME = 'SETU_CREDENTIALS_KEY';
@@ -464,6 +465,36 @@ describe('accounts example', () => {
       body: { refreshToken: rotated.refreshToken },
     });
     assert.equal(refused.statusCode, 401);
+  });
+
+  it('binds a sign-in to the stamp it checked when a reset lands during the hash check', async () => {
+    const accounts = new AccountsStore();
+    accounts.create({ id: 'u1', email: 'race@example.com', passwordHash: 'old-hash' });
+    let release: (matches: boolean) => void = () => {};
+    const hasher = {
+      verify: (): Promise<boolean> =>
+        new Promise<boolean>((resolve) => {
+          release = resolve;
+        }),
+    };
+    const verify = createPasswordVerifier(hasher, accounts);
+
+    const signingIn = verify('race@example.com', 'old password');
+    // The reset completes while the hash check is still running.
+    const reset = await accounts.setPasswordHash('u1', 'new-hash', {
+      expectedHash: 'old-hash',
+      expectedEmail: 'race@example.com',
+    });
+    assert.equal(reset, true);
+    release(true);
+    const principal = await signingIn;
+    assert.ok(principal, 'the old password matched the hash that was checked');
+
+    // The session is issued with the pre-reset stamp, so its next check,
+    // against the current stamp, revokes it.
+    assert.equal(accounts.stampFor(principal), '0');
+    assert.equal(accounts.stamp('u1'), '1');
+    assert.equal(accounts.stampFor({ id: 'u1', roles: ['user'] }), '1');
   });
 
   it('cancels mail to a suppressed address, in to and in cc', async () => {

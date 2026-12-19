@@ -47,8 +47,9 @@ file or key line. `.env` holds the keys and is ignored by git (the `.gitignore` 
 gets already lists it); `config/credentials.json` is sealed with AES-256-GCM, so it may be
 committed. The keys must not be: keep them in your deployment's secret store.
 
-If `SETU_CREDENTIALS_KEY` is lost, the sealed file cannot be opened: restore the key in `.env`, or
-delete `config/credentials.json` and run `npm run setup` again (the secrets in it are random demo
+If `SETU_CREDENTIALS_KEY` is lost or wrong, the sealed file cannot be opened: restore the right key
+in `.env`, or delete `config/credentials.json`, remove any `SETU_CREDENTIALS_KEY` line from `.env`
+(keep `AUDIT_INTEGRITY_KEY`) and run `npm run setup` again (the secrets in it are random demo
 values).
 
 ## Rate limits

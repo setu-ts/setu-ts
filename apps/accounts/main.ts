@@ -59,7 +59,8 @@ const startup = boot().catch((error: unknown) => {
       'Run `npm run setup` to create config/credentials.json and the .env ' +
         'that holds SETU_CREDENTIALS_KEY. If the file already exists, it cannot ' +
         'be opened without its key: restore SETU_CREDENTIALS_KEY in .env, or ' +
-        'delete config/credentials.json and run setup again.',
+        'delete config/credentials.json, remove the SETU_CREDENTIALS_KEY line ' +
+        'from .env (keep AUDIT_INTEGRITY_KEY) and run setup again.',
     );
   }
   return runtime.exit(1);
