@@ -229,7 +229,7 @@ describe('the transport module', () => {
       const module = renderTransportModule(value);
       expect(module).toContain("readonly grpc?: Omit<GrpcPluginOptions, 'serve' | 'basePath'>;");
       expect(module.replace(/\s+/gu, ' ')).toMatch(
-        /neither `serve` nor `basePath` is among the accepted options/iu,
+        /type\s+(?:\*\s+)?omits `serve` and `basePath`/iu,
       );
     }
   });
@@ -280,9 +280,7 @@ describe('the transport module — gRPC callers (M139b §3.12)', () => {
     expect(module).toContain(
       " * The plugins this member's RPC style adds: `GrpcPlugin`, serving at the root, with clients for `billing`.",
     );
-    expect(module.replace(/\s+/gu, ' ')).toMatch(
-      /neither `serve` nor `basePath` is among the accepted options/iu,
-    );
+    expect(module.replace(/\s+/gu, ' ')).toMatch(/type\s+(?:\*\s+)?omits `serve` and `basePath`/iu);
   });
 
   it('renders the CSRF exclusions for the served packages only', () => {

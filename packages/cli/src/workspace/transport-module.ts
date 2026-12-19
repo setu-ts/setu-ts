@@ -202,9 +202,10 @@ const GRPC_CLIENTS_SPREAD = '...options.grpc?.clients';
  * The statement spreads the member's own `grpc` options over the generated
  * keys, so a config adds `clientInterceptors`, `interceptors` and per-target
  * `clients` entries — the config's entries winning for the same target —
- * without replacing what the manifest decided. Neither `serve` nor `basePath`
- * is among the accepted options: the generated CSRF exemptions and callers
- * assume the root path, and `setu workspace rpc` owns whether a member serves.
+ * without replacing what the manifest decided. The option's type omits `serve`
+ * and `basePath` (a type-level guard only: nothing refuses them at run time):
+ * the generated CSRF exemptions and callers assume the root path, and
+ * `setu workspace rpc` owns whether a member serves.
  *
  * The layout is the one `deno fmt` and Prettier agree on: one line while it
  * fits the projects' column budget, the argument object broken otherwise, and
@@ -457,10 +458,10 @@ export interface TransportOptions {
   /**
    * \`GrpcPlugin\` options merged over the generated ones: \`clientInterceptors\`,
    * \`interceptors\`, per-target \`clients\` entries (for example
-   * \`clients: { <target>: { interceptors: [...] } }\`) and the rest. Neither
-   * \`serve\` nor \`basePath\` is among the accepted options: \`setu workspace rpc\`
-   * owns whether a member serves, and the generated exemptions and callers
-   * assume the root path.
+   * \`clients: { <target>: { interceptors: [...] } }\`) and the rest. The type
+   * omits \`serve\` and \`basePath\`: \`setu workspace rpc\` owns whether a
+   * member serves, and the generated exemptions and callers assume the root
+   * path.
    */
   readonly grpc?: Omit<GrpcPluginOptions, 'serve' | 'basePath'>;
 }
@@ -472,9 +473,9 @@ export interface TransportOptions {
  * so pass them from this member's config instead, where sync never changes
  * them, through the \`grpc\` option —
  * \`...transportPlugins({ grpc: { ${grpcExample} } })\` —
- * and neither \`serve\` nor \`basePath\` is among the accepted options:
- * \`setu workspace rpc\` owns whether a member serves, and the generated
- * exemptions and callers assume the root path.
+ * whose type omits \`serve\` and \`basePath\`: \`setu workspace rpc\` owns
+ * whether a member serves, and the generated exemptions and callers assume the
+ * root path.
  *
  * @param options - What this member's config adds to the generated \`GrpcPlugin\` options
  * @returns The plugins to register

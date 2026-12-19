@@ -122,14 +122,15 @@ takes `{ grpc }` on EVERY member — the parameter never changes shape, so a con
 options keeps compiling across a switch. On a member that serves or calls gRPC, the `grpc` entry
 holds `GrpcPlugin` options without `serve` or `basePath`, merged over the generated ones, with
 `clients` merged per target; the config passes them where sync never looks:
-`...transportPlugins({ grpc: { clients: { billing: { interceptors: [log] } } } })`. Neither `serve`
-nor `basePath` is among the accepted options: `setu workspace rpc` owns whether a member serves
-gRPC, and the generated CSRF exemptions and callers assume the root path. On a member that neither
-serves nor calls gRPC the generated module registers no `GrpcPlugin`, so a `grpc` option throws a
-`TypeError` at start — naming the member and `setu.config.ts` — and a stale option left by a switch
-is answered loudly when the member starts, not by failing its type-check. Existing members get the
-parameter on their next `setu sync`; calling `GrpcPlugin(...)` a second time in the config still
-throws `Duplicate plugin name`, so this parameter is the way.
+`...transportPlugins({ grpc: { clients: { billing: { interceptors: [log] } } } })`. The option's
+type omits `serve` and `basePath` (a type-level guard; nothing refuses them at run time):
+`setu workspace rpc` owns whether a member serves gRPC, and the generated CSRF exemptions and
+callers assume the root path. On a member that neither serves nor calls gRPC the generated module
+registers no `GrpcPlugin`, so a `grpc` option throws a `TypeError` at start — naming the member and
+`setu.config.ts` — and a stale option left by a switch is answered loudly when the member starts,
+not by failing its type-check. Existing members get the parameter on their next `setu sync`; calling
+`GrpcPlugin(...)` a second time in the config still throws `Duplicate plugin name`, so this
+parameter is the way.
 
 ```bash
 setu workspace broker redis                     # every member, Dockerfile, Compose, k8s, README section
