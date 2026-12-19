@@ -172,6 +172,100 @@ describe('decorated non-HTTP ingress through real plugins', () => {
     await app.stop();
   });
 
+  it('refuses an undecorated subclass listed in both lists: it registers no routes of its own', async () => {
+    // The docs-claims open point, settled: an undecorated subclass listed in
+    // `controllers` is never a working controller — `registerController` reads
+    // the class's OWN controller record, so Sub registers no routes — so the
+    // base's class-level declaration enforces nothing through it and the
+    // 'unlisted' refusal is correct. The exemption follows the declaring
+    // base's listing (the next test).
+    const order: string[] = [];
+
+    @UseGuards((_ctx, next) => {
+      order.push('guard');
+      return next();
+    })
+    @Controller('/sub-base')
+    class Base {
+      @Get('/')
+      read(): { readonly ok: boolean } {
+        order.push('handler');
+        return { ok: true };
+      }
+
+      @Processor('sub-job')
+      process(): void {}
+    }
+    class Sub extends Base {}
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        QueuePlugin({ adapter: 'memory', pollIntervalMs: 5 }),
+        DecoratorPlugin({ controllers: [Sub], ingress: [Sub] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        /Sub \(declared on Base\) uses @UseGuards with non-HTTP ingress/,
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('starts a subclass whose BASE is listed, and the base class guard runs on the inherited route', async () => {
+    // The exemption follows the declaring base's listing: with Base in
+    // `controllers`, its routes register and enforce the class-level guard;
+    // the subclass's ingress half registers the processor. (The cross-family
+    // warning about Base's ingress is the pre-existing list-overlap warning —
+    // the decorators are registered through the subclass, not ignored.)
+    const order: string[] = [];
+    const received: string[] = [];
+
+    @UseGuards((_ctx, next) => {
+      order.push('guard');
+      return next();
+    })
+    @Controller('/sub-base-listed')
+    class Base {
+      @Get('/')
+      read(): { readonly ok: boolean } {
+        order.push('handler');
+        return { ok: true };
+      }
+
+      @Processor('sub-job-listed')
+      process(job: { readonly data: { readonly id: string } }): void {
+        received.push(job.data.id);
+      }
+    }
+    class Sub extends Base {}
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        QueuePlugin({ adapter: 'memory', pollIntervalMs: 5 }),
+        DecoratorPlugin({ controllers: [Base], ingress: [Sub] }),
+      ],
+    });
+    await app.start();
+    try {
+      const response = await app.inject({
+        method: 'GET',
+        url: 'http://localhost/sub-base-listed',
+      });
+      expect(response.statusCode).toBe(200);
+      expect(order).toEqual(['guard', 'handler']);
+      const queue = app.services.get<IQueue>(CAPABILITIES.QUEUE);
+      await queue.add('sub-job-listed', { id: 'job-1' });
+      await until(() => received.length === 1, 'the subclass-registered processor');
+      expect(received).toEqual(['job-1']);
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('starts a class listed in both lists and runs its class-level guard and middleware on the HTTP route', async () => {
     // #589: a class in BOTH `controllers` and `ingress` enforces its
     // class-level pipeline declarations on its HTTP routes, so the

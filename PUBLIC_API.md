@@ -17848,13 +17848,11 @@ bindings.
 heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP
 `@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and method-level
 `@Public` declarations on gateways fail registration; use handshake guards instead. `@UseGuards` and
-`@UseMiddleware` (both bands) are refused on non-HTTP ingress: a method-level declaration always, a
-class-level one unless the class is listed in `controllers` and its ingress is queue, scheduler,
-event or CQRS — a listed class enforces its declarations on its registered HTTP routes. A gateway
-class is accepted only when it also has HTTP routes and the gateway declares handshake guards, and a
-gRPC class is refused outright. On a class that also serves HTTP routes, only the WebSocket handler
-methods are checked, and class-level authorization, which applies to those routes, is accepted only
-when `@Gateway(path, { guards })` declares the handshake's own guards.
+`@UseMiddleware` (both bands) are refused on non-HTTP ingress: a method-level declaration always; a
+class-level one unless the class is listed in `controllers` and is neither a gateway nor a gRPC
+class — a gateway class additionally needs HTTP routes and handshake guards. Class-level HTTP
+authorization on a gateway follows the same rule, and the WebSocket handler methods are always
+checked.
 
 Optional decorator and metadata system plugin. Provides decorators as syntactic sugar over the
 kernel's programmatic API. Decorators capture metadata in a plain `MetadataStore` (no
@@ -18120,8 +18118,9 @@ Contract notes:
   not a function, or one whose value is a class refuses the start with a `TypeError` naming the
   token, the class and the method. The class check is structural — the value's own `prototype` is
   non-writable AND its source text starts with `class`, so a frozen plain function is accepted — and
-  it misses a bound class, which has no own `prototype`; a constructor that slips through fails per
-  request because it cannot be called without `new`, rather than at the start.
+  it misses a bound class (which has no own `prototype`), a Proxy-wrapped class and built-ins such
+  as `Map` (their source prints as native code); a constructor that slips through fails per request
+  because it cannot be called without `new`, rather than at the start.
 - **Handler return values**: a controller method either returns a value (serialized as JSON by the
   plugin's handler wrapper) or returns a `HandlerResult` from `ctx.response.*`.
 - **Discovery**: `discoverControllers` walks via `IRuntimeServices.fs` (absent on edge platforms →

@@ -253,6 +253,56 @@ describe('gateway handshake guards', () => {
     }
   });
 
+  it('refuses class-level @UseGuards on a guarded gateway class listed only in ingress', async () => {
+    // Route metadata is not registration: listed only in `ingress`, the class
+    // registers no routes, so the class-level declaration enforces nothing —
+    // handshake guards do not change that.
+    @Controller('/gw-only')
+    @Gateway('/ws-gw-only', { guards: [() => ({ status: 401 })] })
+    @UseGuards(async (_ctx, next) => await next())
+    class GwOnly {
+      @Get('/report')
+      report(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+
+      @OnOpen open(): void {}
+    }
+    const app = createApplication({
+      plugins: [RuntimePlugin(), WebSocketPlugin(), DecoratorPlugin({ ingress: [GwOnly] })],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(/GwOnly uses @UseGuards with a gateway/);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses class-level @Roles on a guarded gateway class listed only in ingress', async () => {
+    // The same membership rule the class-level `@Roles` check uses: an
+    // ingress-only class registers no routes, so its class-level authorization
+    // enforces nothing — even with handshake guards declared.
+    @Controller('/gw-roles-only')
+    @Gateway('/ws-gw-roles-only', { guards: [() => ({ status: 401 })] })
+    @Roles('admin')
+    class GwRolesOnly {
+      @Get('/report')
+      report(): { readonly ok: boolean } {
+        return { ok: true };
+      }
+
+      @OnOpen open(): void {}
+    }
+    const app = createApplication({
+      plugins: [RuntimePlugin(), WebSocketPlugin(), DecoratorPlugin({ ingress: [GwRolesOnly] })],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow('on a gateway');
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('refuses an undecorated subclass of a gateway that declares class-level @Roles', async () => {
     @Gateway('/admin-ws')
     @Roles('admin')

@@ -346,6 +346,8 @@ describe('resolveMiddlewareSlots', () => {
       ['class', PlainClass, 'refused'],
       ['IMiddleware class', MiddlewareClass, 'refused'],
       ['bound class', PlainClass.bind(null), 'accepted'],
+      ['proxied class', new Proxy(PlainClass, {}), 'accepted'],
+      ['Map', Map, 'accepted'],
     ];
     for (const [kind, value, outcome] of rows) {
       const { ctx } = createFakeContext();

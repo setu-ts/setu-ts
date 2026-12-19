@@ -585,7 +585,11 @@ describe('non-HTTP ingress registration', () => {
     ctx.services.register(CAPABILITIES.QUEUE, queueDouble([]));
     await DecoratorPlugin({ ingress: [Jobs] }).register(ctx);
     const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
-    await expect(hook?.fn()).rejects.toThrow(/Jobs uses @UseGuards with non-HTTP ingress/);
+    // No route metadata: the listing remedy is NOT offered — listing this
+    // class in `controllers` would register no routes either.
+    await expect(hook?.fn()).rejects.toThrow(
+      'Jobs uses @UseGuards with non-HTTP ingress. Use @UseIngressBehaviors or @UsePipelineBehaviors for the handler kind instead.',
+    );
   });
 
   it('refuses class-level @UseGuards inherited by an undecorated ingress subclass', async () => {
@@ -656,6 +660,12 @@ describe('non-HTTP ingress registration', () => {
     await DecoratorPlugin({ ingress: [Orphan] }).register(ctx);
     const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
     await expect(hook?.fn()).rejects.toThrow(/Orphan uses @UseGuards with non-HTTP ingress/);
+    // The class carries route metadata, so the refusal also names the real
+    // remedy: listing it in `controllers` registers the routes — and with them
+    // the declaration.
+    await expect(hook?.fn()).rejects.toThrow(
+      /or list the class in `controllers` so its routes, and with them the declaration, register/,
+    );
     expect(recorded).toHaveLength(0);
   });
 

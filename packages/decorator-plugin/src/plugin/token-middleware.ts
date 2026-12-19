@@ -67,9 +67,10 @@ function describeValueKind(value: unknown): string {
  * `async function`'s, an arrow's and a method's are absent; `Object.freeze`
  * makes a plain function's non-writable, and the source-text half is what
  * keeps a frozen function out of the refusal. The check catches an
- * `IMiddleware` class AND a plain one. A bound class has no own `prototype`
- * and slips through — a constructor that slips through fails per request
- * rather than at the start, because it cannot be called without `new`.
+ * `IMiddleware` class AND a plain one. A bound class (no own `prototype`), a
+ * Proxy-wrapped class and built-ins such as `Map` (their source prints as
+ * native code) slip through — a constructor that slips through fails per
+ * request rather than at the start, because it cannot be called without `new`.
  */
 function isClassConstructor(value: MiddlewareFunction): boolean {
   if (Object.getOwnPropertyDescriptor(value, 'prototype')?.writable !== false) return false;
