@@ -500,6 +500,7 @@ describe('background jobs example', () => {
 
   it('refuses a malformed x-import-key or x-user with a 400 naming the rule, and stores nothing', async () => {
     await withApp(async (app) => {
+      const storage = app.services.get<IStorage>(CAPABILITIES.STORAGE);
       for (const [header, value] of [
         [IMPORT_KEY_HEADER, '-retry'],
         [IMPORT_KEY_HEADER, 'k'.repeat(65)],
@@ -524,10 +525,15 @@ describe('background jobs example', () => {
           /starting with a letter or digit/,
           `${header}: ${value}`,
         );
+        // The object this request would have written, had validation let it through.
+        const owner = header === 'x-user' ? value : OWNER;
+        const key = header === IMPORT_KEY_HEADER ? value : 'well-formed';
+        assert.equal(
+          await storage.exists(importObjectKey(owner, key)),
+          false,
+          `${header}: ${value}`,
+        );
       }
-
-      const storage = app.services.get<IStorage>(CAPABILITIES.STORAGE);
-      assert.equal(await storage.exists(importObjectKey(OWNER, 'well-formed')), false);
     });
   });
 });

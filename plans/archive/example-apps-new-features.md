@@ -1,7 +1,7 @@
-# Milestone 153 — Example apps for the 0.14.0 features (`apps/*`)
+# Example apps for the 0.14.0 features (`apps/*`)
 
 > **Status:** Approved 2026-12-18; implementation not started. Branch:
-> `feat/m153-example-apps-new-features`. This work has no ROADMAP entry and no status entry in
+> `feat/example-apps-new-features`. This work has no ROADMAP entry and no status entry in
 > `CLAUDE.md`, by the maintainer's direction; no committed document outside this plan names it.
 
 ## 0. Objective & scope
@@ -11,9 +11,9 @@ No example under `apps/` uses a feature from M147 (account flows and signed toke
 protocols and observability) or the decorator-ergonomics work merged as !30. On every PR,
 `check:apps` type-checks and smoke-runs all 23 examples (all but `cloudflare` on PR #626), so the
 examples work, but a reader who learns the framework from them never sees the 0.14.0 surface. This
-milestone shows every one of those features in an example that the CI gate runs. It adds two new
-examples where no existing app has the right plugins, and extends six existing examples where the
-feature fits what the app already teaches.
+work shows every one of those features in an example that the CI gate runs. It adds two new examples
+where no existing app has the right plugins, and extends six existing examples where the feature
+fits what the app already teaches.
 
 - **In scope:**
   - The new examples `apps/accounts` and `apps/background-jobs`.
@@ -22,7 +22,7 @@ feature fits what the app already teaches.
   - Every listing of the example set (§5.3), and the `docs/examples.md` walkthrough for each new or
     changed example.
   - Class-based twins of `rest-api`, `cqrs` and `realtime-clients` (§3.7), added 2026-12-19.
-- **NOT this milestone:**
+- **NOT this work:**
   - `apps/webhooks`, which the guarded-fetch milestone (branch `feat/m151-guarded-fetch-webhooks`)
     ships itself.
   - Features that need a real external service (§3.3). They stay proven by their package suites.
@@ -142,8 +142,8 @@ Every surface an example will call, read in source on `origin/develop` at `ade6d
 
 ### 3.5 One branch, cut into disjoint pieces
 
-- **Decision (D4, option A):** one `feat/m153-…` branch. Pieces are cut by example directory, so two
-  implementers never edit the same files:
+- **Decision (D4, option A):** one `feat/example-apps-new-features` branch. Pieces are cut by
+  example directory, so two implementers never edit the same files:
   - (1) `accounts`;
   - (2) `background-jobs`;
   - (3) `database` and `multi-tenant`;
@@ -278,7 +278,7 @@ counts, one CHANGELOG line).
 
 ## 6. Test plan (every `src/` file mapped; per-file 90% bar)
 
-The per-file coverage bar applies to package `src/` files; this milestone changes only
+The per-file coverage bar applies to package `src/` files; this work changes only
 `packages/cli/src/examples/{catalog,manifest}.ts`, both covered by `examples.test.ts`. Examples are
 proved by their smoke, which `check:apps` runs. Every assertion goes through the app's HTTP surface
 with `app.inject`, unless a row says otherwise.
@@ -303,7 +303,7 @@ with `app.inject`, unless a row says otherwise.
 ## 7. Verification gates
 
 ```bash
-git branch --show-current   # feat/m153-example-apps-new-features
+git branch --show-current   # feat/example-apps-new-features
 pnpm run check:plan
 pnpm run fmt:check
 pnpm run lint

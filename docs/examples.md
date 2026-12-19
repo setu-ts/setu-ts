@@ -83,16 +83,18 @@ apps/<name>/
   src/modules/index.ts                managed registerModules(router, services?)
   src/modules/<feature>/index.ts      managed register<Feature>Module(router, services?)
   src/modules/<feature>/              controllers, services and schemas used by the feature
-  src/plugins/index.ts                managed GENERATED_PLUGINS, when custom plugins exist
+  src/plugins/index.ts                managed GENERATED_PLUGINS, when custom plugins exist (*)
   src/cqrs/index.ts                   managed COMMAND_HANDLERS and QUERY_HANDLERS, when used
   smoke.ts                            the example's behavioral proof
 ```
 
 `setu.config.ts` calls `registerModules(app.router, app.services)` and spreads `GENERATED_PLUGINS`
-into its plugin list where those artifacts exist. Class-based modules also have
-`<feature>.module.ts` declarations, and their managed activation barrel exports `MODULES`, passed as
-`DecoratorPlugin({ modules: [...MODULES] })` in addition to calling `registerModules`. The module's
-declaration owns its providers; additional services use their own `<name>.service.ts` filenames.
+into its plugin list where those artifacts exist. (*) A plugin that takes options is registered by
+hand in the composition instead, as in `background-jobs` and `webhooks`. Class-based modules also
+have `<feature>.module.ts` declarations, and their managed activation barrel exports `MODULES`,
+passed as `DecoratorPlugin({ modules: [...MODULES] })` in addition to calling `registerModules`. The
+module's declaration owns its providers; additional services use their own `<name>.service.ts`
+filenames.
 
 Generate artifacts with the CLI and regenerate its owned files with `setu sync`; their managed
 headers are part of the shape. `setu check` checks the wiring. These examples have no custom
