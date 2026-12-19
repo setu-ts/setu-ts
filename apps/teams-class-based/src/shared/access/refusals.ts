@@ -1,7 +1,8 @@
 /**
  * Refusal entries: when the application REFUSES an operation — the
  * escalation check, an owner rule, an accept refused for an address
- * mismatch, or any named refusal inside the fence (see `refusalOf`) — it writes ONE audit
+ * mismatch, a role name already taken, a member whose role no longer exists,
+ * or any named refusal inside the fence (see `refusalOf`) — it writes ONE audit
  * entry `result: 'failure'` with the actor, the action and the reason, as
  * its OWN write (never inside the rolled-back unit of work, which would
  * destroy the refusal together with the refused change).
@@ -86,7 +87,9 @@ export function refusalRecorder(
  * `'role-in-use'`, `'stale-state'`). The checks before a fence
  * (`assertCanGrant`, `assertOwner`, the address match on accept) throw
  * untokened 403s, and their callers pass the reason (`'escalation'`,
- * `'owner-rule'`, `'email-mismatch'`) themselves. Any other untokened 403/409
+ * `'owner-rule'`, `'email-mismatch'`) themselves; the two 409s before a fence
+ * (a role name already taken, a member whose role no longer exists) are
+ * recorded by a direct `refuse()` call. Any other untokened 403/409
  * falls back to `'refused'`/`'conflict'`.
  * Anything else — a database outage, a timeout, a bug inside the unit of
  * work — is NOT a refusal and names no entry.
@@ -125,5 +128,8 @@ export async function recordIfRefusal(
 ): Promise<void> {
   const refusal = refusalOf(error);
   if (refusal === undefined) return;
-  await refuse(reason ?? refusal, role);
+  // The role the error names (the in-fence refusals attach it) when the
+  // caller names none, so one refusal records one shape wherever it is caught.
+  const named = error instanceof HttpError ? error.details?.['role'] : undefined;
+  await refuse(reason ?? refusal, role ?? (typeof named === 'string' ? named : undefined));
 }

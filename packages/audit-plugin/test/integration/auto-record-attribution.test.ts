@@ -502,10 +502,13 @@ describe('AuditPlugin record.dataChanges.attribute — a failing hook rolls the 
     // Only `then` is available on this shape, so the handler must be
     // attached through it; without that the rejection surfaces as an
     // unhandled rejection, which fails this suite.
-    const rejected = Promise.reject(new Error('bare thenable failure'));
-    const bare = { then: rejected.then.bind(rejected) };
+    // The rejection is created inside the hook, so nothing but the
+    // handler under test can observe it before it is handled.
     const harness = await startHarness({
-      attribute: (() => bare) as unknown as AuditAttribution,
+      attribute: (() => {
+        const rejected = Promise.reject(new Error('bare thenable failure'));
+        return { then: rejected.then.bind(rejected) };
+      }) as unknown as AuditAttribution,
     });
     try {
       const orders = harness.db.getRepository<Record<string, unknown>>('orders');

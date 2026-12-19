@@ -310,6 +310,11 @@ describe('the escalation and owner rules on member writes', () => {
       createdAt: runtime.now(),
     });
 
+    const changeRoleRefusals = async (): Promise<Record<string, unknown>[]> =>
+      (await box.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).findAll()).filter(
+        (row) => row['result'] === 'failure' && row['action'] === 'change-role',
+      );
+    const refusalsBefore = (await changeRoleRefusals()).length;
     // Changing them is refused: the CURRENT role's permissions are unknown,
     // so the escalation check cannot run (the message names the way out).
     const changed = await call(box, 'PATCH', '/members/ghost-1', {
@@ -319,6 +324,12 @@ describe('the escalation and owner rules on member writes', () => {
     });
     assert.equal(changed.statusCode, 409);
     assert.match(changed.body ?? '', /remove them instead/);
+    // The refusal leaves one new failure entry naming the vanished role.
+    const refusals = await changeRoleRefusals();
+    assert.equal(refusals.length, refusalsBefore + 1);
+    const metadata = JSON.parse(String(refusals.at(-1)?.['metadata']));
+    assert.equal(metadata['reason'], 'stale-state');
+    assert.equal(metadata['role'], 'vanished-role');
 
     // Removing them is `members:manage` only: there are no permissions left
     // to cover.

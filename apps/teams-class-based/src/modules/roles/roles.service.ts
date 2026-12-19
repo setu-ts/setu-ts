@@ -230,6 +230,7 @@ export class RolesService {
       await refuse('role-exists', name);
       throw new HttpError(409, `This workspace already defines a role named '${name}'.`, {
         refusal: 'role-exists',
+        role: name,
       });
     }
     try {
@@ -256,6 +257,7 @@ export class RolesService {
         if (current.length > 0) {
           throw new HttpError(409, `This workspace already defines a role named '${name}'.`, {
             refusal: 'role-exists',
+            role: name,
           });
         }
         const now = this.runtime.now();

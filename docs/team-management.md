@@ -250,18 +250,18 @@ framework records none of it on its own:
   and `requestId`; outside a request the hook returns `{}` and the row carries no actor. The
   framework itself records no `userId` — whether personal data enters the trail is the application's
   decision, made here.
-- **Refusal entries.** When a service refuses an operation with a 403 or 409 — the escalation check,
-  an owner rule, an accept refused for an address mismatch, or a refusal inside the fence (the
-  actor's authority, the last owner, a duplicate invitation, an existing member, an invitation no
-  longer pending, a role name taken or a role in use, a concurrent change) — `refusalRecorder`
-  (`apps/teams/src/shared/access/refusals.ts`) writes ONE `result: 'failure'` entry with the actor,
-  the action and `metadata: { workspace, reason, role? }`, **as its own write**, never inside the
-  rolled-back unit of work (which would destroy the refusal together with the refused change). A
-  failure to write the refusal entry changes nothing about the response: it is logged as a warning
-  naming nothing about the refused operation, and the original error is thrown unchanged. A failure
-  that is NOT a refusal — a database outage, a timeout, a bug inside the write — propagates
-  unchanged and leaves NO entry. A route guard's refusal (no token, a missing permission) happens
-  before any service runs and writes no entry either.
+- **Refusal entries.** When a service refuses an operation inside a workspace with a 403 or 409 —
+  the escalation check, an owner rule, an accept refused for an address mismatch, or a refusal
+  inside the fence (the actor's authority, the last owner, a duplicate invitation, an existing
+  member, an invitation no longer pending, a role name taken or a role in use, a concurrent change)
+  — `refusalRecorder` (`apps/teams/src/shared/access/refusals.ts`) writes ONE `result: 'failure'`
+  entry with the actor, the action and `metadata: { workspace, reason, role? }`, **as its own
+  write**, never inside the rolled-back unit of work (which would destroy the refusal together with
+  the refused change). A failure to write the refusal entry changes nothing about the response: it
+  is logged as a warning naming nothing about the refused operation, and the original error is
+  thrown unchanged. A failure that is NOT a refusal — a database outage, a timeout, a bug inside the
+  write — propagates unchanged and leaves NO entry. A route guard's refusal (no token, a missing
+  permission) happens before any service runs and writes no entry either.
 
 The trail is also **signed**: `integrity: { keys: { … }, current }` on the plugin stamps every entry
 with an HMAC over its canonical JSON, keyed from `TEAMS_AUDIT_KEY` (at least 32 bytes — the audit
