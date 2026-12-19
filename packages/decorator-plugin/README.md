@@ -146,18 +146,18 @@ app.register(IdempotencyPlugin());
 app.register(DecoratorPlugin({ ingress: [Orders] }));
 ```
 
-Every check that reads only decorator metadata and the capability table — duplicate primaries, HTTP
-guards on non-HTTP ingress, the gateway refusals, the behaviour-kind fit, the job-event bindings and
-their conflict with `@Processor` option callbacks, the batch bounds, a blank topic, `fanOut`
-together with `queue` (a responder is exempt: `broker.respond` warns and honours the `queue`), the
-presence of `subscribeBatch`, and a MISSING PROVIDER PLUGIN for each ingress kind (`QueuePlugin`,
-`SchedulerPlugin`, `EventsPlugin`, `CqrsPlugin`, `WebSocketPlugin`, `GrpcPlugin`, `MessagingPlugin`
-for batches) — runs in a pre-pass over EVERY registered class BEFORE any subscription of any class
-goes live, so a refused class leaves nothing subscribed. The one exception: a gRPC service's
-declaration refusals (a handler with no `@GrpcService`, two services, two handlers on one local
-name, an unknown procedure, two classes declaring one definition) are the gRPC registration call's
-own validation and still fire after earlier classes have subscribed, as do `@Subscription`'s
-refusals, which need the instance. One caveat the consumer contract states: a queue-less
+The startup pre-pass runs over EVERY registered class BEFORE any class subscribes, and refuses
+there: blank topics, the batch bounds, `fanOut` together with `queue` on subscriptions (a responder
+is exempt: `broker.respond` warns and honours the `queue`), a broker without `subscribeBatch`, a
+missing provider plugin for every ingress kind (`QueuePlugin`, `SchedulerPlugin`, `EventsPlugin`,
+`CqrsPlugin`, `WebSocketPlugin`, `GrpcPlugin`, and `MessagingPlugin` for the messaging decorators),
+conflicting job-event options, the metadata-only refusals (duplicate primaries, HTTP guards on
+non-HTTP ingress, the gateway refusals, the behaviour-kind fit, the job-event bindings, orphan
+handlers), and behaviour factory failures. Three kinds of refusal fire only when their class
+registers, after earlier classes may already be live: a gRPC service's declaration errors, the
+scheduler calls' own value validation (`@Every`/`@Delay` bounds, `@Cron` expressions, duplicate job
+names) and `@Subscription` definition errors (they need the instance). A failed `start()` closes
+every subscription the kernel opened. One caveat the consumer contract states: a queue-less
 subscription's consumer id is unique per process, so idempotency records survive a restart only when
 the subscription declares a `queue`.
 

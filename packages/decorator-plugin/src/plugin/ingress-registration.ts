@@ -906,25 +906,21 @@ export async function registerIngresses(
   let subscriptionConsumers = 0;
 
   // THE STATIC PRE-PASS: one loop over EVERY class, run to completion BEFORE
-  // the registration loop below, so a refused class leaves no subscription of
-  // ANY class in the pass live and consuming. Every check here reads only
-  // decorator metadata and the capability table: multiple primaries, HTTP
-  // guards on non-HTTP ingress, the gateway refusals and their event
-  // resolution, the behaviour-kind checks, the CQRS pipeline checks, the
-  // job-event bindings AND their conflict with `@Processor` option callbacks,
-  // the messaging option checks (blank topics, fanOut with queue — a
-  // responder is exempt — and the batch bounds), the presence of
-  // `subscribeBatch`, and the PER-KIND PROVIDER checks (Queue, Scheduler,
-  // Events, Cqrs, WebSocket, Grpc — the table is complete at `onInit`).
-  // `@UseIngressBehaviors` factories are resolved here too, exactly once per
-  // method, cached for the loop below. The ONE exception: a gRPC service's
-  // DECLARATION refusals (handlers without a service, two services, two
-  // handlers on one local name, an unknown procedure, two classes on one
-  // definition) are the grpc registration call's own validation and still
-  // fire in the loop below, after earlier classes have subscribed. Otherwise
-  // the loop keeps only what an instance or a live registration needs:
-  // `instantiate`, the redundant per-kind re-lookups, and the
-  // `broker.*`/`queue.process`/`websocket.route` calls themselves.
+  // the registration loop below. It refuses, before any class subscribes:
+  // blank topics, the batch bounds, `fanOut` with `queue` on subscriptions, a
+  // broker without `subscribeBatch`, a missing provider plugin for every
+  // ingress kind (Queue, Scheduler, Events, Cqrs, WebSocket, Grpc, and
+  // Messaging for the messaging decorators), conflicting job-event options,
+  // the metadata-only refusals (multiple primaries, HTTP guards on non-HTTP
+  // ingress, the gateway refusals, the behaviour-kind checks, the job-event
+  // bindings, orphan handlers), and behaviour factory failures — each
+  // `@UseIngressBehaviors` factory resolved exactly once per method, cached
+  // for the loop below. Three kinds of refusal fire only when their class
+  // registers, after earlier classes may already be live: a gRPC service's
+  // declaration errors, the scheduler calls' own value validation
+  // (`@Every`/`@Delay` bounds, `@Cron` expressions, duplicate job names) and
+  // `@Subscription` definition errors (they need the instance). A failed
+  // `start()` closes every subscription the kernel opened.
   const gatewayEventsByTarget = new Map<Constructor, ReadonlyMap<string, string>>();
   const behaviorsByTarget = new Map<
     Constructor,
@@ -1045,6 +1041,17 @@ export async function registerIngresses(
     // registration loop below.
     for (const entry of entries) {
       switch (entry.kind) {
+        case 'messaging':
+        case 'messaging-respond':
+        case 'subscription':
+          requireCapability<IMessageBroker>(
+            ctx,
+            CAPABILITIES.MESSAGING,
+            'MessagingPlugin',
+            target,
+            entry.handler,
+          );
+          break;
         case 'queue':
           requireCapability<IQueue>(ctx, CAPABILITIES.QUEUE, 'QueuePlugin', target, entry.handler);
           break;

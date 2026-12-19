@@ -6,10 +6,14 @@ import type {
   BatchSubscribeOptions,
   Constructor,
   IContainer,
+  IEventBus,
+  IGrpcService,
   IIngressBehavior,
   IJob,
   ILogger,
+  ICommandBus,
   IMessageBroker,
+  IQueryBus,
   IQueue,
   IScheduler,
   ISubscription,
@@ -140,6 +144,31 @@ function websocketDouble(recorded: RecordedGateway[]): IWebSocketService {
     peek() {
       return undefined;
     },
+  };
+}
+
+/** Presence-only provider doubles: the pre-pass only checks `has()`. */
+function eventsDouble(): IEventBus {
+  return {
+    publish: () => Promise.resolve(),
+    publishBatch: () => Promise.resolve(),
+    subscribe: () => () => {},
+  };
+}
+
+function commandBusDouble(): ICommandBus {
+  return { register: () => {}, execute: () => Promise.reject(new Error('unused in test')) };
+}
+
+function queryBusDouble(): IQueryBus {
+  return { register: () => {}, execute: () => Promise.reject(new Error('unused in test')) };
+}
+
+function grpcDouble(): IGrpcService {
+  return {
+    addService: () => {},
+    handleRequest: () => Promise.reject(new Error('unused in test')),
+    available: true,
   };
 }
 
@@ -1055,15 +1084,20 @@ describe('non-HTTP ingress registration', () => {
 
   it('refuses a later class BEFORE an earlier class subscribes, for each static refusal', async () => {
     // Every variant refuses on decorator metadata or the capability table
-    // alone, in the pre-pass; A is always a valid @Subscribe that must never
-    // go live. `batchCapable` cases wire a broker WITH subscribeBatch, so the
-    // `batches` recorder could record if the refusal fired too late.
+    // alone, in the pre-pass; A is always a valid ingress handler on a
+    // provider EVERY row registers, so it must never go live. `batchCapable`
+    // cases wire a broker WITH subscribeBatch, so the `batches` recorder
+    // could record if the refusal fired too late; `absent` removes one
+    // provider for the row, so the missing-provider rows can pin their
+    // message while A keeps ITS provider.
     const cases: readonly {
       readonly name: string;
       readonly build: () => Constructor;
       readonly message: RegExp;
       readonly batchCapable?: boolean;
-      readonly withMessaging?: boolean;
+      readonly absent?:
+        'messaging' | 'queue' | 'scheduler' | 'events' | 'cqrs' | 'websocket' | 'grpc';
+      readonly early?: 'processor' | 'cron';
     }[] = [
       {
         name: 'blank topic',
@@ -1113,16 +1147,57 @@ describe('non-HTTP ingress registration', () => {
         },
       },
       {
-        name: 'no messaging provider',
+        name: 'no messaging provider (batch)',
         message:
           /Later\.handle is decorated for non-HTTP ingress, but MessagingPlugin is not registered/,
-        withMessaging: false,
+        absent: 'messaging',
         build: () => {
           class Later {
             @SubscribeBatch('ingest')
             handle(_messages: readonly unknown[]): void {}
           }
           return Later;
+        },
+      },
+      {
+        name: 'no messaging provider (@Subscribe)',
+        message:
+          /Orders\.onOrder is decorated for non-HTTP ingress, but MessagingPlugin is not registered/,
+        absent: 'messaging',
+        build: () => {
+          class Orders {
+            @Subscribe('orders')
+            onOrder(): void {}
+          }
+          return Orders;
+        },
+      },
+      {
+        name: 'no messaging provider (@Respond)',
+        message:
+          /Orders\.quote is decorated for non-HTTP ingress, but MessagingPlugin is not registered/,
+        absent: 'messaging',
+        build: () => {
+          class Orders {
+            @Respond('pricing.quote')
+            quote(): void {}
+          }
+          return Orders;
+        },
+      },
+      {
+        name: 'no messaging provider (@Subscription)',
+        message:
+          /Orders\.onOrder is decorated for non-HTTP ingress, but MessagingPlugin is not registered/,
+        absent: 'messaging',
+        build: () => {
+          class Orders {
+            @Subscription()
+            onOrder(): unknown {
+              return { topic: 'orders', handler: () => {} };
+            }
+          }
+          return Orders;
         },
       },
       {
@@ -1239,7 +1314,8 @@ describe('non-HTTP ingress registration', () => {
         name: 'missing queue provider',
         message:
           /Later\.handle is decorated for non-HTTP ingress, but QueuePlugin is not registered/,
-        batchCapable: true,
+        absent: 'queue',
+        early: 'cron',
         build: () => {
           class Later {
             @Processor('email')
@@ -1252,7 +1328,7 @@ describe('non-HTTP ingress registration', () => {
         name: 'missing scheduler provider',
         message:
           /Later\.purge is decorated for non-HTTP ingress, but SchedulerPlugin is not registered/,
-        batchCapable: true,
+        absent: 'scheduler',
         build: () => {
           class Later {
             @Cron('0 * * * *')
@@ -1265,7 +1341,7 @@ describe('non-HTTP ingress registration', () => {
         name: 'missing events provider',
         message:
           /Later\.onAudit is decorated for non-HTTP ingress, but EventsPlugin is not registered/,
-        batchCapable: true,
+        absent: 'events',
         build: () => {
           class Later {
             @OnEvent('audit.recorded')
@@ -1278,7 +1354,7 @@ describe('non-HTTP ingress registration', () => {
         name: 'missing cqrs provider',
         message:
           /Later\.handle is decorated for non-HTTP ingress, but CqrsPlugin is not registered/,
-        batchCapable: true,
+        absent: 'cqrs',
         build: () => {
           class Later {
             @CommandHandler('do-thing')
@@ -1291,7 +1367,7 @@ describe('non-HTTP ingress registration', () => {
         name: 'missing websocket provider',
         message:
           /Later\.gateway is decorated for non-HTTP ingress, but WebSocketPlugin is not registered/,
-        batchCapable: true,
+        absent: 'websocket',
         build: () => {
           @Gateway('/notifications')
           class Later {
@@ -1305,7 +1381,7 @@ describe('non-HTTP ingress registration', () => {
         name: 'missing grpc provider',
         message:
           /Later\.handle is decorated for non-HTTP ingress, but GrpcPlugin is not registered/,
-        batchCapable: true,
+        absent: 'grpc',
         build: () => {
           @GrpcService({ typeName: 'test.Svc', method: {} })
           class Later {
@@ -1332,17 +1408,44 @@ describe('non-HTTP ingress registration', () => {
         },
       },
     ];
-    for (const { name, message, build, batchCapable = false, withMessaging = true } of cases) {
+    for (const {
+      name,
+      message,
+      build,
+      batchCapable = false,
+      absent,
+      early = 'processor',
+    } of cases) {
       metadataStore.clear();
-      class Early {
-        @Subscribe('orders')
-        onOrder(): void {}
-      }
-
+      // A sits on a provider every row registers (queue, unless the row
+      // removes IT — the queue row puts A on the scheduler instead), so a
+      // later class's refusal — never A's own missing provider — is what
+      // fires.
+      const processors: RecordedProcessor[] = [];
+      const schedules: RecordedSchedule[] = [];
       const recorded: RecordedSubscribe[] = [];
       const batches: RecordedBatch[] = [];
       const { ctx, lifecycleHooks } = createFakeContext();
-      if (withMessaging) {
+      if (absent !== 'queue') {
+        ctx.services.register(CAPABILITIES.QUEUE, queueDouble(processors));
+      }
+      if (absent !== 'scheduler') {
+        ctx.services.register(CAPABILITIES.SCHEDULER, schedulerDouble(schedules));
+      }
+      if (absent !== 'events') {
+        ctx.services.register(CAPABILITIES.EVENTS, eventsDouble());
+      }
+      if (absent !== 'cqrs') {
+        ctx.services.register(CAPABILITIES.COMMAND_BUS, commandBusDouble());
+        ctx.services.register(CAPABILITIES.QUERY_BUS, queryBusDouble());
+      }
+      if (absent !== 'websocket') {
+        ctx.services.register(CAPABILITIES.WEBSOCKET, websocketDouble([]));
+      }
+      if (absent !== 'grpc') {
+        ctx.services.register(CAPABILITIES.GRPC, grpcDouble());
+      }
+      if (absent !== 'messaging') {
         // A broker WITH subscribeBatch wherever the refusal is not itself the
         // missing method, so both recorders could record if the refusal fired
         // after A's registration; the missing-subscribeBatch case alone wires
@@ -1354,7 +1457,21 @@ describe('non-HTTP ingress registration', () => {
             : brokerDouble(recorded, () => ({ unsubscribe: () => Promise.resolve() })),
         );
       }
-      await DecoratorPlugin({ ingress: [Early, build()] }).register(ctx);
+      const buildEarly = (): Constructor => {
+        if (early === 'cron') {
+          class Early {
+            @Cron('0 * * * *')
+            cron(): void {}
+          }
+          return Early;
+        }
+        class Early {
+          @Processor('email')
+          process(): void {}
+        }
+        return Early;
+      };
+      await DecoratorPlugin({ ingress: [buildEarly(), build()] }).register(ctx);
       const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
       const outcome: unknown = await Promise.resolve(hook?.fn()).catch((error: unknown) => error);
       if (!(outcome instanceof Error) || !message.test(outcome.message)) {
@@ -1364,8 +1481,12 @@ describe('non-HTTP ingress registration', () => {
           }`,
         );
       }
+      // Nothing of A's went live: no subscription, no batch, no queue
+      // processor, no scheduled job.
       expect(recorded, `A subscribed before B was refused (${name})`).toHaveLength(0);
       expect(batches, `a batch subscribed before B was refused (${name})`).toHaveLength(0);
+      expect(processors, `A processed before B was refused (${name})`).toHaveLength(0);
+      expect(schedules, `A scheduled before B was refused (${name})`).toHaveLength(0);
     }
     metadataStore.clear();
   });
