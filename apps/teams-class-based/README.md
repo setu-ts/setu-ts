@@ -33,7 +33,7 @@ and `DecoratorPlugin({ modules })`:
   and each named refusal inside the fence: authority, last owner, duplicate invitation, existing
   member, invitation not pending, role taken or in use, stale state) writes ONE `result: 'failure'`
   entry (its `role` is the role the operation was about — on a leave, the leaver's own; `'owner'`
-  for an owner rule or the last owner; a revoke records none) **as its own write**
+  for an owner rule or the last owner; a revoke's entry carries no `role`) **as its own write**
   (`src/shared/access/refusals.ts`), so a rolled-back change still leaves the refusal; a failure to
   write it never changes the response, and a failure that is NOT a refusal — a database outage, a
   bug — propagates unchanged and leaves no entry. Every entry is HMAC-stamped with `TEAMS_AUDIT_KEY`

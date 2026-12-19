@@ -117,8 +117,8 @@ function readTokenValue(value: unknown): InvitationTokenValue | undefined {
 }
 
 /**
- * Maps a failed verification to its refusal, with a NAMED problem type and a
- * fixed message: no token text, no email, no id. The named type prefixes the
+ * Maps a failed verification to its refusal, with a problem NAME and a
+ * fixed message: no token text, no email, no id. The name prefixes the
  * Problem Details `detail` (the framework's formatter serves a thrown
  * `HttpError` as `about:blank` with its message as `detail`, and takes no
  * extension members from it). `expired` is 410; anything else is 400.

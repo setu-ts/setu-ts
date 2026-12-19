@@ -277,6 +277,31 @@ describe('the invitation lifecycle', () => {
     assert.equal(grants.length, 1);
   });
 
+  it('records the invited role on an accept refused at the fence', async () => {
+    const invited = await invite(box, ownerToken, 'gated@acme.test', 'viewer');
+    assert.equal(invited.statusCode, 201);
+    await seedUser(box, 'gated-1', 'gated@acme.test');
+    const gatedToken = await signIn(box, 'gated-1');
+    const parts = lastInvitedLinkParts(box);
+    // The second accept completes while the first sits just before its
+    // fence: the first then refuses there (409), every run.
+    gateNextTransaction(box, async () => {
+      const winner = await acceptLast(box, gatedToken, parts);
+      assert.equal(winner.statusCode, 200);
+    });
+    const loser = await acceptLast(box, gatedToken, parts);
+    assert.equal(loser.statusCode, 409);
+    const refusals = (
+      await box.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).findAll()
+    ).filter(
+      (row) =>
+        row['result'] === 'failure' && row['action'] === 'accept' && row['user_id'] === 'gated-1',
+    );
+    assert.equal(refusals.length, 1);
+    const refusal = JSON.parse(String(refusals[0]?.['metadata']));
+    assert.equal(refusal['role'], 'viewer');
+  });
+
   it('refuses inviting an unknown role, a second pending invite, and an existing member', async () => {
     const unknown = await call(box, 'POST', '/invitations', {
       tenant: TENANT,

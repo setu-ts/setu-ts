@@ -261,10 +261,10 @@ framework records none of it on its own:
   the operation was about: the role granted, invited, created, edited or deleted, the target's role
   on a removal, the leaver's own role on a leave, the invited role on an accept, and `'owner'` for
   an owner rule or the last owner — never the acting member's own role in place of the target's; a
-  revoke records none), **as its own write**, never inside the rolled-back unit of work (which would
-  destroy the refusal together with the refused change). A failure to write the refusal entry
-  changes nothing about the response: it is logged as a warning naming nothing about the refused
-  operation, and the original error is thrown unchanged. A failure that is NOT a refusal — a
+  revoke's entry carries no `role`), **as its own write**, never inside the rolled-back unit of work
+  (which would destroy the refusal together with the refused change). A failure to write the refusal
+  entry changes nothing about the response: it is logged as a warning naming nothing about the
+  refused operation, and the original error is thrown unchanged. A failure that is NOT a refusal — a
   database outage, a timeout, a bug inside the write — propagates unchanged and leaves NO entry. A
   route guard's refusal (no token, a missing permission) happens before any service runs and writes
   no entry either.
