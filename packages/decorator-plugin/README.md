@@ -146,13 +146,20 @@ app.register(IdempotencyPlugin());
 app.register(DecoratorPlugin({ ingress: [Orders] }));
 ```
 
-Every static ingress check — duplicate primaries, HTTP guards on non-HTTP ingress, the gateway
-refusals, the behaviour-kind fit, the job-event bindings, the batch bounds, a blank topic, `fanOut`
-together with `queue` (a responder is exempt: `broker.respond` warns and honours the `queue`), and
-the presence of `subscribeBatch` — runs in a pre-pass over EVERY registered class BEFORE any
-subscription of any class goes live, so a refused class leaves nothing subscribed. One caveat the
-consumer contract states: a queue-less subscription's consumer id is unique per process, so
-idempotency records survive a restart only when the subscription declares a `queue`.
+Every check that reads only decorator metadata and the capability table — duplicate primaries, HTTP
+guards on non-HTTP ingress, the gateway refusals, the behaviour-kind fit, the job-event bindings and
+their conflict with `@Processor` option callbacks, the batch bounds, a blank topic, `fanOut`
+together with `queue` (a responder is exempt: `broker.respond` warns and honours the `queue`), the
+presence of `subscribeBatch`, and a MISSING PROVIDER PLUGIN for each ingress kind (`QueuePlugin`,
+`SchedulerPlugin`, `EventsPlugin`, `CqrsPlugin`, `WebSocketPlugin`, `GrpcPlugin`, `MessagingPlugin`
+for batches) — runs in a pre-pass over EVERY registered class BEFORE any subscription of any class
+goes live, so a refused class leaves nothing subscribed. The one exception: a gRPC service's
+declaration refusals (a handler with no `@GrpcService`, two services, two handlers on one local
+name, an unknown procedure, two classes declaring one definition) are the gRPC registration call's
+own validation and still fire after earlier classes have subscribed, as do `@Subscription`'s
+refusals, which need the instance. One caveat the consumer contract states: a queue-less
+subscription's consumer id is unique per process, so idempotency records survive a restart only when
+the subscription declares a `queue`.
 
 `@Gateway(path, options)` accepts WebSocket route options, including handshake guards, protocols and
 heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP
@@ -235,15 +242,15 @@ app.register(DecoratorPlugin({ ingress: [Pricing] }));
 `@SubscribeBatch(topic, options?)` delivers messages in batches: the method receives
 `readonly BatchMessage<T>[]` — at least one and at most `options.maxSize` messages, in delivery
 order. Resolving acknowledges the batch; throwing fails every message through the broker's own retry
-path. Like every ingress declaration it is checked in the startup pre-pass over EVERY registered
-class BEFORE any subscription of any class goes live — the committed `parseBatchSubscribeOptions`
-bounds, a blank topic, `fanOut` together with `queue`, and the presence of `subscribeBatch` on the
-configured broker (its absence refuses with `BatchConsumptionUnsupportedError`).
-`@UseIngressBehaviors` runs around the handler with an envelope whose `kind` is `'messaging-batch'`,
-whose `payload` is the delivered array and whose `consumer` is the subscription's identity — the
-`queue` when given, otherwise a per-subscription id unique to this process, so idempotency records
-survive a restart only when the subscription declares a `queue`; behaviours must branch on `kind`
-themselves.
+path. Like every messaging ingress declaration it is checked in the startup pre-pass over EVERY
+registered class BEFORE any subscription of any class goes live — the committed
+`parseBatchSubscribeOptions` bounds, a blank topic, `fanOut` together with `queue`, and the presence
+of `subscribeBatch` on the configured broker (its absence refuses with
+`BatchConsumptionUnsupportedError`). `@UseIngressBehaviors` runs around the handler with an envelope
+whose `kind` is `'messaging-batch'`, whose `payload` is the delivered array and whose `consumer` is
+the subscription's identity — the `queue` when given, otherwise a per-subscription id unique to this
+process, so idempotency records survive a restart only when the subscription declares a `queue`;
+behaviours must branch on `kind` themselves.
 
 ```typescript
 import { DecoratorPlugin, SubscribeBatch } from '@setu-ts/decorator-plugin';

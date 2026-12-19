@@ -42,6 +42,7 @@ import {
   UseIngressBehaviors,
   UsePipelineBehaviors,
 } from '../../src/decorators/ingress.ts';
+import { GrpcMethod, GrpcService } from '../../src/decorators/grpc.ts';
 import { Injectable } from '../../src/decorators/injection.ts';
 import { UseGuards } from '../../src/decorators/pipeline.ts';
 import { DecoratorPlugin } from '../../src/plugin/decorator-plugin.ts';
@@ -1230,6 +1231,102 @@ describe('non-HTTP ingress registration', () => {
               throw new Error('no tenant service');
             })
             handle(): void {}
+          }
+          return Later;
+        },
+      },
+      {
+        name: 'missing queue provider',
+        message:
+          /Later\.handle is decorated for non-HTTP ingress, but QueuePlugin is not registered/,
+        batchCapable: true,
+        build: () => {
+          class Later {
+            @Processor('email')
+            handle(): void {}
+          }
+          return Later;
+        },
+      },
+      {
+        name: 'missing scheduler provider',
+        message:
+          /Later\.purge is decorated for non-HTTP ingress, but SchedulerPlugin is not registered/,
+        batchCapable: true,
+        build: () => {
+          class Later {
+            @Cron('0 * * * *')
+            purge(): void {}
+          }
+          return Later;
+        },
+      },
+      {
+        name: 'missing events provider',
+        message:
+          /Later\.onAudit is decorated for non-HTTP ingress, but EventsPlugin is not registered/,
+        batchCapable: true,
+        build: () => {
+          class Later {
+            @OnEvent('audit.recorded')
+            onAudit(): void {}
+          }
+          return Later;
+        },
+      },
+      {
+        name: 'missing cqrs provider',
+        message:
+          /Later\.handle is decorated for non-HTTP ingress, but CqrsPlugin is not registered/,
+        batchCapable: true,
+        build: () => {
+          class Later {
+            @CommandHandler('do-thing')
+            handle(): void {}
+          }
+          return Later;
+        },
+      },
+      {
+        name: 'missing websocket provider',
+        message:
+          /Later\.gateway is decorated for non-HTTP ingress, but WebSocketPlugin is not registered/,
+        batchCapable: true,
+        build: () => {
+          @Gateway('/notifications')
+          class Later {
+            @OnMessage('chat.a')
+            handle(): void {}
+          }
+          return Later;
+        },
+      },
+      {
+        name: 'missing grpc provider',
+        message:
+          /Later\.handle is decorated for non-HTTP ingress, but GrpcPlugin is not registered/,
+        batchCapable: true,
+        build: () => {
+          @GrpcService({ typeName: 'test.Svc', method: {} })
+          class Later {
+            @GrpcMethod('Say')
+            handle(): void {}
+          }
+          return Later;
+        },
+      },
+      {
+        name: 'processor option conflicts with @OnJobEvent',
+        message:
+          /Later\.handle passes onCompleted in its @Processor options and Later\.onDone declares @OnJobEvent\('completed'\)/,
+        batchCapable: true,
+        build: () => {
+          class Later {
+            @Processor('email', { onCompleted: () => {} })
+            handle(): void {}
+
+            @OnJobEvent('completed', 'email')
+            onDone(_job: IJob, _result: unknown): void {}
           }
           return Later;
         },

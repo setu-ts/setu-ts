@@ -155,10 +155,10 @@ routes and the gateway declares its own handshake guards.
 Register the provider plugins that a class uses (`QueuePlugin`, `SchedulerPlugin`, `EventsPlugin`,
 `MessagingPlugin`, `WebSocketPlugin`, or `CqrsPlugin`) alongside the decorator plugin:
 `DecoratorPlugin({ ingress: [BackgroundWork, UpdatesGateway] })`. `@UseIngressBehaviors(...)` wraps
-queue, scheduler, `@Subscribe`/`@SubscribeBatch`, and WebSocket handlers; `@Respond` and
-`@Subscription` methods are refused at startup, and `@UsePipelineBehaviors(...)` wraps only command
-and query handlers. The decorators are deliberately separate because the two public behavior
-contracts take different contexts. Domain events receive no ingress-behavior wrapper. A
+queue, scheduler, `@Subscribe`/`@SubscribeBatch`, and WebSocket handlers; `@UseIngressBehaviors` on
+a `@Respond` or `@Subscription` method refuses `start()`, and `@UsePipelineBehaviors(...)` wraps
+only command and query handlers. The decorators are deliberately separate because the two public
+behavior contracts take different contexts. Domain events receive no ingress-behavior wrapper. A
 `@UseIngressBehaviors(...)` entry may also be a behaviour FACTORY — a `RegistryFactory` producing an
 `IIngressBehavior`, such as `idempotentIngress({ topics })` from the idempotency plugin — resolved
 once per method at registration against the service registry; a factory that throws refuses

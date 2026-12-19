@@ -675,10 +675,40 @@ function resolveJobEventBindings(
 }
 
 /**
+ * Refuses `@Processor` option callbacks (`onCompleted`/`onFailed`/
+ * `onProgress`) that clash with the class's `@OnJobEvent` methods for the same
+ * job name — decorator metadata only, so the pre-pass runs it before anything
+ * subscribes.
+ *
+ * @param target - The decorated class
+ * @param entry - The `@Processor` metadata being registered
+ * @param bindings - The class's resolved job-event bindings
+ */
+function refuseProcessorOptionConflicts(
+  target: Constructor,
+  entry: Extract<IngressMetadata, { readonly kind: 'queue' }>,
+  bindings: ReadonlyMap<string, JobEventBinding>,
+): void {
+  const declared = entry.options ?? {};
+  for (const event of ['completed', 'failed', 'progress'] as const) {
+    const binding = bindings.get(`${event}\u0000${entry.name}`);
+    if (binding === undefined) continue;
+    const option = JOB_EVENT_OPTION[event];
+    if (declared[option] !== undefined) {
+      throw new Error(
+        `${className(target)}.${entry.handler} passes ${String(option)} in its @Processor ` +
+          `options and ${className(target)}.${binding.handler} declares @OnJobEvent('${event}') ` +
+          `for ${JSON.stringify(entry.name)}. Use one of the two.`,
+      );
+    }
+  }
+}
+
+/**
  * Builds the `ProcessOptions` one `@Processor` registration receives: the
  * declared options with the class's `@OnJobEvent` methods for that job name
- * mapped onto the matching callbacks. An event whose explicit option already
- * exists refuses, naming the class and both methods.
+ * mapped onto the matching callbacks. (The option-vs-`@OnJobEvent` conflict
+ * is refused by the pre-pass; this builder only binds what survives it.)
  *
  * @param target - The decorated class
  * @param instance - The class instance the handlers bind to
@@ -701,14 +731,6 @@ function queueOptionsWithJobEvents(
   for (const event of ['completed', 'failed', 'progress'] as const) {
     const binding = bindings.get(`${event}\u0000${entry.name}`);
     if (binding === undefined) continue;
-    const option = JOB_EVENT_OPTION[event];
-    if (declared[option] !== undefined) {
-      throw new Error(
-        `${className(target)}.${entry.handler} passes ${String(option)} in its @Processor ` +
-          `options and ${className(target)}.${binding.handler} declares @OnJobEvent('${event}') ` +
-          `for ${JSON.stringify(entry.name)}. Use one of the two.`,
-      );
-    }
     const bound = methodOf(instance, target, binding.handler);
     if (event === 'completed') {
       callbacks.onCompleted = async (job, result) => {
@@ -886,15 +908,22 @@ export async function registerIngresses(
   // THE STATIC PRE-PASS: one loop over EVERY class, run to completion BEFORE
   // the registration loop below, so a refused class leaves no subscription of
   // ANY class in the pass live and consuming. Every check here reads only
-  // decorator metadata and the capability table — multiple primaries, HTTP
+  // decorator metadata and the capability table: multiple primaries, HTTP
   // guards on non-HTTP ingress, the gateway refusals and their event
   // resolution, the behaviour-kind checks, the CQRS pipeline checks, the
-  // job-event bindings, the messaging option checks, and the resolution of
-  // `@UseIngressBehaviors` factories (each factory runs exactly ONCE per
-  // method, cached for the loop below). No instance is constructed, and
-  // nothing subscribes until this loop has passed every class. What stays in
-  // the registration loop is exactly what an instance or a live registration
-  // needs: `instantiate`, the per-kind capability lookups, and the
+  // job-event bindings AND their conflict with `@Processor` option callbacks,
+  // the messaging option checks (blank topics, fanOut with queue — a
+  // responder is exempt — and the batch bounds), the presence of
+  // `subscribeBatch`, and the PER-KIND PROVIDER checks (Queue, Scheduler,
+  // Events, Cqrs, WebSocket, Grpc — the table is complete at `onInit`).
+  // `@UseIngressBehaviors` factories are resolved here too, exactly once per
+  // method, cached for the loop below. The ONE exception: a gRPC service's
+  // DECLARATION refusals (handlers without a service, two services, two
+  // handlers on one local name, an unknown procedure, two classes on one
+  // definition) are the grpc registration call's own validation and still
+  // fire in the loop below, after earlier classes have subscribed. Otherwise
+  // the loop keeps only what an instance or a live registration needs:
+  // `instantiate`, the redundant per-kind re-lookups, and the
   // `broker.*`/`queue.process`/`websocket.route` calls themselves.
   const gatewayEventsByTarget = new Map<Constructor, ReadonlyMap<string, string>>();
   const behaviorsByTarget = new Map<
@@ -935,7 +964,21 @@ export async function registerIngresses(
       if (entry.kind === 'pipeline-behaviors') pipelineBehaviors(entries, target, entry.handler);
     }
     const jobEventBindings = resolveJobEventBindings(target, entries);
-    let usesBatch = false;
+    // A gateway's handlers without the @Gateway declaration is a metadata
+    // refusal, and it precedes every provider check below: a class whose
+    // declaration is malformed refuses for THAT, not for a missing plugin.
+    if (
+      entries.filter(isWebsocketEntry).length > 0 &&
+      !entries.some((entry) => entry.kind === 'gateway')
+    ) {
+      throw new Error(
+        `${className(target)} has WebSocket handlers but no @Gateway(path) declaration.`,
+      );
+    }
+    // The @Processor option vs @OnJobEvent conflict — decorator metadata only.
+    for (const entry of entries) {
+      if (entry.kind === 'queue') refuseProcessorOptionConflicts(target, entry, jobEventBindings);
+    }
     let firstBatchHandler: string | undefined;
     for (const entry of entries) {
       if (
@@ -966,7 +1009,6 @@ export async function registerIngresses(
         );
       }
       if (entry.kind === 'messaging-batch') {
-        usesBatch = true;
         firstBatchHandler ??= entry.handler;
         try {
           parseBatchSubscribeOptions(entry.options);
@@ -978,7 +1020,7 @@ export async function registerIngresses(
         }
       }
     }
-    if (usesBatch && firstBatchHandler !== undefined) {
+    if (firstBatchHandler !== undefined) {
       // The capability table is complete at `onInit`, so a broker without the
       // optional method — or with no broker at all — refuses here, before
       // anything subscribes, naming the class and method that need it.
@@ -993,14 +1035,86 @@ export async function registerIngresses(
         throw new BatchConsumptionUnsupportedError('configured');
       }
     }
-    // A gateway's handlers without the @Gateway declaration is a metadata
-    // refusal too.
-    if (
-      entries.filter(isWebsocketEntry).length > 0 &&
-      !entries.some((entry) => entry.kind === 'gateway')
-    ) {
-      throw new Error(
-        `${className(target)} has WebSocket handlers but no @Gateway(path) declaration.`,
+    // The per-kind provider checks: the capability table is complete at
+    // `onInit`, so a class whose provider plugin is missing refuses here,
+    // before anything subscribes — exactly like the subscribeBatch check
+    // above. The ONE exception is a gRPC service's DECLARATION refusals
+    // (handlers without a service, two services, two handlers on one local
+    // name, an unknown procedure, two classes on one definition), which are
+    // the grpc registration call's own validation and still fire in the
+    // registration loop below.
+    for (const entry of entries) {
+      switch (entry.kind) {
+        case 'queue':
+          requireCapability<IQueue>(ctx, CAPABILITIES.QUEUE, 'QueuePlugin', target, entry.handler);
+          break;
+        case 'scheduler-cron':
+        case 'scheduler-every':
+        case 'scheduler-delay':
+          requireCapability<IScheduler>(
+            ctx,
+            CAPABILITIES.SCHEDULER,
+            'SchedulerPlugin',
+            target,
+            entry.handler,
+          );
+          break;
+        case 'event':
+          requireCapability<IEventBus>(
+            ctx,
+            CAPABILITIES.EVENTS,
+            'EventsPlugin',
+            target,
+            entry.handler,
+          );
+          break;
+        case 'command':
+          requireCapability<ICommandBus>(
+            ctx,
+            CAPABILITIES.COMMAND_BUS,
+            'CqrsPlugin',
+            target,
+            entry.handler,
+          );
+          break;
+        case 'query':
+          requireCapability<IQueryBus>(
+            ctx,
+            CAPABILITIES.QUERY_BUS,
+            'CqrsPlugin',
+            target,
+            entry.handler,
+          );
+          break;
+        case 'grpc-service':
+          requireCapability<IGrpcService>(
+            ctx,
+            CAPABILITIES.GRPC,
+            'GrpcPlugin',
+            target,
+            '@GrpcService',
+          );
+          break;
+        case 'grpc-method':
+          requireCapability<IGrpcService>(
+            ctx,
+            CAPABILITIES.GRPC,
+            'GrpcPlugin',
+            target,
+            entry.handler,
+          );
+          break;
+        default:
+          break;
+      }
+    }
+    if (entries.some(isWebsocketEntry) || entries.some((entry) => entry.kind === 'gateway')) {
+      requireCapability<IWebSocketService>(
+        ctx,
+        CAPABILITIES.WEBSOCKET,
+        'WebSocketPlugin',
+        target,
+        'gateway',
       );
     }
     if (gatewayEvents.size > 0) gatewayEventsByTarget.set(target, gatewayEvents);
