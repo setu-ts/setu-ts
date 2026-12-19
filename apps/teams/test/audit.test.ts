@@ -357,6 +357,9 @@ describe('attribution, refusal entries and signing', () => {
     );
     const authorityMetadata = JSON.parse(String(authorityRows.at(-1)?.['metadata']));
     assert.equal(authorityMetadata['reason'], 'authority');
+    // The entry names no role: the change-role fence catch names none, and the
+    // actor's own role (which the error carries) is never written as one.
+    assert.equal(authorityMetadata['role'], undefined);
     const after = await rawRows();
     // The parked write targeted admin-1's grant: no recorded row may carry
     // it (the demotion's own row targets owner-1's grant — a real write).
@@ -697,6 +700,31 @@ describe('the last-owner refusal is recorded', () => {
     assert.equal(after.at(-1)?.['action'], 'role-create');
     assert.equal(metadata['reason'], 'role-exists');
     assert.equal(metadata['role'], 'reviewer');
+  });
+
+  it('names the role on a create refused inside the fence', async () => {
+    // A concurrent create of the same name lands while this one sits at its
+    // fence: the fence refuses, and the entry names the role being created.
+    gateNextTransaction(box, async () => {
+      const winner = await call(box, 'POST', '/roles/racer', {
+        tenant: TENANT,
+        headers: bearer(ownerToken),
+        body: { permissions: ['projects:read'] },
+      });
+      assert.equal(winner.statusCode, 201);
+    });
+    const before = (await failureRows()).length;
+    const loser = await call(box, 'POST', '/roles/racer', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { permissions: ['projects:read'] },
+    });
+    assert.equal(loser.statusCode, 409);
+    const after = await failureRows();
+    assert.equal(after.length, before + 1);
+    assert.equal(after.at(-1)?.['action'], 'role-create');
+    const metadata = JSON.parse(String(after.at(-1)?.['metadata']));
+    assert.equal(metadata['role'], 'racer');
   });
 
   it('records a stale-state refusal when a role definition drifts under an invite', async () => {

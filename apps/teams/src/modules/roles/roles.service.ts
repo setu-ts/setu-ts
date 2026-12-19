@@ -223,7 +223,6 @@ export async function createRole(
     await refuse('role-exists', name);
     throw new HttpError(409, `This workspace already defines a role named '${name}'.`, {
       refusal: 'role-exists',
-      role: name,
     });
   }
   try {
@@ -243,7 +242,6 @@ export async function createRole(
       if (current.length > 0) {
         throw new HttpError(409, `This workspace already defines a role named '${name}'.`, {
           refusal: 'role-exists',
-          role: name,
         });
       }
       const now = deps.runtime.now();
@@ -259,7 +257,7 @@ export async function createRole(
       }
     });
   } catch (error) {
-    await recordIfRefusal(refuse, error);
+    await recordIfRefusal(refuse, error, undefined, name);
     throw error;
   }
   return {

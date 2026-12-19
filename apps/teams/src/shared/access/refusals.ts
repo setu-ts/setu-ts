@@ -24,16 +24,6 @@ import { HttpError } from '@setu-ts/exceptions';
 import type { AuditEntry, IAuditLogger, ILogger, IRuntimeServices } from '@setu-ts/common';
 import { scopedRowId } from '../../modules/entities.ts';
 
-/** What one refusal records, beside the actor and the workspace. */
-export interface AuditRefusal {
-  /** The refused operation (for example `'invite'`, `'leave'`, `'role-edit'`). */
-  readonly action: string;
-  /** Why it was refused (for example `'escalation'`, `'owner-rule'`, `'last-owner'`). */
-  readonly reason: string;
-  /** The role the refusal is about, when the refusal names one. */
-  readonly role?: string;
-}
-
 /**
  * Builds the refusal recorder for one operation: `refuse(reason, role?)`
  * writes the failure entry as its own write and never throws — a failure to
@@ -128,8 +118,5 @@ export async function recordIfRefusal(
 ): Promise<void> {
   const refusal = refusalOf(error);
   if (refusal === undefined) return;
-  // The role the error names (the in-fence refusals attach it) when the
-  // caller names none, so one refusal records one shape wherever it is caught.
-  const named = error instanceof HttpError ? error.details?.['role'] : undefined;
-  await refuse(reason ?? refusal, role ?? (typeof named === 'string' ? named : undefined));
+  await refuse(reason ?? refusal, role);
 }
