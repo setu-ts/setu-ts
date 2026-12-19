@@ -564,15 +564,15 @@ describe('capability-token middleware', () => {
     expect(error.message).toBe(
       'Route GET /late-graph (LateGraphController.list) is declared with the capability ' +
         "token 'acme.late-graph' as middleware, but the provider for 'acme.late-graph' " +
-        'could not be resolved. If a plugin supplies one of its dependencies, register ' +
-        'that plugin before DecoratorPlugin.',
+        'could not be resolved. If a plugin supplies one of its dependencies, wire that ' +
+        "dependency in the supplying plugin's register().",
     );
   });
 
-  it('resolves a container-backed token whose dependency is wired before DecoratorPlugin', async () => {
-    // The same plugins with the supplying plugin registered BEFORE
-    // DecoratorPlugin: every plugin's register() runs before any onInit hook,
-    // so the dependency is in the container when the slot resolves, the graph
+  it('resolves a container-backed token whose dependency is wired in register()', async () => {
+    // The remedy the refusal names: the supplying plugin wires the dependency
+    // in register(). Every plugin's register() runs before any onInit hook, so
+    // the dependency is in the container when the slot resolves, the graph
     // compiles, and the guard runs on the request.
     const token = createCapabilityToken('acme.early-graph');
     let calls = 0;

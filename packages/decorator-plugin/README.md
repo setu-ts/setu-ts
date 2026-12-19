@@ -107,11 +107,13 @@ the resolved function, so no request ever sees an unresolved one, and each appli
 own registered value even when two share one controller class. A token nobody registered, one whose
 provider requires a request scope or cannot be resolved, one whose value is not a function, or one
 whose value is a class refuses the start with a `TypeError` naming the token, the class and the
-method. The class check is structural — the value's own `prototype` is non-writable AND its source
-text starts with `class`, so a frozen plain function is accepted — and it misses a bound class
-(which has no own `prototype`), a Proxy-wrapped class and built-ins such as `Map` (their source
-prints as native code); a constructor that slips through fails per request because it cannot be
-called without `new`, rather than at the start.
+method. When a container provider cannot be resolved because one of its dependencies is wired in
+another plugin's `onInit`, wire that dependency in the supplying plugin's `register()` instead. The
+class check is structural — the value's own `prototype` is non-writable AND its source text starts
+with `class`, so a frozen plain function is accepted — and it misses a bound class (which has no own
+`prototype`), a Proxy-wrapped class and built-ins such as `Map` (their source prints as native
+code); a constructor that slips through fails per request because it cannot be called without `new`,
+rather than at the start.
 
 ```typescript
 import { createCapabilityToken } from '@setu-ts/common';

@@ -13,6 +13,8 @@ import type {
   MiddlewareFunction,
 } from '@setu-ts/common';
 
+import { CLASS_POSITION_KEY } from './metadata/context-bridge.ts';
+
 /**
  * A middleware value accepted by pipeline decorators: a bare
  * {@linkcode MiddlewareFunction}, a class implementing {@linkcode IMiddleware},
@@ -125,4 +127,20 @@ export function isHandlerResult(value: unknown): value is HandlerResult {
  */
 export function className(target: Constructor): string {
   return (target as unknown as { name?: string }).name ?? 'anonymous';
+}
+
+/**
+ * Labels a decorated member for a message: `Class.method`, or
+ * `Class (class position)` for the class-position record, whose reserved key
+ * ({@linkcode CLASS_POSITION_KEY}) carries a NUL byte that must never reach a
+ * message.
+ *
+ * @param target - The class the member is declared on
+ * @param name - The member name, as the metadata store keys it
+ * @returns The label
+ */
+export function memberLabel(target: Constructor, name: string): string {
+  return name === CLASS_POSITION_KEY
+    ? `${className(target)} (class position)`
+    : `${className(target)}.${name}`;
 }

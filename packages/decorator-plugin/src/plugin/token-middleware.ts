@@ -171,7 +171,7 @@ function resolveMiddlewareToken(
     throw new TypeError(
       `${label} is declared with the capability token '${token}' as middleware, but the ` +
         `provider for '${token}' could not be resolved. If a plugin supplies one of its ` +
-        'dependencies, register that plugin before DecoratorPlugin.',
+        "dependencies, wire that dependency in the supplying plugin's register().",
       { cause: found.cause },
     );
   }

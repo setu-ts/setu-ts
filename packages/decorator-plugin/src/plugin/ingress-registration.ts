@@ -34,7 +34,7 @@ import {
   resolveRegistryEntry,
 } from '@setu-ts/common';
 
-import { className } from '../internal.ts';
+import { className, memberLabel } from '../internal.ts';
 import { CLASS_POSITION_KEY } from '../metadata/context-bridge.ts';
 import type {
   ControllerMetadata,
@@ -56,7 +56,7 @@ function methodOf(instance: unknown, target: Constructor, name: string): Method 
     const named =
       name === CLASS_POSITION_KEY
         ? `${className(target)} (class position)`
-        : `${className(target)}.${name}`;
+        : `${memberLabel(target, name)}`;
     throw new Error(`${named} is decorated as ingress but is not a method.`);
   }
   return (...args: unknown[]): unknown | Promise<unknown> => value.apply(instance, args);
@@ -77,7 +77,7 @@ function requireCapability<T extends object>(
     return ctx.container.resolve<T>(token);
   }
   throw new Error(
-    `${className(target)}.${handler} is decorated for non-HTTP ingress, but ${plugin} ` +
+    `${memberLabel(target, handler)} is decorated for non-HTTP ingress, but ${plugin} ` +
       `is not registered to provide ${token}. Register ${plugin} (or another provider of ${token}).`,
   );
 }
@@ -120,7 +120,7 @@ function refuseMultiplePrimaryIngresses(
       // never serve two ingress lifecycles at once.
       if (existing.kind === 'websocket-event' && entry.kind === 'websocket-event') continue;
       throw new Error(
-        `${className(target)}.${entry.handler} has multiple primary ingress decorators ` +
+        `${memberLabel(target, entry.handler)} has multiple primary ingress decorators ` +
           `(${existing.kind} and ${entry.kind}). Declare one ingress kind per method.`,
       );
     }
@@ -305,7 +305,7 @@ function registerGrpcService(
     // handler no procedure of the definition names.
     if (!Object.hasOwn(definition.method, entry.localName)) {
       throw new Error(
-        `${className(target)}.${entry.handler} declares @GrpcMethod('${entry.localName}'), ` +
+        `${memberLabel(target, entry.handler)} declares @GrpcMethod('${entry.localName}'), ` +
           `but ${definition.typeName} has no such procedure. Procedures of ` +
           `${definition.typeName}: ${Object.keys(definition.method).join(', ')}.`,
       );
@@ -379,7 +379,7 @@ function ingressBehaviors(
             ? 'Use @UsePipelineBehaviors only on CQRS handlers.'
             : 'It applies to queue, scheduler, @Subscribe/@SubscribeBatch, and gateway handlers.';
     throw new Error(
-      `${className(target)}.${handler} uses @UseIngressBehaviors, but its decorated ingress ` +
+      `${memberLabel(target, handler)} uses @UseIngressBehaviors, but its decorated ingress ` +
         `does not support IIngressBehavior. ${advice}`,
     );
   }
@@ -405,7 +405,7 @@ function resolveBehaviors(
       ? resolveRegistryEntry(
           behavior,
           ctx.services,
-          `${className(target)}.${handler} (@UseIngressBehaviors)`,
+          `${memberLabel(target, handler)} (@UseIngressBehaviors)`,
         )
       : behavior,
   );
@@ -780,13 +780,13 @@ function refuseHttpGuards(
     if (method === undefined) continue;
     if (method.guards.length > 0) {
       throw new Error(
-        `${className(target)}.${entry.handler} uses @UseGuards with non-HTTP ingress. ` +
+        `${memberLabel(target, entry.handler)} uses @UseGuards with non-HTTP ingress. ` +
           'Use @UseIngressBehaviors or @UsePipelineBehaviors for the handler kind instead.',
       );
     }
     if (method.middleware.length > 0 || method.middlewareAfterIdempotency.length > 0) {
       throw new Error(
-        `${className(target)}.${entry.handler} uses @UseMiddleware with non-HTTP ingress. ` +
+        `${memberLabel(target, entry.handler)} uses @UseMiddleware with non-HTTP ingress. ` +
           'Use @UseIngressBehaviors or @UsePipelineBehaviors for the handler kind instead.',
       );
     }
@@ -841,27 +841,27 @@ function resolveJobEventBindings(
   for (const entry of jobEvents) {
     if (!entry.method) {
       throw new Error(
-        `${className(target)}.${entry.handler} uses @OnJobEvent at class level. Put it on a ` +
+        `${memberLabel(target, entry.handler)} uses @OnJobEvent at class level. Put it on a ` +
           'method of the class; the method observes one event of one job.',
       );
     }
     if (processors.length === 0) {
       throw new Error(
-        `${className(target)}.${entry.handler} is decorated with @OnJobEvent, but the class ` +
+        `${memberLabel(target, entry.handler)} is decorated with @OnJobEvent, but the class ` +
           'has no @Processor method. Declare it on a class that registers a queue processor.',
       );
     }
     const name = entry.jobName ?? (names.length === 1 ? names[0] : undefined);
     if (name === undefined) {
       throw new Error(
-        `${className(target)}.${entry.handler} declares @OnJobEvent('${entry.event}') without a ` +
+        `${memberLabel(target, entry.handler)} declares @OnJobEvent('${entry.event}') without a ` +
           `job name, but the class registers ${names.length} processors (${names.join(', ')}). ` +
           'Pass the job name.',
       );
     }
     if (!names.includes(name)) {
       throw new Error(
-        `${className(target)}.${entry.handler} declares @OnJobEvent('${entry.event}') for ` +
+        `${memberLabel(target, entry.handler)} declares @OnJobEvent('${entry.event}') for ` +
           `${JSON.stringify(name)}, which no @Processor in the class registers. Registered: ` +
           `${names.join(', ')}.`,
       );
@@ -902,8 +902,8 @@ function refuseProcessorOptionConflicts(
     const option = JOB_EVENT_OPTION[event];
     if (declared[option] !== undefined) {
       throw new Error(
-        `${className(target)}.${entry.handler} passes ${String(option)} in its @Processor ` +
-          `options and ${className(target)}.${binding.handler} declares @OnJobEvent('${event}') ` +
+        `${memberLabel(target, entry.handler)} passes ${String(option)} in its @Processor ` +
+          `options and ${memberLabel(target, binding.handler)} declares @OnJobEvent('${event}') ` +
           `for ${JSON.stringify(entry.name)}. Use one of the two.`,
       );
     }
@@ -1007,13 +1007,19 @@ const NO_BEHAVIORS: readonly IIngressBehavior[] = [];
 /**
  * The fields `SubscribeOptions` declares — `fanOut` and `queue` — and the
  * ONLY keys a produced `@Subscription` definition's `options` may carry. ONE
- * list the runtime check iterates: a key outside it refuses the start, naming
+ * record the runtime check reads: a key outside it refuses the start, naming
  * the class, the method and the key, so a case typo (`fanout`) is caught where
  * it is written instead of silently subscribing with neither fan-out nor a
- * queue group. A field `SubscribeOptions` gains must be added here too, or
- * every definition that sets it refuses.
+ * queue group. The record is tied to the type: it fails to compile when
+ * `SubscribeOptions` gains a field it lacks or it names one the type lacks. The check
+ * exists here, and not in `MessagingPlugin({ subscriptions })`, because a
+ * `@Subscription` method's return is untyped and reaches the plugin only at
+ * start, where the type cannot catch a typo.
  */
-const SUBSCRIPTION_OPTION_FIELDS: readonly string[] = ['fanOut', 'queue'];
+const SUBSCRIPTION_OPTION_FIELDS: Readonly<Record<keyof SubscribeOptions, true>> = {
+  fanOut: true,
+  queue: true,
+};
 
 /**
  * The structural shape a `@Subscription` method must produce — declared here,
@@ -1086,7 +1092,7 @@ async function resolveSubscriptionDefinition(
   method: Method,
   services: IServiceRegistry,
 ): Promise<SubscriptionDefinitionLike> {
-  const label = `${className(target)}.${handler} (@Subscription)`;
+  const label = `${memberLabel(target, handler)} (@Subscription)`;
   let produced: unknown;
   try {
     produced = await method();
@@ -1113,7 +1119,7 @@ async function resolveSubscriptionDefinition(
     // The refused value is never echoed back: it is the developer's own
     // return, but the shape refusal is what names the fix.
     throw new TypeError(
-      `${className(target)}.${handler} is decorated with @Subscription, which requires the ` +
+      `${memberLabel(target, handler)} is decorated with @Subscription, which requires the ` +
         'method to return a subscription definition ({ topic, handler, options? }) or a ' +
         'factory (services) => definition; it returned neither.',
     );
@@ -1123,11 +1129,11 @@ async function resolveSubscriptionDefinition(
   // neither fan-out nor a queue group. The refusal names the key.
   if (produced.options !== undefined) {
     for (const key of Object.keys(produced.options)) {
-      if (!SUBSCRIPTION_OPTION_FIELDS.includes(key)) {
+      if (!Object.hasOwn(SUBSCRIPTION_OPTION_FIELDS, key)) {
         throw new TypeError(
-          `${className(target)}.${handler} (@Subscription) declares the unknown option ` +
+          `${memberLabel(target, handler)} (@Subscription) declares the unknown option ` +
             `'${key}' in its options; a subscription definition carries only the ` +
-            `SubscribeOptions fields (${SUBSCRIPTION_OPTION_FIELDS.join(', ')}).`,
+            `SubscribeOptions fields (${Object.keys(SUBSCRIPTION_OPTION_FIELDS).join(', ')}).`,
         );
       }
     }
@@ -1139,7 +1145,7 @@ async function resolveSubscriptionDefinition(
   // a broker-side refusal that names neither class nor method.
   if (produced.options?.fanOut === true && produced.options.queue !== undefined) {
     throw new RangeError(
-      `${className(target)}.${handler} (@Subscription) declares fanOut and queue together; ` +
+      `${memberLabel(target, handler)} (@Subscription) declares fanOut and queue together; ` +
         'a fanOut subscription is independent by definition and cannot join a queue group.',
     );
   }
@@ -1253,7 +1259,7 @@ export async function registerIngresses(
       const decorator = MESSAGING_DECORATOR[entry.kind];
       if (entry.topic.trim() === '') {
         throw new Error(
-          `${className(target)}.${entry.handler} declares a blank ${decorator} topic; ` +
+          `${memberLabel(target, entry.handler)} declares a blank ${decorator} topic; ` +
             'use a non-blank topic name.',
         );
       }
@@ -1267,7 +1273,7 @@ export async function registerIngresses(
         entry.options.queue !== undefined
       ) {
         throw new RangeError(
-          `${className(target)}.${entry.handler} (${decorator}) declares fanOut and queue ` +
+          `${memberLabel(target, entry.handler)} (${decorator}) declares fanOut and queue ` +
             'together; a fanOut subscription is independent by definition and cannot join a queue group.',
         );
       }
@@ -1277,7 +1283,7 @@ export async function registerIngresses(
           parseBatchSubscribeOptions(entry.options);
         } catch (cause) {
           throw new RangeError(
-            `${className(target)}.${entry.handler} (@SubscribeBatch): ${(cause as Error).message}`,
+            `${memberLabel(target, entry.handler)} (@SubscribeBatch): ${(cause as Error).message}`,
             { cause },
           );
         }
@@ -1582,7 +1588,7 @@ export async function registerIngresses(
             ctx,
             MESSAGING_DECORATOR.messaging,
             entry.topic,
-            `${className(target)}.${entry.handler}`,
+            `${memberLabel(target, entry.handler)}`,
             entry.options,
             subscription,
           );
@@ -1647,7 +1653,7 @@ export async function registerIngresses(
             ctx,
             MESSAGING_DECORATOR['messaging-batch'],
             entry.topic,
-            `${className(target)}.${entry.handler}`,
+            `${memberLabel(target, entry.handler)}`,
             entry.options,
             subscription,
           );
@@ -1676,7 +1682,7 @@ export async function registerIngresses(
             ctx,
             '@Subscription',
             definition.topic,
-            `${className(target)}.${entry.handler}`,
+            `${memberLabel(target, entry.handler)}`,
             definition.options,
             subscription,
           );

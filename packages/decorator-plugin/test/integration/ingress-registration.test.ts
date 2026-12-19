@@ -221,6 +221,39 @@ describe('decorated non-HTTP ingress through real plugins', () => {
     expect(message).not.toContain('\u0000');
   });
 
+  it('keeps the reserved key out of a start-time check at class position', async () => {
+    // The fanOut-with-queue refusal runs in the pre-pass, before the method is
+    // looked up, so it labels the record itself: the class and the position.
+    const atClassLevel = (decorator: unknown): SetuClassDecorator =>
+      decorator as SetuClassDecorator;
+
+    @atClassLevel(Subscribe('class-position-topic', { fanOut: true, queue: 'workers' }))
+    class ClassPositionFanOut {
+      handle(): void {}
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MessagingPlugin(),
+        DecoratorPlugin({ ingress: [ClassPositionFanOut] }),
+      ],
+    });
+    let error: unknown;
+    try {
+      await app.start();
+    } catch (caught) {
+      error = caught;
+    } finally {
+      await app.stop();
+    }
+    if (!(error instanceof Error)) throw new Error('expected start() to refuse');
+    expect(error.message).toContain(
+      'ClassPositionFanOut (class position) (@Subscribe) declares fanOut',
+    );
+    expect(error.message).not.toContain('\u0000');
+  });
+
   it('delivers a real memory-queue job to an @Processor method', async () => {
     const received: string[] = [];
     class Jobs {

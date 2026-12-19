@@ -83,7 +83,7 @@ import {
   findUnresolvableParameters,
   resolveParameters,
 } from '../resolvers/parameter-resolver.ts';
-import { className, isHandlerResult, joinPaths } from '../internal.ts';
+import { className, isHandlerResult, joinPaths, memberLabel } from '../internal.ts';
 import type { MiddlewareEntry } from '../internal.ts';
 import { VERSION } from '../version.ts';
 
@@ -748,7 +748,7 @@ interface RenderRoute {
  * @returns A label of the form `Route GET /orders (OrderController.create)`
  */
 function routeLabel(target: Constructor, route: RouteMetadata, fullPath: string): string {
-  return `Route ${route.method} ${fullPath} (${className(target)}.${route.handler})`;
+  return `Route ${route.method} ${fullPath} (${memberLabel(target, route.handler)})`;
 }
 
 /**
@@ -963,8 +963,8 @@ function assertDecoratedCapabilities(
       // undecorated override must not read as the decorated one.
       const label =
         owner === target
-          ? `${className(target)}.${handler}`
-          : `${className(target)}.${handler} (declared on ${className(owner)})`;
+          ? `${memberLabel(target, handler)}`
+          : `${memberLabel(target, handler)} (declared on ${className(owner)})`;
       const transactional = meta.transactional;
       if (transactional !== undefined) {
         refuseRepeatedDecorator(label, transactional.length, '@Transactional');
