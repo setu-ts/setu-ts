@@ -253,16 +253,24 @@ describe('the invitation lifecycle', () => {
     const statuses = [first.statusCode, second.statusCode].sort((a, b) => a - b);
     assert.equal(statuses[0], 200);
     assert.equal((statuses[1] ?? 0) >= 400, true);
-    // The losing accept's refusal names the invited role.
+    // A loser refused at the fence (409) leaves one entry naming the invited
+    // role; a loser that read the row after the winner committed fails its
+    // token check (400) — not a refusal, so it records nothing.
+    const loser = Math.max(first.statusCode, second.statusCode);
     const refusals = (
       await box.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).findAll()
     ).filter(
       (row) =>
         row['result'] === 'failure' && row['action'] === 'accept' && row['user_id'] === 'raced-1',
     );
-    assert.equal(refusals.length, 1);
-    const refusal = JSON.parse(String(refusals[0]?.['metadata']));
-    assert.equal(refusal['role'], 'viewer');
+    if (loser === 409) {
+      assert.equal(refusals.length, 1);
+      const refusal = JSON.parse(String(refusals[0]?.['metadata']));
+      assert.equal(refusal['role'], 'viewer');
+    } else {
+      assert.equal(loser, 400);
+      assert.equal(refusals.length, 0);
+    }
     const grants = await box.db
       .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
       .findAll({ where: { subject: 'raced-1', scopeId: TENANT } });

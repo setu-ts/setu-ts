@@ -61,11 +61,11 @@ import type {
 /** The purpose every invitation token is signed under. */
 export const INVITATION_TOKEN_PURPOSE = 'team-invite';
 
-/** The named problem type of a token that is expired (410). */
+/** The problem name a token refusal's `detail` starts with, for a token that is expired (410). */
 export const INVITE_TOKEN_PROBLEM_EXPIRED = 'invitation-token-expired';
-/** The named problem type of a token whose shape or signature fails (400). */
+/** The problem name a token refusal's `detail` starts with, for a token whose shape or signature fails (400). */
 export const INVITE_TOKEN_PROBLEM_INVALID = 'invitation-token-invalid';
-/** The named problem type of a token that is not a token at all (400). */
+/** The problem name a token refusal's `detail` starts with, for a token that is not a token at all (400). */
 export const INVITE_TOKEN_PROBLEM_MALFORMED = 'invitation-token-malformed';
 
 /** The status an invitation must be in for its token to verify. */
