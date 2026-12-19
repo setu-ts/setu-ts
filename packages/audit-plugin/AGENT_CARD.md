@@ -1,6 +1,6 @@
 # @setu-ts/audit-plugin — record immutable audit events
 
-**Add it:** `setu add audit` adds and registers `AuditPlugin()` with in-memory storage. It provides
+**Add it:** `setu add audit` registers `AuditPlugin()` (memory storage), providing
 `CAPABILITIES.AUDIT` (`IAuditLogger`).
 
 ## Record a completed operation
@@ -20,13 +20,9 @@ await audit.log({
 });
 ```
 
-## Keep events in a file
-
-Replace the registration in `setu.config.ts`:
+## Keep events in a file — `setu.config.ts`:
 
 ```ts
-import { AuditPlugin } from '@setu-ts/audit-plugin';
-
 export const audit = AuditPlugin({
   storage: 'file',
   options: { path: './var/log/audit.log' },
@@ -35,27 +31,27 @@ export const audit = AuditPlugin({
 
 ## Behaviour the types do not show
 
-- Memory storage is the default, lost on restart.
-- Each record gets a runtime id and timestamp, deep-frozen before storage.
-- `log` propagates storage failures; it never silently discards a write.
-- Configured `redaction` filters `before`, `after` and `metadata` before freezing.
-- File storage requires writable `runtime.fs`; registration fails when absent, and writes are
-  serialized read-modify-write.
-- Database storage requires an injected `options.client`; no driver loads automatically.
+- Memory storage is the default, lost on restart; each record gets a runtime id and timestamp,
+  deep-frozen before storage; `log` never silently discards a storage failure.
+- Configured `redaction` filters `before`/`after`/`metadata` before freezing.
+- File storage needs writable `runtime.fs` (else registration fails); writes serialize.
+- Database storage needs an injected `options.client`; no driver loads.
 - `log(entry, { scope })` inside `db.transaction(...)` writes through that unit of work on database
-  storage; memory, log and file storage reject a scope with `AuditScopeUnsupportedError`.
+  storage; others reject a scope with `AuditScopeUnsupportedError`.
 - `record.dataChanges` records listed entities' writes in their own transaction; needs
-  `CAPABILITIES.DATA_CHANGES` and `storage: 'database'`. `connection` picks a named database plugin
-  instance; per-tenant services record only from the default. `before: true` adds one read per
-  watched update and delete.
-- `bigint` stores as a decimal string, binary as base64, in `before`/`after`/`metadata`; the MAC
-  covers that form.
-- `integrity` HMAC-SHA-256-signs every entry; a key is a string or `Uint8Array` of at least 32
-  bytes, checked by `AuditPlugin` and `AuditService`. A forged entry is detected by anyone with the
-  key. `verifyAuditEntries` reports a damaged or missing stamp, never throws.
+  `CAPABILITIES.DATA_CHANGES` and `storage: 'database'`; `connection` picks a named instance;
+  per-tenant services record only from the default; `before: true` adds one read per watched
+  update/delete. `attribute` (synchronous; the request context, or `undefined` for work not started
+  from a request) adds one global `audit-attribution` middleware; no `createAsyncContext` fails
+  registration with `AuditAttributionUnavailableError`; a throwing, invalid, or Promise-returning
+  hook fails the write and rolls it back.
+- `bigint` stores as a decimal string, binary as base64; the MAC covers that form.
+- `integrity` HMAC-SHA-256-signs every entry; a key is a string or `Uint8Array` of at least 32 bytes
+  (checked by `AuditPlugin`/`AuditService`). `verifyAuditEntries` reports a damaged or missing
+  stamp, never throws.
 
 ## Other options
 
 - `storage: 'log'` uses `options.logger` or the logger capability; `options.level` defaults to info.
 - `storage: 'database'` takes an `IAuditDbClient`; `options.table` defaults to `audit_logs`.
-- `AuditQuery` and `StoredAuditEntry` describe queries on the exported storage classes.
+- `AuditQuery`/`StoredAuditEntry` describe queries on the exported storage classes.

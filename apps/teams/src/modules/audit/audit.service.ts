@@ -174,9 +174,17 @@ export async function listAuditEntries(
     const after = parseState(row['after']);
     const metadata = parseState(row['metadata']);
     // Automatic rows name the workspace in before/after; the app's refusal
-    // entries carry it in metadata. The query's id prefix already scoped the
-    // scan to this workspace — these checks are defence in depth.
-    if (resource !== REFUSAL_RESOURCE && !namesTenant(before, after, tenantId)) {
+    // entries carry it in metadata, and are held to it. The query's id
+    // prefix already scoped the scan to this workspace — these checks are
+    // defence in depth.
+    if (resource === REFUSAL_RESOURCE) {
+      // A refusal row belongs to the workspace its metadata names — the
+      // same after-scan check the automatic rows get, since a refusal row
+      // carries no before/after to scan.
+      if (metadata?.['workspace'] !== tenantId) {
+        continue;
+      }
+    } else if (!namesTenant(before, after, tenantId)) {
       continue;
     }
     entries.push({

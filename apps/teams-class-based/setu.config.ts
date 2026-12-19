@@ -120,8 +120,8 @@ export function createApp(
       }),
       // Audit rows live in the same database, so a change and its entry
       // commit or roll back together: every write to a grant, a custom-role
-      // row or an invitation is recorded attributed to its actor (D2), with
-      // the row's before state, and HMAC-stamped with TEAMS_AUDIT_KEY (D4).
+      // row or an invitation is recorded attributed to its actor, with
+      // the row's before state, and HMAC-stamped with TEAMS_AUDIT_KEY.
       // TEAMS_AUDIT_KEY is read from the environment here, and the audit
       // plugin validates it at FACTORY time — inside createApp(), before any
       // plugin registers: an unset or short key stops createApp() with the

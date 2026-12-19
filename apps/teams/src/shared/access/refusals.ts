@@ -1,5 +1,5 @@
 /**
- * Refusal entries (D3): when the application REFUSES an operation — the
+ * Refusal entries: when the application REFUSES an operation — the
  * escalation check, an owner rule, the fence's authority or stale-state
  * refusal, an accept refused for an address mismatch — it writes ONE audit
  * entry `result: 'failure'` with the actor, the action and the reason, as
@@ -79,14 +79,17 @@ export function refusalRecorder(
 /**
  * Reads the refusal token a refusal-carrying error was built with — and
  * NOTHING else: a refusal is an `HttpError` with status 403 or 409, the
- * statuses the checks and the fence throw to refuse an operation. The
- * in-fence authority 403 and the last-owner 409 carry `details.refusal`
- * (`'authority'`, `'owner-rule'`, `'last-owner'`); an untokened 409 is one
- * of the fence's stale-state conflicts. Anything else — a database outage,
- * a timeout, a bug inside the unit of work — is NOT a refusal and names no
- * entry.
+ * statuses the checks and the fences throw to refuse an operation. Every
+ * 403/409 the services throw carries `details.refusal` naming the distinct
+ * cause (`'escalation'`, `'owner-rule'`, `'authority'`, `'last-owner'`,
+ * `'duplicate-invitation'`, `'already-member'`, `'invitation-not-pending'`,
+ * `'role-exists'`, `'role-in-use'`, `'stale-state'`). An untokened 403/409
+ * falls back to `'refused'`/`'conflict'` — a safety net for a throw some
+ * future edit forgot to name, not a token any current site relies on.
+ * Anything else — a database outage, a timeout, a bug inside the unit of
+ * work — is NOT a refusal and names no entry.
  *
- * @param error - The error a check or the fence threw
+ * @param error - The error a check or a fence threw
  * @returns The refusal token, or `undefined` when the error is not a refusal
  */
 export function refusalOf(error: unknown): string | undefined {
@@ -95,7 +98,7 @@ export function refusalOf(error: unknown): string | undefined {
   }
   const refusal = error.details?.['refusal'];
   if (typeof refusal === 'string' && refusal !== '') return refusal;
-  return error.statusCode === 409 ? 'stale-state' : 'refused';
+  return error.statusCode === 409 ? 'conflict' : 'refused';
 }
 
 /**

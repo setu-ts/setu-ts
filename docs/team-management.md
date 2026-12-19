@@ -112,7 +112,7 @@ the caller the first owner of a workspace that does not exist yet, so there is n
 and accept honours the check made at invite time — the invite's fence re-decides the INVITER's
 authority from the rows before it commits, so an invitation cannot be minted by someone whose
 standing vanished mid-flight. A route you add later that writes a grant must call `assertCanGrant`
-itself and the fence's `assertActorStillAuthorised`; nothing enforces that. Any miss answers `403`
+itself and the in-fence `assertActorStillAuthorised`; nothing enforces that. Any miss answers `403`
 naming the missing permissions, and nothing is written.
 
 **Why the decisive check reads the rows.** The route guard resolves the caller's grants ONCE per
@@ -202,17 +202,17 @@ decision made against stale rows. The fence is `apps/teams/src/shared/access/wor
 functions around every decision: `beginOwnerChange` reads the workspace's `version` ON ENTRY —
 before any decision read the caller makes — and `commitOwnerChange` opens the transaction with
 `{ isolation: 'serializable' }`, refuses with `409` when the version moved since entry, bumps it,
-and runs the write. The `can()` checks run before the fence (they need the request context) against
-the actor's captured grant, and the fence re-reads EVERY fact the decision rests on through the
-transaction's unit of work — the actor's grant, the target's grant and role, both role definitions,
-the owner count, the pending rows — so a concurrent promotion, demotion, removal, role edit or
-accept refuses instead of committing a decision made on stale rows. The memory adapter runs such
-transactions one at a time; on a real database the same isolation option asks the database's
-serializable isolation, where a conflicting commit can fail and the caller retries. Every write to a
-grant, an invitation or a custom-role row — invite, accept, revoke, change, remove, leave, custom
-role create/edit/delete — goes through this one fence; the bootstrap is the one write it cannot
-carry (its precondition, an existing workspace row, cannot hold before the row exists), so it opens
-its own serializable transaction and re-checks the id.
+and runs the write. The `can()` checks run before the fence (they need the request context), and the
+fence re-reads EVERY fact the decision rests on through the transaction's unit of work — the actor's
+grant, the target's grant and role, both role definitions, the owner count, the pending rows — so a
+concurrent promotion, demotion, removal, role edit or accept refuses instead of committing a
+decision made on stale rows. The memory adapter runs such transactions one at a time; on a real
+database the same isolation option asks the database's serializable isolation, where a conflicting
+commit can fail and the caller retries. Every write to a grant, an invitation or a custom-role row —
+invite, accept, revoke, change, remove, leave, custom role create/edit/delete — goes through this
+one fence; the bootstrap is the one write it cannot carry (its precondition, an existing workspace
+row, cannot hold before the row exists), so it opens its own serializable transaction and re-checks
+the id.
 
 ## Custom roles
 

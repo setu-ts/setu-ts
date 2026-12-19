@@ -172,7 +172,14 @@ export class AuditService {
       const before = parseState(row['before']);
       const after = parseState(row['after']);
       const metadata = parseState(row['metadata']);
-      if (!namesTenant(before, after, tenantId)) continue;
+      if (resource === REFUSAL_RESOURCE) {
+        // A refusal row belongs to the workspace its metadata names — the
+        // same after-scan check the automatic rows get, since a refusal row
+        // carries no before/after to scan.
+        if (metadata?.['workspace'] !== tenantId) continue;
+      } else if (!namesTenant(before, after, tenantId)) {
+        continue;
+      }
       entries.push({
         timestamp: typeof row['timestamp'] === 'number' ? row['timestamp'] : 0,
         action: typeof row['action'] === 'string' ? row['action'] : '',

@@ -29,7 +29,7 @@
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IAuditLogger, ILogger, IRuntimeServices, IRequestContext } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
-import { badRequest, conflict, forbidden, notFound } from '@setu-ts/exceptions';
+import { HttpError, badRequest, forbidden, notFound } from '@setu-ts/exceptions';
 import { Inject, Injectable } from '@setu-ts/decorator-plugin';
 import type { EscalationService } from '../../shared/access/escalation.ts';
 import { ESCALATION_SERVICE } from '../../shared/access/escalation.ts';
@@ -196,7 +196,8 @@ export class RolesService {
    *   permissions list
    * @throws {HttpError} 403 naming the permissions the actor does not hold
    * @throws {HttpError} 409 when the workspace already defines that name, or
-   *   the actor's access changed concurrently
+   *   the role already exists
+   * @throws {HttpError} 403 when the actor's access changed concurrently
    */
   async createRole(
     ctx: IRequestContext,
@@ -227,7 +228,9 @@ export class RolesService {
 
     const existing = await this.#readCustomRole(tenantId, name);
     if (existing.length > 0) {
-      throw conflict(`This workspace already defines a role named '${name}'.`);
+      throw new HttpError(409, `This workspace already defines a role named '${name}'.`, {
+        refusal: 'role-exists',
+      });
     }
     try {
       await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
@@ -251,7 +254,9 @@ export class RolesService {
           .getRepository<TenantRole>(TENANT_ROLES_ENTITY)
           .findAll({ where: { scopeType: 'tenant', scopeId: tenantId, role: name } });
         if (current.length > 0) {
-          throw conflict(`This workspace already defines a role named '${name}'.`);
+          throw new HttpError(409, `This workspace already defines a role named '${name}'.`, {
+            refusal: 'role-exists',
+          });
         }
         const now = this.runtime.now();
         for (const permission of body.permissions) {
@@ -294,7 +299,7 @@ export class RolesService {
    * @throws {HttpError} 403 naming the permissions the actor does not hold
    * @throws {HttpError} 404 when the workspace defines no such role
    * @throws {HttpError} 409 when the role changed concurrently, or the
-   *   actor's access changed
+   *   actor's access changed concurrently refuses with 403
    */
   async updateRole(
     ctx: IRequestContext,
@@ -336,7 +341,7 @@ export class RolesService {
 
     try {
       await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
-        // The current definition again, through the unit of work: the D4
+        // The current definition again, through the unit of work: the authority
         // check was answered against the set read outside.
         const current = await unitOfWork
           .getRepository<TenantRole>(TENANT_ROLES_ENTITY)
@@ -350,7 +355,11 @@ export class RolesService {
             currentDefinition,
           )
         ) {
-          throw conflict(`The role '${name}' changed while the operation was running; try again.`);
+          throw new HttpError(
+            409,
+            `The role '${name}' changed while the operation was running; try again.`,
+            { refusal: 'stale-state' },
+          );
         }
         // The DECISIVE authority check, from the rows: the `can()` checks above
         // answered from the guard's pre-request snapshot, so a demotion of the
@@ -407,7 +416,7 @@ export class RolesService {
    * @throws {HttpError} 400 for a catalogue role
    * @throws {HttpError} 404 when the workspace defines no such role
    * @throws {HttpError} 409 while the role is assigned or named by a pending
-   *   invitation, or the actor's access changed concurrently
+   *   invitation; the actor's access changing concurrently refuses with 403
    */
   async deleteRole(ctx: IRequestContext, tenantId: string, name: string): Promise<void> {
     const userId = ctx.request.user?.id;
@@ -457,16 +466,20 @@ export class RolesService {
           .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
           .findAll({ where: { scopeType: 'tenant', scopeId: tenantId, role: name } });
         if (assigned.length > 0) {
-          throw conflict(
+          throw new HttpError(
+            409,
             `'${name}' is still assigned to ${assigned.length} member(s); unassign it first.`,
+            { refusal: 'role-in-use' },
           );
         }
         const pending = await unitOfWork
           .getRepository<Invitation>(INVITATIONS_ENTITY)
           .findAll({ where: { tenantId, role: name, status: 'pending' } });
         if (pending.length > 0) {
-          throw conflict(
+          throw new HttpError(
+            409,
             `'${name}' is named by ${pending.length} pending invitation(s); revoke them first.`,
+            { refusal: 'role-in-use' },
           );
         }
         const roles = unitOfWork.getRepository<TenantRole>(TENANT_ROLES_ENTITY);

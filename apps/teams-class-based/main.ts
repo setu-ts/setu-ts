@@ -8,6 +8,9 @@ import type { IDatabaseService } from '@setu-ts/database-plugin';
 import { USERS_ENTITY } from './src/modules/entities.ts';
 import type { User } from './src/modules/entities.ts';
 
+// Built before the application, because the port is needed at start() and
+// plugins do not register until then. Safe to hold alongside the application's
+// own instance: runtime services are a stateless facade over platform globals.
 const runtime = createRuntimeServices();
 
 // The audit key is validated at plugin construction (factory time), before
@@ -26,9 +29,6 @@ if (runtime.fs !== undefined && runtime.env['TEAMS_AUDIT_KEY'] === undefined) {
   }
 }
 
-// Built before the application, because the port is needed at start() and
-// plugins do not register until then. Safe to hold alongside the application's
-// own instance: runtime services are a stateless facade over platform globals.
 // Report startup failures without dumping error properties that may carry secrets.
 async function boot() {
   // The example's mail goes to the 'log' provider, which prints the envelope

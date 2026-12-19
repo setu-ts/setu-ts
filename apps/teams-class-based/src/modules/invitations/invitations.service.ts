@@ -13,8 +13,8 @@
  * own; this module is what makes them so.
  *
  * The writes run inside the owner fence (`shared/access/workspace.ts`): the
- * version is read on entry, the `can()` checks run before the fence against
- * the captured actor grant, and the fence re-reads — through the unit of
+ * version is read on entry, the `can()` checks run before the fence (they
+ * need the request context), and the fence re-reads — through the unit of
  * work — the actor's grant and what it still grants
  * (`assertActorStillAuthorised`: the guard's grants are a pre-request
  * snapshot), the invited role's definition, the email's membership and the
@@ -40,7 +40,7 @@ import type {
 } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
 import { getConfigSection } from '@setu-ts/config-plugin';
-import { HttpError, badRequest, conflict, forbidden, notFound } from '@setu-ts/exceptions';
+import { HttpError, badRequest, forbidden, notFound } from '@setu-ts/exceptions';
 import { Inject, Injectable } from '@setu-ts/decorator-plugin';
 import type { EscalationService } from '../../shared/access/escalation.ts';
 import { ESCALATION_SERVICE } from '../../shared/access/escalation.ts';
@@ -236,10 +236,11 @@ export class InvitationsService {
    * Invites an email address with a role, and mails the accept link.
    *
    * The escalation check runs on the invited role's permissions and the
-   * owner rule on `owner` — both before the fence, against the inviter's
-   * captured grant. The fence commit re-reads, through the unit of work: the
-   * inviter's authority (a concurrent removal or demotion refuses — the
-   * `can()` checks were answered against a pre-request snapshot), the
+   * owner rule on `owner` — both before the fence (they need the request
+   * context). The fence commit re-reads, through the unit of work: the
+   * inviter's authority (`assertActorStillAuthorised` — a concurrent removal
+   * or demotion refuses: the `can()` checks were answered against a
+   * pre-request snapshot), the
    * invited role's definition (a concurrent edit or delete refuses), the
    * email's membership and the pending rows, and then creates the row. The
    * token is signed bound to the row's `id:status` and mailed as a link
@@ -254,7 +255,8 @@ export class InvitationsService {
    * @throws {HttpError} 403 naming any permission the actor does not hold, or
    *   when a non-owner invites as `owner`
    * @throws {HttpError} 409 when the email is already a member or a pending
-   *   invitation for it exists, or the inviter's access changed concurrently
+   *   invitation for it exists
+   * @throws {HttpError} 403 when the inviter's access changed concurrently
    * @throws {HttpError} 503 when the mail could not be sent — the row is
    *   revoked, so inviting again works
    */
@@ -330,14 +332,18 @@ export class InvitationsService {
         const matches = await users.findAll({ where: { email } });
         for (const user of matches) {
           if ((await this.grants.findGrantIn(unitOfWork, tenantId, user.id)) !== null) {
-            throw conflict('That email is already a member of this workspace.');
+            throw new HttpError(409, 'That email is already a member of this workspace.', {
+              refusal: 'already-member',
+            });
           }
         }
         const pending = await invitations.findAll({
           where: { tenantId, email, status: REDEEMABLE_STATUS },
         });
         if (pending.length > 0) {
-          throw conflict('A pending invitation for that email already exists.');
+          throw new HttpError(409, 'A pending invitation for that email already exists.', {
+            refusal: 'duplicate-invitation',
+          });
         }
         const now = this.runtime.now();
         return await invitations.create({
@@ -427,7 +433,9 @@ export class InvitationsService {
           throw notFound('No such invitation.');
         }
         if (current.status !== REDEEMABLE_STATUS) {
-          throw conflict('Only a pending invitation can be revoked.');
+          throw new HttpError(409, 'Only a pending invitation can be revoked.', {
+            refusal: 'invitation-not-pending',
+          });
         }
         await invitations.update(invitationId, { status: 'revoked' });
       });
@@ -507,7 +515,7 @@ export class InvitationsService {
       throw invitationTokenProblem('invalid');
     }
 
-    // The invitee is whoever owns the invited address (D2): the signed-in
+    // The invitee is whoever owns the invited address: the signed-in
     // user's stored email must equal it.
     const user = await this.db.getRepository<User>(USERS_ENTITY).findById(userId);
     if (user === null || user.email.toLowerCase() !== row.email) {
@@ -527,15 +535,21 @@ export class InvitationsService {
         const rows = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
         const current = await rows.findById(row.id);
         if (current === null || current.status !== REDEEMABLE_STATUS) {
-          throw conflict('The invitation was already handled.');
+          throw new HttpError(409, 'The invitation was already handled.', {
+            refusal: 'stale-state',
+          });
         }
         if ((await this.grants.findGrantIn(unitOfWork, tenantId, user.id)) !== null) {
-          throw conflict('You are already a member of this workspace.');
+          throw new HttpError(409, 'You are already a member of this workspace.', {
+            refusal: 'already-member',
+          });
         }
         if (
           (await this.escalation.rolePermissions(this.db, tenantId, role, unitOfWork)) === undefined
         ) {
-          throw conflict('The invited role no longer exists.');
+          throw new HttpError(409, 'The invited role no longer exists.', {
+            refusal: 'stale-state',
+          });
         }
         await rows.update(row.id, { status: 'accepted' });
         await unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY).create({
@@ -553,7 +567,10 @@ export class InvitationsService {
       throw error;
     }
     const accepted = await invitations.findById(row.id);
-    if (accepted === null) throw conflict('The invitation was already handled.');
+    if (accepted === null)
+      throw new HttpError(409, 'The invitation was already handled.', {
+        refusal: 'stale-state',
+      });
     return toInvitationResponse(accepted);
   }
 }

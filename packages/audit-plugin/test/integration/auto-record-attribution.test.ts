@@ -440,6 +440,26 @@ describe('AuditPlugin record.dataChanges.attribute — a failing hook rolls the 
     }
   });
 
+  it('a hook returning a Promise fails the write and records nothing', async () => {
+    // An `async` hook reached from JavaScript returns a thenable: the hook
+    // must return synchronously. The write fails with the naming TypeError,
+    // nothing is recorded, and the detached rejection is NOT unhandled (the
+    // suite would report an unhandled rejection otherwise).
+    const harness = await startHarness({
+      attribute: (() => Promise.resolve({ userId: 'late-actor' })) as unknown as AuditAttribution,
+    });
+    try {
+      const orders = harness.db.getRepository<Record<string, unknown>>('orders');
+      await expect(orders.create({ id: 'o1' })).rejects.toThrow(
+        'audit record.dataChanges.attribute must return synchronously',
+      );
+      expect(await orders.findById('o1')).toBeNull();
+      expect(await harness.audit.query()).toHaveLength(0);
+    } finally {
+      await harness.app.stop();
+    }
+  });
+
   // The shapes a JavaScript caller can hand over despite the declared
   // return type. Each fails the write with a TypeError naming the hook and
   // the bad field, never the value.

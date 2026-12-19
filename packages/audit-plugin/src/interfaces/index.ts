@@ -236,15 +236,21 @@ export interface AuditRecordOptions {
      * It is called synchronously ONCE per recorded row, with the request
      * context object while the write happens inside a request (a principal
      * that authentication middleware sets later is still visible: the hook
-     * receives the context object, not a snapshot) and with `undefined`
-     * outside any request — a job, a script, a lifecycle-hook write. Its
+     * receives the context object, not a snapshot). The request context
+     * travels on the runtime's async context, so work a request schedules —
+     * a timer, a `scheduler.delay()` job, an un-awaited promise — still sees
+     * that request (and keeps it in memory until it runs) and is attributed
+     * to its actor; `undefined` arrives only for work NOT started from a
+     * request — a job armed at startup, a script, a lifecycle-hook write.
+     * Its
      * `userId` (when a string) and `metadata` (when a plain object) are
      * merged into the entry; it cannot set or override `action`, `resource`,
      * `resourceId`, `before`, `after` or `result`, which the framework
      * derives from the write itself. A hook that throws — or returns a
-     * non-object, a non-string `userId`, or a non-plain-object `metadata` —
-     * fails the write exactly like a storage failure: the rejection
-     * propagates and the data change rolls back with its audit row.
+     * non-object, a thenable (an `async` hook), a non-string `userId`, or a
+     * non-plain-object `metadata` — fails the write exactly like a storage
+     * failure: the rejection propagates and the data change rolls back with
+     * its audit row.
      * Configuring it adds one global middleware (`audit-attribution`,
      * priority 15) that installs the request context into an async context
      * for the whole pipeline, and refuses to start with
@@ -290,8 +296,11 @@ export interface AuditAttributionResult {
 /**
  * The synchronous attribution hook `record.dataChanges.attribute`
  * configures. It is called once per recorded row — with the request context
- * object while the write happens inside a request, and with `undefined`
- * outside any request (a job, a script, a lifecycle-hook write).
+ * object while the write happens inside a request, and with `undefined` for
+ * work not started from a request (a job armed at startup, a script). Work a
+ * request schedules — a timer, a `scheduler.delay()` job, an un-awaited
+ * promise — still carries that request's context and is attributed to its
+ * actor.
  *
  * Synchronous only: it runs inside the write's own transaction, so a hook
  * that throws fails the write exactly like a storage failure — the rejection
@@ -302,8 +311,9 @@ export interface AuditAttributionResult {
  *   set, is at `request.request.user`.
  * @returns What the recorded entry carries: `userId` when the result has a
  *   string one and `metadata` when it has a plain object. A result that is
- *   not an object, a `userId` that is not a string, or a `metadata` that is
- *   not a plain object fails the write with a `TypeError` whose message
+ *   not an object, a thenable (an `async` hook), a `userId` that is not a
+ *   string, or a `metadata` that is not a plain object fails the write with
+ *   a `TypeError` whose message
  *   names the hook and the bad field, never the value
  * @since 0.14.0
  */

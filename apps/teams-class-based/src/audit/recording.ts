@@ -58,7 +58,7 @@ export function teamsAuditPlugin(database: () => IDatabaseService, auditKey: str
       dataChanges: {
         entities: [ROLE_GRANTS_ENTITY, TENANT_ROLES_ENTITY, INVITATIONS_ENTITY],
         before: true,
-        // WHO did it (D2): the acting principal from the request, plus the
+        // WHO did it — the acting principal from the request, plus the
         // workspace and request id as context. The framework records no
         // actor by itself; this hook is the application's decision.
         attribute: (request: IRequestContext | undefined) => {
@@ -75,7 +75,7 @@ export function teamsAuditPlugin(database: () => IDatabaseService, auditKey: str
         },
       },
     },
-    // Tamper evidence (D4): every entry is HMAC-stamped with
+    // Tamper evidence: every entry is HMAC-stamped with
     // TEAMS_AUDIT_KEY; `verifyAuditEntries` detects edited or forged rows.
     integrity: { keys: { [AUDIT_KEY_ID]: auditKey }, current: AUDIT_KEY_ID },
   });

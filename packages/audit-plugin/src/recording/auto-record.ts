@@ -197,7 +197,9 @@ async function recordDataChange(
  * `userId` that is not a string, or a `metadata` that is not a plain object
  * throws a `TypeError` whose message names the hook and the bad field,
  * never the value — each fails the write like a storage failure, so the
- * change rolls back with its audit row.
+ * change rolls back with its audit row. A thenable result (an `async` hook
+ * reached from JavaScript) fails the write the same way: its rejection is
+ * detached, and the `TypeError` names the hook.
  *
  * Internal seam rather than an inline closure, so every refusal arm can be
  * driven directly by tests (the real pipeline reaches them only through a
@@ -206,8 +208,8 @@ async function recordDataChange(
  * @param entry - The entry being built; mutated in place before the write
  * @param attribution - The attribution carrier when
  *   `record.dataChanges.attribute` is configured, else `undefined`
- * @throws {TypeError} When the hook returns a non-object, a non-string
- *   `userId`, or a `metadata` that is not a plain object
+ * @throws {TypeError} When the hook returns a non-object, a thenable, a
+ *   non-string `userId`, or a `metadata` that is not a plain object
  * @since 0.14.0
  */
 export function applyAttribution(
@@ -218,6 +220,16 @@ export function applyAttribution(
   const attributed = attribution.attribute(attribution.context.get());
   if (typeof attributed !== 'object' || attributed === null) {
     throw new TypeError('audit record.dataChanges.attribute must return an object');
+  }
+  // A thenable — an `async` hook reached from JavaScript, or any object
+  // with a `then` — would record no actor (its fields resolve later, here
+  // it is read now) and its rejection would go unhandled. The rejection is
+  // detached with a no-op `catch` (so nothing crashes the process later)
+  // and the write fails like every other bad return.
+  const then = (attributed as { then?: unknown }).then;
+  if (typeof then === 'function') {
+    (attributed as { catch?: (onRejected: () => void) => unknown }).catch?.(() => {});
+    throw new TypeError('audit record.dataChanges.attribute must return synchronously');
   }
   // An absent or explicitly `undefined` field contributes nothing; any
   // other wrong shape is the JavaScript caller's mistake, refused here.

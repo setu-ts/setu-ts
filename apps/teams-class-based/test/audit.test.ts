@@ -17,6 +17,7 @@ import {
 import type { CallResponse, Harness } from './support/app.ts';
 import { CAPABILITIES } from '@setu-ts/common';
 import { AUDIT_TABLE } from '../src/modules/entities.ts';
+import { permissionsOfCatalogueRole } from '../src/modules/catalogue.ts';
 import { failNextTransactionCall, gateNextWorkspaceRead } from './support/app.ts';
 
 describe('the audit trail', () => {
@@ -201,6 +202,22 @@ describe('the audit trail', () => {
           metadata: null,
         });
       }
+      // A refusal row whose ID sits inside THIS workspace's window (so the
+      // query scans it) but whose metadata names the NEIGHBOUR as its
+      // workspace: the view's after-scan check must refuse it, exactly as
+      // it refuses an automatic row whose before/after name no tenant.
+      await audit.create({
+        id: runtime.uuid(),
+        timestamp: now + 10_000,
+        action: 'invite',
+        resource: 'workspace',
+        resource_id: `${TENANT}:refusal-forged-${id}`,
+        user_id: 'neighbour-actor',
+        result: 'failure',
+        before: null,
+        after: null,
+        metadata: JSON.stringify({ workspace: id, reason: 'duplicate-invitation' }),
+      });
     }
 
     const after = await call(box, 'GET', '/audit', {
@@ -217,6 +234,21 @@ describe('the audit trail', () => {
     for (const id of neighbours) {
       assert.equal(
         entries.some((entry) => String(entry['resourceId']).startsWith(`${id}:`)),
+        false,
+      );
+    }
+    // A refusal row naming a neighbour as its workspace never enters the
+    // view, whatever its id prefix says.
+    for (const id of neighbours) {
+      assert.equal(
+        entries.some((entry) => String(entry['resourceId']) === `${TENANT}:refusal-forged-${id}`),
+        false,
+      );
+      assert.equal(
+        entries.some((entry) => {
+          const metadata = entry['metadata'] as Record<string, unknown> | null;
+          return metadata?.['workspace'] === id;
+        }),
         false,
       );
     }
@@ -315,6 +347,12 @@ describe('attribution, refusal entries and signing', () => {
       body: { role: 'member' },
     });
     assert.equal(changed.statusCode, 403);
+    // The in-fence authority refusal leaves its entry, naming the cause.
+    const authorityRows = (await rawRows()).filter(
+      (row) => row['result'] === 'failure' && row['user_id'] === 'owner-1',
+    );
+    const authorityMetadata = JSON.parse(String(authorityRows.at(-1)?.['metadata']));
+    assert.equal(authorityMetadata['reason'], 'authority');
     const after = await rawRows();
     // The parked write targeted admin-1's grant: no recorded row may carry
     // it (the demotion's own row targets owner-1's grant — a real write).
@@ -452,6 +490,46 @@ describe('attribution, refusal entries and signing', () => {
     );
     const bootstraps = creates.filter((row) => row['user_id'] === 'owner-1');
     assert.equal(bootstraps.length >= 1, true);
+  });
+
+  it('removing an owner by a non-owner covering the permissions names the owner rule', async () => {
+    // A custom role carrying every owner permission lets a non-owner pass
+    // the escalation check — the refusal then comes from the owner rule,
+    // and the entry must name THAT ('owner-rule', not 'escalation').
+    const ownerPermissions = permissionsOfCatalogueRole('owner') ?? [];
+    const created = await call(box, 'POST', '/roles/deputy', {
+      tenant: TENANT,
+      headers: bearer(adminToken),
+      body: { permissions: [...ownerPermissions] },
+    });
+    assert.equal(created.statusCode, 201);
+    await seedUser(box, 'deputy-1', 'deputy@acme.test');
+    const invited = await invite(box, adminToken, 'deputy@acme.test', 'deputy');
+    assert.equal(invited.statusCode, 201);
+    const deputyToken = await signIn(box, 'deputy-1');
+    const parts = lastInvitedLinkParts(box);
+    const accepted = await call(box, 'POST', '/invitations/accept', {
+      tenant: TENANT,
+      headers: bearer(deputyToken),
+      body: { invitationId: parts.invitationId, token: parts.token },
+    });
+    assert.equal(accepted.statusCode, 200);
+
+    const before = (await rawRows()).filter(
+      (row) => row['result'] === 'failure' && row['user_id'] === 'deputy-1',
+    ).length;
+    const removed = await call(box, 'DELETE', '/members/admin-1', {
+      tenant: TENANT,
+      headers: bearer(deputyToken),
+    });
+    assert.equal(removed.statusCode, 403);
+    const deputyRefusals = (await rawRows()).filter(
+      (row) => row['result'] === 'failure' && row['user_id'] === 'deputy-1',
+    );
+    assert.equal(deputyRefusals.length, before + 1);
+    const metadata = JSON.parse(String(deputyRefusals.at(-1)?.['metadata']));
+    assert.equal(metadata['reason'], 'owner-rule');
+    assert.equal(metadata['role'], 'owner');
   });
 
   it('two interleaved invitations by different actors each carry their own userId', async () => {
@@ -592,6 +670,7 @@ describe('the last-owner refusal is recorded', () => {
     assert.equal(after.length, before + 1);
     const metadata = JSON.parse(String(after.at(-1)?.['metadata']));
     assert.equal(metadata['workspace'], TENANT);
+    assert.equal(metadata['reason'], 'duplicate-invitation');
   });
 
   it('the sole owner leaving answers 409 and leaves exactly one refusal entry', async () => {

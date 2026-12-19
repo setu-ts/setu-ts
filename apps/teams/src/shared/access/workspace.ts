@@ -19,10 +19,11 @@
  *    transaction's writes.
  * 3. EVERY fact the decision rests on is re-read INSIDE the body through the
  *    unit of work — the target's grant and its role, the role definitions,
- *    the owner count, the pending invitations, and the actor's own grant
- *    (`captureActorGrant` / `assertActorGrantUnchanged` in `grants.ts`, the
- *    role-definition drift check in `escalation.ts`). A check answered before
- *    the fence is made true at commit by the re-read, not by hope.
+ *    the owner count, the pending invitations, and the actor's own grant and
+ *    what it still grants (`assertActorStillAuthorised`, the row-decided
+ *    authority check in `escalation.ts`, with the role-definition drift
+ *    check beside it). A check answered before the fence is made true at
+ *    commit by the re-read, not by hope.
  *
  * The bootstrap (`POST /workspaces`) is the one write the fence cannot carry:
  * its precondition — an existing workspace row — cannot hold before the row
@@ -44,7 +45,7 @@
  * @module
  */
 import type { IDatabaseService, IUnitOfWork } from '@setu-ts/database-plugin';
-import { conflict, notFound } from '@setu-ts/exceptions';
+import { HttpError, notFound } from '@setu-ts/exceptions';
 import { WORKSPACES_ENTITY } from '../../modules/entities.ts';
 import type { Workspace } from '../../modules/entities.ts';
 
@@ -99,7 +100,13 @@ export async function commitOwnerChange<T>(
       // decision reads and this transaction, so the checks the write is based
       // on are stale. Refuse rather than write on top of them.
       if (current === null || current.version !== fence.version) {
-        throw conflict('The workspace changed while the operation was running; try again.');
+        throw new HttpError(
+          409,
+          'The workspace changed while the operation was running; try again.',
+          {
+            refusal: 'stale-state',
+          },
+        );
       }
       await workspaces.update(fence.tenantId, { version: fence.version + 1 });
       return await work(unitOfWork);

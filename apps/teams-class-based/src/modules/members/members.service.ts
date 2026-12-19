@@ -19,20 +19,21 @@
  *   invitations they sent, in the same transaction.
  *
  * The `can()` checks run before the fence (they need the request context);
- * every fact they were answered against — the actor's own grant
- * (`captureActorGrant`), the target's grant and role, the current and new
- * role definitions, the owner count — is re-read INSIDE the fence through
- * the unit of work, so a concurrent promotion, demotion, removal or role
- * edit refuses with `409` instead of committing a decision made on stale
- * rows. The workspace version is read ON ENTRY (`beginOwnerChange`), before
- * those decision reads, so the fence protects what it verifies.
+ * every fact they were answered against — the actor's own grant and what it
+ * still grants (`assertActorStillAuthorised`, the row-decided authority
+ * check, `403`), the target's grant and role, the current and new role
+ * definitions, the owner count — is re-read INSIDE the fence through the
+ * unit of work, so a concurrent promotion, demotion, removal or role edit
+ * refuses instead of committing a decision made on stale rows. The
+ * workspace version is read ON ENTRY (`beginOwnerChange`), before those
+ * decision reads, so the fence protects what it verifies.
  *
  * @module
  */
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IAuditLogger, ILogger, IRuntimeServices, IRequestContext } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
-import { HttpError, badRequest, conflict, forbidden, notFound } from '@setu-ts/exceptions';
+import { HttpError, badRequest, forbidden, notFound } from '@setu-ts/exceptions';
 import { Inject, Injectable } from '@setu-ts/decorator-plugin';
 import type { EscalationService } from '../../shared/access/escalation.ts';
 import { ESCALATION_SERVICE } from '../../shared/access/escalation.ts';
@@ -155,7 +156,11 @@ export class MembersService {
     }
     const currentPermissions = await this.escalation.rolePermissions(this.db, tenantId, grant.role);
     if (currentPermissions === undefined) {
-      throw conflict('The member\u2019s current role no longer exists; remove them instead.');
+      throw new HttpError(
+        409,
+        'The member\u2019s current role no longer exists; remove them instead.',
+        { refusal: 'stale-state' },
+      );
     }
     const newPermissions = await this.escalation.rolePermissions(this.db, tenantId, body.role);
     if (newPermissions === undefined) throw badRequest(`Unknown role '${body.role}'.`);
@@ -197,11 +202,19 @@ export class MembersService {
         const grants = unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY);
         const current = await this.grants.findGrantIn(unitOfWork, tenantId, targetUserId);
         if (current === null || current.id !== grant.id) {
-          throw conflict('The member left the workspace while the operation was running.');
+          throw new HttpError(
+            409,
+            'The member left the workspace while the operation was running.',
+            {
+              refusal: 'stale-state',
+            },
+          );
         }
         if (current.role !== grant.role) {
-          throw conflict(
+          throw new HttpError(
+            409,
             'The member\u2019s role changed while the operation was running; try again.',
+            { refusal: 'stale-state' },
           );
         }
         // Both definitions again, through the unit of work: the escalation
@@ -298,10 +311,17 @@ export class MembersService {
       if (currentPermissions !== undefined) {
         await this.escalation.assertCanGrant(ctx, tenantId, currentPermissions);
       }
-      if (grant.role === 'owner') await this.escalation.assertOwner(ctx, tenantId);
     } catch (error) {
       await recordIfRefusal(refuse, error, 'escalation', grant.role);
       throw error;
+    }
+    if (grant.role === 'owner') {
+      try {
+        await this.escalation.assertOwner(ctx, tenantId);
+      } catch (error) {
+        await recordIfRefusal(refuse, error, 'owner-rule', 'owner');
+        throw error;
+      }
     }
 
     try {
@@ -309,14 +329,22 @@ export class MembersService {
         const grants = unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY);
         const current = await this.grants.findGrantIn(unitOfWork, tenantId, targetUserId);
         if (current === null || current.id !== grant.id) {
-          throw conflict('The member left the workspace while the operation was running.');
+          throw new HttpError(
+            409,
+            'The member left the workspace while the operation was running.',
+            {
+              refusal: 'stale-state',
+            },
+          );
         }
         // The removal decision was made against the captured role: a
         // concurrent promotion (this member is an owner now) refuses instead
         // of removing.
         if (current.role !== grant.role) {
-          throw conflict(
+          throw new HttpError(
+            409,
             'The member\u2019s role changed while the operation was running; try again.',
+            { refusal: 'stale-state' },
           );
         }
         await this.escalation.assertRolePermissionsUnchanged(
@@ -393,12 +421,20 @@ export class MembersService {
       await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
         const current = await this.grants.findGrantIn(unitOfWork, tenantId, userId);
         if (current === null || current.id !== grant.id) {
-          throw conflict('Your membership changed while the operation was running.');
+          throw new HttpError(409, 'Your membership changed while the operation was running.', {
+            refusal: 'stale-state',
+          });
         }
         // The leave decision was made against the captured role: a concurrent
         // promotion refuses, so promote-then-leave cannot leave zero owners.
         if (current.role !== grant.role) {
-          throw conflict('Your role changed while the operation was running; try again.');
+          throw new HttpError(
+            409,
+            'Your role changed while the operation was running; try again.',
+            {
+              refusal: 'stale-state',
+            },
+          );
         }
         if (
           current.role === 'owner' &&

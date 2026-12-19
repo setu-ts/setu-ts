@@ -269,14 +269,19 @@ The hook is synchronous and is called once per recorded row, inside the write's 
 with the request context object when the write happens inside a request — a principal that
 authentication middleware (priority 300) attaches AFTER the attribution middleware (priority 15)
 installed the context is still visible, because the context object is carried, not a snapshot — and
-with `undefined` outside any request (a job, a script, a lifecycle-hook write). Its return is
-merged: `userId` when the result has a string one and `metadata` when it has a plain object; keys
-beside those two are ignored, so a hook cannot set or override `action`, `resource`, `resourceId`,
-`before`, `after` or `result`, which the framework derives from the write itself. A hook that throws
-— or returns a non-object, a non-string `userId`, or a `metadata` that is not a plain object — fails
-the write exactly like a storage failure: the rejection propagates and the data change rolls back
-with its audit row. A bad return is a `TypeError` whose message names the hook and the bad field,
-never the value. Redaction and integrity apply to the attributed entry exactly as for every entry.
+with `undefined` for work not started from a request (a job armed at startup, a script). The request
+context travels on the runtime's async context, so work a request schedules — a timer, a
+`scheduler.delay()` job, an un-awaited promise — still sees that request (and keeps it in memory
+until it runs) and is attributed to its actor. Its return is merged: `userId` when the result has a
+string one and `metadata` when it has a plain object; keys beside those two are ignored, so a hook
+cannot set or override `action`, `resource`, `resourceId`, `before`, `after` or `result`, which the
+framework derives from the write itself. A hook that throws — or returns a non-object, a non-string
+`userId`, or a `metadata` that is not a plain object — fails the write exactly like a storage
+failure: the rejection propagates and the data change rolls back with its audit row. A thenable
+return — an `async` hook reached from JavaScript — fails the write the same way (its rejection is
+detached, so nothing is left unhandled), with a `TypeError` naming the hook. A bad return is a
+`TypeError` whose message names the hook and the bad field, never the value. Redaction and integrity
+apply to the attributed entry exactly as for every entry.
 
 Without `attribute` nothing changes: no middleware, no async context, and recorded entries carry no
 `userId` or `metadata` of their own. Configuring it adds one global `audit-attribution` middleware
