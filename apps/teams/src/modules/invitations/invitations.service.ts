@@ -12,7 +12,7 @@
  * framework's signed values are not single-use on their own; this module is
  * what makes them so.
  *
- * The writes run inside the owner fence (`../access/workspace.ts`): the
+ * The writes run inside the owner fence (`../../shared/access/workspace.ts`): the
  * version is read on entry, the `can()` checks run before the fence (they
  * need the request context), and the fence re-reads — through the unit of
  * work — the actor's grant and what it still grants

@@ -3,12 +3,11 @@
 A workspace (tenant) with members, roles and invitations: the recipe for team management on top of
 Setu-TS's scoped RBAC, written in the **class-based style** (decorators + DI). This app is the
 class-based twin of the function-style `teams` example: the SAME routes, the SAME rules, the SAME
-tests — one suite (`test/` is copied verbatim) proves both apps behave the same. The rules live in
-`src/modules/`, `src/shared/access/` and `src/audit/`.
+tests — one suite (`test/` is copied verbatim) proves both apps behave the same.
 
 **The framework ships no team management** — every rule in this example (who may grant what, who may
-remove whom, how an invitation token becomes single-use) is application code in `src/modules/` that
-you own and change.
+remove whom, how an invitation token becomes single-use) is application code in `src/modules/`,
+`src/shared/access/` and `src/audit/` that you own and change.
 
 ## How it is put together
 

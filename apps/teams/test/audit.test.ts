@@ -191,7 +191,7 @@ describe('the audit trail', () => {
     const bigintEntries = again.json<Array<Record<string, unknown>>>();
     assert.equal(bigintEntries[0]?.['resourceId'], 'acme:refusal-bigint-stamp');
     assert.equal(typeof bigintEntries[0]?.['timestamp'], 'number');
-    const stamps = entries.map((entry) => Number(entry['timestamp']));
+    const stamps = bigintEntries.map((entry) => Number(entry['timestamp']));
     assert.deepEqual(
       stamps,
       [...stamps].sort((left, right) => right - left),

@@ -227,8 +227,8 @@ export interface ActorRequirement {
  * still exist, its permissions must still cover every permission the
  * operation requires (the role being granted, the target's current role, a
  * custom role's old and new definition), and an owner-only operation
- * requires the re-read role to be `owner`. Refuses `403` naming the lost role or
- * permissions (an owner-only operation answers as the pre-fence check does).
+ * requires the re-read role to be `owner`. Refuses `403` naming what was lost — the
+ * membership, the role or the missing permissions (an owner-only operation answers as the pre-fence check does).
  *
  * In this composition the grant table is the only grant source, so the
  * re-read sees every writer; a developer adding another grant source must

@@ -125,11 +125,11 @@ handler makes — so the checks outside the fence answer from a snapshot taken e
 is invisible to them. `assertActorStillAuthorised`, inside the fence, re-reads the actor's grant
 through the transaction's unit of work and decides from what the rows hold at commit time: the role
 must still exist, its permissions must still cover everything the operation requires, and an
-owner-only operation requires the re-read role to be `owner` (`403`, naming the lost role or
-permissions; the owner-only refusal answers as the check outside the fence does). In this
-composition the grant table is the only grant source, so the re-read sees every writer; a developer
-adding another grant source (a directory, a claims mapper) must extend the in-fence check to cover
-it.
+owner-only operation requires the re-read role to be `owner` (`403`, naming what was lost — the
+membership, the role or the missing permissions; the owner-only refusal answers as the check outside
+the fence does). In this composition the grant table is the only grant source, so the re-read sees
+every writer; a developer adding another grant source (a directory, a claims mapper) must extend the
+in-fence check to cover it.
 
 ## Invitations
 
