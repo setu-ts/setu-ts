@@ -153,13 +153,14 @@ missing provider plugin for every ingress kind (`QueuePlugin`, `SchedulerPlugin`
 `CqrsPlugin`, `WebSocketPlugin`, `GrpcPlugin`, and `MessagingPlugin` for the messaging decorators),
 conflicting job-event options, the metadata-only refusals (duplicate primaries, HTTP guards on
 non-HTTP ingress, the gateway refusals, the behaviour-kind fit, the job-event bindings, orphan
-handlers), and behaviour factory failures. Three kinds of refusal fire only when their class
-registers, after earlier classes may already be live: a gRPC service's declaration errors, the
-scheduler calls' own value validation (`@Every`/`@Delay` bounds, `@Cron` expressions, duplicate job
-names) and `@Subscription` definition errors (they need the instance). A failed `start()` closes
-every subscription the kernel opened. One caveat the consumer contract states: a queue-less
-subscription's consumer id is unique per process, so idempotency records survive a restart only when
-the subscription declares a `queue`.
+handlers), and behaviour factory failures. Anything a provider's own registration call refuses (for
+example a gRPC service's declaration errors, scheduler values, queue options or a duplicate gateway
+path) and anything the class's construction or a `@Subscription` method refuses fires only when that
+class registers, after earlier classes may already be live. A failed `start()` then runs the
+provider plugins' close hooks, and the first-party providers release what earlier classes
+registered. One caveat the consumer contract states: a queue-less subscription's consumer id is
+unique per process, so idempotency records survive a restart only when the subscription declares a
+`queue`.
 
 `@Gateway(path, options)` accepts WebSocket route options, including handshake guards, protocols and
 heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP

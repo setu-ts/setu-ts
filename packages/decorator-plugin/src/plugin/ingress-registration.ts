@@ -915,12 +915,11 @@ export async function registerIngresses(
   // ingress, the gateway refusals, the behaviour-kind checks, the job-event
   // bindings, orphan handlers), and behaviour factory failures — each
   // `@UseIngressBehaviors` factory resolved exactly once per method, cached
-  // for the loop below. Three kinds of refusal fire only when their class
-  // registers, after earlier classes may already be live: a gRPC service's
-  // declaration errors, the scheduler calls' own value validation
-  // (`@Every`/`@Delay` bounds, `@Cron` expressions, duplicate job names) and
-  // `@Subscription` definition errors (they need the instance). A failed
-  // `start()` closes every subscription the kernel opened.
+  // for the loop below. Anything a provider's own registration call refuses
+  // (gRPC declarations, scheduler values, queue options, a duplicate gateway
+  // path) and anything construction or a `@Subscription` method refuses fires
+  // only when that class registers, after earlier classes may be live; a
+  // failed `start()` then runs the provider plugins' close hooks.
   const gatewayEventsByTarget = new Map<Constructor, ReadonlyMap<string, string>>();
   const behaviorsByTarget = new Map<
     Constructor,
@@ -1034,11 +1033,7 @@ export async function registerIngresses(
     // The per-kind provider checks: the capability table is complete at
     // `onInit`, so a class whose provider plugin is missing refuses here,
     // before anything subscribes — exactly like the subscribeBatch check
-    // above. The ONE exception is a gRPC service's DECLARATION refusals
-    // (handlers without a service, two services, two handlers on one local
-    // name, an unknown procedure, two classes on one definition), which are
-    // the grpc registration call's own validation and still fire in the
-    // registration loop below.
+    // above.
     for (const entry of entries) {
       switch (entry.kind) {
         case 'messaging':
