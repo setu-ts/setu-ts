@@ -9,9 +9,9 @@ import { createTodoStore } from './todos.service.ts';
 
 const createBody = validateBody(CreateTodoBody);
 
-/** Quotes one CSV field when it carries a comma, a quote or a newline. */
+/** Quotes one CSV field when it carries a comma, a quote, a carriage return or a line feed. */
 function csvField(value: string): string {
-  return /[",\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+  return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
 }
 
 /** Renders todos as CSV: one `id,title` row per todo under a header row. */

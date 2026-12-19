@@ -145,6 +145,25 @@ describe('rest-api example', () => {
     assert.ok(rows.slice(1).every((row) => /^[^,]+,/.test(row)));
   });
 
+  it('quotes a CSV field that holds a carriage return', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/todos',
+      headers: authorization,
+      body: { title: 'first\rsecond' },
+    });
+    assert.equal(created.statusCode, 201);
+
+    const response = await app.inject({
+      method: 'GET',
+      url: '/todos/export',
+      headers: { ...authorization, accept: 'text/csv' },
+    });
+    assert.equal(response.statusCode, 200);
+    const id = created.json<{ id: string }>().id;
+    assert.ok((response.body ?? '').includes(`${id},"first\rsecond"`), response.body ?? undefined);
+  });
+
   it('answers an unacceptable Accept with 406 Problem Details and Vary: Accept', async () => {
     const response = await app.inject({
       method: 'GET',

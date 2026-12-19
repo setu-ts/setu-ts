@@ -159,7 +159,9 @@ describe('database example', () => {
     const rows = await auditRows.findAll();
     const victim = rows[0];
     assert.ok(victim, 'the audit table holds no row to tamper with');
-    await auditRows.update(victim['id'] as string, { resource: 'tampered' });
+    const victimId = victim['id'];
+    assert.ok(typeof victimId === 'string', 'the audit row has no string id');
+    await auditRows.update(victimId, { resource: 'tampered' });
 
     const afterTamper = await app.inject({ method: 'GET', url: '/audit/verify' });
     assert.equal(afterTamper.statusCode, 200);
@@ -167,6 +169,6 @@ describe('database example', () => {
     assert.equal(report.valid, false);
     assert.equal(report.failures.length, 1);
     assert.equal(report.failures[0]?.reason, 'mac-mismatch');
-    assert.equal(report.failures[0]?.id, victim['id']);
+    assert.equal(report.failures[0]?.id, victimId);
   });
 });

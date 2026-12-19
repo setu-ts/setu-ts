@@ -26,11 +26,16 @@ async function checkSseClient(baseUrl: string): Promise<void> {
       if (received.length === 2) twoEventsArrived();
     },
   });
-  await Promise.race([
-    complete,
-    wait(2_000).then(() => Promise.reject(new Error('SSE reconnect did not deliver two events.'))),
-  ]);
-  sse.close();
+  try {
+    await Promise.race([
+      complete,
+      wait(2_000).then(() =>
+        Promise.reject(new Error('SSE reconnect did not deliver two events.')),
+      ),
+    ]);
+  } finally {
+    sse.close();
+  }
 
   if (received.some((event) => event.id === undefined)) {
     throw new Error('An SSE heartbeat comment leaked as an event.');
@@ -61,17 +66,20 @@ async function checkIdleSocket(baseUrl: string): Promise<void> {
       if (state === 'closed' && !stopping) closedUnexpectedly = true;
     },
   });
-  await Promise.race([
-    open,
-    wait(2_000).then(() => Promise.reject(new Error('The WebSocket client did not connect.'))),
-  ]);
-  // Timed from the open, and longer than the server's idle timeout, so only
-  // heartbeats can keep the socket alive.
-  await wait(140);
-  stopping = true;
-  socket.close();
-  if (closedUnexpectedly) {
-    throw new Error('The read-only WebSocket client did not survive the idle sweep.');
+  try {
+    await Promise.race([
+      open,
+      wait(2_000).then(() => Promise.reject(new Error('The WebSocket client did not connect.'))),
+    ]);
+    // Timed from the open, and longer than the server's idle timeout, so only
+    // heartbeats can keep the socket alive.
+    await wait(140);
+    if (closedUnexpectedly) {
+      throw new Error('The read-only WebSocket client did not survive the idle sweep.');
+    }
+  } finally {
+    stopping = true;
+    socket.close();
   }
 }
 

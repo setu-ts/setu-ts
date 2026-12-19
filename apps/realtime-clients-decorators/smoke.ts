@@ -12,7 +12,7 @@ async function runOrFail(command: string, args: readonly string[]): Promise<void
 }
 
 describe('realtime-clients example', () => {
-  let server: Host;
+  let server: Host | undefined;
   let baseUrl: string;
 
   before(async () => {
@@ -27,6 +27,8 @@ describe('realtime-clients example', () => {
   });
 
   after(async () => {
+    // A failed setup leaves no server; its own error is the one to report.
+    if (server === undefined) return;
     assert.equal(await stopHost(server), 0, 'the server did not shut down cleanly');
   });
 

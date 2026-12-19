@@ -23,9 +23,9 @@ import { CreateTodoBody, TodoListResponse, TodoResponse } from './todos.schemas.
 import { TODOS_SERVICE } from './todos.service.ts';
 import type { TodosService } from './todos.service.ts';
 
-/** Quotes one CSV field when it carries a comma, a quote or a newline. */
+/** Quotes one CSV field when it carries a comma, a quote, a carriage return or a line feed. */
 function csvField(value: string): string {
-  return /[",\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
+  return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
 }
 
 /** Renders todos as CSV: one `id,title` row per todo under a header row. */
