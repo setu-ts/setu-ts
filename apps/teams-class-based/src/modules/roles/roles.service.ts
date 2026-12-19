@@ -227,6 +227,7 @@ export class RolesService {
 
     const existing = await this.#readCustomRole(tenantId, name);
     if (existing.length > 0) {
+      await refuse('role-exists', name);
       throw new HttpError(409, `This workspace already defines a role named '${name}'.`, {
         refusal: 'role-exists',
       });

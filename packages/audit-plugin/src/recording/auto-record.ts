@@ -192,6 +192,31 @@ function ignoreRejection(): void {
 }
 
 /**
+ * Whether a hook result is a thenable; when it is, attaches
+ * {@linkcode ignoreRejection} through its own `then`. A `then` getter or
+ * call that throws (a hostile object, a revoked `Proxy`) is treated as a
+ * thenable, so the caller still throws its own naming error.
+ *
+ * @param value - The hook's result, already known to be a non-null object
+ * @returns `true` when the result must be refused as a thenable
+ */
+function isThenable(value: object): boolean {
+  let then: unknown;
+  try {
+    then = (value as { then?: unknown }).then;
+  } catch {
+    return true;
+  }
+  if (typeof then !== 'function') return false;
+  try {
+    Reflect.apply(then, value, [undefined, ignoreRejection]);
+  } catch {
+    // A `then` that throws when called: nothing left to detach.
+  }
+  return true;
+}
+
+/**
  * Merges the attribution hook's result into one recorded entry: `userId`
  * when the result has a string one, `metadata` when it has a plain object.
  * The hook is called with the request context object the middleware
@@ -229,17 +254,10 @@ export function applyAttribution(
   // A thenable — an `async` hook reached from JavaScript, or any object
   // with a `then` — would record no actor (its fields resolve later, here
   // it is read now) and its rejection would go unhandled. A rejection
-  // handler is attached through the `then` already read (so a rejection
-  // cannot crash the process later, and a thenable whose `then` throws
-  // cannot replace the error below) and the write fails like every other
-  // bad return.
-  const then = (attributed as { then?: unknown }).then;
-  if (typeof then === 'function') {
-    try {
-      Reflect.apply(then, attributed, [undefined, ignoreRejection]);
-    } catch {
-      // A thenable whose `then` throws: nothing to detach.
-    }
+  // handler is attached through its own `then` (so a rejection cannot crash
+  // the process later) and the write fails like every other bad return. A
+  // `then` that throws when read or called cannot replace that error.
+  if (isThenable(attributed)) {
     throw new TypeError('audit record.dataChanges.attribute must return synchronously');
   }
   // An absent or explicitly `undefined` field contributes nothing; any

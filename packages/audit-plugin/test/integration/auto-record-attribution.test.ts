@@ -461,8 +461,7 @@ describe('AuditPlugin record.dataChanges.attribute — a failing hook rolls the 
   });
 
   it('a hook returning a rejected Promise fails the write and leaves no unhandled rejection', async () => {
-    // Without the attached rejection handler the rejected thenable surfaces
-    // as an unhandled rejection, which fails this suite.
+    // A native Promise: refused with the naming error, nothing recorded.
     const harness = await startHarness({
       attribute: (() => Promise.reject(new Error('late failure'))) as unknown as AuditAttribution,
     });
@@ -487,6 +486,47 @@ describe('AuditPlugin record.dataChanges.attribute — a failing hook rolls the 
     };
     const harness = await startHarness({
       attribute: (() => thenable) as unknown as AuditAttribution,
+    });
+    try {
+      const orders = harness.db.getRepository<Record<string, unknown>>('orders');
+      await expect(orders.create({ id: 'o1' })).rejects.toThrow(
+        'audit record.dataChanges.attribute must return synchronously',
+      );
+      expect(await orders.findById('o1')).toBeNull();
+    } finally {
+      await harness.app.stop();
+    }
+  });
+
+  it('a thenable with no catch wrapping a rejection leaves no unhandled rejection', async () => {
+    // Only `then` is available on this shape, so the handler must be
+    // attached through it; without that the rejection surfaces as an
+    // unhandled rejection, which fails this suite.
+    const rejected = Promise.reject(new Error('bare thenable failure'));
+    const bare = { then: rejected.then.bind(rejected) };
+    const harness = await startHarness({
+      attribute: (() => bare) as unknown as AuditAttribution,
+    });
+    try {
+      const orders = harness.db.getRepository<Record<string, unknown>>('orders');
+      await expect(orders.create({ id: 'o1' })).rejects.toThrow(
+        'audit record.dataChanges.attribute must return synchronously',
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(await orders.findById('o1')).toBeNull();
+    } finally {
+      await harness.app.stop();
+    }
+  });
+
+  it('a then getter that throws still fails the write with the naming error', async () => {
+    const hostile = {
+      get then(): never {
+        throw new Error('getter exploded');
+      },
+    };
+    const harness = await startHarness({
+      attribute: (() => hostile) as unknown as AuditAttribution,
     });
     try {
       const orders = harness.db.getRepository<Record<string, unknown>>('orders');

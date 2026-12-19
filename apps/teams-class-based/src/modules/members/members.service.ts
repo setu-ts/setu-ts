@@ -154,17 +154,6 @@ export class MembersService {
       const user = await this.db.getRepository<User>(USERS_ENTITY).findById(grant.subject);
       return toMemberResponse(grant, user);
     }
-    const currentPermissions = await this.escalation.rolePermissions(this.db, tenantId, grant.role);
-    if (currentPermissions === undefined) {
-      throw new HttpError(
-        409,
-        'The member\u2019s current role no longer exists; remove them instead.',
-        { refusal: 'stale-state' },
-      );
-    }
-    const newPermissions = await this.escalation.rolePermissions(this.db, tenantId, body.role);
-    if (newPermissions === undefined) throw badRequest(`Unknown role '${body.role}'.`);
-
     const refuse = refusalRecorder(
       this.audit,
       this.logger,
@@ -173,6 +162,17 @@ export class MembersService {
       userId,
       'change-role',
     );
+    const currentPermissions = await this.escalation.rolePermissions(this.db, tenantId, grant.role);
+    if (currentPermissions === undefined) {
+      await refuse('stale-state', grant.role);
+      throw new HttpError(
+        409,
+        'The member\u2019s current role no longer exists; remove them instead.',
+        { refusal: 'stale-state' },
+      );
+    }
+    const newPermissions = await this.escalation.rolePermissions(this.db, tenantId, body.role);
+    if (newPermissions === undefined) throw badRequest(`Unknown role '${body.role}'.`);
 
     // The actor must cover the NEW role's permissions and the CURRENT
     // role's — without the latter they could remove a role they could not

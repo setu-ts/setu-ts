@@ -16,9 +16,13 @@ import {
 } from './support/app.ts';
 import type { CallResponse, Harness } from './support/app.ts';
 import { CAPABILITIES } from '@setu-ts/common';
-import { AUDIT_TABLE } from '../src/modules/entities.ts';
+import { AUDIT_TABLE, TENANT_ROLES_ENTITY } from '../src/modules/entities.ts';
 import { permissionsOfCatalogueRole } from '../src/modules/catalogue.ts';
-import { failNextTransactionCall, gateNextWorkspaceRead } from './support/app.ts';
+import {
+  failNextTransactionCall,
+  gateNextTransaction,
+  gateNextWorkspaceRead,
+} from './support/app.ts';
 
 describe('the audit trail', () => {
   let box: Harness;
@@ -671,6 +675,60 @@ describe('the last-owner refusal is recorded', () => {
     const metadata = JSON.parse(String(after.at(-1)?.['metadata']));
     assert.equal(metadata['workspace'], TENANT);
     assert.equal(metadata['reason'], 'duplicate-invitation');
+  });
+
+  it('records a refusal entry for a role name the workspace already defines', async () => {
+    const first = await call(box, 'POST', '/roles/reviewer', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { permissions: ['projects:read'] },
+    });
+    assert.equal(first.statusCode, 201);
+    const before = (await failureRows()).length;
+    const again = await call(box, 'POST', '/roles/reviewer', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { permissions: ['projects:read'] },
+    });
+    assert.equal(again.statusCode, 409);
+    const after = await failureRows();
+    assert.equal(after.length, before + 1);
+    const metadata = JSON.parse(String(after.at(-1)?.['metadata']));
+    assert.equal(after.at(-1)?.['action'], 'role-create');
+    assert.equal(metadata['reason'], 'role-exists');
+    assert.equal(metadata['role'], 'reviewer');
+  });
+
+  it('records a stale-state refusal when a role definition drifts under an invite', async () => {
+    // A custom role's permissions change outside the fence (a seed script, a
+    // route the developer adds) while an invite naming it sits at its fence:
+    // the in-fence re-read of the definition refuses with 'stale-state'.
+    const created = await call(box, 'POST', '/roles/drifter', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { permissions: ['projects:read'] },
+    });
+    assert.equal(created.statusCode, 201);
+    await seedUser(box, 'drift-1', 'drift@acme.test');
+    gateNextTransaction(box, async () => {
+      const roles = box.db.getRepository<Record<string, unknown>>(TENANT_ROLES_ENTITY);
+      await roles.create({
+        id: `${TENANT}:drifter:projects:write`,
+        scopeType: 'tenant',
+        scopeId: TENANT,
+        role: 'drifter',
+        permission: 'projects:write',
+        createdAt: 0,
+      });
+    });
+    const before = (await failureRows()).length;
+    const invited = await invite(box, ownerToken, 'drift@acme.test', 'drifter');
+    assert.equal(invited.statusCode, 409);
+    const after = await failureRows();
+    assert.equal(after.length, before + 1);
+    const metadata = JSON.parse(String(after.at(-1)?.['metadata']));
+    assert.equal(after.at(-1)?.['action'], 'invite');
+    assert.equal(metadata['reason'], 'stale-state');
   });
 
   it('the sole owner leaving answers 409 and leaves exactly one refusal entry', async () => {

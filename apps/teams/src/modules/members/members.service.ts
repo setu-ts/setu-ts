@@ -150,17 +150,6 @@ export async function changeMemberRole(
     const user = await deps.db.getRepository<User>(USERS_ENTITY).findById(grant.subject);
     return toMemberResponse(grant, user);
   }
-  const currentPermissions = await rolePermissions(deps.db, tenantId, grant.role);
-  if (currentPermissions === undefined) {
-    throw new HttpError(
-      409,
-      'The member\u2019s current role no longer exists; remove them instead.',
-      { refusal: 'stale-state' },
-    );
-  }
-  const newPermissions = await rolePermissions(deps.db, tenantId, body.role);
-  if (newPermissions === undefined) throw badRequest(`Unknown role '${body.role}'.`);
-
   const refuse = refusalRecorder(
     deps.audit,
     deps.logger,
@@ -169,6 +158,17 @@ export async function changeMemberRole(
     userId,
     'change-role',
   );
+  const currentPermissions = await rolePermissions(deps.db, tenantId, grant.role);
+  if (currentPermissions === undefined) {
+    await refuse('stale-state', grant.role);
+    throw new HttpError(
+      409,
+      'The member\u2019s current role no longer exists; remove them instead.',
+      { refusal: 'stale-state' },
+    );
+  }
+  const newPermissions = await rolePermissions(deps.db, tenantId, body.role);
+  if (newPermissions === undefined) throw badRequest(`Unknown role '${body.role}'.`);
 
   // The actor must cover the NEW role's permissions and the CURRENT
   // role's — without the latter they could remove a role they could not hold.

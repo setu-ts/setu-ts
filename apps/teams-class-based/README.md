@@ -28,7 +28,7 @@ and `DecoratorPlugin({ modules })`:
   — every write to a grant, a custom-role row or an invitation is recorded with its before state,
   inside the write's own transaction, **attributed to its actor** (`attribute` — the signed-in
   principal plus `metadata.workspace`/`requestId`; the framework records no `userId` on its own, so
-  this is an application choice). Every 403/409 refusal (escalation, owner rules, an
+  this is an application choice). Every 403/409 a service refuses with (escalation, owner rules, an
   address-mismatched accept, and each named refusal inside the fence: authority, last owner,
   duplicate invitation, existing member, invitation not pending, role taken or in use, stale state)
   writes ONE `result: 'failure'` entry **as its own write** (`src/shared/access/refusals.ts`), so a

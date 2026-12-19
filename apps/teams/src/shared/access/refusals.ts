@@ -1,7 +1,7 @@
 /**
  * Refusal entries: when the application REFUSES an operation — the
- * escalation check, an owner rule, the fence's authority or stale-state
- * refusal, an accept refused for an address mismatch — it writes ONE audit
+ * escalation check, an owner rule, an accept refused for an address
+ * mismatch, or any named refusal inside the fence (see `refusalOf`) — it writes ONE audit
  * entry `result: 'failure'` with the actor, the action and the reason, as
  * its OWN write (never inside the rolled-back unit of work, which would
  * destroy the refusal together with the refused change).
@@ -81,7 +81,7 @@ export function refusalRecorder(
  * NOTHING else: a refusal is an `HttpError` with status 403 or 409, the
  * statuses the checks and the fences throw to refuse an operation. Every
  * 403/409 thrown inside a fence carries `details.refusal` naming the distinct
- * cause (`'authority'`, `'last-owner'`, `'duplicate-invitation'`,
+ * cause (`'authority'`, `'owner-rule'`, `'last-owner'`, `'duplicate-invitation'`,
  * `'already-member'`, `'invitation-not-pending'`, `'role-exists'`,
  * `'role-in-use'`, `'stale-state'`). The checks before a fence
  * (`assertCanGrant`, `assertOwner`, the address match on accept) throw

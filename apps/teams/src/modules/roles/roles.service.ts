@@ -220,6 +220,7 @@ export async function createRole(
 
   const existing = await readCustomRole(deps, tenantId, name);
   if (existing.length > 0) {
+    await refuse('role-exists', name);
     throw new HttpError(409, `This workspace already defines a role named '${name}'.`, {
       refusal: 'role-exists',
     });
