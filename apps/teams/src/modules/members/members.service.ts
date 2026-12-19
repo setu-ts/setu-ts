@@ -160,7 +160,7 @@ export async function changeMemberRole(
   );
   const currentPermissions = await rolePermissions(deps.db, tenantId, grant.role);
   if (currentPermissions === undefined) {
-    await refuse('stale-state', grant.role);
+    await refuse('stale-state', body.role);
     throw new HttpError(
       409,
       'The member\u2019s current role no longer exists; remove them instead.',

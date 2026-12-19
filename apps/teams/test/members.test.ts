@@ -60,6 +60,18 @@ async function join(
   return token;
 }
 
+/** The newest failure entry for a members action, its metadata parsed. */
+async function lastMemberRefusal(
+  harness: Harness,
+  action: string,
+): Promise<Record<string, unknown> | undefined> {
+  const rows = (
+    await harness.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).findAll()
+  ).filter((row) => row['result'] === 'failure' && row['action'] === action);
+  const last = rows.at(-1);
+  return last === undefined ? undefined : JSON.parse(String(last['metadata']));
+}
+
 describe('the owner rules', () => {
   let box: Harness;
   let ownerToken: string;
@@ -329,7 +341,8 @@ describe('the escalation and owner rules on member writes', () => {
     assert.equal(refusals.length, refusalsBefore + 1);
     const metadata = JSON.parse(String(refusals.at(-1)?.['metadata']));
     assert.equal(metadata['reason'], 'stale-state');
-    assert.equal(metadata['role'], 'vanished-role');
+    // A change-role refusal records the role the member was being moved to.
+    assert.equal(metadata['role'], 'member');
 
     // Removing them is `members:manage` only: there are no permissions left
     // to cover.
@@ -489,6 +502,9 @@ describe('decisions re-read inside the fence', () => {
       headers: bearer(workerToken),
     });
     assert.equal(leave.statusCode, 409);
+    const leaving = await lastMemberRefusal(box, 'leave');
+    assert.equal(leaving?.['reason'], 'last-owner');
+    assert.equal(leaving?.['role'], 'owner');
     const owners = await box.db
       .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
       .findAll({ where: { scopeId: 'fence-transfer', role: 'owner' } });
@@ -519,10 +535,59 @@ describe('decisions re-read inside the fence', () => {
       body: { role: 'fence-clerk' },
     });
     assert.equal(changed.statusCode, 409);
+    // A change-role refusal records the role the member was being moved to.
+    const refusal = await lastMemberRefusal(box, 'change-role');
+    assert.equal(refusal?.['reason'], 'stale-state');
+    assert.equal(refusal?.['role'], 'fence-clerk');
     const grants = await box.db
       .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
       .findAll({ where: { subject: 'fence-worker-3', scopeId: 'fence-roles' } });
     assert.equal(grants[0]?.role, 'member');
+  });
+
+  it('records the removed member\u2019s role on a removal refused at the fence', async () => {
+    const owner = await bootstrapWorkspace(box, 'fence-owner-4', 'fence-remove');
+    await join(box, owner, 'fence-worker-4', 'member', 'fence-remove');
+    // Another change moves the workspace version while the removal sits at
+    // its fence: the fence refuses with 'stale-state', naming no role itself.
+    gateNextTransaction(box, async () => {
+      const created = await call(box, 'POST', '/roles/fence-bystander', {
+        tenant: 'fence-remove',
+        headers: bearer(owner),
+        body: { permissions: ['projects:read'] },
+      });
+      assert.equal(created.statusCode, 201);
+    });
+    const removed = await call(box, 'DELETE', '/members/fence-worker-4', {
+      tenant: 'fence-remove',
+      headers: bearer(owner),
+    });
+    assert.equal(removed.statusCode, 409);
+    const refusal = await lastMemberRefusal(box, 'remove');
+    assert.equal(refusal?.['reason'], 'stale-state');
+    assert.equal(refusal?.['role'], 'member');
+  });
+
+  it('records the leaver\u2019s own role on a leave refused at the fence', async () => {
+    const owner = await bootstrapWorkspace(box, 'fence-owner-5', 'fence-leave');
+    const worker = await join(box, owner, 'fence-worker-5', 'member', 'fence-leave');
+    gateNextTransaction(box, async () => {
+      const created = await call(box, 'POST', '/roles/fence-bystander', {
+        tenant: 'fence-leave',
+        headers: bearer(owner),
+        body: { permissions: ['projects:read'] },
+      });
+      assert.equal(created.statusCode, 201);
+    });
+    const left = await call(box, 'POST', '/members/me/leave', {
+      tenant: 'fence-leave',
+      headers: bearer(worker),
+    });
+    assert.equal(left.statusCode, 409);
+    // On leave the actor is the target, so the role recorded is their own.
+    const refusal = await lastMemberRefusal(box, 'leave');
+    assert.equal(refusal?.['reason'], 'stale-state');
+    assert.equal(refusal?.['role'], 'member');
   });
 });
 

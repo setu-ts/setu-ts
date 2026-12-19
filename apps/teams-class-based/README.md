@@ -32,18 +32,19 @@ and `DecoratorPlugin({ modules })`:
   service refuses with inside a workspace (escalation, owner rules, an address-mismatched accept,
   and each named refusal inside the fence: authority, last owner, duplicate invitation, existing
   member, invitation not pending, role taken or in use, stale state) writes ONE `result: 'failure'`
-  entry (its `role` is the role the operation was about, never the actor's own) **as its own write**
-  (`src/shared/access/refusals.ts`), so a rolled-back change still leaves the refusal; a failure to
-  write it never changes the response, and a failure that is NOT a refusal — a database outage, a
-  bug — propagates unchanged and leaves no entry. Every entry is HMAC-stamped with `TEAMS_AUDIT_KEY`
-  (≥ 32 bytes — the audit plugin refuses an unset or short key while `createApp()` composes, before
-  any config validation); `verifyAuditEntries` detects edited or forged rows — not deleted ones
-  (append-only storage for that). `GET /audit` (owner-only) reads the trail back. The scan is per
-  workspace: every watched row's id carries its workspace prefix, so the view scans the most recent
-  1 000 rows of THIS workspace's watched entities and refusal entries and shows at most 200, newest
-  first — the most recent changes of this workspace only, and another workspace's writes never enter
-  the scan; the trail itself keeps everything. The `[workspace:, workspace;)` id window relies on
-  code-point ordering, so on a real database the column carrying the ids MUST use a binary collation
+  entry (its `role` is the role the operation was about — on a leave, the leaver's own; `'owner'`
+  for an owner rule or the last owner) **as its own write** (`src/shared/access/refusals.ts`), so a
+  rolled-back change still leaves the refusal; a failure to write it never changes the response, and
+  a failure that is NOT a refusal — a database outage, a bug — propagates unchanged and leaves no
+  entry. Every entry is HMAC-stamped with `TEAMS_AUDIT_KEY` (≥ 32 bytes — the audit plugin refuses
+  an unset or short key while `createApp()` composes, before any config validation);
+  `verifyAuditEntries` detects edited or forged rows — not deleted ones (append-only storage for
+  that). `GET /audit` (owner-only) reads the trail back. The scan is per workspace: every watched
+  row's id carries its workspace prefix, so the view scans the most recent 1 000 rows of THIS
+  workspace's watched entities and refusal entries and shows at most 200, newest first — the most
+  recent changes of this workspace only, and another workspace's writes never enter the scan; the
+  trail itself keeps everything. The `[workspace:, workspace;)` id window relies on code-point
+  ordering, so on a real database the column carrying the ids MUST use a binary collation
   (`COLLATE "C"` in PostgreSQL, a `_bin` collation in MySQL) — a locale collation would make the
   range empty (nothing leaks either way; the rows are also filtered to the workspace after the
   scan). All of the audit behaviour — attribution fields, refusal recording, the signing key — lives

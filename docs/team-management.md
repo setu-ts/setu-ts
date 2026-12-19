@@ -257,13 +257,15 @@ framework records none of it on its own:
   member, an invitation no longer pending, a role name taken or a role in use, a concurrent change)
   — `refusalRecorder` (`apps/teams/src/shared/access/refusals.ts`) writes ONE `result: 'failure'`
   entry with the actor, the action and `metadata: { workspace, reason, role? }` (`role` is the role
-  the operation was about — `'owner'` for an owner rule or the last owner — never the actor's own),
-  **as its own write**, never inside the rolled-back unit of work (which would destroy the refusal
-  together with the refused change). A failure to write the refusal entry changes nothing about the
-  response: it is logged as a warning naming nothing about the refused operation, and the original
-  error is thrown unchanged. A failure that is NOT a refusal — a database outage, a timeout, a bug
-  inside the write — propagates unchanged and leaves NO entry. A route guard's refusal (no token, a
-  missing permission) happens before any service runs and writes no entry either.
+  the operation was about: the role granted, invited, created, edited or deleted, the target's role
+  on a removal, the leaver's own role on a leave, and `'owner'` for an owner rule or the last owner
+  — never the acting member's own role in place of the target's), **as its own write**, never inside
+  the rolled-back unit of work (which would destroy the refusal together with the refused change). A
+  failure to write the refusal entry changes nothing about the response: it is logged as a warning
+  naming nothing about the refused operation, and the original error is thrown unchanged. A failure
+  that is NOT a refusal — a database outage, a timeout, a bug inside the write — propagates
+  unchanged and leaves NO entry. A route guard's refusal (no token, a missing permission) happens
+  before any service runs and writes no entry either.
 
 The trail is also **signed**: `integrity: { keys: { … }, current }` on the plugin stamps every entry
 with an HMAC over its canonical JSON, keyed from `TEAMS_AUDIT_KEY` (at least 32 bytes — the audit
@@ -271,9 +273,10 @@ plugin's integrity check refuses an unset or short key while `createApp()` compo
 before any config validation runs). `verifyAuditEntries` from the audit plugin re-signs and compares
 a read-back trail and returns `{ valid, failures }`: `valid` is `false` when any row fails, and each
 failure names its row and why (`mac-mismatch` for an edited or forged row, `missing` for an
-unstamped one). Signing does NOT detect **deleted** rows; that needs append-only storage (a log or a
-table only INSERTs reach). All of this — attribution fields, refusal recording, the key — lives in
-application files the developer owns and can change.
+unstamped one, `unknown-key` for a key id not among the keys passed in). Signing does NOT detect
+**deleted** rows; that needs append-only storage (a log or a table only INSERTs reach). All of this
+— attribution fields, refusal recording, the key — lives in application files the developer owns and
+can change.
 
 ## Changing the rules
 

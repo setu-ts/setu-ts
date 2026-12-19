@@ -109,8 +109,8 @@ function namesTenant(
 
 /**
  * Lists the workspace's recorded changes, newest first. The scan is the
- * trail's most recent {@linkcode AUDIT_SCAN_LIMIT} watched-entity rows of
- * THIS workspace — selected in the query by the row ids' workspace prefix —
+ * trail's most recent {@linkcode AUDIT_SCAN_LIMIT} watched-entity and
+ * refusal rows of THIS workspace — selected in the query by the row ids' workspace prefix —
  * and the view carries at most {@linkcode AUDIT_VIEW_LIMIT} of them: a
  * change older than that window is kept by the trail but not shown here,
  * and another workspace's rows never enter the scan.
@@ -134,7 +134,7 @@ export async function listAuditEntries(
   // `in`/`gte`/`lt` are portable comparisons in the repository contracts
   // (`FilterOperator`), so the watched rows of ONE workspace are one bounded
   // query: the newest `AUDIT_SCAN_LIMIT` rows whose recorded id carries this
-  // workspace's prefix, newest first.
+  // workspace's prefix (watched rows and refusal entries alike), newest first.
   const rows = await deps.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).findAll({
     filter: {
       type: 'and',
