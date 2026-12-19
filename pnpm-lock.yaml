@@ -298,6 +298,58 @@ importers:
         specifier: workspace:^
         version: link:../../packages/testing
 
+  apps/accounts-decorators:
+    dependencies:
+      '@setu-ts/audit-plugin':
+        specifier: workspace:^
+        version: link:../../packages/audit-plugin
+      '@setu-ts/auth-plugin':
+        specifier: workspace:^
+        version: link:../../packages/auth-plugin
+      '@setu-ts/common':
+        specifier: workspace:^
+        version: link:../../packages/common
+      '@setu-ts/database-plugin':
+        specifier: workspace:^
+        version: link:../../packages/database-plugin
+      '@setu-ts/decorator-plugin':
+        specifier: workspace:^
+        version: link:../../packages/decorator-plugin
+      '@setu-ts/exceptions':
+        specifier: workspace:^
+        version: link:../../packages/exceptions
+      '@setu-ts/kernel':
+        specifier: workspace:^
+        version: link:../../packages/kernel
+      '@setu-ts/logger-plugin':
+        specifier: workspace:^
+        version: link:../../packages/logger-plugin
+      '@setu-ts/mail-plugin':
+        specifier: workspace:^
+        version: link:../../packages/mail-plugin
+      '@setu-ts/runtime':
+        specifier: workspace:^
+        version: link:../../packages/runtime
+      '@setu-ts/secrets-plugin':
+        specifier: workspace:^
+        version: link:../../packages/secrets-plugin
+      '@setu-ts/session-plugin':
+        specifier: workspace:^
+        version: link:../../packages/session-plugin
+      '@setu-ts/validation-plugin':
+        specifier: workspace:^
+        version: link:../../packages/validation-plugin
+      tsx:
+        specifier: ^4.20.6
+        version: 4.23.15
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.7
+    devDependencies:
+      '@setu-ts/testing':
+        specifier: workspace:^
+        version: link:../../packages/testing
+
   apps/ai-chat:
     dependencies:
       '@ai-sdk/openai-compatible':
@@ -424,6 +476,39 @@ importers:
       '@setu-ts/common':
         specifier: workspace:^
         version: link:../../packages/common
+      '@setu-ts/exceptions':
+        specifier: workspace:^
+        version: link:../../packages/exceptions
+      '@setu-ts/kernel':
+        specifier: workspace:^
+        version: link:../../packages/kernel
+      '@setu-ts/messaging-plugin':
+        specifier: workspace:^
+        version: link:../../packages/messaging-plugin
+      '@setu-ts/notification-plugin':
+        specifier: workspace:^
+        version: link:../../packages/notification-plugin
+      '@setu-ts/queue-plugin':
+        specifier: workspace:^
+        version: link:../../packages/queue-plugin
+      '@setu-ts/runtime':
+        specifier: workspace:^
+        version: link:../../packages/runtime
+      '@setu-ts/storage-plugin':
+        specifier: workspace:^
+        version: link:../../packages/storage-plugin
+      tsx:
+        specifier: ^4.20.6
+        version: 4.23.15
+
+  apps/background-jobs-decorators:
+    dependencies:
+      '@setu-ts/common':
+        specifier: workspace:^
+        version: link:../../packages/common
+      '@setu-ts/decorator-plugin':
+        specifier: workspace:^
+        version: link:../../packages/decorator-plugin
       '@setu-ts/exceptions':
         specifier: workspace:^
         version: link:../../packages/exceptions
@@ -1301,11 +1386,129 @@ importers:
         specifier: ^8.71.1
         version: 8.71.2(eslint@10.12.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3)
 
+  apps/mcp-tools-decorators:
+    dependencies:
+      '@modelcontextprotocol/server':
+        specifier: ^2.4.0
+        version: 2.4.0
+      '@setu-ts/auth-plugin':
+        specifier: workspace:^
+        version: link:../../packages/auth-plugin
+      '@setu-ts/common':
+        specifier: workspace:^
+        version: link:../../packages/common
+      '@setu-ts/config-plugin':
+        specifier: workspace:^
+        version: link:../../packages/config-plugin
+      '@setu-ts/decorator-plugin':
+        specifier: workspace:^
+        version: link:../../packages/decorator-plugin
+      '@setu-ts/exceptions':
+        specifier: workspace:^
+        version: link:../../packages/exceptions
+      '@setu-ts/health-plugin':
+        specifier: workspace:^
+        version: link:../../packages/health-plugin
+      '@setu-ts/http-security-plugin':
+        specifier: workspace:^
+        version: link:../../packages/http-security-plugin
+      '@setu-ts/idempotency-plugin':
+        specifier: workspace:^
+        version: link:../../packages/idempotency-plugin
+      '@setu-ts/kernel':
+        specifier: workspace:^
+        version: link:../../packages/kernel
+      '@setu-ts/logger-plugin':
+        specifier: workspace:^
+        version: link:../../packages/logger-plugin
+      '@setu-ts/mcp-plugin':
+        specifier: workspace:^
+        version: link:../../packages/mcp-plugin
+      '@setu-ts/metrics-plugin':
+        specifier: workspace:^
+        version: link:../../packages/metrics-plugin
+      '@setu-ts/openapi-plugin':
+        specifier: workspace:^
+        version: link:../../packages/openapi-plugin
+      '@setu-ts/runtime':
+        specifier: workspace:^
+        version: link:../../packages/runtime
+      '@setu-ts/validation-plugin':
+        specifier: workspace:^
+        version: link:../../packages/validation-plugin
+      pino:
+        specifier: 10.x
+        version: 10.4.0
+      swagger-ui-dist:
+        specifier: 5.33.3
+        version: 5.33.3
+      tsx:
+        specifier: ^4.20.0
+        version: 4.23.15
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.7
+    devDependencies:
+      '@eslint/js':
+        specifier: ^10.0.1
+        version: 10.0.1(eslint@10.12.0(jiti@2.7.0)(supports-color@10.2.2))
+      '@modelcontextprotocol/client':
+        specifier: ^2.4.0
+        version: 2.4.0
+      '@setu-ts/cli':
+        specifier: workspace:^
+        version: link:../../packages/cli
+      '@setu-ts/testing':
+        specifier: workspace:^
+        version: link:../../packages/testing
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.19.2
+      eslint:
+        specifier: ^10.12.0
+        version: 10.12.0(jiti@2.7.0)(supports-color@10.2.2)
+      prettier:
+        specifier: ^3.9.10
+        version: 3.9.10
+      typescript:
+        specifier: ~6.0.3
+        version: 6.0.3
+      typescript-eslint:
+        specifier: ^8.71.1
+        version: 8.71.2(eslint@10.12.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3)
+
   apps/microservices:
     dependencies:
       '@setu-ts/common':
         specifier: workspace:^
         version: link:../../packages/common
+      '@setu-ts/kernel':
+        specifier: workspace:^
+        version: link:../../packages/kernel
+      '@setu-ts/messaging-plugin':
+        specifier: workspace:^
+        version: link:../../packages/messaging-plugin
+      '@setu-ts/runtime':
+        specifier: workspace:^
+        version: link:../../packages/runtime
+      '@setu-ts/service-discovery-plugin':
+        specifier: workspace:^
+        version: link:../../packages/service-discovery-plugin
+      ioredis:
+        specifier: 5.x
+        version: 5.11.1(supports-color@10.2.2)
+      tsx:
+        specifier: ^4.20.6
+        version: 4.23.15
+
+  apps/microservices-decorators:
+    dependencies:
+      '@setu-ts/common':
+        specifier: workspace:^
+        version: link:../../packages/common
+      '@setu-ts/decorator-plugin':
+        specifier: workspace:^
+        version: link:../../packages/decorator-plugin
       '@setu-ts/kernel':
         specifier: workspace:^
         version: link:../../packages/kernel
@@ -1655,6 +1858,73 @@ importers:
       '@setu-ts/database-plugin':
         specifier: workspace:^
         version: link:../../packages/database-plugin
+      '@setu-ts/exceptions':
+        specifier: workspace:^
+        version: link:../../packages/exceptions
+      '@setu-ts/idempotency-plugin':
+        specifier: workspace:^
+        version: link:../../packages/idempotency-plugin
+      '@setu-ts/kernel':
+        specifier: workspace:^
+        version: link:../../packages/kernel
+      '@setu-ts/logger-plugin':
+        specifier: workspace:^
+        version: link:../../packages/logger-plugin
+      '@setu-ts/messaging-plugin':
+        specifier: workspace:^
+        version: link:../../packages/messaging-plugin
+      '@setu-ts/multi-tenancy-plugin':
+        specifier: workspace:^
+        version: link:../../packages/multi-tenancy-plugin
+      '@setu-ts/queue-plugin':
+        specifier: workspace:^
+        version: link:../../packages/queue-plugin
+      '@setu-ts/runtime':
+        specifier: workspace:^
+        version: link:../../packages/runtime
+      '@setu-ts/scheduler-plugin':
+        specifier: workspace:^
+        version: link:../../packages/scheduler-plugin
+      '@setu-ts/secrets-plugin':
+        specifier: workspace:^
+        version: link:../../packages/secrets-plugin
+      '@setu-ts/validation-plugin':
+        specifier: workspace:^
+        version: link:../../packages/validation-plugin
+      pino:
+        specifier: 10.x
+        version: 10.4.0
+      standardwebhooks:
+        specifier: 1.4.2
+        version: 1.4.2
+      tsx:
+        specifier: ^4.20.6
+        version: 4.23.15
+      zod:
+        specifier: ^4.6.6
+        version: 4.6.7
+    devDependencies:
+      '@setu-ts/testing':
+        specifier: workspace:^
+        version: link:../../packages/testing
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.19.2
+
+  apps/webhooks-decorators:
+    dependencies:
+      '@setu-ts/common':
+        specifier: workspace:^
+        version: link:../../packages/common
+      '@setu-ts/config-plugin':
+        specifier: workspace:^
+        version: link:../../packages/config-plugin
+      '@setu-ts/database-plugin':
+        specifier: workspace:^
+        version: link:../../packages/database-plugin
+      '@setu-ts/decorator-plugin':
+        specifier: workspace:^
+        version: link:../../packages/decorator-plugin
       '@setu-ts/exceptions':
         specifier: workspace:^
         version: link:../../packages/exceptions
