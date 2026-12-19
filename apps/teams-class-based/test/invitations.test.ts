@@ -23,7 +23,12 @@ import {
 import type { Harness } from './support/app.ts';
 import type { CallResponse } from './support/app.ts';
 import { INVITATION_TOKEN_PURPOSE } from '../src/modules/invitations/invitations.service.ts';
-import { INVITATIONS_ENTITY, ROLE_GRANTS_ENTITY, scopedRowId } from '../src/modules/entities.ts';
+import {
+  AUDIT_TABLE,
+  INVITATIONS_ENTITY,
+  ROLE_GRANTS_ENTITY,
+  scopedRowId,
+} from '../src/modules/entities.ts';
 import type { Invitation, RoleGrant } from '../src/modules/entities.ts';
 
 /** Accepts the most recently mailed invitation as a user. */
@@ -248,6 +253,16 @@ describe('the invitation lifecycle', () => {
     const statuses = [first.statusCode, second.statusCode].sort((a, b) => a - b);
     assert.equal(statuses[0], 200);
     assert.equal((statuses[1] ?? 0) >= 400, true);
+    // The losing accept's refusal names the invited role.
+    const refusals = (
+      await box.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).findAll()
+    ).filter(
+      (row) =>
+        row['result'] === 'failure' && row['action'] === 'accept' && row['user_id'] === 'raced-1',
+    );
+    assert.equal(refusals.length, 1);
+    const refusal = JSON.parse(String(refusals[0]?.['metadata']));
+    assert.equal(refusal['role'], 'viewer');
     const grants = await box.db
       .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
       .findAll({ where: { subject: 'raced-1', scopeId: TENANT } });

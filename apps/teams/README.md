@@ -28,18 +28,18 @@ in `src/modules/` that you own and change.
   and each named refusal inside the fence: authority, last owner, duplicate invitation, existing
   member, invitation not pending, role taken or in use, stale state) writes ONE `result: 'failure'`
   entry (its `role` is the role the operation was about — on a leave, the leaver's own; `'owner'`
-  for an owner rule or the last owner) **as its own write** (`src/shared/access/refusals.ts`), so a
-  rolled-back change still leaves the refusal; a failure to write it never changes the response, and
-  a failure that is NOT a refusal — a database outage, a bug — propagates unchanged and leaves no
-  entry. Every entry is HMAC-stamped with `TEAMS_AUDIT_KEY` (≥ 32 bytes — the audit plugin refuses
-  an unset or short key while `createApp()` composes, before any config validation);
-  `verifyAuditEntries` detects edited or forged rows — not deleted ones (append-only storage for
-  that). `GET /audit` (owner-only) reads the trail back. The scan is per workspace: every watched
-  row's id carries its workspace prefix, so the view scans the most recent 1 000 rows of THIS
-  workspace's watched entities and refusal entries and shows at most 200, newest first — the most
-  recent changes of this workspace only, and another workspace's writes never enter the scan; the
-  trail itself keeps everything. The `[workspace:, workspace;)` id window relies on code-point
-  ordering, so on a real database the column carrying the ids MUST use a binary collation
+  for an owner rule or the last owner; a revoke records none) **as its own write**
+  (`src/shared/access/refusals.ts`), so a rolled-back change still leaves the refusal; a failure to
+  write it never changes the response, and a failure that is NOT a refusal — a database outage, a
+  bug — propagates unchanged and leaves no entry. Every entry is HMAC-stamped with `TEAMS_AUDIT_KEY`
+  (≥ 32 bytes — the audit plugin refuses an unset or short key while `createApp()` composes, before
+  any config validation); `verifyAuditEntries` detects edited or forged rows — not deleted ones
+  (append-only storage for that). `GET /audit` (owner-only) reads the trail back. The scan is per
+  workspace: every watched row's id carries its workspace prefix, so the view scans the most recent
+  1 000 rows of THIS workspace's watched entities and refusal entries and shows at most 200, newest
+  first — the most recent changes of this workspace only, and another workspace's writes never enter
+  the scan; the trail itself keeps everything. The `[workspace:, workspace;)` id window relies on
+  code-point ordering, so on a real database the column carrying the ids MUST use a binary collation
   (`COLLATE "C"` in PostgreSQL, a `_bin` collation in MySQL) — a locale collation would make the
   range empty (nothing leaks either way; the rows are also filtered to the workspace after the
   scan). All of the audit behaviour — attribution fields, refusal recording, the signing key — lives
@@ -55,7 +55,7 @@ in `src/modules/` that you own and change.
 | Only an owner invites as owner, grants owner, demotes or removes an owner (`assertOwner` — a role check, not a permission check)                                                                                                                                                                                                                                                                                                                                                                                                              | `src/shared/access/escalation.ts`                |
 | The last owner cannot leave, be removed or be demoted (`409`); several owners are allowed — transfer is promote-then-leave                                                                                                                                                                                                                                                                                                                                                                                                                    | `src/modules/members/members.service.ts`         |
 | Every write to a grant, an invitation or a custom-role row commits inside the owner fence: the workspace `version` is read ON ENTRY (before the decision reads), the `can()` checks run before the fence (they need the request context), and the fence re-reads every fact the decision rests on — the actor's grant and what it still grants (`assertActorStillAuthorised`, the authority re-decided from the rows, `403`), the target's grant and role, both role definitions, the owner count, the pending rows — refusing when any moved | `src/shared/access/workspace.ts`                 |
-| An invitation token is signed bound to `<id>:<status>`; accepting or revoking moves the status, so the same link never verifies twice. Expired → `410`, invalid → `400` — with named problem types and no token text in a body or log                                                                                                                                                                                                                                                                                                         | `src/modules/invitations/invitations.service.ts` |
+| An invitation token is signed bound to `<id>:<status>`; accepting or revoking moves the status, so the same link never verifies twice. Expired → `410`, invalid → `400` — with the problem named at the start of `detail` and no token text in a body or log                                                                                                                                                                                                                                                                                  | `src/modules/invitations/invitations.service.ts` |
 | Only the invited email address can accept an invitation (`403` otherwise); the membership, role-exists and pending checks re-run inside the fence transaction, so concurrent accepts write one grant (`409`)                                                                                                                                                                                                                                                                                                                                  | `src/modules/invitations/invitations.service.ts` |
 | An invite whose inviter is removed or demoted mid-flight refuses with `403`: the fence re-decides the inviter's authority from the rows (the route guard's grants are a snapshot taken earlier in the request), so a member who loses standing leaves no working link behind; a signing or mailing failure revokes the row, so inviting again works                                                                                                                                                                                           | `src/modules/invitations/invitations.service.ts` |
 | Removing or re-rolling a member revokes the pending invitations they sent, in the same transaction                                                                                                                                                                                                                                                                                                                                                                                                                                            | `src/shared/access/grants.ts`                    |

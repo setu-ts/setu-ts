@@ -516,7 +516,7 @@ export async function acceptInvitation(
       return undefined;
     });
   } catch (error) {
-    await recordIfRefusal(refuse, error);
+    await recordIfRefusal(refuse, error, undefined, role);
     throw error;
   }
   const accepted = await invitations.findById(row.id);

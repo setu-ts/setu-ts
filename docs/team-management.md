@@ -172,10 +172,11 @@ the invitation id beside the token (`?workspace=…&invitation=…&token=…`), 
 verified against that row's CURRENT `id:status` binding; the client sends the workspace as
 `x-tenant-id`. If signing or mailing fails, the pending row is revoked in its own write, so nothing
 unreachable is left behind and inviting the address again works. The lifetime is `TEAMS_INVITE_TTL`
-(default `48h`); on acceptance an expired token answers `410` with a named problem type and a
-malformed or tampered one `400` — and no response or problem detail ever carries the token text. The
-example's one log appearance is deliberate: the `'log'` mail provider prints only the envelope, so
-`main.ts` prints each outgoing letter as a `[demo mail to …]` line (tests and `createApp` never do).
+(default `48h`); on acceptance an expired token answers `410` with a `detail` that starts with a
+named problem (`invitation-token-expired: …`) and a malformed or tampered one `400` — and no
+response or problem detail ever carries the token text. The example's one log appearance is
+deliberate: the `'log'` mail provider prints only the envelope, so `main.ts` prints each outgoing
+letter as a `[demo mail to …]` line (tests and `createApp` never do).
 
 Accepting (`POST /invitations/accept`, any signed-in user) keeps the order of refusals tight: a
 missing or foreign-tenant row is `400`, the same refusal an invalid token gets; the signed-in user's
@@ -216,14 +217,14 @@ the id.
 
 ## Custom roles
 
-A workspace may define its own roles over `GET/POST/PUT/DELETE /roles` (`roles:manage`), each a set
-of **catalogue** permissions under a workspace-local name — 1 to 50 permissions, no duplicates, any
-permission outside the catalogue refused (`400`), because the scoped evaluator would grant nothing
-for it. The name matches `^[a-z][a-z0-9-]{0,39}$`, and a **catalogue role name is refused**: the
-scoped grant resolver silently drops a custom role whose name shadows a catalogue role, so such a
-grant would carry nothing — refusing the name at creation keeps it from ever being minted. Deletion
-is refused with `409` while any member holds the role or any pending invitation names it; the
-catalogue roles themselves are fixed and refuse edit and delete.
+A workspace may define its own roles over `GET /roles` and `POST/PUT/DELETE /roles/:name`
+(`roles:manage`), each a set of **catalogue** permissions under a workspace-local name — 1 to 50
+permissions, no duplicates, any permission outside the catalogue refused (`400`), because the scoped
+evaluator would grant nothing for it. The name matches `^[a-z][a-z0-9-]{0,39}$`, and a **catalogue
+role name is refused**: the scoped grant resolver silently drops a custom role whose name shadows a
+catalogue role, so such a grant would carry nothing — refusing the name at creation keeps it from
+ever being minted. Deletion is refused with `409` while any member holds the role or any pending
+invitation names it; the catalogue roles themselves are fixed and refuse edit and delete.
 
 ## Audit
 
@@ -258,14 +259,15 @@ framework records none of it on its own:
   — `refusalRecorder` (`apps/teams/src/shared/access/refusals.ts`) writes ONE `result: 'failure'`
   entry with the actor, the action and `metadata: { workspace, reason, role? }` (`role` is the role
   the operation was about: the role granted, invited, created, edited or deleted, the target's role
-  on a removal, the leaver's own role on a leave, and `'owner'` for an owner rule or the last owner
-  — never the acting member's own role in place of the target's), **as its own write**, never inside
-  the rolled-back unit of work (which would destroy the refusal together with the refused change). A
-  failure to write the refusal entry changes nothing about the response: it is logged as a warning
-  naming nothing about the refused operation, and the original error is thrown unchanged. A failure
-  that is NOT a refusal — a database outage, a timeout, a bug inside the write — propagates
-  unchanged and leaves NO entry. A route guard's refusal (no token, a missing permission) happens
-  before any service runs and writes no entry either.
+  on a removal, the leaver's own role on a leave, the invited role on an accept, and `'owner'` for
+  an owner rule or the last owner — never the acting member's own role in place of the target's; a
+  revoke records none, because its authority check runs before the invitation is read), **as its own
+  write**, never inside the rolled-back unit of work (which would destroy the refusal together with
+  the refused change). A failure to write the refusal entry changes nothing about the response: it
+  is logged as a warning naming nothing about the refused operation, and the original error is
+  thrown unchanged. A failure that is NOT a refusal — a database outage, a timeout, a bug inside the
+  write — propagates unchanged and leaves NO entry. A route guard's refusal (no token, a missing
+  permission) happens before any service runs and writes no entry either.
 
 The trail is also **signed**: `integrity: { keys: { … }, current }` on the plugin stamps every entry
 with an HMAC over its canonical JSON, keyed from `TEAMS_AUDIT_KEY` (at least 32 bytes — the audit
