@@ -27,17 +27,12 @@ import type { IDatabaseService } from '@setu-ts/database-plugin';
 import { createDatabaseGrantSource, createDatabaseRoleSource } from '@setu-ts/database-plugin';
 import { AuthPlugin } from '@setu-ts/auth-plugin';
 import { MailPlugin } from '@setu-ts/mail-plugin';
-import { AuditPlugin } from '@setu-ts/audit-plugin';
 import { errorHandler } from '@setu-ts/exceptions';
 import type { MailInterceptor } from '@setu-ts/common';
-import { databaseAuditClient } from './src/audit-db-client.ts';
 import { TEAMS_CONFIG } from './src/modules/config.ts';
+import { teamsAuditPlugin } from './src/audit/recording.ts';
 import { CATALOGUE_ROLES } from './src/modules/catalogue.ts';
-import {
-  INVITATIONS_ENTITY,
-  ROLE_GRANTS_ENTITY,
-  TENANT_ROLES_ENTITY,
-} from './src/modules/entities.ts';
+import { ROLE_GRANTS_ENTITY, TENANT_ROLES_ENTITY } from './src/modules/entities.ts';
 import { registerModules } from './src/modules/index.ts';
 
 /** The request header that names the workspace (the tenant). */
@@ -119,23 +114,21 @@ export function createApp(
         ...(options.interceptors === undefined ? {} : { interceptors: options.interceptors }),
       }),
       // Audit rows live in the same database, so a change and its entry
-      // commit or roll back together. Every write to a grant, a custom-role
-      // row or an invitation is recorded, with the row's before state.
-      AuditPlugin({
-        storage: 'database',
-        options: {
-          client: databaseAuditClient(() =>
-            app.services.get<IDatabaseService>(CAPABILITIES.DATABASE),
-          ),
-          table: 'audit_logs',
-        },
-        record: {
-          dataChanges: {
-            entities: [ROLE_GRANTS_ENTITY, TENANT_ROLES_ENTITY, INVITATIONS_ENTITY],
-            before: true,
-          },
-        },
-      }),
+      // commit or roll back together: every write to a grant, a custom-role
+      // row or an invitation is recorded attributed to its actor (D2), with
+      // the row's before state, and HMAC-stamped with TEAMS_AUDIT_KEY (D4).
+      // TEAMS_AUDIT_KEY is read from the environment here, and the audit
+      // plugin validates it at FACTORY time — inside createApp(), before any
+      // plugin registers: an unset or short key stops createApp() with the
+      // plugin's RangeError ('AuditPlugin integrity key … is shorter than 32
+      // bytes'), not a config error. The TEAMS_CONFIG section entry keeps the
+      // key documented and validated for config readers at start(). Entries
+      // (`main.ts`, `scripts/token.ts`) load `.env` into the environment
+      // before composing; tests set it directly.
+      teamsAuditPlugin(
+        () => app.services.get<IDatabaseService>(CAPABILITIES.DATABASE),
+        process.env['TEAMS_AUDIT_KEY'] ?? '',
+      ),
       ...(devtool?.plugins ?? []),
     ],
     ...(devtool?.diagnostics !== undefined ? { diagnostics: devtool.diagnostics } : {}),

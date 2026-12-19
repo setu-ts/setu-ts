@@ -33,6 +33,9 @@ import { AUDIT_TABLE, scopedRowIdLowerBound, scopedRowIdUpperBound } from '../en
 /** The entities whose changes the trail keeps and this view lists. */
 const WATCHED_ENTITIES: readonly string[] = ['RoleGrant', 'TenantRole', 'Invitation'];
 
+/** The resource the app's refusal entries are recorded under. */
+const REFUSAL_RESOURCE = 'workspace';
+
 /**
  * How many of the trail's most recent rows of ONE workspace a listing scans,
  * newest first. A workspace with more rows than this still serves the route;
@@ -53,6 +56,7 @@ export interface AuditEntryView {
   readonly result: string;
   readonly before: Readonly<Record<string, unknown>> | null;
   readonly after: Readonly<Record<string, unknown>> | null;
+  readonly metadata: Readonly<Record<string, unknown>> | null;
 }
 
 /** What the audit route reads. */
@@ -138,7 +142,7 @@ export async function listAuditEntries(
           type: 'comparison',
           field: 'resource',
           operator: 'in',
-          value: [...WATCHED_ENTITIES],
+          value: [...WATCHED_ENTITIES, REFUSAL_RESOURCE],
         },
         {
           type: 'comparison',
@@ -160,10 +164,21 @@ export async function listAuditEntries(
   const entries: AuditEntryView[] = [];
   for (const row of rows) {
     const resource = row['resource'];
-    if (typeof resource !== 'string' || !WATCHED_ENTITIES.includes(resource)) continue;
+    if (
+      typeof resource !== 'string' ||
+      (!WATCHED_ENTITIES.includes(resource) && resource !== REFUSAL_RESOURCE)
+    ) {
+      continue;
+    }
     const before = parseState(row['before']);
     const after = parseState(row['after']);
-    if (!namesTenant(before, after, tenantId)) continue;
+    const metadata = parseState(row['metadata']);
+    // Automatic rows name the workspace in before/after; the app's refusal
+    // entries carry it in metadata. The query's id prefix already scoped the
+    // scan to this workspace — these checks are defence in depth.
+    if (resource !== REFUSAL_RESOURCE && !namesTenant(before, after, tenantId)) {
+      continue;
+    }
     entries.push({
       timestamp: typeof row['timestamp'] === 'number' ? row['timestamp'] : 0,
       action: typeof row['action'] === 'string' ? row['action'] : '',
@@ -173,6 +188,7 @@ export async function listAuditEntries(
       result: typeof row['result'] === 'string' ? row['result'] : '',
       before,
       after,
+      metadata,
     });
   }
   return entries.slice(0, AUDIT_VIEW_LIMIT);

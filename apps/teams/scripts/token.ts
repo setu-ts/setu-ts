@@ -1,4 +1,6 @@
 /* eslint-disable no-console -- a helper script prints the token and its refusal. */
+import { parseEnv } from '@setu-ts/common';
+import { createRuntimeServices } from '@setu-ts/runtime';
 import { createApp } from '../setu.config.ts';
 import { CAPABILITIES } from '@setu-ts/common';
 
@@ -9,6 +11,24 @@ const asked = process.argv[2];
 if (asked === undefined || !(DEMO_USERS as readonly string[]).includes(asked)) {
   console.error(`Usage: pnpm run token <user> — a demo user is one of: ${DEMO_USERS.join(', ')}.`);
   process.exit(2);
+}
+
+// The audit key is validated at plugin construction (factory time), before
+// the config capability exists, so `.env` values must be in the environment
+// before `createApp()` runs — the same loader `main.ts` uses. Runtime
+// environment wins over the file.
+const runtime = createRuntimeServices();
+if (runtime.fs !== undefined && runtime.env['TEAMS_AUDIT_KEY'] === undefined) {
+  try {
+    const raw = await runtime.fs.readFile('.env');
+    const fromFile = parseEnv(new TextDecoder().decode(raw));
+    const writable = runtime.env as Record<string, string | undefined>;
+    for (const [key, value] of Object.entries(fromFile)) {
+      if (writable[key] === undefined) writable[key] = value;
+    }
+  } catch {
+    // A missing .env is fine: every value can come from the environment.
+  }
 }
 
 // The app's logs (startup, stop) go to STDOUT through the logger, which

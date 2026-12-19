@@ -76,13 +76,35 @@ export function isUsableInviteTtl(ttl: string): boolean {
   }
 }
 
+/** The shortest HMAC key the audit trail accepts, in UTF-8 bytes. */
+export const AUDIT_KEY_MIN_BYTES = 32;
+
 /**
- * `TEAMS_INVITE_TTL` — how long an invitation token is valid; and
- * `TEAMS_PUBLIC_URL` — the origin the mailed accept link points at.
+ * Reports whether a value is a usable audit signing key: at least
+ * {@linkcode AUDIT_KEY_MIN_BYTES} UTF-8 bytes.
+ *
+ * @param key - The candidate
+ * @returns `true` when the key is long enough
+ */
+export function isUsableAuditKey(key: string): boolean {
+  return new TextEncoder().encode(key).byteLength >= AUDIT_KEY_MIN_BYTES;
+}
+
+/** The ONE refusal message for a key that fails {@linkcode isUsableAuditKey}. */
+export const AUDIT_KEY_MESSAGE = `at least ${AUDIT_KEY_MIN_BYTES} bytes`;
+
+/**
+ * `TEAMS_INVITE_TTL` — how long an invitation token is valid;
+ * `TEAMS_PUBLIC_URL` — the origin the mailed accept link points at; and
+ * `TEAMS_AUDIT_KEY` — the HMAC key the audit trail is stamped with (≥ 32
+ * bytes). The audit plugin's integrity check refuses an unset or short key
+ * while `createApp()` composes the plugins — before any config validation
+ * runs; this section keeps the key documented and validated for config
+ * readers.
  */
 export const TEAMS_CONFIG = defineConfigSection({
   prefix: 'TEAMS_',
-  keys: ['INVITE_TTL', 'PUBLIC_URL'],
+  keys: ['INVITE_TTL', 'PUBLIC_URL', 'AUDIT_KEY'],
   schema: z.object({
     INVITE_TTL: z
       .string()
@@ -97,6 +119,7 @@ export const TEAMS_CONFIG = defineConfigSection({
         message: 'must be an http(s) origin such as https://teams.example.com, with no path',
       })
       .default('http://localhost:3000'),
+    AUDIT_KEY: z.string().refine(isUsableAuditKey, { message: AUDIT_KEY_MESSAGE }),
   }),
 });
 

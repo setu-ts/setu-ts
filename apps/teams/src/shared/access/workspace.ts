@@ -45,8 +45,8 @@
  */
 import type { IDatabaseService, IUnitOfWork } from '@setu-ts/database-plugin';
 import { conflict, notFound } from '@setu-ts/exceptions';
-import { WORKSPACES_ENTITY } from '../entities.ts';
-import type { Workspace } from '../entities.ts';
+import { WORKSPACES_ENTITY } from '../../modules/entities.ts';
+import type { Workspace } from '../../modules/entities.ts';
 
 /** The version snapshot a decision was made against. */
 export interface OwnerChangeFence {

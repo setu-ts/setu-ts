@@ -17,6 +17,7 @@ process.env['JWT_SECRET'] = 'dev-only-teams-jwt-secret-0123456789abcdef';
 process.env['SIGNING_SECRET'] = 'dev-only-teams-signing-secret-fedcba9876543210';
 process.env['TEAMS_INVITE_TTL'] = '48h';
 process.env['TEAMS_PUBLIC_URL'] = 'http://localhost:3000';
+process.env['TEAMS_AUDIT_KEY'] = 'dev-only-teams-audit-key-0123456789abcdef';
 
 /** The tenant the smoke drives. */
 const TENANT = 'acme';

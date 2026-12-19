@@ -7,6 +7,7 @@
  * @module
  */
 import type { Constructor } from '@setu-ts/common';
+import { AccessModule } from '../shared/access/access.module.ts';
 import { WorkspacesModule } from './workspaces/workspaces.module.ts';
 import { MembersModule } from './members/members.module.ts';
 import { InvitationsModule } from './invitations/invitations.module.ts';
@@ -16,6 +17,7 @@ import { AuditModule } from './audit/audit.module.ts';
 
 /** Every module class of the example, for `DecoratorPlugin({ modules })`. */
 export const MODULES: readonly Constructor[] = [
+  AccessModule,
   WorkspacesModule,
   MembersModule,
   InvitationsModule,

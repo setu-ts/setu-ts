@@ -15,24 +15,29 @@
  *   for an edit, the NEW definition AND the CURRENT one (the same rule as a
  *   member's role change: an editor who could not hold the role must not be
  *   able to strip it either) — not only the added permissions.
- * - The writes run inside the owner fence (`../access/workspace.ts`): the
+ * - The writes run inside the owner fence (`shared/access/workspace.ts`): the
  *   version is read on entry, and the fence re-reads the actor's grant and
  *   the role's rows through the unit of work, so a concurrent edit, delete
  *   or demotion refuses instead of committing past the checks.
  *
+ * Every refusal — the escalation check, the in-fence authority check, a
+ * stale-state conflict — writes ONE `result: 'failure'` audit entry as its
+ * own write (`refusalRecorder`), then throws as before.
+ *
  * @module
  */
 import { CAPABILITIES } from '@setu-ts/common';
-import type { IRequestContext, IRuntimeServices } from '@setu-ts/common';
+import type { IAuditLogger, ILogger, IRuntimeServices, IRequestContext } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
 import { badRequest, conflict, forbidden, notFound } from '@setu-ts/exceptions';
 import { Inject, Injectable } from '@setu-ts/decorator-plugin';
-import type { EscalationService } from '../access/escalation.ts';
-import { ESCALATION_SERVICE } from '../access/escalation.ts';
-import type { GrantsService } from '../access/grants.ts';
-import { GRANTS_SERVICE } from '../access/grants.ts';
-import type { OwnerFenceService } from '../access/workspace.ts';
-import { OWNER_FENCE_SERVICE } from '../access/workspace.ts';
+import type { EscalationService } from '../../shared/access/escalation.ts';
+import { ESCALATION_SERVICE } from '../../shared/access/escalation.ts';
+import type { GrantsService } from '../../shared/access/grants.ts';
+import { GRANTS_SERVICE } from '../../shared/access/grants.ts';
+import type { OwnerFenceService } from '../../shared/access/workspace.ts';
+import { OWNER_FENCE_SERVICE } from '../../shared/access/workspace.ts';
+import { refusalRecorder, recordIfRefusal } from '../../shared/access/refusals.ts';
 import {
   CATALOGUE_ROLE_NAMES,
   TEAMS_PERMISSIONS,
@@ -56,11 +61,9 @@ export const ROLES_SERVICE = 'roles-service';
 
 /**
  * Validates a permissions list for a custom role definition: no duplicates,
- * each one in the catalogue (a custom role bundles catalogue permissions
- * only — a permission outside the catalogue would be dropped by the scoped
- * RBAC evaluator and grant nothing). The 1-to-50 bound is the request
- * schema's (`UpsertRoleBody`): validation refuses at the boundary, before a
- * service runs.
+ * each one in the catalogue. The 1-to-50 bound is the request schema's
+ * (`UpsertRoleBody`): validation refuses at the boundary, before a service
+ * runs.
  *
  * @param permissions - The candidate list
  * @returns Never; throws 400 when the list is not usable
@@ -115,12 +118,14 @@ function catalogueResponses(): RoleResponse[] {
 
 /**
  * The custom-role definition, assignment and revocation checks, all under
- * the escalation rule.
+ * the escalation rule, the owner fence and refusal recording.
  */
 @Injectable({ token: ROLES_SERVICE })
 @Inject(
   CAPABILITIES.DATABASE,
   CAPABILITIES.RUNTIME,
+  CAPABILITIES.AUDIT,
+  CAPABILITIES.LOGGER,
   ESCALATION_SERVICE,
   GRANTS_SERVICE,
   OWNER_FENCE_SERVICE,
@@ -129,13 +134,17 @@ export class RolesService {
   /**
    * @param db - The database service
    * @param runtime - The runtime facilities (clock and ids)
+   * @param audit - The audit logger (refusal entries)
+   * @param logger - The application logger (the failure-to-record warning)
    * @param escalation - The escalation check on every definition
-   * @param grants - The grant row helpers (the actor-grant fence re-check)
+   * @param grants - The grant row helpers (the fence's unit-of-work grant read)
    * @param fence - The owner fence every definition write commits inside
    */
   constructor(
     private readonly db: IDatabaseService,
     private readonly runtime: IRuntimeServices,
+    private readonly audit: IAuditLogger,
+    private readonly logger: ILogger,
     private readonly escalation: EscalationService,
     private readonly grants: GrantsService,
     private readonly fence: OwnerFenceService,
@@ -198,49 +207,68 @@ export class RolesService {
     const userId = ctx.request.user?.id;
     if (userId === undefined) throw forbidden('You are not signed in.');
     const fence = await this.fence.beginOwnerChange(this.db, tenantId);
+    const refuse = refusalRecorder(
+      this.audit,
+      this.logger,
+      this.runtime,
+      tenantId,
+      userId,
+      'role-create',
+    );
+
     assertValidRoleName(name);
     assertValidPermissions(body.permissions);
-    await this.escalation.assertCanGrant(ctx, tenantId, body.permissions);
+    try {
+      await this.escalation.assertCanGrant(ctx, tenantId, body.permissions);
+    } catch (error) {
+      await recordIfRefusal(refuse, error, 'escalation', name);
+      throw error;
+    }
 
     const existing = await this.#readCustomRole(tenantId, name);
     if (existing.length > 0) {
       throw conflict(`This workspace already defines a role named '${name}'.`);
     }
-    await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
-      // The DECISIVE authority check, from the rows: the `can()` check above
-      // answered from the guard's pre-request snapshot, so a demotion of the
-      // ACTOR in the guard-to-fence window refuses here.
-      await this.escalation.assertActorStillAuthorised(
-        this.db,
-        this.grants,
-        unitOfWork,
-        tenantId,
-        userId,
-        {
-          permissions: body.permissions,
-          ownerOnly: false,
-        },
-      );
-      // Re-check inside the fence: a concurrent definition of the same name
-      // commits first, and this one refuses instead of doubling rows.
-      const current = await unitOfWork
-        .getRepository<TenantRole>(TENANT_ROLES_ENTITY)
-        .findAll({ where: { scopeType: 'tenant', scopeId: tenantId, role: name } });
-      if (current.length > 0) {
-        throw conflict(`This workspace already defines a role named '${name}'.`);
-      }
-      const now = this.runtime.now();
-      for (const permission of body.permissions) {
-        await unitOfWork.getRepository<TenantRole>(TENANT_ROLES_ENTITY).create({
-          id: scopedRowId(tenantId, this.runtime.uuid()),
-          scopeType: 'tenant',
-          scopeId: tenantId,
-          role: name,
-          permission,
-          createdAt: now,
-        });
-      }
-    });
+    try {
+      await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
+        // The DECISIVE authority check, from the rows: the `can()` check above
+        // answered from the guard's pre-request snapshot, so a demotion of the
+        // ACTOR in the guard-to-fence window refuses here.
+        await this.escalation.assertActorStillAuthorised(
+          this.db,
+          this.grants,
+          unitOfWork,
+          tenantId,
+          userId,
+          {
+            permissions: body.permissions,
+            ownerOnly: false,
+          },
+        );
+        // Re-check inside the fence: a concurrent definition of the same name
+        // commits first, and this one refuses instead of doubling rows.
+        const current = await unitOfWork
+          .getRepository<TenantRole>(TENANT_ROLES_ENTITY)
+          .findAll({ where: { scopeType: 'tenant', scopeId: tenantId, role: name } });
+        if (current.length > 0) {
+          throw conflict(`This workspace already defines a role named '${name}'.`);
+        }
+        const now = this.runtime.now();
+        for (const permission of body.permissions) {
+          await unitOfWork.getRepository<TenantRole>(TENANT_ROLES_ENTITY).create({
+            id: scopedRowId(tenantId, this.runtime.uuid()),
+            scopeType: 'tenant',
+            scopeId: tenantId,
+            role: name,
+            permission,
+            createdAt: now,
+          });
+        }
+      });
+    } catch (error) {
+      await recordIfRefusal(refuse, error);
+      throw error;
+    }
     return {
       name,
       permissions: [...body.permissions].sort((a, b) => (a < b ? -1 : 1)),
@@ -251,11 +279,11 @@ export class RolesService {
   /**
    * Replaces a custom role's permissions. The escalation check runs on every
    * permission of the NEW definition AND of the CURRENT one — the same rule
-   * as a member's role change: an editor who could not hold the role
-   * must not be able to strip it either. Nothing is written when any
-   * permission is missing. Catalogue roles are not editable (400) and an
-   * unknown name is a 404. The write runs inside the owner fence, where the
-   * actor's grant and the current definition are re-read.
+   * as a member's role change: an editor who could not hold the role must
+   * not be able to strip it either. Nothing is written when any permission
+   * is missing. Catalogue roles are not editable (400) and an unknown name
+   * is a 404. The write runs inside the owner fence, where the actor's grant
+   * and the current definition are re-read.
    *
    * @param ctx - The request context (the acting principal)
    * @param tenantId - The workspace
@@ -277,6 +305,15 @@ export class RolesService {
     const userId = ctx.request.user?.id;
     if (userId === undefined) throw forbidden('You are not signed in.');
     const fence = await this.fence.beginOwnerChange(this.db, tenantId);
+    const refuse = refusalRecorder(
+      this.audit,
+      this.logger,
+      this.runtime,
+      tenantId,
+      userId,
+      'role-edit',
+    );
+
     if (isCatalogueRole(name)) {
       throw badRequest('The built-in roles are fixed; define a custom role instead.');
     }
@@ -285,61 +322,71 @@ export class RolesService {
     if (existing.length === 0)
       throw notFound(`No role named '${name}' is defined in this workspace.`);
     const currentDefinition = existing.map((row) => row.permission);
-    // The current half: stripping a permission from a definition is the
-    // same act as moving a member OFF it — the editor must hold what they
-    // take away, exactly as `changeMemberRole` requires it of the member's
-    // current role.
-    await this.escalation.assertCanGrant(ctx, tenantId, body.permissions);
-    await this.escalation.assertCanGrant(ctx, tenantId, currentDefinition);
+    // The current half: stripping a permission from a definition is the same
+    // act as moving a member OFF it — the editor must hold what they take
+    // away, exactly as `changeMemberRole` requires it of the member's current
+    // role.
+    try {
+      await this.escalation.assertCanGrant(ctx, tenantId, body.permissions);
+      await this.escalation.assertCanGrant(ctx, tenantId, currentDefinition);
+    } catch (error) {
+      await recordIfRefusal(refuse, error, 'escalation', name);
+      throw error;
+    }
 
-    await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
-      // The current definition again, through the unit of work: the check
-      // was answered against the set read outside.
-      const current = await unitOfWork
-        .getRepository<TenantRole>(TENANT_ROLES_ENTITY)
-        .findAll({ where: { scopeType: 'tenant', scopeId: tenantId, role: name } });
-      if (current.length === 0) {
-        throw notFound(`No role named '${name}' is defined in this workspace.`);
-      }
-      if (
-        !this.escalation.samePermissions(
-          current.map((row) => row.permission),
-          currentDefinition,
-        )
-      ) {
-        throw conflict(`The role '${name}' changed while the operation was running; try again.`);
-      }
-      // The DECISIVE authority check, from the rows: the `can()` checks above
-      // answered from the guard's pre-request snapshot, so a demotion of the
-      // ACTOR in the guard-to-fence window refuses here. The requirement is
-      // the OLD and the NEW definition — stripping is granting in reverse.
-      await this.escalation.assertActorStillAuthorised(
-        this.db,
-        this.grants,
-        unitOfWork,
-        tenantId,
-        userId,
-        {
-          permissions: [...body.permissions, ...currentDefinition],
-          ownerOnly: false,
-        },
-      );
-      const roles = unitOfWork.getRepository<TenantRole>(TENANT_ROLES_ENTITY);
-      for (const row of current) {
-        await roles.delete(row.id);
-      }
-      const now = this.runtime.now();
-      for (const permission of body.permissions) {
-        await roles.create({
-          id: scopedRowId(tenantId, this.runtime.uuid()),
-          scopeType: 'tenant',
-          scopeId: tenantId,
-          role: name,
-          permission,
-          createdAt: now,
-        });
-      }
-    });
+    try {
+      await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
+        // The current definition again, through the unit of work: the D4
+        // check was answered against the set read outside.
+        const current = await unitOfWork
+          .getRepository<TenantRole>(TENANT_ROLES_ENTITY)
+          .findAll({ where: { scopeType: 'tenant', scopeId: tenantId, role: name } });
+        if (current.length === 0) {
+          throw notFound(`No role named '${name}' is defined in this workspace.`);
+        }
+        if (
+          !this.escalation.samePermissions(
+            current.map((row) => row.permission),
+            currentDefinition,
+          )
+        ) {
+          throw conflict(`The role '${name}' changed while the operation was running; try again.`);
+        }
+        // The DECISIVE authority check, from the rows: the `can()` checks above
+        // answered from the guard's pre-request snapshot, so a demotion of the
+        // ACTOR in the guard-to-fence window refuses here. The requirement is
+        // the OLD and the NEW definition — stripping is granting in reverse.
+        await this.escalation.assertActorStillAuthorised(
+          this.db,
+          this.grants,
+          unitOfWork,
+          tenantId,
+          userId,
+          {
+            permissions: [...body.permissions, ...currentDefinition],
+            ownerOnly: false,
+          },
+        );
+        const roles = unitOfWork.getRepository<TenantRole>(TENANT_ROLES_ENTITY);
+        for (const row of current) {
+          await roles.delete(row.id);
+        }
+        const now = this.runtime.now();
+        for (const permission of body.permissions) {
+          await roles.create({
+            id: scopedRowId(tenantId, this.runtime.uuid()),
+            scopeType: 'tenant',
+            scopeId: tenantId,
+            role: name,
+            permission,
+            createdAt: now,
+          });
+        }
+      });
+    } catch (error) {
+      await recordIfRefusal(refuse, error);
+      throw error;
+    }
     return {
       name,
       permissions: [...body.permissions].sort((a, b) => (a < b ? -1 : 1)),
@@ -366,6 +413,15 @@ export class RolesService {
     const userId = ctx.request.user?.id;
     if (userId === undefined) throw forbidden('You are not signed in.');
     const fence = await this.fence.beginOwnerChange(this.db, tenantId);
+    const refuse = refusalRecorder(
+      this.audit,
+      this.logger,
+      this.runtime,
+      tenantId,
+      userId,
+      'role-delete',
+    );
+
     if (isCatalogueRole(name)) {
       throw badRequest('The built-in roles are fixed and cannot be deleted.');
     }
@@ -373,49 +429,54 @@ export class RolesService {
     if (existing.length === 0)
       throw notFound(`No role named '${name}' is defined in this workspace.`);
 
-    await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
-      // The DECISIVE authority check, from the rows: the guard's
-      // `roles:manage` answer is a pre-request snapshot.
-      await this.escalation.assertActorStillAuthorised(
-        this.db,
-        this.grants,
-        unitOfWork,
-        tenantId,
-        userId,
-        {
-          permissions: ['roles:manage'],
-          ownerOnly: false,
-        },
-      );
-      // Re-check inside the fence: a concurrent assign (an accept), a
-      // concurrent invite, or a concurrent edit changes what the outside
-      // checks saw.
-      const current = await unitOfWork
-        .getRepository<TenantRole>(TENANT_ROLES_ENTITY)
-        .findAll({ where: { scopeType: 'tenant', scopeId: tenantId, role: name } });
-      if (current.length === 0) {
-        throw notFound(`No role named '${name}' is defined in this workspace.`);
-      }
-      const assigned = await unitOfWork
-        .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
-        .findAll({ where: { scopeType: 'tenant', scopeId: tenantId, role: name } });
-      if (assigned.length > 0) {
-        throw conflict(
-          `'${name}' is still assigned to ${assigned.length} member(s); unassign it first.`,
+    try {
+      await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
+        // The DECISIVE authority check, from the rows: the guard's
+        // `roles:manage` answer is a pre-request snapshot.
+        await this.escalation.assertActorStillAuthorised(
+          this.db,
+          this.grants,
+          unitOfWork,
+          tenantId,
+          userId,
+          {
+            permissions: ['roles:manage'],
+            ownerOnly: false,
+          },
         );
-      }
-      const pending = await unitOfWork
-        .getRepository<Invitation>(INVITATIONS_ENTITY)
-        .findAll({ where: { tenantId, role: name, status: 'pending' } });
-      if (pending.length > 0) {
-        throw conflict(
-          `'${name}' is named by ${pending.length} pending invitation(s); revoke them first.`,
-        );
-      }
-      const roles = unitOfWork.getRepository<TenantRole>(TENANT_ROLES_ENTITY);
-      for (const row of current) {
-        await roles.delete(row.id);
-      }
-    });
+        // Re-check inside the fence: a concurrent assign (an accept), a
+        // concurrent invite, or a concurrent edit changes what the outside
+        // checks saw.
+        const current = await unitOfWork
+          .getRepository<TenantRole>(TENANT_ROLES_ENTITY)
+          .findAll({ where: { scopeType: 'tenant', scopeId: tenantId, role: name } });
+        if (current.length === 0) {
+          throw notFound(`No role named '${name}' is defined in this workspace.`);
+        }
+        const assigned = await unitOfWork
+          .getRepository<RoleGrant>(ROLE_GRANTS_ENTITY)
+          .findAll({ where: { scopeType: 'tenant', scopeId: tenantId, role: name } });
+        if (assigned.length > 0) {
+          throw conflict(
+            `'${name}' is still assigned to ${assigned.length} member(s); unassign it first.`,
+          );
+        }
+        const pending = await unitOfWork
+          .getRepository<Invitation>(INVITATIONS_ENTITY)
+          .findAll({ where: { tenantId, role: name, status: 'pending' } });
+        if (pending.length > 0) {
+          throw conflict(
+            `'${name}' is named by ${pending.length} pending invitation(s); revoke them first.`,
+          );
+        }
+        const roles = unitOfWork.getRepository<TenantRole>(TENANT_ROLES_ENTITY);
+        for (const row of current) {
+          await roles.delete(row.id);
+        }
+      });
+    } catch (error) {
+      await recordIfRefusal(refuse, error);
+      throw error;
+    }
   }
 }

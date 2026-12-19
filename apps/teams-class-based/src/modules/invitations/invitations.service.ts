@@ -12,23 +12,27 @@
  * verifies twice. The framework's signed values are not single-use on their
  * own; this module is what makes them so.
  *
- * The writes run inside the owner fence (`../access/workspace.ts`): the
+ * The writes run inside the owner fence (`shared/access/workspace.ts`): the
  * version is read on entry, the `can()` checks run before the fence against
  * the captured actor grant, and the fence re-reads — through the unit of
- * work — the actor's grant, the invited role's definition, the email's
- * membership and the pending rows, so a concurrent removal of the inviter,
- * role edit or accept cannot commit past a decision made on stale rows.
+ * work — the actor's grant and what it still grants
+ * (`assertActorStillAuthorised`: the guard's grants are a pre-request
+ * snapshot), the invited role's definition, the email's membership and the
+ * pending rows. Every refusal writes ONE `result: 'failure'` audit entry as
+ * its own write (`refusalRecorder`), then throws as before.
  *
  * The token never appears in an API response or a problem detail. Its ONE
  * log appearance is the delivery itself: this example runs the `'log'` mail
- * provider (which prints the envelope only), so the service logs the mailed
+ * provider (which prints the envelope only), so `main.ts` logs the mailed
  * link as the letter's body — nothing else ever logs the token.
  *
  * @module
  */
 import { CAPABILITIES } from '@setu-ts/common';
 import type {
+  IAuditLogger,
   IConfig,
+  ILogger,
   IMailer,
   IRequestContext,
   ISignedValues,
@@ -38,12 +42,13 @@ import type { IDatabaseService } from '@setu-ts/database-plugin';
 import { getConfigSection } from '@setu-ts/config-plugin';
 import { HttpError, badRequest, conflict, forbidden, notFound } from '@setu-ts/exceptions';
 import { Inject, Injectable } from '@setu-ts/decorator-plugin';
-import type { EscalationService } from '../access/escalation.ts';
-import { ESCALATION_SERVICE } from '../access/escalation.ts';
-import type { GrantsService } from '../access/grants.ts';
-import { GRANTS_SERVICE } from '../access/grants.ts';
-import type { OwnerFenceService } from '../access/workspace.ts';
-import { OWNER_FENCE_SERVICE } from '../access/workspace.ts';
+import type { EscalationService } from '../../shared/access/escalation.ts';
+import { ESCALATION_SERVICE } from '../../shared/access/escalation.ts';
+import type { GrantsService } from '../../shared/access/grants.ts';
+import { GRANTS_SERVICE } from '../../shared/access/grants.ts';
+import type { OwnerFenceService } from '../../shared/access/workspace.ts';
+import { OWNER_FENCE_SERVICE } from '../../shared/access/workspace.ts';
+import { refusalRecorder, recordIfRefusal } from '../../shared/access/refusals.ts';
 import { inviteLink, parseTtlMs, TEAMS_CONFIG } from '../config.ts';
 import { INVITATIONS_ENTITY, ROLE_GRANTS_ENTITY, scopedRowId, USERS_ENTITY } from '../entities.ts';
 import type { Invitation, InvitationStatus, RoleGrant, User } from '../entities.ts';
@@ -142,6 +147,8 @@ function invitationTokenProblem(reason: 'malformed' | 'invalid' | 'expired'): ne
   CAPABILITIES.SIGNED_VALUES,
   CAPABILITIES.MAIL,
   CAPABILITIES.CONFIG,
+  CAPABILITIES.AUDIT,
+  CAPABILITIES.LOGGER,
   ESCALATION_SERVICE,
   GRANTS_SERVICE,
   OWNER_FENCE_SERVICE,
@@ -153,6 +160,8 @@ export class InvitationsService {
    * @param signedValues - The signed-values service the tokens are signed under
    * @param mailer - The mailer the accept link is sent through
    * @param config - The configuration reader (`TEAMS_*` settings)
+   * @param audit - The audit logger (refusal entries)
+   * @param logger - The application logger (the failure-to-record warning)
    * @param escalation - The escalation and owner checks
    * @param grants - The grant row helpers (membership and role checks in the fence)
    * @param fence - The owner fence the acceptance commits inside
@@ -163,6 +172,8 @@ export class InvitationsService {
     private readonly signedValues: ISignedValues,
     private readonly mailer: IMailer,
     private readonly config: IConfig,
+    private readonly audit: IAuditLogger,
+    private readonly logger: ILogger,
     private readonly escalation: EscalationService,
     private readonly grants: GrantsService,
     private readonly fence: OwnerFenceService,
@@ -227,13 +238,13 @@ export class InvitationsService {
    * The escalation check runs on the invited role's permissions and the
    * owner rule on `owner` — both before the fence, against the inviter's
    * captured grant. The fence commit re-reads, through the unit of work: the
-   * inviter's grant (a concurrent removal or demotion refuses — the `can()`
-   * checks were answered against it), the invited role's definition (a
-   * concurrent edit or delete refuses), the email's membership and the
-   * pending rows, and then creates the row. The token is signed bound to the
-   * row's `id:status` and mailed as a link carrying the workspace id; it is
-   * never returned. A signing or mailing failure revokes the row, so nothing
-   * is left pending.
+   * inviter's authority (a concurrent removal or demotion refuses — the
+   * `can()` checks were answered against a pre-request snapshot), the
+   * invited role's definition (a concurrent edit or delete refuses), the
+   * email's membership and the pending rows, and then creates the row. The
+   * token is signed bound to the row's `id:status` and mailed as a link
+   * carrying the workspace id; it is never returned. A signing or mailing
+   * failure revokes the row, so nothing is left pending.
    *
    * @param ctx - The request context (the acting principal, the inviter)
    * @param tenantId - The workspace to invite into
@@ -258,70 +269,92 @@ export class InvitationsService {
     if (invitedBy === undefined) throw forbidden('You are not signed in.');
 
     const fence = await this.fence.beginOwnerChange(this.db, tenantId);
+    const refuse = refusalRecorder(
+      this.audit,
+      this.logger,
+      this.runtime,
+      tenantId,
+      invitedBy,
+      'invite',
+    );
 
     const permissions = await this.escalation.rolePermissions(this.db, tenantId, body.role);
     if (permissions === undefined) throw badRequest(`Unknown role '${body.role}'.`);
-    await this.escalation.assertCanGrant(ctx, tenantId, permissions);
-    if (body.role === 'owner') await this.escalation.assertOwner(ctx, tenantId);
+    try {
+      await this.escalation.assertCanGrant(ctx, tenantId, permissions);
+    } catch (error) {
+      await recordIfRefusal(refuse, error, 'escalation', body.role);
+      throw error;
+    }
+    if (body.role === 'owner') {
+      try {
+        await this.escalation.assertOwner(ctx, tenantId);
+      } catch (error) {
+        await recordIfRefusal(refuse, error, 'owner-rule', 'owner');
+        throw error;
+      }
+    }
 
-    const row = await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
-      // The checks above were answered against this grant: a concurrent
-      // removal or demotion of the inviter refuses instead of leaving a
-      // pending invitation behind a member who can no longer stand behind
-      // it.
-      // The invited role's definition again, through the unit of work: a
-      // concurrent edit or delete refuses instead of inviting with a set
-      // that was never approved.
-      await this.escalation.assertRolePermissionsUnchanged(
-        this.db,
-        unitOfWork,
-        tenantId,
-        body.role,
-        permissions,
-      );
-      // The DECISIVE authority check, from the rows: the `can()` checks above
-      // answered from the guard's pre-request snapshot, so a demotion or
-      // removal of the INVITER in the guard-to-fence window refuses here
-      // instead of minting an invitation the inviter can no longer stand
-      // behind.
-      await this.escalation.assertActorStillAuthorised(
-        this.db,
-        this.grants,
-        unitOfWork,
-        tenantId,
-        invitedBy,
-        {
+    let row: Invitation;
+    try {
+      row = await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
+        // The invited role's definition again, through the unit of work: a
+        // concurrent edit or delete refuses instead of inviting with a set
+        // that was never approved.
+        await this.escalation.assertRolePermissionsUnchanged(
+          this.db,
+          unitOfWork,
+          tenantId,
+          body.role,
           permissions,
-          ownerOnly: body.role === 'owner',
-        },
-      );
-      const users = unitOfWork.getRepository<User>(USERS_ENTITY);
-      const invitations = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
-      // Refuse when the email already belongs to a member of this workspace.
-      const matches = await users.findAll({ where: { email } });
-      for (const user of matches) {
-        if ((await this.grants.findGrantIn(unitOfWork, tenantId, user.id)) !== null) {
-          throw conflict('That email is already a member of this workspace.');
+        );
+        // The DECISIVE authority check, from the rows: the `can()` checks above
+        // answered from the guard's pre-request snapshot, so a demotion or
+        // removal of the INVITER in the guard-to-fence window refuses here
+        // instead of minting an invitation the inviter can no longer stand
+        // behind.
+        await this.escalation.assertActorStillAuthorised(
+          this.db,
+          this.grants,
+          unitOfWork,
+          tenantId,
+          invitedBy,
+          {
+            permissions,
+            ownerOnly: body.role === 'owner',
+          },
+        );
+        const users = unitOfWork.getRepository<User>(USERS_ENTITY);
+        const invitations = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
+        // Refuse when the email already belongs to a member of this workspace.
+        const matches = await users.findAll({ where: { email } });
+        for (const user of matches) {
+          if ((await this.grants.findGrantIn(unitOfWork, tenantId, user.id)) !== null) {
+            throw conflict('That email is already a member of this workspace.');
+          }
         }
-      }
-      const pending = await invitations.findAll({
-        where: { tenantId, email, status: REDEEMABLE_STATUS },
+        const pending = await invitations.findAll({
+          where: { tenantId, email, status: REDEEMABLE_STATUS },
+        });
+        if (pending.length > 0) {
+          throw conflict('A pending invitation for that email already exists.');
+        }
+        const now = this.runtime.now();
+        return await invitations.create({
+          id: scopedRowId(tenantId, this.runtime.uuid()),
+          tenantId,
+          email,
+          role: body.role,
+          status: REDEEMABLE_STATUS,
+          invitedBy,
+          expiresAt: now + parseTtlMs(INVITE_TTL),
+          createdAt: now,
+        });
       });
-      if (pending.length > 0) {
-        throw conflict('A pending invitation for that email already exists.');
-      }
-      const now = this.runtime.now();
-      return await invitations.create({
-        id: scopedRowId(tenantId, this.runtime.uuid()),
-        tenantId,
-        email,
-        role: body.role,
-        status: REDEEMABLE_STATUS,
-        invitedBy,
-        expiresAt: now + parseTtlMs(INVITE_TTL),
-        createdAt: now,
-      });
-    });
+    } catch (error) {
+      await recordIfRefusal(refuse, error);
+      throw error;
+    }
 
     await this.#signAndMail(row, tenantId, PUBLIC_URL, INVITE_TTL);
     return toInvitationResponse(row);
@@ -343,17 +376,18 @@ export class InvitationsService {
   /**
    * Revokes a pending invitation, so its mailed link stops verifying (the
    * status changes the token's binding). Only a pending invitation can be
-   * revoked. Runs inside the owner fence: the actor's grant (the
-   * `members:invite` check was answered against it) and the invitation's
-   * current state are re-read through the unit of work, so a concurrent
-   * accept or revoke refuses instead of writing past the winner.
+   * revoked. Runs inside the owner fence: the actor's authority (the
+   * guard's `members:invite` answer is a pre-request snapshot) and the
+   * invitation's current state are re-read through the unit of work, so a
+   * concurrent accept or revoke refuses instead of writing past the winner.
    *
    * @param ctx - The request context (the acting principal)
    * @param tenantId - The workspace
    * @param invitationId - The invitation to revoke
    * @throws {HttpError} 404 when the invitation is not this workspace's
-   * @throws {HttpError} 409 when it is not pending, the actor's access
-   *   changed concurrently, or a concurrent change resolved it first
+   * @throws {HttpError} 403 when the actor's access changed concurrently
+   * @throws {HttpError} 409 when it is not pending, or a concurrent change
+   *   resolved it first
    */
   async revokeInvitation(
     ctx: IRequestContext,
@@ -363,31 +397,44 @@ export class InvitationsService {
     const userId = ctx.request.user?.id;
     if (userId === undefined) throw forbidden('You are not signed in.');
     const fence = await this.fence.beginOwnerChange(this.db, tenantId);
+    const refuse = refusalRecorder(
+      this.audit,
+      this.logger,
+      this.runtime,
+      tenantId,
+      userId,
+      'revoke',
+    );
 
-    await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
-      // The DECISIVE authority check, from the rows: the guard's
-      // `members:invite` answer is a pre-request snapshot.
-      await this.escalation.assertActorStillAuthorised(
-        this.db,
-        this.grants,
-        unitOfWork,
-        tenantId,
-        userId,
-        {
-          permissions: ['members:invite'],
-          ownerOnly: false,
-        },
-      );
-      const invitations = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
-      const current = await invitations.findById(invitationId);
-      if (current === null || current.tenantId !== tenantId) {
-        throw notFound('No such invitation.');
-      }
-      if (current.status !== REDEEMABLE_STATUS) {
-        throw conflict('Only a pending invitation can be revoked.');
-      }
-      await invitations.update(invitationId, { status: 'revoked' });
-    });
+    try {
+      await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
+        // The DECISIVE authority check, from the rows: the guard's
+        // `members:invite` answer is a pre-request snapshot.
+        await this.escalation.assertActorStillAuthorised(
+          this.db,
+          this.grants,
+          unitOfWork,
+          tenantId,
+          userId,
+          {
+            permissions: ['members:invite'],
+            ownerOnly: false,
+          },
+        );
+        const invitations = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
+        const current = await invitations.findById(invitationId);
+        if (current === null || current.tenantId !== tenantId) {
+          throw notFound('No such invitation.');
+        }
+        if (current.status !== REDEEMABLE_STATUS) {
+          throw conflict('Only a pending invitation can be revoked.');
+        }
+        await invitations.update(invitationId, { status: 'revoked' });
+      });
+    } catch (error) {
+      await recordIfRefusal(refuse, error);
+      throw error;
+    }
   }
 
   /**
@@ -411,10 +458,10 @@ export class InvitationsService {
    * 4. in ONE owner-fence transaction, where the state the write depends on
    *    is re-read through the unit of work: the invitation still pending (a
    *    concurrent or replayed accept → `409`), the caller not ALREADY a
-   *    member (a member holds exactly one grant, so two concurrent accepts
-   *    cannot write two → `409`), and the invited role
-   *    still existing (a role deleted between the check and the write →
-   *    `409`); then mark the invitation accepted and create the `RoleGrant`.
+   *    member (two invitations accepted concurrently must not write two
+   *    grants → `409`), and the invited role still existing (a role deleted
+   *    between the check and the write → `409`); then mark the invitation
+   *    accepted and create the `RoleGrant`.
    *
    * @param ctx - The request context (the accepting principal)
    * @param tenantId - The workspace the request resolved
@@ -437,6 +484,14 @@ export class InvitationsService {
     if (userId === undefined) throw forbidden('You are not signed in.');
 
     const fence = await this.fence.beginOwnerChange(this.db, tenantId);
+    const refuse = refusalRecorder(
+      this.audit,
+      this.logger,
+      this.runtime,
+      tenantId,
+      userId,
+      'accept',
+    );
     const invitations = this.db.getRepository<Invitation>(INVITATIONS_ENTITY);
     const row = await invitations.findById(body.invitationId);
     if (row === null || row.tenantId !== tenantId) throw invitationTokenProblem('invalid');
@@ -452,45 +507,51 @@ export class InvitationsService {
       throw invitationTokenProblem('invalid');
     }
 
-    // The invitee is whoever owns the invited address: the signed-in
+    // The invitee is whoever owns the invited address (D2): the signed-in
     // user's stored email must equal it.
     const user = await this.db.getRepository<User>(USERS_ENTITY).findById(userId);
     if (user === null || user.email.toLowerCase() !== row.email) {
+      await refuse('email-mismatch', row.role);
       throw forbidden('Only the invited email address can accept this invitation.');
     }
 
     const role = row.role;
-    await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
-      // Everything the write depends on is re-read INSIDE the fence, through
-      // the unit of work: a concurrent accept of the same invitation (or a
-      // concurrent revoke) resolves it first, a concurrent accept of a
-      // DIFFERENT invitation for the same email has written the member's one
-      // grant, and a concurrent role deletion has removed the invited role.
-      // The loser refuses instead of writing past any of them.
-      const rows = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
-      const current = await rows.findById(row.id);
-      if (current === null || current.status !== REDEEMABLE_STATUS) {
-        throw conflict('The invitation was already handled.');
-      }
-      if ((await this.grants.findGrantIn(unitOfWork, tenantId, user.id)) !== null) {
-        throw conflict('You are already a member of this workspace.');
-      }
-      if (
-        (await this.escalation.rolePermissions(this.db, tenantId, role, unitOfWork)) === undefined
-      ) {
-        throw conflict('The invited role no longer exists.');
-      }
-      await rows.update(row.id, { status: 'accepted' });
-      await unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY).create({
-        id: scopedRowId(tenantId, this.runtime.uuid()),
-        subject: user.id,
-        role,
-        scopeType: 'tenant',
-        scopeId: tenantId,
-        createdAt: this.runtime.now(),
+    try {
+      await this.fence.commitOwnerChange(this.db, fence, async (unitOfWork) => {
+        // Everything the write depends on is re-read INSIDE the fence, through
+        // the unit of work: a concurrent accept of the same invitation (or a
+        // concurrent revoke) resolves it first, a concurrent accept of a
+        // DIFFERENT invitation for the same email has written the member's one
+        // grant, and a concurrent role deletion has removed the invited role.
+        // The loser refuses instead of writing past any of them.
+        const rows = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
+        const current = await rows.findById(row.id);
+        if (current === null || current.status !== REDEEMABLE_STATUS) {
+          throw conflict('The invitation was already handled.');
+        }
+        if ((await this.grants.findGrantIn(unitOfWork, tenantId, user.id)) !== null) {
+          throw conflict('You are already a member of this workspace.');
+        }
+        if (
+          (await this.escalation.rolePermissions(this.db, tenantId, role, unitOfWork)) === undefined
+        ) {
+          throw conflict('The invited role no longer exists.');
+        }
+        await rows.update(row.id, { status: 'accepted' });
+        await unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY).create({
+          id: scopedRowId(tenantId, this.runtime.uuid()),
+          subject: user.id,
+          role,
+          scopeType: 'tenant',
+          scopeId: tenantId,
+          createdAt: this.runtime.now(),
+        });
+        return undefined;
       });
-      return undefined;
-    });
+    } catch (error) {
+      await recordIfRefusal(refuse, error);
+      throw error;
+    }
     const accepted = await invitations.findById(row.id);
     if (accepted === null) throw conflict('The invitation was already handled.');
     return toInvitationResponse(accepted);

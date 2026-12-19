@@ -598,13 +598,13 @@ pnpm --dir apps/teams run smoke
 
 **Read, in order:**
 
-- [`escalation.ts`](../apps/teams/src/modules/access/escalation.ts) — the escalation check
+- [`escalation.ts`](../apps/teams/src/shared/access/escalation.ts) — the escalation check
   (`assertCanGrant`) and the owner role check (`assertOwner`), on invite, role change, removal and
   custom-role create/edit.
 - [`invitations.service.ts`](../apps/teams/src/modules/invitations/invitations.service.ts) — the
   single-use token binding, the invited-email check, and the fence-guarded acceptance.
-- [`workspace.ts`](../apps/teams/src/modules/access/workspace.ts) — the owner fence: the version
-  read on entry, every decisive fact re-read at commit, and why it is not a conditional update.
+- [`workspace.ts`](../apps/teams/src/shared/access/workspace.ts) — the owner fence: the version read
+  on entry, every decisive fact re-read at commit, and why it is not a conditional update.
 - [`members.service.ts`](../apps/teams/src/modules/members/members.service.ts) — role change,
   removal, leave; the last-owner rule and the revocation of invitations the member sent.
 - [`roles.service.ts`](../apps/teams/src/modules/roles/roles.service.ts) — custom roles: the name
@@ -637,10 +637,10 @@ pnpm --dir apps/teams-class-based run smoke
 
 - [`members.controller.ts`](../apps/teams-class-based/src/modules/members/members.controller.ts) —
   the decorated form of the same guarded routes.
-- [`escalation.ts`](../apps/teams-class-based/src/modules/access/escalation.ts) — the escalation and
+- [`escalation.ts`](../apps/teams-class-based/src/shared/access/escalation.ts) — the escalation and
   owner checks as an `@Injectable` service.
-- [`workspace.ts`](../apps/teams-class-based/src/modules/access/workspace.ts) — the same owner
-  fence, injected as `OwnerFenceService`.
+- [`workspace.ts`](../apps/teams-class-based/src/shared/access/workspace.ts) — the same owner fence,
+  injected as `OwnerFenceService`.
 
 ### multi-tenant
 

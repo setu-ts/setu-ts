@@ -14,9 +14,10 @@ import {
   startApp,
   TENANT,
 } from './support/app.ts';
-import type { Harness } from './support/app.ts';
+import type { CallResponse, Harness } from './support/app.ts';
 import { CAPABILITIES } from '@setu-ts/common';
 import { AUDIT_TABLE } from '../src/modules/entities.ts';
+import { failNextTransactionCall, gateNextWorkspaceRead } from './support/app.ts';
 
 describe('the audit trail', () => {
   let box: Harness;
@@ -224,5 +225,508 @@ describe('the audit trail', () => {
       entries.every((entry) => String(entry['resourceId']).startsWith(`${TENANT}:`)),
       true,
     );
+  });
+});
+
+describe('attribution, refusal entries and signing', () => {
+  let box: Harness;
+  let ownerToken: string;
+  let adminToken: string;
+
+  before(async () => {
+    box = await startApp();
+    await seedUser(box, 'owner-1', 'owner@acme.test');
+    ownerToken = await signIn(box, 'owner-1');
+    const created = await call(box, 'POST', '/workspaces', {
+      headers: bearer(ownerToken),
+      body: { id: TENANT, name: 'Acme' },
+    });
+    assert.equal(created.statusCode, 201);
+    await seedUser(box, 'admin-1', 'admin@acme.test');
+    const invited = await invite(box, ownerToken, 'admin@acme.test', 'admin');
+    assert.equal(invited.statusCode, 201);
+    adminToken = await signIn(box, 'admin-1');
+    const parts = lastInvitedLinkParts(box);
+    const accepted = await call(box, 'POST', '/invitations/accept', {
+      tenant: TENANT,
+      headers: bearer(adminToken),
+      body: { invitationId: parts.invitationId, token: parts.token },
+    });
+    assert.equal(accepted.statusCode, 200);
+  });
+
+  after(async () => {
+    await box.app.stop();
+  });
+
+  /** The trail's raw rows (typed loosely — the audit table is plugin-owned). */
+  function rawRows(): Promise<Record<string, unknown>[]> {
+    return box.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).findAll();
+  }
+
+  it('attributes every recorded row to the acting principal', async () => {
+    const rows = await rawRows();
+    const grantCreates = rows.filter(
+      (row) => row['resource'] === 'RoleGrant' && row['action'] === 'create',
+    );
+    const subjects = new Set(grantCreates.map((row) => row['user_id']));
+    assert.equal(subjects.has('owner-1'), true);
+    assert.equal(subjects.has('admin-1'), true);
+    // change role (RoleGrant update by owner-1)
+    const changed = await call(box, 'PATCH', '/members/admin-1', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { role: 'member' },
+    });
+    assert.equal(changed.statusCode, 200);
+    const updates = (await rawRows()).filter(
+      (row) => row['resource'] === 'RoleGrant' && row['action'] === 'update',
+    );
+    assert.equal(
+      updates.every((row) => row['user_id'] === 'owner-1'),
+      true,
+    );
+  });
+
+  it('leaves no data-change row for a write the fence rolled back', async () => {
+    // A second owner exists, so the actor's own demotion inside their
+    // change-role window is allowed — and the fence's row-decided authority
+    // check then refuses the stale change (403) and rolls it back. No
+    // RoleGrant data-change row may survive the rollback.
+    const promoted = await call(box, 'PATCH', '/members/admin-1', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { role: 'owner' },
+    });
+    assert.equal(promoted.statusCode, 200);
+
+    const before = await rawRows();
+    gateNextWorkspaceRead(box, async () => {
+      const demoted = await call(box, 'PATCH', '/members/owner-1', {
+        tenant: TENANT,
+        headers: bearer(adminToken),
+        body: { role: 'viewer' },
+      });
+      assert.equal(demoted.statusCode, 200);
+    });
+    const changed = await call(box, 'PATCH', '/members/admin-1', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { role: 'member' },
+    });
+    assert.equal(changed.statusCode, 403);
+    const after = await rawRows();
+    // The parked write targeted admin-1's grant: no recorded row may carry
+    // it (the demotion's own row targets owner-1's grant — a real write).
+    const grants = await box.db
+      .getRepository<Record<string, unknown>>('RoleGrant')
+      .findAll({ where: { subject: 'admin-1', scopeId: TENANT } });
+    const adminGrantId = String(grants[0]?.['id']);
+    const forAdminGrant = after.filter((row) => row['resource_id'] === adminGrantId);
+    assert.equal(
+      forAdminGrant.length,
+      before.filter((row) => row['resource_id'] === adminGrantId).length,
+    );
+  });
+
+  it('records a refusal entry with the actor, reason and role', async () => {
+    // admin-1 (owner) brings admin-2 in as an admin, whose escalation attempt
+    // (granting `owner`, which carries `billing:manage`) refuses.
+    await seedUser(box, 'admin-2', 'admin-two@acme.test');
+    const invited = await invite(box, adminToken, 'admin-two@acme.test', 'admin');
+    assert.equal(invited.statusCode, 201);
+    const adminTwoToken = await signIn(box, 'admin-2');
+    const parts = lastInvitedLinkParts(box);
+    const accepted = await call(box, 'POST', '/invitations/accept', {
+      tenant: TENANT,
+      headers: bearer(adminTwoToken),
+      body: { invitationId: parts.invitationId, token: parts.token },
+    });
+    assert.equal(accepted.statusCode, 200);
+
+    await seedUser(box, 'refused-1', 'refused@acme.test');
+    const beforeRefusals = (await rawRows()).filter(
+      (row) => row['result'] === 'failure' && row['user_id'] === 'admin-2',
+    ).length;
+    const refused = await invite(box, adminTwoToken, 'refused@acme.test', 'owner');
+    assert.equal(refused.statusCode, 403);
+    const rows = await rawRows();
+    const refusals = rows.filter(
+      (row) => row['result'] === 'failure' && row['user_id'] === 'admin-2',
+    );
+    // EXACTLY one new failure entry for the refused attempt — no more.
+    assert.equal(refusals.length, beforeRefusals + 1);
+    const metadata = JSON.parse(String(refusals.at(-1)?.['metadata']));
+    assert.equal(metadata['workspace'], TENANT);
+    assert.equal(metadata['reason'], 'escalation');
+    assert.equal(metadata['role'], 'owner');
+    const invitations = await box.db
+      .getRepository<Record<string, unknown>>('Invitation')
+      .findAll({ where: { tenantId: TENANT, email: 'refused@acme.test' } });
+    assert.equal(invitations.length, 0);
+  });
+
+  it('attributes custom-role writes, removals and leaves to their actors', async () => {
+    // Custom role create/edit/delete by admin-1 (owner): TenantRole rows.
+    const created = await call(box, 'POST', '/roles/auditor', {
+      tenant: TENANT,
+      headers: bearer(adminToken),
+      body: { permissions: ['projects:read', 'projects:write'] },
+    });
+    assert.equal(created.statusCode, 201);
+    const edited = await call(box, 'PUT', '/roles/auditor', {
+      tenant: TENANT,
+      headers: bearer(adminToken),
+      body: { permissions: ['projects:read'] },
+    });
+    assert.equal(edited.statusCode, 200);
+    const deleted = await call(box, 'DELETE', '/roles/auditor', {
+      tenant: TENANT,
+      headers: bearer(adminToken),
+    });
+    assert.equal(deleted.statusCode, 204);
+    const rows = await rawRows();
+    const roleRows = rows.filter((row) => row['resource'] === 'TenantRole');
+    assert.equal(roleRows.length > 0, true);
+    assert.equal(
+      roleRows.every((row) => row['user_id'] === 'admin-1'),
+      true,
+    );
+
+    // A member leaves: their grant's delete row carries THEIR subject.
+    await seedUser(box, 'leave-1', 'leave@acme.test');
+    const leaveInvited = await invite(box, adminToken, 'leave@acme.test', 'member');
+    assert.equal(leaveInvited.statusCode, 201);
+    const leaveToken = await signIn(box, 'leave-1');
+    const leaveParts = lastInvitedLinkParts(box);
+    const leaveAccepted = await call(box, 'POST', '/invitations/accept', {
+      tenant: TENANT,
+      headers: bearer(leaveToken),
+      body: { invitationId: leaveParts.invitationId, token: leaveParts.token },
+    });
+    assert.equal(leaveAccepted.statusCode, 200);
+    const left = await call(box, 'POST', '/members/me/leave', {
+      tenant: TENANT,
+      headers: bearer(leaveToken),
+    });
+    assert.equal(left.statusCode, 200);
+    const afterLeave = await rawRows();
+    const leaveDeletes = afterLeave.filter(
+      (row) =>
+        row['resource'] === 'RoleGrant' &&
+        row['action'] === 'delete' &&
+        row['user_id'] === 'leave-1',
+    );
+    assert.equal(leaveDeletes.length, 1);
+
+    // A member is removed: the delete row carries the REMOVER's subject.
+    await seedUser(box, 'removed-1', 'removed@acme.test');
+    const removedInvited = await invite(box, adminToken, 'removed@acme.test', 'member');
+    assert.equal(removedInvited.statusCode, 201);
+    const removedToken = await signIn(box, 'removed-1');
+    const removedParts = lastInvitedLinkParts(box);
+    const removedAccepted = await call(box, 'POST', '/invitations/accept', {
+      tenant: TENANT,
+      headers: bearer(removedToken),
+      body: { invitationId: removedParts.invitationId, token: removedParts.token },
+    });
+    assert.equal(removedAccepted.statusCode, 200);
+    const removed = await call(box, 'DELETE', '/members/removed-1', {
+      tenant: TENANT,
+      headers: bearer(adminToken),
+    });
+    assert.equal(removed.statusCode, 204);
+    const afterRemove = await rawRows();
+    const removeDeletes = afterRemove.filter(
+      (row) =>
+        row['resource'] === 'RoleGrant' &&
+        row['action'] === 'delete' &&
+        row['user_id'] === 'admin-1' &&
+        String(row['resource_id']).startsWith(`${TENANT}:`),
+    );
+    assert.equal(removeDeletes.length >= 1, true);
+
+    // The bootstrap: the workspace creator's own grant is attributed too.
+    const creates = rows.filter(
+      (row) => row['resource'] === 'RoleGrant' && row['action'] === 'create',
+    );
+    const bootstraps = creates.filter((row) => row['user_id'] === 'owner-1');
+    assert.equal(bootstraps.length >= 1, true);
+  });
+
+  it('two interleaved invitations by different actors each carry their own userId', async () => {
+    await seedUser(box, 'conc-1', 'conc-one@acme.test');
+    await seedUser(box, 'conc-2', 'conc-two@acme.test');
+    const otherToken = await signIn(box, 'admin-2');
+    // Both requests are in flight at once, deterministically: admin-1's
+    // fence is parked at its version read while admin-2's invite runs to
+    // completion INSIDE that window, so both writes interleave and the
+    // attribution hook must keep the two request contexts apart.
+    let secondResponse: CallResponse | undefined;
+    gateNextWorkspaceRead(box, async () => {
+      secondResponse = await call(box, 'POST', '/invitations', {
+        tenant: TENANT,
+        headers: bearer(otherToken),
+        body: { email: 'conc-two@acme.test', role: 'member' },
+      });
+    });
+    const firstResponse = await call(box, 'POST', '/invitations', {
+      tenant: TENANT,
+      headers: bearer(adminToken),
+      body: { email: 'conc-one@acme.test', role: 'member' },
+    });
+    assert.equal(firstResponse.statusCode, 201);
+    assert.equal(secondResponse?.statusCode, 201);
+    const rows = await rawRows();
+    const invites = rows.filter(
+      (row) =>
+        row['resource'] === 'Invitation' &&
+        row['action'] === 'create' &&
+        String(row['after']).includes('conc-'),
+    );
+    const byEmail = new Map(
+      invites.map((row) => {
+        const after = JSON.parse(String(row['after']));
+        return [String(after['email']), row['user_id']];
+      }),
+    );
+    assert.equal(byEmail.get('conc-one@acme.test'), 'admin-1');
+    assert.equal(byEmail.get('conc-two@acme.test'), 'admin-2');
+  });
+});
+
+describe('a failure that is not a refusal leaves no entry', () => {
+  let box: Harness;
+  let ownerToken: string;
+
+  before(async () => {
+    box = await startApp();
+    await seedUser(box, 'owner-1', 'owner@acme.test');
+    ownerToken = await signIn(box, 'owner-1');
+    const created = await call(box, 'POST', '/workspaces', {
+      headers: bearer(ownerToken),
+      body: { id: TENANT, name: 'Acme' },
+    });
+    assert.equal(created.statusCode, 201);
+    await seedUser(box, 'admin-1', 'admin@acme.test');
+    const invited = await invite(box, ownerToken, 'admin@acme.test', 'member');
+    assert.equal(invited.statusCode, 201);
+    const adminToken = await signIn(box, 'admin-1');
+    const parts = lastInvitedLinkParts(box);
+    const accepted = await call(box, 'POST', '/invitations/accept', {
+      tenant: TENANT,
+      headers: bearer(adminToken),
+      body: { invitationId: parts.invitationId, token: parts.token },
+    });
+    assert.equal(accepted.statusCode, 200);
+  });
+
+  after(async () => {
+    await box.app.stop();
+  });
+
+  it('answers 500 and leaves NO failure row when the write itself fails', async () => {
+    // The next in-transaction `RoleGrant.update` rejects with a plain
+    // `Error('boom')` — a database outage or a bug, not a refusal. The
+    // change-role fence rolls back and the error propagates as 500; the
+    // trail gains NO `result: 'failure'` row, because nothing was refused.
+    const before = (
+      await box.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).findAll()
+    ).filter((row) => row['result'] === 'failure').length;
+    failNextTransactionCall(box, 'RoleGrant', 'update');
+    const changed = await call(box, 'PATCH', '/members/admin-1', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { role: 'viewer' },
+    });
+    assert.equal(changed.statusCode, 500);
+    const after = (
+      await box.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).findAll()
+    ).filter((row) => row['result'] === 'failure').length;
+    assert.equal(after, before);
+  });
+});
+
+describe('the last-owner refusal is recorded', () => {
+  let box: Harness;
+  let ownerToken: string;
+
+  before(async () => {
+    box = await startApp();
+    await seedUser(box, 'owner-1', 'owner@acme.test');
+    ownerToken = await signIn(box, 'owner-1');
+    const created = await call(box, 'POST', '/workspaces', {
+      headers: bearer(ownerToken),
+      body: { id: TENANT, name: 'Acme' },
+    });
+    assert.equal(created.statusCode, 201);
+  });
+
+  after(async () => {
+    await box.app.stop();
+  });
+
+  /** The trail's failure rows, newest last. */
+  function failureRows(): Promise<Record<string, unknown>[]> {
+    return box.db
+      .getRepository<Record<string, unknown>>(AUDIT_TABLE)
+      .findAll()
+      .then((rows) => rows.filter((row) => row['result'] === 'failure'));
+  }
+
+  it('records a refusal entry for an invitation the fence refuses', async () => {
+    // A second pending invitation to the same address is refused inside the
+    // invite fence (409): the refusal entry is written outside the rolled-back
+    // unit of work, attributed to the inviter, under the 'invite' action.
+    await seedUser(box, 'dup-1', 'dup@acme.test');
+    const first = await invite(box, ownerToken, 'dup@acme.test', 'member');
+    assert.equal(first.statusCode, 201);
+    const failures = async (): Promise<Record<string, unknown>[]> =>
+      (await failureRows()).filter(
+        (row) => row['action'] === 'invite' && row['user_id'] === 'owner-1',
+      );
+    const before = (await failures()).length;
+    const second = await invite(box, ownerToken, 'dup@acme.test', 'member');
+    assert.equal(second.statusCode, 409);
+    const after = await failures();
+    assert.equal(after.length, before + 1);
+    const metadata = JSON.parse(String(after.at(-1)?.['metadata']));
+    assert.equal(metadata['workspace'], TENANT);
+  });
+
+  it('the sole owner leaving answers 409 and leaves exactly one refusal entry', async () => {
+    const before = await failureRows();
+    const left = await call(box, 'POST', '/members/me/leave', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+    });
+    assert.equal(left.statusCode, 409);
+    const after = await failureRows();
+    assert.equal(after.length, before.length + 1);
+    const entry = after.at(-1);
+    assert.equal(entry?.['user_id'], 'owner-1');
+    const metadata = JSON.parse(String(entry?.['metadata']));
+    assert.equal(metadata['reason'], 'last-owner');
+    assert.equal(metadata['workspace'], TENANT);
+  });
+
+  it('the sole owner demoting themselves answers 409 and leaves exactly one refusal entry', async () => {
+    const before = await failureRows();
+    const demoted = await call(box, 'PATCH', '/members/owner-1', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { role: 'viewer' },
+    });
+    assert.equal(demoted.statusCode, 409);
+    const after = await failureRows();
+    assert.equal(after.length, before.length + 1);
+    const entry = after.at(-1);
+    assert.equal(entry?.['user_id'], 'owner-1');
+    const metadata = JSON.parse(String(entry?.['metadata']));
+    assert.equal(metadata['reason'], 'last-owner');
+    assert.equal(metadata['workspace'], TENANT);
+  });
+});
+
+describe('a refusal-write failure still answers the original refusal', () => {
+  it('answers 403 when the audit sink is down', async () => {
+    // The audit logger is overridden with one whose `log` rejects; the
+    // refusal recorder swallows the failure (warn) and the ORIGINAL 403
+    // reaches the caller unchanged.
+    const { overrideCapability, createTestApp } = await import('@setu-ts/testing');
+    const { createApp } = await import('../setu.config.ts');
+    const app = await createTestApp({
+      app: createApp(),
+      overrides: [
+        overrideCapability(CAPABILITIES.AUDIT, {
+          log: () => Promise.reject(new Error('audit sink down')),
+        }),
+      ],
+    });
+    try {
+      const db = app.services.get(CAPABILITIES.DATABASE);
+      const box = { app, db, mails: [] } as unknown as Harness;
+      await seedUser(box, 'owner-1', 'owner@acme.test');
+      const ownerToken = await signIn(box, 'owner-1');
+      const created = await call(box, 'POST', '/workspaces', {
+        headers: bearer(ownerToken),
+        body: { id: TENANT, name: 'Acme' },
+      });
+      assert.equal(created.statusCode, 201);
+      await seedUser(box, 'admin-1', 'admin@acme.test');
+      const adminToken = await signIn(box, 'admin-1');
+      const invited = await call(box, 'POST', '/invitations', {
+        tenant: TENANT,
+        headers: bearer(adminToken),
+        body: { email: 'x@acme.test', role: 'owner' },
+      });
+      assert.equal(invited.statusCode, 403);
+      const invitations = await db
+        .getRepository<Record<string, unknown>>('Invitation')
+        .findAll({ where: { tenantId: TENANT, email: 'x@acme.test' } });
+      assert.equal(invitations.length, 0);
+    } finally {
+      await app.stop();
+    }
+  });
+});
+
+describe('the trail is signed and detects an edited row', () => {
+  let box: Harness;
+  let ownerToken: string;
+  const KEYS = { 'teams-audit-v1': 'dev-only-teams-audit-key-0123456789abcdef' };
+
+  before(async () => {
+    box = await startApp();
+    await seedUser(box, 'owner-1', 'owner@acme.test');
+    ownerToken = await signIn(box, 'owner-1');
+    const created = await call(box, 'POST', '/workspaces', {
+      headers: bearer(ownerToken),
+      body: { id: TENANT, name: 'Acme' },
+    });
+    assert.equal(created.statusCode, 201);
+    await seedUser(box, 'admin-1', 'admin@acme.test');
+    const invited = await invite(box, ownerToken, 'admin@acme.test', 'admin');
+    assert.equal(invited.statusCode, 201);
+    const adminToken = await signIn(box, 'admin-1');
+    const parts = lastInvitedLinkParts(box);
+    const accepted = await call(box, 'POST', '/invitations/accept', {
+      tenant: TENANT,
+      headers: bearer(adminToken),
+      body: { invitationId: parts.invitationId, token: parts.token },
+    });
+    assert.equal(accepted.statusCode, 200);
+  });
+
+  after(async () => {
+    await box.app.stop();
+  });
+
+  it('verifies the read-back trail — and reports mac-mismatch for an edited row', async () => {
+    const { verifyAuditEntries } = await import('@setu-ts/audit-plugin');
+    const rows = await box.db.getRepository<Record<string, unknown>>(AUDIT_TABLE).findAll();
+    const entries = rows.map((row) => ({
+      id: String(row['id']),
+      timestamp: Number(row['timestamp']),
+      action: String(row['action']),
+      resource: String(row['resource']),
+      resourceId: row['resource_id'] === null ? undefined : String(row['resource_id']),
+      userId: row['user_id'] === null ? undefined : String(row['user_id']),
+      result: 'success',
+      before: row['before'] === null ? undefined : JSON.parse(String(row['before'])),
+      after: row['after'] === null ? undefined : JSON.parse(String(row['after'])),
+      metadata: row['metadata'] === null ? undefined : JSON.parse(String(row['metadata'])),
+      integrity: JSON.parse(String(row['integrity'])),
+    })) as unknown as Parameters<typeof verifyAuditEntries>[0];
+    const verdict = await verifyAuditEntries(entries, KEYS);
+    assert.equal(verdict.valid, true);
+    const edited = entries.map((entry, at) =>
+      at === 0 ? { ...entry, after: { forged: true } } : entry,
+    );
+    const tampered = await verifyAuditEntries(edited, KEYS);
+    assert.equal(tampered.valid, false);
+    assert.equal(tampered.failures.length, 1);
+    assert.equal(tampered.failures[0]?.reason, 'mac-mismatch');
+    assert.equal(tampered.failures[0]?.id, entries[0]?.id);
   });
 });

@@ -9,8 +9,8 @@
  * @module
  */
 import type { IDatabaseService, IUnitOfWork } from '@setu-ts/database-plugin';
-import { ROLE_GRANTS_ENTITY, INVITATIONS_ENTITY, SCOPE_TYPE } from '../entities.ts';
-import type { Invitation, RoleGrant } from '../entities.ts';
+import { ROLE_GRANTS_ENTITY, INVITATIONS_ENTITY, SCOPE_TYPE } from '../../modules/entities.ts';
+import type { Invitation, RoleGrant } from '../../modules/entities.ts';
 
 /**
  * Finds a member's grant in one workspace, or `null` when they hold none.

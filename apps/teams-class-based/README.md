@@ -24,26 +24,27 @@ and `DecoratorPlugin({ modules })`:
   default, so a revoked grant stops working on the next request.
 - `MailPlugin({ provider: 'log' })` — the invitation link is mailed as text. Tests and the smoke
   pass an interceptor through `createApp(options)` to capture the link without a mailbox.
-- `AuditPlugin({ storage: 'database', record: { dataChanges: …, before: true } })` — every write to
-  a grant, a custom-role row or an invitation is recorded with its before state, inside the write's
-  own transaction; `GET /audit` (owner-only) reads the trail back. The scan is per workspace: every
-  watched row's id carries its workspace prefix, so the view scans the most recent 1 000 rows of
-  THIS workspace's watched entities and shows at most 200, newest first — the most recent changes of
-  this workspace only, and another workspace's writes never enter the scan; the trail itself keeps
-  everything. The `[workspace:, workspace;)` id window relies on code-point ordering, so on a real
-  database the column carrying the ids MUST use a binary collation (`COLLATE "C"` in PostgreSQL, a
-  `_bin` collation in MySQL) — a locale collation would make the range empty (nothing leaks either
-  way; the rows are also filtered to the workspace after the scan).
-- `DiPlugin()` + `DecoratorPlugin({ modules })` — the DI container the decorated classes construct
-  through, and the registration of every `@Controller`/`@Injectable` under `src/modules/`.
-
-The decorators are TC39 standard decorators (no `experimentalDecorators`): `@Controller`,
-`@Get`/`@Post`/`@Put`/`@Patch`/`@Delete`, `@ValidateBody`/`@ValidateParams`,
-`@Params(Body(), Ctx())`/`@Params(Param('id'), Ctx())`, `@Injectable`/`@Inject`, `@HttpCode`,
-`@ApiResponse` (which carries the same enforced response schema `../teams` passes as
-`schema.response`), and the guards — `@UseGuards(requireAuth())` plus `@ScopedPermissions([...])` /
-`@ScopedRoles(['owner'])`, the class form of `requireScopedPermission` / `requireScopedRole` (`401`
-without a principal, `403` without the permission).
+- `AuditPlugin({ storage: 'database', record: { dataChanges: …, before: true, attribute }, integrity: { keys } })`
+  — every write to a grant, a custom-role row or an invitation is recorded with its before state,
+  inside the write's own transaction, **attributed to its actor** (`attribute` — the signed-in
+  principal plus `metadata.workspace`/`requestId`; the framework records no `userId` on its own, so
+  this is an application choice). Refused operations (escalation, owner rules, the fence's
+  authority/stale-state refusals, an address-mismatched accept) each write ONE `result: 'failure'`
+  entry **as its own write** (`src/shared/access/refusals.ts`), so a rolled-back change still leaves
+  the refusal; a failure to write it never changes the response, and a failure that is NOT a refusal
+  — a database outage, a bug — propagates unchanged and leaves no entry. Every entry is HMAC-stamped
+  with `TEAMS_AUDIT_KEY` (≥ 32 bytes — the audit plugin refuses an unset or short key while
+  `createApp()` composes, before any config validation); `verifyAuditEntries` detects edited or
+  forged rows — not deleted ones (append-only storage for that). `GET /audit` (owner-only) reads the
+  trail back. The scan is per workspace: every watched row's id carries its workspace prefix, so the
+  view scans the most recent 1 000 rows of THIS workspace's watched entities and shows at most 200,
+  newest first — the most recent changes of this workspace only, and another workspace's writes
+  never enter the scan; the trail itself keeps everything. The `[workspace:, workspace;)` id window
+  relies on code-point ordering, so on a real database the column carrying the ids MUST use a binary
+  collation (`COLLATE "C"` in PostgreSQL, a `_bin` collation in MySQL) — a locale collation would
+  make the range empty (nothing leaks either way; the rows are also filtered to the workspace after
+  the scan). All of the audit behaviour — attribution fields, refusal recording, the signing key —
+  lives in application files you own and can change.
 
 ## The rules, and where they live
 
@@ -54,20 +55,20 @@ The rules are the SAME as `../teams` (its README has the full table); here they 
 | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------ |
 | Membership is a `RoleGrant` row; the scoped RBAC grant source reads the same rows the members routes list                                                                                                                                                                                                                                                                                                                                                                                                                                    | `src/modules/entities.ts`                        |
 | `owner`, `admin`, `member`, `viewer`, and the permission catalogue — no `*`                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | `src/modules/catalogue.ts`                       |
-| Nobody grants a role whose permissions they do not hold (`EscalationService.assertCanGrant`), on invite, role change, remove, and custom-role create/edit — the edit checks the CURRENT definition as well as the new one (stripping is granting in reverse); a grant whose role no longer exists is removable without it (nothing left to cover, `members:manage` is the whole requirement)                                                                                                                                                 | `src/modules/access/escalation.ts`               |
-| Only an owner invites as owner, grants owner, demotes or removes an owner (`EscalationService.assertOwner` — a role check, not a permission check)                                                                                                                                                                                                                                                                                                                                                                                           | `src/modules/access/escalation.ts`               |
+| Nobody grants a role whose permissions they do not hold (`EscalationService.assertCanGrant`), on invite, role change, remove, and custom-role create/edit — the edit checks the CURRENT definition as well as the new one (stripping is granting in reverse); a grant whose role no longer exists is removable without it (nothing left to cover, `members:manage` is the whole requirement)                                                                                                                                                 | `src/shared/access/escalation.ts`                |
+| Only an owner invites as owner, grants owner, demotes or removes an owner (`EscalationService.assertOwner` — a role check, not a permission check)                                                                                                                                                                                                                                                                                                                                                                                           | `src/shared/access/escalation.ts`                |
 | The last owner cannot leave, be removed or be demoted (`409`); several owners are allowed — transfer is promote-then-leave                                                                                                                                                                                                                                                                                                                                                                                                                   | `src/modules/members/members.service.ts`         |
-| Every write to a grant, an invitation or a custom-role row commits inside the owner fence (`OwnerFenceService`): the workspace `version` is read ON ENTRY (`beginOwnerChange`, before the decision reads), the `can()` checks run against the captured actor grant, and the fence re-reads every fact the decision rests on — the actor's grant and what it still grants (the authority is re-decided from the rows, `403`), the target's grant and role, both role definitions, the owner count, the pending rows — refusing when any moved | `src/modules/access/workspace.ts`                |
+| Every write to a grant, an invitation or a custom-role row commits inside the owner fence (`OwnerFenceService`): the workspace `version` is read ON ENTRY (`beginOwnerChange`, before the decision reads), the `can()` checks run against the captured actor grant, and the fence re-reads every fact the decision rests on — the actor's grant and what it still grants (the authority is re-decided from the rows, `403`), the target's grant and role, both role definitions, the owner count, the pending rows — refusing when any moved | `src/shared/access/workspace.ts`                 |
 | An invitation token is signed bound to `<id>:<status>`; accepting or revoking moves the status, so the same link never verifies twice. Expired → `410`, invalid → `400` — with named problem types and no token text in a body or log                                                                                                                                                                                                                                                                                                        | `src/modules/invitations/invitations.service.ts` |
 | Only the invited email address can accept an invitation (`403` otherwise); the membership, role-exists and pending checks re-run inside the fence transaction, so concurrent accepts write one grant (`409`)                                                                                                                                                                                                                                                                                                                                 | `src/modules/invitations/invitations.service.ts` |
 | An invite whose inviter is removed or demoted mid-flight refuses with `403`: the fence re-decides the inviter's authority from the rows (the route guard's grants are a snapshot taken earlier in the request), so a member who loses standing leaves no working link behind; a signing or mailing failure revokes the row, so inviting again works                                                                                                                                                                                          | `src/modules/invitations/invitations.service.ts` |
-| Removing or re-rolling a member revokes the pending invitations they sent, in the same transaction (`GrantsService.revokePendingInvitationsSentBy`)                                                                                                                                                                                                                                                                                                                                                                                          | `src/modules/access/grants.ts`                   |
+| Removing or re-rolling a member revokes the pending invitations they sent, in the same transaction (`GrantsService.revokePendingInvitationsSentBy`)                                                                                                                                                                                                                                                                                                                                                                                          | `src/shared/access/grants.ts`                    |
 | A custom role's name matches `^[a-z][a-z0-9-]{0,39}$`, never shadows a catalogue role (the grant resolver would drop it), and carries 1–50 catalogue permissions                                                                                                                                                                                                                                                                                                                                                                             | `src/modules/roles/roles.service.ts`             |
 | A role still assigned, or named by a pending invitation, cannot be deleted (`409`)                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `src/modules/roles/roles.service.ts`             |
 
 ### The owner fence, and `updateWhere`
 
-`src/modules/access/workspace.ts` documents this in full: the memory adapter's transaction data
+`src/shared/access/workspace.ts` documents this in full: the memory adapter's transaction data
 sources do not implement `updateWhere`, and two of its default transactions do not conflict (shared
 slots; the second commit overwrites the first). The fence therefore expresses that conditional
 version bump with the primitives the adapter does provide: the version read by `beginOwnerChange`
@@ -78,12 +79,13 @@ the fence's guarantee does not rest on the version alone.
 
 ## Configuration
 
-| Variable           | Meaning                                                                                                                                                                                                                                      |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `JWT_SECRET`       | The HS256 signing key, at least 32 bytes. AuthPlugin reads it from configuration, then the environment.                                                                                                                                      |
-| `SIGNING_SECRET`   | The signed-values key, at least 32 bytes, different from `JWT_SECRET`.                                                                                                                                                                       |
-| `TEAMS_INVITE_TTL` | How long an invitation token lives (default `48h`): a bare integer number of seconds or a number with an `s`/`m`/`h`/`d` unit, greater than 0 and at most 400 days — the same rule the signed-values service enforces, validated at startup. |
-| `TEAMS_PUBLIC_URL` | The origin invitation links point at (default `http://localhost:3000`).                                                                                                                                                                      |
+| Variable           | Meaning                                                                                                                                                                                                                                                                     |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `JWT_SECRET`       | The HS256 signing key, at least 32 bytes. AuthPlugin reads it from configuration, then the environment.                                                                                                                                                                     |
+| `SIGNING_SECRET`   | The signed-values key, at least 32 bytes, different from `JWT_SECRET`.                                                                                                                                                                                                      |
+| `TEAMS_INVITE_TTL` | How long an invitation token lives (default `48h`): a bare integer number of seconds or a number with an `s`/`m`/`h`/`d` unit, greater than 0 and at most 400 days — the same rule the signed-values service enforces, validated at startup.                                |
+| `TEAMS_PUBLIC_URL` | The origin invitation links point at (default `http://localhost:3000`).                                                                                                                                                                                                     |
+| `TEAMS_AUDIT_KEY`  | The HMAC key the audit trail is stamped with: at least 32 bytes; the audit plugin refuses an unset or short key while `createApp()` composes, before any config validation. A development value ships in `.env.example`; a deployment injects its own and never commits it. |
 
 Development values live in `.env.example` and in the smoke and test setup, which set their own; a
 deployment injects its own.

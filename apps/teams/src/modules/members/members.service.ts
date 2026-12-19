@@ -31,23 +31,30 @@
  * @module
  */
 import { CAPABILITIES } from '@setu-ts/common';
-import type { IRequestContext, IServiceRegistry } from '@setu-ts/common';
+import type {
+  IAuditLogger,
+  ILogger,
+  IRequestContext,
+  IRuntimeServices,
+  IServiceRegistry,
+} from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
-import { badRequest, conflict, forbidden, notFound } from '@setu-ts/exceptions';
+import { HttpError, badRequest, conflict, forbidden, notFound } from '@setu-ts/exceptions';
+import { refusalRecorder, recordIfRefusal } from '../../shared/access/refusals.ts';
 import {
   assertActorStillAuthorised,
   assertCanGrant,
   assertOwner,
   assertRolePermissionsUnchanged,
   rolePermissions,
-} from '../access/escalation.ts';
+} from '../../shared/access/escalation.ts';
 import {
   countOwnersIn,
   findGrant,
   findGrantIn,
   revokePendingInvitationsSentBy,
-} from '../access/grants.ts';
-import { beginOwnerChange, commitOwnerChange } from '../access/workspace.ts';
+} from '../../shared/access/grants.ts';
+import { beginOwnerChange, commitOwnerChange } from '../../shared/access/workspace.ts';
 import { ROLE_GRANTS_ENTITY, USERS_ENTITY } from '../entities.ts';
 import type { RoleGrant, User } from '../entities.ts';
 import type { MemberResponse, UpdateMemberBody } from './members.schemas.ts';
@@ -55,12 +62,18 @@ import type { MemberResponse, UpdateMemberBody } from './members.schemas.ts';
 /** What the members routes read and write. */
 export interface MembersDeps {
   readonly db: IDatabaseService;
+  readonly audit: IAuditLogger;
+  readonly logger: ILogger;
+  readonly runtime: IRuntimeServices;
 }
 
 /** Resolves the members dependencies once, from the service registry. */
 export function membersDeps(services: IServiceRegistry): MembersDeps {
   return {
     db: services.get(CAPABILITIES.DATABASE),
+    audit: services.get<IAuditLogger>(CAPABILITIES.AUDIT),
+    logger: services.get<ILogger>(CAPABILITIES.LOGGER),
+    runtime: services.get(CAPABILITIES.RUNTIME),
   };
 }
 
@@ -144,51 +157,85 @@ export async function changeMemberRole(
   const newPermissions = await rolePermissions(deps.db, tenantId, body.role);
   if (newPermissions === undefined) throw badRequest(`Unknown role '${body.role}'.`);
 
+  const refuse = refusalRecorder(
+    deps.audit,
+    deps.logger,
+    deps.runtime,
+    tenantId,
+    userId,
+    'change-role',
+  );
+
   // The actor must cover the NEW role's permissions and the CURRENT
   // role's — without the latter they could remove a role they could not hold.
-  await assertCanGrant(ctx, tenantId, newPermissions);
-  await assertCanGrant(ctx, tenantId, currentPermissions);
+  try {
+    await assertCanGrant(ctx, tenantId, newPermissions);
+    await assertCanGrant(ctx, tenantId, currentPermissions);
+  } catch (error) {
+    await recordIfRefusal(refuse, error, 'escalation', body.role);
+    throw error;
+  }
 
   const grantsOwner = body.role === 'owner' && grant.role !== 'owner';
   const demotesOwner = grant.role === 'owner' && body.role !== 'owner';
-  if (grantsOwner || demotesOwner) await assertOwner(ctx, tenantId);
+  if (grantsOwner || demotesOwner) {
+    try {
+      await assertOwner(ctx, tenantId);
+    } catch (error) {
+      await recordIfRefusal(refuse, error, 'owner-rule', 'owner');
+      throw error;
+    }
+  }
 
   const role = body.role;
-  return await commitOwnerChange(deps.db, fence, async (unitOfWork) => {
-    const grants = unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY);
-    const current = await findGrantIn(unitOfWork, tenantId, targetUserId);
-    if (current === null || current.id !== grant.id) {
-      throw conflict('The member left the workspace while the operation was running.');
-    }
-    if (current.role !== grant.role) {
-      throw conflict('The member\u2019s role changed while the operation was running; try again.');
-    }
-    // Both definitions again, through the unit of work: the escalation
-    // checks were answered against the sets read outside.
-    await assertRolePermissionsUnchanged(deps.db, unitOfWork, tenantId, role, newPermissions);
-    await assertRolePermissionsUnchanged(
-      deps.db,
-      unitOfWork,
-      tenantId,
-      grant.role,
-      currentPermissions,
-    );
-    // The DECISIVE authority check, from the rows: the `can()` checks above
-    // answered from the guard's pre-request snapshot, so a demotion of the
-    // ACTOR in the guard-to-fence window refuses here.
-    await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, userId, {
-      permissions: [...newPermissions, ...currentPermissions],
-      ownerOnly: grantsOwner || demotesOwner,
+  try {
+    return await commitOwnerChange(deps.db, fence, async (unitOfWork) => {
+      const grants = unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY);
+      const current = await findGrantIn(unitOfWork, tenantId, targetUserId);
+      if (current === null || current.id !== grant.id) {
+        throw conflict('The member left the workspace while the operation was running.');
+      }
+      if (current.role !== grant.role) {
+        throw conflict(
+          'The member\u2019s role changed while the operation was running; try again.',
+        );
+      }
+      // Both definitions again, through the unit of work: the escalation
+      // checks were answered against the sets read outside.
+      await assertRolePermissionsUnchanged(deps.db, unitOfWork, tenantId, role, newPermissions);
+      await assertRolePermissionsUnchanged(
+        deps.db,
+        unitOfWork,
+        tenantId,
+        grant.role,
+        currentPermissions,
+      );
+      // The DECISIVE authority check, from the rows: the `can()` checks above
+      // answered from the guard's pre-request snapshot, so a demotion of the
+      // ACTOR in the guard-to-fence window refuses here.
+      await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, userId, {
+        permissions: [...newPermissions, ...currentPermissions],
+        ownerOnly: grantsOwner || demotesOwner,
+      });
+      if (demotesOwner && (await countOwnersIn(unitOfWork, tenantId)) <= 1) {
+        throw new HttpError(409, 'The last owner of a workspace cannot be demoted.', {
+          refusal: 'last-owner',
+          role: 'owner',
+        });
+      }
+      const updated = await grants.update(grant.id, { role });
+      // A member whose standing changed loses the invitations they sent.
+      await revokePendingInvitationsSentBy(unitOfWork, tenantId, targetUserId);
+      const user = await unitOfWork.getRepository<User>(USERS_ENTITY).findById(updated.subject);
+      return toMemberResponse(updated, user);
     });
-    if (demotesOwner && (await countOwnersIn(unitOfWork, tenantId)) <= 1) {
-      throw conflict('The last owner of a workspace cannot be demoted.');
-    }
-    const updated = await grants.update(grant.id, { role });
-    // A member whose standing changed loses the invitations they sent.
-    await revokePendingInvitationsSentBy(unitOfWork, tenantId, targetUserId);
-    const user = await unitOfWork.getRepository<User>(USERS_ENTITY).findById(updated.subject);
-    return toMemberResponse(updated, user);
-  });
+  } catch (error) {
+    // Stale-state 409s (version moved, rows drifted) and the in-fence
+    // authority 403 carry their refusal in `details.refusal`; each is
+    // recorded here as its own write, outside the rolled-back fence.
+    await recordIfRefusal(refuse, error);
+    throw error;
+  }
 }
 
 /**
@@ -228,43 +275,59 @@ export async function removeMember(
   // Vacuous when the role is gone: nothing of it can be covered, and taking
   // the grant away hands out nothing. `members:manage` (the route guard) is
   // the whole requirement then.
-  if (currentPermissions !== undefined) {
-    await assertCanGrant(ctx, tenantId, currentPermissions);
+  const refuse = refusalRecorder(deps.audit, deps.logger, deps.runtime, tenantId, userId, 'remove');
+  try {
+    if (currentPermissions !== undefined) {
+      await assertCanGrant(ctx, tenantId, currentPermissions);
+    }
+    if (grant.role === 'owner') await assertOwner(ctx, tenantId);
+  } catch (error) {
+    await recordIfRefusal(refuse, error, 'escalation', grant.role);
+    throw error;
   }
-  if (grant.role === 'owner') await assertOwner(ctx, tenantId);
 
-  await commitOwnerChange(deps.db, fence, async (unitOfWork) => {
-    const grants = unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY);
-    const current = await findGrantIn(unitOfWork, tenantId, targetUserId);
-    if (current === null || current.id !== grant.id) {
-      throw conflict('The member left the workspace while the operation was running.');
-    }
-    // The removal decision was made against the captured role: a concurrent
-    // promotion (this member is an owner now) refuses instead of removing.
-    if (current.role !== grant.role) {
-      throw conflict('The member\u2019s role changed while the operation was running; try again.');
-    }
-    await assertRolePermissionsUnchanged(
-      deps.db,
-      unitOfWork,
-      tenantId,
-      grant.role,
-      currentPermissions,
-    );
-    // The DECISIVE authority check, from the rows: the `can()` checks above
-    // answered from the guard's pre-request snapshot, so a demotion of the
-    // ACTOR in the guard-to-fence window refuses here.
-    await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, userId, {
-      permissions: currentPermissions ?? [],
-      ownerOnly: current.role === 'owner',
+  try {
+    await commitOwnerChange(deps.db, fence, async (unitOfWork) => {
+      const grants = unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY);
+      const current = await findGrantIn(unitOfWork, tenantId, targetUserId);
+      if (current === null || current.id !== grant.id) {
+        throw conflict('The member left the workspace while the operation was running.');
+      }
+      // The removal decision was made against the captured role: a concurrent
+      // promotion (this member is an owner now) refuses instead of removing.
+      if (current.role !== grant.role) {
+        throw conflict(
+          'The member\u2019s role changed while the operation was running; try again.',
+        );
+      }
+      await assertRolePermissionsUnchanged(
+        deps.db,
+        unitOfWork,
+        tenantId,
+        grant.role,
+        currentPermissions,
+      );
+      // The DECISIVE authority check, from the rows: the `can()` checks above
+      // answered from the guard's pre-request snapshot, so a demotion of the
+      // ACTOR in the guard-to-fence window refuses here.
+      await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, userId, {
+        permissions: currentPermissions ?? [],
+        ownerOnly: current.role === 'owner',
+      });
+      if (current.role === 'owner' && (await countOwnersIn(unitOfWork, tenantId)) <= 1) {
+        throw new HttpError(409, 'The last owner of a workspace cannot be removed.', {
+          refusal: 'last-owner',
+          role: 'owner',
+        });
+      }
+      await grants.delete(grant.id);
+      // Their sent pending invitations stop being redeemable with them.
+      await revokePendingInvitationsSentBy(unitOfWork, tenantId, targetUserId);
     });
-    if (current.role === 'owner' && (await countOwnersIn(unitOfWork, tenantId)) <= 1) {
-      throw conflict('The last owner of a workspace cannot be removed.');
-    }
-    await grants.delete(grant.id);
-    // Their sent pending invitations stop being redeemable with them.
-    await revokePendingInvitationsSentBy(unitOfWork, tenantId, targetUserId);
-  });
+  } catch (error) {
+    await recordIfRefusal(refuse, error);
+    throw error;
+  }
 }
 
 /**
@@ -292,22 +355,35 @@ export async function leaveWorkspace(
   const fence = await beginOwnerChange(deps.db, tenantId);
   const grant = await findGrant(deps.db, tenantId, userId);
   if (grant === null) throw notFound('You are not a member of this workspace.');
+  const refuse = refusalRecorder(deps.audit, deps.logger, deps.runtime, tenantId, userId, 'leave');
 
-  await commitOwnerChange(deps.db, fence, async (unitOfWork) => {
-    const current = await findGrantIn(unitOfWork, tenantId, userId);
-    if (current === null || current.id !== grant.id) {
-      throw conflict('Your membership changed while the operation was running.');
-    }
-    // The leave decision was made against the captured role: a concurrent
-    // promotion refuses, so promote-then-leave cannot leave zero owners.
-    if (current.role !== grant.role) {
-      throw conflict('Your role changed while the operation was running; try again.');
-    }
-    if (current.role === 'owner' && (await countOwnersIn(unitOfWork, tenantId)) <= 1) {
-      throw conflict('The last owner of a workspace cannot leave; promote another owner first.');
-    }
-    await unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY).delete(grant.id);
-    await revokePendingInvitationsSentBy(unitOfWork, tenantId, userId);
-  });
+  try {
+    await commitOwnerChange(deps.db, fence, async (unitOfWork) => {
+      const current = await findGrantIn(unitOfWork, tenantId, userId);
+      if (current === null || current.id !== grant.id) {
+        throw conflict('Your membership changed while the operation was running.');
+      }
+      // The leave decision was made against the captured role: a concurrent
+      // promotion refuses, so promote-then-leave cannot leave zero owners.
+      if (current.role !== grant.role) {
+        throw conflict('Your role changed while the operation was running; try again.');
+      }
+      if (current.role === 'owner' && (await countOwnersIn(unitOfWork, tenantId)) <= 1) {
+        throw new HttpError(
+          409,
+          'The last owner of a workspace cannot leave; promote another owner first.',
+          {
+            refusal: 'last-owner',
+            role: 'owner',
+          },
+        );
+      }
+      await unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY).delete(grant.id);
+      await revokePendingInvitationsSentBy(unitOfWork, tenantId, userId);
+    });
+  } catch (error) {
+    await recordIfRefusal(refuse, error);
+    throw error;
+  }
   return { left: true };
 }

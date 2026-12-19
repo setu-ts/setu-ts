@@ -93,7 +93,7 @@ export async function assertCanGrant(
 }
 ```
 
-This is condensed from `apps/teams/src/modules/access/escalation.ts`. `context: ctx` is what makes
+This is condensed from `apps/teams/src/shared/access/escalation.ts`. `context: ctx` is what makes
 the check compare the scope against the resolved request tenant. The paths that run it:
 
 - **Invite** (`POST /invitations`) checks the invited role's permissions.
@@ -198,7 +198,7 @@ or demote themselves — each `409`.
 
 The rule two concurrent writes cannot break is the last owner's. Two concurrent demotions of a
 workspace's last two owners must not both commit; the loser must answer `409`, not write on top of a
-decision made against stale rows. The fence is `apps/teams/src/modules/access/workspace.ts`, two
+decision made against stale rows. The fence is `apps/teams/src/shared/access/workspace.ts`, two
 functions around every decision: `beginOwnerChange` reads the workspace's `version` ON ENTRY —
 before any decision read the caller makes — and `commitOwnerChange` opens the transaction with
 `{ isolation: 'serializable' }`, refuses with `409` when the version moved since entry, bumps it,
@@ -240,6 +240,34 @@ carrying the ids MUST use a binary collation — `COLLATE "C"` in PostgreSQL, a 
 MySQL — because a locale collation would order text differently and make the range empty (the view
 would answer `[]`); nothing leaks either way, since the rows are also filtered to the workspace
 after the scan.
+
+The trail carries two kinds of entry, and both are **application choices** this example makes — the
+framework records none of it on its own:
+
+- **Automatic before/after rows.** Each write to a watched entity is recorded inside the write's
+  transaction. `record.dataChanges.attribute` (`apps/teams/src/audit/recording.ts`) attributes each
+  one to its actor: the signed-in principal (`request.request.user?.id`) plus `metadata.workspace`
+  and `requestId`; outside a request the hook returns `{}` and the row carries no actor. The
+  framework itself records no `userId` — whether personal data enters the trail is the application's
+  decision, made here.
+- **Refusal entries.** When the application refuses an operation — the escalation check, an owner
+  rule, the fence's in-fence authority 403 or a stale-state 409, an accept refused for an address
+  mismatch — `refusalRecorder` (`apps/teams/src/shared/access/refusals.ts`) writes ONE
+  `result: 'failure'` entry with the actor, the action and `metadata: { workspace, reason, role? }`,
+  **as its own write**, never inside the rolled-back unit of work (which would destroy the refusal
+  together with the refused change). A failure to write the refusal entry changes nothing about the
+  response: it is logged as a warning naming nothing about the refused operation, and the original
+  error is thrown unchanged. A failure that is NOT a refusal — a database outage, a timeout, a bug
+  inside the write — propagates unchanged and leaves NO entry.
+
+The trail is also **signed**: `integrity: { keys: { … }, current }` on the plugin stamps every entry
+with an HMAC over its canonical JSON, keyed from `TEAMS_AUDIT_KEY` (at least 32 bytes — the audit
+plugin's integrity check refuses an unset or short key while `createApp()` composes the plugins,
+before any config validation runs). `verifyAuditEntries` from the audit plugin re-signs and compares
+a read-back trail, reporting `valid` — or `mac-mismatch` for an edited or forged row. Signing does
+NOT detect **deleted** rows; that needs append-only storage (a log or a table only INSERTs reach).
+All of this — attribution fields, refusal recording, the key — lives in application files the
+developer owns and can change.
 
 ## Changing the rules
 

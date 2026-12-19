@@ -41,11 +41,11 @@ import {
 } from '@setu-ts/common';
 import type { IAuthorizationPolicyService, IRequestContext } from '@setu-ts/common';
 import type { IDatabaseService, IUnitOfWork } from '@setu-ts/database-plugin';
-import { conflict, forbidden } from '@setu-ts/exceptions';
+import { HttpError, conflict, forbidden } from '@setu-ts/exceptions';
 import { Injectable } from '@setu-ts/decorator-plugin';
-import { permissionsOfCatalogueRole } from '../catalogue.ts';
-import { TENANT_ROLES_ENTITY } from '../entities.ts';
-import type { TenantRole } from '../entities.ts';
+import { permissionsOfCatalogueRole } from '../../modules/catalogue.ts';
+import { TENANT_ROLES_ENTITY } from '../../modules/entities.ts';
+import type { TenantRole } from '../../modules/entities.ts';
 
 /** The DI token `EscalationService` is registered under. */
 export const ESCALATION_SERVICE = 'escalation-service';
@@ -259,18 +259,29 @@ export class EscalationService {
   ): Promise<void> {
     const grant = await grants.findGrantIn(unitOfWork, tenantId, userId);
     if (grant === null) {
-      throw forbidden('You are not a member of this workspace.');
+      throw new HttpError(403, 'You are not a member of this workspace.', {
+        refusal: 'authority',
+      });
     }
     const held = await this.rolePermissions(db, tenantId, grant.role, unitOfWork);
     if (held === undefined) {
-      throw forbidden(`Your role '${grant.role}' no longer exists.`);
+      throw new HttpError(403, `Your role '${grant.role}' no longer exists.`, {
+        refusal: 'authority',
+        role: grant.role,
+      });
     }
     const missing = required.permissions.filter((permission) => !held.includes(permission));
     if (missing.length > 0) {
-      throw forbidden(`Your role no longer grants: ${missing.join(', ')}.`);
+      throw new HttpError(403, `Your role no longer grants: ${missing.join(', ')}.`, {
+        refusal: 'authority',
+        role: grant.role,
+      });
     }
     if (required.ownerOnly && grant.role !== 'owner') {
-      throw forbidden('Only an owner of this workspace can do that.');
+      throw new HttpError(403, 'Only an owner of this workspace can do that.', {
+        refusal: 'owner-rule',
+        role: 'owner',
+      });
     }
   }
 }

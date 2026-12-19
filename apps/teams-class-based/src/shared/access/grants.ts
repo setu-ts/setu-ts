@@ -13,8 +13,8 @@
  */
 import type { IUnitOfWork, IDatabaseService } from '@setu-ts/database-plugin';
 import { Injectable } from '@setu-ts/decorator-plugin';
-import { ROLE_GRANTS_ENTITY, INVITATIONS_ENTITY, SCOPE_TYPE } from '../entities.ts';
-import type { Invitation, RoleGrant } from '../entities.ts';
+import { ROLE_GRANTS_ENTITY, INVITATIONS_ENTITY, SCOPE_TYPE } from '../../modules/entities.ts';
+import type { Invitation, RoleGrant } from '../../modules/entities.ts';
 
 /** The DI token `GrantsService` is registered under. */
 export const GRANTS_SERVICE = 'grants-service';

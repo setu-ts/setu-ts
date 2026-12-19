@@ -24,6 +24,7 @@ process.env['JWT_SECRET'] = 'dev-only-teams-jwt-secret-0123456789abcdef';
 process.env['SIGNING_SECRET'] = 'dev-only-teams-signing-secret-fedcba9876543210';
 process.env['TEAMS_INVITE_TTL'] = '48h';
 process.env['TEAMS_PUBLIC_URL'] = 'http://localhost:3000';
+process.env['TEAMS_AUDIT_KEY'] = 'dev-only-teams-audit-key-0123456789abcdef';
 
 /** The tenant (workspace) most tests drive. */
 export const TENANT = 'acme';
@@ -170,6 +171,50 @@ export function gateNextWorkspaceRead(harness: Harness, interleave: () => Promis
       return await originalFindById(id);
     };
     return gated;
+  };
+}
+
+/**
+ * Arms a one-shot failure INSIDE the next transaction: the unit of work the
+ * app's `db.transaction` hands to its callback carries a repository whose
+ * `method` on `entity` rejects with a plain `Error('boom')` — not an
+ * `HttpError` — simulating a database outage or a bug inside the write.
+ * Every other entity, method and later call passes through untouched, and
+ * the hook is a test-only seam on the same `IDatabaseService` instance the
+ * production fence resolves. One failure per arming.
+ *
+ * @param harness - The running scenario
+ * @param entity - The entity whose in-transaction repository fails
+ * @param method - The repository method that rejects
+ */
+export function failNextTransactionCall(harness: Harness, entity: string, method: string): void {
+  const db = harness.db as unknown as {
+    transaction: (
+      work: (uow: unknown) => Promise<unknown>,
+      options?: { readonly isolation?: string },
+    ) => Promise<unknown>;
+  };
+  const original = db.transaction.bind(db);
+  let armed = true;
+  db.transaction = async (work, options) => {
+    if (!armed) return await original(work, options);
+    armed = false;
+    return await original(async (uow: unknown) => {
+      const unit = uow as { getRepository: (name: string) => unknown };
+      const originalGetRepository = unit.getRepository.bind(unit);
+      let repoArmed = true;
+      unit.getRepository = (name: string) => {
+        const repo = originalGetRepository(name) as Record<string, unknown>;
+        if (!repoArmed || name !== entity) return repo;
+        repoArmed = false;
+        // The prototype chain keeps every repository member; only the one
+        // method named below rejects, once, with a non-HTTP error.
+        const failing = Object.create(repo) as Record<string, unknown>;
+        failing[method] = () => Promise.reject(new Error('boom'));
+        return failing;
+      };
+      return await work(unit);
+    }, options);
   };
 }
 

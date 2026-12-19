@@ -28,7 +28,9 @@
  */
 import { CAPABILITIES } from '@setu-ts/common';
 import type {
+  IAuditLogger,
   IConfig,
+  ILogger,
   IMailer,
   IRequestContext,
   IServiceRegistry,
@@ -38,15 +40,16 @@ import type {
 import type { IDatabaseService } from '@setu-ts/database-plugin';
 import { getConfigSection } from '@setu-ts/config-plugin';
 import { HttpError, badRequest, conflict, forbidden, notFound } from '@setu-ts/exceptions';
+import { refusalRecorder, recordIfRefusal } from '../../shared/access/refusals.ts';
 import {
   assertActorStillAuthorised,
   assertCanGrant,
   assertOwner,
   assertRolePermissionsUnchanged,
   rolePermissions,
-} from '../access/escalation.ts';
-import { findGrantIn } from '../access/grants.ts';
-import { beginOwnerChange, commitOwnerChange } from '../access/workspace.ts';
+} from '../../shared/access/escalation.ts';
+import { findGrantIn } from '../../shared/access/grants.ts';
+import { beginOwnerChange, commitOwnerChange } from '../../shared/access/workspace.ts';
 import { inviteLink, parseTtlMs, TEAMS_CONFIG } from '../config.ts';
 import { INVITATIONS_ENTITY, ROLE_GRANTS_ENTITY, scopedRowId, USERS_ENTITY } from '../entities.ts';
 import type { Invitation, InvitationStatus, RoleGrant, User } from '../entities.ts';
@@ -88,6 +91,8 @@ export interface InvitationsDeps {
   readonly signedValues: ISignedValues;
   readonly mailer: IMailer;
   readonly config: IConfig;
+  readonly audit: IAuditLogger;
+  readonly logger: ILogger;
 }
 
 /** Resolves the invitations dependencies once, from the service registry. */
@@ -98,6 +103,8 @@ export function invitationsDeps(services: IServiceRegistry): InvitationsDeps {
     signedValues: services.get<ISignedValues>(CAPABILITIES.SIGNED_VALUES),
     mailer: services.get<IMailer>(CAPABILITIES.MAIL),
     config: services.get(CAPABILITIES.CONFIG),
+    audit: services.get<IAuditLogger>(CAPABILITIES.AUDIT),
+    logger: services.get<ILogger>(CAPABILITIES.LOGGER),
   };
 }
 
@@ -243,52 +250,78 @@ export async function inviteMember(
   if (invitedBy === undefined) throw forbidden('You are not signed in.');
 
   const fence = await beginOwnerChange(deps.db, tenantId);
+  const refuse = refusalRecorder(
+    deps.audit,
+    deps.logger,
+    deps.runtime,
+    tenantId,
+    invitedBy,
+    'invite',
+  );
 
   const permissions = await rolePermissions(deps.db, tenantId, body.role);
   if (permissions === undefined) throw badRequest(`Unknown role '${body.role}'.`);
-  await assertCanGrant(ctx, tenantId, permissions);
-  if (body.role === 'owner') await assertOwner(ctx, tenantId);
+  try {
+    await assertCanGrant(ctx, tenantId, permissions);
+  } catch (error) {
+    await recordIfRefusal(refuse, error, 'escalation', body.role);
+    throw error;
+  }
+  if (body.role === 'owner') {
+    try {
+      await assertOwner(ctx, tenantId);
+    } catch (error) {
+      await recordIfRefusal(refuse, error, 'owner-rule', 'owner');
+      throw error;
+    }
+  }
 
-  const row = await commitOwnerChange(deps.db, fence, async (unitOfWork) => {
-    // The invited role's definition again, through the unit of work: a
-    // concurrent edit or delete refuses instead of inviting with a set that
-    // was never approved.
-    await assertRolePermissionsUnchanged(deps.db, unitOfWork, tenantId, body.role, permissions);
-    // The DECISIVE authority check, from the rows: the `can()` checks above
-    // answered from the guard's pre-request snapshot, so a demotion or
-    // removal that landed in the guard-to-fence window refuses here instead
-    // of minting an invitation the inviter can no longer stand behind.
-    await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, invitedBy, {
-      permissions,
-      ownerOnly: body.role === 'owner',
-    });
-    const users = unitOfWork.getRepository<User>(USERS_ENTITY);
-    const invitations = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
-    // Refuse when the email already belongs to a member of this workspace.
-    const matches = await users.findAll({ where: { email } });
-    for (const user of matches) {
-      if ((await findGrantIn(unitOfWork, tenantId, user.id)) !== null) {
-        throw conflict('That email is already a member of this workspace.');
+  let row: Invitation;
+  try {
+    row = await commitOwnerChange(deps.db, fence, async (unitOfWork) => {
+      // The invited role's definition again, through the unit of work: a
+      // concurrent edit or delete refuses instead of inviting with a set that
+      // was never approved.
+      await assertRolePermissionsUnchanged(deps.db, unitOfWork, tenantId, body.role, permissions);
+      // The DECISIVE authority check, from the rows: the `can()` checks above
+      // answered from the guard's pre-request snapshot, so a demotion or
+      // removal that landed in the guard-to-fence window refuses here instead
+      // of minting an invitation the inviter can no longer stand behind.
+      await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, invitedBy, {
+        permissions,
+        ownerOnly: body.role === 'owner',
+      });
+      const users = unitOfWork.getRepository<User>(USERS_ENTITY);
+      const invitations = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
+      // Refuse when the email already belongs to a member of this workspace.
+      const matches = await users.findAll({ where: { email } });
+      for (const user of matches) {
+        if ((await findGrantIn(unitOfWork, tenantId, user.id)) !== null) {
+          throw conflict('That email is already a member of this workspace.');
+        }
       }
-    }
-    const pending = await invitations.findAll({
-      where: { tenantId, email, status: REDEEMABLE_STATUS },
+      const pending = await invitations.findAll({
+        where: { tenantId, email, status: REDEEMABLE_STATUS },
+      });
+      if (pending.length > 0) {
+        throw conflict('A pending invitation for that email already exists.');
+      }
+      const now = deps.runtime.now();
+      return await invitations.create({
+        id: scopedRowId(tenantId, deps.runtime.uuid()),
+        tenantId,
+        email,
+        role: body.role,
+        status: REDEEMABLE_STATUS,
+        invitedBy,
+        expiresAt: now + parseTtlMs(INVITE_TTL),
+        createdAt: now,
+      });
     });
-    if (pending.length > 0) {
-      throw conflict('A pending invitation for that email already exists.');
-    }
-    const now = deps.runtime.now();
-    return await invitations.create({
-      id: scopedRowId(tenantId, deps.runtime.uuid()),
-      tenantId,
-      email,
-      role: body.role,
-      status: REDEEMABLE_STATUS,
-      invitedBy,
-      expiresAt: now + parseTtlMs(INVITE_TTL),
-      createdAt: now,
-    });
-  });
+  } catch (error) {
+    await recordIfRefusal(refuse, error);
+    throw error;
+  }
 
   await signAndMail(deps, row, tenantId, PUBLIC_URL, INVITE_TTL);
   return toInvitationResponse(row);
@@ -336,24 +369,30 @@ export async function revokeInvitation(
   const userId = ctx.request.user?.id;
   if (userId === undefined) throw forbidden('You are not signed in.');
   const fence = await beginOwnerChange(deps.db, tenantId);
+  const refuse = refusalRecorder(deps.audit, deps.logger, deps.runtime, tenantId, userId, 'revoke');
 
-  await commitOwnerChange(deps.db, fence, async (unitOfWork) => {
-    // The DECISIVE authority check, from the rows: the guard's
-    // `members:invite` answer is a pre-request snapshot.
-    await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, userId, {
-      permissions: ['members:invite'],
-      ownerOnly: false,
+  try {
+    await commitOwnerChange(deps.db, fence, async (unitOfWork) => {
+      // The DECISIVE authority check, from the rows: the guard's
+      // `members:invite` answer is a pre-request snapshot.
+      await assertActorStillAuthorised(deps.db, unitOfWork, tenantId, userId, {
+        permissions: ['members:invite'],
+        ownerOnly: false,
+      });
+      const invitations = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
+      const current = await invitations.findById(invitationId);
+      if (current === null || current.tenantId !== tenantId) {
+        throw notFound('No such invitation.');
+      }
+      if (current.status !== REDEEMABLE_STATUS) {
+        throw conflict('Only a pending invitation can be revoked.');
+      }
+      await invitations.update(invitationId, { status: 'revoked' });
     });
-    const invitations = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
-    const current = await invitations.findById(invitationId);
-    if (current === null || current.tenantId !== tenantId) {
-      throw notFound('No such invitation.');
-    }
-    if (current.status !== REDEEMABLE_STATUS) {
-      throw conflict('Only a pending invitation can be revoked.');
-    }
-    await invitations.update(invitationId, { status: 'revoked' });
-  });
+  } catch (error) {
+    await recordIfRefusal(refuse, error);
+    throw error;
+  }
 }
 
 /**
@@ -405,6 +444,7 @@ export async function acceptInvitation(
   if (userId === undefined) throw forbidden('You are not signed in.');
 
   const fence = await beginOwnerChange(deps.db, tenantId);
+  const refuse = refusalRecorder(deps.audit, deps.logger, deps.runtime, tenantId, userId, 'accept');
   const invitations = deps.db.getRepository<Invitation>(INVITATIONS_ENTITY);
   const row = await invitations.findById(body.invitationId);
   if (row === null || row.tenantId !== tenantId) throw invitationTokenProblem('invalid');
@@ -424,39 +464,45 @@ export async function acceptInvitation(
   // user's stored email must equal it.
   const user = await deps.db.getRepository<User>(USERS_ENTITY).findById(userId);
   if (user === null || user.email.toLowerCase() !== row.email) {
+    await refuse('email-mismatch', row.role);
     throw forbidden('Only the invited email address can accept this invitation.');
   }
 
   const role = row.role;
-  await commitOwnerChange(deps.db, fence, async (unitOfWork) => {
-    // Everything the write depends on is re-read INSIDE the fence, through
-    // the unit of work: a concurrent accept of the same invitation (or a
-    // concurrent revoke) resolves it first, a concurrent accept of a DIFFERENT
-    // invitation for the same email has written the member's one grant, and a
-    // concurrent role deletion has removed the invited role. The loser
-    // refuses instead of writing past any of them.
-    const rows = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
-    const current = await rows.findById(row.id);
-    if (current === null || current.status !== REDEEMABLE_STATUS) {
-      throw conflict('The invitation was already handled.');
-    }
-    if ((await findGrantIn(unitOfWork, tenantId, user.id)) !== null) {
-      throw conflict('You are already a member of this workspace.');
-    }
-    if ((await rolePermissions(deps.db, tenantId, role, unitOfWork)) === undefined) {
-      throw conflict('The invited role no longer exists.');
-    }
-    await rows.update(row.id, { status: 'accepted' });
-    await unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY).create({
-      id: scopedRowId(tenantId, deps.runtime.uuid()),
-      subject: user.id,
-      role,
-      scopeType: 'tenant',
-      scopeId: tenantId,
-      createdAt: deps.runtime.now(),
+  try {
+    await commitOwnerChange(deps.db, fence, async (unitOfWork) => {
+      // Everything the write depends on is re-read INSIDE the fence, through
+      // the unit of work: a concurrent accept of the same invitation (or a
+      // concurrent revoke) resolves it first, a concurrent accept of a DIFFERENT
+      // invitation for the same email has written the member's one grant, and a
+      // concurrent role deletion has removed the invited role. The loser
+      // refuses instead of writing past any of them.
+      const rows = unitOfWork.getRepository<Invitation>(INVITATIONS_ENTITY);
+      const current = await rows.findById(row.id);
+      if (current === null || current.status !== REDEEMABLE_STATUS) {
+        throw conflict('The invitation was already handled.');
+      }
+      if ((await findGrantIn(unitOfWork, tenantId, user.id)) !== null) {
+        throw conflict('You are already a member of this workspace.');
+      }
+      if ((await rolePermissions(deps.db, tenantId, role, unitOfWork)) === undefined) {
+        throw conflict('The invited role no longer exists.');
+      }
+      await rows.update(row.id, { status: 'accepted' });
+      await unitOfWork.getRepository<RoleGrant>(ROLE_GRANTS_ENTITY).create({
+        id: scopedRowId(tenantId, deps.runtime.uuid()),
+        subject: user.id,
+        role,
+        scopeType: 'tenant',
+        scopeId: tenantId,
+        createdAt: deps.runtime.now(),
+      });
+      return undefined;
     });
-    return undefined;
-  });
+  } catch (error) {
+    await recordIfRefusal(refuse, error);
+    throw error;
+  }
   const accepted = await invitations.findById(row.id);
   if (accepted === null) throw conflict('The invitation was already handled.');
   return toInvitationResponse(accepted);

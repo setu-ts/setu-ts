@@ -33,6 +33,9 @@ import { AUDIT_TABLE, scopedRowIdLowerBound, scopedRowIdUpperBound } from '../en
 /** The entities whose changes the trail keeps and this view lists. */
 const WATCHED_ENTITIES: readonly string[] = ['RoleGrant', 'TenantRole', 'Invitation'];
 
+/** The resource the app's refusal entries are recorded under. */
+const REFUSAL_RESOURCE = 'workspace';
+
 /**
  * How many of the trail's most recent rows of ONE workspace a listing scans,
  * newest first. A workspace with more rows than this still serves the route;
@@ -53,6 +56,7 @@ export interface AuditEntryView {
   readonly result: string;
   readonly before: Readonly<Record<string, unknown>> | null;
   readonly after: Readonly<Record<string, unknown>> | null;
+  readonly metadata: Readonly<Record<string, unknown>> | null;
 }
 
 /** The DI token `AuditService` is registered under. */
@@ -159,9 +163,15 @@ export class AuditService {
     const entries: AuditEntryView[] = [];
     for (const row of rows) {
       const resource = row['resource'];
-      if (typeof resource !== 'string' || !WATCHED_ENTITIES.includes(resource)) continue;
+      if (
+        typeof resource !== 'string' ||
+        (!WATCHED_ENTITIES.includes(resource) && resource !== REFUSAL_RESOURCE)
+      ) {
+        continue;
+      }
       const before = parseState(row['before']);
       const after = parseState(row['after']);
+      const metadata = parseState(row['metadata']);
       if (!namesTenant(before, after, tenantId)) continue;
       entries.push({
         timestamp: typeof row['timestamp'] === 'number' ? row['timestamp'] : 0,
@@ -172,6 +182,7 @@ export class AuditService {
         result: typeof row['result'] === 'string' ? row['result'] : '',
         before,
         after,
+        metadata,
       });
     }
     return entries.slice(0, AUDIT_VIEW_LIMIT);

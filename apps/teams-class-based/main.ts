@@ -2,17 +2,33 @@
 import { createApp } from './setu.config.ts';
 import { createRuntimeServices } from '@setu-ts/runtime';
 import { StartCancelledError } from '@setu-ts/kernel';
-import { CAPABILITIES, describeError } from '@setu-ts/common';
+import { CAPABILITIES, describeError, parseEnv } from '@setu-ts/common';
 import type { ILogger, MailInterceptor } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
 import { USERS_ENTITY } from './src/modules/entities.ts';
 import type { User } from './src/modules/entities.ts';
 
+const runtime = createRuntimeServices();
+
+// The audit key is validated at plugin construction (factory time), before
+// the config capability exists, so `.env` values must be in the environment
+// before `createApp()` runs. Runtime environment wins over the file.
+if (runtime.fs !== undefined && runtime.env['TEAMS_AUDIT_KEY'] === undefined) {
+  try {
+    const raw = await runtime.fs.readFile('.env');
+    const fromFile = parseEnv(new TextDecoder().decode(raw));
+    const writable = runtime.env as Record<string, string | undefined>;
+    for (const [key, value] of Object.entries(fromFile)) {
+      if (writable[key] === undefined) writable[key] = value;
+    }
+  } catch {
+    // A missing .env is fine: every value can come from the environment.
+  }
+}
+
 // Built before the application, because the port is needed at start() and
 // plugins do not register until then. Safe to hold alongside the application's
 // own instance: runtime services are a stateless facade over platform globals.
-const runtime = createRuntimeServices();
-
 // Report startup failures without dumping error properties that may carry secrets.
 async function boot() {
   // The example's mail goes to the 'log' provider, which prints the envelope
