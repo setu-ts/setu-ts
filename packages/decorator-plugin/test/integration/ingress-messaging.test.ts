@@ -511,7 +511,10 @@ describe('decorated messaging ingress through the real in-memory broker', () => 
         return {
           topic: 'orders.queued',
           handler: (message: unknown) => {
-            received.push((message as { readonly id: string }).id);
+            if (typeof message !== 'object' || message === null || !('id' in message)) {
+              throw new TypeError('expected a message with an id');
+            }
+            received.push(String(message.id));
           },
           options: { queue: 'consumers' },
         };

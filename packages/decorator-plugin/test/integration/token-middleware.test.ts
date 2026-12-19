@@ -557,11 +557,11 @@ describe('capability-token middleware', () => {
     } finally {
       await app.stop();
     }
-    expect(error).toBeInstanceOf(TypeError);
+    if (!(error instanceof TypeError))
+      throw new Error('expected start() to refuse with a TypeError');
     // The cause is kept: the container's own validation error.
-    expect((error as Error).cause).toBeInstanceOf(Error);
-    const message = error instanceof Error ? error.message : String(error);
-    expect(message).toBe(
+    expect(error.cause).toBeInstanceOf(Error);
+    expect(error.message).toBe(
       'Route GET /late-graph (LateGraphController.list) is declared with the capability ' +
         "token 'acme.late-graph' as middleware, but the provider for 'acme.late-graph' " +
         'could not be resolved. If a plugin supplies one of its dependencies, register ' +
