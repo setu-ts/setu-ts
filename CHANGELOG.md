@@ -357,7 +357,9 @@ All notable changes to this project are documented here. The format follows
   `OutboundRequestRefusedError`, `OutboundRefusalReason`.
 - **cli** (#N) — `setu new --example` offers `accounts` and `background-jobs`, the two example apps
   that need no backing service, for the account flows and the queue-backed import pipeline, and
-  `rest-api-decorators` and `cqrs-decorators`, the class-based twins of `rest-api` and `cqrs`.
+  `rest-api-decorators`, `cqrs-decorators`, `accounts-decorators`, `background-jobs-decorators`,
+  `mcp-tools-decorators`, `webhooks-decorators` and `microservices-decorators`, the class-based
+  twins.
 - **common** (M150, !37) — `parseAcceptHeader`, `AcceptMediaRange`, `negotiateMediaType`,
   `acceptsMediaType`, `AcceptsMediaTypeOptions`, `respondByAccept`, `RespondByAcceptOptions` and
   `appendVary` share media negotiation across HTTP features.

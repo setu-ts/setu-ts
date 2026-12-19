@@ -351,6 +351,26 @@ account-flow and signed-value options the example composes.
 
 ---
 
+### accounts-decorators
+
+**Concept.** The [accounts-decorators example](../apps/accounts-decorators) is the class-based twin
+of [accounts](#accounts): the account, token, audit and file routes are controllers, with the shared
+password-route limiter as `@UseMiddleware(ACCOUNTS_RATE_LIMIT)`, a token each application resolves
+at start. Its smoke check is accounts' unchanged; like accounts, it needs `npm run setup` once
+before `npm start`.
+
+```bash
+pnpm --dir apps/accounts-decorators run smoke
+```
+
+**Read, in order:**
+
+- [`src/modules/accounts/accounts.controller.ts`](../apps/accounts-decorators/src/modules/accounts/accounts.controller.ts)
+- [`src/modules/files/files.controller.ts`](../apps/accounts-decorators/src/modules/files/files.controller.ts)
+- [`setu.config.ts`](../apps/accounts-decorators/setu.config.ts)
+
+---
+
 ### di-decorators
 
 **Concept.** Declare a controller's dependencies with decorators and compare service lifetimes
@@ -563,6 +583,27 @@ in-memory item storage are for local learning only.
   application logging.
 - [`smoke.ts`](../apps/mcp-tools/smoke.ts) — the official client in-process and over a socket.
 
+---
+
+### mcp-tools-decorators
+
+**Concept.** The [mcp-tools-decorators example](../apps/mcp-tools-decorators) is the class-based
+twin of [mcp-tools](#mcp-tools): the item routes are a `@Controller` with
+`@UseGuards(requireScopes(…))`, `@Idempotent()` and `@McpTool(…)`. The per-tool rate limit and the
+archive quota are capability tokens each application registers, so two applications in one process
+never share a counter, and the quota runs with `{ position: 'after-idempotency' }` so a replay is
+not charged. Its smoke check is mcp-tools' unchanged.
+
+```bash
+pnpm --dir apps/mcp-tools-decorators run smoke
+```
+
+**Read, in order:**
+
+- [`src/modules/items/items.controller.ts`](../apps/mcp-tools-decorators/src/modules/items/items.controller.ts)
+- [`src/modules/items/items.quota.ts`](../apps/mcp-tools-decorators/src/modules/items/items.quota.ts)
+- [`src/modules/items/items.tokens.ts`](../apps/mcp-tools-decorators/src/modules/items/items.tokens.ts)
+
 ### ai-chat
 
 The [AI chat example](../apps/ai-chat) follows the [AI guide](./ai.md): the SDK owns tool loops,
@@ -737,6 +778,26 @@ pnpm --dir apps/webhooks run smoke
 See [Webhooks](./webhooks.md) for both directions in the format, and
 [Outbound requests](./outbound-requests.md) for the guard.
 
+---
+
+### webhooks-decorators
+
+**Concept.** The [webhooks-decorators example](../apps/webhooks-decorators) is the class-based twin
+of [webhooks](#webhooks): the inbox fan-out is a `@Subscription()` method returning the same
+subscription factory, the delivery job is `@Processor` and the retention sweep is `@Every`, in place
+of the `subscriptions`, `processors` and `jobs` plugin options. Its smoke check is webhooks'
+unchanged.
+
+```bash
+pnpm --dir apps/webhooks-decorators run smoke
+```
+
+**Read, in order:**
+
+- [`src/ingress/webhook-fanout.ingress.ts`](../apps/webhooks-decorators/src/ingress/webhook-fanout.ingress.ts)
+- [`src/modules/deliveries/deliveries.processor.ts`](../apps/webhooks-decorators/src/modules/deliveries/deliveries.processor.ts)
+- [`src/ingress/retention-sweep.ingress.ts`](../apps/webhooks-decorators/src/ingress/retention-sweep.ingress.ts)
+
 ### multi-tenant
 
 **Concept.** Resolve a repository for the current request's tenant instead of selecting a global
@@ -841,6 +902,26 @@ The two arguments are service A's and service B's ports (defaults `3000` and `30
 
 For the same call over gRPC between two members of a CLI workspace, see
 [grpc-workspace](#grpc-workspace).
+
+---
+
+### microservices-decorators
+
+**Concept.** The [microservices-decorators example](../apps/microservices-decorators) is the
+class-based twin of [microservices](#microservices): service B's greeting route is a `@Controller`,
+and its brokered responder is `@Respond(GREETING_TOPIC)`, registered at start and released at stop
+instead of being subscribed by hand. Its smoke check is microservices' with one change: the Redis
+case asks for the reply without calling a responder function first.
+
+```bash
+pnpm --dir apps/microservices-decorators run smoke
+```
+
+**Read, in order:**
+
+- [`src/service-b/greeting.responder.ingress.ts`](../apps/microservices-decorators/src/service-b/greeting.responder.ingress.ts)
+- [`src/service-b/greeting.controller.ts`](../apps/microservices-decorators/src/service-b/greeting.controller.ts)
+- [`src/service-b/service-b.config.ts`](../apps/microservices-decorators/src/service-b/service-b.config.ts)
 
 ---
 
@@ -1304,6 +1385,26 @@ pnpm --dir apps/background-jobs run smoke
   job through `waiting`/`active`/`completed`, races two priorities behind a held worker, times out a
   job past its `timeoutMs`, counts the limiter's starts, settles one batch of five, holds the
   reminder until `delayMs`, and clears the inbox for its owner only.
+
+---
+
+### background-jobs-decorators
+
+**Concept.** The [background-jobs-decorators example](../apps/background-jobs-decorators) is the
+class-based twin of [background-jobs](#background-jobs): the import processor is `@Processor` with
+`@OnJobEvent('progress')` and `@OnJobEvent('completed')`, and the digest worker is `@SubscribeBatch`
+plus `@Subscribe`, in place of the processor entry and `DigestPlugin`. Its smoke check is
+background-jobs' unchanged.
+
+```bash
+pnpm --dir apps/background-jobs-decorators run smoke
+```
+
+**Read, in order:**
+
+- [`src/ingress/import-processor.ingress.ts`](../apps/background-jobs-decorators/src/ingress/import-processor.ingress.ts)
+- [`src/ingress/digest-worker.ingress.ts`](../apps/background-jobs-decorators/src/ingress/digest-worker.ingress.ts)
+- [`src/modules/imports/imports.controller.ts`](../apps/background-jobs-decorators/src/modules/imports/imports.controller.ts)
 
 ---
 

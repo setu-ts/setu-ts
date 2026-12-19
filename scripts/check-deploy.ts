@@ -154,6 +154,33 @@ export const EXCLUDED_EXAMPLES: readonly ExcludedExample[] = [
     reason: 'Same build shape as rest-api; the class-based twin of rest-api, proved by its smoke.',
   },
   {
+    app: 'accounts-decorators',
+    kind: 'redundant',
+    reason: 'Class-based twin of accounts; the same build shape as rest-api, proved by its smoke.',
+  },
+  {
+    app: 'background-jobs-decorators',
+    kind: 'redundant',
+    reason:
+      'Class-based twin of background-jobs; the same build shape as rest-api, proved by its smoke.',
+  },
+  {
+    app: 'mcp-tools-decorators',
+    kind: 'redundant',
+    reason: 'Class-based twin of mcp-tools; the same build shape as rest-api, proved by its smoke.',
+  },
+  {
+    app: 'webhooks-decorators',
+    kind: 'redundant',
+    reason: 'Class-based twin of webhooks; the same build shape as rest-api, proved by its smoke.',
+  },
+  {
+    app: 'microservices-decorators',
+    kind: 'unsupported',
+    reason:
+      'Class-based twin of microservices: its main.ts is the same self-terminating script, not a server, so an image would exit immediately.',
+  },
+  {
     app: 'cqrs',
     kind: 'redundant',
     reason: 'Same build shape as rest-api; differs only in the plugins it imports.',

@@ -388,6 +388,12 @@ const EXCEPTIONS: Readonly<Record<string, Partial<Record<RuleName, string>>>> = 
     routeLocation:
       'Each independently composed service keeps its route in src/service-a/ or src/service-b/.',
   },
+  'microservices-decorators': {
+    composition:
+      'Like microservices, it composes two services, one factory each under src/service-a/ and src/service-b/.',
+    entry:
+      'main.ts is the same run-and-exit demonstration of two services as microservices, not a server.',
+  },
   'plugin-development': {
     routeLocation:
       'The greeting plugin demonstrates registering its contributed route in src/plugins/.',
@@ -427,6 +433,10 @@ const SETU_CHECK_SILENCES: Readonly<
   webhooks: {
     silence: [{ id: 'setu.E005', path: 'src/plugins/webhooks-fetch.plugin.ts' }],
     reason: 'The plugin is registered by hand, because tests pass it a fake fetch.',
+  },
+  'webhooks-decorators': {
+    silence: [{ id: 'setu.E005', path: 'src/plugins/webhooks-fetch.plugin.ts' }],
+    reason: 'The same hand-registered plugin as webhooks, for the same fake-fetch reason.',
   },
 };
 

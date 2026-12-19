@@ -11,6 +11,11 @@ export const EXAMPLES = [
   'webhooks',
   'rest-api-decorators',
   'cqrs-decorators',
+  'accounts-decorators',
+  'background-jobs-decorators',
+  'mcp-tools-decorators',
+  'webhooks-decorators',
+  'microservices-decorators',
   'database',
   'di-decorators',
   'cqrs',
@@ -47,5 +52,7 @@ export const EXCLUDED_EXAMPLES: Readonly<Record<string, string>> = {
 
 /** Selects the nearest built-in template for download-failure guidance. */
 export function exampleTemplate(example: ExampleName): string {
-  return example === 'microservices' ? 'microservice' : 'rest';
+  return example === 'microservices' || example === 'microservices-decorators'
+    ? 'microservice'
+    : 'rest';
 }
