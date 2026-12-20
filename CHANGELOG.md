@@ -338,6 +338,9 @@ All notable changes to this project are documented here. The format follows
   `attestationObject`, `authenticatorData`, `signature`) included. `jwt.decode()` reads only the
   payload: a padded payload resolves no tenant in `JwtResolver`
   ([upgrade step](docs/upgrading.md#expect-canonical-base64url-in-verified-tokens-base64url)).
+- **BREAKING — common, resilience-plugin** (#631) — Custom `IResilienceService` implementations must
+  implement `policy(options)`
+  ([upgrade step](docs/upgrading.md#implement-policy-in-custom-resilience-services)).
 
 ### Added
 
@@ -871,6 +874,9 @@ All notable changes to this project are documented here. The format follows
   an entity name reaches. Field encryption and data-change hooks match names through it, so every
   name the adapter keys alike is covered, and two `encryption.entities` entries keyed alike fail
   start with `FieldEncryptionConfigError`. Adapters without it match exact names.
+- **common, resilience-plugin** (#631) — `IResilienceService.policy(options)` returns a reusable
+  `IResiliencePolicy` whose `execute(fn, signal?)` runs calls with per-request arguments through one
+  shared breaker, bulkhead and retry policy.
 
 ### Changed
 

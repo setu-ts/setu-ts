@@ -13,7 +13,7 @@
 /* eslint-disable require-await -- test fixtures use sync bodies matching async method signatures */
 import { describe, expect, it } from 'vitest';
 import { CAPABILITIES, withHttpStatusHint } from '@setu-ts/common';
-import type { IPlugin, IPluginContext, IResilienceService } from '@setu-ts/common';
+import type { IPlugin, IPluginContext, IResilienceService, ResilientCall } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { ResiliencePlugin } from '@setu-ts/resilience-plugin';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -24,6 +24,8 @@ import { metadataStore } from '../../src/metadata/metadata-store.ts';
 /**
  * A recording `IResilienceService`: every `wrap` records the `retry` value it
  * received and returns a callable that runs the protected call exactly once.
+ * `policy` — required by the interface — answers with the same run-exactly-
+ * once shape, without recording: `@Retryable` only ever calls `wrap`.
  */
 function recorderService(seen: unknown[]): IResilienceService {
   return {
@@ -31,6 +33,10 @@ function recorderService(seen: unknown[]): IResilienceService {
       seen.push(options?.retry);
       return (signal?: AbortSignal) => fn(signal ?? new AbortController().signal);
     },
+    policy: () => ({
+      execute: <T>(fn: ResilientCall<T>, signal?: AbortSignal): Promise<T> =>
+        fn(signal ?? new AbortController().signal),
+    }),
   };
 }
 

@@ -578,6 +578,7 @@ export type {
   CircuitState,
   HardenedCall,
   ICircuitBreaker,
+  IResiliencePolicy,
   IResilienceService,
   ResilientCall,
   RetryPolicy,

@@ -10728,15 +10728,17 @@ Registers `IResilienceService` under `CAPABILITIES.RESILIENCE` (`'resilience'`).
 The service is stateless at the plugin level: it holds no timers, connections, or global state, so
 it registers **no health indicator and no `onClose` hook**. `wrap` builds the pattern chain once and
 returns a hardened callable; the circuit-breaker and bulkhead state persist across every invocation
-of that callable and are garbage-collected with it. Resilience protects an arbitrary async function
-— it is not HTTP middleware and does not itself retry HTTP requests, talk to Redis, or persist
-breaker state across instances.
+of that callable and are garbage-collected with it. `policy` builds the chain once as well, and
+every `execute` of the returned policy shares its state — one breaker, bulkhead and retry policy
+across calls whose arguments change per request. Resilience protects an arbitrary async function —
+it is not HTTP middleware and does not itself retry HTTP requests, talk to Redis, or persist breaker
+state across instances.
 
 ### Exports
 
 - **`ResiliencePlugin`** — Plugin factory registering the resilience service
 - **`ResiliencePluginOptions`** — Plugin configuration: `defaultCircuitBreaker?`, `defaultRetry?`,
-  `defaultBulkhead?`, each consumed when a `wrap` sets the matching field to `true`
+  `defaultBulkhead?`, each consumed when a `wrap` or `policy` sets the matching field to `true`
 - **`TimeoutError`** — Thrown when a call exceeds its per-attempt timeout deadline; answered
   **`504 Gateway Timeout`** — the framework acted as an intermediary to a protected call that did
   not answer in time
@@ -10753,7 +10755,11 @@ itself the retryable signal (RFC 9110). The rate limiter's `Retry-After` is the 
 asymmetry: a fixed window genuinely knows when it resets.
 
 - **`IResilienceService`** — Resilience service interface (re-exported from `@setu-ts/common`)
-- **`WrapOptions`** — Pattern-selection options for `wrap` (re-exported)
+- **`IResiliencePolicy`** — returned by `IResilienceService.policy(options?)`;
+  `execute<T>(fn, signal?)` runs a call through the policy's shared breaker, bulkhead, retry and
+  timeout. Validation runs when `policy()` is called, with the same error classes as `wrap`; its
+  timeout, retry and missing-default refusals name `resilience.policy` (from `@setu-ts/common`)
+- **`WrapOptions`** — Pattern-selection options for `wrap` and `policy` (re-exported)
 - **`CircuitBreakerPolicy`** — the count arm `{ threshold, timeout, resetTimeout }` (`threshold`
   failures within the rolling `timeout` window, ms) or the rate arm
   `{ failureRateThreshold, minimumCalls, timeout, resetTimeout }` (re-exported). Both arms use
@@ -10761,16 +10767,17 @@ asymmetry: a fixed window genuinely knows when it resets.
   toward `minimumCalls`, then trips on a failure at or above the percentage. Its ten buckets of
   `timeout / 10` ms expire at bucket granularity. Invalid policies throw the shared
   `breakerPolicyRangeError` refusal during plugin registration for `defaultCircuitBreaker` and at
-  `wrap()` for the selected explicit or default policy; fields of both arms are refused.
+  `wrap()` or `policy()` for the selected explicit or default policy; fields of both arms are
+  refused.
 - **`RetryPolicy`** — `limit`, `delay`, `backoff`, `jitter?`, `maxDelay?`, `retryOn?` (re-exported).
   `limit` is a safe integer at least 1 (total attempts); `delay` is finite and non-negative in
   milliseconds. `ResiliencePlugin` registration throws `RangeError` for an invalid `defaultRetry`.
-  `IResilienceService.wrap` throws `RangeError` when the selected per-call/default retry policy is
-  invalid, before calling fn.
+  `IResilienceService.wrap` and `policy` throw `RangeError` when the selected per-call/default retry
+  policy is invalid, before calling fn.
 - **`BulkheadPolicy`** — `maxConcurrent`, `maxQueue?` (re-exported). `maxConcurrent` is a safe
   integer of at least 1 and `maxQueue`, when set, a safe integer of at least 0; `Infinity` means "no
-  limit" for both. Anything else throws `RangeError` at `wrap()` for the selected policy, and at
-  `ResiliencePlugin` registration for `defaultBulkhead`.
+  limit" for both. Anything else throws `RangeError` at `wrap()` or `policy()` for the selected
+  policy, and at `ResiliencePlugin` registration for `defaultBulkhead`.
 - **`BackoffStrategy`** — `'fixed' | 'exponential'` (re-exported)
 
 ### Registration
@@ -10815,7 +10822,17 @@ try {
 }
 ```
 
-The `wrap` signature and its options:
+A call whose arguments change per request hoists a `policy()` instead — the chain is built once, and
+every request runs its own arguments through it:
+
+```typescript
+const billingPolicy = resilience.policy({ circuitBreaker: true, retry: true, timeout: 2000 });
+
+// per request:
+const quote = await billingPolicy.execute((signal) => billing.quote({ items }, { signal }));
+```
+
+The `wrap` and `policy` signatures and their options:
 
 ```typescript
 type ResilientCall<T> = (signal: AbortSignal) => Promise<T>;
@@ -10823,6 +10840,11 @@ type HardenedCall<T> = (signal?: AbortSignal) => Promise<T>;
 
 interface IResilienceService {
   wrap<T>(fn: ResilientCall<T>, options?: WrapOptions): HardenedCall<T>;
+  policy(options?: WrapOptions): IResiliencePolicy;
+}
+
+interface IResiliencePolicy {
+  execute<T>(fn: ResilientCall<T>, signal?: AbortSignal): Promise<T>;
 }
 
 interface WrapOptions {
@@ -10837,12 +10859,14 @@ When multiple patterns are enabled they compose in one fixed order, outermost to
 **bulkhead → circuit breaker → retry → timeout → fn**. A queue-full bulkhead never touches the
 breaker, retry, or `fn`; an open breaker fails fast before any retry attempt; each retry attempt
 gets its own timeout. A field set to `true` with no matching `default*` policy configured throws at
-`wrap` time.
+`wrap` or `policy` time.
 
-> **Hoist the wrapped call.** The state-preserving closure is built once per `wrap` — a `wrap()`
-> written inside a handler constructs a fresh breaker on every request, so the breaker never opens
-> while retry and timeout keep working (the broken shape looks identical to the working one). Wrap
-> at module or plugin scope and call the returned closure per request.
+> **Hoist the wrapped call, or the policy.** The pattern chain is built once per `wrap` or `policy`
+> — a `wrap()` or `policy()` written inside a handler constructs a fresh breaker on every request,
+> so the breaker never opens while retry and timeout keep working (the broken shape looks identical
+> to the working one). Hoist at module or plugin scope and call per request. For a call whose
+> arguments change per request, hoist a `policy()` and call `execute` per request with a closure
+> carrying that request's arguments.
 
 ### Cancellation
 
@@ -10870,7 +10894,8 @@ timeout layer rejects the caller's wait if its deadline elapses first; without t
 an abort does not itself reject the call. Passing a zero-argument `() => Promise<T>` remains valid —
 it simply cannot be cancelled.
 
-Breaker/bulkhead state is per-process and per-`wrap`; there is no shared state across instances.
+Breaker/bulkhead state is per-process and per `wrap` or `policy`; there is no shared state across
+instances.
 
 Breaker accounting skips already-aborted calls and records the result of the inner retry/timeout
 layers: rejection is failure, resolution is success. It sees the final result after retries, so a
@@ -16484,7 +16509,7 @@ reaches `redactors[<string>]`):
 | Scheduler              | `IScheduler`, `ScheduledJob<T>`, `SchedulerJobHandler<T>`, `ScheduleOptions<T>`, `CronScheduleOptions<T>` (since 0.14.0), `RetryOptions`, `SchedulerBackoff`; constant `CRON_PRESETS` (since 0.14.0) — named 5-field expressions                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | Secrets                | `ISecretManager`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | Audit                  | `IAuditLogger`, `AuditEntry`, `AuditLogOptions` — `log(entry: AuditEntry, options?: AuditLogOptions): Promise<void>`; `AuditLogOptions` is `{ readonly scope?: IOutboxWriteScope }` for an atomic audit write.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| Resilience             | `ICircuitBreaker`, `CircuitState`, `IResilienceService`, `WrapOptions`, `CircuitBreakerPolicy` (union of `CircuitBreakerCountPolicy` and `CircuitBreakerRatePolicy`, since 0.14.0), `RetryPolicy`, `BulkheadPolicy`, `BackoffStrategy`, `ResilientCall`, `HardenedCall`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Resilience             | `ICircuitBreaker`, `CircuitState`, `IResilienceService`, `IResiliencePolicy` (since 0.14.0), `WrapOptions`, `CircuitBreakerPolicy` (union of `CircuitBreakerCountPolicy` and `CircuitBreakerRatePolicy`, since 0.14.0), `RetryPolicy`, `BulkheadPolicy`, `BackoffStrategy`, `ResilientCall`, `HardenedCall`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | Storage                | `IStorage`, `SignedUrlOptions`; since 0.14.0 `SignedUploadUrlOptions`, `SignedUpload`, and the optional `IStorage.getSignedUploadUrl` and `IStorage.putStream`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | Mail                   | `IMailer`, `MailMessage`, `MailAttachment` (since 0.13.0); since 0.14.0 `MailInterceptor`, `MailEnvelope`, `MailEvent` and `IMailEventSource`, served under `CAPABILITIES.MAIL_EVENTS` (`mail-events`)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | Notifications          | `INotifier` (with optional `sendSettled?`), `NotificationMessage`, `ChannelSendResult`; since 0.14.0 `StoredNotification`, `INotificationStore`, `INotificationInbox` (served under `CAPABILITIES.NOTIFICATION_INBOX`, `notification-inbox`), `NotificationListOptions` and `NotificationPage`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
