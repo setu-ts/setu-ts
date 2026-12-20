@@ -249,8 +249,8 @@ export interface AuditRecordOptions {
      * installs its own context, so its handler's writes are attributed to the
      * inner request; writes outside the inner priority-15 onion — its
      * middleware below 15 and its request hooks — still see the outer request
-     * and are attributed to its actor. Its `userId` (when a string) and `metadata` (when a plain object) are
-     * merged into the entry; it cannot set or override `action`, `resource`,
+     * and are attributed to its actor. The hook result's `userId` (when a
+     * string) and `metadata` (when a plain object) are merged into the entry; it cannot set or override `action`, `resource`,
      * `resourceId`, `before`, `after` or `result`, which the framework
      * derives from the write itself. A hook that throws — or returns a
      * non-object, a thenable (an `async` hook), a non-string `userId`, or a

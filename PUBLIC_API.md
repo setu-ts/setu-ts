@@ -7750,11 +7750,11 @@ error handler at priority 0, both halves) and `onRequest`/`onResponse`/`onError`
 dispatched in-process from inside another request's handler (`app.dispatch(...)`) installs its own
 context, so its handler's writes are attributed to the inner request; writes outside the inner
 priority-15 onion — its middleware below 15 and its request hooks — still see the outer request and
-are attributed to its actor. Its `userId` (when a string) and `metadata` (when a plain object) are
-merged (`AuditAttributionResult`); keys beside those two are ignored, so a hook cannot set or
-override `action`, `resource`, `resourceId`, `before`, `after` or `result`. A hook that throws — or
-returns a non-object, a non-string `userId`, or a `metadata` that is not a plain object, or a
-thenable — an `async` hook — fails the write exactly like a storage failure: the rejection
+are attributed to its actor. The hook result's `userId` (when a string) and `metadata` (when a plain
+object) are merged (`AuditAttributionResult`); keys beside those two are ignored, so a hook cannot
+set or override `action`, `resource`, `resourceId`, `before`, `after` or `result`. A hook that
+throws — or returns a non-object, a non-string `userId`, or a `metadata` that is not a plain object,
+or a thenable — an `async` hook — fails the write exactly like a storage failure: the rejection
 propagates and the data change rolls back with its audit row; a bad return is a `TypeError` naming
 the hook and the bad field, never the value. A non-function `attribute` throws `TypeError` when
 `AuditPlugin(...)` is called. Without `attribute` nothing changes: no middleware, no async context,

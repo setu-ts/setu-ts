@@ -498,9 +498,9 @@ describe('a signing or mailing failure leaves nothing pending', () => {
         failNext = false;
         if (throwNonError) {
           // A non-Error thrown value with a null prototype: String() on it
-          // would throw, so both catches — the single failure and the
-          // double failure that wraps it in an AggregateError — must
-          // describe it instead.
+          // throws, so neither catch — the single failure nor the double
+          // failure that wraps it in an AggregateError — may convert it
+          // with String() (the double-failure catch once did, answering 500).
           const hostile: Error = Object.create(null) as Error;
           throw hostile;
         }
