@@ -244,7 +244,7 @@ export interface RetryPolicy {
  * Bulkhead policy consumed by the ResiliencePlugin's bulkhead pattern.
  *
  * Both bounds take `Infinity` as "no limit". Any other value outside the
- * range below is refused with a `RangeError` at `wrap()`, and at plugin
+ * range below is refused with a `RangeError` at `wrap()` or `policy()`, and at plugin
  * registration for the plugin's `defaultBulkhead`.
  *
  * @since 0.1.0
@@ -267,7 +267,8 @@ export interface BulkheadPolicy {
  *
  * For `circuitBreaker`, `retry`, and `bulkhead`, `true` uses the plugin's
  * matching `default*` policy and an absent/`false` value disables that layer.
- * A `circuitBreaker` or `bulkhead` object overrides per-wrap; a `retry`
+ * A `circuitBreaker` or `bulkhead` object overrides per call to `wrap` or
+ * `policy`; a `retry`
  * object is a PARTIAL policy MERGED over the plugin's `defaultRetry` — with
  * no default configured it must carry `limit` and `delay` itself. `timeout`
  * is a millisecond deadline bounding each attempt.
@@ -281,8 +282,8 @@ export interface WrapOptions {
   readonly retry?: boolean | Partial<RetryPolicy>;
   /**
    * Per-attempt timeout in milliseconds; absent disables the timeout layer.
-   * Finite, greater than `0` and at most `2147483647`; `wrap()` refuses any
-   * other value with a `RangeError`.
+   * Finite, greater than `0` and at most `2147483647`; `wrap()` and `policy()`
+   * refuse any other value with a `RangeError`.
    */
   readonly timeout?: number;
   /** Bulkhead layer: `true` uses the default, a policy overrides. */

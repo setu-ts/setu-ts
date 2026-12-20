@@ -662,7 +662,7 @@ function outcomesFor(
   );
 }
 
-/** A NON-default plugin configuration: the behaviour rows must honour it. */
+/** A NON-default plugin configuration: the behaviour rows, and some refusal rows, run under it. */
 const PARITY_PLUGIN_OPTIONS: ResiliencePluginOptions = {
   defaultRetry: { limit: 5, delay: 40, backoff: 'exponential', jitter: 'none' },
 };

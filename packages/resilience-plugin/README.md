@@ -3,7 +3,7 @@
 Circuit breaker, retry, timeout, and bulkhead. Registers an `IResilienceService` under
 `CAPABILITIES.RESILIENCE` (`'resilience'`).
 
-Zero dependencies. `wrap()` composes the four patterns around any
+Zero dependencies. `wrap()` and `policy()` compose the four patterns around any
 `(signal: AbortSignal) => Promise<T>` in a fixed order — **bulkhead → circuitBreaker → retry →
 timeout → fn** — and builds them once per `wrap` or `policy` into a state-preserving chain, so the
 breaker and bulkhead accumulate state across calls.
@@ -107,10 +107,11 @@ itself the retryable signal (RFC 9110). The rate limiter's `Retry-After` is the 
   positive safe integers, `failureRateThreshold` is finite from 1 to 100, `timeout` is finite and
   greater than 0 (count) or at least 10 (rate), at most 2147483647; `resetTimeout` is finite from 0
   to 2147483647. Fields of both arms, or neither arm, are refused.
-- `wrap`'s `timeout` is finite, above 0 and at most 2147483647 ms. `BulkheadPolicy.maxConcurrent` is
-  a safe integer of at least 1 and `maxQueue`, when set, a safe integer of at least 0 — `Infinity`
-  still means "no limit" for both. Every violation is a `RangeError`: at `wrap()` for the selected
-  policies, and at plugin registration for `defaultBulkhead`.
+- The `timeout` of `wrap` and `policy` is finite, above 0 and at most 2147483647 ms.
+  `BulkheadPolicy.maxConcurrent` is a safe integer of at least 1 and `maxQueue`, when set, a safe
+  integer of at least 0 — `Infinity` still means "no limit" for both. Every violation is a
+  `RangeError`: at `wrap()` or `policy()` for the selected policies, and at plugin registration for
+  `defaultBulkhead`.
 - **`timeout` cancels the attempt.** The wrapped function receives an `AbortSignal` that the timeout
   aborts when the deadline elapses, with the `TimeoutError` as its `reason`; the timer is cleared in
   a `finally`. Forward the signal to your I/O (`fetch(url, { signal })`) and the call is genuinely
@@ -133,11 +134,11 @@ its `retryable` says so, before any status field is read. Without a hint, the pr
 failures except 408, 425 and 429, retries a 5xx, and retries anything carrying no status at all; the
 `common` status hint gets the same 4xx rule. Set `retryOn: () => true` to restore retrying those
 failures. A throwing predicate ends the sequence with its own error. A caller abort ends retries.
-Invalid backoff, jitter, cap or predicate values raise `RangeError`. A retry object in `wrap` merges
-over `defaultRetry`. Without a default, supply `limit` and `delay`; omitted backoff then means
-fixed. Wire `DeadlineExceeded`, `Unknown`, `Internal` and `DataLoss` from a gRPC call count as
-retryable but can arrive after the server ran the call, so wrap only idempotent calls in `retry`, or
-pass `retryOn` to narrow it.
+Invalid backoff, jitter, cap or predicate values raise `RangeError`. A retry object in `wrap` or
+`policy` merges over `defaultRetry`. Without a default, supply `limit` and `delay`; omitted backoff
+then means fixed. Wire `DeadlineExceeded`, `Unknown`, `Internal` and `DataLoss` from a gRPC call
+count as retryable but can arrive after the server ran the call, so wrap only idempotent calls in
+`retry`, or pass `retryOn` to narrow it.
 
 ## Exports
 

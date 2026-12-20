@@ -10757,9 +10757,9 @@ asymmetry: a fixed window genuinely knows when it resets.
 - **`IResilienceService`** — Resilience service interface (re-exported from `@setu-ts/common`)
 - **`IResiliencePolicy`** — returned by `IResilienceService.policy(options?)`;
   `execute<T>(fn, signal?)` runs a call through the policy's shared breaker, bulkhead, retry and
-  timeout, with the same validation and error classes as `wrap`, its timeout, retry and
-  missing-default refusals naming `resilience.policy` (from `@setu-ts/common`)
-- **`WrapOptions`** — Pattern-selection options for `wrap` (re-exported)
+  timeout. Validation runs when `policy()` is called, with the same error classes as `wrap`; its
+  timeout, retry and missing-default refusals name `resilience.policy` (from `@setu-ts/common`)
+- **`WrapOptions`** — Pattern-selection options for `wrap` and `policy` (re-exported)
 - **`CircuitBreakerPolicy`** — the count arm `{ threshold, timeout, resetTimeout }` (`threshold`
   failures within the rolling `timeout` window, ms) or the rate arm
   `{ failureRateThreshold, minimumCalls, timeout, resetTimeout }` (re-exported). Both arms use
@@ -10894,7 +10894,8 @@ timeout layer rejects the caller's wait if its deadline elapses first; without t
 an abort does not itself reject the call. Passing a zero-argument `() => Promise<T>` remains valid —
 it simply cannot be cancelled.
 
-Breaker/bulkhead state is per-process and per-`wrap`; there is no shared state across instances.
+Breaker/bulkhead state is per-process and per `wrap` or `policy`; there is no shared state across
+instances.
 
 Breaker accounting skips already-aborted calls and records the result of the inner retry/timeout
 layers: rejection is failure, resolution is success. It sees the final result after retries, so a
