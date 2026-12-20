@@ -19,7 +19,9 @@ import type { IssuerKeySet } from '../issuers/key-set-cache.ts';
 import type { CompiledIssuer } from '../issuers/trusted-issuer.ts';
 import { decodeJsonSegment, JwtVerifier } from '../issuers/jwt-verifier.ts';
 import { parseActClaim, parseScopeClaim } from '../resource-server/claims.ts';
+import { extraAudienceOf } from '../resource-server/extra-audience.ts';
 import { AuthPluginConfigurationError } from '../errors.ts';
+import { bearerTokenOf } from './bearer-token.ts';
 
 /** Reports why a token was refused. `reason` is a fixed code. */
 export type TokenRefusalReporter = (issuer: string, reason: string) => void;
@@ -38,6 +40,14 @@ export interface IssuerStrategyOptions {
   /** Token header; Cookie in any case is refused because it is ambient. */
   readonly header?: string;
   readonly scheme?: string;
+  /**
+   * Set when the resource server publishes per-host resources (M143l §3.7).
+   * When present, the request's accepted extra audience — recorded by the auth
+   * middleware from the proxy-aware origin — is an accepted `aud` in addition
+   * to the configured `audience`, so a token for one tenant host is refused on
+   * every other host (the RFC 8707 binding).
+   */
+  readonly perHostAudience?: boolean;
 }
 
 /**
@@ -51,6 +61,7 @@ export class IssuerStrategy implements IAuthStrategy {
   readonly #report: TokenRefusalReporter;
   readonly #header: string;
   readonly #scheme: string;
+  readonly #perHostAudience: boolean;
 
   /**
    * @param options - Bindings, runtime, reporter, and the header/scheme to read
@@ -76,6 +87,7 @@ export class IssuerStrategy implements IAuthStrategy {
     );
     this.#report = options.report;
     this.#header = options.header ?? 'authorization';
+    this.#perHostAudience = options.perHostAudience ?? false;
     if (this.#header.toLowerCase() === 'cookie') {
       throw new AuthPluginConfigurationError('Issuer header must not be Cookie');
     }
@@ -89,15 +101,10 @@ export class IssuerStrategy implements IAuthStrategy {
    * @returns The principal, or `null` to continue the chain
    */
   async authenticate(request: IRequest): Promise<IPrincipal | null> {
-    const value = request.headers.get(this.#header);
-    if (!value) {
+    const compact = bearerTokenOf(request.headers.get(this.#header), this.#scheme);
+    if (compact === undefined) {
       return null;
     }
-    const parts = value.split(' ');
-    if (parts.length !== 2 || parts[0].toLowerCase() !== this.#scheme || !parts[1]) {
-      return null;
-    }
-    const compact = parts[1];
     const segments = compact.split('.');
     if (segments.length !== 3) {
       return null;
@@ -125,7 +132,13 @@ export class IssuerStrategy implements IAuthStrategy {
     // before the extraction: a throw anywhere in here must not escape into the
     // strategy chain, which would turn a refused token into a 500.
     try {
-      const outcome = await verifier.verify(compact);
+      // The per-call extra audience (M143l §3.7, revised): the request's
+      // accepted extra audience, recorded by the auth middleware from the
+      // proxy-aware origin the challenge and metadata use. Absent when the
+      // request's resource is the fixed value, so a token for one tenant host
+      // is refused on every other host.
+      const extraAudience = this.#perHostAudience ? extraAudienceOf(request) : undefined;
+      const outcome = await verifier.verify(compact, extraAudience);
       if (outcome.ok === false) {
         this.#report(binding.issuer.name, outcome.reason);
         return null;

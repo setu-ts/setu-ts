@@ -1,3 +1,4 @@
+import { runCli } from '../../src/cli.ts';
 import { cliInvocation } from '../../src/templates/project-files.ts';
 import { describe, expect, it } from 'vitest';
 import { createFakeFs, createRecorder, type FakeFs } from '../fixtures/fake-fs.ts';
@@ -9,6 +10,8 @@ import { listTemplates } from '../../src/templates/registry.ts';
 import { NODE_START_BUILD_CHECK } from '../../src/templates/project-files.ts';
 import { detectTargetRuntime } from '../../src/utils/runtime-detector.ts';
 import type { PortProbe } from '../../src/workspace/port-probe.ts';
+import { runExampleNew } from '../../src/examples/new.ts';
+import { newTargetRefusal } from '../../src/utils/new-target.ts';
 
 it('X93-8 new defers missing cards until the first install', async () => {
   const h = harness();
@@ -52,6 +55,7 @@ interface Harness {
   readonly out: ReturnType<typeof createRecorder>;
   readonly err: ReturnType<typeof createRecorder>;
   run(argv: readonly string[]): Promise<number>;
+  dispatch(argv: readonly string[]): Promise<number>;
 }
 
 function harness(seed: Readonly<Record<string, string>> = {}, portAvailable?: PortProbe): Harness {
@@ -62,8 +66,11 @@ function harness(seed: Readonly<Record<string, string>> = {}, portAvailable?: Po
     fs,
     out,
     err,
+    dispatch: (argv) =>
+      runCli(['new', ...argv], { fs, cwd: '/work', now: () => 0, log: out.sink, error: err.sink }),
     run: (argv) =>
       runNewCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
         secret: () => 'a'.repeat(64),
         fs,
         cwd: '/work',
@@ -74,13 +81,342 @@ function harness(seed: Readonly<Record<string, string>> = {}, portAvailable?: Po
   };
 }
 
+describe('new target validation', () => {
+  it.each([false, true])(
+    'V13-161 refuses a file target through the example path, direct %s',
+    async (direct) => {
+      const fs = createFakeFs({ '/work/app': 'owned file' });
+      const err = createRecorder();
+      const deps = {
+        warnAboutAncestorManifest: () => {},
+        fs,
+        cwd: '/work',
+        secret: () => 'a'.repeat(64),
+        log: () => {},
+        error: err.sink,
+        fetch: (() => {
+          throw new Error('must not fetch');
+        }) as typeof fetch,
+      };
+      const args = parseArgs(direct ? ['--example', 'rest-api'] : ['app', '--example', 'rest-api']);
+      expect(await (direct ? runExampleNew('app', args, deps) : runNewCommand(args, deps))).toBe(1);
+      expect(err.lines).toEqual(['Cannot create /work/app: /work/app is a file, not a directory.']);
+      expect(fs.read('/work/app')).toBe('owned file');
+      expect(fs.writes).toEqual([]);
+    },
+  );
+  it.each([false, true])(
+    'keeps the collision guard after target inspection, example %s',
+    async (example) => {
+      const fs = createFakeFs({ '/work/app/README.md': 'mine' });
+      const err = createRecorder();
+      expect(
+        await runNewCommand(parseArgs(['app', ...(example ? ['--example', 'rest-api'] : [])]), {
+          warnAboutAncestorManifest: () => {},
+          fs: { ...fs, readdir: () => Promise.resolve([]) },
+          cwd: '/work',
+          secret: () => 'a'.repeat(64),
+          log: () => {},
+          error: err.sink,
+        }),
+      ).toBe(1);
+      expect(err.text()).toContain('Refusing to overwrite existing files:');
+      expect(fs.read('/work/app/README.md')).toBe('mine');
+      expect(fs.writes).toEqual([]);
+    },
+  );
+
+  it.each([false, true])(
+    'reports an example inspection failure without fetching, dry %s',
+    async (dry) => {
+      for (const late of [false, true]) {
+        const fs = createFakeFs();
+        const err = createRecorder();
+        expect(
+          await runExampleNew(
+            'app',
+            parseArgs(['--example', 'rest-api', ...(dry ? ['--dry-run'] : [])]),
+            {
+              warnAboutAncestorManifest: () => {},
+              fs: {
+                ...fs,
+                stat: (path) => {
+                  if ((!late && path === '/work') || (late && path.endsWith('/README.md')))
+                    return Promise.reject(new Error('EIO: inspection denied'));
+                  return fs.stat(path);
+                },
+              },
+              cwd: '/work',
+              secret: () => 'a'.repeat(64),
+              log: () => {},
+              error: err.sink,
+            },
+          ),
+        ).toBe(1);
+        expect(err.lines).toEqual(['Cannot inspect /work/app: EIO: inspection denied']);
+        expect(fs.writes).toEqual([]);
+      }
+    },
+  );
+  it.each([false, true])(
+    'V13-168 checks example targets through both entry points, direct %s',
+    async (direct) => {
+      const fs = createFakeFs({ '/work/app/notes.txt': 'mine' });
+      const err = createRecorder();
+      let fetched = false;
+      const args = parseArgs(direct ? ['--example', 'rest-api'] : ['app', '--example', 'rest-api']);
+      const deps = {
+        warnAboutAncestorManifest: () => {},
+        fs,
+        cwd: '/work',
+        secret: () => 'a'.repeat(64),
+        log: () => {},
+        error: err.sink,
+        fetch: (() => {
+          fetched = true;
+          throw new Error('must not fetch');
+        }) as typeof fetch,
+      };
+      expect(await (direct ? runExampleNew('app', args, deps) : runNewCommand(args, deps))).toBe(1);
+      expect(err.text()).toContain('/work/app already exists and is not empty');
+      expect(fetched).toBe(false);
+      expect(fs.writes).toEqual([]);
+    },
+  );
+  it.each([false, true])('V13-161 names a file ancestor in dry run %s', async (dry) => {
+    const h = harness({ '/work/file': 'mine' });
+    expect(await h.run(['app', '--dir', '/work/file/nested', ...(dry ? ['--dry-run'] : [])])).toBe(
+      1,
+    );
+    expect(h.err.text()).toContain(
+      `${dry ? 'WOULD REFUSE: ' : ''}Cannot create /work/file/nested/app: /work/file is a file, not a directory.`,
+    );
+    expect(h.fs.writes).toEqual([]);
+  });
+
+  it.each([false, true])(
+    'V13-168 keeps the interrupted-run hint for its own output, dry run %s',
+    async (dry) => {
+      const h = harness();
+      expect(await h.run(['app', '--template', 'full-stack'])).toBe(0);
+      // An interrupted run: some files written, the rest not, each holding the
+      // formatted bytes the run writes.
+      const kept = ['/work/app/main.ts', '/work/app/package.json'];
+      for (const path of h.fs.writes) if (!kept.includes(path)) await h.fs.rm(path);
+      const writes = h.fs.writes.length;
+      const err = createRecorder();
+      expect(
+        await runNewCommand(
+          parseArgs(['app', '--template', 'full-stack', ...(dry ? ['--dry-run'] : [])]),
+          {
+            warnAboutAncestorManifest: () => {},
+            secret: () => 'b'.repeat(64),
+            fs: h.fs,
+            cwd: '/work',
+            log: () => {},
+            error: err.sink,
+          },
+        ),
+      ).toBe(1);
+      expect(err.lines[0]).toContain('already exists and is not empty');
+      expect(err.lines[1]).toContain('If an earlier run was interrupted');
+      expect(err.lines[1]).toContain('delete /work/app and run this again.');
+      expect(h.fs.writes).toHaveLength(writes);
+    },
+  );
+
+  it("V13-168 gives no delete hint for a directory holding the user's own files", async () => {
+    const h = harness({ '/work/app/notes.txt': 'mine', '/work/app/main.ts': 'partial run' });
+    expect(await h.run(['app'])).toBe(1);
+    expect(h.err.text()).toContain('/work/app already exists and is not empty (2 entries)');
+    expect(h.err.text()).not.toContain('delete /work/app');
+    expect(h.fs.writes).toEqual([]);
+  });
+
+  it.each([
+    ['an unplanned file under a planned directory', { '/work/app/src/valuable.ts': 'mine' }],
+    ["a user's own file at a planned path", { '/work/app/main.ts': 'mine' }],
+    ['only a secret file', { '/work/app/.env': 'SESSION_SECRET=mine' }],
+    ['an unplanned directory', { '/work/app/notes/todo.md': 'mine' }],
+  ] as const)('V13-168 withholds the delete hint for %s', async (_, seed) => {
+    const h = harness(seed);
+    expect(await h.run(['app'])).toBe(1);
+    expect(h.err.text()).toContain('already exists and is not empty');
+    expect(h.err.text()).not.toContain('delete /work/app');
+    expect(h.fs.writes).toEqual([]);
+  });
+
+  it('V13-168 withholds the delete hint for a matching file beside a user-owned .env', async () => {
+    const h = harness();
+    expect(await h.run(['app', '--template', 'full-stack'])).toBe(0);
+    for (const path of h.fs.writes) if (path !== '/work/app/main.ts') await h.fs.rm(path);
+    await h.fs.writeFile('/work/app/.env', new TextEncoder().encode('SESSION_SECRET=mine\n'));
+    const err = createRecorder();
+    expect(
+      await runNewCommand(parseArgs(['app', '--template', 'full-stack']), {
+        warnAboutAncestorManifest: () => {},
+        secret: () => 'a'.repeat(64),
+        fs: h.fs,
+        cwd: '/work',
+        log: () => {},
+        error: err.sink,
+      }),
+    ).toBe(1);
+    expect(err.lines).toHaveLength(1);
+    expect(err.lines[0]).toContain('/work/app already exists and is not empty');
+    expect(h.fs.read('/work/app/.env')).toBe('SESSION_SECRET=mine\n');
+  });
+
+  it('V13-168 withholds the delete hint when an entry cannot be inspected', async () => {
+    const fs = createFakeFs({ '/work/app/src/main.ts': 'partial run' });
+    const err = createRecorder();
+    expect(
+      await runNewCommand(parseArgs(['app']), {
+        warnAboutAncestorManifest: () => {},
+        fs: {
+          ...fs,
+          stat: (path: string) =>
+            path === '/work/app/src/main.ts'
+              ? Promise.reject(new Error('EACCES: denied'))
+              : fs.stat(path),
+        },
+        cwd: '/work',
+        secret: () => 'a'.repeat(64),
+        log: () => {},
+        error: err.sink,
+      }),
+    ).toBe(1);
+    expect(err.lines).toEqual([
+      '/work/app already exists and is not empty (1 entries); choose another name or empty it.',
+    ]);
+  });
+
+  it.each([
+    ['the whole planned file', 'export const main = 1;\n', true],
+    ['a truncated planned file', 'export const', false],
+    ['an empty planned file alone', '', false],
+    ['bytes that are not the planned start', 'export let', false],
+  ])('V13-168 judges %s by the planned bytes', async (_, text, hinted) => {
+    const fs = createFakeFs({ '/work/app/main.ts': text });
+    const refusal = await newTargetRefusal(fs, '/work/app', () =>
+      Promise.resolve([{ path: 'main.ts', contents: 'export const main = 1;\n' }]),
+    );
+    expect(refusal.length).toBe(hinted ? 2 : 1);
+  });
+
+  it('V13-168 keeps the plain refusal when the planned bytes cannot be resolved', async () => {
+    const fs = createFakeFs({ '/work/app/main.ts': 'partial run' });
+    expect(
+      await newTargetRefusal(fs, '/work/app', () => Promise.reject(new Error('format failed'))),
+    ).toEqual([
+      '/work/app already exists and is not empty (1 entries); choose another name or empty it.',
+    ]);
+  });
+
+  it.each([false, true])(
+    'V13-168 gives no delete hint for a git clone, dry run %s',
+    async (dry) => {
+      const h = harness({
+        '/work/app/.git/HEAD': 'ref: refs/heads/main',
+        '/work/app/README.md': 'mine',
+      });
+      expect(await h.run(['app', ...(dry ? ['--dry-run'] : [])])).toBe(1);
+      expect(h.err.text()).toContain('/work/app already exists and is not empty (1 entries)');
+      expect(h.err.text()).not.toContain('delete /work/app');
+      expect(h.fs.read('/work/app/README.md')).toBe('mine');
+      expect(h.fs.writes).toEqual([]);
+    },
+  );
+
+  it('V13-168 accepts an existing empty directory', async () => {
+    const h = harness();
+    await h.fs.mkdir('/work');
+    await h.fs.mkdir('/work/app');
+    expect(await h.run(['app'])).toBe(0);
+  });
+
+  it.each([
+    [false, false],
+    [false, true],
+    [true, true],
+  ])('reports an inspection failure without a stack, dry %s late %s', async (dry, late) => {
+    const fs = createFakeFs();
+    const err = createRecorder();
+    const faultyFs = {
+      ...fs,
+      stat: (path: string) => {
+        if ((!late && path === '/work') || (late && path.endsWith('/main.ts')))
+          return Promise.reject(new Error('EACCES: inspection denied'));
+        return fs.stat(path);
+      },
+    };
+    expect(
+      await runNewCommand(parseArgs(['app', ...(dry ? ['--dry-run'] : [])]), {
+        warnAboutAncestorManifest: () => {},
+        fs: faultyFs,
+        cwd: '/work',
+        secret: () => 'a'.repeat(64),
+        log: () => {},
+        error: err.sink,
+      }),
+    ).toBe(1);
+    expect(err.lines).toEqual(['Cannot inspect /work/app: EACCES: inspection denied']);
+    expect(fs.writes).toEqual([]);
+  });
+
+  it('reports a non-Error directory inspection failure', async () => {
+    const fs = createFakeFs({ '/work/app/.git/HEAD': 'ref' });
+    const err = createRecorder();
+    expect(
+      await runNewCommand(parseArgs(['app']), {
+        warnAboutAncestorManifest: () => {},
+        fs: { ...fs, readdir: () => Promise.reject('directory unavailable') },
+        cwd: '/work',
+        secret: () => 'a'.repeat(64),
+        log: () => {},
+        error: err.sink,
+      }),
+    ).toBe(1);
+    expect(err.lines).toEqual(['Cannot inspect /work/app: directory unavailable']);
+  });
+  it.each([
+    ['/work/app', { '/work/app': 'mine' }, 'app'],
+    ['/work/parent', { '/work/parent': 'mine' }, 'parent/app'],
+  ])('V13-161 refuses a file at %s', async (ancestor, seed, name) => {
+    const h = harness(seed);
+    const argv = name === 'app' ? ['app'] : ['app', '--dir', '/work/parent'];
+    expect(await h.run(argv)).toBe(1);
+    expect(h.err.text()).toContain(
+      `Cannot create /work/${name}: ${ancestor} is a file, not a directory.`,
+    );
+    expect(h.fs.writes).toEqual([]);
+  });
+
+  it.each([false, true])('V13-168 refuses a non-empty target, dry run %s', async (dry) => {
+    const h = harness({ '/work/app/notes.txt': 'mine' });
+    expect(await h.run(['app', ...(dry ? ['--dry-run'] : [])])).toBe(1);
+    expect(h.err.text()).toContain(
+      `${dry ? 'WOULD REFUSE: ' : ''}/work/app already exists and is not empty (1 entries); choose another name or empty it.`,
+    );
+    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.read('/work/app/notes.txt')).toBe('mine');
+  });
+
+  it('V13-168 accepts a target containing only .git', async () => {
+    const h = harness({ '/work/app/.git/HEAD': 'ref: refs/heads/main' });
+    expect(await h.run(['app'])).toBe(0);
+    expect(h.fs.read('/work/app/.git/HEAD')).toBe('ref: refs/heads/main');
+    expect(h.fs.has('/work/app/package.json')).toBe(true);
+  });
+});
+
 // The guard itself is unit-tested in `file-writer.test.ts`, where it lives.
 // This is the invariant it protects, driven through the real command.
 describe('the duplicate-path guard', () => {
   it('dry-run collision refuses without writing', async () => {
     const h = harness({ '/work/app/main.ts': 'mine' });
     expect(await h.run(['app', '--dry-run'])).toBe(1);
-    expect(h.err.text()).toContain('WOULD REFUSE: /work/app/main.ts already exists');
+    expect(h.err.text()).toContain('WOULD REFUSE: /work/app already exists and is not empty');
     expect(h.fs.writes).toEqual([]);
     expect(h.fs.read('/work/app/main.ts')).toBe('mine');
   });
@@ -99,12 +435,69 @@ describe('the duplicate-path guard', () => {
 });
 
 describe('Workers project names', () => {
+  it.each([undefined, 'class-based'])(
+    'refuses overlong queue names for microservices with style %s',
+    async (style) => {
+      const options = [
+        '--runtime',
+        'cloudflare-workers',
+        '--template',
+        'microservice',
+        ...(style === undefined ? [] : ['--style', style]),
+      ];
+      const refused = harness();
+      expect(await refused.run(['a'.repeat(55), ...options])).toBe(2);
+      expect(refused.err.text()).toContain('at most 54 characters');
+      expect(refused.fs.writes).toEqual([]);
+
+      const accepted = harness();
+      const name = 'a'.repeat(54);
+      expect(await accepted.run([name, ...options])).toBe(0);
+      expect(accepted.fs.read(`/work/${name}/wrangler.toml`)).toContain(`"${name}-jobs-dlq"`);
+    },
+  );
+
+  it('allows a 63-character name on Workers REST and on Node microservices', async () => {
+    const name = 'a'.repeat(63);
+    const worker = harness();
+    expect(await worker.run([name, '--runtime', 'cloudflare-workers', '--template', 'rest'])).toBe(
+      0,
+    );
+    const node = harness();
+    expect(await node.run([name, '--runtime', 'node', '--template', 'microservice'])).toBe(0);
+  });
+
   it('refuses a name wrangler refuses, writing nothing', async () => {
     const h = harness();
     expect(await h.run(['a.b', '--runtime', 'cloudflare-workers'])).toBe(2);
     expect(h.err.text()).toBe(
       'Invalid Workers project name: "a.b". wrangler accepts only lowercase letters, digits and -, at most 63 characters.',
     );
+    expect(h.fs.writes).toEqual([]);
+  });
+
+  it('refuses a non-ASCII project name and suggests the accent-free one', async () => {
+    const h = harness();
+    expect(await h.run(['café'])).toBe(2);
+    expect(h.err.text()).toMatch(
+      /^Invalid project name: "café"\. It must start with an ASCII letter/,
+    );
+    expect(h.err.text()).toContain(' `é` is not ASCII; try `cafe`.');
+    expect(h.fs.writes).toEqual([]);
+  });
+
+  it('suggests no accent-free name the Workers rule would still refuse', async () => {
+    const h = harness();
+    expect(await h.run(['café.app', '--runtime', 'cloudflare-workers'])).toBe(2);
+    expect(h.err.text()).toContain(' `é` is not ASCII.');
+    expect(h.err.text()).not.toContain('try `cafe.app`');
+  });
+
+  it('refuses a project name Docker refuses as an image name, with no ASCII hint', async () => {
+    const h = harness();
+    expect(await h.run(['a..b'])).toBe(2);
+    expect(h.err.text()).toContain('Invalid project name: "a..b"');
+    expect(h.err.text()).not.toContain('is not ASCII');
     expect(h.fs.writes).toEqual([]);
   });
 
@@ -168,10 +561,12 @@ describe('the Workers target is deployable as documented', () => {
   });
 
   // From 0.9 the framework is published to npm under its own names, so no
-  // registry mapping is needed and none is written.
+  // registry mapping is needed and none is written. The scaffold's `.npmrc`
+  // carries only the dependency-age cooldown — never a registry override.
   it('installs the framework from npm with no registry mapping', async () => {
     const h = await workers('rest');
-    expect(h.fs.has('/work/app/.npmrc')).toBe(false);
+    const npmrc = h.fs.has('/work/app/.npmrc') ? h.fs.read('/work/app/.npmrc') : '';
+    expect(npmrc).not.toContain('registry');
     const manifest = JSON.parse(h.fs.read('/work/app/package.json')) as {
       dependencies?: Record<string, string>;
     };
@@ -394,7 +789,9 @@ describe('runNewCommand', () => {
       await h.run(['app']);
       const main = h.fs.read('/work/app/main.ts');
       expect(main).toContain("import { createApp } from './setu.config.ts'");
-      expect(main).toContain("app.start({ port: Number(runtime.env.PORT || '3000') })");
+      expect(main).toContain(
+        "app.start({ port: Number(runtime.env.PORT || '3000'), drainTimeoutMs: 10_000 })",
+      );
       expect(main).not.toContain('RuntimePlugin');
       expect(main).not.toContain('createApplication');
     });
@@ -489,9 +886,10 @@ describe('runNewCommand', () => {
       // M113d §3.8: the sink is imported and passed on every project; §3.10:
       // the starter factory also receives the compiled server build module.
       expect(entry).toContain('createApp(env, waitUntil, undefined, { serverBuild })');
+      expect(config).toContain('runtime: { env, ...(waitUntil ? { waitUntil } : {}) },');
       expect(entry).toContain("import { waitUntil } from 'cloudflare:workers';");
       expect(entry).toContain("import * as serverBuild from '../build/server/index.js';");
-      expect(config).toContain('env?: Readonly<Record<string, unknown>>');
+      expect(config).toContain('env: Readonly<Record<string, unknown>> = {}');
       expect(config).toContain('{ env }');
       expect(config).not.toContain('envFilePath');
       expect(h.fs.has('/work/shop/.env')).toBe(false);
@@ -523,7 +921,7 @@ describe('runNewCommand', () => {
           'rest',
           '--runtime',
           'cloudflare-workers',
-          '--env-file',
+          '--dotenv',
           '.env.local',
         ]),
       ).toBe(2);
@@ -561,7 +959,9 @@ describe('runNewCommand', () => {
       expect(config).toContain(
         'export function createApp(\n  env: Readonly<Record<string, unknown>> = {},',
       );
-      expect(config).toContain('RuntimePlugin({ env, maxBodyBytes: 1_048_576 })');
+      expect(config).toContain(
+        'RuntimePlugin({ env, ...(waitUntil ? { waitUntil } : {}), maxBodyBytes: 1_048_576 })',
+      );
     });
 
     it('renders the plugin-list factory with the devtool parameter on every target', async () => {
@@ -582,7 +982,7 @@ describe('runNewCommand', () => {
   describe('--template', () => {
     it('emits an ignored dotenv file, a tracked example, and one matching ConfigPlugin path', async () => {
       const h = harness();
-      expect(await h.run(['app', '--template', 'rest', '--env-file', '.env.local'])).toBe(0);
+      expect(await h.run(['app', '--template', 'rest', '--dotenv', '.env.local'])).toBe(0);
 
       expect(h.fs.read('/work/app/.env.local')).toContain('Local configuration');
       expect(h.fs.read('/work/app/.env.local.example')).toContain('Copy this file');
@@ -596,7 +996,7 @@ describe('runNewCommand', () => {
 
     it('refuses an env file for a template without ConfigPlugin', async () => {
       const h = harness();
-      expect(await h.run(['app', '--env-file', '.env'])).toBe(2);
+      expect(await h.run(['app', '--dotenv', '.env'])).toBe(2);
       expect(h.err.text()).toContain('requires a template that registers ConfigPlugin');
       expect(h.fs.writes).toEqual([]);
     });
@@ -623,7 +1023,7 @@ describe('runNewCommand', () => {
 
     it('refuses --depends-on, which only a workspace member can honour', async () => {
       // Every other misapplied flag is refused — `--port`, `--transport`,
-      // `--env-file` on a root — and this one was silently accepted, so a
+      // `--dotenv` on a root — and this one was silently accepted, so a
       // standalone project scaffolded successfully while the ordering the
       // developer asked for was read by nothing at all.
       const h = harness();
@@ -870,12 +1270,14 @@ describe('runNewCommand', () => {
     const h = harness();
     expect(await h.run(['my-app', '--dir', '/tmp/sandbox'])).toBe(0);
     expect(h.fs.has('/tmp/sandbox/my-app/package.json')).toBe(true);
+    expect(h.out.lines).toContain('  cd ../tmp/sandbox/my-app');
   });
 
   it('anchors a relative --dir to the working directory', async () => {
     const h = harness();
     expect(await h.run(['my-app', '--dir', 'sandbox'])).toBe(0);
     expect(h.fs.has('/work/sandbox/my-app/package.json')).toBe(true);
+    expect(h.out.lines).toContain('  cd sandbox/my-app');
   });
 
   it('normalises the project name to kebab-case', async () => {
@@ -897,7 +1299,9 @@ describe('runNewCommand', () => {
       const h = harness();
       await h.run(['app', '--runtime', 'deno']);
       const main = h.fs.read('/work/app/main.ts');
-      expect(main).toContain("await app.start({ port: Number(runtime.env.PORT || '3000') })");
+      expect(main).toContain(
+        "await app.start({ port: Number(runtime.env.PORT || '3000'), drainTimeoutMs: 10_000 })",
+      );
       // The plugin list lives in setu.config.ts, not here.
       expect(main).toContain("from './setu.config.ts'");
       expect(h.fs.read('/work/app/setu.config.ts')).toContain(
@@ -949,7 +1353,7 @@ describe('runNewCommand', () => {
         expect(pkg.scripts.test).toBe(
           runtime === 'bun'
             ? "bun test --path-ignore-patterns='**/*.e2e.test.ts'"
-            : "tsx --test --test-force-exit '**/!(*.e2e).test.ts'",
+            : "tsx --env-file-if-exists=.env --test --test-force-exit '**/!(*.e2e).test.ts'",
         );
         expect(pkg.scripts.build).toBe(
           runtime === 'node' ? 'tsc --noEmit && setu build' : undefined,
@@ -979,10 +1383,14 @@ describe('runNewCommand', () => {
         expect(manifest.dependencies['@setu-ts/kernel']).toMatch(/^\^\d/);
       });
 
-      it('emits no .npmrc, since the framework installs from npm', async () => {
+      it('writes no registry mapping, since the framework installs from npm', async () => {
         const h = harness();
         await h.run(['app', '--runtime', runtime]);
-        expect(h.fs.has('/work/app/.npmrc')).toBe(false);
+        // A Node project's .npmrc carries only the dependency-age cooldown —
+        // never a registry override; a Bun project has no .npmrc at all, its
+        // policy living in bunfig.toml.
+        const npmrc = h.fs.has('/work/app/.npmrc') ? h.fs.read('/work/app/.npmrc') : '';
+        expect(npmrc).not.toContain('registry');
       });
 
       it('emits a tsconfig that needs no decorator option', async () => {
@@ -999,7 +1407,7 @@ describe('runNewCommand', () => {
         const h = harness();
         await h.run(['app', '--runtime', runtime]);
         expect(h.fs.read('/work/app/main.ts')).toContain(
-          "app.start({ port: Number(runtime.env.PORT || '3000') })",
+          "app.start({ port: Number(runtime.env.PORT || '3000'), drainTimeoutMs: 10_000 })",
         );
         expect(h.fs.has('/work/app/deno.json')).toBe(false);
       });
@@ -1024,18 +1432,15 @@ describe('runNewCommand', () => {
       expect(wrangler).toContain('main = "src/index.ts"');
     });
 
-    it('pins a compatibility date that can import waitUntil', async () => {
-      // `import { waitUntil } from 'cloudflare:workers'` shipped 2025-08-08. A
-      // project scaffolded against an earlier date cannot import it, so
-      // CloudflarePlugin's background-work seam would be unreachable.
+    it('pins the compatibility date and enables request signals', async () => {
       const h = harness();
       await h.run(['app', '--runtime', 'cloudflare-workers']);
       const wrangler = h.fs.read('/work/app/wrangler.toml');
 
-      const match = /compatibility_date = "(\d{4}-\d{2}-\d{2})"/.exec(wrangler ?? '');
-      expect(match).not.toBeNull();
-      // ISO dates sort lexicographically, so a plain comparison is the check.
-      expect((match?.[1] ?? '') > '2025-08-08').toBe(true);
+      expect(wrangler).toContain('compatibility_date = "2026-10-23"');
+      expect(wrangler).toContain(
+        'compatibility_flags = ["nodejs_compat", "enable_request_signal"]',
+      );
     });
 
     it('shows where platform bindings are declared', async () => {
@@ -1237,13 +1642,14 @@ describe('runNewCommand', () => {
     expect(await h.run(['app'])).toBe(1);
     expect(h.fs.writes).toEqual([]);
     expect(h.fs.read('/work/app/README.md')).toBe('MINE');
-    expect(h.err.text()).toContain('Refusing to overwrite');
+    expect(h.err.text()).toContain('/work/app already exists and is not empty');
   });
 
   it('returns 1 and reports the cause when the write fails', async () => {
     const fs = createFakeFs();
     const err = createRecorder();
     const code = await runNewCommand(parseArgs(['app']), {
+      warnAboutAncestorManifest: () => {},
       secret: () => 'a'.repeat(64),
       fs: { ...fs, writeFile: () => Promise.reject(new Error('read-only fs')) },
       cwd: '/work',
@@ -1258,6 +1664,7 @@ describe('runNewCommand', () => {
     const fs = createFakeFs();
     const err = createRecorder();
     const code = await runNewCommand(parseArgs(['app']), {
+      warnAboutAncestorManifest: () => {},
       secret: () => 'a'.repeat(64),
       fs: { ...fs, writeFile: () => Promise.reject('EROFS') },
       cwd: '/work',
@@ -1421,9 +1828,12 @@ describe('--workspace', () => {
     ] as const) {
       it(`refuses --port with ${label}`, async () => {
         const h = harness();
-        expect(await h.run([...argv])).toBe(2);
-        expect(h.err.text()).toContain('--port needs a value');
+        expect(await h.dispatch([...argv])).toBe(2);
+        expect(h.err.text()).toContain('Option --port needs a value');
         expect(h.fs.writes).toEqual([]);
+        const direct = harness();
+        expect(await direct.run([...argv])).toBe(2);
+        expect(direct.fs.writes).toEqual([]);
       });
     }
 
@@ -1552,15 +1962,25 @@ describe('--workspace --broker', () => {
     });
 
     it('refuses --broker with no value', async () => {
-      const { h, code } = await workspaceWith(['--broker']);
+      const h = harness();
+      const code = await h.dispatch(['acme', '--workspace', '--broker']);
       expect(code).toBe(2);
-      expect(h.err.text()).toContain('--broker needs a value');
+      expect(h.err.text()).toContain('Option --broker needs a value');
+      const direct = harness();
+      expect(await direct.run(['acme', '--workspace', '--broker'])).toBe(2);
+      expect(direct.err.text()).toContain('--broker needs a value:');
     });
 
     it('refuses --broker-url with no value', async () => {
-      const { h, code } = await workspaceWith(['--broker', 'redis', '--broker-url']);
+      const h = harness();
+      const code = await h.dispatch(['acme', '--workspace', '--broker', 'redis', '--broker-url']);
       expect(code).toBe(2);
-      expect(h.err.text()).toContain('--broker-url needs a value');
+      expect(h.err.text()).toContain('Option --broker-url needs a value');
+      const direct = harness();
+      expect(await direct.run(['acme', '--workspace', '--broker', 'redis', '--broker-url'])).toBe(
+        2,
+      );
+      expect(direct.err.text()).toContain('--broker-url needs a value.');
     });
 
     // The in-process broker has nothing to address, so storing the URL would put
@@ -1653,6 +2073,7 @@ describe('the interactive seam on setu new', () => {
     const out = createRecorder();
     const err = createRecorder();
     const code = await runNewCommand(parseArgs(['svc', '--yes']), {
+      warnAboutAncestorManifest: () => {},
       secret: () => 'a'.repeat(64),
       fs,
       cwd: '/work',
@@ -1683,6 +2104,7 @@ describe('the interactive seam on setu new', () => {
     };
     const fs = createFakeFs();
     const code = await runNewCommand(parseArgs(['svc']), {
+      warnAboutAncestorManifest: () => {},
       secret: () => 'a'.repeat(64),
       fs,
       cwd: '/work',
@@ -1702,6 +2124,7 @@ describe('the interactive seam on setu new', () => {
     // and pins both worlds to one byte-identical file set.
     const enter = createFakeFs();
     const code = await runNewCommand(parseArgs(['svc']), {
+      warnAboutAncestorManifest: () => {},
       secret: () => 'a'.repeat(64),
       fs: enter,
       cwd: '/work',
@@ -1725,6 +2148,7 @@ describe('the interactive seam on setu new', () => {
     const fs = createFakeFs();
     const errors: string[] = [];
     const code = await runNewCommand(parseArgs(['svc']), {
+      warnAboutAncestorManifest: () => {},
       secret: () => 'a'.repeat(64),
       fs,
       cwd: '/work',
@@ -1736,4 +2160,166 @@ describe('the interactive seam on setu new', () => {
     expect(fs.writes).toEqual([]);
     expect(errors).toEqual(['Cancelled; nothing was written.']);
   });
+
+  it.each([
+    [['svc', '--runtime', 'bogus'], 'Unknown runtime', 2],
+    [['svc', '--redis-client', 'bogus'], 'Unknown --redis-client', 2],
+    [
+      ['svc', '--broker', 'memory', '--queue', 'memory', '--redis-client', 'ioredis'],
+      'requires a Redis arm',
+      2,
+    ],
+    [['../unsafe'], 'Invalid project name', 2],
+    [['foo.bar', '--runtime', 'cloudflare-workers'], 'Invalid Workers project name', 2],
+    [['svc', '--template', 'bogus'], 'Unknown template', 2],
+    [['svc', '--template', 'rest', '--broker', 'redis'], '--broker', 2],
+    [['svc', '--template', 'rest', '--queue', 'redis'], '--queue', 2],
+    [['svc', '--workspace', '--template', 'rest'], 'workspace root registers no plugins', 2],
+    [['taken'], 'already exists and is not empty', 1],
+  ] as const)('refuses %j before the first new question', async (argv, message, exit) => {
+    const fs = createFakeFs({ '/work/taken/owned.txt': 'mine' });
+    const err = createRecorder();
+    const tracker = refusingPrompter();
+    expect(
+      await runNewCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
+        secret: () => 'a'.repeat(64),
+        fs,
+        cwd: '/work',
+        log: () => {},
+        error: err.sink,
+        ask: tracker.prompter,
+      }),
+    ).toBe(exit);
+    expect(tracker.calls).toBe(0);
+    expect(err.text()).toContain(message);
+    expect(fs.writes).toEqual([]);
+  });
+
+  it('shows the interrupted-run hint before the first question, exactly as --yes does', async () => {
+    // An earlier scaffold, interrupted: some of its files remain, each holding
+    // the bytes a run writes there.
+    const seeded = harness();
+    expect(await seeded.run(['app', '--template', 'full-stack'])).toBe(0);
+    const seed: Record<string, string> = {};
+    for (const path of ['/work/app/main.ts', '/work/app/package.json'])
+      seed[path] = seeded.fs.read(path);
+    const err = createRecorder();
+    const tracker = refusingPrompter();
+    expect(
+      await runNewCommand(parseArgs(['app', '--template', 'full-stack']), {
+        warnAboutAncestorManifest: () => {},
+        secret: () => 'a'.repeat(64),
+        fs: createFakeFs(seed),
+        cwd: '/work',
+        log: () => {},
+        error: err.sink,
+        ask: tracker.prompter,
+      }),
+    ).toBe(1);
+    expect(tracker.calls).toBe(0);
+    expect(err.lines[0]).toContain('already exists and is not empty');
+    expect(err.lines[1]).toContain('If an earlier run was interrupted');
+    expect(err.lines[1]).toContain('delete /work/app and run this again.');
+
+    // The same target through --yes prints the same lines.
+    const yesErr = createRecorder();
+    expect(
+      await runNewCommand(parseArgs(['app', '--template', 'full-stack', '--yes']), {
+        warnAboutAncestorManifest: () => {},
+        secret: () => 'a'.repeat(64),
+        fs: createFakeFs(seed),
+        cwd: '/work',
+        log: () => {},
+        error: yesErr.sink,
+      }),
+    ).toBe(1);
+    expect(yesErr.lines).toEqual(err.lines);
+  });
+
+  it('shows the same hint for an interrupted workspace before the first question', async () => {
+    const seeded = harness();
+    expect(await seeded.run(['ws', '--workspace'])).toBe(0);
+    const seed: Record<string, string> = {};
+    for (const path of seeded.fs.writes) seed[path] = seeded.fs.read(path);
+    const err = createRecorder();
+    const tracker = refusingPrompter();
+    expect(
+      await runNewCommand(parseArgs(['ws', '--workspace']), {
+        warnAboutAncestorManifest: () => {},
+        secret: () => 'a'.repeat(64),
+        fs: createFakeFs(seed),
+        cwd: '/work',
+        log: () => {},
+        error: err.sink,
+        ask: tracker.prompter,
+      }),
+    ).toBe(1);
+    expect(tracker.calls).toBe(0);
+    expect(err.lines[0]).toContain('/work/ws already exists and is not empty');
+    expect(err.lines[1]).toContain('If an earlier run was interrupted');
+    expect(err.lines[1]).toContain('delete /work/ws and run this again.');
+  });
+
+  it('refuses a non-empty target before the first question when the supplied flags cannot plan', async () => {
+    // `--dotenv` needs a ConfigPlugin template; with no `--template` the plan
+    // is refused, so the target check holds no bytes to compare and the plain
+    // refusal stands — still before the first question.
+    const fs = createFakeFs({ '/work/svc/owned.txt': 'mine' });
+    const err = createRecorder();
+    const tracker = refusingPrompter();
+    expect(
+      await runNewCommand(parseArgs(['svc', '--dotenv', '.env']), {
+        warnAboutAncestorManifest: () => {},
+        secret: () => 'a'.repeat(64),
+        fs,
+        cwd: '/work',
+        log: () => {},
+        error: err.sink,
+        ask: tracker.prompter,
+      }),
+    ).toBe(1);
+    expect(tracker.calls).toBe(0);
+    expect(err.text()).toContain('/work/svc already exists and is not empty');
+    expect(err.text()).not.toContain('delete /work/svc');
+    expect(fs.writes).toEqual([]);
+  });
+
+  it('scaffolds the console logger on Workers without asking a one-choice question', async () => {
+    const fs = createFakeFs();
+    const err = createRecorder();
+    const tracker = refusingPrompter();
+    expect(
+      await runNewCommand(
+        parseArgs([
+          'svc',
+          '--runtime',
+          'cloudflare-workers',
+          '--template',
+          'rest',
+          '--style',
+          'functional',
+        ]),
+        {
+          warnAboutAncestorManifest: () => {},
+          secret: () => 'a'.repeat(64),
+          fs,
+          cwd: '/work',
+          log: () => {},
+          error: err.sink,
+          ask: tracker.prompter,
+        },
+      ),
+      err.text(),
+    ).toBe(0);
+    expect(tracker.calls).toBe(0);
+    expect(fs.read('/work/svc/setu.config.ts')).toContain("transport: 'console'");
+  });
+});
+
+it('escapes shell metacharacters in a relative scaffold destination', async () => {
+  const h = harness();
+  expect(await h.run(['my-app', '--dir', 'space $dir'])).toBe(0);
+  expect(h.out.lines).toContain('  cd space\\ \\$dir/my-app');
+  expect(h.fs.has('/work/space $dir/my-app/package.json')).toBe(true);
 });

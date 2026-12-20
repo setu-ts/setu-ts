@@ -85,6 +85,42 @@ describe('real SIGINT during scaffold writes', { skip: process.platform === 'win
     });
   }
 
+  // V13-147: SIGTERM rolls back exactly as SIGINT does, with its own
+  // conventional status (128 + 15). Same fixture, same write boundary.
+  it('handled SIGTERM rolls back and exits 143', async () => {
+    await nodeFs.mkdir('.tmp', { recursive: true });
+    const root = await tempDir({ dir: await nodeFs.realpath('.tmp'), prefix: 'sigterm-' });
+    const child = spawnFixture(root, 'handled');
+    const stderr = new Response(child.stderr).text();
+    const stdout = (async () => {
+      let text = '';
+      const decoder = new TextDecoder();
+      for await (const chunk of child.stdout!) {
+        text += decoder.decode(chunk, { stream: true });
+        if (text.includes('WRITE17')) child.kill('SIGTERM');
+      }
+      return text;
+    })();
+    const watchdog = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* Already exited. */
+      }
+    }, 10_000);
+    try {
+      const [text, errors, status] = await Promise.all([stdout, stderr, child.status]);
+      expect(text).toContain('WRITE17');
+      expect(status.code).toBe(143);
+      expect(status.signal).toBeNull();
+      expect(errors).toContain('Interrupted; the files this run wrote were removed.');
+      await expect(nodeFs.stat(`${root}/app`)).rejects.toThrow();
+    } finally {
+      clearTimeout(watchdog);
+      await nodeFs.rm(root, { recursive: true });
+    }
+  });
+
   // The interrupt arrives while a question waits on stdin: it must end the
   // run as an interruption — exit 130, nothing written — rather than wait for
   // Enter or leave the readline interface holding the process open.

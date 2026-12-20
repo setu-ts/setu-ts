@@ -36,6 +36,9 @@ export const PACKAGES = PUBLISHED_PACKAGES.map((directory) => {
     slug: directory.split('/').at(-1)!,
     ...manifest,
     card: TRACKED_FILES.includes(`${directory}/AGENT_CARD.md`),
+    // Packages that ship the `setu check` repair guide get a /packages/<slug>/check-repairs/
+    // page beside the agent card. Today that is the CLI alone; the flag follows the file.
+    repairs: TRACKED_FILES.includes(`${directory}/skills/setu-check/SKILL.md`),
     group: directory.includes('/starters/')
       ? 'Starters'
       : directory.endsWith('-plugin')

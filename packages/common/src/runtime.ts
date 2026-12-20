@@ -29,15 +29,24 @@ export type ServerHandle = unknown;
 /**
  * A process-termination signal an application can shut down gracefully on.
  *
- * Deliberately narrow. These two are the signals an orchestrator actually
- * sends — Kubernetes and `docker stop` send `SIGTERM`, a terminal sends
- * `SIGINT` — and they are the only two every non-edge runtime this framework
- * targets can register for. Widening the union would promise handling for
- * signals that are unavailable, unmaskable, or platform-specific.
+ * Deliberately narrow. These are the signals an application is actually sent
+ * when it is meant to end: Kubernetes and `docker stop` send `SIGTERM`, a
+ * terminal sends `SIGINT` on Ctrl+C, and a closed terminal or a lost SSH
+ * session sends `SIGHUP`. All three can be registered on Node, Bun and Deno
+ * on POSIX. Widening the union further would promise handling for signals
+ * that are unavailable, unmaskable, or platform-specific.
  *
- * @since 0.3.0
+ * @since 0.3.0 (`'SIGHUP'` since 0.14.0)
  */
-export type RuntimeSignal = 'SIGTERM' | 'SIGINT';
+export type RuntimeSignal = 'SIGTERM' | 'SIGINT' | 'SIGHUP';
+
+/**
+ * How an error escaped every handler and is ending the process: thrown and
+ * not caught, or a rejected promise nobody handled.
+ *
+ * @since 0.14.0
+ */
+export type FatalErrorOrigin = 'uncaughtException' | 'unhandledRejection';
 
 /**
  * File metadata returned by {@linkcode IFileSystem.stat}.
@@ -88,6 +97,23 @@ export interface IFileSystem {
    * @param data - Bytes to write
    */
   writeFile(path: string, data: Uint8Array): Promise<void>;
+  /**
+   * Writes a file incrementally without buffering the whole body. If the
+   * body fails partway, rejects with the source error and may leave a partial
+   * file at this path. If opening the file fails, cancels the body with the
+   * open error and rejects with that error. Write to a temporary path when
+   * publishing atomically.
+   *
+   * @since 0.14.0
+   */
+  writeStream?(path: string, body: ReadableStream<Uint8Array>): Promise<void>;
+  /**
+   * Renames a file. On the same filesystem this publishes a temporary file
+   * atomically at its destination.
+   *
+   * @since 0.14.0
+   */
+  rename?(from: string, to: string): Promise<void>;
   /**
    * Returns file metadata.
    *
@@ -151,8 +177,11 @@ export interface IWorkerHandle {
    * Posts a structured-clonable message to the worker.
    *
    * @param message - The message payload
+   * @param transfer - Buffers to move instead of copy (Node `transferList`,
+   *   the web `transfer` option); detached in the sender afterwards. The
+   *   parameter is since 0.14.0.
    */
-  postMessage(message: unknown): void;
+  postMessage(message: unknown, transfer?: readonly ArrayBuffer[]): void;
   /**
    * Registers a listener for messages from the worker.
    *
@@ -279,13 +308,134 @@ export interface IDnsResolver {
    *
    * Concatenates `A` and `AAAA` results. A host with only one family present
    * resolves successfully with just that family's addresses; the lookup
-   * rejects only when both families fail.
+   * rejects only when both families fail. The error's cause is an AggregateError
+   * whose errors contain the A failure followed by the AAAA failure.
    *
    * @param hostname - Hostname to resolve
    * @returns IPv4 and IPv6 address literals, possibly empty
    * @throws {Error} If both address families fail to resolve
    */
   resolveHost(hostname: string): Promise<readonly string[]>;
+}
+
+/**
+ * Chosen DNS servers and a whole-lookup bound for a new resolver.
+ *
+ * @since 0.14.0
+ */
+export interface DnsResolverOptions {
+  /** Non-empty IP literals, optionally with ports; IPv6 ports require brackets. */
+  readonly servers: readonly string[];
+  /** Integer 0..2_147_483_647; zero leaves only the runtime's own timeout. */
+  readonly timeoutMs: number;
+}
+
+/**
+ * A `fetch`-compatible function that refuses internal addresses, redirects and
+ * oversized responses.
+ *
+ * Offered by {@linkcode IRuntimeServices.createGuardedFetch} for calls whose
+ * target a user or tenant supplied — a webhook endpoint, a callback, a link
+ * preview. The shape is a drop-in for `fetch` seams (for example an SDK
+ * client's `(input: RequestInfo, init?) => Promise<Response>`): a `string`,
+ * `URL` or `Request` in, one `Response` out. Every refusal rejects with an
+ * {@linkcode OutboundRequestRefusedError} naming the rule in its `reason`,
+ * except timeouts and caller aborts, which reject with the same
+ * `TimeoutError` / abort reason a plain `fetch` produces, so caller code
+ * handles both fetches alike. The guard reads identity encoding: a caller's
+ * `accept-encoding` header is removed before sending, so bodies arrive
+ * undecoded and the response-size cap counts the bytes on the wire.
+ *
+ * @since 0.14.0
+ */
+export type GuardedFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+/**
+ * Options for a new guarded fetch.
+ *
+ * A guarded call is never unbounded: `timeoutMs`, `maxResponseBytes` and
+ * `maxRequestBytes` have defaults, and `0` is refused, so a URL a user chose
+ * can neither hang a job forever nor buffer a memory-sized body — in either
+ * direction. Invalid values throw `RangeError` at creation, like
+ * {@linkcode createDnsResolver}.
+ *
+ * @since 0.14.0
+ */
+export interface GuardedFetchOptions {
+  /**
+   * Exact origins (`new URL(x).origin`) the guard may reach without the
+   * address check — internal endpoints of the application itself, named in
+   * configuration, never inferred from the request. Skipping covers the
+   * address rule only: protocol, redirect, size and time rules still apply.
+   *
+   * @throws {RangeError} (at creation) A value that is not an exact origin,
+   *   such as `'http://x/path'` or `'nope'`
+   */
+  readonly trustedOrigins?: readonly string[];
+  /**
+   * Whole-request bound in milliseconds, covering connection, request,
+   * response headers and the full body read.
+   *
+   * @default 30_000
+   */
+  readonly timeoutMs?: number;
+  /**
+   * Largest response body in bytes. A declared `Content-Length` above the cap
+   * refuses before reading; a streamed body errors its stream once it passes
+   * the cap.
+   *
+   * @default 1_048_576
+   */
+  readonly maxResponseBytes?: number;
+  /**
+   * Largest request body in bytes. A body whose length is known up front (a
+   * string, ArrayBuffer, typed array, Blob, URLSearchParams or FormData) refuses before anything is
+   * sent; a stream body is counted while it is buffered and refused the
+   * moment it passes the cap — a body exactly at the cap is sent whole.
+   *
+   * @default 1_048_576
+   */
+  readonly maxRequestBytes?: number;
+  /**
+   * Answers the hostname lookup the address check classifies — for example
+   * `runtime.createDnsResolver({ servers, timeoutMs })` to pin the name
+   * servers. Absent, the runtime's own `node:dns` lookup answers.
+   */
+  readonly resolver?: IDnsResolver;
+}
+
+/**
+ * A value carried through the current asynchronous execution context — the
+ * runtime-agnostic twin of `AsyncLocalStorage`, so no other package reaches
+ * for a runtime API (AI_GUIDELINES §4).
+ *
+ * One context is created per factory call ({@linkcode
+ * IRuntimeServices.createAsyncContext}) and lives as long as its owner.
+ * {@linkcode IAsyncContext.run} scopes a value to a callback and everything
+ * that callback schedules asynchronously; {@linkcode IAsyncContext.get}
+ * reads the value visible at the current point of execution.
+ *
+ * @since 0.14.0
+ */
+export interface IAsyncContext<T> {
+  /**
+   * Runs `fn` with `value` installed as the context's current value. The
+   * value stays visible inside `fn` — including across `await` points and in
+   * every callback `fn` schedules — and is gone again once `run` returns.
+   *
+   * @param value - The value to install
+   * @param fn - The work to run under it
+   * @returns Whatever `fn` returns
+   * @since 0.14.0
+   */
+  run<R>(value: T, fn: () => R): R;
+  /**
+   * The value visible at the current point of execution, or `undefined`
+   * when no {@linkcode run} is in progress on this context.
+   *
+   * @since 0.14.0
+   */
+  get(): T | undefined;
 }
 
 /**
@@ -371,6 +521,17 @@ export interface IRuntimeServices {
    */
   clearTimeout(handle: TimerHandle): void;
   /**
+   * Lets the process exit while this timer is still pending: Node, Bun and
+   * Deno 2 call the handle's `unref()` (a numeric id falls back to
+   * `Deno.unrefTimer` where that exists). On Cloudflare Workers it does
+   * nothing, since an isolate does not outlive its requests.
+   * Optional; a caller that needs it calls it as `runtime.unrefTimer?.(h)`.
+   *
+   * @param handle - A handle from {@linkcode setTimeout} or {@linkcode setInterval}
+   * @since 0.14.0
+   */
+  unrefTimer?(handle: TimerHandle): void;
+  /**
    * Schedules a repeating callback.
    *
    * @param fn - Callback to invoke
@@ -390,9 +551,10 @@ export interface IRuntimeServices {
    *
    * Treat it as a snapshot taken when the runtime services were created: the
    * Deno adapter materializes `Deno.env.toObject()` and the Workers adapter
-   * receives a per-invocation bindings object, so neither reflects a variable
-   * set after startup. (The Node and Bun adapters pass `process.env` through,
-   * which does.) Nothing in the framework mutates the environment at runtime.
+   * receives a per-invocation bindings object. The kernel writes declared
+   * defaults once at startup, visible to `runtime.env` readers from `onInit`
+   * onward. `config.get` does not see those values because ConfigPlugin takes
+   * its own snapshot when it registers.
    */
   readonly env: Readonly<Record<string, string | undefined>>;
   /**
@@ -418,6 +580,51 @@ export interface IRuntimeServices {
    * @since 0.2.0
    */
   readonly dns?: IDnsResolver;
+
+  /**
+   * Creates a resolver using chosen name servers; absent on Workers.
+   *
+   * @param options - IP-literal servers and a whole-lookup timeout in milliseconds
+   * @returns A new resolver, independent of other lookups and runtime.dns
+   * @throws {RangeError} If servers or timeoutMs are invalid
+   * @since 0.14.0
+   */
+  createDnsResolver?(options: DnsResolverOptions): IDnsResolver;
+
+  /**
+   * Creates a `fetch`-compatible function that refuses internal addresses at
+   * the moment the socket picks its address, refuses IP-literal targets before
+   * connecting, refuses redirects, and bounds every call in time, request
+   * size and response size. For URLs a user or tenant supplied (webhook
+   * endpoints, callbacks, link previews); drop the returned
+   * {@linkcode GuardedFetch} into any library that takes a `fetch`.
+   *
+   * Refusals reject with `OutboundRequestRefusedError` (`reason`:
+   * `'protocol'`, `'address'`, `'redirect'`, `'response-too-large'`,
+   * `'request-too-large'`, `'credentials'`); a timeout rejects with
+   * `DOMException('…', 'TimeoutError')` and a caller abort with
+   * `init.signal.reason`, matching plain `fetch`.
+   *
+   * **Absent on Cloudflare Workers:** the platform resolves names inside its
+   * own `fetch` and exposes no socket lookup, so there is no address to check
+   * at connect time — its egress controls are the Worker's own. A caller must
+   * treat this member as optional (`runtime.createGuardedFetch?.(…)`), the same
+   * as {@linkcode IRuntimeServices.dns}.
+   *
+   * @param options - Trusted origins and the request bounds; invalid values
+   *   throw `RangeError` at creation
+   * @returns A new guarded fetch, independent of other calls
+   * @throws {RangeError} If an option value is invalid
+   * @example
+   * ```typescript
+   * const fetchGuarded = runtime.createGuardedFetch?.({
+   *   trustedOrigins: ['http://127.0.0.1:8080'],
+   * });
+   * await fetchGuarded?.('https://hooks.example.com/x', { method: 'POST', body });
+   * ```
+   * @since 0.14.0
+   */
+  createGuardedFetch?(options?: GuardedFetchOptions): GuardedFetch;
 
   /**
    * Registers a handler for a process-termination signal, so an application
@@ -450,6 +657,83 @@ export interface IRuntimeServices {
    * @since 0.3.0
    */
   onSignal?(signal: RuntimeSignal, handler: () => void): void;
+
+  /**
+   * Observes an error that is about to end the process: an uncaught exception
+   * or an unhandled rejection. The handler runs before the process dies, so a
+   * structured logger can record why it died. On Node and Bun an error the
+   * application handles itself is not reported, since the process survives
+   * it: an `unhandledRejection` listener handles a rejection, an
+   * `uncaughtException` listener a throw (and on Node a rejection too; Bun
+   * never hands it one). Deno cannot tell whether a later listener calls
+   * `preventDefault()`, so it reports such an error too.
+   *
+   * It OBSERVES only. The process still ends with the runtime's own exit code
+   * and the runtime still prints its own report on stderr; registering a
+   * handler never keeps a process alive. Node uses
+   * `uncaughtExceptionMonitor`; Deno the global `error` and
+   * `unhandledrejection` events, without `preventDefault()`; Bun
+   * `uncaughtExceptionMonitor` for thrown errors and, because a Bun
+   * `unhandledRejection` listener would otherwise suppress the crash, an
+   * `unhandledRejection` listener that removes itself and raises the reason
+   * again, so Bun ends the process itself, unless the application registered
+   * its own. Each handler is called once per crash.
+   *
+   * Absent on Cloudflare Workers, where an exception ends a request, not the
+   * isolate. A handler that throws is ignored.
+   *
+   * @param handler - Called with the error and how it escaped
+   * @returns Removes the handler
+   * @example
+   * ```typescript
+   * const stop = runtime.onFatalError?.((error, origin) => {
+   *   logger.fatal('Process failed', { origin, error: describeError(error) });
+   * });
+   * ```
+   * @since 0.14.0
+   */
+  onFatalError?(handler: (error: unknown, origin: FatalErrorOrigin) => void): () => void;
+
+  /**
+   * Keeps the current invocation alive until `promise` settles, on a platform
+   * that may end an invocation once its response is done (Cloudflare Workers).
+   *
+   * Absent where a process outlives its requests (Node, Deno, Bun): work there
+   * simply continues, so there is nothing to extend. Absent rather than a no-op,
+   * so a caller can tell whether work after the response is protected. The
+   * kernel hands it the `ctx.defer` cleanups that run after a response was
+   * handed back (a client that left mid-stream, a late `defer`, a handler still
+   * running after an early response); `@setu-ts/cloudflare-plugin` uses it when
+   * its own `waitUntil` option is omitted.
+   *
+   * On Workers it is set only when the Worker entry passes `waitUntil` to
+   * `RuntimePlugin`; pass the module import (`import { waitUntil } from
+   * 'cloudflare:workers'`), which resolves the current request, never one
+   * request's `ctx.waitUntil`. Cloudflare keeps such work alive for up to 30
+   * seconds after the response.
+   *
+   * @param promise - Work that must not be cut off
+   * @example
+   * ```typescript
+   * runtime.waitUntil?.(flushMetrics());
+   * ```
+   * @since 0.14.0
+   */
+  waitUntil?(promise: Promise<unknown>): void;
+
+  /**
+   * Creates an {@linkcode IAsyncContext} — a value carried through the
+   * current asynchronous execution context. Backed by `AsyncLocalStorage` on
+   * Node, Deno, Bun and Workers (`nodejs_compat`), and absent on a runtime
+   * without one.
+   *
+   * Optional: a caller must degrade gracefully when it is not provided —
+   * `DatabaseService` then keeps opening a separate transaction for a nested
+   * `transaction()` call instead of joining its caller.
+   *
+   * @since 0.14.0
+   */
+  createAsyncContext?<T>(): IAsyncContext<T>;
 }
 
 /**
@@ -490,11 +774,31 @@ export interface IHttpAdapter {
    */
   listen(port: number, hostname?: string): Promise<ServerHandle>;
   /**
-   * Stops the server gracefully.
+   * Stops accepting requests and closes server resources. The adapter may
+   * bound graceful shutdown, force remaining connections closed, and report
+   * when shutdown reaches its final bound. Invalid handles reject the returned
+   * promise rather than throwing before it is returned.
    *
    * @param handle - The server handle returned by `listen`
    */
   close(handle: ServerHandle): Promise<void>;
+  /**
+   * Starts the drain: tells clients with persistent connections that this
+   * server is going away, while every request already in flight continues.
+   * The kernel calls it once, as `stop()` begins draining, before
+   * {@linkcode IHttpAdapter.close}.
+   *
+   * The Node adapter sends HTTP/2 `GOAWAY` on every open session (a client
+   * then opens new streams elsewhere; a stream it opened after the `GOAWAY`
+   * is refused without being processed) and closes idle HTTP/1.1
+   * keep-alive connections. Bun serving HTTP/2 runs on the Node adapter.
+   * Absent on Deno, whose `Deno.serve` gives no session control, and on
+   * Workers, which has no server to drain.
+   *
+   * @param handle - The server handle returned by `listen`
+   * @since 0.14.0
+   */
+  beginDrain?(handle: ServerHandle): void;
   /**
    * Installs a WebSocket upgrade router. The adapter stores the router but does
    * not consult it: since M70a the kernel's terminal handler resolves

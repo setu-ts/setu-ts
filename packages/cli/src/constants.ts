@@ -34,8 +34,12 @@ export const EXIT_ERROR = 1;
 
 /** Exit code for a usage error (unknown command, missing argument). */
 export const EXIT_USAGE = 2;
-/** Conventional exit status for a cooperatively interrupted CLI run. */
+/** Conventional exit status for a cooperatively interrupted CLI run (128 + SIGINT). */
 export const EXIT_INTERRUPTED = 130;
+/** Conventional exit status for a run rolled back by SIGTERM (128 + SIGTERM). */
+export const EXIT_TERMINATED = 143;
+/** Conventional exit status for a run rolled back by SIGHUP (128 + SIGHUP). */
+export const EXIT_HANGUP = 129;
 
 /**
  * The runtime targets `setu new --runtime` accepts.
@@ -76,13 +80,19 @@ export const VALUE_FLAGS: ReadonlySet<string> = new Set([
   'input',
   'factory',
   'type-name',
+  // `setu credentials init` (M147).
+  'file',
+  'key-name',
   'dir',
   'runtime',
   'module',
+  'fields',
   'template',
   'example',
   'style',
   'config',
+  // `setu client --document <name>`: one named OpenAPI document.
+  'document',
   'port',
   'devtool-port',
   'transport',
@@ -92,12 +102,14 @@ export const VALUE_FLAGS: ReadonlySet<string> = new Set([
   'redis-client',
   'broker',
   'queue',
+  // `setu add session --remember`: the remember-me lifetime, in seconds.
+  'remember',
   // Redis arm flags (M131a X88-1), named after each plugin's own option.
   'store',
   'lock',
   'backplane',
   'logger',
-  'env-file',
+  'dotenv',
   'depends-on',
   'scope',
   'name',

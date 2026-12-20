@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import config, {
   configurationFor,
@@ -24,6 +25,14 @@ describe('Vitest configuration', () => {
       expect(configurationFor('packages/common').test?.coverage).toEqual(normal.test?.coverage);
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+  it('releases port claims after every test file, for every member', () => {
+    for (const member of ['packages/common', 'packages/cli', 'tooling']) {
+      const files = configurationFor(member).test?.setupFiles;
+      expect(files).toHaveLength(1);
+      expect(String(files)).toMatch(/\/test\/setup\/release-ports\.ts$/);
+      expect(existsSync(String(files))).toBe(true);
     }
   });
   it('resolves source barrels and subpath exports', () => {
@@ -121,6 +130,7 @@ it('widens tooling and preserves the frozen pre-retirement script coverage set',
     'scripts/version-sweep.ts',
     'scripts/check-since-tags.ts',
     'scripts/check-changelog-coverage.ts',
+    'scripts/check-third-party-code.ts',
     'scripts/changelog-prs.ts',
     'scripts/node-manifests.ts',
     'scripts/node-build-gate.ts',
@@ -130,6 +140,7 @@ it('widens tooling and preserves the frozen pre-retirement script coverage set',
     'scripts/test-partition-rules.ts',
     'scripts/publication-hold.ts',
     'scripts/generate-example-manifest.ts',
+    'scripts/generate-finding-catalog.ts',
   ];
   // The frozen inventory plus the helpers M111e2 added, which meet the same bar.
   expect([...(configurationFor('tooling').test?.coverage?.include ?? [])].sort()).toEqual(

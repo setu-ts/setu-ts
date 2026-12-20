@@ -47,6 +47,45 @@ export interface PutObjectOptions {
 }
 
 /**
+ * Options accepted by {@linkcode IStorage.getSignedUploadUrl}.
+ *
+ * @since 0.14.0
+ */
+export interface SignedUploadUrlOptions {
+  /** URL validity in seconds, within the same bounds as {@linkcode SignedUrlOptions.expiresIn}. */
+  readonly expiresIn: number;
+  /**
+   * The only `Content-Type` the upload may carry. Signed into the URL and
+   * enforced by S3, B2 and GCS; refused on Azure, whose SAS cannot bound the
+   * uploaded type.
+   */
+  readonly contentType?: string;
+  /**
+   * Largest upload in bytes, a whole number from 1 up. Enforced by a POST
+   * policy with `content-length-range` on S3 and GCS; refused on B2 and Azure.
+   */
+  readonly maxBytes?: number;
+}
+
+/**
+ * How a client performs a signed upload: send `method` to `url` with
+ * `headers`. A POST upload is a `multipart/form-data` form carrying every entry
+ * of `fields` and then the file as the last field, named `file`.
+ *
+ * @since 0.14.0
+ */
+export interface SignedUpload {
+  /** Where to send the upload. */
+  readonly url: string;
+  /** `PUT` for a raw body, `POST` for a policy form. */
+  readonly method: 'PUT' | 'POST';
+  /** Headers the client must send, exactly as given. */
+  readonly headers: Readonly<Record<string, string>>;
+  /** Form fields for a `POST` upload; absent on `PUT`. */
+  readonly fields?: Readonly<Record<string, string>>;
+}
+
+/**
  * Object storage abstraction.
  *
  * @example
@@ -80,7 +119,10 @@ export interface IStorage {
    * Deletes an object.
    *
    * @param path - Object path/key
-   * @returns `true` if an object was deleted
+   * @returns `false` only when the provider knows no object was there; `true`
+   *   otherwise (S3/B2 go ahead after any `403` on their `HEAD` check; without
+   *   `s3:ListBucket` that `403` comes for a missing key, so `delete()`
+   *   resolves `true` there; grant `s3:ListBucket` for exact answers)
    */
   delete(path: string): Promise<boolean>;
   /**
@@ -114,4 +156,40 @@ export interface IStorage {
    * @since 0.2.0
    */
   getStream?(path: string): Promise<ReadableStream<Uint8Array>>;
+  /**
+   * Creates a time-limited upload a client sends straight to the backend.
+   *
+   * Optional on the contract: `StorageService` always implements it and
+   * rejects with `StorageOperationUnsupportedError` on a provider or option it
+   * cannot honour — memory, local and R2 refuse the method, B2 and Azure refuse
+   * `maxBytes`, and Azure refuses `contentType`.
+   *
+   * @param path - Object path/key, checked like every other key
+   * @param options - Validity, content type and size bound
+   * @returns How to perform the upload
+   * @throws {StorageOperationUnsupportedError} When the provider or an option
+   *   is unsupported
+   * @since 0.14.0
+   */
+  getSignedUploadUrl?(path: string, options: SignedUploadUrlOptions): Promise<SignedUpload>;
+  /**
+   * Stores an object from a stream without buffering it whole: multipart on
+   * S3 and B2, a resumable upload on GCS, block upload on Azure, a file stream
+   * on local storage and R2's stream `put`. The memory provider buffers.
+   *
+   * Optional on the contract: `StorageService` always implements it and
+   * rejects with `StorageOperationUnsupportedError` when an injected client
+   * cannot stream.
+   *
+   * @param path - Object path/key
+   * @param body - The object bytes
+   * @param options - Object attributes, as for {@linkcode put}
+   * @throws {StorageOperationUnsupportedError} When the provider cannot stream
+   * @since 0.14.0
+   */
+  putStream?(
+    path: string,
+    body: ReadableStream<Uint8Array>,
+    options?: PutObjectOptions,
+  ): Promise<void>;
 }

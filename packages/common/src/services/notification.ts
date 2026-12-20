@@ -5,6 +5,7 @@
  * @module
  */
 import type { SerializedError } from '../errors/serialize-error.ts';
+import type { JsonValue } from '../types.ts';
 
 /**
  * A notification dispatched across one or more channels.
@@ -23,9 +24,9 @@ export interface NotificationMessage {
   /**
    * Channel-specific extras.
    *
-   * The four built-in channels (email, sms, push, slack) accept these but do
-   * not read them; they exist for custom channel implementations registered
-   * alongside the built-ins.
+   * The email, sms, push and slack channels accept these but do not read
+   * them. The store channel keeps them as `StoredNotification.data` when they
+   * are JSON. No other channel can be registered.
    */
   readonly metadata?: Readonly<Record<string, unknown>>;
 }
@@ -43,6 +44,121 @@ export interface NotificationMessage {
 export type ChannelSendResult =
   | { readonly channel: string; readonly ok: true }
   | { readonly channel: string; readonly ok: false; readonly error: SerializedError };
+
+/**
+ * One notification kept by an {@linkcode INotificationStore}.
+ *
+ * @since 0.14.0
+ */
+export interface StoredNotification {
+  /** Store-assigned id. */
+  readonly id: string;
+  /** Opaque recipient key, from `NotificationMessage.to.user`. */
+  readonly recipient: string;
+  /** Subject, when the notification had one. */
+  readonly subject?: string;
+  /** Notification body. */
+  readonly body: string;
+  /** The notification's JSON `metadata`, when it had any. */
+  readonly data?: Readonly<Record<string, JsonValue>>;
+  /** When the notification was stored. */
+  readonly createdAt: Date;
+  /** When the recipient marked it read; absent while unread. */
+  readonly readAt?: Date;
+}
+
+/**
+ * Options for {@linkcode INotificationInbox.list}.
+ *
+ * @since 0.14.0
+ */
+export interface NotificationListOptions {
+  /** Only unread notifications. */
+  readonly unreadOnly?: boolean;
+  /** Page size, a whole number from 1 to 100 (default 20). */
+  readonly limit?: number;
+  /** `nextCursor` from the previous page for the same recipient. */
+  readonly cursor?: string;
+}
+
+/**
+ * One page of {@linkcode INotificationInbox.list}, newest first.
+ *
+ * @since 0.14.0
+ */
+export interface NotificationPage {
+  /** The notifications on this page. */
+  readonly items: readonly StoredNotification[];
+  /** Cursor for the next page; absent on the last page. */
+  readonly nextCursor?: string;
+}
+
+/**
+ * Storage port behind the notification store channel and the inbox. Every
+ * method is scoped by `recipient`: an id that belongs to another recipient is
+ * ignored, never read, changed or removed.
+ *
+ * `@setu-ts/notification-plugin` ships `MemoryNotificationStore`; a database
+ * store implements the same port.
+ *
+ * @since 0.14.0
+ */
+export interface INotificationStore {
+  /**
+   * Stores a notification.
+   *
+   * @param notification - Everything but the id, creation time and read time
+   * @returns The stored notification
+   */
+  insert(notification: {
+    readonly recipient: string;
+    readonly subject?: string;
+    readonly body: string;
+    readonly data?: Readonly<Record<string, JsonValue>>;
+  }): Promise<StoredNotification>;
+  /**
+   * Lists a recipient's notifications, newest first.
+   *
+   * @throws {RangeError} When `limit` is out of range or `cursor` was not
+   *   issued for this recipient
+   */
+  list(recipient: string, options?: NotificationListOptions): Promise<NotificationPage>;
+  /** Counts a recipient's unread notifications. */
+  countUnread(recipient: string): Promise<number>;
+  /**
+   * Marks the recipient's notifications with these ids read.
+   *
+   * @returns How many changed
+   */
+  markRead(recipient: string, ids: readonly string[]): Promise<number>;
+  /**
+   * Marks every one of the recipient's notifications read.
+   *
+   * @returns How many changed
+   */
+  markAllRead(recipient: string): Promise<number>;
+  /**
+   * Deletes the recipient's notifications with these ids.
+   *
+   * @returns How many were deleted
+   */
+  delete(recipient: string, ids: readonly string[]): Promise<number>;
+}
+
+/**
+ * The read side of stored notifications, registered under
+ * `CAPABILITIES.NOTIFICATION_INBOX`. It has the store's methods minus
+ * `insert`. Pass a `recipient` taken from the authenticated principal — never
+ * from request input — and include the tenant id in it in a multi-tenant app.
+ *
+ * @example
+ * ```typescript
+ * const inbox = ctx.services.get(CAPABILITIES.NOTIFICATION_INBOX);
+ * const page = await inbox.list(principal.id, { unreadOnly: true });
+ * ```
+ * @since 0.14.0
+ */
+export type INotificationInbox = Omit<INotificationStore, 'insert'>;
 
 /**
  * Multi-channel notification dispatcher.

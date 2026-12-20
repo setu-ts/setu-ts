@@ -15,10 +15,11 @@ import type { IFileSystem } from '@setu-ts/common';
 import type { SeamArtifacts, SeamSpec } from '../seams/seam-spec.ts';
 import { exportsSymbol } from '../seams/seam-spec.ts';
 import { escapeName, hasControlCharacter, isKebabIdentifier } from './names.ts';
-import { joinPath, MAX_EXISTING_FILE_BYTES } from './file-writer.ts';
+import { assertRealPathInside, joinPath, MAX_EXISTING_FILE_BYTES } from './file-writer.ts';
 import { isMissingPath } from './filesystem-errors.ts';
 import { artifactNames } from './artifact-path.ts';
 import { walkArtifactFiles, type IUnreadableDirectory } from './artifact-walk.ts';
+import type { UnreadableReason } from '../diagnostics/barrel-drift.ts';
 
 /**
  * A file the barrel is claiming that the CLI did not generate.
@@ -106,7 +107,43 @@ export interface UnreadableArtifact {
   /** The path, relative to the project root. */
   readonly path: string;
   /** Why it could not be read. */
-  readonly reason: 'not-a-file' | 'too-large' | 'unclassifiable' | IUnreadableDirectory['reason'];
+  readonly reason: UnreadableReason | IUnreadableDirectory['reason'];
+}
+
+/**
+ * The unreadable reasons {@linkcode blocksWalk} accepts: one list, so the type
+ * and the predicate cannot drift apart.
+ */
+const WALK_BLOCKING_REASONS = [
+  'unsafe-directory',
+  'depth-limit',
+  'unreadable-directory',
+  'link-refused',
+  'unsafe-name',
+  'outside-link',
+] as const;
+
+/** One of the unreadable reasons {@linkcode blocksWalk} accepts. */
+export type WalkBlockingReason = (typeof WALK_BLOCKING_REASONS)[number];
+
+/**
+ * Whether an unreadable reason marks a path no walk can verify — a link, an
+ * unreadable or unsafe directory, an unsafe name, or an outside link — or one
+ * held out by policy past the scan's depth limit, as opposed to a content
+ * refusal (`not-a-file`, `too-large`, `unclassifiable`) or a `symbolic-link`
+ * file, which only the readers refuse. The rule `setu generate` reports by:
+ * it prints only the walk-blocking reasons per module family, while
+ * `setu check` reports every reason and `setu sync` holds a module out of
+ * declaration relocation for every reason.
+ *
+ * @param reason - Why a path could not be read
+ * @returns Whether the reason blocks a walk
+ * @since 0.14.0
+ */
+export function blocksWalk(
+  reason: UnreadableArtifact['reason'] | 'outside-link',
+): reason is WalkBlockingReason {
+  return (WALK_BLOCKING_REASONS as readonly string[]).includes(reason);
 }
 
 /** One family's scan result. */
@@ -147,11 +184,19 @@ export interface ArtifactScanAll {
  * errors, and both mean "no evidence", which an empty source expresses exactly.
  *
  * @param fs - The filesystem to read through
+ * @param dir - The project's root directory (absolute), which the read must stay inside
  * @param path - The absolute path to read
  * @returns The text, or `''` when it cannot be read or is not a regular file under the cap
  */
-async function readTextOrEmpty(fs: IFileSystem, path: string): Promise<string> {
+async function readTextOrEmpty(fs: IFileSystem, dir: string, path: string): Promise<string> {
   try {
+    // A committed link at a CLI-owned path must not move the read outside the
+    // project, whose content `check` would then quote: when links can be
+    // resolved, a file whose real path leaves the project counts as no
+    // evidence without being opened. A link to another file inside the project
+    // is ordinary evidence. Without `realPath` there is nothing to resolve, so
+    // the read stays as before.
+    if (fs.realPath !== undefined) await assertRealPathInside(fs, dir, path);
     // A committed link or special file at a CLI-owned path (a link to
     // `/dev/zero`) would otherwise read forever; only a regular file under the
     // cap counts as evidence. The writer refuses the same path by name.
@@ -174,7 +219,7 @@ export async function readProjectWiring(
   fs: IFileSystem,
   dir: string,
 ): Promise<ProjectWiring | undefined> {
-  const source = await readTextOrEmpty(fs, joinPath(dir, CONFIG_MODULE));
+  const source = await readTextOrEmpty(fs, dir, joinPath(dir, CONFIG_MODULE));
   return source === '' ? undefined : { path: CONFIG_MODULE, source };
 }
 
@@ -246,7 +291,7 @@ export async function readArtifactNames(
   const walk = await walkArtifactFiles(fs, dir, spec.dir);
   const entries = walk.files;
 
-  const barrelSource = await readTextOrEmpty(fs, joinPath(dir, spec.barrel));
+  const barrelSource = await readTextOrEmpty(fs, dir, joinPath(dir, spec.barrel));
   const decoder = new TextDecoder();
   const names: string[] = [];
   const alternativeNames: string[] = [];
@@ -417,10 +462,12 @@ export async function scanArtifacts(
     artifacts[spec.schematic] = scan.names;
     if (spec.alternative !== undefined && scan.alternativeNames !== undefined)
       artifacts[spec.alternative.artifactsKey] = scan.alternativeNames;
-    skipped.push(...scan.skipped);
-    adopted.push(...scan.adopted);
-    manual.push(...scan.manual);
-    unreadable.push(...scan.unreadable);
+    // One push per entry: these grow with the files in a folder, and a spread call
+    // with more than ~125,000 arguments overflows the stack.
+    for (const entry of scan.skipped) skipped.push(entry);
+    for (const entry of scan.adopted) adopted.push(entry);
+    for (const entry of scan.manual) manual.push(entry);
+    for (const entry of scan.unreadable) unreadable.push(entry);
   }
   return { artifacts, skipped, adopted, manual, unreadable };
 }

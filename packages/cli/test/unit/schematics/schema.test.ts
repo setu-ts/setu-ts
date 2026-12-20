@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { generateSchema } from '../../../src/schematics/schema.ts';
+import { generateSchema, shadowsModuleShapes } from '../../../src/schematics/schema.ts';
 import { deriveNames } from '../../../src/utils/names.ts';
 import { options, gateOf } from './_shared.ts';
 
@@ -16,5 +16,29 @@ describe('schema schematic', () => {
   it('places a new subresource shape beside the module shapes', () => {
     const [file] = generateSchema(deriveNames('price'), { ...options(), targetModule: 'invoices' });
     expect(file?.path).toBe('src/modules/invoices/price.schemas.ts');
+  });
+
+  // The module's own shapes live in `<module>.schemas.ts`; a schema named for
+  // the same concept in either direction — singular beside plural or plural
+  // beside singular — would write a second file for one concept. The reverse
+  // rows (schema plural beside module singular) drive the `plurals(schema)`
+  // clause, which no case exercised before.
+  it.each([
+    ['orders', 'orders'],
+    ['order', 'orders'],
+    ['orders', 'order'],
+    ['box', 'boxes'],
+    ['category', 'categories'],
+    ['categories', 'category'],
+  ])('shadows the module shapes for schema %s beside module %s', (schema, module) => {
+    expect(shadowsModuleShapes(schema, module)).toBe(true);
+  });
+
+  it.each([
+    ['order-line', 'orders'],
+    ['orders', 'inventory'],
+    ['categories', 'categor'],
+  ])('allows schema %s beside module %s', (schema, module) => {
+    expect(shadowsModuleShapes(schema, module)).toBe(false);
   });
 });

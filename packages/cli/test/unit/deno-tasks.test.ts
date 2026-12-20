@@ -1,4 +1,3 @@
-import { VERSION } from '../../src/constants.ts';
 import { describe, expect, it } from 'vitest';
 
 import { MINIMAL_HOST } from '../../src/templates/minimal.ts';
@@ -25,7 +24,7 @@ describe('the generated Deno task set', () => {
       /^NODE_ENV=production deno run --allow-net --allow-env .* main\.ts$/,
     );
     expect(manifest.tasks['check']).toBe(
-      `deno check main.ts setu.config.ts && deno run -A --no-lock npm:@setu-ts/cli@${VERSION} check`,
+      `deno check main.ts setu.config.ts && deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check`,
     );
   });
 
@@ -50,7 +49,7 @@ describe('the generated Deno task set', () => {
   it('names main.ts, setu.config.ts and main.dev.ts in the check task', () => {
     const tasks = devtoolTasks();
     expect(tasks['check']).toBe(
-      `deno check main.ts setu.config.ts main.dev.ts && deno run -A --no-lock npm:@setu-ts/cli@${VERSION} check`,
+      `deno check main.ts setu.config.ts main.dev.ts && deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check`,
     );
   });
 

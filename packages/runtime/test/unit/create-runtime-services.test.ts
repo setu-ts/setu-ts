@@ -296,3 +296,34 @@ describe('RuntimePlugin | Cloudflare Workers env passthrough', () => {
     expect(Object.keys(services.env)).toEqual([]);
   });
 });
+
+describe('createRuntimeServices | waitUntil (V13-200)', () => {
+  it('passes waitUntil to the Workers factory only', () => {
+    const held: Promise<unknown>[] = [];
+    const waitUntil = (promise: Promise<unknown>): void => {
+      held.push(promise);
+    };
+    const workers = createRuntimeServices({ platform: 'cloudflare-workers', waitUntil });
+    const work = Promise.resolve();
+    workers.waitUntil?.(work);
+    expect(held).toEqual([work]);
+    expect(createRuntimeServices({ platform: 'node', waitUntil }).waitUntil).toBeUndefined();
+  });
+});
+
+describe('createRuntimeServices | createGuardedFetch member', () => {
+  it('is a function on the Node services and absent on the Workers services', () => {
+    const node = createRuntimeServices({ platform: 'node' });
+    expect(typeof node.createGuardedFetch).toBe('function');
+    const workers = createRuntimeServices({ platform: 'cloudflare-workers' });
+    // Absent, not a no-op: the platform has no socket lookup for the guard to
+    // check addresses in (see cf-runtime.ts), and `in` is the check a caller
+    // makes.
+    expect('createGuardedFetch' in workers).toBe(false);
+  });
+
+  it('builds an independent guarded fetch per call', () => {
+    const node = createRuntimeServices({ platform: 'node' });
+    expect(node.createGuardedFetch?.()).not.toBe(node.createGuardedFetch?.());
+  });
+});

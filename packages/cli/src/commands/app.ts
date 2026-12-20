@@ -12,9 +12,10 @@
  * @module
  */
 
-import { planNodeDevtool } from '../devtool/npm-manifest.ts';
+import { posix } from 'node:path';
+import { nodeDevtoolEnvFileFlag, planNodeDevtool } from '../devtool/npm-manifest.ts';
 import { reportAgentsHint } from '../utils/agents-hint.ts';
-import { formatForTarget } from '../utils/prettier-format.ts';
+import { formatForWriter } from '../devtool/dev-entry.ts';
 import type { IFileSystem } from '@setu-ts/common';
 
 import type { ParsedArgs } from '../args.ts';
@@ -38,6 +39,8 @@ import {
   withDevtool,
 } from '../devtool/planner.ts';
 import { MINIMAL_HOST } from '../templates/minimal.ts';
+import { TELEMETRY_PEERS } from '../templates/client-dependencies.ts';
+import { TELEMETRY_PRELOAD_PATH } from '../templates/telemetry-preload.ts';
 import {
   cliInvocation,
   projectFiles,
@@ -47,8 +50,9 @@ import {
 import { resolveTemplateChoice, type TemplateChoice } from '../templates/choice.ts';
 import { resolveLoggerChoice, withLogger } from '../templates/logger.ts';
 import { isCoveredDotenvName, readEnvFilePath } from '../templates/env-file.ts';
+import { planWorkspacePeers } from '../utils/peer-dependencies.ts';
 import { listTemplates } from '../templates/registry.ts';
-import { deriveNames, escapeName, IDENTIFIER_NAME_RULE, isIdentifierSafe } from '../utils/names.ts';
+import { asciiNameHint, deriveNames, escapeName, IDENTIFIER_NAME_RULE } from '../utils/names.ts';
 import {
   findExisting,
   readExistingText,
@@ -65,10 +69,14 @@ import {
   renderDiscoveryModule,
   SERVICE_PORT_EXPORT,
 } from '../workspace/discovery-module.ts';
-import { workspaceContainerFiles } from '../workspace/compose.ts';
+import { logPreloadCreated, workspaceContainerFiles } from '../workspace/compose.ts';
 import { renderTransportSection, replaceTransportSection } from '../workspace/root-files.ts';
 import { workspaceK8sFiles } from '../workspace/k8s.ts';
-import { workspaceProfile, type WorkspaceRuntimeProfile } from '../workspace/runtime-profile.ts';
+import {
+  isWorkspaceRuntime,
+  workspaceProfile,
+  type WorkspaceRuntimeProfile,
+} from '../workspace/runtime-profile.ts';
 import type { PortProbe } from '../workspace/port-probe.ts';
 import { withWorkspaceMember } from '../workspace/member-host.ts';
 import { planRootNodeModulesDir, ROOT_MANIFEST } from '../workspace/root-manifest.ts';
@@ -89,7 +97,9 @@ import {
   devtoolRangeStart,
   MAX_PORT,
   MEMBERS_DIR,
+  MEMBER_NAME_RULE,
   MIN_PORT,
+  isMemberName,
   readPortFlag,
   readWorkspaceManifest,
   renderWorkspaceManifest,
@@ -115,6 +125,8 @@ export interface AppDependencies {
   readonly fs: IFileSystem;
   /** The workspace root to operate on (absolute, already `--dir`-resolved). */
   readonly dir: string;
+  /** Working directory for next-step paths; defaults to the workspace root. @since 0.14.0 */
+  readonly cwd?: string;
   /** Writes a line of normal output. */
   readonly log: (message: string) => void;
   /** Writes a line of error output. */
@@ -123,6 +135,27 @@ export interface AppDependencies {
   readonly portAvailable?: PortProbe;
   /** Cooperative interruption signal checked at write boundaries. */
   readonly interrupt?: AbortSignal;
+}
+
+/**
+ * Renders a scaffold's destination as a path relative to the caller, for the
+ * next-step `cd` line.
+ *
+ * Shell metacharacters are backslash-escaped and a leading `-` is prefixed
+ * with `./`, so the result is normally one working shell word. Characters
+ * that could move the cursor, break the line, or reorder the display are left
+ * to {@linkcode escapeName}, which prints them as `\uXXXX` rather than quoting
+ * them for a shell: the line is display-safe, but the result is not always a
+ * word a shell can run.
+ * @param cwd - The caller's working directory
+ * @param root - The scaffold destination
+ * @returns The relative path for the next-step cd command
+ * @since 0.14.0
+ */
+export function scaffoldCdPath(cwd: string, root: string): string {
+  const path = posix.relative(cwd, root) || '.';
+  const word = path.startsWith('-') ? `./${path}` : path;
+  return escapeName(word.replace(/[^\w./\p{L}\p{N}\p{Cc}\p{Cf}\p{Zl}\p{Zp}-]/gu, '\\$&'));
 }
 
 /**
@@ -192,7 +225,7 @@ function printUsage(log: (message: string) => void): void {
     '  --devtool           Enable the local diagnostics connector for this member (Deno or Node)',
   );
   log('  --devtool-port <n>  The loopback port the connector binds (allocated by default)');
-  log('  --env-file <path>   Store local configuration in this ignored relative path');
+  log('  --dotenv <path>     Store local configuration in this ignored relative path');
   log("  --depends-on <name> Wait for this sibling's /ready endpoint before starting this member");
   log(
     `  --rpc <style>       ${RPC_STYLES.join(' | ')} (default http): grpc co-serves Connect/gRPC`,
@@ -263,6 +296,10 @@ function reportNoWorkspace(
     );
     return EXIT_ERROR;
   }
+  if (problem.kind === 'unreadable') {
+    error(problem.message);
+    return EXIT_ERROR;
+  }
   const detail = manifestProblemDetail(problem);
   if (detail !== undefined) {
     error(`${escapeName(joinPath(dir, WORKSPACE_MANIFEST))} cannot be used. ${detail}`);
@@ -310,7 +347,7 @@ function planMember(
       readonly ok: false;
       readonly message: string;
     } {
-  const envFile = readEnvFilePath(args.flags);
+  const envFile = readEnvFilePath(args.flags['dotenv']);
   if (!envFile.ok) return { ok: false, message: envFile.message };
 
   const extra: GeneratedFile[] = [];
@@ -354,7 +391,7 @@ function planMember(
       // `readWorkspaceManifest` refuses a manifest naming it, so a Workers
       // member cannot exist and a branch for one would be unreachable.
       message:
-        '--env-file requires a template that registers ConfigPlugin ' +
+        '--dotenv requires a template that registers ConfigPlugin ' +
         '(rest, microservice, class-based, or full-stack).',
     };
   }
@@ -397,7 +434,12 @@ function planMember(
         : { inspectPort: next.members.find((member) => member.name === name)!.inspectPort! }),
     },
     secret === undefined ? undefined : { secret },
-  ).map((file) => ({ ...file, path: joinPath(memberRoot, file.path) }));
+  )
+    // The preload belongs to workspaceContainerFiles, which emits it as
+    // createOnly — a duplicate path would refuse the batch, so the copy from
+    // the project template is dropped here.
+    .filter((file) => file.path !== TELEMETRY_PRELOAD_PATH)
+    .map((file) => ({ ...file, path: joinPath(memberRoot, file.path) }));
 
   if (devtoolPort !== undefined && profile.runtime === 'node') {
     const index = files.findIndex((file) => file.path === joinPath(memberRoot, 'package.json'));
@@ -405,7 +447,7 @@ function planMember(
     const plan = planNodeDevtool(
       manifest.contents,
       manifest.path,
-      `--env-file-if-exists=${devHost.manifest?.envFilePath ?? '.env'} `,
+      nodeDevtoolEnvFileFlag([devHost.manifest?.envFilePath ?? '.env']),
     );
     if (!plan.ok) return plan;
     if (plan.contents !== undefined) files[index] = { ...manifest, contents: plan.contents };
@@ -451,9 +493,11 @@ function planMember(
  * planned path for an existing file BEFORE the first write. The regenerated
  * discovery modules and the manifest are {@linkcode GeneratedFile.managed}, so
  * rewriting them is not an overwrite; the member's own source is not, so a name
- * that already has files on disk is still refused.
+ * that already has files on disk is still refused. The next-step path is
+ * relative to the directory the command was invoked from.
  *
  * @param args - Arguments after the `generate` verb, already parsed
+ * @since 0.14.0
  * @param deps - Filesystem, workspace root, and output sinks
  * @returns `0` on success, `1` on a runtime error, `2` on a usage error
  */
@@ -545,15 +589,18 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
   }
 
   const names = deriveNames(rawName);
-  if (!isIdentifierSafe(names)) {
+  if (!isMemberName(names.kebab)) {
     // Quoting the name back as typed, so through `escapeName`: a control
     // character here would forge a standalone line in the rendered message.
-    deps.error(`Invalid name "${escapeName(rawName)}": ${IDENTIFIER_NAME_RULE}`);
+    deps.error(
+      `Invalid name "${escapeName(rawName)}": ${IDENTIFIER_NAME_RULE} ${MEMBER_NAME_RULE}${asciiNameHint(rawName, (n) => isMemberName(n.kebab))}`,
+    );
     return EXIT_USAGE;
   }
 
   const read = await readWorkspaceManifest(deps.fs, deps.dir);
   if (!read.ok) return reportNoWorkspace(deps.dir, read.problem, deps.error);
+  for (const warning of read.warnings) deps.error(`warning: ${warning}`);
   const reconciliation = await reconcileMembers(deps.fs, deps.dir, read.manifest);
   if (!reconciliation.ok) {
     deps.error(describeReconcileFailure(reconciliation));
@@ -576,9 +623,16 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
         `the root is what installs them.`,
     );
     const suggested = isTargetRuntime(runtimeFlag) ? runtimeFlag : `<${TARGET_RUNTIMES.join('|')}>`;
+    // A runtime no workspace can host (Cloudflare Workers) is suggested as its
+    // own project: `new … --workspace --runtime cloudflare-workers` would refuse
+    // again, and a Worker is its own deployment, not a member of one.
     deps.error(
-      `Create a separate workspace for it: ` +
-        `\`${cliInvocation(read.manifest.runtime)} new <name> --workspace --runtime ${suggested}\`.`,
+      isTargetRuntime(runtimeFlag) && !isWorkspaceRuntime(runtimeFlag)
+        ? `Create it as its own project: ` +
+            `\`${cliInvocation(read.manifest.runtime)} new <name> --runtime ${suggested}\`. ` +
+            `A Worker is its own deployment, not a workspace member.`
+        : `Create a separate workspace for it: ` +
+            `\`${cliInvocation(read.manifest.runtime)} new <name> --workspace --runtime ${suggested}\`.`,
     );
     return EXIT_USAGE;
   }
@@ -782,12 +836,18 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
     return EXIT_USAGE;
   }
   const portHost = resolveHost(choice.host ?? MINIMAL_HOST, read.manifest.runtime);
-  const generatedSecrets = (portHost.manifest?.envVariables ?? [])
+  const envVariables = portHost.manifest?.envVariables ?? [];
+  const generatedSecrets = envVariables
     .filter((variable) => variable.generated === 'secret')
     .map((variable) => variable.name);
+  // Template-declared keys whose development value is empty: written to the
+  // operator file beside the secrets, so the member deploys without a hand edit.
+  const declaredEmpty = envVariables.filter(
+    (variable) => variable.generated !== 'secret' && variable.develop === '',
+  );
   // A custom dotenv name the generated `.env`/`.env.*` rules miss is recorded,
   // so the managed root .dockerignore lists it on every regeneration.
-  const envFlag = readEnvFilePath(args.flags);
+  const envFlag = readEnvFilePath(args.flags['dotenv']);
   const envFilePath =
     envFlag.ok &&
     envFlag.path !== undefined &&
@@ -937,13 +997,11 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
     workspaceSecretVariables(next.members),
   );
   const readme = await readExistingText(deps.fs, joinPath(deps.dir, 'README.md'));
-  const updatedReadme = replaceTransportSection(readme, section);
-  if (updatedReadme !== undefined) {
-    modules.push({ path: 'README.md', contents: updatedReadme, managed: true });
+  const result = replaceTransportSection(readme, section);
+  if ('contents' in result) {
+    modules.push({ path: 'README.md', contents: result.contents, managed: true });
   } else {
-    deps.log(
-      `README.md has no transport section; it was left as it is. The current section is:\n${section}`,
-    );
+    deps.log(result.notice);
   }
   const files = [
     ...plan.files,
@@ -951,7 +1009,23 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
     ...(devtoolRunnerFile === undefined ? [] : [devtoolRunnerFile]),
   ].map((file) => ({ ...file, path: joinPath(deps.dir, file.path) }));
 
-  if (generatedSecrets.length > 0) {
+  if (profile.manifestKind === 'npm') {
+    try {
+      const peers = Object.entries(portHost.manifest?.npmDependencies ?? {})
+        .filter(([name]) => Object.hasOwn(TELEMETRY_PEERS, name))
+        .map(([name, range]) => ({ name, range }));
+      const root = await planWorkspacePeers(deps.fs, deps.dir, peers, deps.log);
+      if (root !== undefined)
+        files.push({ path: root.path, contents: root.contents, managed: true });
+    } catch (cause) {
+      deps.error(
+        `Cannot record template peers in ${escapeName(joinPath(deps.dir, 'package.json'))}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
+      );
+      return EXIT_ERROR;
+    }
+  }
+
+  if (generatedSecrets.length > 0 || declaredEmpty.length > 0) {
     try {
       const operator = await operatorSecretFiles(
         deps.fs,
@@ -959,6 +1033,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
         name,
         generatedSecrets,
         deps.secret,
+        envVariables,
       );
       if (operator.files.length > 0) {
         files.push(...operator.files);
@@ -976,7 +1051,15 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
 
   if (args.flags['dry-run'] === true) {
     if (plan.logger !== undefined) deps.log(`Logger: ${plan.logger}`);
-    return reportDryRunPlan(deps, files);
+    // Classified from the FORMATTED bytes, because formatting is what the real
+    // run writes: the unformatted render can differ from every file on disk
+    // while the written one is byte-identical, and the plan must not promise a
+    // write the real run does not perform.
+    return reportDryRunPlan(
+      deps,
+      await formatForWriter(files, profile.runtime, deps.dir, deps.error),
+      deps.dir,
+    );
   }
 
   const existing = await findExisting(deps.fs, files);
@@ -991,12 +1074,13 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
   try {
     const outcomes = await writeFiles(
       deps.fs,
-      await formatForTarget(files, profile.runtime, deps.dir, deps.error),
+      await formatForWriter(files, profile.runtime, deps.dir, deps.error),
       deps.interrupt === undefined
         ? { root: deps.dir }
         : { root: deps.dir, signal: deps.interrupt },
     );
     for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+    logPreloadCreated(deps.log, outcomes, deps.dir);
   } catch (cause) {
     const interrupted = interruptionMessage(cause);
     if (interrupted !== undefined) {
@@ -1015,10 +1099,14 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
   // member has no `deno task`, and a Bun one — which shares npm's manifest shape
   // and none of its commands — would otherwise be told to run `npm start` right
   // after being told to run `bun install`.
-  deps.log(
-    `  ${profile.install} && cd ${joinPath(MEMBERS_DIR, name)} && ` +
-      `${profile.runScript('start:dev')}`,
-  );
+  const cwd = deps.cwd ?? deps.dir;
+  const workspacePath = posix.relative(cwd, deps.dir);
+  const memberPath = scaffoldCdPath(cwd, joinPath(deps.dir, MEMBERS_DIR, name));
+  if (workspacePath !== '') {
+    deps.log(`  Run \`${profile.install}\` in ${escapeName(workspacePath)} first.`);
+  }
+  const install = workspacePath === '' ? `${profile.install} && ` : '';
+  deps.log(`  ${install}cd ${memberPath} && ${profile.runScript('start:dev')}`);
   // The member's `dev` entry exits without the launcher's session pair, so the
   // devtool instruction runs the workspace root's runner, as `devtool enable` prints.
   if (devtoolRequested) {

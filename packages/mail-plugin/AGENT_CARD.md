@@ -1,7 +1,7 @@
 # @setu-ts/mail-plugin — send transactional email
 
-**Add it:** `setu add mail` adds it and wires `MailPlugin()` in a recognized functional config. It
-provides `CAPABILITIES.MAIL` (`IMailer`); the default provider only logs.
+**Add it:** `setu add mail`. `MailPlugin()` provides `CAPABILITIES.MAIL` (`IMailer`) and
+`CAPABILITIES.MAIL_EVENTS` (`IMailEventSource`). The default provider logs.
 
 ## Configure a provider and a welcome template
 
@@ -44,13 +44,14 @@ export function registerWelcomeRoutes(router: IRouterApi): void {
   template names or missing placeholder variables reject.
 - Component templates require `CAPABILITIES.VIEW` at registration; an absent provider fails startup.
   Their data is passed as props without the string arm's missing-variable check.
-- Sending resolves when the provider accepts the message; it does not prove recipient delivery.
-- `attachments: [{ filename, content, contentType?, contentId? }]` takes `Uint8Array` or UTF-8 text;
-  a `contentId` makes it inline (`cid:`). Invalid header fields are refused with a TypeError.
-- SMTP: raw sockets (Node, Deno, Bun), peer `nodemailer`; SES: peer `@aws-sdk/client-sesv2`. Others
-  run on Workers too.
+- Sending resolves when the provider accepts the message, not on delivery.
+- `attachments` takes bytes or UTF-8 text. Set `contentId` for inline content. Invalid headers or
+  malformed recipient/attachment lists throw TypeError.
+- SMTP uses `nodemailer` and sockets. SES uses `@aws-sdk/client-sesv2`. Log, SES and SendGrid work
+  on Workers.
 - `provider` also selects `'log'`, `'smtp'` or `'ses'`; `send` sends an untemplated message.
-- SMTP uses `host`, `port`, `secure`, `auth` or injected `transport`; SES uses `region`,
-  `accessKeyId`, `secretAccessKey` or injected `client` inside `options`.
-- SendGrid's `options.http` replaces its HTTP transport; component templates use `{ view, text? }`
-  and cannot mix `view` with `html`.
+- `interceptors` run before sending. Return a message or false to cancel. Other returns throw
+  TypeError.
+- Resolve `IMailEventSource` from @setu-ts/common and subscribe to sending, sent, failed and
+  cancelled events. Events carry envelopes without bodies or attachment bytes. Use `fakeMailer` from
+  @setu-ts/testing in tests.

@@ -18,3 +18,4 @@ export { buildMicroservicePlugins } from './app.ts';
 // from the REST tier, so naming its type must not require reaching past this
 // package.
 export type { RealtimeArm } from '@setu-ts/rest-starter';
+export type { StarterComposition } from '@setu-ts/rest-starter';

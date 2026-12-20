@@ -4,6 +4,7 @@ import type { IFileSystem } from '@setu-ts/common';
 import { isMissingPath } from './filesystem-errors.ts';
 import { joinPath } from './file-writer.ts';
 import { readJsonManifest } from './manifest-reader.ts';
+import { escapeName } from './names.ts';
 
 /** A manifest found at a project boundary. */
 export interface ManifestFile {
@@ -20,6 +21,27 @@ export type ProjectDetection =
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Reports a project path known to name a file or pass through one.
+ *
+ * @param fs - The filesystem to inspect
+ * @param dir - The requested project directory
+ * @returns The refusal when the path is known to be non-directory
+ * @since 0.14.0
+ */
+export async function projectDirectoryRefusal(
+  fs: IFileSystem,
+  dir: string,
+): Promise<string | undefined> {
+  let nonDirectory: boolean;
+  try {
+    nonDirectory = !(await fs.stat(dir)).isDirectory;
+  } catch (cause) {
+    nonDirectory = cause instanceof Error && 'code' in cause && cause.code === 'ENOTDIR';
+  }
+  return nonDirectory ? `\`${escapeName(dir)}\` is not a directory.` : undefined;
 }
 
 /** Returns the marker that makes a directory a workspace root. */

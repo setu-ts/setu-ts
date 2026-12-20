@@ -1,7 +1,12 @@
 /** Workspace maintenance commands. */
 
 import { formatForTarget } from '../utils/prettier-format.ts';
-import { DEVTOOL_ENTRY_MODULE, isDevEntry, renderDevEntry } from '../devtool/dev-entry.ts';
+import {
+  DEVTOOL_ENTRY_MODULE,
+  formatForWriter,
+  isDevEntry,
+  renderDevEntry,
+} from '../devtool/dev-entry.ts';
 import type { IFileSystem } from '@setu-ts/common';
 
 import type { ParsedArgs } from '../args.ts';
@@ -13,10 +18,11 @@ import {
   type GeneratedFile,
   joinPath,
   readExistingText,
+  refusedDryRunContainment,
   resolveDir,
   writeFiles,
 } from '../utils/file-writer.ts';
-import { workspaceContainerFiles } from '../workspace/compose.ts';
+import { dryRunLine, logPreloadCreated, workspaceContainerFiles } from '../workspace/compose.ts';
 import {
   DISCOVERY_MODULE,
   DISCOVERY_SPECIFIER,
@@ -33,7 +39,7 @@ import {
   renderWorkspaceManifest,
   WORKSPACE_MANIFEST,
   type WorkspaceManifest,
-  manifestProblemDetail,
+  reportUnusableWorkspace,
 } from '../workspace/manifest.ts';
 import { assumePortAvailable, type PortProbe } from '../workspace/port-probe.ts';
 import { workspaceProfile } from '../workspace/runtime-profile.ts';
@@ -132,7 +138,7 @@ async function reallocate(
 }
 
 /** Plans every managed file whose content contains a workspace port. */
-function managedFiles(manifest: WorkspaceManifest): readonly GeneratedFile[] {
+export function managedFiles(manifest: WorkspaceManifest): readonly GeneratedFile[] {
   const profile = workspaceProfile(manifest.runtime);
   const transport = brokerSpec(manifest.broker, manifest.redisClient);
   return [
@@ -151,8 +157,9 @@ function managedFiles(manifest: WorkspaceManifest): readonly GeneratedFile[] {
     ...manifest.members.map((member) => ({
       path: joinPath('apps', member.name, DISCOVERY_MODULE),
       contents: renderDiscoveryModule(member, manifest.members, profile),
+      managed: true,
     })),
-    { path: WORKSPACE_MANIFEST, contents: renderWorkspaceManifest(manifest) },
+    { path: WORKSPACE_MANIFEST, contents: renderWorkspaceManifest(manifest), managed: true },
     ...workspaceContainerFiles(manifest, transport, profile),
     ...workspaceK8sFiles(manifest, transport),
   ];
@@ -293,6 +300,8 @@ async function runTransportOperation(
  * @param change - The validated change
  * @param options - `dryRun` prints the plan; `force` passes orphan refusals;
  * `reconcile` plans even when the manifest already records the change
+ * @param warn - Prints the manifest's warnings; `setu add` passes its own, so a run that adds
+ * several packages warns once
  * @returns `0` on success or a no-op, `1` on a refusal, `2` for an unknown member
  */
 export async function applyTransportChange(
@@ -300,16 +309,16 @@ export async function applyTransportChange(
   dir: string,
   change: TransportChange,
   options: { readonly dryRun: boolean; readonly force: boolean; readonly reconcile: boolean },
+  warn: (warnings: readonly string[]) => void = (warnings) => {
+    for (const warning of warnings) deps.error(`warning: ${warning}`);
+  },
 ): Promise<number> {
   const manifest = await readWorkspaceManifest(deps.fs, dir);
   if (!manifest.ok) {
-    deps.error(
-      `No usable ${WORKSPACE_MANIFEST} in ${escapeName(dir)}, so this is not a Setu workspace.`,
-    );
-    const detail = manifestProblemDetail(manifest.problem);
-    if (detail !== undefined) deps.error(detail);
+    reportUnusableWorkspace(dir, manifest.problem, deps.error);
     return EXIT_ERROR;
   }
+  warn(manifest.warnings);
   if (change.kind === 'rpc' && !manifest.manifest.members.some((m) => m.name === change.member)) {
     deps.error(
       `No workspace member "${escapeName(change.member)}". Members: ${
@@ -346,7 +355,12 @@ export async function applyTransportChange(
   for (const warning of plan.warnings) deps.error(`warning: ${warning}`);
   const files = plan.files.map((file) => ({ ...file, path: joinPath(dir, file.path) }));
   if (options.dryRun) {
-    for (const file of files) deps.log(`would write ${escapeName(file.path)}`);
+    // Classified from the FORMATTED bytes, because formatting is what the real
+    // run writes: the unformatted render can differ from every file on disk
+    // while the written one is byte-identical.
+    if (await refusedDryRunContainment(deps, files, dir)) return EXIT_ERROR;
+    for (const file of await formatForTarget(files, plan.manifest.runtime, dir, deps.error))
+      deps.log(await dryRunLine(deps.fs, file));
     for (const note of plan.notes) deps.log(note);
     return EXIT_OK;
   }
@@ -357,6 +371,7 @@ export async function applyTransportChange(
       deps.interrupt === undefined ? { root: dir } : { root: dir, signal: deps.interrupt },
     );
     for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+    logPreloadCreated(deps.log, outcomes, dir);
   } catch (cause) {
     const interrupted = interruptionMessage(cause);
     if (interrupted !== undefined) {
@@ -399,6 +414,7 @@ export async function runWorkspaceCommand(
       error: deps.error,
       now: deps.now ?? (() => 0),
       ...(deps.runCommand === undefined ? {} : { runCommand: deps.runCommand }),
+      ...(deps.interrupt === undefined ? {} : { interrupt: deps.interrupt }),
     };
     const rest = { ...args, positionals: args.positionals.slice(1) };
     return operation === 'build'
@@ -424,13 +440,10 @@ export async function runWorkspaceCommand(
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   const read = await readWorkspaceManifest(deps.fs, dir);
   if (!read.ok) {
-    deps.error(
-      `No usable ${WORKSPACE_MANIFEST} in ${escapeName(dir)}, so this is not a Setu workspace.`,
-    );
-    const detail = manifestProblemDetail(read.problem);
-    if (detail !== undefined) deps.error(detail);
+    reportUnusableWorkspace(dir, read.problem, deps.error);
     return EXIT_ERROR;
   }
+  for (const warning of read.warnings) deps.error(`warning: ${warning}`);
   const reconciliation = await reconcileMembers(deps.fs, dir, read.manifest);
   if (!reconciliation.ok) {
     deps.error(describeReconcileFailure(reconciliation));
@@ -484,6 +497,12 @@ export async function runWorkspaceCommand(
     return EXIT_ERROR;
   }
   const files = managedFiles(next).map((file) => ({ ...file, path: joinPath(dir, file.path) }));
+  // Advice waits until the plan is not refused (a dry run) or written (a real
+  // run), so a refusal or a rolled-back run prints only itself.
+  const advice: string[] = [];
+  const advise = (line: string): void => {
+    advice.push(line);
+  };
   for (const member of next.members) {
     const old = read.manifest.members.find((entry) => entry.name === member.name)!;
     // Discovery now exports the new VITE_PORT, but dev.ts is the developer's file:
@@ -492,15 +511,15 @@ export async function runWorkspaceCommand(
       const devPath = joinPath(dir, MEMBERS_DIR, member.name, 'dev.ts');
       const dev = await readExistingText(deps.fs, devPath).catch(() => undefined);
       if (dev !== undefined && !(dev.includes(DISCOVERY_SPECIFIER) && /\bVITE_PORT\b/.test(dev))) {
-        deps.log(
+        advise(
           `Set the two development port lines in ${escapeName(devPath)} from the discovery module (Vite port ${member.vitePort}):`,
         );
-        deps.log(`  import { SERVICE_PORT, VITE_PORT } from '${DISCOVERY_SPECIFIER}';`);
-        deps.log('  const port = SERVICE_PORT; const vitePort = VITE_PORT;');
+        advise(`  import { SERVICE_PORT, VITE_PORT } from '${DISCOVERY_SPECIFIER}';`);
+        advise('  const port = SERVICE_PORT; const vitePort = VITE_PORT;');
       }
     }
     if (old.inspectPort === undefined) {
-      deps.log(
+      advise(
         `Set start:debug in ${escapeName(joinPath(dir, MEMBERS_DIR, member.name))} to use --inspect=127.0.0.1:${member.inspectPort}; no old inspector port was recorded, so the script was left unchanged.`,
       );
       continue;
@@ -511,22 +530,27 @@ export async function runWorkspaceCommand(
         joinPath(dir, MEMBERS_DIR, member.name),
         next.runtime,
         member.inspectPort!,
-        deps.log,
+        advise,
         old.inspectPort,
       )),
     );
   }
   if (args.flags['dry-run'] === true) {
-    for (const file of files) deps.log(`would update ${escapeName(file.path)}`);
+    // Classified from the FORMATTED bytes the real run writes.
+    if (await refusedDryRunContainment(deps, files, dir)) return EXIT_ERROR;
+    for (const line of advice) deps.log(line);
+    for (const file of await formatForWriter(files, next.runtime, dir, deps.error))
+      deps.log(await dryRunLine(deps.fs, file));
     return EXIT_OK;
   }
   try {
     const outcomes = await writeFiles(
       deps.fs,
-      await formatForTarget(files, next.runtime, dir, deps.error),
+      await formatForWriter(files, next.runtime, dir, deps.error),
       deps.interrupt === undefined ? { root: dir } : { root: dir, signal: deps.interrupt },
     );
     for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+    logPreloadCreated(deps.log, outcomes, dir);
   } catch (cause) {
     const interrupted = interruptionMessage(cause);
     if (interrupted !== undefined) {
@@ -540,6 +564,7 @@ export async function runWorkspaceCommand(
     );
     return EXIT_ERROR;
   }
+  for (const line of advice) deps.log(line);
   deps.log('Reallocated workspace ports and regenerated discovery and deployment files.');
   return EXIT_OK;
 }

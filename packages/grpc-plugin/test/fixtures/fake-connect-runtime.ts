@@ -2,7 +2,7 @@
  * Test fixture: a fake {@linkcode ConnectRuntime} plus descriptor builders.
  *
  * The fake honors the REAL runtime's contract, verified against
- * `@connectrpc/connect@2.1.2` / `@bufbuild/protobuf@2.13.0`:
+ * `@connectrpc/connect@2.3.0` / `@bufbuild/protobuf@2.17.0`:
  *
  * - `DescFile.name` has NO `.proto` suffix while `proto.name` retains it, so a
  *   fixture that used one name for both would hide the filename-keying bug.
@@ -241,11 +241,41 @@ export function createFakeConnectRuntime(
     },
 
     unavailable(message: string): Error {
-      return new FakeUnavailableError(message);
+      // The real adapter's message carries the code prefix ("[unavailable] …");
+      // `rawMessage` holds the plain text, the way a `ConnectError` does.
+      const error = new FakeUnavailableError(`[unavailable] ${message}`);
+      return Object.assign(error, { rawMessage: message });
     },
 
+    resourceExhausted(message: string, cause?: unknown): Error {
+      return new FakeResourceExhaustedError(message, { cause });
+    },
+
+    isWireError(error: unknown): boolean {
+      return error instanceof Error && 'isWireError' in error && error.isWireError === true;
+    },
     isUnavailable(error: unknown): boolean {
       return error instanceof FakeUnavailableError;
+    },
+    // The fake world's Connect errors are the fake runtime's own classes;
+    // anything else — a plain `Error`, a thrown non-object — carries no code.
+    errorCode(error: unknown): number | undefined {
+      return error instanceof FakeUnavailableError ||
+        error instanceof FakeResourceExhaustedError ||
+        error instanceof FakeAbortedError ||
+        error instanceof FakeInternalError ||
+        error instanceof FakeNotFoundError
+        ? error.code
+        : undefined;
+    },
+    errorMetadata(error: unknown): Headers | undefined {
+      return error instanceof FakeUnavailableError ||
+        error instanceof FakeResourceExhaustedError ||
+        error instanceof FakeAbortedError ||
+        error instanceof FakeInternalError ||
+        error instanceof FakeNotFoundError
+        ? error.metadata
+        : undefined;
     },
   };
 }
@@ -253,4 +283,34 @@ export function createFakeConnectRuntime(
 /** The fake runtime's `Unavailable` error. */
 export class FakeUnavailableError extends Error {
   readonly code = 14;
+  readonly metadata = new Headers();
+}
+
+/** The fake runtime's `ResourceExhausted` error. */
+export class FakeResourceExhaustedError extends Error {
+  readonly code = 8;
+  readonly metadata = new Headers();
+}
+
+/**
+ * The fake runtime's `Aborted` error — the code connect-node reports a local
+ * transport fault under: a reset connection (`read ECONNRESET`) or a peer
+ * stream cancel. A wire `Aborted` is the server's own answer; a non-wire one
+ * is the transport fault, and the two must not be classified the same way.
+ */
+export class FakeAbortedError extends Error {
+  readonly code = 10;
+  readonly metadata = new Headers();
+}
+
+/** The fake runtime's `Internal` error — what connect-node reports a pre-send caller fault under. */
+export class FakeInternalError extends Error {
+  readonly code = 13;
+  readonly metadata = new Headers();
+}
+
+/** The fake runtime's `NotFound` error — a permanent server answer. */
+export class FakeNotFoundError extends Error {
+  readonly code = 5;
+  readonly metadata = new Headers();
 }

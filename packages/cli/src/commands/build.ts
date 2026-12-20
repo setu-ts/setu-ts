@@ -4,6 +4,7 @@ import { build } from 'esbuild';
 import type { BuildOptions, BuildResult, Metafile } from 'esbuild';
 import type { IFileSystem } from '@setu-ts/common';
 import { stringFlag, type ParsedArgs } from '../args.ts';
+import { refuseSymlinkedMember } from '../utils/symlinked-member.ts';
 import { EXIT_ERROR, EXIT_OK, EXIT_USAGE } from '../constants.ts';
 import type { ICheckDependencies } from './check.ts';
 import { runCheckCommand } from './check.ts';
@@ -17,6 +18,7 @@ import { isMissingPath } from '../utils/filesystem-errors.ts';
 import { detectProject, findWorkspaceMarker } from '../utils/project-detector.ts';
 import { detectTargetRuntime } from '../utils/runtime-detector.ts';
 import { escapeTerminalControls } from '../utils/names.ts';
+import { sourceMapsRefusal } from '../templates/full-stack-build-files.ts';
 
 /** The external tool boundary, injectable without replacing production resolution. */
 export interface IBuildDependencies extends ICheckDependencies {
@@ -67,6 +69,31 @@ async function exists(fs: IFileSystem, path: string): Promise<boolean> {
   } catch (cause) {
     if (isMissingPath(cause)) return false;
     throw cause;
+  }
+}
+
+/**
+ * Removes every `*.map` file under `root`, refusing any path that leaves the
+ * project.
+ *
+ * @param fs - The CLI's filesystem
+ * @param project - The project directory every removal must stay inside
+ * @param root - The directory to walk
+ */
+async function removeStaleSourceMaps(
+  fs: IFileSystem,
+  project: string,
+  root: string,
+): Promise<void> {
+  if (!(await exists(fs, root))) return;
+  for (const name of await fs.readdir(root)) {
+    const path = joinPath(root, name);
+    if ((await fs.stat(path)).isDirectory) {
+      await removeStaleSourceMaps(fs, project, path);
+    } else if (name.endsWith('.map')) {
+      await assertInsideProject(fs, project, path);
+      await fs.rm(path);
+    }
   }
 }
 
@@ -132,7 +159,30 @@ export async function runBuildCommand(args: ParsedArgs, deps: IBuildDependencies
     deps.log('  --dry-run     Check wiring and print the bundle plan without writing');
     return EXIT_OK;
   }
+  // One switch for both builds: the generated vite.config.ts reads the same
+  // variable, refuses the same values with the same words, so one build cannot
+  // leave a server map the other omitted — or ship one the operator asked off.
+  const sourceMaps = process.env['SETU_SOURCE_MAPS'];
+  if (sourceMaps !== undefined && sourceMaps !== '' && sourceMaps !== 'off') {
+    deps.error(sourceMapsRefusal(sourceMaps));
+    return EXIT_USAGE;
+  }
+  const emitSourceMaps = sourceMaps !== 'off';
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
+  // A member reached through a link refuses before anything is planned: the
+  // bundle is written into a member, so a link would put it in the wrong place.
+  const refusal = await refuseSymlinkedMember(
+    deps.fs,
+    deps.logicalCwd,
+    stringFlag(args.flags, 'dir'),
+    deps.cwd,
+    'setu build',
+    deps.warnAboutAncestorManifest,
+  );
+  if (refusal !== undefined) {
+    deps.error(refusal);
+    return EXIT_ERROR;
+  }
   try {
     const project = await detectProject(deps.fs, dir);
     if (project.kind === 'workspace-root') {
@@ -197,7 +247,9 @@ export async function runBuildCommand(args: ParsedArgs, deps: IBuildDependencies
           platform: 'node',
           format: 'esm',
           target: 'node22',
-          sourcemap: true,
+          sourcemap: emitSourceMaps,
+          // A map names files and lines; the source text stays out of dist/.
+          ...(emitSourceMaps ? { sourcesContent: false } : {}),
           outdir: 'dist',
           outbase: '.',
           logLevel: 'silent',
@@ -220,6 +272,13 @@ export async function runBuildCommand(args: ParsedArgs, deps: IBuildDependencies
       await deps.fs.mkdir(resolveDir(file.path, '..'), { recursive: true });
       await deps.fs.writeFile(file.path, file.contents);
     }
+    if (!emitSourceMaps) {
+      // A map from an earlier build would keep naming the old code, and the
+      // SSR build's maps sit outside dist/, so both trees are swept.
+      for (const stale of [dist, joinPath(dir, 'build/server')]) {
+        await removeStaleSourceMaps(deps.fs, dir, stale);
+      }
+    }
     for (const output of outputs) deps.log(`built ${output}`);
     return EXIT_OK;
   } catch (cause) {
@@ -228,11 +287,33 @@ export async function runBuildCommand(args: ParsedArgs, deps: IBuildDependencies
       for (const item of error['errors']) {
         const message = record(item);
         const location = record(message['location']);
-        deps.error(
-          escapeTerminalControls(
-            `${location['file'] ?? ''}:${location['line'] ?? ''}: ${message['text']}`,
-          ),
-        );
+        const file =
+          typeof location['file'] === 'string' && location['file'] !== ''
+            ? location['file']
+            : undefined;
+        const line = typeof location['line'] === 'number' ? location['line'] : undefined;
+        // Probed on esbuild 0.28.2 with this build's options and plugin: an
+        // invalid option VALUE throws with no `errors[]`; an unknown option
+        // name arrives with an empty `pluginName` and an ABSOLUTE location in
+        // esbuild's lib/main.js; a plugin throw arrives with the plugin's name
+        // and a location in that same file, relative to `absWorkingDir` (the
+        // project directory);
+        // a plugin error without a location has `location: null`. A plugin
+        // error's text does not always carry a project location (a rethrown
+        // filesystem error names the file but no line, and the containment refusal names the
+        // path itself), but esbuild's own frame never helps the reader, so it
+        // is dropped by `pluginName` or by the path ending in
+        // `esbuild/lib/main.js`. No probe produced `file: ''`; that guard is
+        // defensive only.
+        const pluginName = typeof message['pluginName'] === 'string' ? message['pluginName'] : '';
+        const located = file === undefined ? undefined : resolveDir(dir, file);
+        const esbuildInternal =
+          located !== undefined && /(?:^|\/)esbuild\/lib\/main\.js$/.test(located);
+        const prefix =
+          pluginName !== '' || esbuildInternal || file === undefined
+            ? ''
+            : `${file}:${line === undefined ? '' : `${line}:`} `;
+        deps.error(escapeTerminalControls(`${prefix}${message['text']}`));
       }
     } else {
       deps.error(escapeTerminalControls(cause instanceof Error ? cause.message : String(cause)));

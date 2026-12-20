@@ -1,0 +1,198 @@
+[
+  {
+    "id": "setu.E001",
+    "severity": "error",
+    "trigger": "An artifact in a registering seam does not export what its barrel imports, so it is skipped",
+    "repair": "Add the export the barrel imports to the named file — or rename an existing export to it — or delete the file and run the schematic again.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue001"
+  },
+  {
+    "id": "setu.E002",
+    "severity": "error",
+    "trigger": "An artifact's file name is not a kebab-case identifier, so it is skipped",
+    "repair": "Rename the file so its name is a kebab-case identifier.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue002"
+  },
+  {
+    "id": "setu.E003",
+    "severity": "error",
+    "trigger": "A barrel does not list an artifact in its directory, or lists one that is not there; or a CLI-owned file (a seam barrel, `src/modules/index.ts`, a module `index.ts` with the CLI marker line, a workspace member `src/transport/index.ts`) differs from what `setu sync` writes by more than formatting, quotes or import order — each differing statement is listed, `+` on disk only, `-` in the render only",
+    "repair": "Run `setu sync` to rewrite the barrel from the files in its directory.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue003"
+  },
+  {
+    "id": "setu.E004",
+    "severity": "error",
+    "trigger": "A barrel is not a regular file, is over 1 MiB, or cannot be classified",
+    "repair": "Restore the barrel to a regular, readable file under 1 MiB, then run `setu sync`.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue004"
+  },
+  {
+    "id": "setu.E005",
+    "severity": "error",
+    "trigger": "An artifact is registered both by its barrel and by hand in `setu.config.ts`",
+    "repair": "Remove the hand registration so the barrel owns the artifact — or keep it and silence this finding on purpose.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue005"
+  },
+  {
+    "id": "setu.E006",
+    "severity": "error",
+    "trigger": "`setu.config.ts` does not use a barrel outside imports; `registerModules` must be called",
+    "repair": "Use the barrel in `setu.config.ts`: for a module barrel, call `registerModules(app.router, app.services)`; for the other barrels, reference their exports outside the import declarations.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue006"
+  },
+  {
+    "id": "setu.E007",
+    "severity": "error",
+    "trigger": "A feature module is missing its activation export or `@Module` declaration, or its CLI-owned `index.ts` was deleted (`setu sync` restores it); a module whose recognition evidence is refused is `setu.E013` instead, and the module stays listed — functional evidence is its `index.ts`, a controller beside it, a controller the walk below it finds, or a token beside it (the controller beside the module is always probed, and the walk and then the token are probed only until a regular file recognises the module, so a refused token beside a recognising controller is reported by the artifact scan as `setu.E013` and the module keeps this finding, while a refused controller beside a token makes the activation unknown, `setu.E013` instead of this); class-based evidence is its `.module.ts` or the controller and service beside it",
+    "repair": "Restore what the module is missing: the activation export the finding names, the class-based `@Module` declaration, or the deleted CLI-owned `index.ts` with `setu sync`.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue007"
+  },
+  {
+    "id": "setu.E008",
+    "severity": "error",
+    "trigger": "A feature module's directory name is not a kebab-case identifier",
+    "repair": "Rename the module directory to a kebab-case identifier.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue008"
+  },
+  {
+    "id": "setu.E009",
+    "severity": "error",
+    "trigger": "A feature module is not activated in `src/modules/index.ts`",
+    "repair": "Add the module to `src/modules/index.ts` — the two lines the finding prints: the import, then the activation.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue009"
+  },
+  {
+    "id": "setu.E010",
+    "severity": "error",
+    "trigger": "`src/routes/` still holds files; it was merged into `src/controllers/`, so nothing imports them (a `src/routes` a link places outside the project is not listed)",
+    "repair": "Move the files under `src/routes/` into `src/controllers/`, delete `src/routes/`, and point `setu.config.ts` at `./src/controllers/index.ts`.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue010"
+  },
+  {
+    "id": "setu.E011",
+    "severity": "error",
+    "trigger": "`.setu-ts/check.json` is invalid",
+    "repair": "Fix or remove the invalid entry in `.setu-ts/check.json`.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue011"
+  },
+  {
+    "id": "setu.E012",
+    "severity": "error",
+    "trigger": "`setu.config.ts` exists but cannot be read: a directory, a special file, a committed link, over 1 MiB, or no permission (a dangling link reads as absent)",
+    "repair": "Restore `setu.config.ts` to a regular, readable file under 1 MiB.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue012"
+  },
+  {
+    "id": "setu.E013",
+    "severity": "error",
+    "trigger": "An artifact in a seam directory, or a module's recognition evidence — functional, its `index.ts`, a controller beside it, a controller the walk below it finds, or a token beside it (the controller beside the module is always probed, and the walk and then the token are probed only until a regular file recognises the module); class-based, its `.module.ts` or the controller and service beside it — cannot be read: a special file, over 1 MiB, no permission, a committed link that does not resolve to a regular file inside the project (one that leaves the project, points at a directory, or dangles; a refused link is reported the same way whatever it points at), or a listed name that cannot be classified; the walks — below a functional module's evidence and through every seam directory — also refuse a path containing a backslash, a walk past their depth limit, or a directory that cannot be read — so its wiring is unknown",
+    "repair": "Restore the named path — replace a link with the file or directory it points at, or put a regular readable file there — so the scan can read it.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue013"
+  },
+  {
+    "id": "setu.E014",
+    "severity": "error",
+    "trigger": "A project has modules and also keeps controllers or services outside them; move them into a module and run `setu sync`",
+    "repair": "Move the named controllers and services into a module, then run `setu sync`.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue014"
+  },
+  {
+    "id": "setu.E015",
+    "severity": "error",
+    "trigger": "A CLI-managed file — a controllers, services or modules barrel, a module's `index.ts` or class-based `.module.ts`, or a registration import in `setu.config.ts` — imports a relative specifier that does not resolve to a file inside `src/` (one that climbs out of `src/`, one that reaches its file through a link leaving `src/`, and one deeper than 32 directories below `src/` are reported whatever their targets, and never read); restore the file it names or point it at a file inside `src/`, or run `setu sync` to rewrite a barrel, or a module index that starts with the CLI-owned marker line, from the files present — sync never edits `setu.config.ts`, re-points only a controller or service that moved within a class-based module (not into a folder whose name holds the import's quote, a backslash or a line break, which a skip line names), and leaves a file as it is while a path it depends on cannot be read, which the `setu.E013`, `setu.E004` or skip line printed with it names",
+    "repair": "Restore the file the import names, or point the import at a file inside `src/`; `setu sync` can rewrite a barrel or a marker-line module index from the files present.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue015"
+  },
+  {
+    "id": "setu.E016",
+    "severity": "error",
+    "trigger": "Two files in one family share a base name and would bind one symbol; rename one of them",
+    "repair": "Rename one of the two files.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue016"
+  },
+  {
+    "id": "setu.E017",
+    "severity": "error",
+    "trigger": "A page under `app/` (except React Router `.server` files and `.server/` directories) imports `~kernel/*` or `src/` code by value (only `import type`, `*.token.ts` modules, and modules under `src/shared/` are allowed; `x.token` and `x.token.js` count only when they resolve to `x.token.ts`), so kernel code would reach the browser bundle; or a module under `src/shared/` a page reaches imports something other than another `src/shared/` module, a `.json` file under `src/shared/`, a type, an npm package that is not a Node builtin, or `@setu-ts/localization-plugin/format` (a `node:`/`bun:`/`npm:`/`jsr:`/`deno:` specifier, any other `@setu-ts/*`, a dynamic import, a glob), or a shared import resolves to no file, and a shared import climbing out of `src/shared/` through `..` is reported without being looked up",
+    "repair": "Change the page's import to `import type`, a `*.token.ts` token module, or a data module under `src/shared/`, and reach the service with `getService(context, TOKEN)`.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue017"
+  },
+  {
+    "id": "setu.E018",
+    "severity": "error",
+    "trigger": "A page under `app/` cannot be parsed or read safely (Babel or esbuild cannot parse it, over 1 MiB, compiled output over 16 MiB, too deep, a symlink leaving `app/`, an `app/` that resolves outside the project or a project whose real path cannot be resolved, or past 4,096 directories walked, each symlink path counted), so its kernel imports cannot be checked; a `.server` module confirmed inside `app/` is skipped, not reported. Also a shared module past the 512th, one a symlink places outside `src/shared/`, one deeper than 32 directories below `src/shared/`, or any shared module when `src/shared/` itself resolves outside the project, or when the real path of the project cannot be resolved",
+    "repair": "Fix what makes the page or shared module unreadable — a parse error, the size or depth limits, or a link leaving `app/` or `src/shared/` — or silence this finding when the layout is deliberate.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue018"
+  },
+  {
+    "id": "setu.E019",
+    "severity": "error",
+    "trigger": "`setu.config.ts` registers by hand a plugin its starter already registers (an always-composed option, or a gated one it sets), which fails at startup with \"Duplicate plugin name\"; configure it through the named option. A second instance with its own `name`, and options or a registration the check cannot read, are not reported",
+    "repair": "Remove the hand registration and configure the plugin through the starter's named option instead.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue019"
+  },
+  {
+    "id": "setu.E020",
+    "severity": "error",
+    "trigger": "A class-based module's `@Module({ … })` does not list an exported `@Injectable` service or `@Controller` controller class declared in its `*.service.ts` / `*.controller.ts` files under the named `providers` or `controllers` array; list it there. Nothing is reported when that property is absent or not a plain list of identifiers, or for either property when any `@Module(…)` in the file is not a top-level class's decorator or its argument is anything but plain `name: value` properties (a spread, a computed or quoted key, a method or an accessor), or when a listed name is anything but a top-level import from a `*.service.ts` / `*.controller.ts` in the module's directory or a class the module file declares at its top level (a local alias, a namespace import or another file decides nothing); only exported top-level classes are checked, never one inside a function or a `namespace`. Functional modules register through their `index.ts` and are never reported",
+    "repair": "Add the class to the named `@Module({ providers })` or `@Module({ controllers })` array.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue020"
+  },
+  {
+    "id": "setu.W001",
+    "severity": "warning",
+    "trigger": "`setu.config.ts` could not be classified (one warning names the construct, line and affected symbols), or it re-exports `createApp` from another module (the warning names the module, and `setu.W006` and `setu.E019` are not checked for it)",
+    "repair": "Rewrite the named construct so the config classifies — a dynamic `import()` becomes a static import, a config that re-exports `createApp` from another module defines and calls it in `setu.config.ts` instead, and a refusal the check names is rewritten into plain `name: value` wiring.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw001"
+  },
+  {
+    "id": "setu.W002",
+    "severity": "warning",
+    "trigger": "There is no `setu.config.ts`, so nothing can be checked for wiring",
+    "repair": "Create `setu.config.ts` that imports and consumes the named barrels.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw002"
+  },
+  {
+    "id": "setu.W003",
+    "severity": "warning",
+    "trigger": "`setu.config.ts` calls `registerGeneratedRoutes(app.router)` without `app.services`",
+    "repair": "Change the call to `registerGeneratedRoutes(app.router, app.services)`.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw003"
+  },
+  {
+    "id": "setu.W004",
+    "severity": "warning",
+    "trigger": "A `.setu-ts/check.json` entry matched no finding",
+    "repair": "Remove the stale entry from `.setu-ts/check.json`.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw004"
+  },
+  {
+    "id": "setu.W005",
+    "severity": "warning",
+    "trigger": "A plain-function service is not re-exported from `src/services/index.ts` because it lacks `describe<Name>`; or a file in `src/controllers/` or a module directory exports `register<Name>Routes` but is not a `.controller.ts` file and nothing uses it, so no barrel lists it. The finding names the `.controller.ts` file to rename it to, also the export rename when the registrar's name does not map back from that file (some all-capitals runs, such as `HTTP` in `registerHTTPRoutes`; a capital after a lowercase letter or a digit starts a word, so `registerOrdersV2Routes` maps from `orders-v2.controller.ts` and `registerOrders2FaRoutes` from `orders2-fa.controller.ts`, as written), and asks for a split when the file exports several registrars, whether declared with `export` or listed in an `export { … }`. Only a registrar the file plainly defines counts (a function declaration, or a `const` holding a function or arrow expression, exported where it is defined or by name; never a class, which the barrel cannot call); any other `register…Routes` export is left alone, a file that names another route file (a `.controller.ts` file, or a file that exports a `register…Routes` name, under `src/controllers/` or a scanned module directory) through any import that runs, `export … from`, `export *` or a string-literal `import()`, is an aggregator and is not reported; a type-only import does not count, and a file that `setu.config.ts` or any scanned file (a `.ts` file other than a test, directly in `src/controllers/` or a module directory) reaches the same ways counts as used. When `setu.config.ts` or a file in a scanned directory cannot be read, W005 reports nothing. So a registrar defined indirectly, an aggregator, or one reached only through a re-export chain that nothing lists is not reported: known gaps, chosen over advice that would register routes twice. A file named with another generated family's suffix (`.service.ts` and the like) is not judged here",
+    "repair": "Add the export the barrel lists, or rename the file — and its export, when named — to the `.controller.ts` name the finding prints.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw005"
+  },
+  {
+    "id": "setu.W006",
+    "severity": "warning",
+    "trigger": "An installed plugin has no call in `setu.config.ts`: a zero-config provider, or one whose registration `setu add` prints (the database's Drizzle and Prisma arms, vector store, session and others; not `auth-plugin`, whose helpers work without the plugin). On a starter-composed config, a package the starter registers only when its arm is set (`graphql`, `static`, `realtime.websocket` and the like) is reported when that arm is unset. A workspace member's transport module counts for `GrpcPlugin`, and a Workers config is not asked for `CachePlugin` or `StoragePlugin`, nor for `MessagingPlugin` when its `CloudflarePlugin` call already carries the messaging arm. Silence it when another module registers the plugin. It also warns on a factory call whose result is discarded: a bare `ViewPlugin();`, or a `const` holding one that nothing reads.",
+    "repair": "Register the plugin in `setu.config.ts`, or set the starter's named arm — and silence this finding only when another module registers it.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw006"
+  },
+  {
+    "id": "setu.W007",
+    "severity": "warning",
+    "trigger": "A module under `app/` (except React Router `.server` files and `.server/` directories) calls `fetch` with a string or template literal starting `/api/` (bare, or through `window`, `globalThis` or `self`). A page writes through its action and reads through its loader; silence it for a page that calls an API it also publishes on purpose",
+    "repair": "Move the call out of the page — write through its action, read through its loader — and silence setu.W007 only for a page that calls an API it also publishes on purpose.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw007"
+  },
+  {
+    "id": "setu.W008",
+    "severity": "warning",
+    "trigger": "An `AGENTS.md` holds a `setu agents` section that differs from what this CLI renders; run `setu agents` to rewrite it. A difference only in the heading's version stamp passes. Checked only when the brief's markers are present; the workspace root's own brief only when the run targets the root",
+    "repair": "Run `setu agents` to rewrite the brief.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw008"
+  }
+]

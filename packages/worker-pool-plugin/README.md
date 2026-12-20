@@ -30,9 +30,7 @@ deploys everywhere.
 
 ## Installation
 
-```typescript
-import { WorkerPoolPlugin } from '@setu-ts/worker-pool-plugin';
-```
+Import `WorkerPoolPlugin` from `@setu-ts/worker-pool-plugin`, as shown in Usage below.
 
 No third-party dependency. Threads are provided by the runtime adapter.
 
@@ -53,8 +51,10 @@ defineWorkerTask<Uint8Array, Uint8Array>(async (imageBytes) => {
 });
 ```
 
-> On **Node**, a `.ts` task module needs a loader/build to execute — that is your application's
-> build concern, exactly as installing a database driver is. Deno and Bun run `.ts` workers
+> On **Node**, a `.ts` task module needs a loader/build to execute. A project built with
+> `setu build` and run with the generated scripts needs nothing more: `setu build` bundles each task
+> and rewrites its specifier, and the generated dev tasks load the source. Only an application that
+> builds or runs outside the CLI supplies its own loader or build. Deno and Bun run `.ts` workers
 > directly. The plugin consumes the module specifier as given.
 
 ## Usage
@@ -133,6 +133,102 @@ const thumb = await pool.run<Uint8Array, Uint8Array>(
   instead of growing memory without limit.
 - **Shutdown.** The plugin's `onClose` hook terminates every worker and rejects pending tasks.
 
+## Cancelling a call
+
+Pass `WorkerRunOptions.signal` to withdraw a call. A pre-aborted signal rejects with `signal.reason`
+unchanged without queuing work; a queued call is removed; a running call's worker is terminated and
+replaced as on a timeout. Each cancellation counts once as `aborted` in
+`worker_pool_tasks_rejected_total`, without incrementing `completed` or `failed`. Aborting after
+settlement does nothing. Shutdown and abort races keep whichever result settles first. If the
+signal's `aborted` or `reason` getter throws, that error is the rejection reason.
+
+```typescript
+import type { IWorkerPool } from '@setu-ts/common';
+
+export async function resizeWithDeadline(pool: IWorkerPool, bytes: Uint8Array): Promise<Uint8Array> {
+  return await pool.run<Uint8Array, Uint8Array>(
+    new URL('./tasks/resize-image.task.ts', import.meta.url).href,
+    bytes,
+    { signal: AbortSignal.timeout(5_000) },
+  );
+}
+```
+
+Argument validation (an invalid `timeoutMs`, or a `signal` that is not an `AbortSignal`), a
+shut-down service and an unavailable worker host take precedence over cancellation; within an open
+pool a pre-aborted signal takes precedence over a full queue.
+
+## Transfer lists
+
+`WorkerRunOptions.transfer` moves `ArrayBuffer`s when the task is posted. Include each buffer in the
+task input so the worker can access it. With a built-in worker host, a successful post detaches
+listed buffers in the caller even when the input omits them. An aborted or timed-out queued call
+leaves the buffers attached.
+
+```typescript
+import type { IWorkerPool } from '@setu-ts/common';
+
+declare const pool: IWorkerPool;
+
+const input = new ArrayBuffer(1024);
+// The buffer moves to the worker at dispatch and is detached in the caller
+// afterwards; while the call waits in the queue it is still readable.
+await pool.run<Uint8Array, Uint8Array>(
+  new URL('./tasks/resize-image.task.ts', import.meta.url).href,
+  new Uint8Array(input),
+  { transfer: [input] },
+);
+```
+
+Both sides validate the list with `assertTransferList` (`@setu-ts/common`). An open pool with a
+worker host rejects an invalid list with `RangeError` before queueing or posting the task. A closed
+pool or unavailable worker host rejects with `WorkerPoolUnavailableError` before transfer-list
+validation. List each attached `ArrayBuffer` once. An attached zero-length buffer and an empty list
+are both valid.
+
+If posting an uncloneable input or result throws, Node and Bun leave the buffers attached. Deno can
+detach them even though the post throws. On Node, a pooled `Buffer`'s `.buffer` cannot be
+transferred. Copy the bytes into a fresh `ArrayBuffer` before transferring them.
+
+```typescript
+import { assertTransferList } from '@setu-ts/common';
+
+// The pool validates WorkerRunOptions.transfer with it (label `transfer`)
+// before queueing, and transferable() with it (label `transferable() buffers`)
+// at wrap time — one implementation, two labels:
+assertTransferList([new ArrayBuffer(4), 'nope'], 'transfer');
+// Throws RangeError: transfer[1] must be an ArrayBuffer
+```
+
+On the worker side a task returns `transferable(result, buffers)` from `@setu-ts/runtime/worker` to
+move its result's buffers back. The wrapper is branded (a lookalike object travels as plain data),
+and the list is validated AND copied at wrap time, so a refusal is reported as the task's error with
+the task's stack, never a worker crash:
+
+```typescript
+// tasks/sum-chunks.task.ts — runs on a worker thread
+import { defineWorkerTask, transferable } from '@setu-ts/runtime/worker';
+import type { TransferableResult } from '@setu-ts/runtime/worker';
+
+defineWorkerTask<
+  { bytes: ArrayBuffer },
+  TransferableResult<{ sum: number; output: ArrayBuffer }>
+>((input) => {
+  const bytes = new Uint8Array(input.bytes);
+  let sum = 0;
+  for (const byte of bytes) sum += byte;
+  const output = new Uint8Array(bytes.length);
+  // The caller receives the plain `{ sum, output }`; these buffers move with it.
+  return transferable({ sum, output: output.buffer }, [output.buffer]);
+});
+```
+
+**Two observable edges.** A refused FIRST `run` for a module still leaves an empty pool entry for
+that module — the pool is created lazily before the list is validated — so `stats()` lists it with
+zero workers; nothing was spawned and nothing was posted. And a custom `IWorkerHandle` that ignores
+the new `transfer` argument still works: buffers are then copied, never moved, so `transfer` does
+nothing there (the upgrade guide carries the step for custom hosts).
+
 ## Sizing and shared memory
 
 Each module has its own pool; `size` bounds that pool and `maxWorkers` bounds their sum. The
@@ -155,15 +251,18 @@ runtime timer honours. Anything else throws `RangeError` at construction, or rej
 call before admission: `NaN` and negative values used to disable the timeout silently, and larger
 values overflowed the timer and timed every task out after about 1 ms. Each option is read once and
 the pools use exactly the validated value; only the own enumerable keys of `pools` are read, so an
-entry inherited through a prototype is ignored.
+entry inherited through a prototype is ignored. A per-call `signal` that is not an `AbortSignal`
+instance of this realm (a `null`, a signal-shaped object, or a signal another realm such as jsdom
+built) rejects that `run()` call with `TypeError` before admission, uncounted in the metrics.
 
 **Untimed tasks hold their slot.** With `taskTimeoutMs: 0`, or a per-call `run()` option of
 `timeoutMs: 0`, a task that never settles keeps its worker. Once every slot is held that way, other
 task modules wait (until their own timeouts, or forever if theirs are disabled too) until the
-process restarts. The pool does not reclaim a running task the application allowed to run
-indefinitely; `register()` warns when `taskTimeoutMs` is `0` under a finite `maxWorkers` (a per-call
-`timeoutMs: 0` cannot be seen at registration, so it gets no warning). Keep a timeout on modules
-that share the budget, or opt out of the bound with `maxWorkers: Infinity`.
+process restarts or the caller aborts its signal. Without cancellation the pool does not reclaim a
+running task the application allowed to run indefinitely; `register()` warns when `taskTimeoutMs` is
+`0` under a finite `maxWorkers` (a per-call `timeoutMs: 0` cannot be seen at registration, so it
+gets no warning). Keep a timeout on modules that share the budget, or opt out of the bound with
+`maxWorkers: Infinity`.
 
 **Containers:** CPU limits lower `availableParallelism()` (measured on Deno and Node with
 `--cpus=2`); pods without CPU limits see all node cores. Set an explicit bound for the pod's memory
@@ -270,10 +369,11 @@ if `CAPABILITIES.METRICS` does.
 | `worker_pool_queued_tasks`          | gauge   | `task_module`          | Tasks waiting in the queue        |
 | `worker_pool_tasks_completed_total` | counter | `task_module`          | Tasks that completed successfully |
 | `worker_pool_tasks_failed_total`    | counter | `task_module`,`reason` | Admitted tasks that then failed   |
-| `worker_pool_tasks_rejected_total`  | counter | `task_module`,`reason` | Tasks refused before admission    |
+| `worker_pool_tasks_rejected_total`  | counter | `task_module`,`reason` | Calls refused or caller-aborted   |
 
 `reason` is `handler` | `timeout` | `crash` | `clone` | `shutdown` on the failure counter, and
-`queue_full` | `pool_closed` | `unavailable` on the rejection counter.
+`queue_full` | `pool_closed` | `unavailable` | `aborted` on the rejection counter. `aborted` covers
+signals aborted before admission, while queued, or while running.
 
 **Saturation** — the question a pool exists to raise — reads as `worker_pool_queued_tasks` rising
 while `worker_pool_busy_workers` sits at `worker_pool_workers`, with
@@ -281,8 +381,8 @@ while `worker_pool_busy_workers` sits at `worker_pool_workers`, with
 overflowed.
 
 The two counters are deliberately separate. `..._failed_total` summed over `reason` always equals
-the `failed` count in the health payload; `..._rejected_total` covers refusals that never became
-tasks, which the health payload cannot see at all.
+the `failed` count in the health payload; `..._rejected_total` covers pool-state refusals and caller
+cancellation, neither of which increments that count.
 
 The gauges are written from the same snapshot the health indicator reads, on every pool state change
 — no polling interval is armed, so there is no timer to leak at shutdown.

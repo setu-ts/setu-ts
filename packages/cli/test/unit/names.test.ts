@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  asciiNameHint,
   deriveNames,
   escapeName,
   escapeTerminalControls,
@@ -203,9 +204,15 @@ describe('isIdentifierSafe — every derived form is an identifier', () => {
     }
   });
 
-  it('accepts Unicode letters, digits after the first, and the normalized separators', () => {
-    for (const input of ['café', 'order-item', 'order_item', 'order item', 'oauth2-client']) {
+  it('accepts ASCII letters, digits after the first, and the normalized separators', () => {
+    for (const input of ['order-item', 'order_item', 'order item', 'oauth2-client', 'Order2']) {
       expect(isIdentifierSafe(deriveNames(input))).toBe(true);
+    }
+  });
+
+  it('refuses non-ASCII letters and a leading $', () => {
+    for (const input of ['café', 'naïve-cart', '日本', 'ölçü', '$x']) {
+      expect(isIdentifierSafe(deriveNames(input)), input).toBe(false);
     }
   });
 });
@@ -219,10 +226,54 @@ describe('isPathSegmentSafe — a portable project-name charset', () => {
     }
   });
 
-  it('accepts letters, digits, dots and hyphens', () => {
-    for (const input of ['my.app', '3d-shop', 'café', 'v1.2-api']) {
-      expect(isPathSegmentSafe(deriveNames(input))).toBe(true);
+  it('accepts ASCII letters, digits, dots and hyphens between them', () => {
+    for (const input of ['my.app', '3d-shop', 'v1.2-api', 'MyApp', 'a--b']) {
+      expect(isPathSegmentSafe(deriveNames(input)), input).toBe(true);
     }
+  });
+
+  it('refuses non-ASCII letters and names Docker refuses as an image name', () => {
+    for (const input of ['café', '日本', 'a..b', 'x.-y', 'x-.y', 'shop.']) {
+      expect(isPathSegmentSafe(deriveNames(input)), input).toBe(false);
+    }
+  });
+
+  it('accepts exactly the kebabs the Distribution reference component grammar accepts', () => {
+    // The grammar the README's `docker build -t <kebab>` must satisfy, kept as test data.
+    const component = /^[a-z0-9]+(?:(?:[._]|__|[-]+)[a-z0-9]+)*$/;
+    for (const input of ['shop', 'my.app', 'v1.2-api', 'a--b', '3d-shop', 'a..b', 'x.-y', 'a-'])
+      expect(isPathSegmentSafe(deriveNames(input)), input).toBe(
+        component.test(deriveNames(input).kebab.toLowerCase()),
+      );
+  });
+});
+
+describe('asciiNameHint — the sentence a non-ASCII refusal adds', () => {
+  it('names the first non-ASCII character and suggests the accent-free name', () => {
+    expect(asciiNameHint('café', isPathSegmentSafe)).toBe(' `é` is not ASCII; try `cafe`.');
+    expect(asciiNameHint('naïve-cart', isIdentifierSafe)).toBe(
+      ' `ï` is not ASCII; try `naive-cart`.',
+    );
+  });
+
+  it('suggests nothing when dropping accents leaves no ASCII name', () => {
+    expect(asciiNameHint('日本', isPathSegmentSafe)).toBe(' `日` is not ASCII.');
+  });
+
+  it('suggests nothing the command would still refuse', () => {
+    expect(asciiNameHint('café', () => false)).toBe(' `é` is not ASCII.');
+  });
+
+  it('names an invisible character by its code point', () => {
+    expect(asciiNameHint('cafe\u0301', isPathSegmentSafe)).toBe(
+      ' `U+0301` is not ASCII; try `cafe`.',
+    );
+    expect(asciiNameHint('shop\u200bfront', isPathSegmentSafe)).toBe(' `U+200B` is not ASCII.');
+  });
+
+  it('is empty for an ASCII name, refused or not', () => {
+    expect(asciiNameHint('a..b', isPathSegmentSafe)).toBe('');
+    expect(asciiNameHint('shop', isPathSegmentSafe)).toBe('');
   });
 });
 
@@ -294,6 +345,8 @@ describe('isPathSegmentSafe refuses names Windows cannot hold', () => {
     'COM²',
     'lpt³',
     'lpt³.txt',
+    // Not a device name, but non-ASCII: refused by the ASCII rule.
+    'com⁴',
   ];
   for (const raw of REFUSED) {
     it(`refuses ${raw}`, () => {
@@ -301,17 +354,7 @@ describe('isPathSegmentSafe refuses names Windows cannot hold', () => {
     });
   }
 
-  const KEPT = [
-    'console',
-    'connect',
-    'conx',
-    'com10',
-    'com⁴',
-    'lpt',
-    'my.app',
-    'nullable',
-    'auxiliary',
-  ];
+  const KEPT = ['console', 'connect', 'conx', 'com10', 'lpt', 'my.app', 'nullable', 'auxiliary'];
   for (const raw of KEPT) {
     it(`keeps ${raw}`, () => {
       expect(isPathSegmentSafe(deriveNames(raw))).toBe(true);

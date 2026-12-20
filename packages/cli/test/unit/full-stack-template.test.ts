@@ -1,5 +1,6 @@
 import { run as runProcess, tempDir } from '../../../../test/node-helpers.ts';
 import * as nodeFs from 'node:fs/promises';
+import vm from 'node:vm';
 import ts from 'typescript';
 import type { IConfig } from '@setu-ts/common';
 import { configDouble } from '../../../../test/fixtures/capability-doubles.ts';
@@ -20,6 +21,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { TargetRuntime } from '../../src/constants.ts';
 import { FULL_STACK_TEMPLATE } from '../../src/templates/full-stack.ts';
+import { sourceMapsRefusal } from '../../src/templates/full-stack-build-files.ts';
 import { projectFiles, resolveHost } from '../../src/templates/project-files.ts';
 import {
   FULL_STACK_APP_FILES,
@@ -241,10 +243,18 @@ describe('full-stack template | the layering it emits', () => {
     expect(paths).not.toContain('app/lib/context-keys.server.ts');
   });
 
-  it('says the products API is not behind sign-in (M130 audit L-4)', () => {
-    expect(contentsOf('src/modules/products/products.controller.ts')).toContain(
-      'Not behind sign-in',
+  it('says plainly that the shipped products routes are open, and where the middleware comes from', () => {
+    // The shipped routes carry no middleware, and a fresh scaffold has no
+    // `src/shared/require-signed-in.ts`: the comment names the command that
+    // writes it and the line that guards the route, in that order.
+    const controller = contentsOf('src/modules/products/products.controller.ts');
+    expect(controller).toContain('These shipped');
+    expect(controller).toContain('routes carry no middleware');
+    expect(controller).toContain('`src/shared/require-signed-in.ts`');
+    expect(controller).toContain(
+      "import { requireSignedIn } from '../../shared/require-signed-in.ts';",
     );
+    expect(controller).toContain('{ middleware: [requireSignedIn], handler: async (ctx) =>');
   });
 
   it('registers the products service per request from the managed module index', () => {
@@ -265,7 +275,7 @@ describe('full-stack template | the layering it emits', () => {
   it('keeps the token module to its token (pages import it by value)', () => {
     const token = contentsOf('src/modules/products/products.token.ts');
     expect(token).toContain(
-      'refuses every other value import from `~kernel/*` (setu.E017), except in React Router `.server` modules.',
+      'data module under `src/shared/`, and refuses every other value import from\n * `~kernel/*` (setu.E017), except in React Router `.server` modules.',
     );
     const valueImports = [
       ...token.matchAll(/^import\s+(?!type\b)\{([^}]*)\}\s+from\s+'([^']+)'/gm),
@@ -413,9 +423,57 @@ describe('full-stack template | what the plugins own is NOT reimplemented', () =
       }
     }
     expect(contentsOf('app/routes/_app/products._index.tsx')).toMatch(
-      /^import \{ getService \} from '@setu-ts\/react-router-plugin';$/m,
+      /^import \{ getService, pageAction \} from '@setu-ts\/react-router-plugin';$/m,
     );
   });
+
+  it('passes the CSP nonce from the load context to ServerRouter, the stream and the theme script', () => {
+    const entry = contentsOf('app/entry.server.tsx');
+    expect(entry).toContain(
+      "import { cspNonceContext, getService } from '@setu-ts/react-router-plugin';",
+    );
+    expect(entry).toContain('  loadContext: AppLoadContext,');
+    expect(entry).toContain('const nonce = loadContext.get(cspNonceContext) ?? undefined;');
+    expect(entry).toContain('<NonceContext value={nonce}>');
+    expect(entry).toContain(
+      '<ServerRouter context={routerContext} url={request.url} {...nonceProps} />',
+    );
+    expect(entry).toContain('const nonceProps = nonce === undefined ? {} : { nonce };');
+    expect(entry).toMatch(
+      /\{\s*\.\.\.nonceProps,[\s\S]*?signal: AbortSignal\.any\(\[request\.signal, AbortSignal\.timeout\(streamTimeout \+ 1_000\)\]\),/,
+    );
+    expect(contentsOf('app/lib/nonce.ts')).toContain(
+      'export const NonceContext = createContext<string | undefined>(undefined);',
+    );
+    expect(contentsOf('app/root.tsx')).toContain('const nonce = useContext(NonceContext);');
+  });
+
+  it.each([
+    ['node', "styleSrc: \"'self' 'unsafe-inline'\","],
+    ['cloudflare-workers', "styleSrc: \"'self' 'unsafe-inline' https://unpkg.com\","],
+  ] as const)(
+    'generates the nonce CSP, report-only outside production (%s)',
+    (runtime, styleSrc) => {
+      const config = projectFiles('shop', runtime, resolveHost(FULL_STACK_TEMPLATE, runtime)).find(
+        (file) => file.path === 'setu.config.ts',
+      )!.contents;
+      expect(config).toContain('nonce: true,');
+      expect(config).toContain(`scriptSrc: "'self' 'strict-dynamic'",`);
+      expect(config).toContain(styleSrc);
+      expect(config).toContain(`objectSrc: "'none'",`);
+      expect(config).toContain(`frameAncestors: "'none'",`);
+      expect(config).toContain(`formAction: "'self'",`);
+      expect(config).toContain(
+        "reportOnly: ssr !== undefined && 'mode' in ssr && ssr.mode === 'development',",
+      );
+      // The README names what `form-action 'self'` blocks on a provider sign-out, and the way out.
+      const readme = projectFiles('shop', runtime, resolveHost(FULL_STACK_TEMPLATE, runtime))
+        .find((file) => file.path === 'README.md')!
+        .contents.replace(/\s+/g, ' ');
+      expect(readme).toContain("its sign-out redirects to the provider's end-session endpoint");
+      expect(readme).toContain("When `postLogoutRedirectUri` is not this app's own");
+    },
+  );
 
   it('logs SSR failures once, skipping 404s and aborted requests (X91-7)', () => {
     const entry = contentsOf('app/entry.server.tsx');
@@ -529,7 +587,7 @@ describe('full-stack template | the runtime-dependent argument', () => {
       const args = argsFor(runtime);
       expect(args).toContain('populateLoadContext');
       expect(args).toContain('context.set(sessionContext, getSession(ctx))');
-      expect(args).toContain('context.set(csrfContext, getCsrfToken(ctx))');
+      expect(args).toContain('context.set(csrfContext, () => getCsrfToken(ctx))');
       expect(args).toContain("new URL('./build/server/index.js', import.meta.url).href");
     }
   });
@@ -672,6 +730,67 @@ describe('full-stack template | manifest contributions', () => {
     );
   });
 
+  it('maps the server build without source text, unless SETU_SOURCE_MAPS is off (V13-55)', () => {
+    const vite = contentsOf('vite.config.ts');
+    expect(vite).toContain('const value = process.env.SETU_SOURCE_MAPS;');
+    expect(vite).toContain("if (value !== undefined && value !== '' && value !== 'off') {");
+    expect(vite).toContain("return value !== 'off';");
+    expect(vite).toContain('output: { sourcemapExcludeSources: true },');
+    // One switch, read only by the server build: the client keeps no maps.
+    expect(vite.match(/sourcemap:/g)).toHaveLength(1);
+    expect(vite).toContain('SETU_SOURCE_MAPS=off');
+  });
+
+  it('refuses a mistyped SETU_SOURCE_MAPS with the same words `setu build` uses', () => {
+    const vite = contentsOf('vite.config.ts');
+    // The generated config and `setu build` share one refusal wording: the
+    // value slot is JSON-escaped in the config, the CLI terminal-escapes it.
+    // Everything around the slot must be byte-identical, so one value both
+    // gates read produces two identical messages.
+    const fromBuild = sourceMapsRefusal('false');
+    expect(fromBuild).toBe("SETU_SOURCE_MAPS accepts only 'off' (or no value); got 'false'.");
+    const fromConfig = fromBuild.replace("'false'", "'${shown}'");
+    expect(vite).toContain(fromConfig);
+    // The guard lives in the `sourcemap:` slot — present, before the ordering
+    // claims below, or they would pass vacuously on -1 (L7).
+    expect(vite).toContain('sourcemap: (() => {');
+    expect(vite.indexOf('sourcemap: (() => {')).toBeLessThan(
+      vite.indexOf('if (value !== undefined'),
+    );
+    expect(vite.indexOf('if (value !== undefined')).toBeLessThan(vite.indexOf(fromConfig));
+    // The guard accepts exactly the three shapes `setu build` does: unset,
+    // empty, and 'off'.
+    expect(vite).toContain("value !== undefined && value !== '' && value !== 'off'");
+    expect(vite.match(/value !== 'off'/g)).toHaveLength(2);
+    // And the guard RUNS: the rendered IIFE is evaluated under a fake
+    // `process.env` — the refused value throws the shared wording, the three
+    // accepted shapes yield the map decision the e2e cases cover.
+    const iife = vite.slice(
+      // From the wrapping `(`, so the slice is a complete, evaluable
+      // expression: `(() => { … })()`.
+      vite.indexOf('sourcemap: (') + 'sourcemap: '.length,
+      vite.indexOf('})(),', vite.indexOf('sourcemap: (')) + '})()'.length,
+    );
+    for (const [value, expected] of [
+      ['false', undefined],
+      ['off', false],
+      ['', true],
+      [undefined, true],
+    ] as const) {
+      const run = (): unknown =>
+        vm.runInNewContext(iife, {
+          process: { env: value === undefined ? {} : { SETU_SOURCE_MAPS: value } },
+        });
+      if (expected === undefined) {
+        expect(() => run(), `SETU_SOURCE_MAPS=${String(value)} must be refused`).toThrowError(
+          sourceMapsRefusal(String(value)),
+        );
+      } else {
+        expect(run(), `SETU_SOURCE_MAPS=${String(value)}`).toBe(expected);
+      }
+    }
+  });
+
   it('reads declared library identities and documents the server-only boundary', () => {
     const vite = contentsOf('vite.config.ts');
     expect(vite).toContain("new URL('../../libs/', import.meta.url)");
@@ -701,6 +820,41 @@ describe('full-stack template | X85 rows (M130 §3.11)', () => {
         "hmr: { host: 'localhost', port: vitePort, clientPort: vitePort },",
       );
       expect(dev, runtime).not.toContain('server: { port: vitePort, strictPort: true }');
+    }
+  });
+
+  it('installs the stop loop before start, drains 20 s and exits 0 on a cancelled start', () => {
+    for (const runtime of ['node', 'deno', 'bun'] as const) {
+      const dev = projectFiles('probe', runtime, resolveHost(FULL_STACK_TEMPLATE, runtime)).find(
+        (file) => file.path === 'dev.ts',
+      )!.contents;
+      expect(dev, runtime).toContain(
+        "for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {",
+      );
+      // Before start, or nothing can cancel a start that never finishes.
+      expect(dev.indexOf("['SIGTERM', 'SIGINT', 'SIGHUP']")).toBeLessThan(
+        dev.indexOf('await app.start('),
+      );
+      expect(dev).toContain('await app.start({ port, drainTimeoutMs: 10_000 });');
+      expect(dev).toContain("import { StartCancelledError } from '@setu-ts/kernel';");
+      // The logger is resolved at signal time, once the app exists.
+      const loop = dev.slice(dev.indexOf('for (const signal'), dev.indexOf('await app.start('));
+      expect(loop).toContain('const logger = app.services.has(CAPABILITIES.LOGGER)');
+      // The handler is the one exit on a cancelled start, after the catch reported it.
+      expect(loop).toContain('await startup;');
+      expect(loop.indexOf('await startup;')).toBeLessThan(loop.indexOf('runtime.exit('));
+      expect(dev).toContain('const startup = boot().catch(');
+      expect(dev.trimEnd().endsWith('await startup;')).toBe(true);
+      const cancelStart = dev.indexOf('if (error instanceof StartCancelledError)');
+      const cancel = dev.slice(
+        cancelStart,
+        // The Vite startup failure above uses the same line, so search on from here.
+        dev.indexOf('console.error(`Startup failed', cancelStart),
+      );
+      expect(cancel).toContain("console.info('Startup cancelled by a stop signal.');");
+      // It reports and returns: closing Vite and exiting belong to the handler.
+      expect(cancel).not.toContain('runtime.exit');
+      expect(cancel).not.toContain('viteServer.close');
     }
   });
 });
@@ -768,7 +922,16 @@ describe('full-stack vite.config.ts | executed', () => {
           `console.log(JSON.stringify(${JSON.stringify(ids)}.filter((id) => external(id))));\n`,
       );
       const result = await runProcess('deno', {
-        args: ['run', '--no-lock', '--allow-read', '--config', `${app}/deno.json`, `${app}/run.ts`],
+        args: [
+          'run',
+          '--no-lock',
+          '--allow-read',
+          // The emitted config reads SETU_SOURCE_MAPS to decide on server maps.
+          '--allow-env',
+          '--config',
+          `${app}/deno.json`,
+          `${app}/run.ts`,
+        ],
         stdout: 'piped',
         stderr: 'piped',
       });
@@ -869,7 +1032,9 @@ describe('full-stack styling foundation (M123)', () => {
   it('emits the fixed shell, reset effect and early theme script', () => {
     const root = contentsOf('app/root.tsx');
     expect(root).toContain("<html lang='en' suppressHydrationWarning>");
-    expect(root).toMatch(/<head>\s*<script dangerouslySetInnerHTML=\{\{ __html: THEME_SCRIPT \}\}/);
+    expect(root).toMatch(
+      /<head>\s*<script\s+nonce=\{nonce\}\s+suppressHydrationWarning\s+dangerouslySetInnerHTML=\{\{ __html: THEME_SCRIPT \}\}/,
+    );
     const layout = contentsOf('app/components/layouts/AppLayout.tsx');
     for (const hook of ['frame', 'header', 'sidebar', 'content'])
       expect(layout).toContain(`data-shell='${hook}'`);

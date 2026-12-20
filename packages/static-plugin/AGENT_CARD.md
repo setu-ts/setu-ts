@@ -3,6 +3,11 @@
 **Add it:** `setu add static` adds it and prints `StaticPlugin({ root })`; put that registration in
 `setu.config.ts`. It provides `CAPABILITIES.STATIC_FILES` (`IStaticFiles`).
 
+## Accept negotiation for SPA fallback
+
+For SPA navigation, request `text/html` explicitly with positive quality. The shared parser ignores
+a range with a malformed quality value.
+
 ## Serve built assets beside API routes
 
 ```ts
@@ -34,11 +39,15 @@ export const frontend = StaticPlugin({
 - `urlPrefix` defaults to `/`, `index` to `index.html`; an empty `index` disables index lookup.
 - The plugin mounts both GET and HEAD. A root wildcard cannot share its method and path with an SSR
   catch-all; mount assets at their own prefix.
-- `fallback` is used only for a missing path whose Accept header includes `text/html`.
+- `fallback` is used only for a missing path whose Accept header explicitly names `text/html` with
+  positive quality.
 - The `cacheControl` callback receives the full request path, including `urlPrefix`.
 - `etag`, `ranges` and `compressed` default to `true`; compression negotiates `.br`/`.gz` sidecars.
-- `maxBufferBytes` defaults to 1048576 bytes; larger files stream when the filesystem supports it.
-  Without a filesystem, no routes are mounted and the health indicator reports up with
+- `maxBufferBytes` defaults to 1048576 bytes; larger files stream when the filesystem supports it. A
+  non-finite or negative value throws a RangeError at start where a filesystem exists.
+- A sidecar whose real path leaves `root` is ignored and the original served; such an index or
+  fallback answers 404. Without `fs.realPath` only the lexical `..` check applies.
+- Without a filesystem, no routes are mounted and the health indicator reports up with
   `data.fs: false`.
 
 ## Other options

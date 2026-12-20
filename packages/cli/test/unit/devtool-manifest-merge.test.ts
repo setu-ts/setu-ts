@@ -34,6 +34,7 @@ function harness(rootDev: string) {
   const fs = createFakeFs({
     [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
       version: WORKSPACE_VERSION,
+      name: 'ws',
       runtime: 'deno',
       basePort: 3000,
       broker: 'memory',
@@ -54,7 +55,13 @@ function harness(rootDev: string) {
     log,
     err,
     run: (argv: readonly string[]) =>
-      runDevtoolCommand(parseArgs(argv), { fs, cwd: '/ws', log: log.sink, error: err.sink }),
+      runDevtoolCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
+        fs,
+        cwd: '/ws',
+        log: log.sink,
+        error: err.sink,
+      }),
   };
 }
 
@@ -78,6 +85,7 @@ describe('the devtool manifest merge', () => {
               '/ws/apps/a/.setu-member': '',
               '/ws/setu.workspace.json': renderWorkspaceManifest({
                 version: 2,
+                name: 'ws',
                 runtime: 'node',
                 basePort: 3000,
                 broker: 'memory',
@@ -90,7 +98,13 @@ describe('the devtool manifest merge', () => {
       const log = createRecorder();
       const error = createRecorder();
       const args = ['enable', ...(member ? ['a'] : [])];
-      const deps = { fs, cwd: '/ws', log: log.sink, error: error.sink };
+      const deps = {
+        warnAboutAncestorManifest: () => {},
+        fs,
+        cwd: '/ws',
+        log: log.sink,
+        error: error.sink,
+      };
       expect(await runDevtoolCommand(parseArgs([...args, '--dry-run']), deps), error.text()).toBe(
         0,
       );
@@ -123,9 +137,43 @@ describe('the devtool manifest merge', () => {
       expect(log.lines.at(-1)).toContain('already enabled');
     });
   }
+
+  it('names the detected package manager on the install line of a pnpm Node project', async () => {
+    const fs = createFakeFs({
+      '/ws/package.json': JSON.stringify({
+        private: true,
+        scripts: { start: 'node dist/main.js' },
+        dependencies: { '@setu-ts/common': `^${VERSION}` },
+        devDependencies: { tsx: '^4.20.0' },
+      }),
+      '/ws/setu.config.ts': CONFIG,
+      '/ws/pnpm-lock.yaml': '',
+    });
+    const log = createRecorder();
+    const err = createRecorder();
+    expect(
+      await runDevtoolCommand(parseArgs(['enable']), {
+        warnAboutAncestorManifest: () => {},
+        fs,
+        cwd: '/ws',
+        log: log.sink,
+        error: err.sink,
+      }),
+      err.text(),
+    ).toBe(0);
+    expect(log.text()).toContain('  pnpm install');
+  });
+
   for (const standalone of [false, true]) {
     it(`replaces the exact scaffold check predecessor (${standalone ? 'standalone' : 'member'}) and refuses a foreign check`, async () => {
-      for (const foreign of [false, true]) {
+      const legacy = `deno run -A --no-lock npm:@setu-ts/cli@${VERSION} check`;
+      for (const check of [
+        `deno check main.ts setu.config.ts && ${legacy}`,
+        `deno check main.ts setu.config.ts main.dev.ts && ${legacy}`,
+        'deno check main.ts setu.config.ts && deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check',
+        'my-check',
+      ]) {
+        const foreign = check === 'my-check';
         const h = harness(LEGACY_DENO_RUN_ALL);
         const path = standalone ? '/ws/deno.json' : '/ws/apps/orders/deno.json';
         if (standalone) {
@@ -138,11 +186,14 @@ describe('the devtool manifest merge', () => {
             JSON.stringify({
               tasks: {
                 start: 'deno run --allow-net --allow-env main.ts',
-                check: foreign
-                  ? 'my-check'
-                  : `deno check main.ts setu.config.ts && deno run -A --no-lock npm:@setu-ts/cli@${VERSION} check`,
+                check,
               },
-              imports: { '@setu-ts/common': `npm:@setu-ts/common@^${VERSION}` },
+              imports: {
+                '@setu-ts/common': `npm:@setu-ts/common@^${VERSION}`,
+                '@setu-ts/cli': check.includes('--no-lock')
+                  ? `npm:@setu-ts/cli@^${VERSION}`
+                  : `npm:@setu-ts/cli@${VERSION}`,
+              },
             }),
           ),
         );
@@ -153,10 +204,19 @@ describe('the devtool manifest merge', () => {
         if (foreign) {
           expect(h.err.text()).toContain('Refusing to replace the existing "check" task');
           expect(h.fs.writes).toHaveLength(writes);
-        } else
-          expect(JSON.parse(h.fs.read(path)).tasks.check).toBe(
-            `deno check main.ts setu.config.ts main.dev.ts && deno run -A --no-lock npm:@setu-ts/cli@${VERSION} check`,
+        } else {
+          const manifest = JSON.parse(h.fs.read(path)) as {
+            tasks: Record<string, string>;
+            imports: Record<string, string>;
+          };
+          expect(manifest.tasks['check']).toBe(
+            'deno check main.ts setu.config.ts main.dev.ts && deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check',
           );
+          expect(manifest.imports).toMatchObject({
+            '@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
+            'npm:@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
+          });
+        }
       }
     });
   }
@@ -171,6 +231,8 @@ describe('the devtool manifest merge', () => {
     };
     expect(member.imports).toEqual({
       '@setu-ts/common': `npm:@setu-ts/common@^${VERSION}`,
+      '@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
+      'npm:@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
       '@setu-ts/diagnostics-plugin': `npm:@setu-ts/diagnostics-plugin@^${VERSION}`,
     });
     expect(member.fmt).toEqual({ lineWidth: 100 });
@@ -203,6 +265,8 @@ describe('the devtool manifest merge', () => {
       imports: Record<string, string>;
     };
     expect(member.imports).toEqual({
+      '@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
+      'npm:@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
       '@setu-ts/diagnostics-plugin': `npm:@setu-ts/diagnostics-plugin@^${VERSION}`,
     });
   });
@@ -228,6 +292,25 @@ describe('the devtool manifest merge', () => {
     expect(h.fs.writes).toEqual([]);
   });
 
+  it('refuses a conflicting npm executable alias before changing a member', async () => {
+    const h = harness(LEGACY_DENO_RUN_ALL);
+    const path = '/ws/apps/orders/deno.json';
+    await h.fs.writeFile(
+      path,
+      new TextEncoder().encode(
+        JSON.stringify({
+          tasks: { start: 'deno run --allow-net main.ts' },
+          imports: { 'npm:@setu-ts/cli': 'npm:@setu-ts/cli@0.0.1' },
+        }),
+      ),
+    );
+    const count = h.fs.writes.length;
+    expect(await h.run(['enable', 'orders'])).toBe(1);
+    expect(h.err.text()).toContain('npm:@setu-ts/cli: npm:@setu-ts/cli@0.0.1');
+    expect(h.err.text()).toContain(`expected npm:@setu-ts/cli@${VERSION}`);
+    expect(h.fs.writes).toHaveLength(count);
+  });
+
   it('is a no-op for a member whose manifest already carries the pin and tasks', async () => {
     const h = harness(LEGACY_DENO_RUN_ALL);
     const memberSource =
@@ -235,9 +318,13 @@ describe('the devtool manifest merge', () => {
         tasks: {
           start: 'deno run --allow-net --allow-env main.ts',
           dev: 'deno run --allow-net --allow-env main.dev.ts',
-          check: `deno check main.ts setu.config.ts main.dev.ts && deno run -A --no-lock npm:@setu-ts/cli@${VERSION} check`,
+          check: `deno check main.ts setu.config.ts main.dev.ts && deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check`,
         },
-        imports: { '@setu-ts/diagnostics-plugin': `npm:@setu-ts/diagnostics-plugin@^${VERSION}` },
+        imports: {
+          '@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
+          'npm:@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
+          '@setu-ts/diagnostics-plugin': `npm:@setu-ts/diagnostics-plugin@^${VERSION}`,
+        },
       }) + '\n';
     h.fs.writeFile('/ws/apps/orders/deno.json', new TextEncoder().encode(memberSource));
     expect(await h.run(['enable', 'orders'])).toBe(0);

@@ -154,7 +154,11 @@ async function run(clientKind: Client, scenario: Scenario) {
   let stored = 0;
   try {
     for (const key of await direct.keys(`*${job}*`)) {
-      if ((await direct.type(key)) === 'hash') stored += await direct.hlen(key);
+      // A job's state record (`<name>:record:<id>`) is a hash too, written
+      // with the job; count the job store alone, one field per stored job.
+      if (!key.includes(':record:') && (await direct.type(key)) === 'hash') {
+        stored += await direct.hlen(key);
+      }
       await direct.del(key);
     }
   } finally {

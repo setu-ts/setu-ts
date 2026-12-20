@@ -2,11 +2,13 @@ import { importSource } from '../../../../../test/node-helpers.ts';
 import { describe, expect, it } from 'vitest';
 import {
   DISCOVERY_MODULE,
+  DISCOVERY_OPTIONS_EXPORT,
   DISCOVERY_SPECIFIER,
   renderDiscoveryModule,
   SERVICE_ENDPOINTS_EXPORT,
   SERVICE_PORT_EXPORT,
 } from '../../../src/workspace/discovery-module.ts';
+import { workspaceProfile } from '../../../src/workspace/runtime-profile.ts';
 import type { WorkspaceMember } from '../../../src/workspace/manifest.ts';
 
 const ORDERS: WorkspaceMember = { name: 'orders', port: 3000 };
@@ -68,18 +70,30 @@ describe('renderDiscoveryModule', () => {
   // The header is the only thing that tells a developer this file is rewritten,
   // and the only place a project scaffolded before workspaces existed learns
   // the two lines to add.
-  it('states that the CLI owns the file and how both consumers read it', () => {
+  it('states that the CLI owns the file and how the config reads it', () => {
     const source = renderDiscoveryModule(ORDERS, [ORDERS, BILLING]);
     expect(source).toContain('The CLI owns this file');
     expect(source).toContain(
-      `import { ${SERVICE_ENDPOINTS_EXPORT} } from '${DISCOVERY_SPECIFIER}';`,
+      `import { ${DISCOVERY_OPTIONS_EXPORT} } from '${DISCOVERY_SPECIFIER}';`,
     );
+    expect(source).toContain(`ServiceDiscoveryPlugin(${DISCOVERY_OPTIONS_EXPORT}())`);
     expect(source).toContain(`import { ${SERVICE_PORT_EXPORT} } from '${DISCOVERY_SPECIFIER}';`);
-    expect(source).toContain(`services: ${SERVICE_ENDPOINTS_EXPORT}`);
   });
 
-  it('says the map is the local topology, not a deployed one', () => {
-    expect(renderDiscoveryModule(ORDERS, [ORDERS])).toContain(`provider: 'consul'`);
+  // The generated comment says where to change the cluster domain — the SRV arm's
+  // template is written with cluster.local into it.
+  it('says the choice is the environment variable and the cluster domain is written into the template', () => {
+    const source = renderDiscoveryModule(ORDERS, [ORDERS, BILLING]);
+    expect(source).toContain('SETU_DISCOVERY');
+    expect(source).toContain('POD_NAMESPACE');
+    expect(source).toContain('_http._tcp.{service}-pods.<namespace>.svc.cluster.local');
+    expect(source).toContain('cluster.local');
+  });
+
+  it('keeps SERVICE_ENDPOINTS exported for Compose and the dev runner', () => {
+    expect(renderDiscoveryModule(ORDERS, [ORDERS])).toContain(
+      `export const ${SERVICE_ENDPOINTS_EXPORT} = {}`,
+    );
   });
 
   it('imports through the module own path', () => {
@@ -101,5 +115,119 @@ describe('renderDiscoveryModule', () => {
     );
     expect(Object.keys(module[SERVICE_ENDPOINTS_EXPORT] as object)).toEqual([hostile.name]);
     expect(Reflect.get(globalThis, 'PWNED')).toBeUndefined();
+  });
+
+  /**
+   * Reads `discoveryOptions()` for the generated module under the given environment.
+   *
+   * @param source - The generated module's source
+   * @param env - The environment the function reads (undefined removes it)
+   * @returns The function's return value, untyped — a test asserts the shape
+   */
+  async function callDiscoveryOptions(
+    source: string,
+    env: Record<string, string | undefined>,
+  ): Promise<Record<string, unknown>> {
+    const saved: Record<string, string | undefined> = {};
+    for (const key of Object.keys(env)) saved[key] = process.env[key];
+    for (const [key, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    try {
+      const module = (await importSource(source)) as {
+        discoveryOptions: () => Record<string, unknown>;
+        SERVICE_ENDPOINTS: unknown;
+      };
+      return { ...module.discoveryOptions(), __services: module.SERVICE_ENDPOINTS };
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  }
+
+  describe('discoveryOptions()', () => {
+    // The plan's negative test (Compose, the dev runner): with SETU_DISCOVERY
+    // unset, the function returns exactly the static map of today.
+    it('returns the static map of today when SETU_DISCOVERY is unset', async () => {
+      const source = renderDiscoveryModule(ORDERS, [ORDERS, BILLING]);
+      const options = await callDiscoveryOptions(source, {
+        SETU_DISCOVERY: undefined,
+        POD_NAMESPACE: undefined,
+      });
+      const { __services, ...rest } = options;
+      expect(rest).toEqual({ provider: 'static', services: __services });
+    });
+
+    // The deployed arm: the namespace comes from the downward API, and the
+    // template written into it carries the pods service's name.
+    it('returns the SRV arm when SETU_DISCOVERY=dns', async () => {
+      const source = renderDiscoveryModule(ORDERS, [ORDERS, BILLING]);
+      const options = await callDiscoveryOptions(source, {
+        SETU_DISCOVERY: 'dns',
+        POD_NAMESPACE: 'acme-prod',
+      });
+      const { __services, ...rest } = options;
+      expect(rest).toEqual({
+        provider: 'dns',
+        mode: 'srv',
+        domainTemplate: '_http._tcp.{service}-pods.acme-prod.svc.cluster.local',
+      });
+    });
+
+    // A namespace it cannot read must refuse, not embed an empty one in the template.
+    it('refuses rather than guessing an empty namespace', async () => {
+      const source = renderDiscoveryModule(ORDERS, [ORDERS, BILLING]);
+      const saved = process.env.POD_NAMESPACE;
+      const savedDiscovery = process.env.SETU_DISCOVERY;
+      delete process.env.POD_NAMESPACE;
+      process.env.SETU_DISCOVERY = 'dns';
+      try {
+        const module = (await importSource(source)) as {
+          discoveryOptions: () => unknown;
+        };
+        expect(() => module.discoveryOptions()).toThrowError(/POD_NAMESPACE/);
+      } finally {
+        if (saved === undefined) delete process.env.POD_NAMESPACE;
+        else process.env.POD_NAMESPACE = saved;
+        if (savedDiscovery === undefined) delete process.env.SETU_DISCOVERY;
+        else process.env.SETU_DISCOVERY = savedDiscovery;
+      }
+    });
+
+    // The same arm for an HTTP-only member — no template, target or refusal.
+    it('returns the SRV arm for an HTTP-only member too', async () => {
+      for (const source of [
+        renderDiscoveryModule(ORDERS, [ORDERS, BILLING]),
+        renderDiscoveryModule(ORDERS, [ORDERS]),
+      ]) {
+        const options = await callDiscoveryOptions(source, {
+          SETU_DISCOVERY: 'dns',
+          POD_NAMESPACE: 'acme-prod',
+        });
+        const { __services: _services, ...rest } = options;
+        expect(rest.provider).toBe('dns');
+        expect(rest.mode).toBe('srv');
+      }
+    });
+
+    // One read on every runtime: the Deno member renders the same bytes as the
+    // Node member and reads the same choice through the same reader.
+    it('renders the same choice for Deno members', async () => {
+      const source = renderDiscoveryModule(ORDERS, [ORDERS, BILLING], workspaceProfile('deno'));
+      expect(source).toContain('process.env.SETU_DISCOVERY');
+      expect(source).toBe(renderDiscoveryModule(ORDERS, [ORDERS, BILLING]));
+      const module = (await importSource(
+        `const process = { env: { SETU_DISCOVERY: 'dns', POD_NAMESPACE: 'acme-prod' } };
+` + source.slice(source.indexOf('export const')),
+      )) as {
+        discoveryOptions: () => { provider: string; domainTemplate?: string };
+      };
+      const options = module.discoveryOptions();
+      expect(options.provider).toBe('dns');
+      expect(options.domainTemplate).toBe('_http._tcp.{service}-pods.acme-prod.svc.cluster.local');
+    });
   });
 });

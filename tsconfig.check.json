@@ -26,11 +26,23 @@
       "@setu-ts/*": [
         "./packages/*/src/index.ts"
       ],
+      "@setu-ts/common/breaker-window": [
+        "./packages/common/src/services/breaker-window.ts"
+      ],
+      "@setu-ts/common/retry-delay": [
+        "./packages/common/src/services/retry-delay.ts"
+      ],
+      "@setu-ts/common/trace-headers": [
+        "./packages/common/src/trace-headers.ts"
+      ],
       "@setu-ts/runtime/worker": [
         "./packages/runtime/src/worker/define-worker-task.ts"
       ],
       "@setu-ts/cli/main": [
         "./packages/cli/src/main.ts"
+      ],
+      "@setu-ts/cli/node-version": [
+        "./packages/cli/src/utils/node-version.ts"
       ],
       "@setu-ts/localization-plugin/format": [
         "./packages/localization-plugin/src/format/index.ts"
@@ -57,6 +69,7 @@
     "packages/diagnostics-plugin/test/unit/storage-observations.test.ts",
     "packages/mcp-plugin/test/integration/mcp-deno.test.ts",
     "packages/websocket-plugin/test/integration/guarded-upgrade.test.ts",
+    "packages/websocket-plugin/test/integration/handshake-refusals.test.ts",
     "packages/websocket-plugin/test/integration/upgrade-body-cap-slot.test.ts",
     "packages/websocket-plugin/test/integration/upgrade-guards.test.ts",
     "packages/websocket-plugin/test/integration/websocket-integration.test.ts",
@@ -65,6 +78,7 @@
     "packages/runtime/test/e2e/worker-host-real.test.ts",
     "packages/runtime/test/e2e/deno-stop-bounded.test.ts",
     "packages/runtime/test/integration/deno-http-adapter.test.ts",
+    "packages/runtime/test/integration/dns-server-resolver-deno.test.ts",
     "packages/runtime/test/unit/deno-dns-resolver.test.ts",
     "packages/runtime/test/unit/deno-http-adapter-rpc.test.ts",
     "packages/runtime/test/unit/deno-http-adapter.test.ts",

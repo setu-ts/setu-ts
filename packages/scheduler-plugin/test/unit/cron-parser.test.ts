@@ -1,10 +1,21 @@
 /**
- * Tests for cronNextMs.
+ * The UTC path of the cron scheduler: the cases written against the former
+ * `cronNextMs(expression, fromMs)`, with the same inputs and expected values,
+ * now driven through `compileCron` and `cronNextInZone` on the UTC clock.
  */
 import { describe, expect, it } from 'vitest';
-import { cronNextMs } from '../../src/cron/cron-parser.ts';
+import { compileCron } from '../../src/cron/cron-parser.ts';
+import { ZoneClock } from '../../src/cron/time-zone.ts';
+import { cronNextInZone } from '../../src/cron/zoned-next.ts';
 
-describe('cronNextMs', () => {
+const UTC = new ZoneClock('UTC');
+
+/** Next fire after `fromMs`, read in UTC. */
+function cronNextMs(expression: string, fromMs: number): number {
+  return cronNextInZone(compileCron(expression), UTC, fromMs);
+}
+
+describe('cron next fire in UTC', () => {
   const base = 1_700_000_000_000; // Fixed epoch for reproducibility
 
   it('returns next minute for * * * * *', () => {
@@ -190,5 +201,27 @@ describe('cronNextMs', () => {
   it('handles range with step for day-of-month', () => {
     const result = cronNextMs('0 0 1-15/5 * *', base);
     expect(result).toBeGreaterThan(base);
+  });
+
+  it('classifies a job by whether its minute or hour field starts with *', () => {
+    expect(compileCron('30 2 * * *').jobClass).toBe('fixed-time');
+    expect(compileCron('0 1-3 * * *').jobClass).toBe('fixed-time');
+    expect(compileCron('30 2,14 * * *').jobClass).toBe('fixed-time');
+    expect(compileCron('*/15 * * * *').jobClass).toBe('interval');
+    expect(compileCron('0 */2 * * *').jobClass).toBe('interval');
+    expect(compileCron('0 * * * *').jobClass).toBe('interval');
+  });
+
+  it('refuses a wrong field count and a bad field with the same message', () => {
+    expect(() => compileCron('* * * *')).toThrow('Invalid cron expression: * * * *');
+    expect(() => compileCron('61 * * * *')).toThrow('Invalid cron expression: 61 * * * *');
+  });
+
+  it('refuses an expression that never matches, in UTC and in a zone', () => {
+    // 30 February never exists, so the search stops at its four-year bound.
+    const never = compileCron('0 0 30 2 *');
+    const message = 'Cron expression did not resolve within 4 years: 0 0 30 2 *';
+    expect(() => cronNextInZone(never, UTC, base)).toThrow(message);
+    expect(() => cronNextInZone(never, new ZoneClock('Europe/Berlin'), base)).toThrow(message);
   });
 });

@@ -12,6 +12,9 @@
 
 import { resolveTaskPort, wireWorkerTask } from './task-port.ts';
 
+export { transferable } from './transferable.ts';
+export type { TransferableResult } from './transferable.ts';
+
 /**
  * Registers this module's task handler. Call once, at module top level, in a
  * module that the WorkerPoolPlugin executes:

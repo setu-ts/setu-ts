@@ -99,7 +99,7 @@ for (const template of [REST_TEMPLATE, FULL_STACK_TEMPLATE])
         : ts.createSourceFile(path, source, languageVersion, true);
     };
     const roots = [
-      ...new Set([...files.map((file) => `/app/${file.path}`), ...h.fs.writes]),
+      ...new Set([...files.map((file) => `/app/${file.path}`), ...h.fs.projectWrites]),
     ].filter(
       (path) =>
         /\.tsx?$/.test(path) &&
@@ -141,6 +141,7 @@ function harness(seed: Readonly<Record<string, string>> = CLASS_BASED): Harness 
     err,
     run: (argv) =>
       runGenerateCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/app',
         now: () => Date.UTC(2026, 6, 28, 12, 30, 45),
@@ -151,6 +152,40 @@ function harness(seed: Readonly<Record<string, string>> = CLASS_BASED): Harness 
 }
 
 describe('setu generate module', () => {
+  it('refuses to rewrite a module index without the marker line, naming why', async () => {
+    const h = harness({ '/app/deno.json': manifest('logger-plugin') });
+    expect(await h.run(['module', 'orders'])).toBe(0);
+    const mine = 'export function registerOrdersModule(router: unknown) { void router; }\n';
+    await h.fs.writeFile('/app/src/modules/orders/index.ts', new TextEncoder().encode(mine));
+    expect(await h.run(['route', 'summary', '--module', 'orders'])).toBe(1);
+    expect(h.err.text()).toContain('Refusing to overwrite existing files:');
+    expect(h.err.text()).toContain("A module index there is the project's own");
+    expect(h.err.text()).not.toContain('A test support file');
+    expect(h.fs.read('/app/src/modules/orders/index.ts')).toBe(mine);
+  });
+  it('warns before rewriting a hand-edited module index, naming what it removes', async () => {
+    const h = harness({ '/app/deno.json': manifest('logger-plugin') });
+    expect(await h.run(['module', 'orders'])).toBe(0);
+    const index = h.fs.read('/app/src/modules/orders/index.ts');
+    await h.fs.writeFile(
+      '/app/src/modules/orders/index.ts',
+      new TextEncoder().encode(
+        index.replace(/(registerOrdersRoutes\(router, services\);)/, "$1\n  console.log('hand');"),
+      ),
+    );
+    expect(await h.run(['route', 'summary', '--module', 'orders'])).toBe(0);
+    expect(h.err.lines).toEqual(
+      expect.arrayContaining([
+        'warning: src/modules/orders/index.ts differs from what setu sync writes; rewriting it removes:',
+        "    console.log('hand');",
+      ]),
+    );
+    expect(h.fs.read('/app/src/modules/orders/index.ts')).not.toContain("console.log('hand')");
+    // Innocent: an unedited index is rewritten without a warning.
+    const before = h.err.lines.length;
+    expect(await h.run(['route', 'other', '--module', 'orders'])).toBe(0);
+    expect(h.err.lines.slice(before).join('\n')).not.toContain('rewriting it removes');
+  });
   it('never imports a quoted artifact name into a flat or module barrel', async () => {
     const h = harness({ '/app/deno.json': manifest('logger-plugin') });
     expect(await h.run(['module', 'orders'])).toBe(0);
@@ -208,12 +243,12 @@ describe('setu generate module', () => {
     expect(h.err.text()).toContain('BrokenModule');
     expect(h.err.text()).toContain('as an export');
   });
-  it('writes eight files and reads the generated module declaration back', async () => {
+  it('writes nine files and reads the generated module declaration back', async () => {
     const h = harness();
 
     expect(await h.run(['module', 'user'])).toBe(0);
 
-    expect(h.fs.writes).toEqual([
+    expect(h.fs.projectWrites).toEqual([
       '/app/src/modules/user/user.service.ts',
       '/app/src/modules/user/user.controller.ts',
       '/app/src/modules/user/user.module.ts',
@@ -222,6 +257,8 @@ describe('setu generate module', () => {
       '/app/src/modules/user/user.test.ts',
       '/app/src/modules/user/user.e2e.test.ts',
       '/app/test/support/server.ts',
+      // Written once: the app-owned helper every non-Workers test builds through.
+      '/app/test/support/app.ts',
     ]);
     expect(h.fs.read('/app/src/modules/user/user.controller.ts')).toContain(
       'export class UserController',
@@ -235,7 +272,7 @@ describe('setu generate module', () => {
 
     expect(await h.run(['module', 'user'])).toBe(0);
 
-    expect(h.fs.writes).toContain('/app/src/modules/user/user.controller.ts');
+    expect(h.fs.projectWrites).toContain('/app/src/modules/user/user.controller.ts');
     expect(h.fs.read('/app/src/modules/user/user.controller.ts')).toContain('status(201)');
   });
 
@@ -299,27 +336,28 @@ describe('setu generate module', () => {
     // not, so a repeat must still refuse rather than silently rewriting work.
     const h = harness();
     await h.run(['module', 'user']);
-    const writesBefore = h.fs.writes.length;
+    const writesBefore = h.fs.projectWrites.length;
 
     expect(await h.run(['module', 'user'])).toBe(1);
 
-    expect(h.fs.writes.length).toBe(writesBefore);
+    expect(h.fs.projectWrites.length).toBe(writesBefore);
     expect(h.err.text()).toContain('Refusing to overwrite existing files');
     expect(h.err.text()).toContain('/app/src/modules/user/user.service.ts');
     // The exemption must not leak into the error report.
     expect(h.err.text()).not.toContain('/app/src/modules/index.ts');
   });
 
-  it('prints all eight planned paths under --dry-run and writes nothing', async () => {
+  it('prints all nine planned paths under --dry-run and writes nothing', async () => {
     const h = harness();
 
     expect(await h.run(['module', 'user', '--dry-run'])).toBe(0);
 
-    expect(h.fs.writes).toEqual([]);
-    expect(h.fs.mkdirs).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
+    expect(h.fs.projectMkdirs).toEqual([]);
     const printed = h.out.lines.filter((l) => l.startsWith('would create'));
-    expect(printed.length).toBe(8);
+    expect(printed.length).toBe(9);
     expect(h.out.text()).toContain('would create /app/src/modules/index.ts');
+    expect(h.out.text()).toContain('would create /app/test/support/app.ts');
   });
 
   it('roots both the scan and the writes at --dir', async () => {
@@ -327,8 +365,8 @@ describe('setu generate module', () => {
 
     expect(await h.run(['module', 'user', '--dir', '/elsewhere'])).toBe(0);
 
-    expect(h.fs.writes).toContain('/elsewhere/src/modules/index.ts');
-    expect(h.fs.writes.every((p) => p.startsWith('/elsewhere/'))).toBe(true);
+    expect(h.fs.projectWrites).toContain('/elsewhere/src/modules/index.ts');
+    expect(h.fs.projectWrites.every((p) => p.startsWith('/elsewhere/'))).toBe(true);
   });
 
   it('succeeds in a project that has no src/modules directory yet', async () => {
@@ -346,7 +384,7 @@ describe('setu generate module', () => {
 
     expect(await h.run(['module', '2fa'])).toBe(2);
 
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('appears in the schematic list for a decorated project', async () => {

@@ -258,16 +258,41 @@ export function respondWithError(target: ErrorResponderTarget, init: ErrorRespon
   // content-type header are byte-identical to today. (The responder, by
   // contrast, must use `.send(bytes)` so its `application/problem+json`
   // content type is not overwritten by `.json()`'s own default.)
-  //
-  // The two calls are separate statements rather than chained: `status()`
-  // returns `IResponse` on the real builder but `void` on many test fakes, so
-  // chaining would crash a minimal context that only needs to record the status.
   const body: Record<string, unknown> = { error: safeInit.title };
   if (safeInit.detail !== undefined) {
     body.detail = safeInit.detail;
   }
-  target.response.status(safeInit.status);
-  target.response.json(body);
+  writeUnshapedJson(target.response, safeInit.status, body);
+}
+
+/**
+ * Writes a JSON body at `status` WITHOUT the matched route's response shaper.
+ *
+ * A route that declares a response schema can shape its own JSON at the
+ * current status. Framework error writers use this unshaped path. `respondWithError`'s no-responder fallback
+ * and any middleware that formats its own error body (the validation `400`)
+ * both write through this ONE helper: the kernel's builder answers the
+ * internal `writeUnshapedJson` member, and any other `IResponse`
+ * implementation takes the plain `.json()` path.
+ *
+ * The two writes are separate statements rather than chained: `status()`
+ * returns `IResponse` on the real builder but `void` on many test fakes, so
+ * chaining would crash a minimal context that only needs to record the status.
+ *
+ * @param response - The response to write into
+ * @param status - The HTTP status for the error
+ * @param body - The already caller-safe error body
+ * @since 0.14.0
+ */
+export function writeUnshapedJson(response: IResponse, status: number, body: unknown): void {
+  const unshaped = (response as { writeUnshapedJson?: (body: unknown, status: number) => unknown })
+    .writeUnshapedJson;
+  if (typeof unshaped === 'function') {
+    unshaped.call(response, body, status);
+  } else {
+    response.status(status);
+    response.json(body);
+  }
 }
 
 /** Narrows an unknown `ctx.state` value to a conforming {@linkcode IErrorResponder}. */
@@ -284,10 +309,13 @@ function isErrorResponder(value: unknown): value is IErrorResponder {
  *
  * Deliberately NOT the `400` floor of `MIN_HINT_STATUS` in `status-hint.ts`.
  * An {@linkcode ErrorResponseInit} carries a plain `number` that an application
- * authors — `FlagGuardOptions.statusCode` is the shipped example — so any
- * serveable status is expressible here, where an `HttpStatusHint`, which says
- * how an *error* is answered, is restricted to `400`-`599`. This bound is
+ * authors — the multi-tenancy `rejectionStatus` is the shipped example — so
+ * any serveable status is expressible here, where an `HttpStatusHint`, which
+ * says how an *error* is answered, is restricted to `400`-`599`. This bound is
  * serveability; that one is error-ness.
+ * (`FlagGuardOptions.statusCode` was the shipped example until M143v:
+ * `createFlagGuard` now refuses any status outside 400–599 when the guard is
+ * created, so it can no longer bring an unvalidated number to this seam.)
  */
 const MIN_SERVEABLE_STATUS = 200;
 
@@ -326,10 +354,12 @@ const CLAMPED_STATUS = 500;
  * null-body statuses `204`/`205`/`304` (see {@linkcode NULL_BODY_STATUSES}) —
  * any of which would make the error path itself the fault: the response the
  * caller asked for is replaced by an unhandled exception on the real serve
- * path. Three shipped call sites pass a status the
- * APPLICATION authors — `FlagGuardOptions.statusCode`, the multi-tenancy
- * `rejectionStatus`, and a `WebSocketGuardDecision.status` — so a plausible
- * typo such as `4004` for `404` crashes every request to that route.
+ * path. Two shipped call sites pass a status the APPLICATION authors — the
+ * multi-tenancy `rejectionStatus` and a `WebSocketGuardDecision.status` — so
+ * a plausible typo such as `4004` for `404` crashes every request to that
+ * route. `FlagGuardOptions.statusCode` was a third until M143v: the guard now
+ * refuses any status outside 400–599 when it is created, so a typo there
+ * fails at construction instead of reaching this seam.
  *
  * Clamping to `500` rather than treating the status as absent is deliberate:
  * the caller definitely wants an error response and only the number is wrong.

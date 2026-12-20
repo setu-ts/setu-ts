@@ -14,7 +14,11 @@
  * @since 0.1.0
  */
 
-import type { WebSocketHandlers, WebSocketRouteOptions } from '@setu-ts/common';
+import type {
+  WebSocketEventHandler,
+  WebSocketHandlers,
+  WebSocketRouteOptions,
+} from '@setu-ts/common';
 
 /**
  * One registered WebSocket route.
@@ -33,6 +37,18 @@ export interface WsRoute {
    * Defaults to `true` so existing routes are unaffected.
    */
   readonly heartbeat: boolean;
+  /**
+   * The route's named event handlers, copied from the caller's record at
+   * registration.
+   *
+   * A `Map`, not the record itself: the lookup key is the `event` member of an
+   * untrusted frame, and a plain-object lookup would reach `toString`,
+   * `constructor` and `__proto__` through the prototype chain. Empty when the
+   * route declares none, which leaves frame dispatch exactly as it was.
+   *
+   * @since 0.14.0
+   */
+  readonly events: ReadonlyMap<string, WebSocketEventHandler>;
 }
 
 /**
@@ -105,16 +121,28 @@ export class WsRouteTable {
    * @param handlers - The lifecycle callbacks
    * @param options - Per-route configuration
    * @throws {Error} If the path is already registered
+   * @throws {Error} If a declared event name is empty — no frame can address
+   *   it, because the parser refuses an empty `event` member
    */
   add(path: string, handlers: WebSocketHandlers, options?: WebSocketRouteOptions): void {
     if (this.#routes.has(path)) {
       throw new Error(`A WebSocket route is already registered for path "${path}"`);
+    }
+    if (handlers.events !== undefined && '' in handlers.events) {
+      throw new Error(
+        `WebSocket route "${path}" declares an event with an empty name; ` +
+          'every event needs a non-empty name, or no frame can ever address it.',
+      );
     }
     this.#routes.set(path, {
       path,
       handlers,
       protocols: options?.protocols ?? [],
       heartbeat: options?.heartbeat ?? true,
+      // Copied into a `Map` here, once, so no frame-time lookup can reach an
+      // inherited member — see `WsRoute.events`. `Object.entries` reads only
+      // own enumerable keys, so nothing inherited enters the map either.
+      events: new Map(Object.entries(handlers.events ?? {})),
     });
   }
 

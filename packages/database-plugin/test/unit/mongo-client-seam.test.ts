@@ -3,7 +3,7 @@
  *
  * The injected arms construct nothing, so the branching is covered without any
  * import. The lazy arm at the bottom DOES perform the real
- * `import('npm:mongodb@^6.21.0')` — and reads the constructed client through
+ * `import('npm:mongodb@^7.8.0')` — and reads the constructed client through
  * the `IMongoClient` facade with NO cast, so a facade drift from the real
  * driver surfaces here as a type error too (X47-1). The compile-time half of
  * that guard is `test/types/mongo-seam.assert.ts`.

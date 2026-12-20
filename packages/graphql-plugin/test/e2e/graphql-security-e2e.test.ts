@@ -142,6 +142,487 @@ describe('GraphQL security', () => {
     });
   });
 
+  describe('depth limit through fragments', () => {
+    const typeDefs = `
+      type Query {
+        root: Node
+      }
+      type Node {
+        child: Node
+        id: ID
+      }
+    `;
+
+    // The seven-chained-fragment spelling of the inline form:
+    // `{ root { child { … { id } } } }` — root + 7 children + id = depth 9.
+    const chainedQuery = `
+      query { root { ...A } }
+      fragment A on Node { child { ...B } }
+      fragment B on Node { child { ...C } }
+      fragment C on Node { child { ...D } }
+      fragment D on Node { child { ...E } }
+      fragment E on Node { child { ...F } }
+      fragment F on Node { child { ...G } }
+      fragment G on Node { child { id } }
+    `;
+
+    it('refuses a query nested through seven chained fragments and runs no resolver', async () => {
+      let rootCalls = 0;
+      let childCalls = 0;
+      let idCalls = 0;
+      const resolvers = {
+        Query: {
+          root: () => {
+            rootCalls++;
+            return { id: 'root' };
+          },
+        },
+        Node: {
+          child: () => {
+            childCalls++;
+            return { id: 'child' };
+          },
+          id: () => {
+            idCalls++;
+            return 'id';
+          },
+        },
+      };
+
+      const app = createApplication({
+        plugins: [RuntimePlugin(), GraphqlPlugin({ typeDefs, resolvers, maxDepth: 3 })],
+      });
+      await app.start({ port: 0 });
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/graphql',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query: chainedQuery }),
+        });
+        const json = (await res.json()) as { errors?: Array<{ message?: string }> };
+
+        expect(json.errors?.[0]?.message?.includes('too deep')).toBe(true);
+        // The depth rule fires in validation, before execution — no resolver ran.
+        expect(rootCalls).toBe(0);
+        expect(childCalls).toBe(0);
+        expect(idCalls).toBe(0);
+      } finally {
+        await app.stop();
+      }
+    });
+
+    it('answers a 2,000-fragment chain with the token limit off with the too-deep error, not a 500', async () => {
+      // 2,000 overflows the old recursive depth walk but stays inside the call
+      // stack of graphql's own recursive NoFragmentCycles rule, which the full
+      // validation pass still runs. At 5,000 both rules overflow in the request
+      // context, so the depth error can never be produced there. The token
+      // limit is disabled here because at its default this document would be
+      // refused at parse — this test measures the DEPTH walk.
+      const fragments = Array.from({ length: 2000 }, (_, i) =>
+        i === 1999
+          ? `fragment F${i} on Node { child { id } }`
+          : `fragment F${i} on Node { child { ...F${i + 1} } }`,
+      ).join('\n');
+      const query = `query { root { ...F0 } }\n${fragments}`;
+
+      const app = createApplication({
+        plugins: [RuntimePlugin(), GraphqlPlugin({ typeDefs, resolvers: {}, maxTokens: 0 })],
+      });
+      await app.start({ port: 0 });
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/graphql',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query }),
+        });
+        const json = (await res.json()) as { errors?: Array<{ message?: string }> };
+
+        // Validation rejected it normally (JSON media type reports 200); a stack
+        // overflow would instead surface as a masked 500.
+        expect(res.statusCode).toBe(200);
+        expect(json.errors?.[0]?.message?.includes('Query is too deep')).toBe(true);
+      } finally {
+        await app.stop();
+      }
+    });
+
+    it('serves the default introspection query, whose introspection fields are not depth-counted', async () => {
+      const { getIntrospectionQuery } = await import('graphql');
+
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          GraphqlPlugin({ typeDefs: 'type Query { hello: String }', resolvers: {} }),
+        ],
+      });
+      await app.start({ port: 0 });
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/graphql',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query: getIntrospectionQuery() }),
+        });
+        const json = (await res.json()) as { data?: { __schema?: unknown }; errors?: unknown };
+
+        expect(json.errors).toBeUndefined();
+        expect(json.data?.__schema).toBeDefined();
+      } finally {
+        await app.stop();
+      }
+    });
+  });
+
+  describe('token limit (D9)', () => {
+    const typeDefs = `
+      type Query {
+        root: Node
+      }
+      type Node {
+        child: Node
+        id: ID
+      }
+    `;
+
+    /**
+     * A 2,000-fragment chain: `root { ...F0 }`, F<i> selecting `child {
+     * ...F<i+1> }`, the last selecting `child { id }`. About 22,000 tokens,
+     * over the 15,000 default.
+     */
+    function fragmentChain(length: number): string {
+      const fragments = Array.from({ length }, (_, i) =>
+        i === length - 1
+          ? `fragment F${i} on Node { child { id } }`
+          : `fragment F${i} on Node { child { ...F${i + 1} } }`,
+      ).join('\n');
+      return `query { root { ...F0 } }\n${fragments}`;
+    }
+
+    it('counts a 2,000-fragment chain without overflowing, answering 400 not 500', async () => {
+      let resolverCalls = 0;
+      const resolvers = {
+        Query: {
+          root: () => {
+            resolverCalls += 1;
+            return { id: 'root' };
+          },
+        },
+        Node: {
+          child: () => {
+            resolverCalls += 1;
+            return { id: 'child' };
+          },
+          id: () => {
+            resolverCalls += 1;
+            return 'id';
+          },
+        },
+      };
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          // The token limit is off so the document reaches validation; the
+          // maxNodes counter is what the old recursive walk overflowed.
+          // The depth limit is off too, so only the node counter can refuse it.
+          GraphqlPlugin({ typeDefs, resolvers, maxNodes: 500, maxTokens: 0, maxDepth: 0 }),
+        ],
+      });
+      await app.start({ port: 0 });
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/graphql',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/graphql-response+json',
+          },
+          body: JSON.stringify({ query: fragmentChain(2000) }),
+        });
+        const json = (await res.json()) as { errors?: Array<{ message?: string }> };
+
+        // The old recursive counter overflowed the call stack here, which threw
+        // out of validation and answered 500. A normal validation error is 400
+        // under the strict media type.
+        expect(res.statusCode).toBe(400);
+        expect(json.errors?.length ?? 0).toBeGreaterThan(0);
+        expect(json.errors?.[0]?.message).toMatch(/Maximum node count/);
+        expect(resolverCalls).toBe(0);
+      } finally {
+        await app.stop();
+      }
+    });
+
+    it('refuses a document over 15,000 tokens at the defaults with a 400 parse error', async () => {
+      let resolverCalls = 0;
+      const resolvers = {
+        Query: {
+          root: () => {
+            resolverCalls += 1;
+            return { id: 'root' };
+          },
+        },
+        Node: {
+          child: () => {
+            resolverCalls += 1;
+            return { id: 'child' };
+          },
+          id: () => {
+            resolverCalls += 1;
+            return 'id';
+          },
+        },
+      };
+      const app = createApplication({
+        plugins: [RuntimePlugin(), GraphqlPlugin({ typeDefs, resolvers })],
+      });
+      await app.start({ port: 0 });
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/graphql',
+          headers: {
+            'content-type': 'application/json',
+            accept: 'application/graphql-response+json',
+          },
+          body: JSON.stringify({ query: fragmentChain(2000) }),
+        });
+        const json = (await res.json()) as { errors?: Array<{ message?: string }> };
+
+        // The parser refuses it before validation runs, so no resolver can have
+        // run and the error is the ordinary 400 parse error.
+        expect(res.statusCode).toBe(400);
+        expect(json.errors?.[0]?.message).toMatch(/tokens/);
+        expect(resolverCalls).toBe(0);
+      } finally {
+        await app.stop();
+      }
+    });
+
+    it('serves the standard introspection query within the default token budget', async () => {
+      const { getIntrospectionQuery } = await import('graphql');
+
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          GraphqlPlugin({ typeDefs: 'type Query { hello: String }', resolvers: {} }),
+        ],
+      });
+      await app.start({ port: 0 });
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/graphql',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query: getIntrospectionQuery() }),
+        });
+        const json = (await res.json()) as { data?: { __schema?: unknown }; errors?: unknown };
+
+        expect(res.statusCode).toBe(200);
+        expect(json.errors).toBeUndefined();
+        expect(json.data?.__schema).toBeDefined();
+      } finally {
+        await app.stop();
+      }
+    });
+  });
+
+  describe('nesting limit and stack-overflow guard (D10)', () => {
+    const typeDefs = `
+      type Query {
+        root: Node
+      }
+      type Node {
+        child: Node
+        id: ID
+      }
+    `;
+
+    /** `root { child { child { … id } } }` with `levels` child levels. */
+    function nestedSelection(levels: number): string {
+      return `root { ${'child { '.repeat(levels)}id${' }'.repeat(levels)} }`;
+    }
+
+    it('refuses two 1,000-level copies at the defaults with the nesting error, not a 500', async () => {
+      const query = `{ ${nestedSelection(1000)} ${nestedSelection(1000)} }`;
+      const app = createApplication({
+        plugins: [RuntimePlugin(), GraphqlPlugin({ typeDefs, resolvers: {} })],
+      });
+      await app.start({ port: 0 });
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/graphql',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query }),
+        });
+        const json = (await res.json()) as { errors?: Array<{ message?: string }> };
+
+        expect(res.statusCode).not.toBe(500);
+        expect(json.errors).toHaveLength(1);
+        expect(json.errors?.[0]?.message).toBe('Document nesting exceeds 200 levels');
+      } finally {
+        await app.stop();
+      }
+    });
+
+    it('with the nesting limit off, never returns a 500 or the engine stack message', async () => {
+      const query = `{ ${nestedSelection(1000)} ${nestedSelection(1000)} }`;
+      const app = createApplication({
+        plugins: [RuntimePlugin(), GraphqlPlugin({ typeDefs, resolvers: {}, maxNestingDepth: 0 })],
+      });
+      await app.start({ port: 0 });
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/graphql',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query }),
+        });
+        const text = res.body ?? '';
+
+        expect(res.statusCode).not.toBe(500);
+        expect(text).not.toContain('Maximum call stack');
+        // `0` really turned the nesting check off: the default would answer this.
+        expect(text).not.toContain('Document nesting exceeds');
+      } finally {
+        await app.stop();
+      }
+    });
+
+    it('answers a real parser stack overflow with the fixed error when both limits are off', async () => {
+      // graphql's parser recurses per nesting level; with no token or nesting
+      // bound, 20,000 levels exhaust the call stack inside the real parse.
+      const query = `{ ${nestedSelection(20_000)} }`;
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          GraphqlPlugin({ typeDefs, resolvers: {}, maxNestingDepth: 0, maxTokens: 0 }),
+        ],
+      });
+      await app.start({ port: 0 });
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/graphql',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query }),
+        });
+        const json = (await res.json()) as { errors?: Array<{ message?: string }> };
+
+        expect(res.statusCode).not.toBe(500);
+        expect(json.errors?.[0]?.message).toBe('Document is too complex to process');
+      } finally {
+        await app.stop();
+      }
+    });
+
+    it('does not refuse a 150-level nesting for nesting at the defaults', async () => {
+      const query = `{ ${nestedSelection(150)} }`;
+      const app = createApplication({
+        plugins: [RuntimePlugin(), GraphqlPlugin({ typeDefs, resolvers: {} })],
+      });
+      await app.start({ port: 0 });
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/graphql',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query }),
+        });
+        const json = (await res.json()) as { errors?: Array<{ message?: string }> };
+
+        // 152 open braces is under the default 200, so the nesting check passes;
+        // `maxDepth` (default 10) may still refuse it, which is a different error.
+        expect(res.statusCode).not.toBe(500);
+        const messages = (json.errors ?? []).map((error) => error.message ?? '');
+        expect(messages.some((message) => message.includes('Document nesting exceeds'))).toBe(
+          false,
+        );
+      } finally {
+        await app.stop();
+      }
+    });
+  });
+
+  describe('nested variables (D10)', () => {
+    const typeDefs = `
+      input Filter {
+        and: [Filter!]
+        id: ID
+      }
+      type Query {
+        count(filter: Filter): Int
+      }
+    `;
+    const query = 'query ($f: Filter) { count(filter: $f) }';
+
+    /** `{ and: [ { and: [ … ] } ] }` with `levels` levels. */
+    function nestedFilter(levels: number): Record<string, unknown> {
+      let value: Record<string, unknown> = { id: '1' };
+      for (let i = 0; i < levels; i++) value = { and: [value] };
+      return value;
+    }
+
+    /**
+     * The same value as `nestedFilter` written as JSON text: building it as a
+     * string keeps the test's own `JSON.stringify` (itself recursive) out of
+     * the depths the server is being probed at.
+     */
+    function nestedFilterJson(levels: number): string {
+      return `${'{"and":['.repeat(levels)}{"id":"1"}${']}'.repeat(levels)}`;
+    }
+
+    async function send(
+      options: Record<string, unknown>,
+      variables: Record<string, unknown> | string,
+    ): Promise<{ status: number; text: string }> {
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          GraphqlPlugin({ typeDefs, resolvers: { Query: { count: () => 1 } }, ...options }),
+        ],
+      });
+      await app.start({ port: 0 });
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/graphql',
+          headers: { 'content-type': 'application/json' },
+          body:
+            typeof variables === 'string'
+              ? `{"query":${JSON.stringify(query)},"variables":{"f":${variables}}}`
+              : JSON.stringify({ query, variables }),
+        });
+        return { status: res.statusCode, text: res.body ?? '' };
+      } finally {
+        await app.stop();
+      }
+    }
+
+    it('refuses 2,000-level variables at the defaults with the nesting error', async () => {
+      const { status, text } = await send({}, { f: nestedFilter(2000) });
+      expect(status).not.toBe(500);
+      expect(text).toContain('Variables nesting exceeds 200 levels');
+    });
+
+    it('never shows the engine stack message when the nesting limit is off', async () => {
+      // 20,000 levels overflow graphql's coercion on Node and on Bun; the
+      // masked internal error proves the overflow happened and was hidden.
+      const { status, text } = await send({ maxNestingDepth: 0 }, nestedFilterJson(20_000));
+      expect(status).not.toBe(500);
+      expect(text).not.toContain('Maximum call stack');
+      expect(text).toContain('Internal server error');
+    });
+
+    it('serves shallow nested variables at the defaults', async () => {
+      const { status, text } = await send({}, { f: nestedFilter(20) });
+      expect(status).toBe(200);
+      expect(text).toContain('"count":1');
+    });
+  });
+
   describe('error masking', () => {
     it('masks internal errors when maskInternalErrors=true', async () => {
       const typeDefs = `
@@ -177,6 +658,55 @@ describe('GraphQL security', () => {
       expect(json.errors?.[0]?.message).toBe('Internal server error');
 
       await app.stop();
+    });
+
+    it.each([
+      [
+        'an Error carrying a path array',
+        () =>
+          Object.assign(new Error('cannot reach postgres://u:canary-pw@db/app'), {
+            path: ['error'],
+          }),
+      ],
+      [
+        'a revoked Proxy',
+        () => {
+          const { proxy, revoke } = Proxy.revocable({}, {});
+          revoke();
+          return proxy;
+        },
+      ],
+    ])('masks %s thrown by a resolver, at the default', async (_what, make) => {
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          GraphqlPlugin({
+            typeDefs: 'type Query { error: String }',
+            resolvers: {
+              Query: {
+                error: () => {
+                  throw make();
+                },
+              },
+            },
+          }),
+        ],
+      });
+      await app.start({ port: 0 });
+      try {
+        const res = await app.inject({
+          method: 'POST',
+          url: '/graphql',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query: '{ error }' }),
+        });
+        const text = res.body ?? '';
+        expect(text).toContain('Internal server error');
+        expect(text).not.toContain('canary-pw');
+        expect(text).not.toContain('revoked');
+      } finally {
+        await app.stop();
+      }
     });
 
     it('exposes internal errors when maskInternalErrors=false', async () => {

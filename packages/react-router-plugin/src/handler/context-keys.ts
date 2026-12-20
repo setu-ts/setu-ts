@@ -59,6 +59,41 @@ export const userContext: RouterContextKey<IPrincipal | null> = {
 };
 
 /**
+ * Key holding the request's Content-Security-Policy nonce, or `null` when no
+ * nonce is configured. Set by the plugin on every SSR request when
+ * `http-security-plugin` publishes one; reading the key calls `cspNonceOf(ctx)`.
+ *
+ * Pass it to `renderToReadableStream({ nonce })` and `<ServerRouter nonce>` in
+ * `entry.server.tsx`; React Router then gives it to `<Scripts>`, `<Links>` and
+ * `<ScrollRestoration>`. Reading the key marks the response
+ * `Cache-Control: private, no-store`, so a page carrying the nonce is never
+ * shared; the generated server entry reads it for every rendered page. A
+ * resource route or `.data` request that never reads it keeps its own
+ * `Cache-Control`.
+ * A first read after React Router has returned its response gets `null` unless the nonce was already read for that request: its
+ * headers are fixed by then, so it could no longer be marked.
+ *
+ * @example
+ * ```typescript
+ * import { cspNonceContext } from '@setu-ts/react-router-plugin';
+ *
+ * export default async function handleRequest(request, status, headers, routerContext, loadContext) {
+ *   const nonce = loadContext.get(cspNonceContext) ?? undefined;
+ *   const nonceProps = nonce === undefined ? {} : { nonce };
+ *   const stream = await renderToReadableStream(
+ *     <ServerRouter context={routerContext} url={request.url} {...nonceProps} />,
+ *     nonceProps,
+ *   );
+ *   // …
+ * }
+ * ```
+ * @since 0.14.0
+ */
+export const cspNonceContext: RouterContextKey<string | null> = {
+  defaultValue: null,
+};
+
+/**
  * Context keys created by name, memoised so the same name always yields the
  * same object.
  *

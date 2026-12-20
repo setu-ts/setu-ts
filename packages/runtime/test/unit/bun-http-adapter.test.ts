@@ -6,12 +6,13 @@
  */
 
 import type { BunServeHost, BunServer } from '../../src/adapters/bun/bun-http-adapter.ts';
+import type { ServerHandle } from '@setu-ts/common';
 import {
   BunHttpAdapter,
   BunHttpServerHandle,
   isBunHttpServerHandle,
 } from '../../src/adapters/bun/bun-http-adapter.ts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createTestContext } from '@setu-ts/testing';
 
 describe('Bun socket peer', () => {
@@ -198,6 +199,90 @@ describe('bun-http-adapter | close', () => {
 
     await adapter.close(handle);
   });
+
+  it('forces active connections after the graceful stop remains pending', async () => {
+    const stopCalls: boolean[] = [];
+    const { host } = createFakeHost();
+    const adapter = new BunHttpAdapter(host);
+    adapter.setHandler(() => createTestContext().response);
+    const handle = await adapter.listen(9000);
+    (handle as BunHttpServerHandle).server = {
+      stop(force?: boolean) {
+        stopCalls.push(force ?? false);
+        if (!force) return new Promise<void>(() => {});
+        return Promise.resolve();
+      },
+    } as unknown as BunServer;
+
+    await adapter.close(handle);
+
+    expect(stopCalls).toEqual([false, true]);
+  });
+
+  it('resolves and reports a warning when the forced stop never settles', async () => {
+    vi.useFakeTimers();
+    try {
+      const records: Readonly<Record<string, unknown>>[] = [];
+      const { host } = createFakeHost();
+      const adapter = new BunHttpAdapter(host, {
+        reportError: (record) => {
+          records.push(record);
+        },
+      });
+      adapter.setHandler(() => createTestContext().response);
+      const handle = await adapter.listen(9000);
+      const stops: (boolean | undefined)[] = [];
+      (handle as BunHttpServerHandle).server = {
+        stop: (force?: boolean) => {
+          stops.push(force);
+          return new Promise<void>(() => {});
+        },
+      } as unknown as BunServer;
+
+      let settled = false;
+      const closed = adapter.close(handle).then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(999);
+      expect(stops).toEqual([undefined]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(stops).toEqual([undefined, true]);
+      await vi.advanceTimersByTimeAsync(999);
+      // Still waiting just before the second bound: each stop gets its own 1000 ms.
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(101);
+      await closed;
+      expect(settled).toBe(true);
+      expect(records).toEqual([
+        { level: 'warn', msg: 'Bun server close exceeded its 2000 ms bound' },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('resolves when the close warning reporter throws', async () => {
+    vi.useFakeTimers();
+    try {
+      const { host } = createFakeHost();
+      const adapter = new BunHttpAdapter(host, {
+        reportError: () => {
+          throw new Error('sink down');
+        },
+      });
+      adapter.setHandler(() => createTestContext().response);
+      const handle = await adapter.listen(9000);
+      (handle as BunHttpServerHandle).server = {
+        stop: () => new Promise<void>(() => {}),
+      } as unknown as BunServer;
+
+      const closed = adapter.close(handle);
+      await vi.advanceTimersByTimeAsync(2_100);
+      await expect(closed).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -205,7 +290,7 @@ describe('bun-http-adapter | close', () => {
 // ---------------------------------------------------------------------------
 
 describe('bun-http-adapter | close with invalid handle', () => {
-  it('throws when handle is not a BunHttpServerHandle', () => {
+  it('rejects when handle is not a BunHttpServerHandle', async () => {
     const { host } = createFakeHost();
     const adapter = new BunHttpAdapter(host);
 
@@ -216,7 +301,9 @@ describe('bun-http-adapter | close with invalid handle', () => {
       } as any;
     });
 
-    expect(() => adapter.close({} as any)).toThrow('Invalid server handle for BunHttpAdapter');
+    await expect(adapter.close({} as ServerHandle)).rejects.toThrow(
+      'Invalid server handle for BunHttpAdapter',
+    );
   });
 });
 

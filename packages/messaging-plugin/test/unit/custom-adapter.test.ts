@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { asBrokerAdapter } from '../../src/brokers/custom-adapter.ts';
-import type { IMessageBroker } from '@setu-ts/common';
+import type {
+  BatchMessage,
+  BatchMessageHandler,
+  BatchSubscribeOptions,
+  IMessageBroker,
+  ISubscription,
+} from '@setu-ts/common';
 
 describe('asBrokerAdapter', () => {
   function createMinimalBroker(overrides: Record<string, unknown> = {}): IMessageBroker {
@@ -15,7 +21,7 @@ describe('asBrokerAdapter', () => {
     };
   }
 
-  it('returns instance unchanged when the full internal seam is present', () => {
+  it('wraps the full internal seam so caller validation cannot be bypassed', () => {
     const broker = createMinimalBroker({
       isReady: () => true,
       reachability: () => Promise.resolve(true),
@@ -25,7 +31,7 @@ describe('asBrokerAdapter', () => {
       requestWithHeaders: () => Promise.resolve(null),
     });
     const adapter = asBrokerAdapter(broker);
-    expect(adapter).toBe(broker);
+    expect(adapter).not.toBe(broker);
     expect(adapter.isReady()).toBe(true);
   });
 
@@ -198,5 +204,88 @@ describe('asBrokerAdapter', () => {
     const adapter = asBrokerAdapter(broker);
     await adapter.respond('topic', () => {});
     expect(responded).toBe(true);
+  });
+
+  it('forwards subscribeBatch to a custom broker that implements it (M149 D8 R8)', async () => {
+    const seen: BatchMessage<unknown>[] = [];
+    const broker = createMinimalBroker({
+      subscribeBatch: (
+        _topic: string,
+        handler: BatchMessageHandler<unknown>,
+      ): Promise<ISubscription> => {
+        // The OWNER delivers one batch through the forwarded handler.
+        void handler([{ message: { n: 1 }, metadata: { topic: 't' } }]);
+        return Promise.resolve({ unsubscribe: () => Promise.resolve() });
+      },
+    });
+    const adapter = asBrokerAdapter(broker);
+    const subscribeBatch = adapter.subscribeBatch;
+    if (subscribeBatch === undefined) throw new Error('subscribeBatch was not forwarded');
+
+    const subscription = await subscribeBatch('t', (messages) => {
+      seen.push(...messages);
+    });
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.message).toEqual({ n: 1 });
+    await subscription.unsubscribe();
+  });
+
+  it('refuses out-of-range subscribeBatch options before the custom broker subscribes', async () => {
+    let subscribed = 0;
+    const broker = createMinimalBroker({
+      subscribeBatch: (): Promise<ISubscription> => {
+        subscribed++;
+        return Promise.resolve({ unsubscribe: () => Promise.resolve() });
+      },
+    });
+    const adapter = asBrokerAdapter(broker);
+    const subscribeBatch = adapter.subscribeBatch;
+    if (subscribeBatch === undefined) throw new Error('subscribeBatch was not forwarded');
+
+    await expect(subscribeBatch('t', () => {}, { maxSize: 0 })).rejects.toThrow(RangeError);
+    await expect(subscribeBatch('t', () => {}, { maxWaitMs: 60_001 })).rejects.toThrow(RangeError);
+    expect(subscribed).toBe(0);
+  });
+
+  it('hands the custom broker the validated bounds, not a getter that changes on a second read', async () => {
+    let received: BatchSubscribeOptions | undefined;
+    const broker = createMinimalBroker({
+      subscribeBatch: (
+        _topic: string,
+        _handler: BatchMessageHandler<unknown>,
+        options?: BatchSubscribeOptions,
+      ): Promise<ISubscription> => {
+        received = options;
+        return Promise.resolve({ unsubscribe: () => Promise.resolve() });
+      },
+    });
+    const adapter = asBrokerAdapter(broker);
+    const subscribeBatch = adapter.subscribeBatch;
+    if (subscribeBatch === undefined) throw new Error('subscribeBatch was not forwarded');
+    const options: BatchSubscribeOptions = {
+      queue: 'workers',
+      // In range while the adapter validates; out of range once the custom
+      // broker has the options and reads them.
+      get maxSize(): number {
+        return received === undefined ? 10 : 1_000_000;
+      },
+    };
+
+    await subscribeBatch('t', () => {}, options);
+
+    expect(received?.maxSize).toBe(10);
+    expect(received?.maxWaitMs).toBe(1000);
+    expect(received?.queue).toBe('workers');
+    expect(received).not.toBe(options);
+    expect(Object.isFrozen(received)).toBe(true);
+  });
+
+  it('exposes no subscribeBatch when the custom broker lacks it', () => {
+    const broker = createMinimalBroker();
+    const adapter = asBrokerAdapter(broker);
+
+    expect(adapter.subscribeBatch).toBeUndefined();
+    expect('subscribeBatch' in adapter).toBe(false);
   });
 });

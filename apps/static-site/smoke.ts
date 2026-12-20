@@ -80,7 +80,7 @@ describe('static-site example', () => {
   });
 
   describe('resuming a download', () => {
-    it('issues a strong ETag, without which If-Range is ignored', async () => {
+    it('issues a strong ETag, which If-Range must match to resume', async () => {
       const { headers, text } = await get('/test.txt');
 
       assert.equal(text, 'hello world\n');

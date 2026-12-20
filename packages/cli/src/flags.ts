@@ -45,6 +45,7 @@ export const BUILT_IN_COMMANDS: ReadonlySet<string> = new Set([
   'build',
   'check',
   'client',
+  'credentials',
   'sync',
   'agents',
   'devtool',
@@ -143,7 +144,7 @@ const NEW: ICommandFlagSpec = spec(
     'example',
     'style',
     'runtime',
-    'env-file',
+    'dotenv',
     'workspace',
     'port',
     'devtool',
@@ -170,7 +171,7 @@ const NEW: ICommandFlagSpec = spec(
 /** `setu generate` for a schematic: the schematic word plus one name. */
 const GENERATE: ICommandFlagSpec = spec(
   'generate',
-  ['dir', 'dry-run', 'runtime', 'module', 'adopt-controllers', 'page', 'yes', 'y'],
+  ['dir', 'dry-run', 'runtime', 'module', 'adopt-controllers', 'page', 'api', 'fields', 'yes', 'y'],
   [],
   {
     fixed: 2,
@@ -197,7 +198,7 @@ const GENERATE_APP: ICommandFlagSpec = spec(
     'port',
     'devtool',
     'devtool-port',
-    'env-file',
+    'dotenv',
     'depends-on',
     'rpc',
     'dir',
@@ -243,6 +244,9 @@ const ADD: ICommandFlagSpec = spec('add', [
   'backplane',
   'redis-client',
   'module',
+  // The two account-flow choices.
+  'signed-values',
+  'remember',
 ]);
 
 /** Opt-in agent brief creation and read-only freshness checking. */
@@ -258,16 +262,23 @@ const BUILD: ICommandFlagSpec = spec('build', ['dir', 'dry-run'], [], {
   noun: 'no arguments',
 });
 
-const CHECK: ICommandFlagSpec = spec('check', ['dir', 'strict'], [], {
+const CHECK: ICommandFlagSpec = spec('check', ['dir', 'strict', 'no-silence', 'json'], [], {
   fixed: 1,
   taken: 0,
   noun: 'no arguments',
 });
 const CLIENT: ICommandFlagSpec = spec(
   'client',
-  ['output', 'input', 'factory', 'type-name', 'dir', 'config', 'dry-run', 'check'],
+  ['output', 'input', 'document', 'factory', 'type-name', 'dir', 'config', 'dry-run', 'check'],
   [],
   { fixed: 1, taken: 0, noun: 'no arguments' },
+);
+/** `setu credentials init`: the subcommand word plus the file's flags. */
+const CREDENTIALS: ICommandFlagSpec = spec(
+  'credentials init',
+  ['file', 'key-name', 'dir', 'dry-run'],
+  [],
+  { fixed: 2, taken: 0, noun: 'no arguments' },
 );
 const SYNC: ICommandFlagSpec = spec('sync', ['dir', 'dry-run'], [], {
   fixed: 1,
@@ -408,6 +419,8 @@ export function commandFlagsFor(
       return CHECK;
     case 'client':
       return CLIENT;
+    case 'credentials':
+      return CREDENTIALS;
     case 'sync':
       return SYNC;
     case 'agents':
@@ -525,13 +538,15 @@ function levenshtein(a: string, b: string): number {
  * input, so `base-port` reaches `port` (its last segment is an exact match)
  * where the whole-token distance of 5 would not. Candidates are the LONG names
  * only — a single-letter alias is never a useful suggestion — walked in sorted
- * order, so ties resolve deterministically.
+ * order, so ties resolve deterministically. An input over 64 characters is not
+ * a typo of any command or flag name, and gets no suggestion.
  *
- * @param input - The flag name the user typed, without dashes
- * @param candidates - The allowed flag names for this invocation
+ * @param input - The flag, command or schematic name the user typed
+ * @param candidates - The allowed names for this invocation
  * @returns The suggestion, or `undefined` for no suggestion
  */
-export function suggestFlag(input: string, candidates: readonly string[]): string | undefined {
+export function suggestName(input: string, candidates: readonly string[]): string | undefined {
+  if (input.length > 64) return undefined;
   let best: string | undefined;
   let bestDistance = SUGGESTION_MAX_DISTANCE + 1;
   for (const candidate of [...candidates].sort()) {
@@ -562,7 +577,7 @@ export function unknownOptionMessage(
   flag: string,
   allowed: readonly string[],
 ): string {
-  const suggestion = suggestFlag(flag, allowed);
+  const suggestion = suggestName(flag, allowed);
   return (
     `Unknown option \`--${escapeName(flag)}\` for \`${PROGRAM_NAME} ${commandLabel}\`.` +
     (suggestion === undefined ? '' : ` Did you mean \`--${suggestion}\`?`)

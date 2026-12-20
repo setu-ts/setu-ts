@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/cli",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "setu — project scaffolding and plugin-aware code generation",
   "repository": {
     "type": "git",
@@ -27,7 +27,11 @@
     "src",
     "README.md",
     "LICENSE",
-    "AGENT_CARD.md"
+    "AGENT_CARD.md",
+    "skills"
+  ],
+  "keywords": [
+    "tanstack-intent"
   ],
   "exports": {
     ".": {
@@ -37,6 +41,10 @@
     "./main": {
       "types": "./dist/main.d.ts",
       "default": "./dist/main.js"
+    },
+    "./node-version": {
+      "types": "./dist/utils/node-version.d.ts",
+      "default": "./dist/utils/node-version.js"
     }
   },
   "bin": {
@@ -46,10 +54,13 @@
     "build": "tsc -b"
   },
   "dependencies": {
+    "@babel/parser": "^7.29.14",
     "@setu-ts/common": "workspace:^",
     "@setu-ts/runtime": "workspace:^",
+    "@setu-ts/secrets-plugin": "workspace:^",
     "esbuild": "~0.28.0",
     "prettier": "^3.9.10",
+    "smol-toml": "^1.9.1",
     "tsx": "^4.23.0"
   },
   "devDependencies": {

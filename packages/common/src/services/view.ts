@@ -13,6 +13,9 @@
  * @module
  * @since 0.6.0
  */
+import { CAPABILITIES } from '../tokens.ts';
+import type { IContainer } from '../container.ts';
+import type { IServiceRegistry } from '../registry.ts';
 
 /**
  * A view component: a pure function from a props bag to something the engine
@@ -31,10 +34,11 @@ export type Component<P> = (props: P) => unknown;
 /**
  * View engine contract — renders a view component and its props to HTML.
  *
- * Registered under `CAPABILITIES.VIEW` (`'view'`). Every entry point reaches
- * the SAME engine instance: the `@Render` decorator resolves it once at
- * `register()` and the free `renderView` function resolves it per request, so
- * an application's configured engine and options govern both.
+ * Registered under `CAPABILITIES.VIEW` (`'view'`). `renderView` and `@Render`
+ * resolve the same engine instance, per request, through the one shared lookup
+ * {@linkcode resolveViewEngine} — the registry's `CAPABILITIES.VIEW`, else the
+ * DI container's — so an application's configured engine and options govern
+ * both.
  *
  * The return is a union because an async component's render genuinely is a
  * promise — the async arm is required, not speculative.
@@ -74,4 +78,51 @@ export interface IViewEngine {
    * @since 0.6.0
    */
   render<P>(component: Component<P>, props: P): string | Promise<string>;
+}
+
+/**
+ * The one lookup both `renderView` (`@setu-ts/view-plugin`) and `@Render`
+ * (`@setu-ts/decorator-plugin`) use, per request: the registry's
+ * `CAPABILITIES.VIEW`, else the DI container's when it has the token.
+ *
+ * The registry is the ordinary home, but `DecoratorPlugin({ services })`
+ * registers an `@Injectable` into the DI container when one is present, so a
+ * container-supplied engine is invisible to `ctx.services` — the container arm
+ * is the same resolution the registry's `CAPABILITIES.DI_CONTAINER` points at.
+ * A container `resolve` failure propagates: a registered engine that fails to
+ * construct must show its real error, not a misleading absence.
+ *
+ * @param services - The service registry to consult — `ctx.services` at
+ * request time; `DecoratorPlugin` also calls it during startup when the
+ * application has a `@Render` route (at `register()`, or once the DI container
+ * closes for an engine waiting on a later plugin's dependency), so an engine
+ * that cannot be built fails the start
+ * @returns The view engine, or `undefined` when neither the registry nor the
+ * DI container provides one (absent means absent; the caller's per-route
+ * refusal is the diagnostic)
+ * @throws {Error} When the registry's `get` throws (a VIEW registration whose
+ * factory throws), or when the DI container's `resolve` throws (a registered
+ * engine that fails to construct) — both real errors propagate untouched
+ * @example
+ * ```typescript
+ * import { resolveViewEngine } from '@setu-ts/common';
+ *
+ * const engine = resolveViewEngine(ctx.services);
+ * if (engine !== undefined) {
+ *   return ctx.response.html(await engine.render(UserList, { users }));
+ * }
+ * ```
+ * @since 0.14.0
+ */
+export function resolveViewEngine(services: IServiceRegistry): IViewEngine | undefined {
+  if (services.has(CAPABILITIES.VIEW)) {
+    return services.get<IViewEngine>(CAPABILITIES.VIEW);
+  }
+  if (services.has(CAPABILITIES.DI_CONTAINER)) {
+    const container = services.get<IContainer>(CAPABILITIES.DI_CONTAINER);
+    if (container.has(CAPABILITIES.VIEW)) {
+      return container.resolve<IViewEngine>(CAPABILITIES.VIEW);
+    }
+  }
+  return undefined;
 }

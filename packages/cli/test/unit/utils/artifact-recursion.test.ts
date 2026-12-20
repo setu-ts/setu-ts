@@ -126,7 +126,7 @@ describe('recursive artifact identity', () => {
         expect(errors.join('\n')).toContain(`src/controllers/a/${name}.controller.ts`);
         expect(errors.join('\n')).toContain(`src/controllers/b/${name}.controller.ts`);
       }
-      expect(fs.writes).toEqual([]);
+      expect(fs.projectWrites).toEqual([]);
     });
 
     it(`refuses generating another ${name} beside a nested controller, without writes`, async () => {
@@ -145,7 +145,7 @@ describe('recursive artifact identity', () => {
         }),
       ).toBe(1);
       expect(errors.join('\n')).toContain(`the controller at billing/${name}`);
-      expect(fs.writes).toEqual([]);
+      expect(fs.projectWrites).toEqual([]);
     });
   }
 
@@ -157,6 +157,17 @@ describe('recursive artifact identity', () => {
     expect(scan.names).toEqual([]);
     expect(scan.skipped).toEqual([
       { path: "src/controllers/q'y/orders.controller.ts", missing: [], invalidName: true },
+    ]);
+  });
+
+  it('rejects a non-ASCII artifact file name before emitting an import', async () => {
+    const fs = createFakeFs({
+      '/app/src/controllers/café.controller.ts': 'export function registerCaféRoutes() {}',
+    });
+    const scan = await readArtifactNames(fs, '/app', CONTROLLERS);
+    expect(scan.names).toEqual([]);
+    expect(scan.skipped).toEqual([
+      { path: 'src/controllers/café.controller.ts', missing: [], invalidName: true },
     ]);
   });
 
@@ -237,6 +248,7 @@ describe('module declaration identity', () => {
         names: ['shipment'],
         skipped: [],
         rejected: [],
+        indexMissing: [],
       });
       const scan = await scanModuleArtifacts(fs, '/app', 'shipment', mode);
       expect(scan.artifacts.controller).toEqual(['controllers/tracking']);
@@ -271,7 +283,7 @@ describe('module declaration identity', () => {
           }),
         ).toBe(1);
         expect(errors.join('\n')).toContain(`the controller at controllers/${name}`);
-        expect(base.writes).toEqual([]);
+        expect(base.projectWrites).toEqual([]);
       }
     });
   }
@@ -292,7 +304,10 @@ describe('directory link handling', () => {
     };
     const scan = await readArtifactNames(fs, '/app', CONTROLLERS);
     expect(scan.names).toEqual(['orders']);
-    expect(scan.unreadable).toEqual([{ path: 'src/controllers/self', reason: 'unsafe-directory' }]);
+    // One reason for every link the walk refuses: a self-link stat that fails
+    // and a link that resolves answer the same, so the output never says
+    // whether the outside target exists.
+    expect(scan.unreadable).toEqual([{ path: 'src/controllers/self', reason: 'link-refused' }]);
   });
 
   for (const root of ['src/controllers', 'src/modules/shipment']) {
@@ -314,7 +329,10 @@ describe('directory link handling', () => {
         };
         const scan = await readArtifactNames(fs, '/app', { ...CONTROLLERS, dir: root });
         expect(scan.names).toEqual(['tracking']);
-        expect(scan.unreadable).toEqual([{ path: `${root}/linked`, reason: 'unsafe-directory' }]);
+        // A directory link refused at its entry answers like every refused
+        // link: one neutral reason, whether the target is inside, outside or
+        // the directory itself.
+        expect(scan.unreadable).toEqual([{ path: `${root}/linked`, reason: 'link-refused' }]);
         expect(listed).not.toContain(`/app/${root}/linked`);
       });
     }
@@ -356,6 +374,7 @@ describe('directory link handling', () => {
         names: [],
         skipped: [],
         rejected: [],
+        indexMissing: [],
         unreadable: [{ path: link, reason: 'unsafe-directory' }],
       });
       expect(reads).toEqual([]);
@@ -375,10 +394,10 @@ describe('directory link handling', () => {
       const result = await diagnoseProject(fs, '/app', new Set());
       const lines: string[] = [];
       renderGenerateFindings(result, (line) => lines.push(line));
-      expect(lines).toContain(
-        `Skipped directory src/controllers/${name}: its path cannot be verified without following a link inside the project.`,
-      );
-      expect(base.writes).toEqual([]);
+      // An entry refused for a link prints the neutral link wording, in
+      // generate's guidance too: it may not say whether the target exists.
+      expect(lines).toContain(`Skipped src/controllers/${name}: it is a link, so it is not read.`);
+      expect(base.projectWrites).toEqual([]);
     }
   });
 
@@ -412,10 +431,14 @@ export const registerGeneratedRoutes = registerOrdersRoutes;
           error: (line) => errors.push(line),
         }),
       ).toBe(1);
-      expect(errors.join('\n')).toContain(`Skipped directory src/controllers/${folder}`);
+      // The hold survives the neutral link wording: sync still leaves the
+      // incomplete family's barrel exactly as it is.
+      expect(errors.join('\n')).toContain(
+        `Skipped src/controllers/${folder}: it is a link, so it is not read.`,
+      );
       expect(base.read('/app/src/controllers/index.ts')).toBe(barrel);
       syntax(base.read('/app/src/controllers/index.ts'));
-      expect(base.writes).toEqual([]);
+      expect(base.projectWrites).toEqual([]);
     });
   }
 
@@ -448,7 +471,7 @@ export const registerGeneratedRoutes = registerOrdersRoutes;
       ).toBe(1);
       expect(base.read('/app/src/modules/index.ts')).toBe(barrel);
       syntax(base.read('/app/src/modules/index.ts'));
-      expect(base.writes).toEqual([]);
+      expect(base.projectWrites).toEqual([]);
     });
   }
 });

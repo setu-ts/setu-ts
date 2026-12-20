@@ -66,7 +66,7 @@ export const FULL_STACK_APP_FRAMEWORK_PACKAGES = ['react-router-plugin', 'common
  * @returns Source for the call's arguments, without the enclosing parentheses
  */
 function fullStackArgs(context: AppFactoryRenderContext): string {
-  const { runtime, serviceEndpoints, csrfExclude } = context;
+  const { runtime, discoveryOptions, csrfExclude } = context;
 
   // Indented to sit inside `const app = await …(` at two spaces, so the
   // generated file reads as hand-written source rather than as output.
@@ -76,9 +76,7 @@ function fullStackArgs(context: AppFactoryRenderContext): string {
   // usual; on Workers it is the per-request bindings object, which is the only
   // place configuration exists there.
   const discovery =
-    serviceEndpoints === undefined
-      ? ''
-      : `\n        serviceDiscovery: { provider: 'static', services: ${serviceEndpoints} },`;
+    discoveryOptions === undefined ? '' : `\n        serviceDiscovery: ${discoveryOptions}(),`;
   const config =
     runtime === 'cloudflare-workers'
       ? ''
@@ -122,7 +120,7 @@ function fullStackArgs(context: AppFactoryRenderContext): string {
             ...(ssr === undefined ? { assetsDir: './build/client/assets' } : ssr),
           }),
           // The production entry passes the module, and the socket server then
-          // serves the client bundle the page loads itself (M120).
+          // serves the client bundle the page loads itself.
           ...('serverBuild' in (ssr ?? {}) ? { assetsDir: './build/client/assets' } : {}),`;
 
   // The call wraps onto its own line and the body sits two spaces deeper than
@@ -157,7 +155,9 @@ function fullStackArgs(context: AppFactoryRenderContext): string {
             // the server build resolves to the same key objects this module holds.
             context.set(requestIdContext, ctx.id);
             context.set(sessionContext, getSession(ctx));
-            context.set(csrfContext, getCsrfToken(ctx));
+            // A getter, not the token: reading it marks the response per-visitor,
+            // so only a page that embeds the token should pay that.
+            context.set(csrfContext, () => getCsrfToken(ctx));
           },
         },
         session: {
@@ -173,8 +173,28 @@ function fullStackArgs(context: AppFactoryRenderContext): string {
           excludePaths: ['/live', '/ready', '/health', '/metrics'],
         },${context.messaging === undefined ? '' : `\n        messaging: ${context.messaging},`}${context.queue === undefined ? '' : `\n        queue: ${context.queue},`}${discovery}
         // Preserve Origin on native form posts; send no cross-origin referrer.
+        // A nonce-based CSP, enforced everywhere except the Vite development
+        // server (dev.ts passes mode 'development'), which injects inline styles
+        // and an HMR websocket: read the reports in the browser console before
+        // deploying. WebAssembly and workers need more; the README's Content
+        // Security Policy section says what.
         httpSecurity: {
-          headers: { referrerPolicy: 'same-origin' },
+          headers: {
+            referrerPolicy: 'same-origin',
+            contentSecurityPolicy: {
+              nonce: true,
+              defaultSrc: "'self'",
+              scriptSrc: "'self' 'strict-dynamic'",
+              styleSrc: "'self' 'unsafe-inline'${context.swaggerAssets === 'cdn' ? ' https://unpkg.com' : ''}",
+              imgSrc: "'self' data:",
+              connectSrc: "'self'",
+              objectSrc: "'none'",
+              baseUri: "'self'",
+              frameAncestors: "'none'",
+              formAction: "'self'",
+              reportOnly: ssr !== undefined && 'mode' in ssr && ssr.mode === 'development',
+            },
+          },
           ...(trustedProxies.length > 0
             ? { ipSecurity: { trustProxy: true, trustedProxies, trustForwardedHost } }
             : {}),
@@ -231,8 +251,9 @@ const FULL_STACK_SEAMS = seamsFor(new Set<string>()).filter(
  *
  * Registers no plugins of its own: `appFactory` supplies the whole set, and
  * the starter adds the error-handler middleware itself, so `middleware` is
- * empty rather than duplicating it. A non-empty TRUSTED_PROXIES CIDR list
- * enables forwarded identity and public-origin trust for TLS proxy deployments.
+ * empty rather than duplicating it. A non-empty TRUSTED_PROXIES list of IPv4
+ * or IPv6 addresses or CIDRs enables forwarded identity and public-origin
+ * trust for TLS proxy deployments.
  */
 export const FULL_STACK_TEMPLATE: TemplateDefinition = {
   name: 'full-stack',
@@ -255,7 +276,11 @@ export const FULL_STACK_TEMPLATE: TemplateDefinition = {
   },
   routes: [
     { path: '/', purpose: 'the home page, server-rendered by React Router' },
-    { path: '/products', purpose: 'a page behind sign-in; it redirects to `/login`' },
+    {
+      path: '/products',
+      purpose: 'a page behind sign-in (it redirects to `/login`) whose form adds a product',
+    },
+    { path: '/logout', purpose: 'the sign-out page; its form posts to its action' },
     { path: '/login', purpose: 'the sign-in form' },
     { path: '/api/products', purpose: 'the products module API, the same service the page reads' },
   ],
@@ -305,10 +330,11 @@ their forwarded client IP and protocol headers. The public host stays the Host h
 sends; if your proxy rewrites Host and writes X-Forwarded-Host itself, also set
 TRUST_FORWARDED_HOST=true (keep it off behind a proxy that passes a
 client's X-Forwarded-Host through), as the deployment guide describes:
-${siteUrl('docs/deployment/')}. Leave TRUSTED_PROXIES empty for direct access. List IPv4
-proxies as addresses or CIDRs, and IPv6 proxies as single addresses: an IPv6 CIDR is compared
-literally and matches nothing. Never use 0.0.0.0/0, which trusts every IPv4 client's forwarded
-headers, so any client can choose its own address and origin.
+${siteUrl('docs/deployment/')}. Leave TRUSTED_PROXIES empty for direct access. List proxies as
+IPv4 or IPv6 addresses or CIDRs. Never use 0.0.0.0/0, which trusts every IPv4 client's forwarded
+headers, so any client can choose its own address and origin. ::/0 is just as wrong: it trusts
+every IPv6 client. ::ffff:0:0/96, an IPv4-mapped range, is just as wrong: it trusts every IPv4
+client.
 `),
     envFilePath: '.env',
     // `fullStackArgs` emits `config.getOrThrow<string>('SESSION_SECRET')`, so
@@ -317,7 +343,7 @@ headers, so any client can choose its own address and origin.
       {
         name: 'TRUSTED_PROXIES',
         description:
-          'Your proxies (IPv4 CIDRs or single IPv6 addresses), comma-separated; trusts their forwarded client IP and protocol (behind a TLS-terminating proxy, actions otherwise answer 400); the forwarded host also needs TRUST_FORWARDED_HOST=true. Never 0.0.0.0/0: it trusts every client.',
+          'Your proxies (IPv4 or IPv6 addresses or CIDRs), comma-separated; trusts their forwarded client IP and protocol (behind a TLS-terminating proxy, actions otherwise answer 400); the forwarded host also needs TRUST_FORWARDED_HOST=true. Never 0.0.0.0/0: it trusts every IPv4 client. ::/0 is just as wrong: it trusts every IPv6 client. ::ffff:0:0/96, an IPv4-mapped range, is just as wrong: it trusts every IPv4 client.',
         develop: '',
       },
       {

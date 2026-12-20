@@ -73,12 +73,14 @@ function harnessOver(fs: FakeFs): Harness {
     err,
     runNew: (argv, cwd = '/ws') =>
       runNewCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         ...deps,
         cwd,
       }),
     runApp: (argv) => runAppCommand(parseArgs(argv), { ...deps, dir: '/ws' }),
-    runDevtool: (argv, cwd = '/ws') => runDevtoolCommand(parseArgs(argv), { ...deps, cwd }),
+    runDevtool: (argv, cwd = '/ws') =>
+      runDevtoolCommand(parseArgs(argv), { warnAboutAncestorManifest: () => {}, ...deps, cwd }),
   };
 }
 
@@ -91,6 +93,7 @@ function workspaceHarness(members: readonly WorkspaceMember[], withMemberFiles =
   const seed: Record<string, string> = {
     [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
       version: WORKSPACE_VERSION,
+      name: 'ws',
       runtime: 'deno',
       basePort: 3000,
       broker: 'memory',
@@ -207,6 +210,58 @@ describe('the one devtool planner', () => {
     expect(viaCommand).toBe(viaFlag);
     expect(commandTasks.tasks['dev']).toBe(flagTasks.tasks['dev']);
     expect(commandTasks.tasks['check']).toBe(flagTasks.tasks['check']);
+  });
+
+  // A re-enable plans nothing (the planners keep only files that would change),
+  // so the dry run promises no write at all — classified output included.
+  // The planner-level pre-filtering means no byte-identical entry ever reaches
+  // the classifier here, so this pins the visible contract rather than the
+  // classifier's verdict.
+  it('plans nothing for an already-enabled project under --dry-run', async () => {
+    const h = standaloneHarness();
+    expect(await h.runDevtool(['enable', '--devtool-port', '4919'], '/ws/shop'), h.err.text()).toBe(
+      0,
+    );
+    const writes = h.fs.writes.length;
+    const beforeDryRun = h.out.text().length;
+    expect(
+      await h.runDevtool(['enable', '--devtool-port', '4919', '--dry-run'], '/ws/shop'),
+      h.err.text(),
+    ).toBe(0);
+    const out = h.out.text().slice(beforeDryRun);
+    expect(out).not.toContain('would update');
+    expect(out).not.toContain('would create');
+    expect(h.fs.writes).toHaveLength(writes);
+  });
+
+  // A file whose bytes WOULD change is classified as an update, and nothing is
+  // written: the plan speaks for the real run without performing it.
+  it('reports a plan that changes bytes as would update under --dry-run', async () => {
+    const h = standaloneHarness();
+    expect(await h.runDevtool(['enable', '--devtool-port', '4919'], '/ws/shop'), h.err.text()).toBe(
+      0,
+    );
+    // Removing the devtool import makes the plan hold the manifest with the
+    // import restored: bytes that differ from disk.
+    const manifest = JSON.parse(h.fs.read('/ws/shop/deno.json')) as {
+      imports?: Record<string, string>;
+    };
+    for (const key of Object.keys(manifest.imports ?? {})) {
+      if (key.includes('diagnostics-plugin')) delete manifest.imports?.[key];
+    }
+    await h.fs.writeFile(
+      '/ws/shop/deno.json',
+      new TextEncoder().encode(`${JSON.stringify(manifest, null, 2)}\n`),
+    );
+    const writes = h.fs.writes.length;
+    const beforeDryRun = h.out.text().length;
+    expect(
+      await h.runDevtool(['enable', '--devtool-port', '4919', '--dry-run'], '/ws/shop'),
+      h.err.text(),
+    ).toBe(0);
+    const out = h.out.text().slice(beforeDryRun);
+    expect(out).toContain('would update /ws/shop/deno.json');
+    expect(h.fs.writes).toHaveLength(writes);
   });
 
   // PR #415 review: a configuration the CLI declines to edit gets the binding its

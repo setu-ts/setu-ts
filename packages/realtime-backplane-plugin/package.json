@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/realtime-backplane-plugin",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Cross-replica fan-out so WebSocket rooms and SSE channels reach every instance",
   "repository": {
     "type": "git",
@@ -51,6 +51,7 @@
     "@setu-ts/diagnostics-plugin": "workspace:^",
     "@setu-ts/health-plugin": "workspace:^",
     "@setu-ts/kernel": "workspace:^",
+    "@setu-ts/messaging-plugin": "workspace:^",
     "@setu-ts/runtime": "workspace:^",
     "@setu-ts/websocket-plugin": "workspace:^",
     "@types/node": "^24",

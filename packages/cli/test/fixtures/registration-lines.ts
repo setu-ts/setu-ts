@@ -24,9 +24,6 @@ import type { IVectorStoreAdapter } from '@setu-ts/common';
 import { MailPlugin } from '@setu-ts/mail-plugin';
 import type { DatabasePluginOptions } from '@setu-ts/database-plugin';
 
-/** Stands in for the Deno global a Deno project's printed mail line reads. */
-declare const Deno: { readonly env: { get(name: string): string | undefined } };
-
 /** Stands in for the Workers environment the printed line names. */
 declare const env: Record<string, unknown>;
 
@@ -51,22 +48,20 @@ declare const key: string;
 declare const database: string;
 declare const projectId: string;
 declare const instance: string;
+declare const apiEndpoint: string;
 
 /** The printed registrations, constructed against the real option types. */
 export const PRINTED_REGISTRATIONS = [
   // prettier-ignore
-  MailPlugin({ provider: 'smtp', options: { host: process.env.SMTP_HOST || 'localhost', port: Number(process.env.SMTP_PORT || '1025') } }),
-  // prettier-ignore
-  MailPlugin({ provider: 'smtp', options: { host: Deno.env.get('SMTP_HOST') || 'localhost', port: Number(Deno.env.get('SMTP_PORT') || '1025') } }),
+  MailPlugin({ provider: 'smtp', options: { host: process.env.SMTP_HOST || '127.0.0.1', port: Number(process.env.SMTP_PORT || '1025') } }),
   MailPlugin({ provider: 'ses', options: {} }),
   MailPlugin({ provider: 'sendgrid', options: { apiKey: process.env.SENDGRID_API_KEY || '' } }),
-  MailPlugin({ provider: 'sendgrid', options: { apiKey: Deno.env.get('SENDGRID_API_KEY') || '' } }),
   DatabasePlugin({ type: 'drizzle', options: { drizzleInstance, drizzleTables } }),
   DatabasePlugin({ type: 'prisma', options: { prismaClient } }),
   DatabasePlugin({ type: 'mongodb', options: { url: databaseUrl, collections: {} } }),
   DatabasePlugin({ type: 'dynamodb', options: { region, entities: {} } }),
   DatabasePlugin({ type: 'cosmos', options: { endpoint, key, database, containers: {} } }),
-  DatabasePlugin({ type: 'bigtable', options: { projectId, instance, tables: {} } }),
+  DatabasePlugin({ type: 'bigtable', options: { projectId, instance, apiEndpoint, tables: {} } }),
   // prettier-ignore
   VectorStorePlugin({ adapter: vectorStoreAdapter(), collections: [{ name: 'documents', dimensions: 768 }] }),
   AuthPlugin({ jwt: {}, rbac: { roles: {} } }),
@@ -82,9 +77,12 @@ export const PRINTED_REGISTRATIONS = [
   ServiceDiscoveryPlugin({ provider: 'static', services: {} }),
   // prettier-ignore
   VectorStorePlugin({ adapter: new MemoryVectorStore(), collections: [{ name: 'documents', dimensions: 768 }] }),
-  // The only runtime `setu add cloudflare` accepts is cloudflare-workers, so
-  // the printed form is the one whose factory takes `waitUntil` second
-  // (M113d §3.8). The spread is required under `exactOptionalPropertyTypes`:
+  // The only runtime `setu add cloudflare` accepts is cloudflare-workers, whose
+  // generated factory passes `waitUntil` to RuntimePlugin, so the printed
+  // registration needs only `env`.
+  CloudflarePlugin({ env }),
+  // The alternative printed for a config whose RuntimePlugin does not receive
+  // the sink. The spread is required under `exactOptionalPropertyTypes`:
   // `setu commands` calls the factory with no `waitUntil`.
   CloudflarePlugin({ env, ...(waitUntil ? { waitUntil } : {}) }),
 ];

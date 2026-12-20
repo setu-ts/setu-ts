@@ -30,9 +30,10 @@ import {
   Public,
   ValidateBody,
 } from '@setu-ts/decorator-plugin';
+import { ValidationPlugin } from '@setu-ts/validation-plugin';
 
 describe('OpenAPI Integration', () => {
-  it('serves declared decorated and programmatic ids and descriptions, including a post-start route', async () => {
+  it('serves the bootstrap build: declared, programmatic, and a post-start route after invalidation', async () => {
     @Controller('/declared')
     class DeclaredController {
       @Get('/decorated')
@@ -70,19 +71,31 @@ describe('OpenAPI Integration', () => {
           description: 'Registered after start.',
         },
       });
-      const response = await app.inject({ method: 'GET', url: 'http://localhost/openapi.json' });
-      expect(response.statusCode).toBe(200);
-      const spec = response.json() as OpenApiDocument;
-      expect(spec.paths['/declared/decorated']?.get).toEqual({
+      // D17: the served spec is the bootstrap build, so a route registered
+      // after bootstrap is absent until an addSchema invalidates the cache.
+      const before = (
+        await app.inject({ method: 'GET', url: 'http://localhost/openapi.json' })
+      ).json() as OpenApiDocument;
+      expect(before.paths['/declared/decorated']?.get).toEqual({
         operationId: 'listDecorated',
         description: 'Lists decorated entries.',
         responses: { 200: { description: 'Successful response' } },
       });
-      expect(spec.paths['/declared/id-only']?.get?.operationId).toBe('listIds');
-      expect(spec.paths['/programmatic']?.get?.operationId).toBe('listProgrammatic');
-      expect(spec.paths['/programmatic']?.get?.description).toBe('Lists programmatic entries.');
-      expect(spec.paths['/late']?.get?.operationId).toBe('listLate');
-      expect(spec.paths['/late']?.get?.description).toBe('Registered after start.');
+      expect(before.paths['/declared/id-only']?.get?.operationId).toBe('listIds');
+      expect(before.paths['/programmatic']?.get?.operationId).toBe('listProgrammatic');
+      expect(before.paths['/programmatic']?.get?.description).toBe('Lists programmatic entries.');
+      expect(before.paths['/late']).toBeUndefined();
+
+      // An addSchema invalidates the cache; the next build includes /late.
+      const service = app.services.get<{ addSchema(name: string, schema: unknown): void }>(
+        CAPABILITIES.OPENAPI,
+      );
+      service.addSchema('late-invalidation', { type: 'object' });
+      const after = (
+        await app.inject({ method: 'GET', url: 'http://localhost/openapi.json' })
+      ).json() as OpenApiDocument;
+      expect(after.paths['/late']?.get?.operationId).toBe('listLate');
+      expect(after.paths['/late']?.get?.description).toBe('Registered after start.');
     } finally {
       await app.stop();
     }
@@ -202,7 +215,7 @@ describe('OpenAPI Integration', () => {
     await expect(app.start()).rejects.toMatchObject({ name: 'OperationIdError', reason: 'blank' });
   });
 
-  it('refuses invalid declarations registered after bootstrap on the first document request', async () => {
+  it('refuses a post-bootstrap invalid declaration on the next build after invalidation', async () => {
     const app = createApplication({
       plugins: [RuntimePlugin(), OpenApiPlugin({ swagger: false })],
     });
@@ -216,6 +229,16 @@ describe('OpenAPI Integration', () => {
         handler: (ctx) => ctx.response.json({}),
         schema: { operationId: 'same' },
       });
+      // D17: the served spec is the bootstrap build (only /before), so the
+      // post-bootstrap duplicate is not seen until the cache is invalidated.
+      const before = await app.inject({ method: 'GET', url: 'http://localhost/openapi.json' });
+      expect(before.statusCode).toBe(200);
+      // An addSchema invalidates the cache; the next build re-claims the
+      // declared ids and refuses the duplicate.
+      const service = app.services.get<{ addSchema(name: string, schema: unknown): void }>(
+        CAPABILITIES.OPENAPI,
+      );
+      service.addSchema('invalidation', { type: 'object' });
       const response = await app.inject({ method: 'GET', url: 'http://localhost/openapi.json' });
       expect(response.statusCode).toBe(500);
     } finally {
@@ -226,6 +249,9 @@ describe('OpenAPI Integration', () => {
     const app = createApplication({
       plugins: [
         RuntimePlugin(),
+        // The kernel enforces a declared response schema, so an app that
+        // declares one needs the provider even when it only documents it.
+        ValidationPlugin(),
         OpenApiPlugin({
           title: 'Test API',
           version: '1.0.0',
@@ -486,6 +512,7 @@ describe('OpenAPI Integration', () => {
     const app = createApplication({
       plugins: [
         RuntimePlugin(),
+        ValidationPlugin(),
         // Register the schema contributor before the OpenAPI plugin
         schemaContributorPlugin,
         OpenApiPlugin({
@@ -571,6 +598,7 @@ describe('OpenAPI Integration', () => {
     const app = createApplication({
       plugins: [
         RuntimePlugin(),
+        ValidationPlugin(),
         DecoratorPlugin({ controllers: [ProductController] }),
         OpenApiPlugin({ title: 'Decorator API', version: '2.0.0' }),
       ],

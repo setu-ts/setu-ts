@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import {
   chmod,
   link,
+  lstat,
   mkdir,
   readFile,
   readdir,
@@ -16,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { tempDir } from '../../../../../test/node-helpers.ts';
 import { MAX_EXISTING_FILE_BYTES, writeFiles } from '../../../src/utils/file-writer.ts';
 import {
+  createNewFile,
   regularFileWriteFlags,
   withRegularFileReads,
   writeRegularFile,
@@ -226,6 +228,54 @@ describe('Node regular-file writer', () => {
   });
 });
 
+describe('Node exclusive create', () => {
+  it('creates a new file with the bytes and leaves no temp', async () => {
+    const path = `${root}/fresh`;
+    expect(await createNewFile(path, bytes('fresh contents'))).toBe(true);
+    expect(await readFile(path, 'utf8')).toBe('fresh contents');
+    expect(await readdir(root)).toEqual(['fresh']);
+  });
+
+  it('refuses an existing file, leaving its bytes unchanged', async () => {
+    const path = `${root}/existing`;
+    await writeFile(path, 'theirs');
+    expect(await createNewFile(path, bytes('ours'))).toBe(false);
+    expect(await readFile(path, 'utf8')).toBe('theirs');
+    expect(await readdir(root)).toEqual(['existing']);
+  });
+
+  it('refuses an existing directory, leaving it intact', async () => {
+    await mkdir(`${root}/dir`);
+    expect(await createNewFile(`${root}/dir`, bytes('x'))).toBe(false);
+    expect((await stat(`${root}/dir`)).isDirectory()).toBe(true);
+    expect(await readdir(root)).toEqual(['dir']);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses a symlink at the path, leaving the link and its target untouched',
+    async () => {
+      const victim = `${root}/outside`;
+      await writeFile(victim, 'outside original');
+      await symlink(victim, `${root}/linked`);
+      expect(await createNewFile(`${root}/linked`, bytes('ours'))).toBe(false);
+      expect((await lstat(`${root}/linked`)).isSymbolicLink()).toBe(true);
+      expect(await readFile(victim, 'utf8')).toBe('outside original');
+      expect((await readdir(root)).sort()).toEqual(['linked', 'outside']);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')('creates a secret file owner-only', async () => {
+    const secret = `${root}/secret.env`;
+    const plain = `${root}/plain.txt`;
+    expect(await createNewFile(secret, bytes('S=1\n'), { secret: true })).toBe(true);
+    expect((await stat(secret)).mode & 0o777).toBe(0o600);
+    expect(await createNewFile(plain, bytes('x'))).toBe(true);
+    const umask = process.umask();
+    expect((await stat(plain)).mode & 0o777).toBe(0o666 & ~umask);
+    expect((await readdir(root)).sort()).toEqual(['plain.txt', 'secret.env']);
+  });
+});
+
 describe('writeFiles with the Node capability', () => {
   it.skipIf(process.platform === 'win32')(
     'refuses a leaf symlink swapped after preflight and rolls back earlier writes',
@@ -294,6 +344,33 @@ describe('writeFiles with the Node capability', () => {
       { path: `${root}/existing`, outcome: 'updated' },
       { path: `${root}/same`, outcome: 'unchanged' },
     ]);
+  });
+
+  it('keeps a create-only file that appeared between the pre-check and the write', async () => {
+    const fs = withRegularFileReads(createNodeRuntimeServices().fs!);
+    const path = `${root}/raced.json`;
+    let probed = 0;
+    const probing = {
+      ...fs,
+      async stat(target: string) {
+        try {
+          return await fs.stat(target);
+        } finally {
+          if (target === path) {
+            probed++;
+            // The second stat is the writer's own keepCreateOnly check, and it
+            // answers absent: another program creates the target right after
+            // it, before the exclusive create lands.
+            if (probed === 2) await writeFile(path, 'theirs');
+          }
+        }
+      },
+    };
+    expect(
+      await writeFiles(probing, [{ path, contents: 'ours', createOnly: true }], { root }),
+    ).toEqual([{ path, outcome: 'unchanged' }]);
+    expect(await readFile(path, 'utf8')).toBe('theirs');
+    expect((await readdir(root)).filter((name) => name.includes('.setu-'))).toEqual([]);
   });
 
   it.skipIf(process.platform === 'win32')(

@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/cloudflare-plugin",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "license": "MIT",
   "exports": "./src/index.ts",
   "test": {
@@ -9,6 +9,7 @@
     }
   },
   "imports": {
-    "vitest": "npm:vitest@5.0.3"
+    "vitest": "npm:vitest@5.0.3",
+    "wrangler": "npm:wrangler@~4.153.0"
   }
 }

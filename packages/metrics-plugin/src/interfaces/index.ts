@@ -117,4 +117,74 @@ export interface MetricsPluginOptions {
    * @default [0.5, 0.9, 0.99]
    */
   readonly defaultQuantiles?: readonly number[];
+
+  /**
+   * OTLP metrics export. Absent — the default — runs the Prometheus
+   * route alone. Present, the plugin exports the same registry over OTLP/HTTP:
+   * an internal producer reads the registry snapshot, a
+   * `PeriodicExportingMetricReader` pushes it to the collector's endpoint, and
+   * the final export runs on the plugin's `onShutdown`.
+   *
+   * The optional peers (`@opentelemetry/sdk-metrics`,
+   * `@opentelemetry/exporter-metrics-otlp-http`, `@opentelemetry/resources`)
+   * load lazily; a runtime without them refuses to start with the plugin's
+   * named load error.
+   *
+   * @since 0.14.0
+   */
+  readonly export?: MetricsExportOptions;
+
+  /**
+   * Record OpenMetrics exemplars. Off by default. On, counters and
+   * histograms keep the latest SAMPLED trace and span id per series (per
+   * bucket for histograms) while they are observed; the OpenMetrics 1.0.0
+   * exposition on `/metrics` then carries them on `_total` and `_bucket`
+   * sample lines. `/metrics` serves the OpenMetrics text whenever `Accept`
+   * prefers it, exemplars on or off — this option only decides whether the
+   * exemplar samples are recorded. The telemetry capability is resolved
+   * lazily on the first observation; a configuration without one records no
+   * exemplars.
+   *
+   * @default false
+   * @since 0.14.0
+   */
+  readonly exemplars?: boolean;
+}
+
+/**
+ * The OTLP export configuration.
+ *
+ * @since 0.14.0
+ */
+export interface MetricsExportOptions {
+  /** Push the registry to a collector over OTLP/HTTP. */
+  readonly otlp: OtlpEndpointOptions;
+}
+
+/**
+ * The collector endpoint configuration.
+ *
+ * @since 0.14.0
+ */
+export interface OtlpEndpointOptions {
+  /** The collector's OTLP/HTTP metrics endpoint. */
+  readonly endpoint: string;
+  /** Headers sent with every export (an auth header, typically). */
+  readonly headers?: Readonly<Record<string, string>>;
+  /**
+   * The export interval in milliseconds. Construction throws a `RangeError`
+   * unless a supplied value is an integer from 1 to 2147483647.
+   *
+   * @default 60000
+   */
+  readonly intervalMs?: number;
+  /**
+   * The `service.name` resource attribute the export carries. Defaults to the
+   * telemetry plugin's own default, so one application's traces and metrics
+   * carry the same service name and the exemplar→trace correlation stays
+   * joined.
+   *
+   * @default 'hono-app'
+   */
+  readonly serviceName?: string;
 }

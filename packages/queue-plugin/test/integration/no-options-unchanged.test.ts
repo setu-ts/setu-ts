@@ -102,7 +102,7 @@ describe('Queue zero-configuration dispatch is unchanged (M86 §3.9)', () => {
         },
       },
       health: { register: (): void => {} },
-      lifecycle: { onClose: (): void => {}, onInit: (): void => {} },
+      lifecycle: { onClose: (): void => {}, onInit: (): void => {}, onStopping: (): void => {} },
     };
     const plugin = QueuePlugin({ adapter: 'memory', pollIntervalMs: POLL_MS });
     await plugin.register(ctx as never);
@@ -144,7 +144,7 @@ describe('Queue zero-configuration dispatch is unchanged (M86 §3.9)', () => {
         },
       },
       health: { register: (): void => {} },
-      lifecycle: { onClose: (): void => {}, onInit: (): void => {} },
+      lifecycle: { onClose: (): void => {}, onInit: (): void => {}, onStopping: (): void => {} },
     };
     const plugin = QueuePlugin({ adapter: 'memory', pollIntervalMs: POLL_MS, behaviors: [] });
     await plugin.register(ctx as never);

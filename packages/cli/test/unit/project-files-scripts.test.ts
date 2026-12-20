@@ -136,6 +136,7 @@ it('keeps a single full-stack socket entry and leaves Workers deployment with Wr
   });
   expect(entries[0]).toBe(entries[1]);
   expect(entries[2]).not.toContain('Listening on http://localhost:');
+  expect(entries[0]?.replace(/^.*console.log\(`Listening on.*\n/m, '')).toBe(entries[2]);
   expect(entries[0]).toContain('Listening on http://localhost:');
   expect(entries[0]).toContain('createApp(undefined, undefined, { serverBuild })');
   const worker = projectFiles(

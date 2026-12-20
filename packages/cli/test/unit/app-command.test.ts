@@ -1,3 +1,4 @@
+import { runCli } from '../../src/cli.ts';
 import { describe, expect, it, vi } from 'vitest';
 import * as templates from '../../src/templates/registry.ts';
 import { FULL_STACK_TEMPLATE } from '../../src/templates/full-stack.ts';
@@ -21,8 +22,15 @@ it('records generated secrets only for the template that generates them', async 
   expect(readme).toContain('custom intro');
   expect(readme).toContain('custom footer');
   const operator = h.fs.read('/ws/k8s/secrets/web/.env');
-  expect(/^SESSION_SECRET=[a-f0-9]{64}\n$/.test(operator)).toBe(true);
-  const value = operator.trim().split('=')[1]!;
+  // The secret line, then the template-declared empty keys with comments above
+  // each, in template order (§3.15).
+  const secretLine = operator.split('\n').find((line) => line.startsWith('SESSION_SECRET='));
+  expect(secretLine).toMatch(/^SESSION_SECRET=[a-f0-9]{64}$/);
+  expect(operator).toMatch(/# [^\n]+\nTRUSTED_PROXIES=\n/);
+  expect(operator).toMatch(/# [^\n]+\nTRUST_FORWARDED_HOST=\n/);
+  expect(operator).toContain('TRUSTED_PROXIES=\n');
+  expect(operator).toContain('TRUST_FORWARDED_HOST=\n');
+  const value = secretLine!.split('=')[1]!;
   expect(h.out.text().includes(value) || h.err.text().includes(value)).toBe(false);
   expect(h.fs.read('/ws/apps/web/.env').includes(value)).toBe(false);
   expect(h.fs.has('/ws/k8s/secrets/api/.env')).toBe(false);
@@ -40,11 +48,25 @@ it.each([false, true])(
       await h.run(['app', 'web', '--template', 'full-stack', ...(dry ? ['--dry-run'] : [])]),
       h.err.text(),
     ).toBe(0);
-    expect(h.fs.read(path) === before).toBe(true);
-    expect(h.out.text()).not.toContain('Operator secrets for web:');
-    expect(h.fs.writes.slice(writes)).not.toContain(path);
-    expect(h.out.text().includes('operator-owned')).toBe(false);
-    if (dry) expect(h.fs.writes).toHaveLength(writes);
+    const kept = before.split('\n').filter((line) => line !== '');
+    if (dry) {
+      expect(h.fs.read(path) === before).toBe(true);
+      expect(h.fs.writes).toHaveLength(writes);
+    } else {
+      // The existing key is byte for byte; the missing declared empty keys are
+      // appended below it (§3.15).
+      const declared = (FULL_STACK_TEMPLATE.manifest?.envVariables ?? []).filter(
+        (variable) => variable.generated !== 'secret' && variable.develop === '',
+      );
+      const expected =
+        before +
+        declared.map((variable) => `# ${variable.description}\n${variable.name}=\n`).join('');
+      expect(h.fs.read(path) === expected).toBe(true);
+      for (const line of kept) expect(h.fs.read(path)).toContain(line);
+      // The existing value is never printed.
+      expect(h.out.text().includes('operator-owned')).toBe(false);
+      expect(h.out.text()).toContain('Operator secrets for web:');
+    }
   },
 );
 
@@ -108,6 +130,7 @@ import {
 import type { BrokerName } from '../../src/workspace/transport.ts';
 import type { TargetRuntime } from '../../src/constants.ts';
 import type { PortProbe } from '../../src/workspace/port-probe.ts';
+import { TELEMETRY_PRELOAD_CONTENTS } from '../../src/templates/telemetry-preload.ts';
 
 it('X87-2 X87-6 allocates distinct inspector and Vite ports for generated members', async () => {
   const h = harness([], 3000, 'memory', undefined, 'node');
@@ -159,6 +182,7 @@ interface Harness {
   readonly out: ReturnType<typeof createRecorder>;
   readonly err: ReturnType<typeof createRecorder>;
   run(argv: readonly string[]): Promise<number>;
+  dispatch(argv: readonly string[]): Promise<number>;
 }
 
 /**
@@ -201,6 +225,7 @@ function harness(
   if (members !== undefined) {
     seed[`/ws/${WORKSPACE_MANIFEST}`] = renderWorkspaceManifest({
       version: WORKSPACE_VERSION,
+      name: 'ws',
       runtime,
       basePort,
       broker: transport,
@@ -233,6 +258,8 @@ function harness(
     fs,
     out,
     err,
+    dispatch: (argv) =>
+      runCli(['g', ...argv], { fs, cwd: '/ws', now: () => 0, log: out.sink, error: err.sink }),
     run: (argv) =>
       runAppCommand(parseArgs(argv), {
         fs,
@@ -251,7 +278,75 @@ describe('runAppCommand', () => {
     const writes = [...h.fs.writes];
     expect(await h.run(['app', 'widget', '--dry-run'])).toBe(1);
     expect(h.err.text()).toContain('WOULD REFUSE: /ws/apps/widget/main.ts already exists');
+    // A refused run writes nothing, so the plan promises no write at all.
+    expect(h.out.text()).not.toContain('would create');
+    expect(h.out.text()).not.toContain('would update');
     expect(h.fs.writes).toEqual(writes);
+  });
+
+  // The plan is classified from the FORMATTED bytes the real run writes, so the
+  // dry run's create/update set equals the real run's outcomes exactly (V13-156).
+  it("the dry run's plan equals what the real run changes on disk", async () => {
+    const normalize = (line: string): string =>
+      line.replace(/^would /, '').replace(/^(created|updated)/, (verb) => verb.slice(0, -1));
+    const dry = harness([], 3000, 'memory', undefined, 'node');
+    expect(await dry.run(['app', 'billing', '--dry-run']), dry.err.text()).toBe(0);
+    const plan = dry.out
+      .text()
+      .split('\n')
+      .filter((line) => /^(would (create|update)|unchanged) /.test(line))
+      .map(normalize)
+      .sort();
+    expect(plan.length, dry.out.text()).toBeGreaterThan(0);
+    const real = harness([], 3000, 'memory', undefined, 'node');
+    expect(await real.run(['app', 'billing']), real.err.text()).toBe(0);
+    const done = real.out
+      .text()
+      .split('\n')
+      .filter((line) => /^(created|updated|unchanged) /.test(line))
+      .map(normalize)
+      .sort();
+    expect(done.length, real.out.text()).toBeGreaterThan(0);
+    expect(plan).toEqual(done);
+    // The same check against the FILESYSTEM, independent of the run's own
+    // reporting: every path the real run wrote — deduplicated, split into
+    // creates and updates by whether the path existed before the run — equals
+    // the dry run's promised paths. The dry run writes nothing, so its
+    // filesystem IS the state the real run started from.
+    const wrote = [...new Set(real.fs.projectWrites)].sort();
+    const fsCreates = wrote.filter((path) => !dry.fs.has(path)).sort();
+    const fsUpdates = wrote.filter((path) => dry.fs.has(path)).sort();
+    const planCreates = dry.out
+      .text()
+      .split('\n')
+      .filter((line) => /^would create /.test(line))
+      .map((line) => line.slice('would create '.length))
+      .sort();
+    const planUpdates = dry.out
+      .text()
+      .split('\n')
+      .filter((line) => /^would update /.test(line))
+      .map((line) => line.slice('would update '.length))
+      .sort();
+    expect(fsCreates.length, dry.out.text()).toBeGreaterThan(0);
+    expect(fsCreates).toEqual(planCreates);
+    expect(fsUpdates).toEqual(planUpdates);
+  });
+
+  it('classifies the formatted bytes, so a planted formatted file is unchanged', async () => {
+    const first = harness([], 3000, 'memory', undefined, 'node');
+    expect(await first.run(['app', 'billing']), first.err.text()).toBe(0);
+    // The real run wrote prettier-formatted container files; a Compose file
+    // that already matches those bytes is a no-op, which the classifier must
+    // see — the unformatted render differs from the formatted bytes on disk.
+    const formatted = first.fs.read('/ws/docker/compose.yaml');
+    const dry = harness([], 3000, 'memory', undefined, 'node');
+    await dry.fs.writeFile('/ws/docker/compose.yaml', new TextEncoder().encode(formatted));
+    const writes = dry.fs.writes.length;
+    expect(await dry.run(['app', 'billing', '--dry-run']), dry.err.text()).toBe(0);
+    expect(dry.out.text()).toContain('unchanged /ws/docker/compose.yaml');
+    expect(dry.out.text()).not.toContain('would update /ws/docker/compose.yaml');
+    expect(dry.fs.writes).toHaveLength(writes);
   });
   describe('usage', () => {
     it('prints its own usage under --help and exits 0', async () => {
@@ -259,7 +354,7 @@ describe('runAppCommand', () => {
       expect(await h.run(['app', '--help'])).toBe(0);
       expect(h.out.text()).toContain('generate app <name>');
       expect(h.out.text()).toContain('--template');
-      expect(h.out.text()).toContain('--env-file');
+      expect(h.out.text()).toContain('--dotenv');
     });
 
     // Plan §3.2: BOTH help renderers annotate the alias — `generate app --help`
@@ -278,11 +373,36 @@ describe('runAppCommand', () => {
       expect(h.err.text()).toContain('generate app <name>');
     });
 
+    it('refuses a non-ASCII member name with the accent-free suggestion', async () => {
+      const h = harness([]);
+      expect(await h.run(['app', 'café'])).toBe(2);
+      expect(h.err.text()).toContain(' `é` is not ASCII; try `cafe`.');
+      expect(h.fs.writes).toEqual([]);
+    });
+
     it('refuses a name that cannot form an identifier', async () => {
       const h = harness([]);
       expect(await h.run(['app', '2fa'])).toBe(2);
       expect(h.err.text()).toContain('must not start with a digit');
       expect(h.fs.writes).toEqual([]);
+    });
+
+    it.each(['orders-pods', 'a'.repeat(59)])(
+      'refuses a member name that would collide with or overrun its pods Service: %s',
+      async (name) => {
+        const h = harness([]);
+        expect(await h.run(['app', name])).toBe(2);
+        expect(h.err.text()).toContain('-pods');
+        expect(h.err.text()).toContain('58 characters');
+        expect(h.fs.writes).toEqual([]);
+      },
+    );
+
+    it('accepts an innocent 58-character member name', async () => {
+      const h = harness([]);
+      const name = 'a'.repeat(58);
+      expect(await h.run(['app', name]), h.err.text()).toBe(0);
+      expect(JSON.parse(h.fs.read('/ws/setu.workspace.json')).members[0].name).toBe(name);
     });
 
     // A member name is joined into `apps/<kebab>`, so a name carrying a path
@@ -324,6 +444,36 @@ describe('runAppCommand', () => {
       expect(await h.run(['app', 'orders', '--runtime', 'deno'])).toBe(0);
     });
 
+    it('V13-225 suggests a standalone Worker, not a workspace member, for cloudflare-workers', async () => {
+      const h = harness([], 3000, 'memory', undefined, 'node');
+      expect(await h.run(['app', 'orders', '--runtime', 'cloudflare-workers'])).toBe(2);
+      expect(h.err.text()).toContain('new <name> --runtime cloudflare-workers');
+      expect(h.err.text()).toContain('A Worker is its own deployment, not a workspace member.');
+      expect(h.err.text()).not.toContain('--workspace --runtime cloudflare-workers');
+      expect(h.fs.writes).toEqual([]);
+      // The suggested command, run through the real dispatcher on a fresh
+      // in-memory filesystem, is not refused for runtime reasons.
+      const err = createRecorder();
+      const fs = createFakeFs({});
+      expect(
+        await runCli(['new', 'orders', '--runtime', 'cloudflare-workers'], {
+          fs,
+          cwd: '/ws',
+          now: () => 0,
+          log: () => {},
+          error: err.sink,
+        }),
+        err.text(),
+      ).toBe(0);
+    });
+
+    it('V13-225 still suggests the workspace form for a workspace runtime (negative)', async () => {
+      const h = harness([], 3000, 'memory', undefined, 'node');
+      expect(await h.run(['app', 'orders', '--runtime', 'bun'])).toBe(2);
+      expect(h.err.text()).toContain('--workspace --runtime bun');
+      expect(h.err.text()).not.toContain('A Worker is its own deployment');
+    });
+
     for (const transport of ['redis', 'rabbitmq', 'nats', 'kafka'] as const) {
       it(`renders a full-stack member on ${transport}`, async () => {
         const h = harness([], 3000, transport);
@@ -352,8 +502,10 @@ describe('runAppCommand', () => {
       expect(config).toContain('for (const plugin of transportPlugins()) app.register(plugin);');
       expect(config).toContain('csrf: { exclude: [...csrfExclusions()] },');
       const module = h.fs.read('/ws/apps/web/src/transport/index.ts');
-      expect(module).toContain("import { GrpcPlugin } from '@setu-ts/grpc-plugin';");
-      expect(module).toContain("new RegExp('^/grpc(?:/|$)')");
+      expect(module).toContain(
+        "import { GrpcPlugin, type GrpcPluginOptions } from '@setu-ts/grpc-plugin';",
+      );
+      expect(module).toContain("new RegExp('^/web\\\\.v1\\\\.[A-Za-z_]\\\\w*/[A-Za-z_]\\\\w*$')");
       expect(h.fs.writes).toContain('/ws/apps/web/setu.config.ts');
     });
 
@@ -425,8 +577,11 @@ describe('runAppCommand', () => {
 
     it('refuses a bare --rpc', async () => {
       const h = harness([]);
-      expect(await h.run(['app', 'orders', '--rpc'])).toBe(2);
-      expect(h.err.text()).toContain('--rpc needs a value: http | grpc.');
+      expect(await h.dispatch(['app', 'orders', '--rpc'])).toBe(2);
+      expect(h.err.text()).toContain('Option --rpc needs a value');
+      const direct = harness([]);
+      expect(await direct.run(['app', 'orders', '--rpc'])).toBe(2);
+      expect(direct.err.text()).toContain('--rpc needs a value:');
     });
 
     it('refuses an unknown template through the shared selector', async () => {
@@ -456,9 +611,12 @@ describe('runAppCommand', () => {
     // than as the number the user typed.
     it('refuses --port with no value', async () => {
       const h = harness([]);
-      expect(await h.run(['app', 'orders', '--port'])).toBe(2);
-      expect(h.err.text()).toContain('--port needs a value');
+      expect(await h.dispatch(['app', 'orders', '--port'])).toBe(2);
+      expect(h.err.text()).toContain('Option --port needs a value');
       expect(h.fs.writes).toEqual([]);
+      const direct = harness([]);
+      expect(await direct.run(['app', 'orders', '--port'])).toBe(2);
+      expect(direct.fs.writes).toEqual([]);
     });
   });
 
@@ -773,7 +931,7 @@ describe('runAppCommand', () => {
       expect(module).toContain("broker: 'redis-streams'");
       // Read from the environment with the local address as the fallback, so the
       // same generated module works on the host and inside the Compose stack.
-      expect(module).toContain(`Deno.env.get('REDIS_URL')`);
+      expect(module).toContain('process.env.REDIS_URL');
       expect(module).toContain('redis://127.0.0.1:6379');
     });
 
@@ -782,8 +940,10 @@ describe('runAppCommand', () => {
       expect(await h.run(['app', 'orders', '--template', 'microservice', '--rpc', 'grpc'])).toBe(0);
       expect(h.fs.read('/ws/apps/orders/setu.config.ts')).toContain('...transportPlugins(),');
       const module = h.fs.read('/ws/apps/orders/src/transport/index.ts');
-      expect(module).toContain("import { GrpcPlugin } from '@setu-ts/grpc-plugin';");
-      expect(module).toContain("GrpcPlugin({ basePath: '/grpc' })");
+      expect(module).toContain(
+        "import { GrpcPlugin, type GrpcPluginOptions } from '@setu-ts/grpc-plugin';",
+      );
+      expect(module).toContain('GrpcPlugin({ ...options.grpc })');
       // …and declares it, or the member imports a package it does not have.
       expect(h.fs.read('/ws/apps/orders/deno.json')).toContain('@setu-ts/grpc-plugin');
     });
@@ -810,7 +970,7 @@ describe('runAppCommand', () => {
       await h.run(['app', 'orders']);
       const main = h.fs.read('/ws/apps/orders/main.ts');
       expect(main).toContain(`import { SERVICE_PORT } from './${DISCOVERY_MODULE}';`);
-      expect(main).toContain('await app.start({ port: SERVICE_PORT });');
+      expect(main).toContain('await app.start({ port: SERVICE_PORT, drainTimeoutMs: 10_000 });');
       expect(h.fs.read(`/ws/apps/orders/${DISCOVERY_MODULE}`)).toContain(
         'export const SERVICE_PORT = 3000;',
       );
@@ -821,8 +981,9 @@ describe('runAppCommand', () => {
       await h.run(['app', 'orders']);
       expect(JSON.parse(h.fs.read(`/ws/${WORKSPACE_MANIFEST}`))).toEqual({
         version: WORKSPACE_VERSION,
-        // Carried through unchanged: the runtime is the workspace's, and adding a
-        // member must never rewrite it.
+        // Carried through unchanged: the name and runtime are the workspace's, and
+        // adding a member must never rewrite them.
+        name: 'ws',
         runtime: 'deno',
         basePort: 3000,
         broker: 'memory',
@@ -901,14 +1062,14 @@ describe('runAppCommand', () => {
     });
   });
 
-  describe('--env-file', () => {
+  describe('--dotenv', () => {
     it('refuses a member whose template registers no ConfigPlugin', async () => {
       // The one refusal this path can produce. A Workers arm would be
       // unreachable: a workspace refuses `--runtime cloudflare-workers` at
       // creation, and `readWorkspaceManifest` refuses a manifest naming it, so
       // no member can have a runtime without a filesystem.
       const h = harness([{ name: 'orders', port: 3000 }]);
-      expect(await h.run(['app', 'bare', '--env-file', '.env'])).toBe(2);
+      expect(await h.run(['app', 'bare', '--dotenv', '.env'])).toBe(2);
 
       expect(h.err.text()).toContain('registers ConfigPlugin');
       expect(h.fs.writes).toEqual([]);
@@ -919,7 +1080,7 @@ describe('runAppCommand', () => {
     it('lists a custom env-file the generated container rules do not cover', async () => {
       const custom = harness([{ name: 'orders', port: 3000 }]);
       expect(
-        await custom.run(['app', 'billing', '--template', 'rest', '--env-file', 'local.env']),
+        await custom.run(['app', 'billing', '--template', 'rest', '--dotenv', 'local.env']),
       ).toBe(0);
       expect(custom.fs.read('/ws/.dockerignore').split('\n')).toContain('apps/billing/local.env');
       expect(
@@ -932,7 +1093,7 @@ describe('runAppCommand', () => {
 
       const covered = harness([{ name: 'orders', port: 3000 }]);
       expect(
-        await covered.run(['app', 'billing', '--template', 'rest', '--env-file', '.env.prod']),
+        await covered.run(['app', 'billing', '--template', 'rest', '--dotenv', '.env.prod']),
       ).toBe(0);
       expect(covered.fs.read('/ws/.dockerignore')).not.toContain('apps/billing/');
       expect(covered.fs.read('/ws/setu.workspace.json')).not.toContain('envFilePaths');
@@ -944,10 +1105,8 @@ describe('runAppCommand', () => {
       const h = harness([]);
       expect(await h.run(['app', 'orders', '--template', 'microservice'])).toBe(0);
       const config = h.fs.read('/ws/apps/orders/setu.config.ts');
-      expect(config).toContain(`import { SERVICE_ENDPOINTS } from './${DISCOVERY_MODULE}';`);
-      expect(config).toContain(
-        `ServiceDiscoveryPlugin({ provider: 'static', services: SERVICE_ENDPOINTS })`,
-      );
+      expect(config).toContain(`import { discoveryOptions } from './${DISCOVERY_MODULE}';`);
+      expect(config).toContain(`ServiceDiscoveryPlugin(discoveryOptions())`);
       expect(config).not.toContain('services: {}');
       expect(h.fs.has('/ws/apps/orders/.env')).toBe(true);
       expect(h.fs.has('/ws/apps/orders/.env.example')).toBe(true);
@@ -956,7 +1115,7 @@ describe('runAppCommand', () => {
     it('leaves a member without that plugin unwired to the map', async () => {
       const h = harness([]);
       expect(await h.run(['app', 'web', '--template', 'rest'])).toBe(0);
-      expect(h.fs.read('/ws/apps/web/setu.config.ts')).not.toContain('SERVICE_ENDPOINTS');
+      expect(h.fs.read('/ws/apps/web/setu.config.ts')).not.toContain('discoveryOptions');
       // It still carries the module, because `main.ts` reads the port from it.
       expect(h.fs.has(`/ws/apps/web/${DISCOVERY_MODULE}`)).toBe(true);
     });
@@ -966,10 +1125,8 @@ describe('runAppCommand', () => {
       expect(await h.run(['app', 'orders', '--template', 'microservice'])).toBe(0);
       expect(await h.run(['app', 'web', '--template', 'full-stack'])).toBe(0);
       const config = h.fs.read('/ws/apps/web/setu.config.ts');
-      expect(config).toContain(`import { SERVICE_ENDPOINTS } from './${DISCOVERY_MODULE}';`);
-      expect(config).toContain(
-        "serviceDiscovery: { provider: 'static', services: SERVICE_ENDPOINTS }",
-      );
+      expect(config).toContain(`import { discoveryOptions } from './${DISCOVERY_MODULE}';`);
+      expect(config).toContain('serviceDiscovery: discoveryOptions()');
     });
 
     it('rejects the retired independent DI flag', async () => {
@@ -1004,7 +1161,7 @@ describe('runAppCommand', () => {
     it('rewrites the first member map to name it', async () => {
       const h = await twoMembers();
       const orders = h.fs.read(`/ws/apps/orders/${DISCOVERY_MODULE}`);
-      expect(orders).toContain("host: Deno.env.get('BILLING_HOST') || '127.0.0.1'");
+      expect(orders).toContain("host: process.env.BILLING_HOST || '127.0.0.1'");
       expect(orders).toContain('port: 3001,');
       expect(orders).not.toContain(`'orders':`);
     });
@@ -1012,7 +1169,7 @@ describe('runAppCommand', () => {
     it('gives the new member the first one address', async () => {
       const h = await twoMembers();
       const billing = h.fs.read(`/ws/apps/billing/${DISCOVERY_MODULE}`);
-      expect(billing).toContain("host: Deno.env.get('ORDERS_HOST') || '127.0.0.1'");
+      expect(billing).toContain("host: process.env.ORDERS_HOST || '127.0.0.1'");
       expect(billing).toContain('port: 3000,');
     });
 
@@ -1071,4 +1228,68 @@ describe('runAppCommand', () => {
       expect(err.text()).toContain('disk full');
     });
   });
+
+  // V13-121: a Node member always has the preload its Dockerfile copies.
+  describe('the preload', () => {
+    it('writes the preload and says why', async () => {
+      const h = harness([], 3000, 'memory', undefined, 'node');
+      expect(await h.run(['app', 'web', '--template', 'rest']), h.err.text()).toBe(0);
+      expect(h.fs.read('/ws/apps/web/instrumentation.mjs')).toBe(TELEMETRY_PRELOAD_CONTENTS);
+      expect(h.out.text()).toContain(
+        'Wrote apps/web/instrumentation.mjs: the Dockerfile starts Node with it.',
+      );
+    });
+
+    it('leaves an existing preload byte for byte and prints no line', async () => {
+      const h = harness([], 3000, 'memory', undefined, 'node');
+      await h.fs.writeFile(
+        '/ws/apps/web/instrumentation.mjs',
+        new TextEncoder().encode('// mine\n'),
+      );
+      expect(await h.run(['app', 'web', '--template', 'rest']), h.err.text()).toBe(0);
+      expect(h.fs.read('/ws/apps/web/instrumentation.mjs')).toBe('// mine\n');
+      expect(h.out.text()).not.toContain('the Dockerfile starts Node with it');
+    });
+
+    it('gives a Bun or Deno member no preload', async () => {
+      for (const runtime of ['bun', 'deno'] as const) {
+        const h = harness([], 3000, 'memory', undefined, runtime);
+        expect(await h.run(['app', 'web', '--template', 'rest']), h.err.text()).toBe(0);
+        expect(h.fs.has('/ws/apps/web/instrumentation.mjs')).toBe(false);
+      }
+    });
+  });
+});
+
+it('warns about an unknown deploy key, once, before the member is added', async () => {
+  // Seed the manifest as raw JSON: `replias` is a typo on purpose, and the
+  // typed `WorkspaceMember` cannot carry it.
+  const h = harness([{ name: 'orders', port: 3000 }], 3000, 'memory', undefined, 'node');
+  const manifest = JSON.parse(h.fs.read('/ws/setu.workspace.json'));
+  manifest.members[0].deploy = { replias: 2 };
+  await h.fs.writeFile(
+    '/ws/setu.workspace.json',
+    new TextEncoder().encode(JSON.stringify(manifest, null, 2) + '\n'),
+  );
+  expect(await h.run(['app', 'web', '--template', 'rest']), h.err.text()).toBe(0);
+  expect(h.err.text()).toContain(
+    'warning: member "orders" has unknown deploy key "replias"; it is ignored and kept in setu.workspace.json until you fix or remove it',
+  );
+  expect(h.err.text().split('warning:').length - 1).toBe(1);
+});
+
+it('prints a cd hint relative to the caller for an absolute workspace path', async () => {
+  const h = harness([], 3000, 'memory', undefined, 'node');
+  expect(
+    await runCli(['g', 'app', 'api', '--dir', '/ws'], {
+      fs: h.fs,
+      cwd: '/elsewhere',
+      now: () => 0,
+      log: h.out.sink,
+      error: h.err.sink,
+    }),
+    h.err.text(),
+  ).toBe(0);
+  expect(h.out.lines).toContain('  Run `npm install` in ../ws first.');
+  expect(h.out.lines).toContain('  cd ../ws/apps/api && npm run start:dev');
 });

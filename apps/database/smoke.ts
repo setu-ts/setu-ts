@@ -1,11 +1,22 @@
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import { after, before, describe, it } from 'node:test';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { AuditVerification } from '@setu-ts/audit-plugin';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import type { Note } from './src/modules/notes/notes.schemas.ts';
 import { NOTES_ENTITY } from './src/modules/notes/notes.service.ts';
 import { createApp } from './setu.config.ts';
+
+/** A note as the routes return it, with the write-stamp fields added. */
+interface StampedNote extends Note {
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** The entity the audit plugin stores its rows under. */
+const AUDIT_TABLE = 'audit_logs';
 
 describe('database example', () => {
   let app: IKernelApplication;
@@ -72,5 +83,92 @@ describe('database example', () => {
     );
 
     assert.equal(await notes.count(), countBefore);
+  });
+
+  it('answers 500 when a caught inner failure poisoned the outer transaction, and stores neither row', async () => {
+    const rollback = await app.inject({
+      method: 'POST',
+      url: '/notes/rollback-check',
+      body: { id: 'rollback-outer', innerId: 'rollback-inner', text: 'doomed either way' },
+    });
+    assert.equal(rollback.statusCode, 500);
+
+    const outer = await app.inject({ method: 'GET', url: '/notes/rollback-outer' });
+    const inner = await app.inject({ method: 'GET', url: '/notes/rollback-inner' });
+
+    assert.equal(outer.statusCode, 404);
+    assert.equal(inner.statusCode, 404);
+  });
+
+  it('refuses a note whose text marks it locked, and stores nothing', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/notes',
+      body: { id: 'locked', text: 'locked: keep this text unchanged' },
+    });
+    // The guard's listener rejection propagates unchanged, so its 409 Conflict
+    // is the client's answer, not a masked 500.
+    assert.equal(created.statusCode, 409);
+
+    const read = await app.inject({ method: 'GET', url: '/notes/locked' });
+
+    assert.equal(read.statusCode, 404);
+  });
+
+  it('stamps createdAt on create, and an update refreshes updatedAt but not createdAt', async () => {
+    const created = await app.inject({
+      method: 'POST',
+      url: '/notes',
+      body: { id: 'stamped', text: 'Write this note' },
+    });
+    assert.equal(created.statusCode, 201);
+    const createdNote = created.json<StampedNote>();
+    // Both stamps come from one clock reading, so create sets them alike.
+    assert.equal(createdNote.updatedAt, createdNote.createdAt);
+    assert.notEqual(Date.parse(createdNote.createdAt), Number.NaN);
+
+    // A timer never fires early, so this bounds the update's clock reading
+    // strictly above the create's on every machine.
+    await delay(20);
+
+    const updated = await app.inject({
+      method: 'PATCH',
+      url: '/notes/stamped',
+      body: { text: 'Read the updated note' },
+    });
+    assert.equal(updated.statusCode, 200);
+    const updatedNote = updated.json<StampedNote>();
+
+    assert.equal(updatedNote.createdAt, createdNote.createdAt);
+    assert.notEqual(updatedNote.updatedAt, createdNote.updatedAt);
+    assert.equal(Date.parse(updatedNote.updatedAt) > Date.parse(createdNote.createdAt), true);
+  });
+
+  it('verifies the recorded audit trail, and reports a stored row that was edited', async () => {
+    const database = app.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
+    const auditRows = database.getRepository<Record<string, unknown>>(AUDIT_TABLE);
+    // The rows land inside each notes write's own transaction, so the writes
+    // the smoke above committed are already there.
+    assert.ok((await auditRows.count()) > 0, 'the recorded audit rows are present');
+
+    const verified = await app.inject({ method: 'GET', url: '/audit/verify' });
+    assert.equal(verified.statusCode, 200);
+    assert.deepEqual(verified.json<AuditVerification>(), { valid: true, failures: [] });
+
+    // Tamper with one stored row: its body no longer matches its MAC.
+    const rows = await auditRows.findAll();
+    const victim = rows[0];
+    assert.ok(victim, 'the audit table holds no row to tamper with');
+    const victimId = victim['id'];
+    assert.ok(typeof victimId === 'string', 'the audit row has no string id');
+    await auditRows.update(victimId, { resource: 'tampered' });
+
+    const afterTamper = await app.inject({ method: 'GET', url: '/audit/verify' });
+    assert.equal(afterTamper.statusCode, 200);
+    const report = afterTamper.json<AuditVerification>();
+    assert.equal(report.valid, false);
+    assert.equal(report.failures.length, 1);
+    assert.equal(report.failures[0]?.reason, 'mac-mismatch');
+    assert.equal(report.failures[0]?.id, victimId);
   });
 });

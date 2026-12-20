@@ -1,3 +1,4 @@
+import { registerRoutedPublish, routedPublishAvailable } from '../brokers/publish-options.ts';
 /**
  * Internal behaviour-chain decorator for message brokers (M86 §3.8).
  *
@@ -15,6 +16,9 @@
  */
 
 import type {
+  BatchMessage,
+  BatchMessageHandler,
+  BatchSubscribeOptions,
   IIngressBehavior,
   IngressContext,
   IRuntimeServices,
@@ -68,6 +72,16 @@ export interface ChainGateClock {
  */
 export class PipelinedBroker implements MessageBrokerAdapter {
   readonly #broker: MessageBrokerAdapter;
+  /**
+   * Present only when the wrapped broker implements batch consumption, so a
+   * custom broker without `subscribeBatch` exposes no member and the
+   * `IMessageBroker` capability reports its absence.
+   */
+  declare subscribeBatch?: <T>(
+    topic: string,
+    handler: BatchMessageHandler<T>,
+    options?: BatchSubscribeOptions,
+  ) => Promise<ISubscription>;
   readonly #behaviors: readonly IIngressBehavior[];
   /**
    * Held until the behaviour chain is FINAL, then cleared so the steady state
@@ -104,7 +118,7 @@ export class PipelinedBroker implements MessageBrokerAdapter {
   readonly #clock: ChainGateClock | undefined;
 
   /**
-   * Prefix for a queue-less subscription's consumer id (M109a §3.19). The
+   * Prefix for a queue-less or fanOut subscription's consumer id (M109a §3.19). The
    * plugin passes a per-process UUID, so two app instances (or two replicas)
    * never mint the same id.
    */
@@ -121,10 +135,51 @@ export class PipelinedBroker implements MessageBrokerAdapter {
     subscriptionIdPrefix = 'pipelined',
   ) {
     this.#broker = broker;
+    registerRoutedPublish(this, () => routedPublishAvailable(broker));
     this.#behaviors = behaviors;
     this.#chainReady = chainReady;
     this.#clock = clock;
     this.#subscriptionIdPrefix = subscriptionIdPrefix;
+    const subscribeBatch = broker.subscribeBatch;
+    if (subscribeBatch !== undefined) {
+      this.subscribeBatch = <T>(
+        topic: string,
+        handler: BatchMessageHandler<T>,
+        options?: BatchSubscribeOptions,
+      ): Promise<ISubscription> => {
+        const consumer =
+          options?.queue ?? `subscription:${this.#subscriptionIdPrefix}:${++this.#subscriptions}`;
+
+        const dispatchBatch = (
+          messages: readonly BatchMessage<unknown>[],
+        ): void | Promise<void> => {
+          if (this.#behaviors.length === 0) {
+            return handler(messages as readonly BatchMessage<T>[]);
+          }
+          const envelope: IngressContext = {
+            kind: 'messaging-batch',
+            name: topic,
+            payload: messages as readonly BatchMessage<T>[],
+            consumer,
+          };
+          return composeBehaviorChain<IngressContext, void>(envelope, this.#behaviors, () =>
+            Promise.resolve(handler(messages as readonly BatchMessage<T>[])),
+          );
+        };
+
+        return subscribeBatch.call(
+          broker,
+          topic,
+          (messages: readonly BatchMessage<unknown>[]) => {
+            const gate = this.#chainReady;
+            return gate === undefined
+              ? dispatchBatch(messages)
+              : this.#throughGate(gate).then(() => dispatchBatch(messages));
+          },
+          options,
+        );
+      };
+    }
     // Clear the gate once settled so later deliveries take the direct path.
     // A REJECTED gate is deliberately left in place (see the field JSDoc for
     // the two refusing cases and why neither clears it).

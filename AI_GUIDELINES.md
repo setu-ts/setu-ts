@@ -90,6 +90,22 @@ The framework follows hexagonal (ports and adapters) architecture:
 - Service resolution uses capability tokens (strings), not class references.
 - No public API returns or accepts a concrete class when an interface exists.
 
+### 1.7 Built for Coding Agents
+
+Setu-TS is purpose-built for applications written with AI coding agents (ARCHITECTURE.md §1, "Why It
+Is Built for Coding Agents"). When working on the framework:
+
+- **Judge a responsibility by what it gives an agent.** A command, a check or a shipped fact that
+  replaces a guess belongs in the framework, even where a framework for hand-written code would
+  leave it to the application. Do not propose removing one because other frameworks lack it.
+- **Everything the framework says must be true.** An agent acts on CLI output, generated comments,
+  README sections the CLI writes, agent cards, briefs and `setu check` results exactly as written. A
+  false statement in any of them is a defect, and a test asserts the text against the behaviour
+  (§7).
+- **A CLI change keeps the result checkable.** A new or changed command keeps `--dry-run` accurate,
+  uses the documented exit codes, and leaves a project that passes `setu check`.
+- **A package's agent card changes with its API.** An option or export the card names must exist.
+
 ---
 
 ## 2. Architecture Rules
@@ -103,6 +119,10 @@ The framework follows hexagonal (ports and adapters) architecture:
 - The `@setu-ts/common` package contains only types, interfaces, constants (e.g., `CAPABILITIES`),
   and pure zero-dependency type utilities (e.g., `ok()`, `some()`) — no runtime behavior beyond
   those, and zero dependencies.
+- The one exception is a dependency-free helper that two or more plugins need and none may import
+  from another (`contentTypeFor`, `sendStaticFile`, `cspNonceOf`, `createFieldKeyring`): it lives in
+  `common`, so every consumer reads one implementation. It still uses no runtime-specific API; a
+  runtime facility arrives as a parameter (`createFieldKeyring(subtle, …)`).
 
 ### 2.2 Dependency Direction
 
@@ -383,8 +403,9 @@ Every package must include:
 - Prefer `createTestApp({ app: createApp() })` over a hand-assembled `plugins` list wherever the
   behaviour under test depends on how the application is composed — the composition root is the one
   place the plugin list lives, and a second list drifts from it silently.
-- Published-artifact Node/Bun compatibility is verified by the separate compat suite in CI and the
-  Node build boot; it supplements the source-based package suites.
+- Published-artifact Node/Bun compatibility is verified by the separate compat suite (in the merge
+  gate for changes under `compat/`) and the Node build boot; it supplements the source-based package
+  suites.
 
 ### 6.5 Test Naming
 
@@ -404,8 +425,9 @@ Every package must include:
 - Tests must not connect to real databases, Redis, message brokers, or external APIs.
 - Use in-memory adapters (`MemoryAdapter`, `MemoryStore`, `InMemoryBroker`).
 - Use `createMockPlugin()` for mocking plugin services.
-- Integration tests that require real dependencies must be guarded with
-  `describe.skipIf(!process.env.RUN_INTEGRATION)`. (Test files are the one sanctioned exception to
+- A test that needs a real backend is skipped unless that backend's own connection variable is set,
+  for example `describe.skipIf(!process.env['REDIS_URL'])` (likewise `RABBITMQ_URL`, `NATS_URL`,
+  `SQS_ENDPOINT_URL`, …); there is no global switch. (Test files are the one sanctioned exception to
   the `runtime.env` rule — they run under the Node-based test runner, not inside the framework.)
 
 ### 6.8 Snapshot Testing
@@ -581,9 +603,10 @@ Before marking a milestone as complete, verify:
 > re-export, and its `PUBLIC_API.md` / package-README rows in the same change.
 >
 > What is **not** relaxed by prerelease is the bookkeeping, which is what makes deletion safe rather
-> than silent: a removal is a breaking change and needs its `CHANGELOG.md` entry with migration text
-> naming what a consumer does instead (§9.4's spirit), and the `PUBLIC_API.md` edit ships in the
-> same PR (§10.5). Deleting an export and saying nothing is still a defect.
+> than silent: a removal is a breaking change and needs its `CHANGELOG.md` entry and a
+> `docs/upgrading.md` step naming what a consumer does instead (§9.4's spirit), and the
+> `PUBLIC_API.md` edit ships in the same PR (§10.5). Deleting an export and saying nothing is still
+> a defect.
 >
 > Once a package reaches `v1.0.0`, §9.1–§9.4 below apply as written.
 
@@ -626,8 +649,8 @@ export function getRequired<T>(key: string): T { ... }
 - Never change the behavior of a public API without a version bump.
 - Never change the signature of a public function without a version bump.
 - Never remove a public export without a deprecation period (post-v1; in prerelease a removal needs
-  a `CHANGELOG.md` entry with migration text instead of a deprecation period — see the scope note
-  above).
+  a `CHANGELOG.md` entry and a `docs/upgrading.md` step instead of a deprecation period — see the
+  scope note above).
 - In every case, "silent" is the defect being named: the version bump and the deprecation period are
   post-v1 mechanisms for announcing a change, and prerelease replaces them with the CHANGELOG entry.
   It never removes the obligation to announce.
@@ -967,17 +990,26 @@ Closes #123
 
 ### 15.3 No Direct Commits to Main or Develop
 
-- All changes go through pull requests. PRs target `develop`, the integration branch, except release
-  and hotfix PRs, which target `main`. `main` is the repository's default branch, so `gh pr create`
-  without `--base` targets it — always pass `--base develop` (or `--base main` for a release or
-  hotfix PR).
+- All changes go through pull requests on GitHub (`origin` = `github.com/setu-ts/setu-ts`). PRs
+  target `develop`, the integration branch, except release and hotfix PRs, which target `main`:
+  `gh pr create --base develop` (`--base main` for a release or hotfix). Reference a PR as `#N`. The
+  merge requests of 2026-12-02 to 2026-12-17, when the repository lived on GitLab, are referenced as
+  `!N`; GitLab is now a mirror of `develop`, `main` and the release tags, pushed by
+  `.github/workflows/mirror.yml`.
+- A PR into `develop` is squash-merged (CLAUDE.md, "Two long-lived branches", has the exact
+  `gh pr merge` command): it lands as one commit, titled with the PR title in conventional-commit
+  form and GitHub's `(#N)` suffix; a milestone PR's title is a `feat` title ending with its
+  `(M<id>)`. A release or hotfix PR into `main`, and every back-merge from `main` into `develop`,
+  merges with a merge commit and is never squashed, because those carry the history `develop` and
+  `main` share (maintainer decisions 2026-12-03 and 2026-12-17).
 - `main` holds only the last release: it changes only through a release or hotfix PR, merged with a
   merge commit, and every merge into it is followed by a back-merge PR from `main` into `develop`.
-- `plans/` and `ROADMAP.md` never reach `main`. A release branch removes them in its last commit, CI
-  fails a PR into `main` whose tree holds either, and the back-merge restores them on `develop`
+- `plans/` and `ROADMAP.md` never reach `main`. A release branch removes them in its last commit,
+  and the merge gate refuses a PR into `main` whose tree holds either. The back-merge restores only
+  `ROADMAP.md`, `plans/TEMPLATE.md` and in-flight plans at the `plans/` root on `develop`
   (`docs/releasing.md`, "Keep plans and the roadmap off `main`").
 - No direct commits to `develop`, `main` or `master`.
-- All PRs require review and CI to pass.
+- All PRs require review and the merge gate (CLAUDE.md, "The merge gate") to pass.
 
 ### 15.4 Every New Task Starts in a New Worktree
 
@@ -1040,8 +1072,11 @@ to Prettier and ESLint. Never put one in `/tmp` or beside the repository. Remove
 ### 16.5 Responding to Automated Review Comments
 
 **Applies to every AI agent working this repository — Claude Code, ChatGPT/Codex, Roo Code, and any
-future one.** Automated reviewers (CodeRabbit, the GitHub code-quality bot, and any successor) leave
-findings as **inline review comments on specific lines**. Answer them the same way.
+future one.** CodeRabbit's findings arrive from its CLI before the push, not as PR comments, and
+each is answered in the branch's ledger (§16.7): fixed with its commit, refuted or declined with the
+evidence, deferred with the owning milestone. Rules 2–4 and 6 below apply to those answers
+unchanged. Rule 1 applies to any review comment a person or bot (the code-quality bot included)
+leaves on a PR line.
 
 1. **Reply to each comment individually, in its own thread**, not in one summary comment on the PR.
    A finding is anchored to a line; its resolution belongs on that line, where the next reader —
@@ -1049,7 +1084,6 @@ findings as **inline review comments on specific lines**. Answer them the same w
    back onto N threads by hand, and it leaves each thread visibly unanswered.
 
    ```bash
-   # Reply inside the thread the finding opened:
    gh api repos/<owner>/<repo>/pulls/<pr>/comments/<comment-id>/replies -f body='…'
    ```
 
@@ -1068,13 +1102,15 @@ findings as **inline review comments on specific lines**. Answer them the same w
 5. **A summary comment is optional and additional** — never a substitute for the per-thread replies.
    Use one only to state the round's overall result and the gate evidence.
 
-6. **A plan is corrected normally while it exists, and deleted when its milestone ships.** A
+6. **A plan is corrected normally while it is open, and archived when its milestone ships.** A
    milestone plan under `plans/` belongs to a milestone under construction; a plan that misstates a
    contract will produce wrong code, so §16.5's verify-first rule applies to it like any file. The
-   milestone's own PR deletes the plan when it flips the status — there is no `plans/archive/` — so
-   a finding against a plan that PR deletes is declined with that reason, and any half of it that
-   lands on the implementation (a symbol the plan names that the barrel never exported, say) is
-   fixed. Plans and `ROADMAP.md` live on `develop` only and never reach `main`.
+   milestone's own PR moves the plan to `plans/archive/` when it flips the status, so a finding
+   against a plan that PR archives is declined with that reason, and any half of it that lands on
+   the implementation (a symbol the plan names that the barrel never exported, say) is fixed. Each
+   release clears `plans/archive/`, `plans/evidence/` and `plans/reviews/`. The back-merge restores
+   only `ROADMAP.md`, `plans/TEMPLATE.md` and any in-flight plans at the `plans/` root. After the
+   release, completed plans are available in Git history.
 
 The same rules apply to a human reviewer's inline comments.
 
@@ -1095,75 +1131,57 @@ Reviewers must verify:
 
 ---
 
-### 16.7 A New Pull Request Requests Its CodeRabbit Review
+### 16.7 CodeRabbit Reviews Before the Push, Through Its CLI
 
 **Applies to every AI agent working this repository — Claude Code, ChatGPT/Codex, Roo Code, and any
-future one.** CodeRabbit never reviews a pull request automatically. `.coderabbit.yaml`:
-
-```yaml
-reviews:
-  review_status: false
-  auto_review:
-    enabled: false
-    auto_incremental_review: false
-```
-
-So whoever opens a PR from a `feat/…`, `fix/…`, `hotfix/…`, `release/…` or `chore/…` branch requests
-the review **once the PR's head is final** — after creating it AND after any push that follows
-creation, such as the commit recording the PR number (CLAUDE.md "Record the PR number"):
+future one.** CodeRabbit never reviews a PR: `.coderabbit.yaml` keeps `auto_review.enabled: false`,
+and no `@coderabbitai review` is requested. CodeRabbit reviews the branch locally, before each push,
+through its CLI, run from the workspace root:
 
 ```bash
-gh pr create --base develop --title '…' --body '…'   # --base main for release/hotfix PRs
-# … commit and push the PR-number edit, if the PR records one …
-gh pr comment <pr> --body '@coderabbitai review'
+coderabbit review --agent --committed --base-commit "$(git merge-base HEAD origin/develop)"
 ```
 
-**Never push while a review is starting or running.** CodeRabbit pins the head commit when the
-command arrives and aborts if the head moves, replying "⚠️ Action not completed — Head commit
-changed." — the request is then simply dropped, and nothing re-queues it. setu-ts/setu-ts#440 lost
-its first review exactly this way: the trigger was posted at 10:30:35 and the PR-number commit was
-pushed at 10:30:43. That reply's footer ("applicable only when automatic reviews are paused") is
-boilerplate on every command reply, not the reason it stopped. If a push did land during a review,
-post another `@coderabbitai review` once the head is final.
+On the maintainer's machine the private review system wraps that command and keeps a ledger of the
+findings and their answers:
 
-**`docs/…` PRs are excluded — do not request a review on one.** The review exists for code, and a
-documentation-only PR spends a review on prose the doc gates already check. A back-merge PR (`main`
-→ `develop`) is excluded too: it carries only commits already reviewed on their way into `main`.
+```bash
+bun ~/Projects/setu-review/skills/code-review/scripts/cr_cli.ts run --base origin/develop
+bun ~/Projects/setu-review/skills/code-review/scripts/cr_cli.ts set <id> fixed --commit <sha>
+bun ~/Projects/setu-review/skills/code-review/scripts/cr_cli.ts summary   # into the description
+```
 
-**Always pass `--base`.** `main` is the default branch, so a `gh pr create` without `--base` targets
-`main` — the release branch, whose merges redeploy the public website. Every PR except a release or
-hotfix PR targets `develop` (§15.3).
+1. **Order.** The branch's own code-review and docs-claims passes (and the security audit, where the
+   plan requires one, or the diff crosses a trust boundary) run first; then the CLI on the same
+   committed head; then the fixes, as local commits; then the CLI again on the new head, unless an
+   earlier run returned no findings (item 2).
+2. **Stop condition.** Repeat until the run is clean (the wrapper prints "clean"): the last run
+   raised nothing new, nothing is still open, and nothing marked fixed was raised again. The CLI
+   gives no merge-risk rating, so this replaces "re-request while Merge Risk is above Minimal". A
+   run that returns no findings at all, on the whole diff or on one `--dir` area, ends CodeRabbit on
+   the branch (maintainer decision 2026-12-03): no later CLI run on it, for any commit or area;
+   later commits, fix rounds and merges of `develop` get the code-review and docs-claims passes
+   only, and that run is the branch's CodeRabbit record (the wrapper refuses a further `run`).
+3. **Scope.** `feat/…`, `fix/…`, `hotfix/…`, `release/…` and `chore/…` branches. A `docs/…` branch
+   gets no CodeRabbit review: the docs-claims pass is its review, and it is required on every docs
+   branch and every fix range of one (maintainer decision 2026-12-03). A `main` → `develop`
+   back-merge is excluded too (it carries already-reviewed commits).
+4. **Limits.** 3 CLI reviews an hour and 100–300 files a review. Split a large diff with `--dir` per
+   area (`--dir` takes the changes under one folder). Files at the repository root are reached by no
+   `--dir` area, and `--dir .` is the whole diff again, so when the root files and the areas cannot
+   all be covered within the limit, split the change into smaller branches. A clean area run ends
+   CodeRabbit on the whole branch (item 2), so the areas after it get no CLI review: a change too
+   large for one run is better split into smaller branches than into areas.
+5. **The record.** The PR description carries the findings table (`cr_cli.ts summary`, or the same
+   table written by hand without the wrapper: each finding, its severity, where, and its outcome),
+   so every finding and its outcome is visible on the PR; on the maintainer's machine the review
+   system also scores the branch from the ledger after it merges.
 
-**Why a comment rather than automatic review.** CodeRabbit's automatic review covers the default
-branch plus `base_branches`. With `main` as the default, automatic review would have to be re-scoped
-to `develop`, and it would then fire on every `docs/…` PR as well: neither `base_branches` nor
-`labels` can exclude a PR by its HEAD branch. A comment trigger is explicit and excludable. The
-`maintainer-review` label used to opt a PR in; it no longer triggers CodeRabbit, but every
-non-`docs/…` PR still carries it (`gh pr edit <pr> --add-label maintainer-review`) at the
-maintainer's direction, as the marker of a PR awaiting their review. A `docs/…` PR and a back-merge
-carry neither the comment nor the label.
-
-**The omission is silent, which is what makes this a rule rather than a preference.** The file sets
-`review_status: false`, so CodeRabbit posts no "review skipped" notice: a PR nobody asked to review
-is indistinguishable from one whose review has not landed yet, and waiting produces nothing. Check
-that the comment was posted rather than assuming it was.
-
-`auto_incremental_review: false` stays explicit, so re-enabling automatic review later does not
-silently turn on a re-review of every push. A second pass after addressing findings is another
-`@coderabbitai review` comment.
-
-To re-enable automatic review, set `enabled: true` and scope it with `base_branches` — and record
-here how `docs/…` PRs are kept out, since no setting does that by branch name. A positive `labels`
-entry or a `description_keyword` would also opt a PR in while `enabled` is false, so keep both
-unset. A repository `.coderabbit.yaml` takes precedence over the CodeRabbit dashboard, so changing
-the toggle in the web UI has no effect while this file sets the same key — the edit must be here.
-
-**External contributions.** Fork pull requests are proposals: a maintainer reproduces an accepted
-change in a repository branch, and that branch's PR is the one reviewed (CONTRIBUTING.md). Do not
-request a CodeRabbit review on a fork PR. Whether CodeRabbit honours a review command posted by a
-non-collaborator is not measured here — if that ever matters, establish it rather than assume it.
-
----
+**Why the CLI.** GitHub flagged the `setu-ts` organisation on 2026-11-29 after 48 workflow runs in
+one day, caused by pushing each small fix after a review. Reviewing before the push means one push
+per review round, and so one CI run per round. Feedback on a PR, from a person or a later review,
+starts a new round: fix it as local commits, review the new head (our passes, then the CLI until
+clean, unless a run already returned no findings), and push once.
 
 ## 17. Violation Handling
 

@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 
 import { CqrsPlugin } from '../../src/plugin/cqrs-plugin.ts';
 import { CAPABILITIES, type ICommandBus, type IPluginContext } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import type { ICommandHandler, IQueryHandler, IServiceRegistry } from '@setu-ts/common';
 
 /** A minimal plugin context that captures the onInit hook and the registry. */
@@ -50,6 +51,9 @@ function makeContext(): {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     lifecycle: {
@@ -71,7 +75,6 @@ function makeContext(): {
     decorators: { register: () => {} },
     cli: { register: () => {} },
     environment: { validate: () => {} },
-    options: {},
     app: {} as IPluginContext['app'],
   };
   return { ctx, services, onInit, health, registry };

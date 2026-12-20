@@ -166,7 +166,7 @@ describeEnforcement('decorator validation enforcement (integration)', () => {
     });
     await app.start();
     // The body ALSO fails the schema — but the guard runs first (validation is
-    // appended LAST, innermost).
+    // appended after guards).
     const res = await app.inject({
       method: 'POST',
       url: 'http://localhost/guarded',

@@ -37,7 +37,7 @@ const app = createApplication({
   plugins: [
     RuntimePlugin(),
     ReactRouterPlugin({
-      serverBuildPath: './build/server/index.js',
+      serverBuildPath: new URL('./build/server/index.js', import.meta.url).href,
       assetsDir: './build/client/assets',
     }),
   ],
@@ -49,15 +49,15 @@ await app.start({ port: 3000 });
 
 <!-- version:history -->
 
-| Option               | Type       | Default      | Description                                                                                                                                                                                                                                                               |
-| -------------------- | ---------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `serverBuildPath`    | `string`   | —            | Path to the compiled `ServerBuild`. Exactly one of `serverBuildPath`/`serverBuild` is supplied (a union `type` since 0.10.0). Correct for the socket targets; on Cloudflare Workers supply `serverBuild` — a bundled Worker cannot resolve `new URL(…, import.meta.url)`. |
-| `serverBuild`        | `unknown`  | —            | The namespace of the compiled `ServerBuild`, supplied as a module (0.10.0) — the form a bundled Cloudflare Worker uses; the generated full-stack entry imports `../build/server/index.js` and passes it.                                                                  |
-| `basename`           | `string`   | `'/'`        | Mount point for the SSR catch-all.                                                                                                                                                                                                                                        |
-| `assetsDir`          | `string`   | —            | Directory served as static assets. Omitted → no asset route is registered at all.                                                                                                                                                                                         |
-| `assetUrlPrefix`     | `string`   | `'/assets/'` | URL prefix the asset route claims. Read only when `assetsDir` is set.                                                                                                                                                                                                     |
-| `publicFiles`        | `boolean`  | `true`       | Also serve files from the client build ROOT (Vite copies `public/` there — `robots.txt`, `favicon.ico`) with `must-revalidate`, not `immutable`: those files are not content-hashed. `false` restores prefix-only behaviour.                                              |
-| `loadRequestHandler` | `function` | lazy import  | Injectable seam; defaults to importing `react-router` plus the build.                                                                                                                                                                                                     |
+| Option               | Type                                       | Default      | Description                                                                                                                                                                                                                                                                                                                                                       |
+| -------------------- | ------------------------------------------ | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `serverBuildPath`    | `string`                                   | —            | Path to the compiled `ServerBuild`. Exactly one of `serverBuildPath`/`serverBuild` is supplied (a union `type` since 0.10.0). Correct for the socket targets; on Cloudflare Workers supply `serverBuild` — a bundled Worker cannot resolve `new URL(…, import.meta.url)`.                                                                                         |
+| `serverBuild`        | `unknown`                                  | —            | The namespace of the compiled `ServerBuild`, supplied as a module (0.10.0) — the form a bundled Cloudflare Worker uses; the generated full-stack entry imports `../build/server/index.js` and passes it.                                                                                                                                                          |
+| `basename`           | `string`                                   | `'/'`        | Mount point for the SSR catch-all.                                                                                                                                                                                                                                                                                                                                |
+| `assetsDir`          | `string`                                   | —            | Directory served as static assets. Omitted → no asset route is registered at all.                                                                                                                                                                                                                                                                                 |
+| `assetUrlPrefix`     | `string`                                   | `'/assets/'` | URL prefix the asset route claims. Read only when `assetsDir` is set.                                                                                                                                                                                                                                                                                             |
+| `publicFiles`        | `boolean \| ReactRouterPublicFilesOptions` | `true`       | Also serve files from the client build ROOT (Vite copies `public/` there — `robots.txt`, `favicon.ico`, model and WASM files) with validators, ranges and sidecars (see Static assets). `{ cacheControl }` sets their `Cache-Control` (default `public, max-age=0, must-revalidate`: those files are not content-hashed). `false` restores prefix-only behaviour. |
+| `loadRequestHandler` | `function`                                 | lazy import  | Injectable seam; defaults to importing `react-router` plus the build.                                                                                                                                                                                                                                                                                             |
 
 On Cloudflare Workers leave `assetsDir` unset — there is no `runtime.fs`, so the asset handler has
 nothing to read, and omitting it registers no route rather than throwing. The server build arrives
@@ -149,8 +149,48 @@ status. The kernel `errorHandler({ format: 'rfc9457' })` continues to govern ker
 responder terminals; the plugin does not rewrite a route boundary's HTML into Problem Details.
 
 For document navigation, throw `redirect('/login')` when the user is anonymous or
-`data(..., { status: 403 })` when the page is forbidden. A fetch caller that requires the API error
-shape should call the corresponding kernel API route.
+`data(..., { status: 403 })` when the page is forbidden.
+
+### `serviceCall` and `pageAction` — a service refusal keeps its status
+
+React Router answers any error thrown from a loader or an action with 500, except a thrown
+`Response`. A module service refuses with a 4xx `HttpError` (`notFound`, `conflict`, …) or another
+error carrying a 4xx status hint, and two helpers keep that refusal a refusal:
+
+```ts
+import { redirect } from 'react-router';
+import { getService, pageAction, serviceCall, type RouterLoadContext } from '@setu-ts/react-router-plugin';
+import { ORDERS } from '~kernel/modules/orders/orders.token.ts';
+
+export async function loader({ request, context }: { request: Request; context: RouterLoadContext }) {
+  // A refusal is thrown as an RFC 9457 Problem Details Response with its status.
+  return { orders: await serviceCall(request, () => getService(context, ORDERS).list()) };
+}
+
+export async function action({ request, context }: { request: Request; context: RouterLoadContext }) {
+  const form = await request.formData();
+  const orders = getService(context, ORDERS);
+  const input = orders.parse({ name: form.get('name') });
+  if (typeof input === 'string') return { error: input };
+  // A refusal comes back to the form as { ok: false, error, status }.
+  const result = await pageAction('create', () => orders.create(input));
+  return result.ok ? redirect('/orders', 303) : { error: result.error };
+}
+```
+
+`serviceCall(request, work)` throws the refusal as `application/problem+json` with `type`, `title`,
+`status`, `detail` and `instance`, and `cache-control: private, no-store`. A resource route returns
+it as is; a page's error boundary receives it as a route error response with that status (its `data`
+is the JSON text, since React Router parses only `application/json`). React Router does not pass a
+thrown `Response` to the server entry's `handleError`, so a refusal is not logged as a fault.
+`pageAction(intent, work)` returns `{ ok: true, intent, value }` or, for a refusal,
+`{ ok: false, intent, error, status }` with the refusal's caller-safe detail. Any other error, a 5xx
+included, is rethrown by both.
+
+A route module with no default component is a resource route: its loader or action returns any
+`Response`, so files, images, PDFs and streams are served from one without a kernel `/api` route.
+[Pages that write through actions](https://github.com/setu-ts/setu-ts/blob/main/docs/pages.md)
+covers forms, uploads, downloads, streams, sign-out and testing.
 
 ## Protecting page actions
 
@@ -193,6 +233,17 @@ export const frontend = ReactRouterPlugin({
   action; page views are not affected. `'all'`, the default, runs it on every request that reaches
   the route. There is no loader-only setting: a mutation document request runs the action and then
   the loaders, so a guard on loader data needs `'all'`.
+- **`intent` names the action intents the policy guards (0.14.0).** When set, the policy runs only
+  on action requests whose body names one of the listed intents — read from a
+  `application/x-www-form-urlencoded` or `multipart/form-data` body through the runtime's own
+  `FormData` parser over `bytes()` (the one the action uses), or an `application/json` object body
+  through the memoized `json()`, the top-level `intent` property, within the runtime's body bound —
+  fail-safe on a missing, garbled or unreadable field, and on a `Content-Type` that lists several
+  media types (a guard is never skipped by omitting or garbling the field; it is skipped only when a
+  read body names a different intent), and `on` must be `'action'` or unset. An action request with
+  no `intent` field at all runs the policy and logs one `warn` per policy route id, naming that
+  policy, which catches a forgotten `name="intent"` in development. A route with no intent policy
+  reads no body. An app with a hand-written intent check in its middleware keeps it.
 - **Same semantics as kernel route middleware.** Policies run after the global pipeline, in the
   kernel, with the page render as the terminal: a policy that answers without calling `next()` ends
   the request (the action never runs), and the client receives that policy's own response (the
@@ -205,12 +256,13 @@ export const frontend = ReactRouterPlugin({
   `ctx.request.formData()`; the action still receives the same body.
 - **Refused at startup:** an id naming no route in the build (the message lists known ids), an empty
   `middleware` array or a non-function entry in it, an `on` value other than `'action'` or `'all'`,
-  or a custom `loadRequestHandler` that returns no `pageRoutes`, a build without a `routes`
-  manifest, and a build with React Router's `future.unstable_routePatternMatching`, which ranks
-  routes differently from `matchRoutes`. In development, a rebuild that drops a page holding a
-  policy makes every request a policy applies to answer `500` (the server log names the missing id)
-  until the policy is removed or the page restored, rather than silently leaving the page unguarded.
-  A `requirePolicy` naming an unregistered policy is refused by `AuthPlugin` as it is on any route.
+  an `on: 'all'` policy carrying an `intent` list, or an empty `intent` list, or a custom
+  `loadRequestHandler` that returns no `pageRoutes`, a build without a `routes` manifest, and a
+  build with React Router's `future.unstable_routePatternMatching`, which ranks routes differently
+  from `matchRoutes`. In development, a rebuild that drops a page holding a policy makes every
+  request a policy applies to answer `500` (the server log names the missing id) until the policy is
+  removed or the page restored, rather than silently leaving the page unguarded. A `requirePolicy`
+  naming an unregistered policy is refused by `AuthPlugin` as it is on any route.
 - **Public files** (`/robots.txt`) are served before policies run, as before.
 - **Cost.** With no `pagePolicies`, nothing changes. With them, a request whose method no policy
   applies to (a page view, with only `on: 'action'` policies) skips matching, and one that cannot
@@ -227,18 +279,109 @@ export const frontend = ReactRouterPlugin({
 The catch-all is mounted on all seven verbs at `joinWildcard(basename)`. `flatRoutes` and file-based
 routing work transparently — they are resolved by the compiled build, not by this plugin.
 
-Responses stream through `IResponse.stream()`; GET and HEAD request bodies are omitted.
+Responses stream through `IResponse.stream()`; GET and HEAD request bodies are omitted. A client
+disconnect settles at once: React's `cancel()` is synchronous and aborts render work without
+waiting, and loaders receive the request signal through the bridge, so no wrapper is needed.
 
 ## Static assets
 
-Assets are served over `runtime.fs?.readFile` with **symlink-safe containment** via the optional
-`IFileSystem.realPath`. Where a runtime does not implement `realPath`, containment degrades to
+Hashed assets under `assetUrlPrefix` and public files at the client-build root are served through
+`sendStaticFile` from `@setu-ts/common`, the responder `static-plugin` uses:
+
+- `ETag` and `Last-Modified`, and a 304 to a matching `If-None-Match` or `If-Modified-Since`, so a
+  revisit does not download a large model or WASM file again;
+- a single `Range` (206, or 416 when unsatisfiable) on `GET`;
+- a `.br` or `.gz` file beside the original, chosen from `Accept-Encoding`, with
+  `Vary: Accept-Encoding`;
+- a stream instead of a buffer above 1 MiB, and no body for `HEAD`.
+
+Hashed assets are `public, max-age=31536000, immutable`. Public files are
+`public, max-age=0, must-revalidate` unless `publicFiles.cacheControl` says otherwise. A long
+`max-age` suits public files whose names change with their content:
+
+```typescript
+import { ReactRouterPlugin } from '@setu-ts/react-router-plugin';
+
+export const pages = ReactRouterPlugin({
+  serverBuildPath: new URL('./build/server/index.js', import.meta.url).href,
+  assetsDir: './build/client/assets',
+  publicFiles: {
+    cacheControl: (path) =>
+      path.startsWith('/models/') ? 'public, max-age=31536000, immutable' : 'no-cache',
+  },
+});
+```
+
+Writing the `.br`/`.gz` files is the build's job; a Vite compression plugin or a short script over
+`node:zlib` after `react-router build` produces them.
+
+Reads use **symlink-safe containment** via the optional `IFileSystem.realPath`, for the file and for
+a negotiated sidecar alike. Where a runtime does not implement `realPath`, containment degrades to
 lexical `..` checking.
+
+**Conditional requests (0.14.0).** Hashed assets and public files are served through
+`sendStaticFile`: the file is stat'ed once, after containment. With an `mtime`, the response carries
+a strong `"size-mtimeMs"` `ETag` and `Last-Modified` and answers `304` (`Cache-Control`, `ETag`,
+`Last-Modified`, no body) when the request's `If-None-Match` or `If-Modified-Since` matches:
+If-None-Match first (RFC 9110 §13.1.3), weak comparison, and If-Modified-Since at whole-second
+precision, honoured only as an HTTP-date (RFC 9110 §5.6.7) and ignored otherwise, an ISO 8601 date
+included. Without an `mtime` no validator is sent, and only `If-None-Match: *` is answered `304`.
+The helpers are `@setu-ts/common`'s `computeETag`, `shouldReturn304` and `formatHttpDate`, so
+`@setu-ts/static-plugin` answers the same way. The validators come from the stat, not the content:
+replace a build folder atomically, or give files content-hashed names, rather than rewriting a file
+in place while it is served. Hashed assets keep `immutable`. `HEAD` on a public file (for example
+`HEAD /robots.txt`) answers the file's headers with no body instead of rendering the page: the
+catch-all registers `HEAD` with the public-file stage, and the kernel strips the body.
+
+## Content Security Policy nonce
+
+When `@setu-ts/http-security-plugin` sends a CSP with `nonce: true`, the load context carries the
+request's nonce under `cspNonceContext` (`null` without one). `handleRequest` in `entry.server.tsx`
+receives the load context as its fifth argument; turn it into props:
+
+```typescript
+import { cspNonceContext, type RouterContextKey } from '@setu-ts/react-router-plugin';
+
+/** The nonce props for `<ServerRouter>` and `renderToReadableStream`, empty without a CSP nonce. */
+export function nonceProps(loadContext: { get<T>(key: RouterContextKey<T>): T }): {
+  nonce?: string;
+} {
+  const nonce = loadContext.get(cspNonceContext);
+  return nonce === null ? {} : { nonce };
+}
+```
+
+Spread them on `<ServerRouter context={routerContext} url={request.url} {...props} />` and into
+`renderToReadableStream(element, { ...props, signal: request.signal })`; `ServerRouter` hands the
+nonce to `<Scripts>`, `<Links>` and `<ScrollRestoration>`. A spread rather than `nonce={nonce}`
+keeps the prop out when there is no nonce, which `exactOptionalPropertyTypes` requires.
+
+An inline script of your own (a theme script in `root.tsx`) needs the nonce too; the full-stack
+template passes it through a React context. Reading `cspNonceContext` marks the response
+`Cache-Control: private, no-store`, so a page carrying the nonce is never shared: with a nonce CSP,
+every page the server entry renders is private, whatever its route's `headers` export says. A
+resource route or `.data` request that never reads the key keeps its own `Cache-Control`. A first
+read of the key after React Router has returned its response gets `null` unless the nonce was
+already read for that request, because its headers are fixed by then; the generated entry reads it
+while rendering.
 
 ## Health
 
 Registers a `react-router` health indicator. There is no `onClose` — the request handler is
 stateless.
+
+## Caching pages
+
+`@setu-ts/session-plugin` marks a page tied to one visitor `Cache-Control: private, no-store` with
+`Vary: Cookie` (a signed-in visitor's page, a page carrying a CSRF token); see its
+[Caching](https://github.com/setu-ts/setu-ts/blob/main/packages/session-plugin/README.md#caching)
+section. A route's `headers` export that sets `Cache-Control` replaces that value rather than adding
+a second one, and the session plugin keeps an explicit shared-cacheable directive set by the route,
+except on a response that sets the session cookie; one set by a middleware outside the session
+middleware before it runs is replaced by `private, no-store` for a signed-in visitor. Every other
+header from the route is appended. Under a nonce CSP, a page whose server entry reads
+`cspNonceContext` (the generated entry does, for every page) is `private, no-store` whatever its
+route's `headers` export says (see Content Security Policy nonce above).
 
 ## HTML forms and Referrer-Policy
 
@@ -271,11 +414,14 @@ application's choice.
 | `createStaticAssetHandler`        | function  |
 | `getService`                      | function  |
 | `loadRequestHandler`              | function  |
+| `pageAction`                      | function  |
 | `ReactRouterPlugin`               | function  |
+| `serviceCall`                     | function  |
 | `viteDevExternals`                | function  |
 | `ServiceResolverUnavailableError` | class     |
 | `SsrService`                      | class     |
 | `CAPABILITIES`                    | const     |
+| `cspNonceContext`                 | const     |
 | `serviceResolverContext`          | const     |
 | `servicesContext`                 | const     |
 | `userContext`                     | const     |
@@ -283,6 +429,7 @@ application's choice.
 | `IFileSystem`                     | interface |
 | `IRequestContext`                 | interface |
 | `ISsrService`                     | interface |
+| `ReactRouterPublicFilesOptions`   | interface |
 | `RouterContextKey`                | interface |
 | `RouterLoadContext`               | interface |
 | `ServiceResolver`                 | interface |
@@ -292,6 +439,7 @@ application's choice.
 | `ViteDevExternalsPlugin`          | interface |
 | `ViteHookContext`                 | interface |
 | `ViteResolvedEnvironments`        | interface |
+| `PageActionResult`                | type      |
 | `PagePolicy`                      | type      |
 | `PageRouteSource`                 | type      |
 | `PopulateLoadContext`             | type      |

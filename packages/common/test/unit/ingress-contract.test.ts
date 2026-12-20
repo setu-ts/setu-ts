@@ -60,9 +60,11 @@ const keySetPinned: Equals<
   'kind' | 'name' | 'payload' | 'attempt' | 'headers' | 'consumer'
 > = true;
 
-// Compile-time: the kind union is pinned to exactly the four ingress paths.
-const kindUnionPinned: Equals<IngressKind, 'queue' | 'scheduler' | 'messaging' | 'websocket'> =
-  true;
+// Compile-time: the kind union is pinned to exactly the five ingress paths.
+const kindUnionPinned: Equals<
+  IngressKind,
+  'queue' | 'scheduler' | 'messaging' | 'messaging-batch' | 'websocket'
+> = true;
 
 // Compile-time: under `exactOptionalPropertyTypes` a type whose `attempt` is
 // REQUIRED and admits `undefined` is NOT assignable to the envelope's optional
@@ -95,6 +97,8 @@ function kindLabel(kind: IngressKind): string {
       return 'scheduler';
     case 'messaging':
       return 'messaging';
+    case 'messaging-batch':
+      return 'messaging-batch';
     case 'websocket':
       return 'websocket';
   }
@@ -175,6 +179,7 @@ describe('IngressKind (M86 §3.3)', () => {
     expect(kindLabel('queue')).toBe('queue');
     expect(kindLabel('scheduler')).toBe('scheduler');
     expect(kindLabel('messaging')).toBe('messaging');
+    expect(kindLabel('messaging-batch')).toBe('messaging-batch');
     expect(kindLabel('websocket')).toBe('websocket');
   });
 });

@@ -16,6 +16,7 @@ import { MessagingPlugin } from '@setu-ts/messaging-plugin';
 import { QueuePlugin } from '@setu-ts/queue-plugin';
 import { ResiliencePlugin } from '@setu-ts/resilience-plugin';
 import { TelemetryPlugin } from '@setu-ts/telemetry-plugin';
+import type { TelemetryPluginOptions } from '@setu-ts/telemetry-plugin';
 import { CqrsPlugin } from '@setu-ts/cqrs-plugin';
 import { EventsPlugin } from '@setu-ts/events-plugin';
 import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';
@@ -28,13 +29,53 @@ import { CUSTOM_METRICS } from './src/metrics/index.ts';
 import { COMMAND_HANDLERS, QUERY_HANDLERS } from './src/cqrs/index.ts';
 import { EVENT_HANDLERS } from './src/events/index.ts';
 import { QUEUE_PROCESSORS } from './src/jobs/index.ts';
-import { SERVICE_ENDPOINTS } from './src/discovery/services.ts';
+import { discoveryOptions } from './src/discovery/services.ts';
 import {
   messagingOptions,
   queueOptions,
   runtimeOptions,
   transportPlugins,
 } from './src/transport/index.ts';
+import { stampCaller } from './src/clients/caller.interceptor.ts';
+
+/**
+ * The telemetry options this process's environment chooses:
+ *
+ * - `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` names a collector: OTLP to it, so a
+ *   deployed pod ships its spans instead of printing them.
+ * - No endpoint outside production (`start:dev`, the workspace dev runner, the
+ *   tests): the console exporter, whose every finished span prints to stdout.
+ * - No endpoint in production (`npm start` defaults `NODE_ENV` to production,
+ *   the images set it): no exporter — noop mode, so the pod logs pure JSON.
+ *
+ * Both exporter arms carry the same sampling and baggage, so a caller carries
+ * its sampling decision and its allowed keys across the call. The production
+ * arm without an endpoint is noop mode: no span is sampled and no baggage
+ * crosses.
+ *
+ * @returns The options for this member's `TelemetryPlugin`
+ */
+export function telemetryOptions(): TelemetryPluginOptions {
+  const endpoint = process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT;
+  if (endpoint) {
+    return {
+      serviceName: 'orders',
+      exporter: 'otlp',
+      endpoint,
+      sampling: { type: 'traceidratio', ratio: 1 },
+      baggage: { keys: ['region'] },
+    };
+  }
+  if (process.env.NODE_ENV !== 'production') {
+    return {
+      serviceName: 'orders',
+      exporter: 'console',
+      sampling: { type: 'traceidratio', ratio: 1 },
+      baggage: { keys: ['region'] },
+    };
+  }
+  return {};
+}
 
 /**
  * Builds the application.
@@ -69,16 +110,26 @@ export function createApp(
       ValidationPlugin({ errorFormat: 'rfc9457' }),
       HttpSecurityPlugin({ requestSize: { maxBodySize: 1_048_576 } }),
       HealthPlugin({ indicators: [...HEALTH_INDICATORS] }),
-      MetricsPlugin({ customMetrics: [...CUSTOM_METRICS] }),
+      MetricsPlugin({ customMetrics: [...CUSTOM_METRICS], exemplars: true }),
       OpenApiPlugin({ errorSchema: 'rfc9457' }),
       MessagingPlugin(messagingOptions()),
       QueuePlugin({ processors: [...QUEUE_PROCESSORS], ...queueOptions() }),
       ResiliencePlugin(),
-      TelemetryPlugin(),
+      // telemetryOptions() chooses the exporter from the environment: OTLP to
+      // `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, the console exporter outside
+      // production — where every finished span prints to stdout — and none in
+      // production without an endpoint. Every exporter arm runs the real
+      // OpenTelemetry provider. Baggage is opt-in: only `region` is accepted,
+      // kept and propagated. The ratio applies to ROOT spans; a remote parent
+      // keeps its own decision, so an unsampled caller produces an unsampled
+      // request here.
+      TelemetryPlugin(telemetryOptions()),
       CqrsPlugin({ commandHandlers: COMMAND_HANDLERS, queryHandlers: QUERY_HANDLERS }),
       EventsPlugin({ handlers: EVENT_HANDLERS }),
-      ServiceDiscoveryPlugin({ provider: 'static', services: SERVICE_ENDPOINTS }),
-      ...transportPlugins(),
+      ServiceDiscoveryPlugin(discoveryOptions()),
+      // Per-client gRPC options live here, not in the CLI-owned transport
+      // module, so `setu sync` never drops them.
+      ...transportPlugins({ grpc: { clients: { billing: { interceptors: [stampCaller] } } } }),
       ...GENERATED_PLUGINS,
       ...(devtool?.plugins ?? []),
     ],

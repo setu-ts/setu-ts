@@ -66,10 +66,14 @@ async function markerPresent(fs: IFileSystem, path: string): Promise<boolean> {
     return true;
   } catch (cause) {
     if (isMissingPath(cause)) return false;
-    throw new RuntimeMarkerUnreadableError(
+    const failure = new RuntimeMarkerUnreadableError(
       path,
       cause instanceof Error ? cause.message : String(cause),
     );
+    // The original errno rides along, so the refusal can print its code in the
+    // same `<path> (<code>)` shape as every other inspection refusal.
+    failure.cause = cause;
+    throw failure;
   }
 }
 

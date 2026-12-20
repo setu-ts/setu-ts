@@ -27,7 +27,12 @@ import {
 } from '@setu-ts/common';
 import type { TracerProvider } from '@opentelemetry/api';
 import type { RedactionPolicy } from '@setu-ts/common';
-import type { SamplingConfig, TelemetryPluginOptions, TracerHost } from '../interfaces/index.ts';
+import type {
+  SamplingConfig,
+  BaggageConfig,
+  TelemetryPluginOptions,
+  TracerHost,
+} from '../interfaces/index.ts';
 import { NoopTelemetryService, TelemetryService } from '../services/telemetry-service.ts';
 import { telemetryMiddleware } from '../middleware/telemetry-middleware.ts';
 import { contextToTraceparent, extractContextFromHeaders } from '@setu-ts/common';
@@ -66,6 +71,9 @@ const TRACE_INSTRUMENTATION_ORDER: readonly TraceInstrumentationKind[] = [
   'redis',
   'amqplib',
   'kafkajs',
+  'pg',
+  'mysql2',
+  'mongodb',
 ];
 
 /**
@@ -188,6 +196,12 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
   const middlewareEnabled = options.middleware !== false;
   const queryParameters = options.queryParameters ?? 'omit';
   const redaction = resolveRedaction(options.redaction);
+  // The baggage allowlist is compiled ONCE at construction, so a broken
+  // option refuses before any application exists. The SAME compiled filter
+  // goes to the HTTP middleware and to the telemetry service, so inbound and
+  // every consumer hop read one gate. Absent is the default and means no
+  // baggage processing at all.
+  const baggage = compileBaggageConfig(options.baggage);
   // M98g — the trace-observation policy is compiled ONCE at construction, so
   // an invalid option refuses before any application exists.
   const tracePolicy =
@@ -256,7 +270,10 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
               : undefined,
           );
         }
-        service = new TelemetryService(tracerHost);
+        // The one compiled filter, owned by the service: a host from the
+        // application's factory cannot see the plugin's options, and the
+        // consumer hops must not depend on which host was built.
+        service = new TelemetryService(tracerHost, baggage?.allowlist);
 
         if (options.registerGlobal && tracerHost.otelProvider) {
           let api: typeof import('@opentelemetry/api');
@@ -336,6 +353,12 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
             'Telemetry query-parameter redaction requested without a policy; omitting query strings',
           );
         }
+        const copyBaggageToSpans = baggage?.copyToSpans === true;
+        if (copyBaggageToSpans && redaction === undefined) {
+          ctx.logger?.warn(
+            'Telemetry baggage copyToSpans requested without a redaction policy; baggage values will not be added to spans',
+          );
+        }
         // Pass tracerHost to middleware for context extraction/injection (C1/C2/R2).
         // In noop mode, create a minimal TracerHost that still supports extractContext/injectContext.
         const host = tracerHost ?? createNoopTracerHost();
@@ -344,6 +367,8 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
           host,
           queryParameters,
           redaction,
+          baggage?.allowlist,
+          copyBaggageToSpans && redaction !== undefined,
         );
         ctx.middleware.add(middleware, {
           priority: MIDDLEWARE_PRIORITY.TELEMETRY,
@@ -362,6 +387,42 @@ function resolveRedaction(
     : 'redactRecord' in redaction
       ? redaction
       : createRedactionService(redaction);
+}
+
+/** The compiled baggage configuration the middleware receives. @internal */
+interface CompiledBaggage {
+  /** The allowlist predicate; answers for every inbound key. */
+  readonly allowlist: (key: string) => boolean;
+  /** Whether accepted entries are also copied to the request span. */
+  readonly copyToSpans: boolean;
+}
+
+/**
+ * Compiles the baggage option. `keys` accepts a string list or a
+ * predicate; a list compiles to a set-membership check and an empty list
+ * allows nothing — the default stays closed.
+ *
+ * @param config - The configured baggage options, or `undefined` (default)
+ * @returns The compiled configuration, or `undefined` when baggage is off
+ * @throws {Error} When the option names no allowlist
+ * @internal
+ */
+function compileBaggageConfig(config: BaggageConfig | undefined): CompiledBaggage | undefined {
+  if (config === undefined) return undefined;
+  const keys = config.keys;
+  // A JavaScript caller can omit the required `keys`: refused here rather
+  // than silently allowing nothing.
+  if (typeof keys !== 'function' && !Array.isArray(keys)) {
+    throw new Error("TelemetryPlugin: 'baggage.keys' must be a string list or a predicate");
+  }
+  const allowlist =
+    typeof keys === 'function'
+      ? keys
+      : (() => {
+          const allowed = new Set(keys);
+          return (key: string): boolean => allowed.has(key);
+        })();
+  return { allowlist, copyToSpans: config.copyToSpans === true };
 }
 
 /**
@@ -410,4 +471,4 @@ export { telemetryMiddleware } from '../middleware/telemetry-middleware.ts';
 export { NoopTelemetryService } from '../services/telemetry-service.ts';
 export type { TracerHost } from '../interfaces/index.ts';
 export type { SpanExporterKind, TelemetryPluginOptions } from '../interfaces/index.ts';
-export { TELEMETRY_SPAN_KEY } from '../interfaces/index.ts';
+export { TELEMETRY_BAGGAGE_STATE_KEY, TELEMETRY_SPAN_KEY } from '../interfaces/index.ts';

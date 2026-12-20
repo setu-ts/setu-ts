@@ -1,6 +1,7 @@
 /** Frozen script coverage inventory from before the M111e2 runner retirement. */
 export const SCRIPT_TARGETS: readonly string[] = [
   'scripts/generate-example-manifest.ts',
+  'scripts/generate-finding-catalog.ts',
   'scripts/script-targets.ts',
   'scripts/set-jsr-metadata.ts',
   'scripts/jsr-sunset.ts',
@@ -18,6 +19,7 @@ export const SCRIPT_TARGETS: readonly string[] = [
   'scripts/version-sweep.ts',
   'scripts/check-since-tags.ts',
   'scripts/check-changelog-coverage.ts',
+  'scripts/check-third-party-code.ts',
   'scripts/changelog-prs.ts',
   'scripts/node-manifests.ts',
   'scripts/node-build-gate.ts',

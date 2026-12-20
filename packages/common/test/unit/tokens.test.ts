@@ -73,3 +73,22 @@ describe('CAPABILITIES — M98i cache diagnostics', () => {
     expect(CAPABILITIES.CACHE_DIAGNOSTICS).toBe('cache-diagnostics');
   });
 });
+
+describe('CAPABILITIES — mail events and the notification inbox', () => {
+  it('exposes both tokens in kebab-case', () => {
+    expect(CAPABILITIES.MAIL_EVENTS).toBe('mail-events');
+    expect(CAPABILITIES.NOTIFICATION_INBOX).toBe('notification-inbox');
+  });
+});
+
+describe('CAPABILITIES — data-change hooks', () => {
+  it('exposes the data-changes token in kebab-case', () => {
+    expect(CAPABILITIES.DATA_CHANGES).toBe('data-changes');
+  });
+});
+
+describe('CAPABILITIES — transaction scope', () => {
+  it('exposes the transaction-scope token in kebab-case', () => {
+    expect(CAPABILITIES.TRANSACTION_SCOPE).toBe('transaction-scope');
+  });
+});

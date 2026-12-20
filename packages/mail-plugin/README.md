@@ -1,6 +1,7 @@
 # @setu-ts/mail-plugin
 
-Transactional email. Registers an `IMailer` under `CAPABILITIES.MAIL` (`'mail'`).
+Transactional email. Registers `IMailer` under `CAPABILITIES.MAIL` and `IMailEventSource` under
+`CAPABILITIES.MAIL_EVENTS`.
 
 Four providers ship: `LogProvider` (zero-dependency default), `SmtpProvider` (over `nodemailer`),
 `SesProvider` (AWS SESv2), and `SendGridProvider` (SendGrid v3 HTTP API over `fetch`, so it is
@@ -81,19 +82,80 @@ await mailer.send({
 - `contentId`: 1–255 characters, each a letter, a digit or one of ``!#$%&'*+/=?^_`{|}~.@-``, so no
   angle brackets, whitespace, quotes or non-ASCII.
 
+An array-valued `to`, `cc`, `bcc` or `attachments` with a missing entry (a sparse array) is refused
+with `TypeError: Mail <field> must be a list without holes` before any attachment is checked or the
+provider runs. A `to` that is neither a string nor an array is refused with
+`TypeError: Mail to must be a string or a list`, and a `cc` or `bcc` that is present but not an
+array with `TypeError: Mail <field> must be a list`. An entry of `to`, `cc` or `bcc` that is not a
+string (a `String` object, a nested array, a number) is refused with
+`TypeError: Mail <field> entries must be strings`. A `from` that is not a string once the default
+sender is applied is refused with `TypeError: Mail from must be a string`, and a `subject` that is
+present but not a string with `TypeError: Mail subject must be a string`. No refusal echoes the
+value. Each list is read once, after the interceptors run, into a frozen copy, each attachment's
+fields are read once too, and the `from` that was checked is the one sent. The provider message is
+built from those reads. The `sending`, `sent` and provider-failure `failed` events carry one
+envelope built from the provider message, so a list or an attachment's fields changed afterwards
+change neither, and a provider failure reports the envelope `sending` carried. Attachment bytes
+(`Uint8Array` content) are passed through, not copied, so the envelope's `size` is their length when
+the message is sent. A list with fewer entries than its `length` is refused before any entry is
+copied.
+
 SMTP, SES and SendGrid send the attachments; `LogProvider` logs each one's filename, type and size,
 never the bytes. There is no framework size limit: the provider refuses an oversized message (SES at
 40 MB, SendGrid at 30 MB, SMTP at the server's own limit). SES needs an `@aws-sdk/client-sesv2`
 release whose `SendEmailCommand` accepts `Content.Simple.Attachments`.
 
+## Bounds, endpoints and faults
+
+- `ses` and `sendgrid` bound each send, and the readiness probe, with `options.requestTimeoutMs`
+  (default `15000`, `0` disables). That is the provider's own bound; the mail health indicator also
+  gives each probe 2 s (cached 5 s) and reads a slower answer as unreachable, whatever
+  `requestTimeoutMs` says. A send that does not settle in time rejects with
+  `BackendOutcomeUnknownError` (`504`): the message may have gone out, so retry with care. A refused
+  connection rejects with `BackendUnavailableError` (`503`), unless the SES client had already
+  retried (`$metadata.attempts` above 1): an earlier attempt may have delivered, so that is a `504`.
+- `ses` takes `options.endpoint` (a private endpoint, or a local stand-in); without it the SDK
+  addresses AWS. Its readiness probe is SES v2 `GetAccount` and reads reachable when SES answers
+  below `500`.
+- A SendGrid refusal's message carries SendGrid's own first error text after the status, for the
+  log; the response stays a masked `500`.
+- `smtp` takes `connectionTimeoutMs`, `greetingTimeoutMs` and `socketTimeoutMs`, passed to
+  nodemailer only when set; each must be a whole number of milliseconds from `1` to `2147483647`
+  (`0` and anything else outside that throw `RangeError` at construction). nodemailer caches a
+  host's DNS answer for 5 minutes, so a server that moves to a new address stays unreachable until
+  then; `dnsTtlMs` makes the provider resolve the host through the runtime's DNS at most that often
+  and connect to the address found, still verifying the host as the TLS server name. A non-finite or
+  negative value throws `RangeError`; it is refused without `host`, with an injected `transport` and
+  on a runtime without DNS. An IP-literal `host` needs no lookup and is connected to as given. A
+  name that resolves to several addresses keeps the whole list: a new transport starts on a random
+  one, and a send whose connection fails before any SMTP command (a refused or unreachable connect,
+  a connect that times out, a server that never greets) is sent again on the next address, each
+  address at most once and at most four in all; the last failure is the answer. A connection dropped
+  or stalled after that is never retried, since the server may have accepted the message. A send
+  that fails over can take about `connectionTimeoutMs` (or `greetingTimeoutMs`) times the addresses
+  tried, so set those timeouts with that in mind.
+
+SES v2 has no local stand-in the project's runs could use (LocalStack community answers `501`), so
+the `ses` arm was proved only against an in-test capture server: what it sends and where, not that
+SES accepts it. No live AWS or SendGrid account was used.
+
+SMTP DNS refreshes share one in-flight lookup per generation. Failed and empty lookups retain the
+last good transport for the TTL from the attempt (`dnsTtlMs: 0` retries each time, except while an
+earlier lookup that outlived its deadline is still running); with no transport yet, a failed or
+timed-out lookup lets nodemailer resolve the host itself. `connectionTimeoutMs` also bounds DNS
+refreshes (default 120000 ms). Disconnect wins an in-flight connect, and replaced transports close
+after active sends settle. Injected SES readiness probes are bounded by `requestTimeoutMs`, retain
+their boolean results and return false on failure or timeout.
+
 ## Options
 
-| Option      | Type                                     | Default | Description                                                                                                                                  |
-| ----------- | ---------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provider`  | `'log' \| 'smtp' \| 'ses' \| 'sendgrid'` | `'log'` | Backend.                                                                                                                                     |
-| `options`   | `MailProviderOptions`                    | —       | Provider-specific configuration.                                                                                                             |
-| `defaults`  | `{ from?: string }`                      | —       | Applied when a message omits the field.                                                                                                      |
-| `templates` | `Record<string, MailTemplate>`           | —       | Named bodies available to `sendTemplate`: `{{ variable }}` strings, or view components rendered through `CAPABILITIES.VIEW` (see Templates). |
+| Option         | Type                                     | Default | Description                                                                                                                                  |
+| -------------- | ---------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provider`     | `'log' \| 'smtp' \| 'ses' \| 'sendgrid'` | `'log'` | Backend.                                                                                                                                     |
+| `options`      | `MailProviderOptions`                    | —       | Provider-specific configuration.                                                                                                             |
+| `defaults`     | `{ from?: string }`                      | —       | Applied when a message omits the field.                                                                                                      |
+| `templates`    | `Record<string, MailTemplate>`           | —       | Named bodies available to `sendTemplate`: `{{ variable }}` strings, or view components rendered through `CAPABILITIES.VIEW` (see Templates). |
+| `interceptors` | `readonly MailInterceptor[]`             | —       | App-owned hooks run in order before a send; each returns the message or `false` to cancel (see below).                                       |
 
 `LogProvider.messages` retains the most recent 1,000 outgoing messages in send order, attachment
 bytes included (its log line never carries them), so keep it to development and tests. The optional
@@ -175,6 +237,65 @@ props, render by hand — `engine.render(WelcomeHtml, props)` on the engine reso
 
 `TemplateEngine.render` is asynchronous for both arms, because a view component's render may be.
 
+## Interceptors and mail events
+
+`MailPluginOptions.interceptors` are app-owned hooks that run in array order before a send — after
+template rendering and before the plugin's own resolution and attachment validation, so validation
+applies to the final message. Each receives the previous one's output; `send` and `sendTemplate`
+share the path.
+
+```typescript
+import { MailPlugin } from '@setu-ts/mail-plugin';
+import type { MailInterceptor } from '@setu-ts/common';
+
+// Append a footer to every outgoing message…
+const tagInternal: MailInterceptor = (message) => ({
+  ...message,
+  text: `${message.text ?? ''}\n— sent by the orders service`,
+});
+
+// …and cancel a send to a do-not-mail address.
+const suppressBounced: MailInterceptor = (message) => {
+  const recipients = typeof message.to === 'string' ? [message.to] : message.to;
+  return recipients.includes('bounced@example.com') ? false : message;
+};
+
+MailPlugin({ provider: 'log', interceptors: [tagInternal, suppressBounced] });
+```
+
+An interceptor returning `false` cancels the send — `send` resolves without sending and a
+`cancelled` event fires. A throwing or rejecting interceptor fails the send. A return that is
+neither a message nor `false` is refused with
+`TypeError: mail interceptor #N must return a message or false` (1-based position), failing the send
+the same way a throw does. A non-array `interceptors` value, or a non-function element, throws when
+`MailPlugin(...)` is called.
+
+The plugin also emits every send's lifecycle through `CAPABILITIES.MAIL_EVENTS`: `sending` (after
+the interceptors, before the provider), `sent`, `failed` (carrying the error's `name` only) and
+`cancelled`. A template render error emits `failed` before the call rejects. An event carries only
+the envelope — addresses, subject, and attachment names with their byte sizes — never the body or
+attachment bytes; `bcc` is included, so every listener sees it. The event and its envelope are
+immutable. A recipient or attachment list longer than 1000 entries keeps its first 1000 in the
+envelope, and `envelope.truncated` counts the entries left out of each cut list (`{ to: 1 }` for a
+send to 1001 recipients); it is absent when no list was cut. The message still goes to every entry.
+
+```typescript
+import { CAPABILITIES, type IMailEventSource } from '@setu-ts/common';
+
+const events = ctx.services.get<IMailEventSource>(CAPABILITIES.MAIL_EVENTS);
+const stop = events.subscribe((event) => {
+  if (event.type === 'failed') logger.warn('mail failed', { error: event.error });
+});
+```
+
+The plugin's event source delivers events in emission order and awaits each listener for up to 5000
+ms per call. A listener that times out logs a warning and is skipped until its call settles. A
+rejecting listener logs a warning and delivery continues. The source drops new events while 1000
+deliveries are pending. The unsubscribe function is idempotent. Stop drains the source on
+`onStopping` and again on `onShutdown`, after the kernel's request drain, so it also waits for
+events emitted by in-flight requests. A drain that reaches its 5 s bound abandons the remaining
+deliveries with one `warn`.
+
 ## Health indicator
 
 Registered under the `mail` capability. Since M70c it reports two signals: the provider's lifecycle
@@ -233,6 +354,7 @@ that wants a mail outage to drain its replicas restores the previous behaviour w
 | `SesProviderOptions`      | interface |
 | `SesSdkModule`            | interface |
 | `SmtpProviderOptions`     | interface |
+| `SmtpRuntime`             | interface |
 | `IMailHttp`               | type      |
 | `MailProviderType`        | type      |
 | `MailTemplate`            | type      |

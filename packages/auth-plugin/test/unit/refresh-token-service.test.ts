@@ -36,6 +36,7 @@ function makeService(options?: {
     ? new MemoryAccessTokenRevocationStore(runtime)
     : undefined;
   const service = new RefreshTokenService({
+    resolvePrincipal: (stored) => stored,
     jwt,
     store,
     runtime,
@@ -387,6 +388,7 @@ describe('RefreshTokenService', () => {
       });
       const accessTokenRevocationStore = new MemoryAccessTokenRevocationStore(runtime);
       const service = new RefreshTokenService({
+        resolvePrincipal: (stored) => stored,
         jwt,
         store: new MemoryRefreshTokenStore(runtime),
         runtime,
@@ -436,6 +438,7 @@ describe('RefreshTokenService', () => {
       expect(
         () =>
           new RefreshTokenService({
+            resolvePrincipal: (stored) => stored,
             jwt,
             store: new MemoryRefreshTokenStore(runtime),
             runtime,
@@ -474,6 +477,7 @@ describe('RefreshTokenService', () => {
       });
       const accessTokenRevocationStore = new MemoryAccessTokenRevocationStore(runtime);
       const service = new RefreshTokenService({
+        resolvePrincipal: (stored) => stored,
         jwt,
         store: new MemoryRefreshTokenStore(runtime),
         runtime,

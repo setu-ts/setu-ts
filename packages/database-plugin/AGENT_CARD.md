@@ -1,13 +1,12 @@
 # @setu-ts/database-plugin — repositories and transactions
 
-**Add it:** `setu add database`; register `DatabasePlugin({ type: 'memory' })`, or set a starter's
-`database` option. Provides `CAPABILITIES.DATABASE` (`IDatabaseService`).
+**Add it:** `setu add database`; register `DatabasePlugin({ type: 'memory' })` or a starter's
+`database` option. Provides `CAPABILITIES.DATABASE`.
 
-## Create and read an entity from routes
+## Create an entity
 
 ```ts
-import { CAPABILITIES } from '@setu-ts/common';
-import type { IRouterApi } from '@setu-ts/common';
+import { CAPABILITIES, type IRouterApi } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
 
 type User = { id: string; email: string; active: boolean };
@@ -15,49 +14,49 @@ export function registerUserRoutes(router: IRouterApi): void {
   router.post('/users', {
     handler: async (ctx) => {
       const db = ctx.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
-      const users = db.getRepository<User>('User');
-      const user = await users.create({
-        id: (await ctx.request.json<User>()).id, email: 'ada@example.com', active: true,
+      const user = await db.getRepository<User>('User').create({
+        id: (await ctx.request.json<User>()).id, email: 'a@x.io', active: true,
       });
       return ctx.response.status(201).json(user);
-    },
-  });
-  router.get('/users/:id', {
-    handler: async (ctx) => {
-      const db = ctx.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
-      const user = await db.getRepository<User>('User').findById(ctx.params.id!);
-      return user ? ctx.response.json(user) : ctx.response.status(404).json({ error: 'missing' });
     },
   });
 }
 ```
 
-## Update within one transaction
+## Transactions
 
 ```ts
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
 
 const db = ctx.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
-await db.transaction(async (uow) => {
-  const users = uow.getRepository<{ id: string; active: boolean }>('User');
-  await users.update('user-1', { active: false });
-});
+await db.transaction((uow) =>
+  uow.getRepository<{ id: string; active: boolean }>('User').update('user-1', { active: false }),
+);
 ```
 
-## Behaviour the types do not show
+## Behaviour
 
-- The default adapter is memory and loses data when the process ends.
-- `findById` and `findOne` return `null` when absent.
-- Only unit-of-work repositories share its transaction; failure rolls back and rejects.
-- Unsupported transaction isolation levels reject rather than downgrading.
-- Raw `query` rejects on memory; `migrate` rejects on every current adapter.
-- Give a Drizzle `pg` Pool an `'error'` listener (README).
+- `findById`/`findOne` return `null` if absent.
+- Only unit-of-work repositories join the transaction. Nested `db.transaction` joins it too; an
+  inner throw marks it rollback-only. Watched outer writes open a transaction or throw
+  `OuterWriteInTransactionError` inside one. Ended units and unsupported isolation reject.
+- Subscribe to watched writes through `CAPABILITIES.DATA_CHANGES` (`IDataChangeSource` from
+  @setu-ts/common). Listener failure rolls back. `CAPABILITIES.TRANSACTION_SCOPE` exposes
+  settlement.
+- `query` rejects on memory; `migrate` everywhere.
+- `updateVersioned` and `deleteVersioned` reject a stale version with `VersionConflictError`.
+  Conditional writes in DynamoDB, Cosmos and Bigtable transactions can reject with
+  `SerializationConflictError`.
 
 ## Other options
 
-- `type` also selects `'prisma'`, `'drizzle'`, `'mongodb'`, `'dynamodb'`, `'cosmos'`, `'bigtable'`
-  or `'custom'`.
-- `name` selects a named database token; `readiness` configures migration readiness checks.
-- `createDatabaseTenantRegistry()` feeds multi-tenancy's `tenants` from rows.
-- `findAll` supports filtering and ordering; `findPage` supplies cursor pagination where supported.
+- `createDatabaseNotificationStore` backs a durable notification inbox.
+- Other types: prisma, drizzle, mongodb, dynamodb, cosmos, bigtable, custom.
+- Named instances suffix their capability tokens.
+- `createDatabaseTenantRegistry` feeds multi-tenancy.
+- `findPage` cursor-pages.
+- `encryption` encrypts fields; only `blindIndex` equality finds them; change events show
+  `'[encrypted]'`.
+- `stamps` stamps `createdAt`/`updatedAt` (+`*By` with `actor`) per listed entity; create overwrites
+  and update strips creation stamps.

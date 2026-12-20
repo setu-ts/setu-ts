@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { IRequestContext } from '@setu-ts/common';
-import { createPageRouteSelector } from '../../src/policies/page-route-matcher.ts';
+import {
+  createPageRouteSelector,
+  listsSeveralMediaTypes,
+} from '../../src/policies/page-route-matcher.ts';
 import type { PageRouteSource } from '../../src/interfaces/index.ts';
 
 function request(path: string): IRequestContext {
@@ -222,4 +225,73 @@ describe('page route selector matching', () => {
       ).toThrow('page policies require');
     },
   );
+
+  it('keys the match cache by method class and path only, so one request intent never decides another', async () => {
+    // Pathname-based (not tree-shaped): the prefilter ranks the reduced tree and
+    // the full ranking the nested full tree, so a shape-agnostic matcher keeps
+    // both calls answering identically.
+    const matcher = vi.fn<PageRouteSource['matchRoutes']>((_tree, pathname) => {
+      if (pathname === '/a') return [{ route: { id: 'a' } }];
+      if (pathname === '/b') return [{ route: { id: 'b' } }];
+      return null;
+    });
+    const build = {
+      routes: {
+        root: { id: 'root', path: '' },
+        a: { id: 'a', parentId: 'root', path: 'a' },
+        b: { id: 'b', parentId: 'root', path: 'b' },
+      },
+    };
+    const select = createPageRouteSelector(
+      { build: () => build, matchRoutes: matcher },
+      new Map<string, 'action'>([
+        ['a', 'action'],
+        ['b', 'action'],
+      ]),
+      build,
+      new Map<string, readonly string[]>([
+        ['a', ['invite']],
+        ['b', ['rename']],
+      ]),
+    );
+    const ctx = (intent: string | undefined): IRequestContext => {
+      const headers = new Headers();
+      headers.set('content-type', 'application/x-www-form-urlencoded');
+      const request: Record<string, unknown> = {
+        method: 'POST',
+        url: 'http://local/a',
+        headers,
+      };
+      // A form body is read with the runtime's own parser over `bytes()` (D18).
+      request.bytes = () =>
+        Promise.resolve(new TextEncoder().encode(intent === undefined ? '' : `intent=${intent}`));
+      return { request } as unknown as IRequestContext;
+    };
+    expect(await select(ctx('invite'))).toEqual(['a']);
+    expect(matcher).toHaveBeenCalledTimes(1);
+    // A second request with a different intent on the same path hits the cached
+    // match (keyed by method class + path only) but its own intent decides:
+    // 'a' only accepts 'invite', so 'rename' skips it. The matcher is still
+    // called once, proving the match is shared and the intent is not cached.
+    expect(await select(ctx('rename'))).toEqual([]);
+    expect(matcher).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('listsSeveralMediaTypes (D25)', () => {
+  const cases: readonly (readonly [string, boolean])[] = [
+    ['application/x-www-form-urlencoded', false],
+    ['multipart/form-data; boundary=X', false],
+    ['multipart/form-data; boundary="a,b"', false],
+    ['multipart/form-data; boundary="a\\",b"', false],
+    ['application/json;a=b, application/x-www-form-urlencoded', true],
+    ['application/x-www-form-urlencoded;a=b, multipart/form-data; boundary=X', true],
+    ['multipart/form-data; boundary="a,b", application/json', true],
+    ['text/plain; x="unterminated, still quoted', false],
+  ];
+  for (const [value, expected] of cases) {
+    it(`${JSON.stringify(value)} → ${expected}`, () => {
+      expect(listsSeveralMediaTypes(value)).toBe(expected);
+    });
+  }
 });

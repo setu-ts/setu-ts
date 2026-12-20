@@ -5,9 +5,10 @@ how to add the plugins most applications need.
 
 ## Prerequisites
 
-- **Deno 2.x**, **Node.js 22.23.4+, 24.22.1+ or 26.12.1+**, or **Bun 1.x** — the framework uses
-  `Promise.withResolvers`, which Node 22 was the first to ship, and those are the first releases of
-  each line carrying the Node.js security fixes of 2026-10-21; CI verifies Node 24
+- **Deno 2.x** (2.8+ for a project the `setu` CLI scaffolds or extends, which reads its environment
+  through Node's `process` global), **Node.js 22.23.4+, 24.22.1+ or 26.12.1+**, or **Bun 1.x** — the
+  framework uses `Promise.withResolvers`, which Node 22 was the first to ship, and those are the
+  first releases of each line carrying the Node.js security fixes of 2026-10-21; CI verifies Node 24
 - Basic familiarity with TypeScript
 
 ## Two ways to start
@@ -56,7 +57,7 @@ without the in-process Vite loop or hot module replacement.
 Production uses built output: Node runs `npm run build` then `npm start`; Bun runs `bun run build`
 then `bun run start`; Deno runs `deno task build` then `deno task start`. Workers ships with
 `npm run deploy`. See [React Router development](./react-router-dev.md#in-a-scaffolded-project) for
-the loop and [production builds](./cli.md#production-build-setu-build) for the service build.
+the loop and [production builds](./cli-build.md#production-build-setu-build) for the service build.
 
 ## Installation
 
@@ -261,9 +262,8 @@ ones.
 
 In a scaffolded project, `npx @setu-ts/cli add <name>` records the package in the manifest, adds its
 registration call to `setu.config.ts` (or, for a plugin the starter composes, prints the option to
-set), and prints the install command to run; see
-[Scaffolding and `setu add`](./cli.md#scaffolding-and-setu-add). The examples below show the
-registrations with their common options, as you write them by hand.
+set), and prints the install command to run; see [Adding packages](./cli-add.md). The examples below
+show the registrations with their common options, as you write them by hand.
 
 ### Logger Plugin
 
@@ -344,28 +344,68 @@ providers.
 
 ## Stopping Cleanly
 
-When a container runtime or `Ctrl+C` stops the process, it sends `SIGTERM`/`SIGINT`. Unless you
-catch the signal, the process dies immediately and `app.stop()` never runs — in-flight requests are
-cut and no plugin gets to disconnect. Add this to `main.ts` after `start()`:
+When a container runtime or `Ctrl+C` stops the process, it sends `SIGTERM`/`SIGINT`, and a closing
+terminal sends `SIGHUP`. Unless you catch the signal, the process dies immediately and `app.stop()`
+never runs — in-flight requests are cut and no plugin gets to disconnect. The handler goes in
+**before** `start()`, so a signal can cancel a start in progress: a start that `stop()` cancels
+rejects with `StartCancelledError`, and the entry treats that as a clean stop. This is what a
+generated `main.ts` carries, and what to add to an entry you wrote:
 
 ```typescript
+import { createApp } from './setu.config.ts';
 import { createRuntimeServices } from '@setu-ts/runtime';
+import { StartCancelledError } from '@setu-ts/kernel';
+import { CAPABILITIES, describeError } from '@setu-ts/common';
+import type { ILogger } from '@setu-ts/common';
 
+// Built before the application, because the port is needed at start() and
+// plugins do not register until then. Safe to hold alongside the application's
+// own instance: runtime services are a stateless facade over platform globals.
 const runtime = createRuntimeServices();
 
-for (const signal of ['SIGTERM', 'SIGINT'] as const) {
-  // onSignal is absent where there is no signal to catch (Windows, Workers).
-  runtime.onSignal?.(signal, () => {
-    void app
-      .stop()
-      .then(() => runtime.exit(0))
-      .catch(() => runtime.exit(1));
-  });
+// Report startup failures without dumping error properties that may carry secrets.
+async function boot() {
+  const app = await createApp();
+
+  // Install before start() so a signal can cancel startup.
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+    runtime.onSignal?.(signal, () => {
+      const logger = app.services.has(CAPABILITIES.LOGGER)
+        ? app.services.get<ILogger>(CAPABILITIES.LOGGER)
+        : undefined;
+      const stopping = app.stop();
+      void stopping
+        .then(async () => {
+          // Let the startup catch report cancellation before exiting.
+          await startup;
+          runtime.exit(0);
+        })
+        .catch((error: unknown) => {
+          if (logger !== undefined) logger.error('Graceful shutdown failed', { error });
+          else console.error(`Graceful shutdown failed: ${describeError(error)}`);
+          runtime.exit(1);
+        });
+    });
+  }
+  await app.start({ port: Number(runtime.env.PORT || '3000'), drainTimeoutMs: 10_000 });
+  console.log(`Listening on http://localhost:${Number(runtime.env.PORT || '3000')}/`);
 }
+
+const startup = boot().catch((error: unknown) => {
+  if (error instanceof StartCancelledError) {
+    console.info('Startup cancelled by a stop signal.');
+    return;
+  }
+  console.error(`Startup failed: ${describeError(error)}`);
+  return runtime.exit(1);
+});
+await startup;
 ```
 
-This is the same block `setu new` writes into every generated `main.ts`, and it works unchanged on
-every socket runtime: Deno, Node, and Bun alike.
+The generated entry composes the app through the `createApp` factory in `setu.config.ts`; a
+hand-written entry follows the same shape around its own composition. `onSignal` is absent where no
+signal can be caught (Windows, Cloudflare Workers), and the block works unchanged on every socket
+runtime: Deno, Node, and Bun alike.
 
 ## Running on Different Runtimes
 

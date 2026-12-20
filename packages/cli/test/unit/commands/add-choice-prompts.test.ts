@@ -79,10 +79,12 @@ describe('setu add choice prompts', () => {
     });
   }
 
-  it('lists memory (or log) first, so Enter keeps the documented default', () => {
+  it('lists memory (or log, or no) first, so Enter keeps the documented default', () => {
     for (const choice of ADD_CHOICES) {
       const first = choice.values()[0];
-      expect(['memory', 'log', 'postgresql']).toContain(first);
+      // `--signed-values` is a yes/no choice whose documented
+      // default is `no`, so Enter leaves `signedValues` off.
+      expect(['memory', 'log', 'postgresql', 'no']).toContain(first);
     }
   });
 
@@ -153,6 +155,7 @@ describe('setu add choice prompts', () => {
     const prompt = recorder(() => ({ kind: 'cancelled' }));
     const run = deps(fs, prompt.ask);
     expect(await runCli(['add', 'queue'], run.deps)).toBe(EXIT_INTERRUPTED);
+    expect(run.err).toEqual(['Cancelled; nothing was written.']);
     expect(fs.read('/app/package.json')).toBe('{}');
   });
 
@@ -252,12 +255,14 @@ describe('setu add choice prompts', () => {
       name: 'an unknown --dialect',
       // --type drizzle, so the dialect itself is what is refused; mail keeps a choice open.
       argv: ['add', 'mail', 'database', '--type', 'drizzle', '--dialect', 'mysql'],
-      refusal: '--dialect requires database --type drizzle',
+      refusal:
+        '--dialect mysql: the CLI does not scaffold MySQL yet; see the database-plugin README, Drizzle on MySQL.',
     },
     {
       name: '--dialect with a non-drizzle --type',
       argv: ['add', 'mail', 'database', '--type', 'prisma', '--dialect', 'sqlite'],
-      refusal: '--dialect requires database --type drizzle',
+      refusal:
+        '--dialect sqlite is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; register @prisma/adapter-better-sqlite3 (@prisma/adapter-libsql on Bun) by hand (database-plugin README, Prisma 7 setup).',
     },
     {
       name: 'an unknown --provider beside another package',
@@ -282,7 +287,7 @@ describe('setu add choice prompts', () => {
   }
 
   // A given flag that works with only one value of an open choice narrows the
-  // offer to that value, so the user still chooses and the run succeeds.
+  // offer to that value, so the only compatible answer is applied and the run succeeds.
   const narrowed: readonly {
     readonly name: string;
     readonly argv: readonly string[];
@@ -296,13 +301,12 @@ describe('setu add choice prompts', () => {
           question: 'Choose the provider for mail-plugin',
           values: ['log', 'smtp', 'ses', 'sendgrid'],
         },
-        { question: 'Choose the store for cache-plugin', values: ['redis'] },
       ],
     },
     {
       name: '--redis-client leaves only redis for the queue',
       argv: ['add', 'queue', '--redis-client', 'node-redis'],
-      asked: [{ question: 'Choose the queue for queue-plugin', values: ['redis'] }],
+      asked: [],
     },
     {
       name: '--dialect leaves only drizzle for the type',
@@ -312,18 +316,81 @@ describe('setu add choice prompts', () => {
           question: 'Choose the provider for mail-plugin',
           values: ['log', 'smtp', 'ses', 'sendgrid'],
         },
-        { question: 'Choose the type for database-plugin', values: ['drizzle'] },
+      ],
+    },
+    {
+      name: '--dialect postgresql leaves drizzle and prisma for the type',
+      argv: ['add', 'mail', 'database', '--dialect', 'postgresql'],
+      asked: [
+        {
+          question: 'Choose the provider for mail-plugin',
+          values: ['log', 'smtp', 'ses', 'sendgrid'],
+        },
+        { question: 'Choose the type for database-plugin', values: ['drizzle', 'prisma'] },
       ],
     },
   ];
   for (const { name, argv, asked } of narrowed) {
-    it(`asks when ${name}, and the default answer succeeds`, async () => {
+    it(`applies the default answer and asks only open questions when ${name}`, async () => {
       const prompt = recorder(({ values }) => ({ kind: 'answer', value: values[0]! }));
       const run = deps(createFakeFs({ '/app/package.json': '{}' }), prompt.ask);
       expect(await runCli([...argv], run.deps), run.err.join('\n')).toBe(0);
       expect(prompt.asked).toEqual(asked);
     });
   }
+
+  it('preflights every offered type and applies Prisma without asking when Drizzle conflicts', async () => {
+    const prompt = recorder(({ values }) => ({ kind: 'answer', value: values[0]! }));
+    const run = deps(
+      createFakeFs({ '/app/package.json': '{"devDependencies":{"prisma":"^7.0.0"}}' }),
+      prompt.ask,
+    );
+    expect(
+      await runCli(['add', 'mail', 'database', '--dialect', 'postgresql'], run.deps),
+      run.err.join('\n'),
+    ).toBe(0);
+    expect(prompt.asked.map(({ question }) => question)).toEqual([
+      'Choose the provider for mail-plugin',
+    ]);
+  });
+
+  it('dry-runs only the default answers, narrowing nothing, past 32 combinations', async () => {
+    const prompt = recorder(({ values }) => ({ kind: 'answer', value: values[0]! }));
+    const fs = createFakeFs({
+      '/app/package.json': '{"devDependencies":{"drizzle-kit":"^0.31.0"}}',
+    });
+    let reads = 0;
+    const readFile = fs.readFile.bind(fs);
+    fs.readFile = (path) => {
+      if (path === '/app/package.json') reads++;
+      return readFile(path);
+    };
+    const run = deps(fs, prompt.ask);
+    await runCli(
+      ['add', 'mail', 'cache', 'queue', 'storage', 'database', '--dialect', 'postgresql'],
+      run.deps,
+    );
+    // Over the cap: Prisma stays offered although it conflicts, and the dry runs stay few.
+    expect(prompt.asked).toContainEqual({
+      question: 'Choose the type for database-plugin',
+      values: ['drizzle', 'prisma'],
+    });
+    expect(reads).toBeLessThan(200);
+  });
+
+  it('asks nothing when every offered database arm conflicts with an existing config', async () => {
+    const prompt = recorder();
+    const run = deps(
+      createFakeFs({
+        '/app/package.json': '{}',
+        '/app/prisma.config.ts': 'export default {};',
+        '/app/drizzle.config.ts': 'export default {};',
+      }),
+      prompt.ask,
+    );
+    await runCli(['add', 'database', '--dialect', 'postgresql'], run.deps);
+    expect(prompt.asked).toEqual([]);
+  });
 
   it('asks nothing for a --redis-client in a workspace member, which the command refuses', async () => {
     const fs = createFakeFs();
@@ -345,7 +412,42 @@ describe('setu add choice prompts', () => {
     expect(await runCli(['add', '--help'], run.deps)).toBe(0);
     const help = run.out.join('\n');
     for (const choice of ADD_CHOICES)
-      expect(help).toContain(`--${choice.flag} ${choice.values().join('|')} selects`);
+      expect(help).toContain(
+        choice.boolean === true
+          ? // A plain flag shows no value list: `--signed-values` takes none.
+            `--${choice.flag} selects`
+          : `--${choice.flag} ${choice.values().join('|')} selects`,
+      );
     expect(help).toContain('--yes, -y takes');
   });
+});
+
+it('applies the only Redis queue choice without asking', async () => {
+  const fs = createFakeFs({ '/app/package.json': '{}' });
+  const prompt = recorder();
+  const run = deps(fs, prompt.ask);
+  expect(
+    await runCli(['add', 'queue', '--redis-client', 'node-redis'], run.deps),
+    run.err.join('\n'),
+  ).toBe(0);
+  expect(prompt.asked).toEqual([]);
+  expect(JSON.parse(fs.read('/app/package.json')).dependencies).toHaveProperty('redis');
+});
+
+it('names the escaped write target when ENOSPC supplies no path', async () => {
+  const path = '/app\u202e/package.json';
+  const base = createFakeFs({ [path]: '{}' });
+  const fs: IFileSystem = {
+    ...base,
+    writeFile: (target, bytes) =>
+      target === path
+        ? Promise.reject(Object.assign(new Error('disk full'), { code: 'ENOSPC' }))
+        : base.writeFile(target, bytes),
+  };
+  const run = deps(fs, undefined, '/app\u202e');
+  expect(await runCli(['add', 'cache'], run.deps)).toBe(1);
+  expect(run.err).toEqual([
+    'Failed to update the project files at /app\\u202e/package.json: disk full',
+  ]);
+  expect(base.read(path)).toBe('{}');
 });

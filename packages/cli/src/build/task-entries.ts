@@ -3,6 +3,7 @@ import type { IFileSystem } from '@setu-ts/common';
 import type { Plugin } from 'esbuild';
 import { assertInsideProject, dirName, resolveDir } from '../utils/file-writer.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
+import { escapeName } from '../utils/names.ts';
 
 async function sourceText(fs: IFileSystem, file: string): Promise<string | undefined> {
   try {
@@ -310,6 +311,24 @@ export async function discoverTasks(
     if (source === undefined) continue; // esbuild reports missing imports.
     for (const ref of taskReferences(source, file)) {
       await assertInsideProject(fs, root, ref.target);
+      try {
+        await fs.stat(ref.target);
+      } catch (error) {
+        if (!isMissingPath(error)) throw error;
+        const line = source.slice(0, ref.start).split('\n').length;
+        // The React Router server build is a copy of the page graph: a task
+        // reference the page carries is copied with it, and the copy's relative
+        // URL resolves from build/server/ instead of the task's own directory.
+        const copied = file.startsWith(`${root}/build/server/`)
+          ? ' The reference was copied into the React Router server bundle (build/server/),' +
+            ' where its relative URL no longer points at the task; the page should import the' +
+            ' service through a module that does not carry the task reference.'
+          : '';
+        throw new Error(
+          `${escapeName(file)}:${line}: the worker task ${escapeName(ref.target)} does not exist.${copied}`,
+          { cause: error },
+        );
+      }
       tasks.add(ref.target.slice(root.length + 1));
       pending.push(ref.target);
     }

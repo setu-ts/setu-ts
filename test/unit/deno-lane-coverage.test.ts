@@ -68,7 +68,7 @@ describe('Deno lane invocations', () => {
       call.args.includes('packages/mcp-plugin/test/integration/mcp-deno.test.ts'),
     );
     expect(mcpGroup?.args).toContain('-P=diagnostics-plugin');
-    expect(mcpGroup?.args).toContain('--allow-sys=hostname,osRelease');
+    expect(mcpGroup?.args).toContain('--allow-sys=hostname,osRelease,cpus');
     const files = tests.flatMap((call) => call.args.filter((arg) => arg.endsWith('.test.ts')));
     expect(files.sort()).toEqual([...DENO_LANE_TESTS, 'test/deno-lane/vitest-shim.test.ts'].sort());
     const junit = new Set<string>();
@@ -158,10 +158,12 @@ function fullTable(overrides: Readonly<Record<string, boolean>> = {}): string {
 }
 
 describe('script-coverage target-set completeness', () => {
-  it('has exactly twenty-six canonical targets', () => {
-    expect(SCRIPT_TARGETS.length).toBe(26);
+  it('has exactly twenty-eight canonical targets', () => {
+    expect(SCRIPT_TARGETS.length).toBe(28);
     // The example manifest generator behind `setu new --example`.
     expect(SCRIPT_TARGETS).toContain('scripts/generate-example-manifest.ts');
+    // The generated finding catalog beside the repair skill.
+    expect(SCRIPT_TARGETS).toContain('scripts/generate-finding-catalog.ts');
     // M111a: the manifest generator whole, and the boot gate's core but not
     // its spawning runner.
     for (const file of ['side-effects', 'npm-release-gate', 'npm-placeholders', 'tar-read']) {
@@ -210,6 +212,9 @@ describe('script-coverage target-set completeness', () => {
     // mode is a SILENT PASS — an export ships unannounced and the gate says it
     // did not — which is why it is a target rather than a convenience.
     expect(SCRIPT_TARGETS).toContain('scripts/check-changelog-coverage.ts');
+    // The third-party code gate. Its failure mode is also a silent pass: a
+    // copied file ships with another project's notice and nothing objects.
+    expect(SCRIPT_TARGETS).toContain('scripts/check-third-party-code.ts');
   });
 
   it('rejects zero rows (no coverage data)', () => {

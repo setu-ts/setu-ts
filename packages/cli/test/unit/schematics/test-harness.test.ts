@@ -16,6 +16,12 @@ import { run as runProcess, tempDir } from '../../../../../test/node-helpers.ts'
 import { renderTestServer } from '../../../src/schematics/test-harness.ts';
 
 import { renderEquals, testHarnessFor } from '../../../src/schematics/test-harness.ts';
+import {
+  APP_SUPPORT_PATH,
+  renderModuleTest,
+  renderTestAppSupport,
+} from '../../../src/schematics/test-harness.ts';
+import { deriveNames } from '../../../src/utils/names.ts';
 import { TARGET_RUNTIMES } from '../../../src/constants.ts';
 
 describe('testHarnessFor', () => {
@@ -179,6 +185,7 @@ describe('generated Workers test server', () => {
   it('boots the real Worker through wrangler and keeps the shared signature', () => {
     const server = renderTestServer('cloudflare-workers');
     expect(server).toContain("import { createTestHarness } from 'wrangler';");
+    expect(server).toContain('List any bound Worker in `createTestHarness({ workers })`.');
     // Anchored to the file, never the working directory (M119h audit F2).
     expect(server).toContain("configPath: new URL('../../wrangler.toml', import.meta.url)");
     expect(server).not.toContain("configPath: './wrangler.toml'");
@@ -193,5 +200,36 @@ describe('generated Workers test server', () => {
     for (const runtime of TARGET_RUNTIMES) {
       expect(renderTestServer(runtime), runtime).toContain(signature);
     }
+  });
+});
+
+describe('the generated test application helper', () => {
+  it('exports createTestApplication over the project root from test/support/app.ts', () => {
+    expect(APP_SUPPORT_PATH).toBe('test/support/app.ts');
+    const helper = renderTestAppSupport();
+    expect(helper).toContain("import { createTestApp } from '@setu-ts/testing';");
+    expect(helper).toContain("import { createApp } from '../../setu.config.ts';");
+    expect(helper).toContain(
+      'export async function createTestApplication(): Promise<IKernelApplication> {',
+    );
+    expect(helper).toContain('return createTestApp({ app: await createApp() });');
+    // The note names the file as the one place the offline edit goes (V12-70).
+    expect(helper).toContain('setu add');
+    expect(helper).toContain('without');
+  });
+
+  it('keeps the module test contract on createTestApplication for every non-Workers target', () => {
+    for (const runtime of ['node', 'deno', 'bun'] as const) {
+      const test = renderModuleTest(deriveNames('orders'), runtime);
+      expect(test, runtime).toContain(
+        "import { createTestApplication } from '../../../test/support/app.ts';",
+      );
+      expect(test, runtime).toContain('const app = await createTestApplication();');
+      expect(test, runtime).not.toContain("import { createTestApp } from '@setu-ts/testing';");
+    }
+    // Workers boots the real Worker and imports the test server instead.
+    const workers = renderModuleTest(deriveNames('orders'), 'cloudflare-workers');
+    expect(workers).toContain("import { startTestServer } from '../../../test/support/server.ts';");
+    expect(workers).not.toContain('createTestApplication');
   });
 });

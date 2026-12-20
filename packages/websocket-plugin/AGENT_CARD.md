@@ -1,7 +1,7 @@
 # @setu-ts/websocket-plugin — bidirectional socket messaging
 
-**Add it:** `setu add websocket` wires `WebSocketPlugin()` in recognized functional config; Node
-gets the `ws` peer. Provides `CAPABILITIES.WEBSOCKET` (`IWebSocketService`).
+**Add it:** `setu add websocket` wires the plugin and adds `ws` on Node. Provides
+`CAPABILITIES.WEBSOCKET` (`IWebSocketService`).
 
 ## Put clients in a chat room
 
@@ -39,25 +39,27 @@ import { CAPABILITIES } from '@setu-ts/common';
 import type { IWebSocketService } from '@setu-ts/common';
 
 const ws = ctx.services.get<IWebSocketService>(CAPABILITIES.WEBSOCKET);
-ws.peek('lobby')?.broadcastJson({ event: 'deployment', version: '1.2' });
+ws.room('lobby').broadcastJson({ event: 'deployment', version: '1.2' });
 ```
 
 ## Behaviour
 
-- Paths match exactly; send variable data through the query. Route factories resolve at `onInit`.
-- Without an adapter upgrade seam, `available` is false and registering a route throws
-  `WebSocketUnavailableError`. `app.fetch` and `app.inject` do not establish Node sockets.
-- Rooms are created by `room`; `peek` returns `undefined` without creating one. Closing a connection
-  automatically removes it from rooms.
-- `heartbeatMs` and `idleTimeoutMs` default to `0` (off); an idle timeout requires a heartbeat.
-  `maxConnections` defaults to `0` (unlimited) and refuses excess upgrades with 503.
-- Rooms are local without a backplane. With one, sizes stay local and `except` applies only on the
-  originating replica.
+- `WebSocketHandlers.events` routes named text. Unmatched frames fall back to `onMessage`. With
+  @setu-ts/decorator-plugin use `@OnMessage(event)` or bare `@OnMessage` for fallback.
+- A valid frame id requests an ack. From @setu-ts/common, `sendEvent(conn, event, data)` pushes an
+  event. Return `NO_ACKNOWLEDGEMENT` after answering manually.
+- Exact paths; pass variables in the query. Factories resolve at `onInit`.
+- Without adapter upgrades, `available` is false and `route` throws `WebSocketUnavailableError`.
+- `room` creates; `peek` only looks up. Close leaves rooms.
+- `heartbeatMs` and `idleTimeoutMs` default to 0. Idle needs heartbeat. Nonempty heartbeat echoes
+  skip handlers. Opt out per route with `heartbeat: false`. Excess `maxConnections` upgrades
+  get 503.
+- Rooms are local without a backplane. With one, sizes and `except` stay per replica.
+- Workers rooms need a link-capable backplane, such as a Durable Object. Without one, `room`/`peek`
+  throw `WebSocketRoomsUnavailableError`.
 
 ## Other options
 
-- `maxMessageBytes` defaults to 1 MiB; `0` disables it. Oversized messages close 1009. Node bounds
-  the read; Bun's transport cap is 16 MB. Bun/Deno check after buffering.
-- Route `options.guards` checks upgrades before acceptance; `protocols` selects a subprotocol.
-- `behaviors` wraps incoming messages; `diagnostics` opts into observations and `scalingNotice`
-  controls the local-only startup notice.
+- `maxMessageBytes` defaults to 1 MiB (0 off). Oversize closes 1009.
+- `options.guards` vet upgrades; `protocols` selects a subprotocol.
+- `behaviors` wrap messages.

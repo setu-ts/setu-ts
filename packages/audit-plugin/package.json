@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/audit-plugin",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Immutable audit trail over memory, log, database, or file storage",
   "repository": {
     "type": "git",
@@ -40,8 +40,12 @@
     "@setu-ts/common": "workspace:^"
   },
   "devDependencies": {
+    "@setu-ts/auth-plugin": "workspace:^",
+    "@setu-ts/database-plugin": "workspace:^",
     "@setu-ts/kernel": "workspace:^",
     "@setu-ts/runtime": "workspace:^",
+    "@setu-ts/secrets-plugin": "workspace:^",
+    "@setu-ts/session-plugin": "workspace:^",
     "@types/node": "^24",
     "typescript": "6.0.3",
     "vitest": "5.0.3"

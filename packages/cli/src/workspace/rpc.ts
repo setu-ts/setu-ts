@@ -92,16 +92,18 @@ const RPC_SPECS: Readonly<Record<RpcStyle, RpcSpec>> = {
   ['grpc']: {
     name: 'grpc',
     clients: ['@connectrpc/connect', '@bufbuild/protobuf'],
-    // Mounted rather than root-owned: the stable prefix lets a full-stack
-    // member exempt RPCs from form CSRF without exempting its own POST routes.
-    // Verified by probe, not assumed: this `GrpcPlugin()` answers
-    // `POST /grpc/grpc.health.v1.Health/Check` with `200 {"status":"SERVING"}`,
-    // so a member is callable over Connect the moment it boots — no proto
-    // toolchain, no generated descriptors. Serving YOUR OWN protos still needs
-    // descriptors from buf/protoc handed to `grpc.addService`, which the CLI
-    // emits a toolchain for rather than generating itself.
+    // The plugin serves at the root — its default. Native clients (grpcurl,
+    // grpc-go) reach the procedures by their natural paths, and the plugin
+    // claims only the registered procedure paths, so the member's own HTTP
+    // routes are not at risk. Verified by probe, not assumed: this
+    // `GrpcPlugin()` answers `POST /grpc.health.v1.Health/Check` with
+    // `200 {"status":"SERVING"}`, so a member is callable over Connect the
+    // moment it boots — no proto toolchain, no generated descriptors. Serving
+    // YOUR OWN protos still needs descriptors from buf/protoc handed to
+    // `grpc.addService`, which the CLI emits a toolchain for rather than
+    // generating itself.
     description: 'The member co-serves Connect/gRPC on its own port, alongside HTTP',
-    // The call itself — mount and clients — is rendered by the transport module.
+    // The call itself — clients — is rendered by the transport module.
     plugin: GRPC_PLUGIN,
     // The health service needs none of this — the plugin carries that descriptor
     // itself. Serving the member's OWN protos needs a compiler, so the toolchain

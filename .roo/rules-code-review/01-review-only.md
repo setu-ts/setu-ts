@@ -144,7 +144,8 @@ three of these against `git diff develop...HEAD`:
   just changed. The check is mechanical — for each row in that table,
   `git diff develop...HEAD -- <the file the row names>` and read what actually moved.
 - **A change under `packages/*/src` that alters released behavior has a `CHANGELOG.md` entry, and a
-  breaking one carries migration text** naming what restores the old behavior.
+  breaking one has a `docs/upgrading.md` step** naming what restores the old behavior; both follow
+  `docs/releasing.md` "Writing the CHANGELOG and the upgrade guide".
   `git diff develop...HEAD -- CHANGELOG.md` coming back empty on a milestone that moved a default is
   a finding in its own right. This has now happened twice — M66 shipped two breaking configuration
   changes with the file untouched, M70b shipped three.

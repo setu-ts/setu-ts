@@ -24,6 +24,7 @@ export interface RegisteredMetric {
  */
 export class MetricsRegistry {
   readonly #metrics = new Map<string, RegisteredMetric>();
+  readonly #families = new Map<string, string>();
 
   /**
    * Inserts a metric into the registry.
@@ -31,7 +32,7 @@ export class MetricsRegistry {
    * @param name - The metric name
    * @param config - The metric config
    * @param instance - The metric instance
-   * @throws {Error} If the name already exists with a conflicting type
+   * @throws {Error} If the name has a conflicting type or its OpenMetrics family or sample name is already registered
    */
   insert(name: string, config: MetricConfig, instance: unknown): void {
     const existing = this.#metrics.get(name);
@@ -45,7 +46,18 @@ export class MetricsRegistry {
       // Same name + same type is idempotent — no-op
       return;
     }
+    const family = config.type === 'counter' ? counterFamilyOf(name) : name;
+    const names = config.type === 'counter' ? [family, `${family}_total`] : [family];
+    for (const exportedName of names) {
+      const owner = this.#families.get(exportedName);
+      if (owner !== undefined) {
+        throw new Error(
+          `Metric "${name}" cannot register family or sample "${exportedName}": already registered by "${owner}"`,
+        );
+      }
+    }
     this.#metrics.set(name, { name, config, instance });
+    for (const exportedName of names) this.#families.set(exportedName, name);
   }
 
   /**
@@ -100,5 +112,20 @@ export class MetricsRegistry {
    */
   clear(): void {
     this.#metrics.clear();
+    this.#families.clear();
   }
+}
+
+/**
+ * The family name of a counter in OpenMetrics: the registered name without its
+ * `_total` suffix, since the SAMPLE carries the suffix. A counter registered
+ * without the suffix keeps its name as the family, and its sample gains the
+ * suffix — OpenMetrics requires counter samples to end in `_total`.
+ *
+ * @param name - The registered counter name
+ * @returns The family name
+ * @since 0.14.0
+ */
+export function counterFamilyOf(name: string): string {
+  return name.endsWith('_total') ? name.slice(0, -'_total'.length) : name;
 }

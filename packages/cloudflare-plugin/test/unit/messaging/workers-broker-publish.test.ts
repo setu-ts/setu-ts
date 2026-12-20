@@ -77,7 +77,7 @@ describe('WorkersBroker.publish', () => {
     });
   });
 
-  it('sends no delaySeconds, which IMessageBroker.publish has no parameter for', async () => {
+  it('sends no send options when the publish options carry no delay (M149 D7)', async () => {
     const producer = new FakeQueueProducer();
     const broker = new WorkersBroker(producer, new FakeBrokerRuntime());
 

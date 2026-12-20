@@ -10,6 +10,10 @@ npm install && npm run test:node
 bun install && bun run test:bun
 ```
 
+The committed `.npmrc` and `bunfig.toml` set the same one-day dependency-age cooldown the scaffolds
+emit, with `@setu-ts/*` exempt — release verification runs on release day, when the packages it
+installs are minutes old.
+
 ## What it tests, and why it cannot test the working tree
 
 The published `dist/` artifact is the unit under test. The source workspace and its import map could

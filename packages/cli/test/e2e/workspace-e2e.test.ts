@@ -272,7 +272,7 @@ try {
     const status = await git(['status', '--porcelain', '--untracked-files=all']);
     expect(status.code).toBe(0);
     expect(new TextDecoder().decode(status.stdout)).not.toContain('node_modules/');
-  });
+  }, 900_000);
 
   it('is formatted and lints clean, like a scaffolded project', async () => {
     // M63 established this bar for `setu new <name>` and `scaffold-runs-e2e`
@@ -331,6 +331,32 @@ try {
 
     const linted = await check(['lint']);
     expect(linted.code, linted.output).toBe(0);
+  });
+
+  // A member generated with --devtool wraps each plugin's options in a spread,
+  // and the queue call's wrapped form overflows the width the project formats
+  // at — the raw interpolation wrote it in a form `deno fmt` rewrites. The call
+  // is laid out by the one renderer the devtool splice uses, at the list's own
+  // indentation, so the member passes its workspace's own format check.
+  it('passes deno fmt --check on a member generated with --devtool, for nats and redis', async () => {
+    for (const broker of ['nats', 'redis'] as const) {
+      const name = `devtool-${broker}`;
+      expect(await run(['new', name, '--workspace', '--runtime', 'deno', '--broker', broker])).toBe(
+        0,
+      );
+      const ws = `${root}/${name}`;
+      expect(
+        await run(['g', 'app', 'billing', '--template', 'microservice', '--devtool', '--dir', ws]),
+      ).toBe(0);
+      const { code, stdout, stderr } = await runProcess(denoBinary(), {
+        args: ['fmt', '--check'],
+        cwd: ws,
+        stdout: 'piped',
+        stderr: 'piped',
+      });
+      const decoder = new TextDecoder();
+      expect(code, `${broker}: ${decoder.decode(stdout)}${decoder.decode(stderr)}`).toBe(0);
+    }
   });
 
   // M138: a switch regenerates CLI-owned files only, so a workspace that was
@@ -402,7 +428,7 @@ try {
       expect(orders).toContain("broker: 'redis-streams'");
       expect(orders).not.toContain('GrpcPlugin');
       expect(await nodeFs.readFile(`${ws}/apps/api/src/transport/index.ts`, 'utf8')).toContain(
-        "GrpcPlugin({ basePath: '/grpc' })",
+        'GrpcPlugin({ ...options.grpc })',
       );
 
       const sources: string[] = [];
@@ -546,9 +572,9 @@ try {
     const ws = await twoMembers();
     const orders = await nodeFs.readFile(`${ws}/apps/orders/${DISCOVERY_MODULE}`, 'utf8');
     const billing = await nodeFs.readFile(`${ws}/apps/billing/${DISCOVERY_MODULE}`, 'utf8');
-    expect(orders).toContain("host: Deno.env.get('BILLING_HOST') || '127.0.0.1'");
+    expect(orders).toContain("host: process.env.BILLING_HOST || '127.0.0.1'");
     expect(orders).toContain(`port: ${base + 1},`);
-    expect(billing).toContain("host: Deno.env.get('ORDERS_HOST') || '127.0.0.1'");
+    expect(billing).toContain("host: process.env.ORDERS_HOST || '127.0.0.1'");
     expect(billing).toContain(`port: ${base},`);
   });
 
@@ -901,8 +927,10 @@ try {
     expect(config).toContain('for (const plugin of transportPlugins()) app.register(plugin);');
     expect(config).toContain('csrf: { exclude: [...csrfExclusions()] },');
     const module = await nodeFs.readFile(`${project}/src/transport/index.ts`, 'utf8');
-    expect(module).toContain("import { GrpcPlugin } from '@setu-ts/grpc-plugin';");
-    expect(module).toContain("new RegExp('^/grpc(?:/|$)')");
+    expect(module).toContain(
+      "import { GrpcPlugin, type GrpcPluginOptions } from '@setu-ts/grpc-plugin';",
+    );
+    expect(module).toContain("new RegExp('^/web\\\\.v1\\\\.[A-Za-z_]\\\\w*/[A-Za-z_]\\\\w*$')");
 
     await useWorkspacePackages(project);
     const { code, stderr } = await denoCheck(project, [

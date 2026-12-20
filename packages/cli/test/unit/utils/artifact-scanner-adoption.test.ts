@@ -12,9 +12,14 @@
 import { describe, expect, it } from 'vitest';
 import type { IFileSystem, StatResult } from '@setu-ts/common';
 
-import { readArtifactNames, scanArtifacts } from '../../../src/utils/artifact-scanner.ts';
+import {
+  readArtifactNames,
+  readProjectWiring,
+  scanArtifacts,
+} from '../../../src/utils/artifact-scanner.ts';
 import { FUNCTIONAL_CONTROLLERS_SEAM } from '../../../src/seams/http.ts';
 import { FUNCTIONAL_SERVICES_SEAM } from '../../../src/seams/services.ts';
+import { createFakeFs } from '../../fixtures/fake-fs.ts';
 
 const FILE_STAT: StatResult = { isFile: true, isDirectory: false, size: 12 };
 const ROUTES = FUNCTIONAL_CONTROLLERS_SEAM;
@@ -100,6 +105,18 @@ describe('artifact adoption', () => {
 });
 
 describe('manual-wiring skip', () => {
+  it('reads the wiring module on a filesystem without realPath, where there is no containment to verify', async () => {
+    const fs = createFakeFs({
+      '/app/setu.config.ts': 'registerAdminRoutes(app.router);',
+    });
+    delete (fs as { realPath?: unknown }).realPath;
+
+    expect(await readProjectWiring(fs, '/app')).toEqual({
+      path: 'setu.config.ts',
+      source: 'registerAdminRoutes(app.router);',
+    });
+  });
+
   it('leaves a hand-registered artifact out of the barrel and says why', async () => {
     // X4-4 exactly: `registerAdminRoutes(router)` called from `setu.config.ts`, then
     // an unrelated `setu generate route report` adopts the file and the app stops

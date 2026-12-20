@@ -86,6 +86,47 @@ describe('createIngressBehavior (M109a §3.7)', () => {
     expect(calls.claim).toHaveLength(0);
   });
 
+  it('refuses a LISTED topic delivered as a batch with a plain Error naming the topic (M149 D8 R5)', async () => {
+    const { store, calls } = recordingStore({ outcome: 'claimed', takeover: false });
+    const run = behavior(store, { topics: ['listed'] });
+
+    let error: unknown;
+    try {
+      await run.handle(
+        { kind: 'messaging-batch', name: 'listed', payload: [], consumer: 'c1' },
+        () => Promise.resolve(),
+      );
+    } catch (e) {
+      error = e;
+    }
+    // A plain Error, NOT the IdempotencyRefusedError hierarchy: a batch has no
+    // per-message key to refuse WITH, so the refusal is a configuration error.
+    expect(error).toBeInstanceOf(Error);
+    expect(error).not.toBeInstanceOf(IdempotencyRefusedError);
+    expect((error as Error).message).toContain('listed');
+    expect((error as Error).message).toContain('batch');
+    // Refused BEFORE any claim: the store was never touched.
+    expect(calls.claim).toHaveLength(0);
+  });
+
+  it('passes an UNLISTED topic delivered as a batch through untouched', async () => {
+    const { store, calls } = recordingStore({ outcome: 'claimed', takeover: false });
+    const run = behavior(store, { topics: ['listed'] });
+    let next = 0;
+
+    await run.handle(
+      { kind: 'messaging-batch', name: 'other', payload: [], consumer: 'c1' },
+      () => {
+        next++;
+        return Promise.resolve();
+      },
+    );
+
+    // Not this behaviour's concern: it passes through with no claim.
+    expect(next).toBe(1);
+    expect(calls.claim).toHaveLength(0);
+  });
+
   it('refuses a listed topic with no consumer identity', async () => {
     const { store } = recordingStore({ outcome: 'claimed', takeover: false });
     const run = behavior(store, { topics: ['listed'] });

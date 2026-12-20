@@ -4,9 +4,16 @@
  * @module
  */
 
-import type { IStorage, PutObjectOptions, SignedUrlOptions } from '@setu-ts/common';
+import type {
+  IStorage,
+  PutObjectOptions,
+  SignedUpload,
+  SignedUploadUrlOptions,
+  SignedUrlOptions,
+} from '@setu-ts/common';
+import { StorageObjectNotFoundError, StorageOperationUnsupportedError } from '@setu-ts/common';
 import type { IR2Bucket, R2PutOptions } from '../bindings/facades.ts';
-import { CloudflareObjectNotFoundError, CloudflareUnsupportedError } from '../errors.ts';
+import { CloudflareUnsupportedError } from '../errors.ts';
 
 /**
  * Options for {@linkcode R2Storage}.
@@ -57,19 +64,13 @@ export class R2Storage implements IStorage {
    * @param options - Object attributes to record with the bytes
    */
   async put(path: string, data: Uint8Array, options?: PutObjectOptions): Promise<void> {
-    const putOptions: R2PutOptions = {
-      ...(options?.contentType === undefined
-        ? {}
-        : { httpMetadata: { contentType: options.contentType } }),
-      ...(options?.metadata === undefined ? {} : { customMetadata: options.metadata }),
-    };
-    await this.#bucket.put(this.#key(path), data, putOptions);
+    await this.#bucket.put(this.#key(path), data, r2PutOptions(options));
   }
 
   async get(path: string): Promise<Uint8Array> {
     const object = await this.#bucket.get(this.#key(path));
     if (object === null) {
-      throw new CloudflareObjectNotFoundError(path);
+      throw new StorageObjectNotFoundError(path);
     }
     return new Uint8Array(await object.arrayBuffer());
   }
@@ -79,12 +80,12 @@ export class R2Storage implements IStorage {
    *
    * @param path - The object path
    * @returns The object body as a stream
-   * @throws {CloudflareObjectNotFoundError} When the object does not exist
+   * @throws {StorageObjectNotFoundError} When the object does not exist (served as 404)
    */
   async getStream(path: string): Promise<ReadableStream<Uint8Array>> {
     const object = await this.#bucket.get(this.#key(path));
     if (object === null) {
-      throw new CloudflareObjectNotFoundError(path);
+      throw new StorageObjectNotFoundError(path);
     }
     return object.body;
   }
@@ -131,8 +132,56 @@ export class R2Storage implements IStorage {
     );
   }
 
+  /** R2 bindings have no presign operation. @since 0.14.0 */
+  getSignedUploadUrl(_path: string, _options: SignedUploadUrlOptions): Promise<SignedUpload> {
+    return Promise.reject(new StorageOperationUnsupportedError('r2', 'getSignedUploadUrl'));
+  }
+
+  /**
+   * Streams directly into R2. Workers requires a stream whose length it
+   * already knows, such as a fixed-length request body or the readable half
+   * of a `FixedLengthStream`. Its length validation runs before storage I/O.
+   *
+   * @since 0.14.0
+   */
+  async putStream(
+    path: string,
+    body: ReadableStream<Uint8Array>,
+    options?: PutObjectOptions,
+  ): Promise<void> {
+    if (options === null) throw new TypeError('putStream options cannot be null');
+    // The facade covers buffered puts. The Workers binding also accepts a
+    // stream and is the only place that can see its internal length.
+    const put = this.#bucket.put as IR2Bucket['put'] &
+      ((
+        key: string,
+        value: ReadableStream<Uint8Array>,
+        options: R2PutOptions,
+      ) => ReturnType<IR2Bucket['put']>);
+    try {
+      await put.call(this.#bucket, this.#key(path), body, r2PutOptions(options));
+    } catch (error) {
+      if (
+        error instanceof TypeError &&
+        error.message.includes('readable stream must have a known length')
+      ) {
+        throw new StorageOperationUnsupportedError('r2', 'putStream unknown length');
+      }
+      throw error;
+    }
+  }
+
   /** Applies the configured prefix. */
   #key(path: string): string {
     return this.#prefix === undefined ? path : `${this.#prefix}${path}`;
   }
+}
+
+function r2PutOptions(options: PutObjectOptions | undefined): R2PutOptions {
+  return {
+    ...(options?.contentType === undefined
+      ? {}
+      : { httpMetadata: { contentType: options.contentType } }),
+    ...(options?.metadata === undefined ? {} : { customMetadata: options.metadata }),
+  };
 }

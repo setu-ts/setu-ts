@@ -35,7 +35,14 @@ export interface RateLimitOptions {
   readonly windowMs: number;
   /** Max requests per window per key; an integer from 0 to 999999999999999. */
   readonly max: number;
-  /** Custom store implementation. If omitted, a MemoryRateLimitStore is built lazily. */
+  /**
+   * Custom store implementation. If omitted, a MemoryRateLimitStore is built lazily.
+   *
+   * Several limiters may share one store: each counter key is
+   * `p:<length>:<policyName>|w:<windowMs>|<keyGenerator(ctx)>`, so limiters
+   * count separately unless they have the same `policyName` AND `windowMs`, in
+   * which case they share one budget on purpose.
+   */
   readonly store?: RateLimitStore;
   /**
    * Key generator function. Defaults to {@linkcode defaultRateLimitKey}, which
@@ -133,7 +140,7 @@ export function serializeSfString(value: string): string {
  * APPENDS one member: stacking two limiters on one route yields one member per
  * policy rather than one field overwriting the other.
  *
- * Registered globally — the usage below, and the one the README shows — the
+ * Registered globally — the usage below, and the one `docs/auth-limits-events.md` shows — the
  * limiter sees the operational probes too, so
  * {@linkcode RateLimitOptions.exclude} exempts them by default. Widen or
  * narrow that list rather than dropping it: an exhausted bucket that refuses
@@ -172,6 +179,11 @@ export function rateLimitMiddleware(options: RateLimitOptions): MiddlewareFuncti
     throw new TypeError('rateLimitMiddleware: policyName must be non-empty printable ASCII');
   }
   const keyGenerator = options.keyGenerator ?? defaultRateLimitKey;
+  // Every counter key carries the policy name and the window, so limiters that
+  // share a store count separately unless they share both — a deliberate shared
+  // budget. The name is length-prefixed so no name can end inside another's
+  // namespace (V13-298).
+  const keyNamespace = `p:${policyName.length}:${policyName}|w:${windowMs}|`;
   const message = options.message ?? 'Rate limit exceeded';
   const standardHeaders = options.standardHeaders ?? true;
   // Precomputed once at registration, never per request.
@@ -208,7 +220,7 @@ export function rateLimitMiddleware(options: RateLimitOptions): MiddlewareFuncti
       store = new MemoryRateLimitStore(runtime);
     }
 
-    const key = keyGenerator(ctx);
+    const key = keyNamespace + keyGenerator(ctx);
     const result = await store.increment(key, windowMs);
     const now = runtime.now();
     // The limiter is an abuse control, so a store it cannot read refuses rather

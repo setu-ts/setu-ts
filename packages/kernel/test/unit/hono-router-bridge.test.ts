@@ -51,8 +51,8 @@ describe('Hono router bridge — param extraction', () => {
     router.get('/items/:id', () => ({ __handlerResult: true }) as never);
     const result = router.match('GET', '/items/99');
     expect(result).not.toBe(null);
-    expect(typeof result!.params.id).toBe('string');
-    expect(result!.params.id).toBe('99');
+    expect(typeof result!.params!.id).toBe('string');
+    expect(result!.params!.id).toBe('99');
   });
 });
 

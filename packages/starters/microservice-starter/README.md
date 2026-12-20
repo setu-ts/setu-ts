@@ -70,7 +70,7 @@ const app = createApplication({
   plugins: buildMicroservicePlugins({
     messaging: {}, // provide options object; omit to use default
     queue: {/* custom config */},
-    // telemetry omitted to exclude (no-op default)
+    // telemetry omitted to use the default (no-op exporter)
   }),
 });
 ```
@@ -116,12 +116,20 @@ OpenApiPlugin self-hosts Swagger UI by default, so install `swagger-ui-dist` (`^
 application, or pass `openapi: { swagger: { assets: 'cdn' } }`. Without either, startup fails with
 `OptionalDependencyUnavailableError`.
 
+`createMicroserviceApp()`'s OpenAPI document references the `ProblemDetails` schema for error
+responses, as `createRestApp()`'s does, while `validation.errorFormat` is a Problem Details format
+(`'rfc9457'`, the default, its alias `'rfc7807'`, or the `rfc9457Formatter` reference).
+`buildMicroservicePlugins()` installs no error handler and promises no body; pass
+`buildMicroservicePlugins(options, { errorHandlerInstalled: true })` when you install
+`errorHandler({ format: 'rfc9457' })` yourself.
+
 The inherited `auth` arm accepts any `AuthPluginOptions` with at least one passive strategy (`jwt`,
 `apiKey`, `session`, or `strategies`). When present, `AuthPlugin` installs authentication middleware
 globally at priority 300 unless `auth.middleware` disables or moves it.
 
-All microservice plugins are enabled by default; individual plugins can be configured or omitted via
-options.
+All four microservice plugins are always registered; their options configure them and cannot remove
+them (`null` means the plugin's defaults). To build without one, compose your own list from
+`buildRestPlugins()`.
 
 ### Workers Portability
 
@@ -233,6 +241,7 @@ Two consequences follow from the list being positional:
 | `createMicroserviceApp`      | function  |
 | `MicroserviceStarterOptions` | interface |
 | `RealtimeArm`                | interface |
+| `StarterComposition`         | interface |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.

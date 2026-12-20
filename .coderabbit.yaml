@@ -1,24 +1,20 @@
-# CodeRabbit never reviews a pull request on its own. Every review is requested with an
-# `@coderabbitai review` comment, which the agent or maintainer opening a non-`docs/…` PR posts
-# once the PR's head is final — after the last push that follows `gh pr create` — because a push
-# while a review runs aborts it ("Head commit changed") with no retry (AI_GUIDELINES §16.7). `docs/…` PRs are deliberately left
-# unreviewed: the review is for code.
+# CodeRabbit never reviews a pull request. It reviews each
+# branch before each push, through its CLI, which reads this file for its settings; findings are
+# answered in the branch's ledger (AI_GUIDELINES §16.7). `docs/…` branches get no CodeRabbit
+# review: the docs-claims pass is their review.
 #
-# Why manual: `main` is the repository's default branch, while every milestone, fix and docs PR
-# targets `develop`. CodeRabbit's automatic review covers the default branch plus `base_branches`,
-# so automatic review would have to be re-scoped to `develop` and would then also fire on `docs/…`
-# PRs, which no setting here can exclude by HEAD branch. A comment trigger is both explicit and
-# excludable.
+# Automatic review stays off and no `@coderabbitai review` is requested: reviewing before the push
+# keeps each review round to one push and one CI run.
 reviews:
-  # Suppress the bot's "review skipped" status comment, which would otherwise appear on every PR now
-  # that automatic review is off.
+  # Suppress the bot's "review skipped" status comment, which would otherwise appear on every pull
+  # request while automatic review is off.
   review_status: false
   auto_review:
     # Off, with no positive `labels` entry and no `description_keyword`: either of those would opt
-    # a PR back in while `enabled` is false.
+    # a pull request back in while `enabled` is false.
     enabled: false
     # Irrelevant while `enabled` is false; kept explicit so re-enabling does not silently turn on
-    # re-review of every push. A re-review is requested with another `@coderabbitai review`.
+    # re-review of every push.
     auto_incremental_review: false
   # Generated files, excluded so a whole-workspace change stays under CodeRabbit's per-PR file
   # limit (M111a touched 425 files; 300 is the cap). Each is checked by machine instead:

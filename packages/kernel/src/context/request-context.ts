@@ -11,12 +11,13 @@ import type { IRuntimeServices } from '@setu-ts/common';
 
 import type { ServiceRegistry } from '../registry/service-registry.ts';
 import { ResponseBuilder } from './response.ts';
-import { runDeferred } from './deferred.ts';
+import type { ResponseShaper } from './response.ts';
+import { keepAlive, runDeferred } from './deferred.ts';
 import type { DeferredCleanup } from './deferred.ts';
 
 /**
  * Internal result of {@linkcode createRequestContext}: the immutable
- * {@linkcode IRequestContext} plus a `setParams` mutator the kernel uses
+ * {@linkcode IRequestContext} plus route and params mutators the kernel uses
  * to install matched route parameters after routing. This shape is NOT
  * exported from the package public API — only the kernel dispatch path
  * uses `setParams`.
@@ -34,12 +35,33 @@ export interface RequestContextHandle {
   handlerSettled?: boolean;
   /** Replaces the params exposed by `ctx.params` (used after route match). */
   setParams(params: Record<string, string>): void;
+  /** Sets the matched route template before route middleware runs. */
+  setRoute(route: string): void;
+  /**
+   * Installs (or clears) the matched route's precomputed response shaper.
+   * @param shaper - The route's shaper, or `undefined` for no shaping
+   * @since 0.14.0
+   * @internal Called by dispatch only.
+   */
+  setResponseShaper(shaper: ResponseShaper | undefined): void;
   /**
    * Marks completion and takes ownership of the lazily allocated cleanup list.
    * @returns The registered callbacks, or undefined for an unused context
    * @since 0.11.0
    */
   takeDeferred(): DeferredCleanup[] | undefined;
+  /**
+   * Stops reporting the request signal's abort, once the response has been
+   * handed back.
+   * @since 0.14.0
+   */
+  disarmAbort(): void;
+  /**
+   * Whether an abort before the response was already reported, so a streamed
+   * body that later sees the same abort does not report it twice.
+   * @since 0.14.0
+   */
+  readonly abortReported: boolean;
 }
 
 /** Shared empty params — replaced by `setParams` once a route matches. */
@@ -70,6 +92,7 @@ class RequestContext implements IRequestContext {
   readonly #registry: ServiceRegistry;
   readonly #runtime: IRuntimeServices;
   #params: Readonly<Record<string, string>> = EMPTY_PARAMS;
+  #route: string | undefined;
   #id: string | undefined;
   #services: IServiceRegistry | undefined;
   #state: Map<string, unknown> | undefined;
@@ -80,8 +103,21 @@ class RequestContext implements IRequestContext {
   #slotKey: object | undefined;
   #slotValue: unknown;
   #slotOverflow: { readonly key: object; readonly value: unknown }[] | undefined;
+  readonly #onAbort: ((ctx: IRequestContext) => void) | undefined;
+  /** The signal listener `#watchAbort` attached, until it is removed. */
+  #abortWatch: { readonly signal: AbortSignal; readonly aborted: () => void } | undefined;
+  /** Set by `disarmAbort`; once set, no later `defer` attaches a watcher. */
+  #abortDisarmed = false;
+  /** Set when an abort before the response was reported. */
+  #abortReported = false;
 
-  constructor(request: IRequest, registry: ServiceRegistry, runtime: IRuntimeServices) {
+  constructor(
+    request: IRequest,
+    registry: ServiceRegistry,
+    runtime: IRuntimeServices,
+    onAbort?: (ctx: IRequestContext) => void,
+  ) {
+    this.#onAbort = onAbort;
     this.request = request;
     this.#registry = registry;
     this.#runtime = runtime;
@@ -159,6 +195,26 @@ class RequestContext implements IRequestContext {
     this.#params = params;
   }
 
+  /** The matched route template; `undefined` before routing and on a 404. */
+  get route(): string | undefined {
+    return this.#route;
+  }
+
+  /** Installs the matched route template before route middleware runs. */
+  setRoute(route: string): void {
+    this.#route = route;
+  }
+
+  /**
+   * Installs (or clears) the matched route's precomputed response shaper.
+   *
+   * @param shaper - The route's shaper, or `undefined` for no shaping
+   * @since 0.14.0
+   */
+  setResponseShaper(shaper: ResponseShaper | undefined): void {
+    this.response.setResponseShaper(shaper);
+  }
+
   /**
    * Gets an owner-keyed request value without allocating storage for the first key.
    * `create` must not call `slot` with its own key.
@@ -192,13 +248,83 @@ class RequestContext implements IRequestContext {
    */
   defer(cleanup: DeferredCleanup): void {
     if (this.#completed) {
-      void runDeferred([cleanup], this.#registry);
+      // After the response: on a platform that ends the invocation with it,
+      // an asynchronous cleanup is kept alive through the runtime's waitUntil.
+      const pending = runDeferred([cleanup], this.#registry);
+      if (pending !== undefined) keepAlive(this.#registry, pending);
       return;
     }
-    (this.#deferred ??= []).push(cleanup);
+    if (this.#deferred === undefined) {
+      // Stored before the watch attaches: an already-aborted signal is
+      // reported at once, and a failing report must not lose this cleanup.
+      this.#deferred = [cleanup];
+      this.#watchAbort();
+      return;
+    }
+    this.#deferred.push(cleanup);
   }
 
-  /** Internal completion handoff; no list is allocated for an unused request. */
+  /**
+   * Reports, once, a request whose own signal aborts before the response
+   * settled: the client (or a caller's deadline) went away. It runs no
+   * cleanup: those wait for the handler to settle, since a request scope or
+   * a concurrency slot released under a running handler is still in use
+   * (security audit, §3.12 revised). Attached only on the first `defer`, and
+   * only when the adapter's request carries a signal: the `signal` getter is
+   * never read here, because it allocates a controller for a request with
+   * none.
+   */
+  #watchAbort(): void {
+    if (this.#abortDisarmed) return;
+    const signal = this.request.signal;
+    if (signal === undefined) return;
+    const aborted = (): void => {
+      if (this.#abortWatch === undefined) return;
+      this.disarmAbort();
+      this.#abortReported = true;
+      try {
+        this.#onAbort?.(this);
+      } catch {
+        // A broken reporter must not reach the handler that called defer().
+      }
+    };
+    this.#abortWatch = { signal, aborted };
+    // Already aborted: reported now, before a synchronous settle in the same
+    // turn could disarm the watch.
+    if (signal.aborted) {
+      aborted();
+      return;
+    }
+    signal.addEventListener('abort', aborted, { once: true });
+  }
+
+  /**
+   * Stops watching the request's signal: the response has been handed back,
+   * so a later abort is not a client that left before it. Deno's legacy
+   * `request.signal` aborts after every successful response, which would
+   * otherwise run cleanups under a handler that is still running behind an
+   * early middleware response. Sticky: a first `defer` made after this call
+   * attaches no watcher.
+   */
+  disarmAbort(): void {
+    this.#abortDisarmed = true;
+    const watch = this.#abortWatch;
+    if (watch === undefined) return;
+    this.#abortWatch = undefined;
+    watch.signal.removeEventListener('abort', watch.aborted);
+  }
+
+  /** Whether an abort before the response was reported. */
+  get abortReported(): boolean {
+    return this.#abortReported;
+  }
+
+  /**
+   * Internal completion handoff; no list is allocated for an unused request.
+   * Takes the cleanups only: the abort report stays armed until the kernel
+   * hands the response back (`disarmAbort`), which a buffered response's
+   * asynchronous cleanup can delay.
+   */
   takeDeferred(): DeferredCleanup[] | undefined {
     this.#completed = true;
     const cleanups = this.#deferred;
@@ -219,6 +345,8 @@ class RequestContext implements IRequestContext {
  * @param registry - The application-scoped service registry (a child is created
  *   on first `ctx.services` read)
  * @param runtime - Runtime services for uuid and hrtime
+ * @param onAbort - Called once when the request's signal aborts before the
+ *   response is handed back (it runs no cleanup)
  * @returns The request context handle
  * @since 0.11.0
  * @internal
@@ -227,14 +355,25 @@ export function createRequestContext(
   request: IRequest,
   registry: ServiceRegistry,
   runtime: IRuntimeServices,
+  onAbort?: (ctx: IRequestContext) => void,
 ): RequestContextHandle {
   sealRequestIdentity(request);
-  const ctx = new RequestContext(request, registry, runtime);
+  const ctx = new RequestContext(request, registry, runtime, onAbort);
   return {
     ctx,
     setParams(next: Record<string, string>): void {
       ctx.setParams(next);
     },
+    setRoute(route: string): void {
+      ctx.setRoute(route);
+    },
+    setResponseShaper(shaper: ResponseShaper | undefined): void {
+      ctx.setResponseShaper(shaper);
+    },
     takeDeferred: () => ctx.takeDeferred(),
+    disarmAbort: () => ctx.disarmAbort(),
+    get abortReported(): boolean {
+      return ctx.abortReported;
+    },
   };
 }

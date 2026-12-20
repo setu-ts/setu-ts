@@ -9,6 +9,7 @@
  */
 
 import { OpenApiCodegenError } from '../errors.ts';
+import { validateIdempotencyHeaderName } from '../http/idempotency-key.ts';
 import type {
   SdkOpenApiDocument,
   SdkOpenApiOperation,
@@ -409,6 +410,25 @@ function renderSchema(
   return types[0] ? rtp(types[0], schema, next, path, method, depth) : 'unknown';
 }
 
+/** Whether an array suffix needs parentheses around this rendered item type. */
+function hasTopLevelTypeOperator(type: string): boolean {
+  let depth = 0;
+  let quote: string | undefined;
+  for (let index = 0; index < type.length; index++) {
+    const char = type[index]!;
+    if (quote !== undefined) {
+      if (char === '\\') index++;
+      else if (char === quote) quote = undefined;
+      continue;
+    }
+    if (char === "'" || char === '"') quote = char;
+    else if ('{([<'.includes(char)) depth++;
+    else if ('})]>'.includes(char)) depth--;
+    else if (depth === 0 && (char === '|' || char === '&')) return true;
+  }
+  return false;
+}
+
 function rtp(
   type: string,
   schema: SdkOpenApiSchema,
@@ -429,10 +449,10 @@ function rtp(
       return 'boolean';
     case 'null':
       return 'null';
-    case 'array':
-      return schema.items
-        ? `${renderSchema(schema.items, seen, path, method, depth)}[]`
-        : 'unknown[]';
+    case 'array': {
+      const item = renderSchema(schema.items, seen, path, method, depth);
+      return hasTopLevelTypeOperator(item) ? `(${item})[]` : `${item}[]`;
+    }
     case 'object':
       return ros(schema, seen, path, method, depth);
     default:
@@ -446,6 +466,7 @@ function ros(
   path?: string,
   method?: string,
   depth = 0,
+  jsonParts?: ReadonlyMap<string, string>,
 ): string {
   if (schema.properties) {
     const keys = Object.entries(schema.properties);
@@ -472,15 +493,9 @@ function ros(
     const propLines: string[] = [];
     for (const [key, val] of keys) {
       const opt = req.has(key) ? '' : '?';
-      propLines.push(
-        `${inner}'${escapeSingleQuote(key)}'${opt}: ${renderSchema(
-          val,
-          seen,
-          path,
-          method,
-          depth + 1,
-        )};`,
-      );
+      const rendered = renderSchema(val, seen, path, method, depth + 1);
+      const type = jsonParts?.has(key) ? `${rendered} | globalThis.Blob` : rendered;
+      propLines.push(`${inner}'${escapeSingleQuote(key)}'${opt}: ${type};`);
     }
     const body = `{\n${propLines.join('\n')}\n${outer}}`;
     if (schema.additionalProperties !== undefined) {
@@ -540,11 +555,7 @@ function collectOperations(doc: SdkOpenApiDocument): OpEntry[] {
       const op = (item as Record<string, SdkOpenApiOperation | undefined>)[method];
       if (!op) continue;
       if (!op.operationId) {
-        throw new OpenApiCodegenError(
-          `Missing operationId for ${method.toUpperCase()} ${path}`,
-          path,
-          method,
-        );
+        throw new OpenApiCodegenError('Missing operationId', path, method);
       }
       const operationName = sanitizeIdentifier(op.operationId);
       const safeName = SHADOWING_OPERATION_NAMES.has(operationName)
@@ -553,7 +564,7 @@ function collectOperations(doc: SdkOpenApiDocument): OpEntry[] {
       const existing = used.get(safeName);
       if (existing) {
         throw new OpenApiCodegenError(
-          `Duplicate operation name '${safeName}': ${existing.orig} (${existing.method} ${existing.path}) and ${op.operationId} (${method} ${path})`,
+          `Duplicate operation name '${safeName}': ${existing.orig} (${existing.method} ${existing.path}) and ${op.operationId}`,
           path,
           method,
         );
@@ -580,10 +591,12 @@ function splitParams(
   pathParams: SdkOpenApiParameter[];
   queryParams: SdkOpenApiParameter[];
   headerParams: SdkOpenApiParameter[];
+  idempotencyHeader: string | undefined;
 } {
   const pathParams: SdkOpenApiParameter[] = [];
   const queryParams: SdkOpenApiParameter[] = [];
   const headerParams: SdkOpenApiParameter[] = [];
+  let idempotencyHeader: string | undefined;
   for (const p of parameters) {
     if (p.in === 'cookie') {
       throw new OpenApiCodegenError(
@@ -594,9 +607,32 @@ function splitParams(
     }
     if (p.in === 'path') pathParams.push(p);
     else if (p.in === 'query') queryParams.push(p);
-    else headerParams.push(p);
+    else {
+      if (p['x-setu-idempotency-key'] === true) {
+        const name = p.name;
+        if (!validateIdempotencyHeaderName(name)) {
+          throw new OpenApiCodegenError(
+            `Invalid idempotency-key header name '${sanitizeFieldForMessage(p.name)}'`,
+            path,
+            method,
+          );
+        }
+        if (p.required === true) {
+          if (idempotencyHeader !== undefined) {
+            throw new OpenApiCodegenError(
+              'Operation declares more than one idempotency-key header',
+              path,
+              method,
+            );
+          }
+          idempotencyHeader = name;
+          continue;
+        }
+      }
+      headerParams.push(p);
+    }
   }
-  return { pathParams, queryParams, headerParams };
+  return { pathParams, queryParams, headerParams, idempotencyHeader };
 }
 
 /**
@@ -636,30 +672,74 @@ function sanitizeFieldForMessage(field: string): string {
   return clean.length > 64 ? `${clean.slice(0, 64)}…` : clean;
 }
 
+function mediaTypeEssence(contentType: string): string {
+  return contentType.split(';', 1)[0]!.trim().toLowerCase();
+}
+
+function isJsonEssence(essence: string): boolean {
+  return essence === 'application/json' || essence.endsWith('+json');
+}
+
+function selectJsonPartType(contentTypes: string | undefined): string | undefined {
+  let fallback: string | undefined;
+  for (const entry of contentTypes?.split(',') ?? []) {
+    const contentType = entry.trim();
+    const essence = mediaTypeEssence(contentType);
+    if (!isJsonEssence(essence)) continue;
+    if (!essence.includes('*')) return contentType;
+    // A MIME range can describe an encoding, but a part needs a concrete type.
+    fallback = 'application/json';
+  }
+  return fallback;
+}
+
+function multipartType(schema: SdkOpenApiSchema | undefined): string | undefined {
+  const type = schema?.type;
+  if (!Array.isArray(type)) return type;
+  const nonNullTypes = type.filter((entry) => entry !== 'null');
+  if (nonNullTypes.length === 1) return nonNullTypes[0];
+  if (nonNullTypes.length === 0 && type.length > 0) return 'null';
+  return undefined;
+}
+
+function isBinaryString(schema: SdkOpenApiSchema | undefined): boolean {
+  return multipartType(schema) === 'string' && schema?.format === 'binary';
+}
+
+type BodySchema =
+  | { readonly schema: SdkOpenApiSchema | undefined; readonly encoding: 'json' }
+  | {
+      readonly schema: SdkOpenApiSchema;
+      readonly encoding: 'multipart';
+      readonly jsonParts: ReadonlyMap<string, string>;
+    };
+
 function getBodySchema(
   op: SdkOpenApiOperation,
   path: string,
   method: string,
   schemas: Readonly<Record<string, SdkOpenApiSchema>> | undefined,
-): { schema: SdkOpenApiSchema | undefined; encoding: 'json' | 'multipart' } | undefined {
+): BodySchema | undefined {
   if (!op.requestBody) return undefined;
   const rb = op.requestBody as SdkOpenApiRequestBody;
   if (!rb.content) return undefined;
   if (rb.content['application/json'] !== undefined) {
     return { schema: rb.content['application/json'].schema, encoding: 'json' };
   }
-  if (rb.content['multipart/form-data'] !== undefined) {
-    const schema = rb.content['multipart/form-data'].schema;
+  const multipart = rb.content['multipart/form-data'];
+  if (multipart !== undefined) {
+    const schema = multipart.schema;
     // `multipart` sends a flat object of fields, so the body must BE one: a
     // primitive renders as a type the client cannot send, and a missing schema
     // would drop the body argument altogether.
     const resolved = resolveComponentRef(schema, schemas);
     // Aligned with `renderSchema`, which renders `enum`, `const`, `anyOf`,
     // `oneOf` and `allOf` BEFORE `type`, and properties without a type as
-    // `unknown`: only a plain `type: 'object'` renders as a type
-    // `multipart?: object` accepts.
+    // `unknown`. The whole body must also be non-null for `multipart?: object`.
     if (
-      resolved?.type !== 'object' ||
+      resolved === undefined ||
+      multipartType(resolved) !== 'object' ||
+      (Array.isArray(resolved.type) && resolved.type.includes('null')) ||
       resolved.enum !== undefined ||
       resolved.const !== undefined ||
       resolved.anyOf !== undefined ||
@@ -672,19 +752,25 @@ function getBodySchema(
         method,
       );
     }
-    // A field `encodeMultipart` can never send — one whose schema can only be
-    // an object or `null`, or an array of objects, arrays or nulls — would type-check and then
-    // throw on every call. Composed, enum and untyped fields can hold a flat
-    // value, so they are left to the encoder's own runtime refusal.
+    const jsonParts = new Map<string, string>();
     for (const [field, raw] of Object.entries(resolved.properties ?? {})) {
       const value = resolveComponentRef(raw, schemas);
-      const items = value?.type === 'array' ? resolveComponentRef(value.items, schemas) : undefined;
+      const valueType = multipartType(value);
+      const items = valueType === 'array' ? resolveComponentRef(value?.items, schemas) : undefined;
+      const contentType = selectJsonPartType(multipart.encoding?.[field]?.contentType);
+      if (contentType !== undefined && !isBinaryString(value) && !isBinaryString(items)) {
+        jsonParts.set(field, contentType);
+        continue;
+      }
+      // Without a JSON wrapper these shapes can never reach the wire.
+      // Composed, enum and untyped fields can still hold a flat value.
+      const itemType = multipartType(items);
       if (
-        value?.type === 'object' ||
-        value?.type === 'null' ||
-        items?.type === 'object' ||
-        items?.type === 'array' ||
-        items?.type === 'null'
+        valueType === 'object' ||
+        valueType === 'null' ||
+        itemType === 'object' ||
+        itemType === 'array' ||
+        itemType === 'null'
       ) {
         throw new OpenApiCodegenError(
           `multipart/form-data request body field '${sanitizeFieldForMessage(field)}' is not a flat form value: the generated method could not send it`,
@@ -693,7 +779,12 @@ function getBodySchema(
         );
       }
     }
-    return { schema, encoding: 'multipart' };
+    // Widen the operation's own shape without altering a shared component alias.
+    return {
+      schema: jsonParts.size > 0 ? resolved : (schema ?? resolved),
+      encoding: 'multipart',
+      jsonParts,
+    };
   }
   throw new OpenApiCodegenError(
     `request body media types ${Object.keys(rb.content).join(', ')} are not supported: the generated method would drop the body`,
@@ -731,9 +822,11 @@ interface OpShape {
   readonly pathParams: RenderedParam[];
   readonly queryParams: RenderedParam[];
   readonly headerParams: RenderedParam[];
+  readonly idempotencyHeader: string | undefined;
   readonly bodyType: string | undefined;
   readonly bodyRequired: boolean;
   readonly bodyEncoding: 'json' | 'multipart' | undefined;
+  readonly jsonParts: ReadonlyMap<string, string> | undefined;
   readonly argsTypeName: string;
   /** True when the operation has any `opts` field at all. */
   readonly hasArgs: boolean;
@@ -744,6 +837,7 @@ interface OpShape {
    */
   readonly argsRequired: boolean;
   readonly returnType: string;
+  readonly binaryResponse: boolean;
   /**
    * Declared non-2xx responses, as `{ status, body }` arms.
    *
@@ -909,6 +1003,7 @@ function getErrorArms(
  * every generated path calls.
  */
 const SHADOWING_OPERATION_NAMES: ReadonlySet<string> = new Set(['client', 'encodeURIComponent']);
+const JSON_MULTIPART_BINDINGS = new Set(['globalThis', 'toJsonPart']);
 
 /**
  * Names a positional path argument may not take: the factory's `client`, the method locals `opts`
@@ -922,9 +1017,12 @@ const SHADOWING_PATH_ARGUMENT_NAMES: ReadonlySet<string> = new Set([
 ]);
 
 /** Keep positional path arguments clear of the generated factory and method locals. */
-function pathArgumentName(raw: string): string {
+function pathArgumentName(raw: string, wrapsJsonParts = false): string {
   const name = sanitizeIdentifier(raw);
-  return SHADOWING_PATH_ARGUMENT_NAMES.has(name) ? `_${name}` : name;
+  return SHADOWING_PATH_ARGUMENT_NAMES.has(name) ||
+    (wrapsJsonParts && JSON_MULTIPART_BINDINGS.has(name))
+    ? `_${name}`
+    : name;
 }
 
 /** Every `{placeholder}` name in a path template, in order of appearance. */
@@ -962,7 +1060,7 @@ function assertPathParamsMatchTemplate(
     const derived = pathArgumentName(raw);
     if (!derivedDeclared.has(derived)) {
       throw new OpenApiCodegenError(
-        `Path template '${path}' declares placeholder '{${raw}}' with no matching ` +
+        `Path template declares placeholder '{${raw}}' with no matching ` +
           `'in: path' parameter; the generated method would reference an undeclared '${derived}'`,
         path,
         method,
@@ -970,7 +1068,7 @@ function assertPathParamsMatchTemplate(
     }
     if (seen.has(derived)) {
       throw new OpenApiCodegenError(
-        `Path template '${path}' has two placeholders deriving onto one argument '${derived}'`,
+        `Path template has two placeholders deriving onto one argument '${derived}'`,
         path,
         method,
       );
@@ -982,7 +1080,7 @@ function assertPathParamsMatchTemplate(
     if (!seen.has(pathArgumentName(p.name))) {
       throw new OpenApiCodegenError(
         `Parameter '${p.name}' is declared 'in: path' but does not appear in the path ` +
-          `template '${path}'; its value would be silently dropped`,
+          `template; its value would be silently dropped`,
         path,
         method,
       );
@@ -1000,9 +1098,16 @@ function buildOpShape(
   assertPathParamsMatchTemplate(path, method, split.pathParams);
 
   const aliases: HoistedAlias[] = [];
+  const body = getBodySchema(entry.operation, path, method, schemas);
+  const bodySchema = body?.schema;
+  const multipartFields = body?.encoding === 'multipart' ? body.jsonParts : undefined;
+  const jsonParts = multipartFields?.size ? multipartFields : undefined;
 
   const render = (p: SdkOpenApiParameter, forcedRequired?: boolean): RenderedParam => ({
-    name: p.in === 'path' ? pathArgumentName(p.name) : sanitizeIdentifier(p.name),
+    name:
+      p.in === 'path'
+        ? pathArgumentName(p.name, jsonParts !== undefined)
+        : sanitizeIdentifier(p.name),
     wireName: p.name,
     // A parameter with no `schema` is treated as a string: that is the only
     // shape that can be serialized into a URL or a header without guessing.
@@ -1027,11 +1132,11 @@ function buildOpShape(
   const queryParams = split.queryParams.map((p) => render(p));
   const headerParams = split.headerParams.map((p) => render(p));
 
-  const body = getBodySchema(entry.operation, path, method, schemas);
-  const bodySchema = body?.schema;
   const bodyType = bodySchema
     ? hoistMultiline(
-        renderSchema(bodySchema, new Set(), path, method),
+        jsonParts
+          ? ros(bodySchema, new Set([bodySchema]), path, method, 0, jsonParts)
+          : renderSchema(bodySchema, new Set(), path, method),
         types,
         `${sanitizeTypeName(entry.operationId)}Body`,
         `the request body of operation '${entry.operationId}'`,
@@ -1042,7 +1147,7 @@ function buildOpShape(
 
   const errorArms = getErrorArms(entry.operation, path, method, entry.operationId, types, aliases);
 
-  const successTypes = getSuccessTypes(
+  const success = getSuccessResponse(
     entry.operation,
     path,
     method,
@@ -1050,8 +1155,6 @@ function buildOpShape(
     types,
     aliases,
   );
-  const returnType =
-    successTypes.length === 1 && successTypes[0] === 'void' ? 'void' : successTypes.join(' | ');
 
   const hasArgs = queryParams.length > 0 || headerParams.length > 0 || bodyType !== undefined;
 
@@ -1060,9 +1163,11 @@ function buildOpShape(
     pathParams,
     queryParams,
     headerParams,
-    bodyType,
+    idempotencyHeader: split.idempotencyHeader,
+    bodyType: jsonParts ? `${bodyType} | globalThis.FormData` : bodyType,
     bodyRequired,
     bodyEncoding: body?.encoding,
+    jsonParts,
     argsTypeName: hasArgs
       ? types.claim(
           sanitizeTypeName(entry.operationId) + 'Args',
@@ -1072,7 +1177,7 @@ function buildOpShape(
     hasArgs,
     argsRequired:
       bodyRequired || queryParams.some((p) => p.required) || headerParams.some((p) => p.required),
-    returnType,
+    ...success,
     errorArms,
     aliases,
     errorTypeName:
@@ -1092,47 +1197,63 @@ function buildOpShape(
   };
 }
 
-function getSuccessTypes(
+function renderSuccessMediaType(
+  mediaType: string,
+  schema: SdkOpenApiSchema | undefined,
+  path: string,
+  method: string,
+): { type: string; binary: boolean } {
+  const essence = mediaTypeEssence(mediaType);
+  if (isJsonEssence(essence)) {
+    return { type: schema ? renderSchema(schema, new Set(), path, method) : 'void', binary: false };
+  }
+  if (essence === '*/*' || essence === 'application/*') return { type: 'unknown', binary: false };
+  if (essence === 'text/event-stream') return { type: 'void', binary: false };
+  return { type: 'globalThis.Blob', binary: true };
+}
+
+function getSuccessResponse(
   op: SdkOpenApiOperation,
   path: string,
   method: string,
   operationId: string,
   types: TypeNameRegistry,
   aliases: HoistedAlias[],
-): string[] {
-  if (!op.responses) return ['void'];
-  const hasRedirect = Object.keys(op.responses).some(isRedirectResponseCode);
-  // The followed target is selected at runtime through `Location`, so even a
-  // declared 2xx schema cannot describe every body this operation may return.
-  if (hasRedirect) return ['unknown'];
-  const out: string[] = [];
-  for (const [code, resp] of Object.entries(op.responses)) {
-    const s = parseStatusCode(code);
-    if (s !== undefined && s >= 200 && s < 300) {
-      const media = resp.content?.['application/json'];
-      if (media?.schema) {
-        // A success type is written at TWO indentation levels — the `Api`
-        // signature and the `client.request<…>` argument — so a multi-line one
-        // cannot be correct at both. Hoisting is the only fix available here.
-        // The response arm alone passes an alternate candidate: beside a
-        // component of the same name — the measured M99c collision —
-        // `…Response200Body` reads correctly, while the bare numeric form
-        // (`…Response2002`) reads as a status code.
-        out.push(
-          hoistMultiline(
-            renderSchema(media.schema, new Set(), path, method),
-            types,
-            `${sanitizeTypeName(operationId)}Response${s}`,
-            `the ${s} response body of operation '${operationId}'`,
-            aliases,
-            `${sanitizeTypeName(operationId)}Response${s}Body`,
-          ),
-        );
-      } else out.push('void');
+): Pick<OpShape, 'returnType' | 'binaryResponse'> {
+  const responses = op.responses ?? {};
+  const rendered = new Map<string, string>();
+  let binaryResponse = false;
+  for (const [code, response] of Object.entries(responses)) {
+    if (!/^2(?:[0-9]{2}|XX)$/.test(code)) continue;
+    const media = Object.entries(response.content ?? {});
+    if (media.length === 0) rendered.set('void', code);
+    for (const [mediaType, value] of media) {
+      const arm = renderSuccessMediaType(mediaType, value.schema, path, method);
+      if (!rendered.has(arm.type)) rendered.set(arm.type, code);
+      binaryResponse ||= arm.binary;
     }
   }
-  if (out.length > 0) return out;
-  return ['void'];
+  // The followed target is selected at runtime through `Location`, so it stays
+  // `unknown` — but whether the client reads a body at all is decided by the
+  // declared 2xx media types above: an operation declaring `200 application/pdf`
+  // beside a redirect must still set `binaryResponse`, or the client parses only
+  // JSON and the PDF body is never read.
+  if (Object.keys(responses).some(isRedirectResponseCode)) {
+    return { returnType: 'unknown', binaryResponse };
+  }
+  if (rendered.has('unknown')) return { returnType: 'unknown', binaryResponse };
+  const typeName = sanitizeTypeName(operationId);
+  const union = Array.from(rendered, ([type, code]) =>
+    hoistMultiline(
+      type,
+      types,
+      `${typeName}Response${code}`,
+      `the ${code} response body of operation '${operationId}'`,
+      aliases,
+      `${typeName}Response${code}Body`,
+    ),
+  );
+  return { returnType: union.join(' | ') || 'void', binaryResponse };
 }
 
 /**
@@ -1144,7 +1265,12 @@ function getSuccessTypes(
  * (`/files/{id}.json`); an anchored whole-segment match would emit `{id}.json`
  * as a literal and silently drop the substitution.
  */
-function buildPathLiteral(path: string, indent: string, prefix: string): string[] {
+function buildPathLiteral(
+  path: string,
+  indent: string,
+  prefix: string,
+  wrapsJsonParts: boolean,
+): string[] {
   const normalized = path.replace(/^\/+/, '');
   // `[^}]*` is non-greedy by construction, so `{a}x{b}` yields TWO placeholders
   // rather than one spanning the interior brace.
@@ -1157,7 +1283,7 @@ function buildPathLiteral(path: string, indent: string, prefix: string): string[
     if (m.index > cursor) {
       parts.push({ literal: true, text: normalized.slice(cursor, m.index) });
     }
-    parts.push({ literal: false, text: pathArgumentName(m[1]!) });
+    parts.push({ literal: false, text: pathArgumentName(m[1]!, wrapsJsonParts) });
     cursor = m.index + m[0].length;
   }
 
@@ -1204,9 +1330,46 @@ function escapeTemplateLiteral(s: string): string {
   return s.replace(/\\/g, '\\\\').replace(/`/g, '\\`').replace(/\$/g, '\\$');
 }
 
+function renderJsonMultipart(
+  fields: ReadonlyMap<string, string>,
+  required: boolean,
+  optsRef: string,
+  indent: string,
+): string[] {
+  const lines: string[] = [];
+  if (!required) lines.push(`${indent}...(${optsRef}.body === undefined ? {} : {`);
+  const multipartIndent = required ? indent : indent + INDENT;
+  const partIndent = multipartIndent + INDENT;
+  lines.push(
+    `${multipartIndent}multipart: opts.body instanceof globalThis.FormData ? opts.body : {`,
+  );
+  lines.push(`${partIndent}...opts.body,`);
+  for (const [field, contentType] of fields) {
+    const quoted = `'${escapeSingleQuote(field)}'`;
+    // Use a computed key for __proto__ so the literal writes a form field.
+    const identifier = /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(field) && field !== '__proto__';
+    const key = identifier ? field : `[${quoted}]`;
+    const access = identifier ? `opts.body.${field}` : `opts.body[${quoted}]`;
+    const check = `${partIndent}${key}: ${access} === undefined`;
+    const wrap = `toJsonPart(${access}, '${escapeSingleQuote(contentType)}')`;
+    const oneLine = `${check} ? undefined : ${wrap},`;
+    if (oneLine.length <= LINE_WIDTH) lines.push(oneLine);
+    else lines.push(check, `${partIndent}${INDENT}? undefined`, `${partIndent}${INDENT}: ${wrap},`);
+  }
+  lines.push(`${multipartIndent}},`);
+  if (!required) lines.push(`${indent}}),`);
+  return lines;
+}
+
 /**
  * Generate TypeScript client source from an OpenAPI 3.1 document.
  * Pure function with zero I/O and deterministic output.
+ *
+ * @param document - The OpenAPI document describing the operations to generate
+ * @param options - Names and SDK import specifier for the generated module
+ * @returns The generated TypeScript source
+ * @throws {OpenApiCodegenError} For malformed or unsupported document constructs
+ * @since 0.1.0
  */
 export function generateOpenApiClient(
   document: SdkOpenApiDocument,
@@ -1256,6 +1419,14 @@ export function generateOpenApiClient(
   }
 
   const shapes = operations.map((entry) => buildOpShape(entry, types, schemas));
+  const hasJsonParts = shapes.some((shape) => shape.jsonParts !== undefined);
+  // Rename only the local function binding. The operation keeps its public name.
+  const operationBinding = (name: string): string =>
+    hasJsonParts && JSON_MULTIPART_BINDINGS.has(name) ? `_${name}` : name;
+  if (hasJsonParts) {
+    types.claim('toJsonPart', 'the generated multipart helper');
+    types.claim('globalThis', 'the global scope used by the multipart helper');
+  }
   const anyErrors = shapes.some((shape) => shape.errorArms.length > 0);
   const hasRedirects = operations.some((entry) =>
     Object.keys(entry.operation.responses ?? {}).some(isRedirectResponseCode),
@@ -1283,6 +1454,15 @@ export function generateOpenApiClient(
     L(`import { HttpClientError } from '${opts.sdkImport}';`);
   }
   L('');
+
+  if (hasJsonParts) {
+    L('function toJsonPart(value: unknown, type: string): globalThis.Blob {');
+    L(`${INDENT}return value instanceof globalThis.Blob`);
+    L(`${INDENT.repeat(2)}? value`);
+    L(`${INDENT.repeat(2)}: new globalThis.Blob([globalThis.JSON.stringify(value)], { type });`);
+    L('}');
+    L('');
+  }
 
   if (componentLines.length > 0) {
     for (const line of componentLines) L(line);
@@ -1459,7 +1639,7 @@ export function generateOpenApiClient(
     paramList.push('request?: OperationRequestOptions');
     for (const line of renderSignature(
       i1,
-      `function ${entry.safeName}`,
+      `function ${operationBinding(entry.safeName)}`,
       paramList,
       `: Promise<ClientResponse<${returnType}>> {`,
     ))
@@ -1467,7 +1647,9 @@ export function generateOpenApiClient(
 
     L(`${i2}return client.request<${returnType}>({`);
     L(`${i3}method: '${entry.method.toUpperCase()}',`);
-    for (const line of buildPathLiteral(entry.path, i3, 'path: ')) L(line);
+    for (const line of buildPathLiteral(entry.path, i3, 'path: ', shape.jsonParts !== undefined)) {
+      L(line);
+    }
 
     if (shape.queryParams.length) {
       // No cast: the arg field is already declared with this parameter's rendered
@@ -1496,8 +1678,16 @@ export function generateOpenApiClient(
       L(`${i4}return headers;`);
       L(`${i3}})(),`);
     }
+    if (shape.idempotencyHeader !== undefined) {
+      L(`${i3}idempotencyHeader: '${escapeSingleQuote(shape.idempotencyHeader)}',`);
+    }
+    if (shape.binaryResponse) L(`${i3}binaryResponse: true,`);
     if (shape.bodyType !== undefined) {
-      if (shape.bodyEncoding === 'multipart' && !shape.bodyRequired) {
+      if (shape.jsonParts !== undefined) {
+        for (const line of renderJsonMultipart(shape.jsonParts, shape.bodyRequired, optsRef, i3)) {
+          L(line);
+        }
+      } else if (shape.bodyEncoding === 'multipart' && !shape.bodyRequired) {
         L(`${i3}...(${optsRef}.body === undefined ? {} : { multipart: opts.body }),`);
       } else {
         L(`${i3}${shape.bodyEncoding}: ${optsRef}.body,`);
@@ -1514,7 +1704,9 @@ export function generateOpenApiClient(
   L('');
   L(`${i1}return {`);
   for (const shape of shapes) {
-    L(`${i2}${shape.entry.safeName},`);
+    const name = shape.entry.safeName;
+    const binding = operationBinding(name);
+    L(binding === name ? `${i2}${name},` : `${i2}${name}: ${binding},`);
   }
   L(`${i1}};`);
   L('}');

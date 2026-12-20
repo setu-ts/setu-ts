@@ -225,7 +225,13 @@ describe('declared OpenAPI operation ids', () => {
       );
     expect(generate).toThrow(OpenApiCodegenError);
     expect(generate).toThrow("Duplicate operation name 'getUsers'");
-    expect(generate).toThrow('getUsers (get /declared) and get-users (get /users)');
+    expect(generate).toThrow(
+      expect.objectContaining({
+        message: "Duplicate operation name 'getUsers': getUsers (get /declared) and get-users",
+        path: '/users',
+        method: 'get',
+      }),
+    );
   });
 });
 
@@ -235,13 +241,13 @@ describe('per-operation request options and generated local names', () => {
     expect(out).toContain(
       "import type { ClientResponse, IHttpClient, OperationRequestOptions } from '@setu-ts/sdk';",
     );
-    expect(out.match(/request\?: OperationRequestOptions/g)).toHaveLength(4);
+    expect(out.match(/request\?: OperationRequestOptions/g)).toHaveLength(10);
     expect(out).toContain('opts?: ListUsersArgs,\n    request?: OperationRequestOptions,');
     expect(out).toContain('id: string,\n    request?: OperationRequestOptions,');
     for (const field of ['idempotencyKey', 'signal']) {
       expect(
         out.split(`...(request?.${field} === undefined ? {} : { ${field}: request.${field} }),`),
-      ).toHaveLength(3);
+      ).toHaveLength(6);
     }
     expect(out).not.toContain('...request,');
     const required = generateOpenApiClient(
@@ -356,6 +362,74 @@ describe('renderSchema via generated output', () => {
       }),
     );
     expect(out).toContain('string[]');
+  });
+
+  it.each<{ name: string; items: SdkOpenApiSchema; expected: string }>([
+    { name: 'a nullable string', items: { type: ['string', 'null'] }, expected: 'string | null' },
+    { name: 'a string enum', items: { enum: ['x', 'y'] }, expected: "'x' | 'y'" },
+    {
+      name: 'a oneOf union',
+      items: { oneOf: [{ type: 'string' }, { type: 'number' }] },
+      expected: 'string | number',
+    },
+    {
+      name: 'an allOf intersection',
+      items: { allOf: [{ $ref: '#/components/schemas/A' }, { $ref: '#/components/schemas/B' }] },
+      expected: 'A & B',
+    },
+    {
+      name: 'a nullable binary item',
+      items: { type: ['string', 'null'], format: 'binary' },
+      expected: 'globalThis.Blob | null',
+    },
+  ])('parenthesizes $name before applying the array suffix', ({ items, expected }) => {
+    const source = generateOpenApiClient(
+      makeDoc(
+        {},
+        { A: { type: 'object' }, B: { type: 'object' }, Items: { type: 'array', items } },
+      ),
+    );
+    expect(source).toContain(`export type Items = (${expected})[];`);
+    expect(source).not.toContain(`export type Items = ${expected}[];`);
+  });
+
+  it.each<{ name: string; items: SdkOpenApiSchema; expected: string }>([
+    { name: 'a string', items: { type: 'string' }, expected: 'string[]' },
+    { name: 'a number', items: { type: 'number' }, expected: 'number[]' },
+    {
+      name: 'a dotted binary type',
+      items: { type: 'string', format: 'binary' },
+      expected: 'globalThis.Blob[]',
+    },
+    { name: 'a reference', items: { $ref: '#/components/schemas/Foo' }, expected: 'Foo[]' },
+    {
+      name: 'a quoted literal with an escaped quote and operators',
+      items: { const: "a'|b&c" },
+      expected: "'a\\'|b&c'[]",
+    },
+    {
+      name: 'an object with a union property',
+      items: { type: 'object', properties: { value: { type: ['string', 'null'] } } },
+      expected: "{\n  'value'?: string | null;\n}[]",
+    },
+    {
+      name: 'a record with an intersection value',
+      items: {
+        type: 'object',
+        additionalProperties: { allOf: [{ type: 'string' }, { type: 'number' }] },
+      },
+      expected: 'Record<string, string & number>[]',
+    },
+    {
+      name: 'an array item',
+      items: { type: 'array', items: { type: 'string' } },
+      expected: 'string[][]',
+    },
+  ])('keeps $name bare before applying the array suffix', ({ items, expected }) => {
+    const source = generateOpenApiClient(
+      makeDoc({}, { Foo: { type: 'string' }, Items: { type: 'array', items } }),
+    );
+    expect(source).toContain(`export type Items = ${expected};`);
   });
 
   it('maps object with properties and required', () => {
@@ -586,6 +660,7 @@ describe('OpenApiCodegenError diagnostics', () => {
     }
     expect(error).toBeDefined();
     expect(error).toBeInstanceOf(OpenApiCodegenError);
+    expect(error!.message).toBe('Missing operationId');
     expect(error!.path).toBe('/x');
     expect(error!.method).toBe('get');
   });
@@ -1369,16 +1444,24 @@ describe('inline schemas are hoisted (X11-9)', () => {
     expect(out).toContain('  filter?: RunSearchFilterParam;');
   });
 
-  /**
-   * The property that makes the three cases above one rule rather than three
-   * patches: after hoisting, NO emitted use site opens an object literal, so
-   * there is no indentation for `deno fmt` to disagree with. A declaration
-   * opens one with `= {`, never `: {`.
-   */
-  it('leaves no use site opening a multi-line object literal', () => {
+  it('hoists multi-line types out of signatures and request type arguments', () => {
+    function check(node: ts.Node): void {
+      if (ts.isTypeLiteralNode(node) && node.getText().includes('\n')) {
+        let owner = node.parent;
+        while (!ts.isStatement(owner)) owner = owner.parent;
+        expect(ts.isTypeAliasDeclaration(owner)).toBe(true);
+      }
+      ts.forEachChild(node, check);
+    }
     for (const doc of [inlineShapesDocument, usersDocument, paramsDocument]) {
-      const out = generateOpenApiClient(doc, {});
-      expect(out).not.toMatch(/: \{\n/);
+      check(
+        ts.createSourceFile(
+          'generated.ts',
+          generateOpenApiClient(doc),
+          ts.ScriptTarget.Latest,
+          true,
+        ),
+      );
     }
   });
 });
@@ -1597,7 +1680,14 @@ describe('path template / parameter agreement', () => {
           '/users/{id}': { get: makeOp('getUser') },
         }),
       ),
-    ).toThrow(/placeholder '\{id\}' with no matching 'in: path' parameter/);
+    ).toThrow(
+      expect.objectContaining({
+        message:
+          "Path template declares placeholder '{id}' with no matching 'in: path' parameter; the generated method would reference an undeclared 'id'",
+        path: '/users/{id}',
+        method: 'get',
+      }),
+    );
   });
 
   it('throws when a declared path parameter is absent from the template', () => {
@@ -1610,7 +1700,14 @@ describe('path template / parameter agreement', () => {
           },
         }),
       ),
-    ).toThrow(/declared 'in: path' but does not appear in the path template/);
+    ).toThrow(
+      expect.objectContaining({
+        message:
+          "Parameter 'id' is declared 'in: path' but does not appear in the path template; its value would be silently dropped",
+        path: '/users',
+        method: 'get',
+      }),
+    );
   });
 
   it('throws when two placeholders derive onto one argument name', () => {
@@ -1622,7 +1719,13 @@ describe('path template / parameter agreement', () => {
           },
         }),
       ),
-    ).toThrow(/two placeholders deriving onto one argument 'userId'/);
+    ).toThrow(
+      expect.objectContaining({
+        message: "Path template has two placeholders deriving onto one argument 'userId'",
+        path: '/a/{user-id}/{user_id}',
+        method: 'get',
+      }),
+    );
   });
 
   it('accepts a placeholder whose name needs sanitizing', () => {
@@ -1923,6 +2026,24 @@ describe('typed error responses (X11-7)', () => {
     expect(out).toContain(
       'export type GetUserByIdError = HttpClientError<unknown> & { readonly status: 303 };',
     );
+  });
+
+  it('reads a declared 2xx binary body even when the operation also declares a redirect', () => {
+    // The followed target is typed unknown, but the 2xx body the operation DOES
+    // describe must still be read: without `binaryResponse` the client parses only
+    // JSON, and a declared `200 application/pdf` would come back with no `data`.
+    const out = generateOpenApiClient(
+      errDoc({
+        '200': {
+          description: 'OK',
+          content: { 'application/pdf': { schema: { type: 'string' } } },
+        },
+        '302': { description: 'Found' },
+      }),
+    );
+
+    expect(out).toContain('Promise<ClientResponse<unknown>>');
+    expect(out).toContain('binaryResponse: true,');
   });
 
   it('keeps an arm for every auto-follow redirect status', () => {

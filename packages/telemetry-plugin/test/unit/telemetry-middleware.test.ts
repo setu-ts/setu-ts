@@ -14,13 +14,19 @@ import { TelemetryService } from '../../src/services/telemetry-service.ts';
 
 describe('telemetryMiddleware', () => {
   interface RecordedSpan {
+    /** The name the span started with (the `withSpan` argument). */
     name: string;
+    /** The span's name after any `updateName` calls the callback made. */
+    finalName: string;
     attributes: Record<string, unknown>;
     status: string | null;
     ended: boolean;
   }
 
-  function createFakeService(numericTraceFlags = false): {
+  function createFakeService(
+    numericTraceFlags = false,
+    renameCapable = true,
+  ): {
     service: ITelemetryService;
     recordedSpans: RecordedSpan[];
     capturedOptions: Array<{ kind?: string; parentContext?: unknown }>;
@@ -56,6 +62,7 @@ describe('telemetryMiddleware', () => {
           _traceId: string;
           _spanId: string;
           _traceFlagsNum: number;
+          _name: string;
         } = {
           _attrs: {},
           _status: null,
@@ -63,6 +70,7 @@ describe('telemetryMiddleware', () => {
           _traceId: '1'.repeat(32),
           _spanId: '2'.repeat(16),
           _traceFlagsNum: numericTraceFlags ? 1 : 0,
+          _name: name,
           setAttribute(key, value) {
             this._attrs[key] = value;
             return this;
@@ -94,6 +102,14 @@ describe('telemetryMiddleware', () => {
             return { traceId: this._traceId, spanId: this._spanId, traceFlags: '01' };
           },
         };
+        // A span without `updateName` keeps its start name: the optional
+        // member is the contract, so the double omits it entirely on demand.
+        if (renameCapable) {
+          fakeSpan.updateName = (newName: string) => {
+            fakeSpan._name = newName;
+            return fakeSpan;
+          };
+        }
         try {
           return await fn(fakeSpan as ISpan);
         } catch (error) {
@@ -108,6 +124,7 @@ describe('telemetryMiddleware', () => {
           fakeSpan.end();
           recordedSpans.push({
             name,
+            finalName: fakeSpan._name,
             attributes: { ...fakeSpan._attrs },
             status: fakeSpan._status,
             ended: fakeSpan._ended,
@@ -153,12 +170,15 @@ describe('telemetryMiddleware', () => {
       params: {},
       query: {},
       state,
+      // The kernel sets this at route dispatch, inside `next()`; tests that
+      // match a route set it there, and the ones that do not leave it unset.
+      route: undefined as string | undefined,
       // F6 fix: monotonic-style value (matches runtime.hrtime() contract, not Date.now()).
       startTime: performance.now(),
     };
   }
 
-  it('should start a span named METHOD /path', async () => {
+  it('should start the span as the bare method when no route is matched', async () => {
     const { service, recordedSpans } = createFakeService();
     const tracerHost = createFakeTracerHost();
     const middleware = telemetryMiddleware(service, tracerHost);
@@ -174,7 +194,12 @@ describe('telemetryMiddleware', () => {
 
     expect(nextCalled).toBe(true);
     expect(recordedSpans).toHaveLength(1);
-    expect(recordedSpans[0]!.name).toBe('GET /users');
+    // A request answered before dispatch — a 404, or a later global middleware
+    // responding — never has `ctx.route` set: the name keeps the bare method
+    // and no `http.route` attribute appears (the semantic-conventions fallback).
+    expect(recordedSpans[0]!.name).toBe('GET');
+    expect(recordedSpans[0]!.finalName).toBe('GET');
+    expect(recordedSpans[0]!.attributes['http.route']).toBeUndefined();
     expect(recordedSpans[0]!.ended).toBe(true);
   });
 
@@ -232,15 +257,192 @@ describe('telemetryMiddleware', () => {
     );
   });
 
-  it('should set http.route attribute', async () => {
+  it('omits baggage attributes when copying is enabled without a redactor', async () => {
+    const { service, recordedSpans } = createFakeService();
+    const middleware = telemetryMiddleware(
+      service,
+      createFakeTracerHost(),
+      'omit',
+      undefined,
+      (key) => key === 'tenant',
+      true,
+    );
+    const ctx = createMockContext('GET', '/items', { baggage: 'tenant=internal' });
+
+    await middleware(ctx as never, async () => {});
+
+    expect(recordedSpans[0]!.attributes).not.toHaveProperty('tenant');
+  });
+
+  it('should set http.route and rename the span from the route matched during next()', async () => {
     const { service, recordedSpans } = createFakeService();
     const tracerHost = createFakeTracerHost();
     const middleware = telemetryMiddleware(service, tracerHost);
 
-    const ctx = createMockContext('PATCH', '/items/1');
+    const ctx = createMockContext('GET', '/users/42');
+    await middleware(ctx as never, async () => {
+      // The kernel sets `ctx.route` at route dispatch, inside `next()`.
+      ctx.route = '/users/:id';
+    });
+
+    // The exported name and attribute follow the TEMPLATE, and the raw path
+    // appears in neither.
+    expect(recordedSpans[0]!.name).toBe('GET');
+    expect(recordedSpans[0]!.finalName).toBe('GET /users/:id');
+    expect(recordedSpans[0]!.attributes['http.route']).toBe('/users/:id');
+    expect(recordedSpans[0]!.finalName).not.toContain('42');
+    expect(recordedSpans[0]!.attributes['http.route']).not.toBe('/users/42');
+  });
+
+  it('should rename and set http.route on the throw path too, once the route was set', async () => {
+    const { service, recordedSpans } = createFakeService();
+    const tracerHost = createFakeTracerHost();
+    const middleware = telemetryMiddleware(service, tracerHost);
+
+    const ctx = createMockContext('GET', '/users/42');
+    let errorThrown = false;
+    try {
+      await middleware(ctx as never, async () => {
+        ctx.route = '/users/:id';
+        throw new Error('handler error');
+      });
+    } catch (e) {
+      errorThrown = true;
+      expect(e).toBeInstanceOf(Error);
+      expect((e as Error).message).toBe('handler error');
+    }
+
+    expect(errorThrown).toBe(true);
+    expect(recordedSpans).toHaveLength(1);
+    // The finally runs before withSpan ends the span, so the rename and the
+    // attribute survive the throw; the error path itself is unchanged.
+    expect(recordedSpans[0]!.finalName).toBe('GET /users/:id');
+    expect(recordedSpans[0]!.attributes['http.route']).toBe('/users/:id');
+    expect(recordedSpans[0]!.status).toBe('error');
+    expect(recordedSpans[0]!.ended).toBe(true);
+  });
+
+  it('should keep the start name without throwing when the span has no updateName', async () => {
+    const { service, recordedSpans } = createFakeService(false, false);
+    const tracerHost = createFakeTracerHost();
+    const middleware = telemetryMiddleware(service, tracerHost);
+
+    const ctx = createMockContext('GET', '/users/42');
+    await middleware(ctx as never, async () => {
+      ctx.route = '/users/:id';
+    });
+
+    // The attribute is still set; only the rename is unavailable, so the name
+    // stays the bare method.
+    expect(recordedSpans[0]!.finalName).toBe('GET');
+    expect(recordedSpans[0]!.attributes['http.route']).toBe('/users/:id');
+  });
+
+  it('should ignore an empty route', async () => {
+    const { service, recordedSpans } = createFakeService();
+    const tracerHost = createFakeTracerHost();
+    const middleware = telemetryMiddleware(service, tracerHost);
+
+    const ctx = createMockContext('GET', '/users/42');
+    await middleware(ctx as never, async () => {
+      ctx.route = '';
+    });
+
+    expect(recordedSpans[0]!.finalName).toBe('GET');
+    expect(recordedSpans[0]!.attributes['http.route']).toBeUndefined();
+  });
+
+  it('should name an unknown-method span HTTP and record the method as _OTHER with the original', async () => {
+    const { service, recordedSpans } = createFakeService();
+    const tracerHost = createFakeTracerHost();
+    const middleware = telemetryMiddleware(service, tracerHost);
+
+    // The runtime does not refuse an arbitrary method; the conventions name
+    // the span `HTTP` so no request can mint an unbounded set of names.
+    const ctx = createMockContext('xq7z', '/probe');
     await middleware(ctx as never, async () => {});
 
-    expect(recordedSpans[0]!.attributes['http.route']).toBe('/items/1');
+    expect(recordedSpans[0]!.name).toBe('HTTP');
+    expect(recordedSpans[0]!.finalName).toBe('HTTP');
+    // The attribute is bounded too; the raw method moves to method_original.
+    expect(recordedSpans[0]!.attributes['http.method']).toBe('_OTHER');
+    expect(recordedSpans[0]!.attributes['http.request.method_original']).toBe('xq7z');
+  });
+
+  it('should keep only the first 64 characters of an oversized unknown method', async () => {
+    const { service, recordedSpans } = createFakeService();
+    const tracerHost = createFakeTracerHost();
+    const middleware = telemetryMiddleware(service, tracerHost);
+
+    // Deno accepts a token method of about 65,000 characters.
+    const method = 'X'.repeat(64) + 'Y'.repeat(65_000);
+    const ctx = createMockContext(method, '/probe');
+    await middleware(ctx as never, async () => {});
+
+    expect(recordedSpans[0]!.attributes['http.method']).toBe('_OTHER');
+    expect(recordedSpans[0]!.attributes['http.request.method_original']).toBe('X'.repeat(64));
+  });
+
+  it('should record an unknown method of exactly 64 characters whole', async () => {
+    const { service, recordedSpans } = createFakeService();
+    const tracerHost = createFakeTracerHost();
+    const middleware = telemetryMiddleware(service, tracerHost);
+
+    const method = 'Z'.repeat(64);
+    const ctx = createMockContext(method, '/probe');
+    await middleware(ctx as never, async () => {});
+
+    expect(recordedSpans[0]!.attributes['http.request.method_original']).toBe(method);
+  });
+
+  it('should rename an unknown-method span to HTTP <route>', async () => {
+    const { service, recordedSpans } = createFakeService();
+    const tracerHost = createFakeTracerHost();
+    const middleware = telemetryMiddleware(service, tracerHost);
+
+    const ctx = createMockContext('xq7z', '/users/42');
+    await middleware(ctx as never, async () => {
+      ctx.route = '/users/:id';
+    });
+
+    expect(recordedSpans[0]!.finalName).toBe('HTTP /users/:id');
+    expect(recordedSpans[0]!.attributes['http.route']).toBe('/users/:id');
+    expect(recordedSpans[0]!.attributes['http.method']).toBe('_OTHER');
+    expect(recordedSpans[0]!.attributes['http.request.method_original']).toBe('xq7z');
+  });
+
+  it('should compare the method case-sensitively: a lowercase patch names the span HTTP', async () => {
+    const { service, recordedSpans } = createFakeService();
+    const tracerHost = createFakeTracerHost();
+    const middleware = telemetryMiddleware(service, tracerHost);
+
+    // The built-in adapters and inject() upper-case the method before
+    // middleware runs; IApplication.dispatch() keeps a Request's lower-case
+    // `patch` (the Fetch standard does not normalize it), and a custom adapter
+    // passes its own method, so a lower-case method can reach this middleware.
+    const ctx = createMockContext('patch', '/users/42');
+    await middleware(ctx as never, async () => {
+      ctx.route = '/users/:id';
+    });
+
+    expect(recordedSpans[0]!.finalName).toBe('HTTP /users/:id');
+    expect(recordedSpans[0]!.attributes['http.method']).toBe('_OTHER');
+    expect(recordedSpans[0]!.attributes['http.request.method_original']).toBe('patch');
+  });
+
+  it('should keep a known method in the span name (control)', async () => {
+    const { service, recordedSpans } = createFakeService();
+    const tracerHost = createFakeTracerHost();
+    const middleware = telemetryMiddleware(service, tracerHost);
+
+    const ctx = createMockContext('PATCH', '/users/42');
+    await middleware(ctx as never, async () => {
+      ctx.route = '/users/:id';
+    });
+
+    expect(recordedSpans[0]!.finalName).toBe('PATCH /users/:id');
+    expect(recordedSpans[0]!.attributes['http.method']).toBe('PATCH');
+    expect(recordedSpans[0]!.attributes['http.request.method_original']).toBeUndefined();
   });
 
   it('should set http.status_code from response snapshot', async () => {
@@ -414,6 +616,41 @@ describe('telemetryMiddleware', () => {
     expect(capturedOptions[0]!.kind).toBe('server');
   });
 
+  it.each([
+    ['rejects all header keys', () => false, {}],
+    [
+      'accepts tenant from the header',
+      (key: string) => key === 'tenant',
+      { baggage: { tenant: 't' } },
+    ],
+    ['has no configured allowlist', undefined, {}],
+  ] as const)('handles host baggage when it %s', async (_label, allowlist, expected) => {
+    const { service, capturedOptions } = createFakeService();
+    const middleware = telemetryMiddleware(
+      service,
+      {
+        ...createFakeTracerHost(),
+        extractContext: () => ({
+          _opaque: TELEMETRY_CONTEXT_OPAQUE,
+          traceId: '1'.repeat(32),
+          baggage: { secret: 's' },
+        }),
+      },
+      'omit',
+      undefined,
+      allowlist,
+    );
+
+    const ctx = createMockContext('GET', '/propagate', { baggage: 'tenant=t,secret=header' });
+    await middleware(ctx as never, async () => {});
+
+    expect(capturedOptions[0]!.parentContext).toStrictEqual({
+      _opaque: TELEMETRY_CONTEXT_OPAQUE,
+      traceId: '1'.repeat(32),
+      ...expected,
+    });
+  });
+
   it('should set traceparent response header with valid W3C format', async () => {
     const { service } = createFakeService();
     const tracerHost = createFakeTracerHost();
@@ -453,6 +690,40 @@ describe('telemetryMiddleware', () => {
     expect(respHeader).toBeDefined();
     // Verify W3C format is valid.
     expect(respHeader).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/);
+  });
+
+  // The response traceparent is set only from a usable span context: a context
+  // without ids, and one carrying the all-zero trace id, each leave the header
+  // unset.
+  it('sets no traceparent header for an unusable span context', async () => {
+    const tracerHost = createFakeTracerHost();
+    const contexts: Array<Record<string, string>> = [
+      {},
+      { traceId: '0'.repeat(32), spanId: '2'.repeat(16), traceFlags: '01' },
+    ];
+    for (const context of contexts) {
+      const service = {
+        async withSpan<T>(_name: string, fn: (span: ISpan) => Promise<T>): Promise<T> {
+          return await fn({
+            setAttribute: () => undefined,
+            setStatus: () => undefined,
+            spanContext: () => context,
+            end: () => undefined,
+          } as unknown as ISpan);
+        },
+      } as unknown as ITelemetryService;
+      const middleware = telemetryMiddleware(service, tracerHost);
+
+      const ctx = createMockContext('GET', '/unusable-context', {
+        traceparent: '00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01',
+      });
+      await middleware(ctx as never, async () => {});
+
+      expect(
+        ctx.response.snapshot().headers.get('traceparent'),
+        `context ${JSON.stringify(context)}`,
+      ).toBeNull();
+    }
   });
 
   it('should produce a valid traceparent when no incoming traceparent', async () => {

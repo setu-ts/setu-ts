@@ -14,10 +14,36 @@
  * - `'gcp'` — GCP Secret Manager.
  * - `'azure'` — Azure Key Vault.
  * - `'vault'` — HashiCorp Vault (KV v2, over `fetch`).
+ * - `'credentials-file'` — an encrypted credentials file (`options.credentialsFile`), read once
+ *   at start; read-only.
  *
  * @since 0.1.0
  */
-export type SecretsProviderType = 'env' | 'aws-kms' | 'gcp' | 'azure' | 'vault';
+export type SecretsProviderType =
+  | 'env'
+  | 'aws-kms'
+  | 'gcp'
+  | 'azure'
+  | 'vault'
+  /** An encrypted credentials file (`options.credentialsFile`), since 0.14.0. */
+  | 'credentials-file';
+
+/**
+ * Where the `credentials-file` provider finds its file and key.
+ *
+ * @since 0.14.0
+ */
+export interface CredentialsFileOptions {
+  /** The file, read once at start through `runtime.fs`. Exactly one of `path` and `contents`. */
+  readonly path?: string;
+  /**
+   * The file's content, for runtimes without a file system (Cloudflare
+   * Workers: import the file as text). Exactly one of `path` and `contents`.
+   */
+  readonly contents?: string;
+  /** The environment variable holding the key. Default `'SETU_CREDENTIALS_KEY'`. */
+  readonly keyName?: string;
+}
 
 /**
  * Structural shape of an AWS Secrets Manager facade. The plugin never
@@ -161,6 +187,15 @@ export interface SecretsProviderOptions {
   projectId?: string;
   /** (`azure`) Key Vault URL for the lazily-loaded client. */
   vaultUrl?: string;
+  /**
+   * (`azure`) Passed to the SDK's `SecretClient`: turns off its check that the
+   * authentication challenge names the vault's own domain. For an emulator or
+   * a test vault at `localhost` only — the check keeps a bearer token from
+   * being sent to a host that is not the vault. Default `false`.
+   *
+   * @since 0.14.0
+   */
+  disableChallengeResourceVerification?: boolean;
   /** (`vault`) Vault server address, e.g. `https://vault.example.com`. */
   address?: string;
   /** (`vault`) Vault auth token sent as `X-Vault-Token`. */
@@ -176,14 +211,56 @@ export interface SecretsProviderOptions {
   /** (`vault`) Injected `fetch`-shaped function; defaults to global `fetch`. */
   http?: IVaultHttp;
   /**
-   * (`vault`) Bound on one Vault request, in milliseconds. A request that
-   * fails on the network or does not answer in time rejects with
-   * `SecretProviderUnavailableError` (`503`). `0` disables the bound.
-   * Default `5000`.
+   * (`vault` | `aws-kms` | `gcp` | `azure`) Bound on one backend call, in
+   * milliseconds, including an SDK's own retries. A call that fails on the
+   * network, gets a `5xx` (or a gRPC `UNAVAILABLE`/`DEADLINE_EXCEEDED`), or does
+   * not answer in time rejects with `SecretProviderUnavailableError` (`503`),
+   * including Vault HTTP 5xx reads and writes; 4xx handling is unchanged.
+   * `0` disables the bound. Default `5000`. Read by `vault` since 0.9.0 and by
+   * the other three since 0.14.0.
    *
    * @since 0.9.0
    */
   requestTimeoutMs?: number;
+  /**
+   * (`credentials-file`) The encrypted file and the variable holding its key.
+   * Required for that provider.
+   *
+   * @since 0.14.0
+   */
+  credentialsFile?: CredentialsFileOptions;
+}
+
+/**
+ * Where the field-encryption key secrets live, for `SecretsPlugin({ fieldKeys })`.
+ *
+ * @example
+ * ```typescript
+ * SecretsPlugin({
+ *   fieldKeys: {
+ *     current: 'v2',
+ *     keys: { v1: 'FIELD_KEY_V1', v2: 'FIELD_KEY_V2' },
+ *     blindIndex: 'FIELD_BLIND_INDEX_KEY',
+ *   },
+ * });
+ * ```
+ * @since 0.14.0
+ */
+export interface SecretsFieldKeysOptions {
+  /** The key id new values are encrypted under; must name an entry of `keys`. */
+  readonly current: string;
+  /**
+   * Key id (`^[A-Za-z0-9_-]{1,32}$`, stored in every value) → the name of the
+   * secret holding it, at least 32 bytes. Rotation adds an id and moves
+   * `current`; old ids keep decrypting.
+   */
+  readonly keys: Readonly<Record<string, string>>;
+  /**
+   * The name of the secret blind indexes are keyed by. It has no rotation
+   * path: changing it makes every blind-index lookup miss until each row is
+   * rewritten.
+   */
+  readonly blindIndex?: string;
 }
 
 /**
@@ -202,6 +279,14 @@ export interface SecretsPluginOptions {
   provider?: SecretsProviderType;
   /** Provider-specific options. */
   options?: SecretsProviderOptions;
+  /**
+   * Field-encryption keys held as secrets. When set, the plugin also
+   * provides `CAPABILITIES.FIELD_KEYRING`, which `DatabasePlugin({ encryption })`
+   * resolves. Key ids are checked at construction; the secrets are read on
+   * first use.
+   * @since 0.14.0
+   */
+  fieldKeys?: SecretsFieldKeysOptions;
 }
 
 /**

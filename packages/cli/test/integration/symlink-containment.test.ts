@@ -62,7 +62,17 @@ async function project(dir: string): Promise<void> {
 
 function deps(cwd: string) {
   const out = createRecorder();
-  return { out, deps: { fs, cwd, now: () => 0, log: out.sink, error: out.sink } };
+  return {
+    out,
+    deps: {
+      warnAboutAncestorManifest: () => {},
+      fs,
+      cwd,
+      now: () => 0,
+      log: out.sink,
+      error: out.sink,
+    },
+  };
 }
 
 describe('commands refuse to follow a link inside a project', () => {
@@ -114,6 +124,7 @@ describe('commands refuse to follow a link inside a project', () => {
       `${ws}/setu.workspace.json`,
       renderWorkspaceManifest({
         version: 2,
+        name: 'ws',
         basePort: 8600,
         devtoolBasePort: 8700,
         runtime: 'deno',

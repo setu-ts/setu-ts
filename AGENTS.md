@@ -31,10 +31,10 @@ Do NOT add or duplicate project rules in this file — put them in `CLAUDE.md` o
 ## Step 0 — be on the milestone's feature branch
 
 `develop` and `main` are both protected. `develop` is the integration branch and the target of every
-PR except release and hotfix PRs, which go into `main`; `main` holds only the last release and is
-the repository's default branch, so pass `--base develop` to `gh pr create` (CLAUDE.md "Branches").
-Being on the wrong branch is the single most common way work goes wrong here, so confirm it before
-reading docs or writing code:
+PR except release and hotfix PRs, which go into `main`; `main` holds only the last release. The
+repository lives on GitHub (`origin` = `github.com/setu-ts/setu-ts`); GitLab is a mirror, and
+CLAUDE.md "Where the repository lives" has the PR flow. Being on the wrong branch is the single most
+common way work goes wrong here, so confirm it before reading docs or writing code:
 
 ```bash
 git worktree list                    # the task's branch may already have a worktree — use it
@@ -146,11 +146,9 @@ milestone's `feat/…` branch and hand back the exact command to run.
 
 ## Answering automated review comments
 
-**Reply to each finding in its own thread — never one bundled comment on the PR.**
-
-```bash
-gh api repos/<owner>/<repo>/pulls/<pr>/comments/<comment-id>/replies -f body='…'
-```
+CodeRabbit's findings arrive from its CLI before the push and are answered in the branch's ledger
+(`AI_GUIDELINES.md` §16.7). A review comment a person or bot leaves on a PR line is answered in its
+own thread, never in one bundled comment.
 
 `AI_GUIDELINES.md` **§16.5** is the rule, in full: verify before you agree, say plainly when a
 finding is wrong, and state the outcome in each reply. Read it there — this heading exists so you

@@ -1,0 +1,32 @@
+{
+  "name": "setu-ts-example-accounts-decorators",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@setu-ts/audit-plugin": "workspace:^",
+    "@setu-ts/auth-plugin": "workspace:^",
+    "@setu-ts/common": "workspace:^",
+    "@setu-ts/database-plugin": "workspace:^",
+    "@setu-ts/decorator-plugin": "workspace:^",
+    "@setu-ts/exceptions": "workspace:^",
+    "@setu-ts/kernel": "workspace:^",
+    "@setu-ts/logger-plugin": "workspace:^",
+    "@setu-ts/mail-plugin": "workspace:^",
+    "@setu-ts/runtime": "workspace:^",
+    "@setu-ts/secrets-plugin": "workspace:^",
+    "@setu-ts/session-plugin": "workspace:^",
+    "@setu-ts/validation-plugin": "workspace:^",
+    "tsx": "^4.20.6",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@setu-ts/testing": "workspace:^"
+  },
+  "scripts": {
+    "setup": "tsx scripts/setup.ts",
+    "start": "tsx --env-file-if-exists=.env main.ts",
+    "smoke": "tsx smoke.ts",
+    "check": "tsc -p tsconfig.json --noEmit"
+  }
+}

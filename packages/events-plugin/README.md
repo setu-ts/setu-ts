@@ -48,6 +48,10 @@ await bus.publish(new UserCreated({ userId: '123' }));
 await bus.publishBatch([new UserCreated({ userId: '124' }), new UserCreated({ userId: '125' })]);
 ```
 
+A publish is delivered to exactly the handlers subscribed when it was called. Subscribing or
+unsubscribing during a dispatch takes effect from the next publish. The function returned by
+`subscribe` removes only its own subscription, and calling it again does nothing.
+
 ## Aggregate-local domain events
 
 An aggregate can retain the facts raised during its current operation without inheriting a framework

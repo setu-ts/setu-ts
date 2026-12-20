@@ -7,6 +7,8 @@
 import type {
   HealthCheckResult,
   IMailer,
+  INotificationInbox,
+  INotificationStore,
   INotifier,
   IPlugin,
   IPluginContext,
@@ -17,6 +19,7 @@ import {
   createCachedProbe,
   PLUGIN_PRIORITY,
   resolveProbeTiming,
+  resolveRegistryEntry,
 } from '@setu-ts/common';
 import type {
   ChannelConfig,
@@ -30,6 +33,7 @@ import type {
   SlackChannelConfig,
   SlackTransport,
   SmsTransport,
+  StoreChannelConfig,
   TwilioChannelConfig,
 } from '../interfaces/index.ts';
 import { NotificationService } from '../services/notification-service.ts';
@@ -37,6 +41,9 @@ import { EmailChannel } from '../channels/email-channel.ts';
 import { SmsChannel } from '../channels/sms-channel.ts';
 import { PushChannel } from '../channels/push-channel.ts';
 import { SlackChannel } from '../channels/slack-channel.ts';
+import { StoreChannel } from '../channels/store-channel.ts';
+import { NotificationInboxService } from '../services/notification-inbox-service.ts';
+import { DeferredNotificationStore } from '../stores/deferred-notification-store.ts';
 import { TwilioProvider } from '../providers/twilio-provider.ts';
 import { FcmProvider } from '../providers/fcm-provider.ts';
 import { SlackProvider } from '../providers/slack-provider.ts';
@@ -50,6 +57,16 @@ const PLUGIN_NAME = 'notification-plugin';
  *
  * Registers an {@linkcode INotifier} under `CAPABILITIES.NOTIFICATION` backed by the
  * configured channels and providers.
+ *
+ * With a `{ provider: 'store', store }` channel it also provides
+ * `CAPABILITIES.NOTIFICATION_INBOX`, registering a `NotificationInboxService`
+ * over the same store. A `RegistryFactory` store is resolved in `onInit`, and
+ * the plugin then lists `CAPABILITIES.DATABASE` among its optional
+ * dependencies. Until then an inbox call rejects with
+ * `NotificationStoreNotReadyError`, and a send to the store channel fails
+ * that channel with it: `send` rejects with an `AggregateError` whose member
+ * for the channel carries it as `cause`, and `sendSettled` reports the
+ * channel's error serialized, with `name: 'NotificationStoreNotReadyError'`.
  *
  * @example
  * ```typescript
@@ -68,27 +85,50 @@ const PLUGIN_NAME = 'notification-plugin';
  * ```
  * @param options - Plugin configuration
  * @returns The plugin instance
+ * @throws {Error} If more than one channel uses `provider: 'store'`; the
+ *   message names both channels
  * @since 0.1.0
  */
 export function NotificationPlugin(options: NotificationPluginOptions): IPlugin {
   const channels: ChannelsMap = options.channels;
+  const storeChannel = findStoreChannel(channels);
+  const factoryStore =
+    storeChannel !== undefined && typeof storeChannel.config.store === 'function';
 
   return {
     name: PLUGIN_NAME,
     version: VERSION,
-    optionalDependencies: [CAPABILITIES.MAIL],
-    provides: [CAPABILITIES.NOTIFICATION],
+    optionalDependencies: [CAPABILITIES.MAIL, ...(factoryStore ? [CAPABILITIES.DATABASE] : [])],
+    provides: [
+      CAPABILITIES.NOTIFICATION,
+      ...(storeChannel === undefined ? [] : [CAPABILITIES.NOTIFICATION_INBOX]),
+    ],
     priority: PLUGIN_PRIORITY.NORMAL,
 
     register(ctx: IPluginContext): void {
       const channelMap = new Map<string, NotificationChannel>();
+      // The store channel and the inbox share one slot, so a factory store
+      // resolved in `onInit` reaches both.
+      const slot =
+        storeChannel === undefined
+          ? undefined
+          : { ...storeChannel, store: new DeferredNotificationStore() };
 
       for (const [name, config] of Object.entries(channels)) {
-        channelMap.set(name, createChannel(name, config, ctx));
+        channelMap.set(
+          name,
+          slot !== undefined && name === slot.name
+            ? new StoreChannel(name, slot.store)
+            : createChannel(name, config, ctx),
+        );
       }
 
       const service = new NotificationService(channelMap);
       ctx.services.register<INotifier>(CAPABILITIES.NOTIFICATION, service);
+
+      if (slot !== undefined) {
+        registerInbox(ctx, slot.store, slot);
+      }
 
       // H-70c-4: this indicator hardcoded `status: 'up'` beside a live channel
       // list, so a configured channel whose transport was down was invisible.
@@ -155,6 +195,66 @@ export function NotificationPlugin(options: NotificationPluginOptions): IPlugin 
   };
 }
 
+/** The one store channel of a plugin, by name. */
+interface NamedStoreChannel {
+  readonly name: string;
+  readonly config: StoreChannelConfig;
+}
+
+/**
+ * Finds the store channel, refusing a second one.
+ *
+ * @param channels - The configured channels
+ * @returns The store channel, or `undefined` when there is none
+ * @throws {Error} If two channels use `provider: 'store'`; names both
+ */
+function findStoreChannel(channels: ChannelsMap): NamedStoreChannel | undefined {
+  let found: NamedStoreChannel | undefined;
+  for (const [name, config] of Object.entries(channels)) {
+    if (config.provider !== 'store') continue;
+    if (found !== undefined) {
+      throw new Error(
+        `NotificationPlugin accepts one store channel, but "${found.name}" and "${name}" both use provider 'store'`,
+      );
+    }
+    found = { name, config };
+  }
+  return found;
+}
+
+/**
+ * Registers the inbox over the store slot and fills the slot: now for an
+ * instance, in `onInit` for a `RegistryFactory`.
+ *
+ * @param ctx - The plugin context
+ * @param store - The slot the store channel and the inbox share
+ * @param channel - The store channel
+ */
+function registerInbox(
+  ctx: IPluginContext,
+  store: DeferredNotificationStore,
+  channel: NamedStoreChannel,
+): void {
+  ctx.services.register<INotificationInbox>(
+    CAPABILITIES.NOTIFICATION_INBOX,
+    new NotificationInboxService(store),
+  );
+  const entry = channel.config.store;
+  if (typeof entry !== 'function') {
+    store.activate(entry);
+    return;
+  }
+  ctx.lifecycle.onInit(() => {
+    store.activate(
+      resolveRegistryEntry<INotificationStore>(
+        entry,
+        ctx.services,
+        `NotificationPlugin({ channels: { ${channel.name}: { store } } })`,
+      ),
+    );
+  });
+}
+
 /**
  * Builds one cached, bounded reachability probe per channel that offers one.
  *
@@ -218,13 +318,17 @@ const PROBE_TIMEOUT_MS = 2000;
  * Creates a `NotificationChannel` for the given channel entry.
  *
  * Resolves the transport via {@linkcode createProvider}, then wraps it in the
- * matching channel class (`EmailChannel`, `SmsChannel`, `PushChannel`, or `SlackChannel`).
+ * matching channel class (`EmailChannel`, `SmsChannel`, `PushChannel`,
+ * `SlackChannel`, or `StoreChannel`). A `'store'` config's `RegistryFactory`
+ * is resolved here, at once; `NotificationPlugin` itself defers it to `onInit`.
  *
  * @param name - The channel dispatch name
  * @param config - The channel configuration
- * @param ctx - The plugin context (required for `'mail'`, which resolves `IMailer`)
+ * @param ctx - The plugin context (required for `'mail'`, which resolves
+ *   `IMailer`, and for a `'store'` config whose `store` is a `RegistryFactory`)
  * @returns The configured channel
- * @throws {Error} If the provider type is unsupported or `mail` is used without MailPlugin
+ * @throws {Error} If the provider type is unsupported, `mail` is used without
+ *   MailPlugin, or a factory store has no context or throws
  * @since 0.1.0
  */
 export function createChannel(
@@ -241,6 +345,8 @@ export function createChannel(
       return new PushChannel(name, createProvider(config, ctx));
     case 'slack':
       return new SlackChannel(name, createProvider(config));
+    case 'store':
+      return new StoreChannel(name, createProvider(config, ctx));
     default:
       // Unreachable for a type-checked config; guards JS callers and bad casts.
       throw new Error(
@@ -254,7 +360,9 @@ export function createChannel(
  *
  * For `'mail'`, resolves `IMailer` from the context service registry. For
  * `'twilio'`, `'fcm'`, and `'slack'`, constructs the corresponding HTTP provider
- * from the config's `options`, which each provider validates.
+ * from the config's `options`, which each provider validates. For `'store'`,
+ * returns the `INotificationStore` instance, or calls its `RegistryFactory`
+ * with the context's registry.
  *
  * The overloads bind each config arm to the transport port it produces, so a
  * caller never has to narrow or cast the result.
@@ -262,13 +370,17 @@ export function createChannel(
  * @param config - The channel configuration
  * @param ctx - The plugin context (for resolving `IMailer` when `provider` is `'mail'`)
  * @returns The transport for this configuration
- * @throws {Error} If the provider type is unsupported, required options are missing, or `mail` is configured without MailPlugin
+ * @throws {Error} If the provider type is unsupported, required options are missing, `mail` is configured without MailPlugin, or a factory store has no context or throws
  * @since 0.1.0
  */
 export function createProvider(config: MailChannelConfig, ctx?: IPluginContext): IMailer;
 export function createProvider(config: TwilioChannelConfig): SmsTransport;
 export function createProvider(config: FcmChannelConfig, ctx?: IPluginContext): PushTransport;
 export function createProvider(config: SlackChannelConfig): SlackTransport;
+export function createProvider(
+  config: StoreChannelConfig,
+  ctx?: IPluginContext,
+): INotificationStore;
 export function createProvider(config: ChannelConfig, ctx?: IPluginContext): NotificationTransport;
 export function createProvider(config: ChannelConfig, ctx?: IPluginContext): NotificationTransport {
   switch (config.provider) {
@@ -300,6 +412,16 @@ export function createProvider(config: ChannelConfig, ctx?: IPluginContext): Not
     }
     case 'slack':
       return new SlackProvider(config.options);
+    case 'store': {
+      const entry = config.store;
+      if (typeof entry !== 'function') return entry;
+      if (!ctx) {
+        throw new Error(
+          'Notification store channel: a RegistryFactory store needs the plugin context to resolve it',
+        );
+      }
+      return resolveRegistryEntry<INotificationStore>(entry, ctx.services, 'notification store');
+    }
     default:
       // Unreachable for a type-checked config; guards JS callers and bad casts.
       throw new Error(

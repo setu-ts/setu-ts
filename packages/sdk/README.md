@@ -6,52 +6,21 @@ per-origin retry with backoff, circuit breaker, and sliding-window rate limiting
 generator that turns OpenAPI 3.1 documents into type-checked TypeScript client source.
 
 This package does **not** register a plugin or resolve capability tokens. It is an external-consumer
-library with no dependency on `kernel`, `runtime`, or any plugin — its only in-repo import is
-type-level from `@setu-ts/common`.
-
-## Realtime clients
-
-`createSseClient` consumes an SSE endpoint through `fetch` on every supported runtime. It sends
-configured headers on every reconnect, ignores comment-frame heartbeats, parses JSON events, applies
-server `retry:` delays, and sends `Last-Event-ID` after an identified event. It does not delegate to
-`EventSource`, so bearer authentication works equally in browsers and server runtimes.
-
-```typescript
-import { createSseClient } from '@setu-ts/sdk';
-
-const events = createSseClient({
-  url: 'https://api.example.com/sse/scores',
-  headers: { Authorization: 'Bearer token' },
-  onEvent: ({ event, data }) => console.log(event, data),
-});
-// later: events.close()
-```
-
-`createRealtimeClient` wraps the global WebSocket with the server's application-level keep-alive
-contract. It filters the heartbeat payload (`'ping'` by default), replies to keep the server's
-inbound-idle timer fresh, reconnects with backoff, and re-applies the configured room query value.
-
-```typescript
-import { createRealtimeClient } from '@setu-ts/sdk';
-
-const board = createRealtimeClient({
-  url: 'wss://api.example.com/ws/board',
-  room: 'game-7',
-  onMessage: ({ data }) => console.log(data),
-});
-```
+library with no dependency on `kernel`, `runtime`, or any plugin. Its imports from `@setu-ts/common`
+use the type layer and the dependency-free `breaker-window`, `retry-delay` and `trace-headers`
+subpaths.
 
 ## Installation
 
 ```bash
 # npm / pnpm / yarn
-npm install @setu-ts/sdk@^0.13.0
+npm install @setu-ts/sdk@^0.14.0
 
 # Bun
-bun add @setu-ts/sdk@^0.13.0
+bun add @setu-ts/sdk@^0.14.0
 
 # Deno
-deno add npm:@setu-ts/sdk@^0.13.0
+deno add npm:@setu-ts/sdk@^0.14.0
 ```
 
 ## Quick Start
@@ -88,7 +57,7 @@ console.log(res.data); // User
 | `fetch`                | `typeof fetch`                | global `fetch`                          | Injected transport.                                                     |
 | `timing`               | `IClientTiming`               | `performance.now()` + abort-aware sleep | Clock and sleep seam, so tests need no real time.                       |
 | `retry`                | `ClientRetryPolicy`           | off                                     | Retry with fixed or exponential backoff.                                |
-| `circuitBreaker`       | `CircuitBreakerPolicy`        | off                                     | Rolling-window breaker.                                                 |
+| `circuitBreaker`       | `CircuitBreakerPolicy`        | off                                     | Count or failure-rate breaker over a rolling window.                    |
 | `rateLimit`            | `ClientRateLimitPolicy`       | off                                     | Sliding-window limiter.                                                 |
 | `idempotency`          | `ClientIdempotencyOptions`    | off                                     | Generated keys for `POST`/`PATCH`; see [Keyed retries](#keyed-retries). |
 | `requestInterceptors`  | `ClientRequestInterceptor[]`  | `[]`                                    | Run in order before the request.                                        |
@@ -116,7 +85,7 @@ injected `fetch` is always used as-is, which is what tests rely on.)
 | `fetch`                | `Function`                    | Injectable fetch seam (default bound to the global realm)                                              |
 | `timing`               | `IClientTiming`               | Injectable timing seam (defaults to `createDefaultClientTiming()`)                                     |
 | `retry`                | `ClientRetryPolicy`           | Retry policy (transport failures + 408/425/429/5xx on safe methods; any method, and `409`, when keyed) |
-| `circuitBreaker`       | `CircuitBreakerPolicy`        | Per-origin circuit breaker policy                                                                      |
+| `circuitBreaker`       | `CircuitBreakerPolicy`        | Per-origin circuit breaker policy: count arm or rate arm                                               |
 | `rateLimit`            | `ClientRateLimitPolicy`       | Per-origin sliding-window rate limiter                                                                 |
 | `idempotency`          | `ClientIdempotencyOptions`    | Generated idempotency keys; see [Keyed retries](#keyed-retries)                                        |
 | `requestInterceptors`  | `ClientRequestInterceptor[]`  | Run once before resilient execution                                                                    |
@@ -133,6 +102,8 @@ interface ClientRequest<TBody = never> {
   json?: TBody;
   multipart?: object;
   idempotencyKey?: string;
+  idempotencyHeader?: string;
+  binaryResponse?: boolean;
   signal?: AbortSignal;
 }
 ```
@@ -146,10 +117,11 @@ interface ClientRequest<TBody = never> {
   (`URLSearchParams`, `Map`, a class instance) throws `TypeError`. In a plain object, `undefined` is
   skipped; `Blob` or `File` is appended as a file; strings are kept; numbers, booleans and bigints
   use `String()`; arrays repeat the key. A `File` keeps its name and the runtime names a bare `Blob`
-  `blob`. `null`, nested arrays and other objects throw `TypeError` naming the field. `json` and
-  `multipart` are mutually exclusive; supplying both throws `TypeError` before request interceptors
-  run. The client removes any `Content-Type` — merged, or set by a request interceptor — so the
-  runtime sets the multipart boundary, and re-sends the same `FormData` on a retry.
+  `blob`. A `null` field or array element is omitted like `undefined`, and the encoder throws a
+  `TypeError` naming the field for nested arrays or other object values. `json` and `multipart` are
+  mutually exclusive; supplying both throws `TypeError` before request interceptors run. The client
+  removes any `Content-Type` — merged, or set by a request interceptor — so the runtime sets the
+  multipart boundary, and re-sends the same `FormData` on a retry.
 - `signal` aborts fetches, queued waits, and retry attempts.
 
 ### Response
@@ -165,7 +137,11 @@ interface ClientResponse<T> {
 - `data` is parsed when the response `Content-Type` names JSON: `application/json` or any structured
   `+json` suffix (`application/problem+json`, `application/vnd.api+json`). Media-type parameters and
   casing are ignored.
-- `data` is `undefined` for `204`, for an empty body, and for a non-JSON content type.
+- `data` is `undefined` for `204`, for an empty body, and for a non-JSON content type — unless the
+  request sets `binaryResponse`, in which case a non-JSON 2xx body arrives as a `Blob`: JSON is
+  still parsed, `text/event-stream` is never read whole (the body is cancelled), and `data` stays
+  `undefined` for `204`/`205`, a `HEAD` request and a `Content-Length: 0` response. A failed read is
+  marked executed, so a keyed non-safe request is not retried.
 - Non-2xx responses throw `HttpClientError` rather than resolving.
 
 ## Authentication
@@ -225,8 +201,12 @@ const client = createClient({
 Retries transport rejections and statuses 408, 425, 429, 500-599. By default, only retries safe
 methods (GET, HEAD, OPTIONS, PUT, DELETE). When a retryable response carries a `Retry-After` header
 with delta-seconds, that delay replaces the computed backoff only when it is within the policy cap.
-Set `maxRetryAfterMs` explicitly, or omit it to use the policy's largest fixed/exponential backoff.
-A larger hint surfaces the original `HttpClientError` immediately, with its headers intact.
+Set `maxRetryAfterMs` explicitly, or omit it to use the policy's largest backoff after applying
+`maxDelay` and before jitter. A larger hint surfaces the original `HttpClientError` immediately,
+with its headers intact.
+
+A supplied `backoff` must be `'fixed'` or `'exponential'`. An unknown value raises `RangeError` at
+construction.
 
 At construction, `limit` must be a positive safe integer, `delay` must be finite and non-negative,
 and every explicit or derived delay must be at most `2_147_483_647` ms, the portable JavaScript
@@ -244,6 +224,15 @@ request keyed, and a request carrying both `idempotencyKey` and that header is r
 either value replacing the other. The same key is reused across retry attempts, including a
 retryable `409`.
 
+`ClientRequest.idempotencyHeader` names the header under which the server requires a key: the
+request is keyed on EVERY method — whatever `ClientOptions.idempotency` lists — and exactly one
+header carries the key. The key is, in order: the caller's `idempotencyKey`; else the value of that
+header in the request's own `headers` (validated — a value from the client's static `headers` is
+never the key, and the merged entry under that name is removed); else one from
+`ClientOptions.idempotency.generateKey` or the default generator. A caller key together with the
+request's own key header is refused, and an invalid header name throws a `RangeError` before any
+network call.
+
 Keyed `POST`/`PATCH` retries are safe ONLY when the server de-duplicates on that key, for example
 with `idempotent()` or `within`. Against a server that does not, a retried `POST` can execute twice.
 A keyed request carries a non-safelisted header, so a cross-origin browser call triggers a CORS
@@ -251,9 +240,12 @@ preflight; the server must list that header in `Access-Control-Allow-Headers`. F
 the replay response, `Access-Control-Expose-Headers` must list `Idempotent-Replayed`.
 
 A generated operation takes the same key per call in its trailing `request` parameter
-(`request?: OperationRequestOptions`): `api.createOrder({ body }, { idempotencyKey })`. The
-`idempotencyKey` and `signal` fields carry the same meaning as the same-named fields of
-`ClientRequest`, and the generated code forwards only those two fields.
+(`request?: OperationRequestOptions`): `api.createOrder({ body }, { idempotencyKey })` — or without
+it, `api.createOrder({ body })`, because a generated client supplies a key when the caller does not.
+A document's required `x-setu-idempotency-key` header is not an `opts` field: the generated method
+passes `idempotencyHeader` with the header's wire name. The `idempotencyKey` and `signal` fields
+carry the same meaning as the same-named fields of `ClientRequest`, and the generated code forwards
+only those two fields.
 
 ### Circuit Breaker
 
@@ -268,25 +260,47 @@ const client = createClient({
 });
 ```
 
-Per-origin rolling-window circuit breaker. An open circuit throws `ClientCircuitOpenError` before
-consuming a rate-limit slot. The breaker counts one failure per exhausted transient sequence (not
-one per retry attempt).
+Or trip on a failure rate instead of a count:
+
+```typescript
+const client = createClient({
+  baseUrl: 'https://api.example.com',
+  circuitBreaker: {
+    failureRateThreshold: 50, // percent of the calls in the window
+    minimumCalls: 20,
+    timeout: 30_000,
+    resetTimeout: 10_000,
+  },
+});
+```
+
+Per-origin circuit breaker, on the trip rule `createBreakerWindow` from `@setu-ts/common`. An open
+circuit throws `ClientCircuitOpenError` before consuming a rate-limit slot. The breaker counts one
+failure per exhausted transient sequence (not one per retry attempt). A success never clears
+recorded failures: five failures within `timeout` trip the count arm above however many successes
+fall between them. An invalid policy, or one mixing both arms, throws a `RangeError` naming the
+field when the client is built.
 
 The two windows are independent:
 
-- `timeout` is the rolling window used to decide when the circuit **trips** — `threshold` counted
-  failures inside it open the circuit.
+- `timeout` is the rolling window used to decide when the circuit **trips**. On the count arm,
+  `threshold` failures less than `timeout` old open the circuit. On the rate arm, the window is ten
+  buckets of `timeout / 10` ms, so a call counts for between `0.9 · timeout` and `timeout`, and the
+  circuit opens on a failure once the window holds at least `minimumCalls` calls of which at least
+  `failureRateThreshold` percent failed.
 - `resetTimeout` is how long the circuit **stays open**, measured from the moment it tripped. It is
   not shortened by `timeout` elapsing, so `timeout` may safely be shorter than `resetTimeout`.
 
 After `resetTimeout` elapses, exactly one half-open probe is admitted; concurrent callers get
-`ClientCircuitOpenError`. A successful probe closes the circuit and clears the window. A **failed**
-probe reopens it and restarts `resetTimeout`, so a dead dependency is probed once per cooldown
-rather than on every request.
+`ClientCircuitOpenError`. Only a successful probe closes the circuit, and it clears the window: a
+call admitted before the trip that succeeds afterwards leaves the circuit open. A **failed** probe
+reopens it and restarts `resetTimeout`, so a dead dependency is probed once per cooldown rather than
+on every request.
 
 What counts as a failure: a 5xx response, a transport rejection, or an exhausted retry sequence. A
 4xx `HttpClientError` does **not** — a bad request means the caller was wrong, not that the origin
-is unhealthy — and neither does a caller abort.
+is unhealthy — and on the rate arm it counts as a call the origin answered, so a mostly-404 client
+does not trip on a rare 5xx. A caller abort is not recorded at all.
 
 ### Rate Limiting
 
@@ -329,7 +343,8 @@ execute once in registration order before the outbound attempt sequence.
 Use `createTraceContextInterceptor(telemetry)` to propagate the active span as a W3C `traceparent`.
 It reads `activeSpanContext()` per request, preserves a caller-supplied header, and omits invalid or
 absent contexts. The telemetry service is structural and imported type-only, so the SDK keeps its
-zero-runtime-dependency boundary.
+zero-runtime-dependency boundary (its one runtime import from `common` is the dependency-free
+breaker window).
 
 ### Response Interceptors
 
@@ -366,7 +381,8 @@ scaffolds already register OpenApiPlugin. Output is marked as managed, formatted
 replaced only when its first line carries the CLI marker. `--check` never writes and exits 1 when
 the file is missing or stale. `--factory` and `--type-name` select the factory and interface names
 (`createApi` and `Api` by default). See the
-[CLI guide](https://setu-ts.dev/docs/cli/#typed-client-setu-client) for all options and bounds.
+[CLI guide](https://setu-ts.dev/docs/cli-build/#typed-client-setu-client) for all options and
+bounds.
 
 ```typescript
 import { createClient } from '@setu-ts/sdk';
@@ -387,7 +403,18 @@ covers the M21 vocabulary: primitives, arrays, objects with `required`, `$ref`, 
 maps to `globalThis.Blob` — qualified, so a component schema named `Blob` cannot capture it (a
 `File` is assignable). A generated method sends `json` when the request body lists
 `application/json`, otherwise `multipart` when it lists `multipart/form-data`, regardless of map
-order. Optional multipart bodies omit the request key when no body is supplied.
+order. Optional multipart bodies omit the request key when no body is supplied. A multipart field
+whose `encoding` names a JSON content type is sent as a JSON part — a `Blob` typed with the first
+concrete JSON type in the encoding, or `application/json` when only a `+json` range such as
+`application/*+json` is listed — through a generated `toJsonPart` helper, unless its schema, or an
+array's items, is a binary string (nullable included); a value that is already a `Blob` is sent as
+is, with its own type, and a `FormData` body passes through untouched.
+
+A 2xx response's type follows its media types: JSON (`application/json`, any `+json`) renders its
+schema, `*/*` and `application/*` render `unknown`, `text/event-stream` stays `void`, and every
+other media type, ranges such as `text/*` and `image/*` included, renders `globalThis.Blob` — the
+generator then sets `binaryResponse`, so a non-JSON 2xx body arrives as a `Blob` (JSON is still
+parsed, and an event stream is never read).
 
 `SdkOpenApiOperation.deprecated?: boolean` marks a deprecated operation. Only `deprecated: true`
 emits `/** @deprecated */` above its interface member, so an editor flags `api.oldOperation()`; the
@@ -507,19 +534,21 @@ their callers.
 `generateOpenApiClient` throws `OpenApiCodegenError` — carrying `path` and `method` where they apply
 — rather than emitting a client that misbehaves or does not compile:
 
-| Condition                                                                                                | Why it is rejected                                                                                                                                                                                                                       |
-| -------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Missing `operationId`                                                                                    | No name to derive a method from                                                                                                                                                                                                          |
-| Two operations deriving onto one method name                                                             | Duplicate declaration; both originals are named                                                                                                                                                                                          |
-| Two emitted TYPE names colliding                                                                         | Duplicate declaration; one registry covers every emitted name. A HOISTED alias is the exception and does NOT throw — it allocates (see the naming rules above)                                                                           |
-| Parameter with `in: 'cookie'`                                                                            | Unsupported location                                                                                                                                                                                                                     |
-| Path placeholder with no matching `in: 'path'` parameter                                                 | Emitted source would reference an undeclared argument                                                                                                                                                                                    |
-| `in: 'path'` parameter absent from the path template                                                     | The caller's value would be silently dropped                                                                                                                                                                                             |
-| Two placeholders in one template deriving onto one argument name                                         | Duplicate parameter in the emitted signature                                                                                                                                                                                             |
-| Malformed local `$ref`                                                                                   | No component name to resolve                                                                                                                                                                                                             |
-| Request body content lists only unsupported media types                                                  | The generated method would drop the body; `OpenApiCodegenError` names the media types, `path` and `method`. List `application/json` or `multipart/form-data` for that body.                                                              |
-| `multipart/form-data` body schema not an object of form fields                                           | `multipart` sends a flat object, so a primitive, a missing schema, a schema that is not a plain `type: 'object'` (no top-level `anyOf`, `oneOf`, `allOf`, `enum` or `const`), or a `$ref` that does not resolve to one could not be sent |
-| `multipart/form-data` field whose schema is an object or `null`, or an array of objects, arrays or nulls | `encodeMultipart` sends only flat values, so every call would throw; the error names the field                                                                                                                                           |
+| Condition                                                                                                                                                                                                 | Why it is rejected                                                                                                                                                                                                                                                                                                                                             |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Missing `operationId`                                                                                                                                                                                     | No name to derive a method from                                                                                                                                                                                                                                                                                                                                |
+| Two operations deriving onto one method name                                                                                                                                                              | Duplicate declaration; both originals are named                                                                                                                                                                                                                                                                                                                |
+| Two emitted TYPE names colliding                                                                                                                                                                          | Duplicate declaration; one registry covers every emitted name. A HOISTED alias is the exception and does NOT throw — it allocates (see the naming rules above)                                                                                                                                                                                                 |
+| Parameter with `in: 'cookie'`                                                                                                                                                                             | Unsupported location                                                                                                                                                                                                                                                                                                                                           |
+| Path placeholder with no matching `in: 'path'` parameter                                                                                                                                                  | Emitted source would reference an undeclared argument                                                                                                                                                                                                                                                                                                          |
+| `in: 'path'` parameter absent from the path template                                                                                                                                                      | The caller's value would be silently dropped                                                                                                                                                                                                                                                                                                                   |
+| Two placeholders in one template deriving onto one argument name                                                                                                                                          | Duplicate parameter in the emitted signature                                                                                                                                                                                                                                                                                                                   |
+| Malformed local `$ref`                                                                                                                                                                                    | No component name to resolve                                                                                                                                                                                                                                                                                                                                   |
+| Request body content lists only unsupported media types                                                                                                                                                   | The generated method would drop the body; `OpenApiCodegenError` names the media types, `path` and `method`. List `application/json` or `multipart/form-data` for that body.                                                                                                                                                                                    |
+| `multipart/form-data` body schema not an object of form fields                                                                                                                                            | `multipart` sends a flat object, so a primitive, a missing schema, a schema that is not a plain `type: 'object'` (no top-level `anyOf`, `oneOf`, `allOf`, `enum` or `const`), or a `$ref` that does not resolve to one could not be sent                                                                                                                       |
+| `multipart/form-data` field whose schema is an object or `null` (a type list such as `['object','null']` counts as its non-null type), or an array of objects, arrays or nulls, without a JSON `encoding` | `encodeMultipart` sends only flat values, so an object value, or an array of objects or arrays, would throw, and a field or array element that can only be `null` would never be sent, because the encoder omits a `null` field or array element; the error names the field. A field whose `encoding` names a JSON content type is sent as a JSON part instead |
+| A header marked `x-setu-idempotency-key` whose name is not an HTTP token                                                                                                                                  | A key could never be sent under a name that is not a valid HTTP token; the error names the field                                                                                                                                                                                                                                                               |
+| One operation declaring more than one required `x-setu-idempotency-key` header                                                                                                                            | Exactly one key header can be sent; the client cannot choose between two                                                                                                                                                                                                                                                                                       |
 
 That body refusal reads
 `request body media types … are not supported: the generated method would drop the body`. Before
@@ -620,6 +649,68 @@ registering its `plugin` in a second one throws. The helper needs `crypto.getRan
 [Architecture](https://github.com/setu-ts/setu-ts/blob/main/ARCHITECTURE.md) ·
 [Public API](https://github.com/setu-ts/setu-ts/blob/main/PUBLIC_API.md#sdk--client-sdk-setu-tssdk)
 
+## Realtime events, acknowledgements and retry timing
+
+Call `client.emit(event, data)` once the socket is open for a fire-and-forget event, or
+`await client.request(event, data)` for the acknowledgement. Wait for `onStateChange` to report
+`'open'` before sending. `client.on(event, handler)` subscribes to server pushes and returns an
+unsubscribe function.
+
+An error acknowledgement rejects with `RealtimeAckError`, a deadline with `RealtimeAckTimeoutError`
+and a closed connection with `RealtimeDisconnectedError`. Requests expire after 10 seconds by
+default and are never replayed on reconnect. A late acknowledgement is discarded. A server push with
+no event listener goes to `onMessage`.
+
+Exponential HTTP retry defaults to full jitter. Use `jitter: 'none'` for deterministic waits and
+`maxDelay` to cap the calculated schedule. The default delta-seconds `Retry-After` limit follows the
+policy's largest capped delay. Set `maxRetryAfterMs` to bound it separately.
+
+## Realtime clients
+
+`createSseClient` consumes an SSE endpoint through `fetch` on every supported runtime. It sends
+configured headers on every reconnect, ignores comment-frame heartbeats, parses JSON events, applies
+server `retry:` delays, and sends `Last-Event-ID` after an identified event. It does not delegate to
+`EventSource`, so bearer authentication works equally in browsers and server runtimes.
+
+```typescript
+import { createSseClient } from '@setu-ts/sdk';
+
+const events = createSseClient({
+  url: 'https://api.example.com/sse/scores',
+  headers: { Authorization: 'Bearer token' },
+  onEvent: ({ event, data }) => console.log(event, data),
+});
+// later: events.close()
+```
+
+`createRealtimeClient` wraps the global WebSocket with the server's application-level keep-alive
+contract. It filters the heartbeat payload (`'ping'` by default), replies to keep the server's
+inbound-idle timer fresh, reconnects with backoff, and re-applies the configured room query value.
+
+```typescript
+import { createRealtimeClient } from '@setu-ts/sdk';
+
+const board = createRealtimeClient({
+  url: 'wss://api.example.com/ws/board',
+  room: 'game-7',
+  onMessage: ({ data }) => console.log(data),
+});
+```
+
+Binary frames reach the application: binary frames — `ArrayBuffer`s, views and `Blob`s — arrive at
+`onBinary` as `ArrayBuffer`s in arrival order (the client sets the socket's `binaryType` to
+`'arraybuffer'` when the transport exposes it), and without `onBinary` they are reported through
+`onError` instead of being dropped. An `onBinary` that throws is reported through `onError`, and
+later frames still arrive; a frame of any other type is reported through `onError` too, and so is a
+heartbeat reply whose send fails. Text frames and `onMessage` are unchanged, except that a text
+frame or heartbeat arriving while a Blob frame is read waits for that read, so frames stay in
+arrival order.
+
+Both realtime clients reset their reconnect budget after a connection that stays open at least 5
+seconds, so `maxAttempts` caps consecutive failed or short-lived connections: a healthy session no
+longer exhausts it, and the next delay returns to the base — for SSE, to the server's `retry:` value
+when one was received, else the configured base.
+
 ## Exports
 
 | Export                          | Kind      |
@@ -636,7 +727,9 @@ registering its `plugin` in a second one throws. The helper needs `crypto.getRan
 | `ClientCircuitOpenError`        | class     |
 | `HttpClientError`               | class     |
 | `OpenApiCodegenError`           | class     |
-| `CircuitBreakerPolicy`          | interface |
+| `RealtimeAckError`              | class     |
+| `RealtimeAckTimeoutError`       | class     |
+| `RealtimeDisconnectedError`     | class     |
 | `ClientIdempotencyOptions`      | interface |
 | `ClientOptions`                 | interface |
 | `ClientRateLimitPolicy`         | interface |
@@ -656,6 +749,7 @@ registering its `plugin` in a second one throws. The helper needs `crypto.getRan
 | `RealtimeClientOptions`         | interface |
 | `RealtimeMessage`               | interface |
 | `RealtimeReconnectOptions`      | interface |
+| `RealtimeRequestOptions`        | interface |
 | `RetryPolicy`                   | interface |
 | `SdkOpenApiDocument`            | interface |
 | `SdkOpenApiOperation`           | interface |
@@ -668,6 +762,7 @@ registering its `plugin` in a second one throws. The helper needs `crypto.getRan
 | `SseEvent`                      | interface |
 | `SseReconnectOptions`           | interface |
 | `BackoffStrategy`               | type      |
+| `CircuitBreakerPolicy`          | type      |
 | `ClientRequestInterceptor`      | type      |
 | `ClientResponseInterceptor`     | type      |
 | `ClientRetryPolicy`             | type      |

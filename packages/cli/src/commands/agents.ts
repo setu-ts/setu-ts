@@ -4,34 +4,31 @@ import { stringFlag, type ParsedArgs } from '../args.ts';
 import { EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE, VERSION } from '../constants.ts';
 import { gatherFacts, type ProjectFacts } from '../agents/facts.ts';
 import { renderBrief, renderWorkspaceRoot } from '../agents/render.ts';
-import { normalizeBrief, briefSection, spliceBrief } from '../agents/brief-file.ts';
+import { spliceBrief } from '../agents/brief-file.ts';
+import { collectBriefStates } from '../agents/staleness.ts';
+import { findBriefWorkspace } from '../agents/workspace-walk.ts';
 import { cardWarnings } from '../agents/card-presence.ts';
 import { detectProject } from '../utils/project-detector.ts';
 import {
-  dirName,
   joinPath,
   resolveDir,
   writeFiles,
   reportDryRunPlan,
-  assertInsideProject,
   readExistingText,
   type GeneratedFile,
   type ICliFileSystem,
 } from '../utils/file-writer.ts';
+import { refuseSymlinkedMember, type AncestorManifestWarning } from '../utils/symlinked-member.ts';
 import { interruptionMessage } from '../utils/interruption.ts';
 import { escapeName } from '../utils/names.ts';
 import { cliInvocation } from '../templates/project-files.ts';
-import { memberPath } from '../utils/member-path.ts';
 import { assertAgentWorkspaceOwnership } from '../utils/agent-workspace-ownership.ts';
-import {
-  readWorkspaceManifest,
-  WORKSPACE_MANIFEST,
-  MEMBERS_DIR,
-  type WorkspaceManifest,
-} from '../workspace/manifest.ts';
+import { WORKSPACE_MANIFEST, MEMBERS_DIR } from '../workspace/manifest.ts';
 
 /** The same dependencies used when new invokes this writer after scaffolding. */
 export interface IAgentsDependencies {
+  /** Reports skipped ancestor manifests through the current command. */
+  readonly warnAboutAncestorManifest: AncestorManifestWarning;
   /** New scaffolds have not installed their agent cards yet. */
   readonly installPending?: true;
   readonly fs: ICliFileSystem;
@@ -49,58 +46,6 @@ export interface IAgentsDependencies {
 
 async function existingBrief(fs: IFileSystem, path: string): Promise<string> {
   return (await readExistingText(fs, path)) ?? '';
-}
-
-async function agentWorkspace(
-  fs: IFileSystem,
-  dir: string,
-): Promise<WorkspaceManifest | undefined> {
-  // Keep the canonical parser, but give it the bounded, regular-file-only reader.
-  const read = await readWorkspaceManifest(
-    {
-      ...fs,
-      readFile: async (path) => new TextEncoder().encode(await readExistingText(fs, path)),
-    },
-    dir,
-  );
-  return read.ok ? read.manifest : undefined;
-}
-
-/**
- * Finds a workspace manifest that lists a LOGICAL path as a member.
- *
- * The physical walk cannot see a workspace from inside a symlinked member: the
- * manifest is at the child's logical ancestor, while every filesystem call
- * resolves to the link target. This walk answers one question only — is this
- * logical target a member of a workspace? — and its answer is a refusal.
- *
- * @param fs - The filesystem to read manifests through
- * @param logicalCwd - The shell's verified logical working directory
- * @param dir - The `--dir` value, resolved against the logical directory
- * @returns The refusal message, or undefined when no manifest lists the target
- */
-async function symlinkedMemberRefusal(
-  fs: IFileSystem,
-  logicalCwd: string,
-  dir: string | undefined,
-): Promise<string | undefined> {
-  const logicalDir = resolveDir(logicalCwd, dir);
-  for (let current = logicalDir; ; current = dirName(current)) {
-    const candidate = await agentWorkspace(fs, current);
-    if (
-      candidate !== undefined &&
-      candidate.members.some(
-        (member) =>
-          memberPath(joinPath(current, MEMBERS_DIR, member.name)) === memberPath(logicalDir),
-      )
-    )
-      return (
-        `${logicalDir} is a symlinked member of the workspace at ${current}; Setu will not ` +
-        `write through links inside a workspace. Replace the link with the directory it points ` +
-        `at, then run setu agents from ${current}.`
-      );
-    if (dirName(current) === current || dirName(current) === '') return undefined;
-  }
 }
 
 /**
@@ -162,26 +107,12 @@ export async function runAgentsCommand(
   }
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   try {
-    // Like installSearchDirs, only a manifest listing this exact project can
-    // authorize adopting an ancestor. No other ancestor manifest is inspected.
+    // The shared bounded walk: `setu check` renders briefs with the same
+    // membership answer, so the two commands can never disagree.
     let root = dir;
-    let workspaceRoot: string | undefined;
-    let workspace: WorkspaceManifest | undefined;
-    for (let current = dir; ; current = dirName(current)) {
-      const candidate = await agentWorkspace(deps.fs, current);
-      if (
-        candidate !== undefined &&
-        (current === dir ||
-          candidate.members.some(
-            (member) => memberPath(joinPath(current, MEMBERS_DIR, member.name)) === memberPath(dir),
-          ))
-      ) {
-        workspaceRoot = current;
-        workspace = candidate;
-        break;
-      }
-      if (dirName(current) === current || dirName(current) === '') break;
-    }
+    const found = await findBriefWorkspace(deps.fs, dir, deps.warnAboutAncestorManifest);
+    const workspaceRoot = found?.root;
+    const workspace = found?.manifest;
     // The physical walk cannot find a workspace from inside a symlinked member.
     // When the shell's logical path differs, ask whether that path is a member:
     // a yes refuses in every mode and never authorizes a write.
@@ -190,10 +121,13 @@ export async function runAgentsCommand(
       deps.logicalCwd !== undefined &&
       deps.logicalCwd !== deps.cwd
     ) {
-      const refusal = await symlinkedMemberRefusal(
+      const refusal = await refuseSymlinkedMember(
         deps.fs,
         deps.logicalCwd,
         stringFlag(args.flags, 'dir'),
+        deps.cwd,
+        'setu agents',
+        deps.warnAboutAncestorManifest,
       );
       if (refusal !== undefined) throw new Error(refusal);
     }
@@ -226,20 +160,15 @@ export async function runAgentsCommand(
       const facts = await gatherFacts(deps.fs, dir);
       briefs.push({ dir, section: renderBrief(facts), facts });
     }
+    // The freshness comparison is the one `setu check` shares: it refuses and
+    // reads every brief before the write loop touches any.
+    const states = await collectBriefStates(deps.fs, root, briefs);
     const files: GeneratedFile[] = [];
     const unchanged = new Set<string>();
-    const stale: string[] = [];
     for (const brief of briefs) {
       const path = joinPath(brief.dir, 'AGENTS.md');
-      await assertInsideProject(deps.fs, root, path);
       const before = await existingBrief(deps.fs, path);
       try {
-        const range = briefSection(before);
-        if (
-          range === undefined ||
-          normalizeBrief(before.slice(range.start, range.end)) !== normalizeBrief(brief.section)
-        )
-          stale.push(path);
         const contents = spliceBrief(before, brief.section);
         if (contents === before) unchanged.add(path);
         files.push({ path, contents, managed: true });
@@ -250,8 +179,16 @@ export async function runAgentsCommand(
       }
     }
     if (args.flags['check'] === true) {
-      for (const path of stale)
-        deps.error(`${escapeName(path)}: missing or stale setu agents section`);
+      const stale = states.filter((state) => state.state === 'stale');
+      for (const state of stale)
+        deps.error(`${escapeName(state.path)}: missing or stale setu agents section`);
+      // A version stamp alone is not staleness — the run passes and names both
+      // versions once, per stamp-only brief.
+      for (const state of states)
+        if (state.state === 'stamped')
+          deps.log(
+            `${escapeName(state.path)}: agent brief is stamped for Setu-TS ${escapeName(state.version)}; this CLI is ${VERSION} — run setu agents to refresh it`,
+          );
       let cardRefusals = 0;
       if (args.flags['strict'] === true) {
         for (const brief of briefs) {
@@ -278,7 +215,7 @@ export async function runAgentsCommand(
           deps.error(`WOULD REFUSE: ${escapeName(path)} is not writable by you`);
         return EXIT_ERROR;
       }
-      return await reportDryRunPlan(deps, files);
+      return await reportDryRunPlan(deps, files, root);
     }
     // Before the first byte: a partial batch is worse than a named refusal.
     if (refused.length > 0) {

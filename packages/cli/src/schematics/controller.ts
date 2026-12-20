@@ -20,7 +20,7 @@ import {
 import { moduleRouteBase } from './module-route-base.ts';
 import { generatorMode } from '../utils/generator-mode.ts';
 import { renderHttpModule } from './http-module.ts';
-import { renderModuleIndex } from '../seams/modules.ts';
+import { MODULE_INDEX_MARKER, renderModuleIndex } from '../seams/modules.ts';
 import { deriveNames } from '../utils/names.ts';
 
 /**
@@ -137,6 +137,8 @@ export function generateController(
       {
         path: `${dir}/index.ts`,
         managed: true,
+        // A module index without the CLI's marker line is the project's own (D16).
+        ownedMarker: MODULE_INDEX_MARKER,
         contents: renderModuleIndex(
           classBased ? 'class-based' : 'functional',
           deriveNames(options.targetModule),

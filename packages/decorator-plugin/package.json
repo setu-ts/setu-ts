@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/decorator-plugin",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Optional decorators and reflection, without reflect-metadata",
   "repository": {
     "type": "git",
@@ -43,16 +43,20 @@
   },
   "devDependencies": {
     "@setu-ts/auth-plugin": "workspace:^",
+    "@setu-ts/cache-plugin": "workspace:^",
     "@setu-ts/cqrs-plugin": "workspace:^",
+    "@setu-ts/database-plugin": "workspace:^",
     "@setu-ts/di-plugin": "workspace:^",
     "@setu-ts/events-plugin": "workspace:^",
     "@setu-ts/exceptions": "workspace:^",
+    "@setu-ts/idempotency-plugin": "workspace:^",
     "@setu-ts/kernel": "workspace:^",
     "@setu-ts/logger-plugin": "workspace:^",
     "@setu-ts/messaging-plugin": "workspace:^",
     "@setu-ts/multi-tenancy-plugin": "workspace:^",
     "@setu-ts/openapi-plugin": "workspace:^",
     "@setu-ts/queue-plugin": "workspace:^",
+    "@setu-ts/resilience-plugin": "workspace:^",
     "@setu-ts/runtime": "workspace:^",
     "@setu-ts/scheduler-plugin": "workspace:^",
     "@setu-ts/testing": "workspace:^",

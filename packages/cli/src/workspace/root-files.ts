@@ -14,13 +14,16 @@ import type { GeneratedFile } from '../utils/file-writer.ts';
 import {
   MEMBERS_DIR,
   renderWorkspaceManifest,
+  workspaceProjectSlug,
   WORKSPACE_MANIFEST,
   WORKSPACE_VERSION,
 } from './manifest.ts';
-import { rootManifestSettings } from '../templates/root-settings.ts';
+import { renderReleaseAgeNpmrc, rootManifestSettings } from '../templates/root-settings.ts';
+import { PROTO_OUT_DIR } from './proto-toolchain.ts';
 import { LIBS_GLOB, BUNFIG_FILE, BUN_WORKSPACE_CONFIG } from './library.ts';
 import { workspaceProfile, type WorkspaceRuntimeProfile } from './runtime-profile.ts';
 import { workspaceDevRunner } from './dev-runner.ts';
+import { workspaceTestRunner } from './test-runner.ts';
 import type { BrokerSpec } from './transport.ts';
 import { wrapProse } from '../utils/wrap-prose.ts';
 import { maskUrlUserinfo } from '@setu-ts/common';
@@ -119,16 +122,51 @@ ${wrapProse(
 ${TRANSPORT_README_MARKERS.end}`;
 }
 
-/** Replaces only the CLI-owned README transport section, preserving surrounding prose. */
+/**
+ * The result of replacing the CLI-owned README transport section: either the
+ * updated contents, or the notice naming the markers that are missing.
+ */
+export type TransportSectionResult = { readonly contents: string } | { readonly notice: string };
+
+/**
+ * Replaces only the CLI-owned README transport section, preserving surrounding prose.
+ *
+ * When the markers are missing, the notice names which ones and what to paste —
+ * "README.md has no `<!-- setu:transport -->` … `<!-- /setu:transport -->` markers
+ * around a transport section, so it was left as it is. Paste the section below
+ * where it belongs; …" — and the section, both markers included, is printed below it. A
+ * `## Transport` heading without markers gets the same text; the heading is not
+ * guessed at.
+ *
+ * @param readme - The README's current contents, when it exists
+ * @param section - The section to write in place of the marker-delimited one
+ * @returns The updated contents, or the notice to print
+ */
 export function replaceTransportSection(
   readme: string | undefined,
   section: string,
-): string | undefined {
+): TransportSectionResult {
   const start = readme?.indexOf(TRANSPORT_README_MARKERS.start) ?? -1;
-  const end = readme?.indexOf(TRANSPORT_README_MARKERS.end) ?? -1;
-  return readme !== undefined && start >= 0 && end > start
-    ? readme.slice(0, start) + section + readme.slice(end + TRANSPORT_README_MARKERS.end.length)
-    : undefined;
+  // The closing marker that counts is the first one AFTER the opening marker.
+  const end =
+    readme === undefined || start < 0
+      ? -1
+      : readme.indexOf(TRANSPORT_README_MARKERS.end, start + TRANSPORT_README_MARKERS.start.length);
+  if (readme !== undefined && start >= 0 && end > start) {
+    return {
+      contents:
+        readme.slice(0, start) + section + readme.slice(end + TRANSPORT_README_MARKERS.end.length),
+    };
+  }
+  const open = `\`${TRANSPORT_README_MARKERS.start}\``;
+  const close = `\`${TRANSPORT_README_MARKERS.end}\``;
+  // The printed section carries both markers, so the instruction never asks for a
+  // second pair around it: paste it whole, or let it replace a lone opening marker.
+  const notice =
+    start >= 0
+      ? `README.md has no ${close} marker after its ${open} line, so it was left as it is. Replace that ${open} line and the old section text after it with the section below, which carries both markers:`
+      : `README.md has no ${open} … ${close} markers around a transport section, so it was left as it is. Paste the section below where it belongs; it carries both markers, so later changes keep it current:`;
+  return { notice: `${notice}\n${section}` };
 }
 
 /**
@@ -182,8 +220,20 @@ export function workspaceRootFiles(
                 deploy: cliCommand(profile.runtime, 'workspace deploy'),
               },
               // Root-only, and inherited by every member: a member declaring them
-              // is redundant at best and refused at worst.
-              ...rootManifestSettings(),
+              // is redundant at best and refused at worst. The members' gRPC
+              // output joins the fmt and lint excludes — it is neither
+              // formattable nor lintable — and the root settings are where the
+              // CLI keeps them, inherited by every member (`deno fmt --check`
+              // and `deno lint` skip it under this glob).
+              ...rootManifestSettings([`${MEMBERS_DIR}/*/${PROTO_OUT_DIR}`], {
+                // The root's build and deploy tasks run a ranged `npm:`
+                // specifier inline, which Deno's workspace resolution settles
+                // to the members' exact pins — the root never resolves a bare
+                // specifier through the import map, so the pins would be
+                // unused here. A member keeps its own, and inherits only
+                // these settings.
+                cliImports: false,
+              }),
               // So the Node `setu` CLI can import a member's `setu.config.ts`:
               // `deno install` links every member's npm packages, and each
               // library declaring a `package.json`, into this `node_modules`
@@ -207,7 +257,9 @@ export function workspaceRootFiles(
               workspaces: globs.map((glob) => glob.replace(/^\.\//, '')),
               scripts: {
                 dev: profile.runAll,
-                ...(profile.rootTestTask ? { test: profile.testAll } : {}),
+                ...(profile.rootTestTask
+                  ? { test: `${profile.runtime === 'bun' ? 'bun' : 'node'} scripts/test.mjs` }
+                  : {}),
                 build: cliCommand(profile.runtime, 'workspace build'),
                 deploy: cliCommand(profile.runtime, 'workspace deploy'),
               },
@@ -293,10 +345,14 @@ ${wrapProse('Full-stack Bun members also run `bun run build`, and full-stack Den
   return [
     rootManifest,
     workspaceDevRunner(profile),
+    ...(profile.manifestKind === 'npm' ? [workspaceTestRunner(profile)] : []),
     {
       path: WORKSPACE_MANIFEST,
       contents: renderWorkspaceManifest({
         version: WORKSPACE_VERSION,
+        // Recorded, not re-derived at each run: the Compose project name and the
+        // <name>-<member>:dev image tags must survive a rename of this directory.
+        name: workspaceProjectSlug(name),
         runtime: profile.runtime,
         basePort,
         broker: broker.name,
@@ -310,17 +366,22 @@ ${wrapProse('Full-stack Bun members also run `bun run build`, and full-stack Den
     },
     { path: 'README.md', contents: readme },
     ...(profile.runtime === 'bun' ? [{ path: BUNFIG_FILE, contents: BUN_WORKSPACE_CONFIG }] : []),
+    // A Node root carries the dependency-age cooldown: npm reads this ROOT file
+    // when installing from a member directory, so every member inherits it. A
+    // Bun root carries the same cooldown inside the bunfig.toml above, and a
+    // Deno root inside its deno.json — no root needs both files.
+    ...(profile.runtime === 'node' ? [{ path: '.npmrc', contents: renderReleaseAgeNpmrc() }] : []),
     {
       path: '.gitignore',
       contents:
         profile.manifestKind === 'deno'
-          ? 'node_modules/\ncoverage/\napps/*/build/\n.react-router/\n.env\n.env.*\n!.env.example\nk8s/secrets/\n'
+          ? 'node_modules/\ncoverage/\n.setu-ts/write.lock/\napps/*/build/\n.react-router/\n.env\n.env.*\n!.env.example\nk8s/secrets/\n'
           : // Both locations: Bun installs into each MEMBER's node_modules as well as
             // the root, measured — an ignore listing only the root would commit them.
             // `.react-router/` is unanchored, so it covers a full-stack member's
             // typegen directory as well as the root's. The dotenv rules are
             // unanchored too, so they cover each member's own `.env`.
-            'node_modules/\napps/*/node_modules/\nlibs/*/node_modules/\ncoverage/\n' +
+            'node_modules/\napps/*/node_modules/\nlibs/*/node_modules/\ncoverage/\n.setu-ts/write.lock/\n' +
             'apps/*/dist/\napps/*/build/\n.react-router/\n.env\n.env.*\n!.env.example\n' +
             // Operator values for `setu workspace deploy`; each file is named `.env`, so the rule
             // above already covers it in an older root (M122).

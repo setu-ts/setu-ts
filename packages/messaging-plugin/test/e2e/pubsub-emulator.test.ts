@@ -29,9 +29,216 @@ import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import { GcpPubSubBroker } from '../../src/brokers/pubsub-broker.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
 import { run as runProcess } from '../../../../test/node-helpers.ts';
+import { PubSubDeadLetterTopicMissingError } from '../../src/index.ts';
+import { PubSubTopicMissingError } from '../../src/index.ts';
+import { untilReal } from '../fixtures/real-fan-out.ts';
 
 const emulatorHost = process.env['PUBSUB_EMULATOR_HOST'];
 const projectId = process.env['PUBSUB_PROJECT_ID'] ?? 'he-test';
+
+describe('Pub/Sub missing source topic on the real emulator', { skip: !emulatorHost }, () => {
+  it('names the missing topic and subscription without provisioning either', async () => {
+    const runtime = createNodeRuntimeServices();
+    const topic = 'm143m-' + runtime.uuid();
+    const subscription = topic + '-worker';
+    const broker = new GcpPubSubBroker(runtime, new JsonSerializer(), {
+      projectId,
+    });
+    await broker.connect();
+    try {
+      const error: unknown = await broker
+        .subscribe(topic, () => {}, { queue: subscription })
+        .catch((cause: unknown) => cause);
+      expect(error).toBeInstanceOf(PubSubTopicMissingError);
+      expect(error).toMatchObject({ topic, subscription, cause: { code: 5 } });
+      expect((error as Error).message).toContain('create the topic');
+    } finally {
+      await broker.disconnect();
+    }
+  });
+});
+
+describe('managed Pub/Sub consumer lifecycle', { skip: !emulatorHost }, () => {
+  it(
+    'creates native retry and dead-letter policy and refuses a missing target with its cause',
+    { timeout: 45000 },
+    async () => {
+      const { PubSub } = await import('@google-cloud/pubsub');
+      const admin = new PubSub({ projectId });
+      const prefix = 'm143p-' + crypto.randomUUID();
+      const topic = prefix + '-orders';
+      const target = prefix + '-dead';
+      const queue = prefix + '-consumer';
+      const broker = new GcpPubSubBroker(createNodeRuntimeServices(), new JsonSerializer(), {
+        projectId,
+        deadLetterTopic: target,
+        consumerRetry: { maxAttempts: 5, delaysMs: [1000, 2000] },
+      });
+      const absent = new GcpPubSubBroker(createNodeRuntimeServices(), new JsonSerializer(), {
+        projectId,
+        deadLetterTopic: prefix + '-absent',
+      });
+      const createdTopics: string[] = [];
+      try {
+        await admin.createTopic(topic);
+        createdTopics.push(topic);
+        await admin.createTopic(target);
+        createdTopics.push(target);
+        await admin.topic(target).createSubscription(prefix + '-sink');
+        await broker.connect();
+        await broker.subscribe(topic, () => {}, { queue });
+        const [metadata] = await admin.subscription(queue).getMetadata();
+        expect(metadata.retryPolicy).toMatchObject({
+          minimumBackoff: { seconds: '1' },
+          maximumBackoff: { seconds: '2' },
+        });
+        expect(metadata.deadLetterPolicy).toMatchObject({
+          deadLetterTopic: admin.topic(target).name,
+          maxDeliveryAttempts: 5,
+        });
+        await absent.connect();
+        const refusal = await absent
+          .subscribe(topic, () => {}, { queue: prefix + '-missing' })
+          .catch((error: unknown) => error);
+        expect(refusal).toBeInstanceOf(PubSubDeadLetterTopicMissingError);
+        expect((refusal as Error).cause).toMatchObject({ code: 5 });
+      } finally {
+        try {
+          await Promise.allSettled([broker.disconnect(), absent.disconnect()]);
+          await Promise.allSettled(
+            createdTopics.map(async (name) => {
+              try {
+                const [subs] = await admin.topic(name).getSubscriptions();
+                await Promise.allSettled(subs.map((sub) => sub.delete()));
+              } finally {
+                await admin.topic(name).delete();
+              }
+            }),
+          );
+        } finally {
+          await Promise.allSettled([admin.close()]);
+        }
+      }
+    },
+  );
+  it(
+    'recreates a deleted subscription and recovers delivery and reachability',
+    { timeout: 60000 },
+    async () => {
+      const { PubSub } = await import('@google-cloud/pubsub');
+      const admin = new PubSub({ projectId });
+      const topic = 'm143p-' + crypto.randomUUID();
+      const queue = topic + '-consumer';
+      const received: unknown[] = [];
+      let created = false;
+      const broker = new GcpPubSubBroker(createNodeRuntimeServices(), new JsonSerializer(), {
+        projectId,
+        consumerRetry: false,
+      });
+      try {
+        await admin.createTopic(topic);
+        created = true;
+        await broker.connect();
+        await broker.subscribe(
+          topic,
+          (message) => {
+            received.push(message);
+          },
+          { queue },
+        );
+        await admin.subscription(queue).delete();
+        await untilReal(async () => (await broker.reachability()) === false);
+        await untilReal(async () => (await admin.subscription(queue).exists())[0]);
+        await broker.publish(topic, { recovered: true });
+        await untilReal(() => received.length === 1);
+        expect(received).toEqual([{ recovered: true }]);
+        expect(await broker.reachability()).toBe(true);
+      } finally {
+        try {
+          await Promise.allSettled([broker.disconnect()]);
+          if (created)
+            await Promise.allSettled([
+              (async () => {
+                try {
+                  const [subs] = await admin.topic(topic).getSubscriptions();
+                  await Promise.allSettled(subs.map((sub) => sub.delete()));
+                } finally {
+                  await admin.topic(topic).delete();
+                }
+              })(),
+            ]);
+        } finally {
+          await Promise.allSettled([admin.close()]);
+        }
+      }
+    },
+  );
+  it(
+    'serializes one key through an async handler failure and later redelivery',
+    { timeout: 60000 },
+    async () => {
+      const { PubSub } = await import('@google-cloud/pubsub');
+      const admin = new PubSub({ projectId });
+      const topic = 'm143p-' + crypto.randomUUID();
+      const queue = topic + '-ordered';
+      const broker = new GcpPubSubBroker(createNodeRuntimeServices(), new JsonSerializer(), {
+        projectId,
+        enableMessageOrdering: true,
+        consumerRetry: { delaysMs: [0, 0] },
+      });
+      const starts: number[] = [];
+      const seen = new Set<number>();
+      let active = 0;
+      let maxActive = 0;
+      let fail = true;
+      let created = false;
+      try {
+        await admin.createTopic(topic);
+        created = true;
+        await broker.connect();
+        await broker.subscribe<number>(
+          topic,
+          async (n) => {
+            starts.push(n);
+            active++;
+            maxActive = Math.max(maxActive, active);
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            active--;
+            if (n === 4 && fail) {
+              fail = false;
+              throw new Error('fail once');
+            }
+            seen.add(n);
+          },
+          { queue },
+        );
+        for (let n = 0; n < 15; n++) await broker.publish(topic, n, { orderingKey: 'one-key' });
+        await untilReal(() => seen.size === 15 && active === 0);
+        expect(maxActive).toBe(1);
+        expect(starts.slice(0, 5)).toEqual([0, 1, 2, 3, 4]);
+        expect(starts.filter((n) => n === 4)).toHaveLength(2);
+        expect(starts.indexOf(5)).toBeGreaterThan(starts.lastIndexOf(4));
+      } finally {
+        try {
+          await Promise.allSettled([broker.disconnect()]);
+          if (created)
+            await Promise.allSettled([
+              (async () => {
+                try {
+                  const [subs] = await admin.topic(topic).getSubscriptions();
+                  await Promise.allSettled(subs.map((sub) => sub.delete()));
+                } finally {
+                  await admin.topic(topic).delete();
+                }
+              })(),
+            ]);
+        } finally {
+          await Promise.allSettled([admin.close()]);
+        }
+      }
+    },
+  );
+});
 
 describe('M113a REAL Pub/Sub probe outage', { skip: !emulatorHost }, () => {
   it('getTopics distinguishes pause from stop, bounds publish, and recovers', async () => {
@@ -435,5 +642,56 @@ describe('GcpPubSubBroker — Pub/Sub emulator E2E', { skip: !emulatorHost }, ()
     await app.stop();
 
     expect(received).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+});
+
+describe('M149 D8 Pub/Sub batch consumption on the real emulator', { skip: !emulatorHost }, () => {
+  it('delivers a real batch across maxSize', { timeout: 60000 }, async () => {
+    const { PubSub } = await import('@google-cloud/pubsub');
+    const admin = new PubSub({ projectId });
+    const topic = `m149batch-${crypto.randomUUID()}`;
+    const queue = topic + '-consumer';
+    const broker = new GcpPubSubBroker(createNodeRuntimeServices(), new JsonSerializer(), {
+      projectId,
+      consumerRetry: false,
+    });
+    let created = false;
+    try {
+      await admin.createTopic(topic);
+      created = true;
+      await broker.connect();
+      const sizes: number[] = [];
+      await broker.subscribeBatch<number>(
+        topic,
+        (batch) => {
+          sizes.push(batch.length);
+        },
+        { queue, maxSize: 5 },
+      );
+      for (let n = 0; n < 8; n++) await broker.publish(topic, n);
+      await untilReal(() => sizes.reduce((total, size) => total + size, 0) >= 8, 45000);
+
+      // Pub/Sub has no native batch, so the accumulator splits the stream to
+      // at most maxSize; the trailing partial page waits out maxWaitMs.
+      expect(sizes.every((size) => size > 0 && size <= 5)).toBe(true);
+      expect(sizes.reduce((total, size) => total + size, 0)).toBe(8);
+    } finally {
+      try {
+        await Promise.allSettled([broker.disconnect()]);
+        if (created)
+          await Promise.allSettled([
+            (async () => {
+              try {
+                const [subs] = await admin.topic(topic).getSubscriptions();
+                await Promise.allSettled(subs.map((sub) => sub.delete()));
+              } finally {
+                await admin.topic(topic).delete();
+              }
+            })(),
+          ]);
+      } finally {
+        await Promise.allSettled([admin.close()]);
+      }
+    }
   });
 });

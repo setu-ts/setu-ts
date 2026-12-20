@@ -61,13 +61,12 @@ export const fakeObjectIdCtor = Object.assign(
   },
   {
     // Mirrors the REAL driver rather than what the adapter wants: measured on
-    // `mongodb@6.21.0`, `ObjectId.isValid` answers `true` for ANY number
-    // (`isValid(5)`, `isValid(0)`, `isValid(1234567890)`) while
-    // `new ObjectId('5')` throws. A double that answered `false` for a number
-    // hid exactly that divergence, so a numeric primary key threw a raw
-    // `BSONError` on every entry point while this suite stayed green.
+    // `mongodb@7.10.0`, `ObjectId.isValid` answers `false` for every number
+    // (`isValid(5)`, `isValid(0)`, `isValid(1234567890)`) and `true` for a
+    // 24-hex string. (The 6.x driver answered `true` for any number while
+    // `new ObjectId('5')` threw.) A double that disagreed on the numeric
+    // answer hid a divergence the adapter cannot rely on.
     isValid(value: unknown): boolean {
-      if (typeof value === 'number') return true;
       return typeof value === 'string' && HEX24.test(value);
     },
   },

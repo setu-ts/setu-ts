@@ -1,11 +1,9 @@
 # @setu-ts/graphql-plugin — queries and mutations over HTTP
 
-**Add it:** `setu add graphql` adds the package and its `graphql` peer, and prints the registration
-for `setu.config.ts`. `GraphqlPlugin` provides `CAPABILITIES.GRAPHQL` (`IGraphqlService`).
+**Add it:** `setu add graphql` adds the peer and prints config registration. Provides
+`CAPABILITIES.GRAPHQL` (`IGraphqlService`).
 
 ## Serve a schema with application services
-
-Put this registration in the config's plugin list:
 
 ```ts
 import { GraphqlPlugin } from '@setu-ts/graphql-plugin';
@@ -37,9 +35,11 @@ ctx.response.status(outcome.status).json(outcome.result);
 
 ## Behaviour the types do not show
 
+- Opt into `application/graphql-response+json` with an explicit positive-quality Accept range.
 - The HTTP path defaults to `/graphql`; `graphiql` and `introspection` default to `true`.
-- `maxDepth` defaults to 10; `0` disables it. `maxNodes` defaults to `0` (off).
-- Internal errors are masked by default; `maskInternalErrors` controls that.
+- Set maxDepth (10 default), maxNodes (0 default), maxTokens (15000) and maxNestingDepth (200) to
+  bound work. 0 disables a limit.
+- `maskInternalErrors` defaults true.
 - `documentCacheSize` defaults to 1000; `0` disables document caching.
 - Default resolver context contains `services`; HTTP requests also supply `requestContext`, `user`
   and `tenant`. Resolve services there after startup.
@@ -47,6 +47,9 @@ ctx.response.status(outcome.status).json(outcome.result);
 ## Other options
 
 - Use `schema` instead of `typeDefs` plus `resolvers` for a pre-built schema.
-- `subscriptions` enables transports; `apq` enables persisted queries; `maxBatchSize` enables
-  batching.
+- `subscriptions` configures websocket/SSE. Resolvers define subscribe and optional resolve. Set
+  onConnect to refuse WebSocket clients by returning false. `apq` takes ttlSeconds and maxEntries.
+  `maxBatchSize` enables batching.
 - `buildContext`, `formatError`, `validationRules` and `rootValue` customize execution.
+  `buildContext` gets `services`, plus `requestContext` and `request` over HTTP/SSE or `connection`
+  over WebSocket.

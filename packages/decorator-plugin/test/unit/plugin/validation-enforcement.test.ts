@@ -222,7 +222,8 @@ describe('DecoratorPlugin validation enforcement (E1)', () => {
     // registered at a higher priority number still lands before this plugin,
     // so the register-time resolution of all three capabilities sees it. The
     // authorization edge arrived with M89a's `enforceRoles`; the view edge
-    // arrived with M92's `@Render`.
+    // arrived with M92's `@Render`; the database and cache edges arrived with
+    // the decorator provider checks.
     const plugin = DecoratorPlugin({ ingress: [class Ingress {}] });
     expect(plugin.optionalDependencies).toEqual([
       CAPABILITIES.VALIDATION,
@@ -230,6 +231,8 @@ describe('DecoratorPlugin validation enforcement (E1)', () => {
       CAPABILITIES.AUTHORIZATION_POLICIES,
       CAPABILITIES.VIEW,
       CAPABILITIES.IDEMPOTENCY,
+      CAPABILITIES.DATABASE,
+      CAPABILITIES.CACHE,
       CAPABILITIES.QUEUE,
       CAPABILITIES.SCHEDULER,
       CAPABILITIES.EVENTS,
@@ -237,6 +240,7 @@ describe('DecoratorPlugin validation enforcement (E1)', () => {
       CAPABILITIES.WEBSOCKET,
       CAPABILITIES.COMMAND_BUS,
       CAPABILITIES.QUERY_BUS,
+      CAPABILITIES.GRPC,
     ]);
   });
 });

@@ -34,8 +34,8 @@ export type StaticPluginOptions = {
   index?: string;
 
   /**
-   * Fallback file to serve for missing paths when Accept includes text/html (default: undefined).
-   * Used for SPA fallback.
+   * Fallback file to serve for missing paths when Accept names text/html with
+   * q > 0 (default: undefined). Used for SPA fallback.
    */
   fallback?: string;
 
@@ -71,7 +71,11 @@ export type StaticPluginOptions = {
 
   /**
    * Maximum file size to read fully into memory (default: 1MB).
-   * Files larger than this will use streaming when available.
+   * Files larger than this will use streaming when available. A value that
+   * is not a finite, non-negative number (`NaN` from an unset variable) throws
+   * a `RangeError` when the handler is built: by `StaticFilesService` at
+   * construction, so at application start for the plugin, wherever a file
+   * system exists.
    */
   maxBufferBytes?: number;
 };

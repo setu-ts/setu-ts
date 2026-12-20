@@ -90,6 +90,32 @@ function createFakeRuntimeServices(platform: RuntimePlatform = 'deno'): IRuntime
 // CF platform NO LONGER throws
 // ---------------------------------------------------------------------------
 
+describe('runtime-plugin | waitUntil (V13-200)', () => {
+  it('registers runtime services carrying the Worker entry waitUntil', async () => {
+    const { createApplication } = await import('@setu-ts/kernel');
+    const held: Promise<unknown>[] = [];
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin({
+          platform: 'cloudflare-workers',
+          waitUntil: (promise) => {
+            held.push(promise);
+          },
+        }),
+      ],
+    });
+    await app.start();
+    try {
+      const runtime = app.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
+      const work = Promise.resolve();
+      runtime.waitUntil?.(work);
+      expect(held).toEqual([work]);
+    } finally {
+      await app.stop();
+    }
+  });
+});
+
 describe('runtime-plugin | CF platform', () => {
   it('CF platform no longer throws', () => {
     const plugin = RuntimePlugin({ platform: 'cloudflare-workers' });
@@ -540,6 +566,20 @@ describe('runtime-plugin | reportError', () => {
     // neither is repeated in the metadata.
     expect(errors[0]?.metadata).not.toHaveProperty('level');
     expect(errors[0]?.metadata).not.toHaveProperty('msg');
+  });
+
+  it('forwards a warning record to logger.warn, not logger.error (CodeRabbit)', () => {
+    const errors: Array<{ message: string; metadata?: unknown }> = [];
+    const warnings: Array<{ message: string; metadata?: unknown }> = [];
+    const { captured, ctx } = createReportingHarness(createFakeRuntimeServices('node'));
+    const logger = recordingLogger(errors);
+    logger.warn = (message, metadata) => void warnings.push({ message, metadata });
+    ctx.services.register(CAPABILITIES.LOGGER, logger);
+    captured.reportError!({ level: 'warn', msg: 'WebSocket limit above ceiling', limit: 0 });
+    expect(warnings).toEqual([
+      { message: 'WebSocket limit above ceiling', metadata: { limit: 0 } },
+    ]);
+    expect(errors).toEqual([]);
   });
 
   it('falls back to services.reportError when no logger is registered', () => {

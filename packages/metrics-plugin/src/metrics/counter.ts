@@ -47,6 +47,8 @@ export class Counter extends MetricBase {
       entry.labels = snapshot;
     }
     this.#values.set(key, entry);
+    // The latest sampled observation of this series is its exemplar.
+    this.exemplars?.counter(this.name, key, value);
   }
 
   /**

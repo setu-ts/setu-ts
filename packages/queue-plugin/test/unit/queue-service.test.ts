@@ -5,6 +5,8 @@ import { BackendOutcomeUnknownError, BackendUnavailableError } from '@setu-ts/co
 import { QueueService } from '../../src/services/queue-service.ts';
 import { MemoryQueue } from '../../src/adapters/memory-queue.ts';
 import { FakeRuntimeServices } from '../fixtures/fake-runtime.ts';
+import type { QueueAdapter } from '../../src/adapters/queue-adapter.ts';
+import type { StoredJob, StoredRecurring } from '../../src/interfaces/index.ts';
 
 /**
  * A MemoryQueue whose ack() always rejects, standing in for a transport that
@@ -661,5 +663,399 @@ describe('QueueService', () => {
       const result = await indicator();
       expect(result.status).toBe('down');
     });
+  });
+});
+
+describe('QueueService drain (D8, D9)', () => {
+  it('drain() while a job runs resolves only after the job settles and acks', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const adapter = new MemoryQueue();
+    const ack = vi.spyOn(adapter, 'ack');
+    const log = vi.fn();
+    const service = new QueueService(adapter, runtime, {
+      pollIntervalMs: 100,
+      drainTimeoutMs: 50,
+      logger: { error: log },
+    });
+    const work = Promise.withResolvers<void>();
+    service.process('slow', () => work.promise);
+    await service.connect();
+    await service.add('slow', {});
+    await runtime.advanceMs(100);
+    const draining = service.drain();
+    await runtime.advanceMs(10);
+    work.resolve();
+    await runtime.advanceMs(10);
+    await draining;
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(log).not.toHaveBeenCalled();
+    await service.disconnect();
+  });
+
+  it.each([
+    { kind: 'warn', hasWarn: true },
+    { kind: 'error', hasWarn: false },
+  ])(
+    'the bound expires: drain returns near the bound and warns once through %s',
+    async ({ hasWarn }) => {
+      const warn = vi.fn();
+      const error = vi.fn();
+      const logger = hasWarn ? { error, warn } : { error };
+      const runtime = new FakeRuntimeServices(0);
+      const adapter = new MemoryQueue();
+      const service = new QueueService(adapter, runtime, {
+        pollIntervalMs: 100,
+        drainTimeoutMs: 50,
+        logger,
+      });
+      service.process('slow', () => new Promise(() => {}));
+      await service.connect();
+      await service.add('slow', {});
+      await runtime.advanceMs(100);
+      const draining = service.drain();
+      await runtime.advanceMs(60);
+      await draining;
+      expect(runtime.now()).toBeLessThan(150 + 60);
+      const reported = hasWarn ? warn : error;
+      expect(reported).toHaveBeenCalledTimes(1);
+      expect(reported).toHaveBeenCalledWith('queue drain timed out', {
+        running: 1,
+        drainTimeoutMs: 50,
+      });
+      // The other sink stays silent.
+      const quiet = hasWarn ? error : warn;
+      expect(quiet).not.toHaveBeenCalled();
+      await service.disconnect();
+    },
+  );
+
+  it('drainTimeoutMs: 0 returns at once and arms no timer', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const adapter = new MemoryQueue();
+    const service = new QueueService(adapter, runtime, {
+      pollIntervalMs: 100,
+      drainTimeoutMs: 0,
+    });
+    const work = Promise.withResolvers<void>();
+    service.process('slow', () => work.promise);
+    await service.connect();
+    await service.add('slow', {});
+    await runtime.advanceMs(100);
+    expect(runtime.timerCount).toBe(2);
+    await expect(service.drain()).resolves.toBeUndefined();
+    expect(runtime.timerCount).toBe(0);
+    work.resolve();
+    await service.disconnect();
+  });
+
+  it('a job dispatched during the drain settles, with its ack recorded, before drain() resolves', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const adapter = new MemoryQueue();
+    const ack = vi.spyOn(adapter, 'ack');
+    const pending = Promise.withResolvers<readonly StoredJob[]>();
+    vi.spyOn(adapter, 'reserve').mockImplementation(() => pending.promise);
+    const processor = vi.fn();
+    const service = new QueueService(adapter, runtime, {
+      pollIntervalMs: 100,
+      drainTimeoutMs: 50,
+    });
+    service.process('slow', processor);
+    await service.connect();
+    await service.add('slow', {});
+    await runtime.advanceMs(100);
+    const draining = service.drain();
+    pending.resolve([
+      { id: 'late', name: 'slow', data: {}, attempts: 0, maxAttempts: 3, availableAtMs: 0 },
+    ]);
+    await draining;
+    expect(processor).toHaveBeenCalledTimes(1);
+    expect(processor).toHaveBeenCalledWith(expect.objectContaining({ id: 'late', name: 'slow' }));
+    expect(ack).toHaveBeenCalledTimes(1);
+    await service.disconnect();
+  });
+
+  it('a held fetchRecurringDue returns near the bound and enqueues nothing once released', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const adapter = new MemoryQueue();
+    const pending = Promise.withResolvers<readonly StoredRecurring[]>();
+    const enqueue = vi.spyOn(adapter, 'enqueue');
+    vi.spyOn(adapter, 'fetchRecurringDue').mockImplementation(() => pending.promise);
+    const warn = vi.fn();
+    const service = new QueueService(adapter, runtime, {
+      pollIntervalMs: 100,
+      drainTimeoutMs: 50,
+      logger: { error: vi.fn(), warn },
+    });
+    await service.connect();
+    await runtime.advanceMs(100);
+    const draining = service.drain();
+    await runtime.advanceMs(60);
+    await draining;
+    expect(runtime.now()).toBeLessThan(150 + 60);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('queue drain timed out', {
+      running: 0,
+      drainTimeoutMs: 50,
+    });
+    pending.resolve([{ id: 'r', name: 'recurring', data: {}, cron: '* * * * *', nextRunAtMs: 0 }]);
+    await runtime.advanceMs(5);
+    expect(enqueue).not.toHaveBeenCalled();
+    await service.disconnect();
+  });
+
+  it('arms no timer after drain() resolves early', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const adapter = new MemoryQueue();
+    const service = new QueueService(adapter, runtime, {
+      pollIntervalMs: 100,
+      drainTimeoutMs: 1000,
+    });
+    const work = Promise.withResolvers<void>();
+    service.process('slow', () => work.promise);
+    await service.connect();
+    await service.add('slow', {});
+    await runtime.advanceMs(100);
+    const draining = service.drain();
+    await runtime.advanceMs(10);
+    work.resolve();
+    await draining;
+    expect(runtime.timerCount).toBe(0);
+    await service.disconnect();
+  });
+
+  it('drain() never rejects when a processor rejects', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const adapter = new MemoryQueue();
+    const service = new QueueService(adapter, runtime, {
+      pollIntervalMs: 100,
+      drainTimeoutMs: 50,
+      logger: { error: vi.fn() },
+    });
+    service.process('slow', () => {
+      throw new Error('boom');
+    });
+    await service.connect();
+    await service.add('slow', {});
+    await runtime.advanceMs(100);
+    await expect(service.drain()).resolves.toBeUndefined();
+    await service.disconnect();
+  });
+
+  it('drain() never rejects when a reserve task rejects', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const adapter = new MemoryQueue();
+    const pending = Promise.withResolvers<readonly StoredJob[]>();
+    vi.spyOn(adapter, 'reserve').mockImplementation(() => pending.promise);
+    const service = new QueueService(adapter, runtime, {
+      pollIntervalMs: 100,
+      drainTimeoutMs: 50,
+      logger: { error: vi.fn(), warn: vi.fn() },
+    });
+    service.process('slow', vi.fn());
+    await service.connect();
+    await service.add('slow', {});
+    await runtime.advanceMs(100);
+    const draining = service.drain();
+    pending.reject(new Error('aborted'));
+    await expect(draining).resolves.toBeUndefined();
+    await service.disconnect();
+  });
+
+  it('cancels a blocking reserve when the drain starts, so an idle long poll neither holds the drain nor logs', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const adapter = new MemoryQueue();
+    // A reserve that blocks until it is cancelled, like an idle SQS long poll.
+    let cancel: ((error: Error) => void) | undefined;
+    vi.spyOn(adapter, 'reserve').mockImplementation(
+      () =>
+        new Promise<readonly StoredJob[]>((_resolve, reject) => {
+          cancel = reject;
+        }),
+    );
+    const abortReserves = vi.fn(() => cancel?.(new Error('SqsQueue is draining')));
+    Object.assign(adapter, { abortReserves });
+    const logger = { error: vi.fn(), warn: vi.fn() };
+    const service = new QueueService(adapter, runtime, {
+      pollIntervalMs: 100,
+      drainTimeoutMs: 10_000,
+      logger,
+    });
+    service.process('idle', vi.fn());
+    await service.connect();
+    await runtime.advanceMs(100);
+    expect(cancel).toBeDefined();
+    let settled = false;
+    const draining = service.drain().then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    await draining;
+    expect(settled).toBe(true);
+    expect(abortReserves).toHaveBeenCalledTimes(1);
+    // Resolved without the bound: no timeout warn, and the cancel is no outage.
+    expect(logger.warn).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+    await service.disconnect();
+  });
+
+  it('reports an abortReserves that throws and still drains', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const adapter = new MemoryQueue();
+    Object.assign(adapter, {
+      abortReserves: (): never => {
+        throw new Error('abort broke');
+      },
+    });
+    const logger = { error: vi.fn(), warn: vi.fn() };
+    const service = new QueueService(adapter, runtime, { drainTimeoutMs: 50, logger });
+    await service.connect();
+    await expect(service.drain()).resolves.toBeUndefined();
+    const messages = [...logger.error.mock.calls, ...logger.warn.mock.calls].map((c) => c[0]);
+    expect(messages).toContain('queue reserve abort failed');
+    await service.disconnect();
+  });
+
+  it('concurrent drains return the same promise, and disconnect() after a timed-out drain does not wait again', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const adapter = new MemoryQueue();
+    const warn = vi.fn();
+    const service = new QueueService(adapter, runtime, {
+      pollIntervalMs: 100,
+      drainTimeoutMs: 50,
+      logger: { error: vi.fn(), warn },
+    });
+    service.process('slow', () => new Promise(() => {}));
+    await service.connect();
+    await service.add('slow', {});
+    await runtime.advanceMs(100);
+    const first = service.drain();
+    const second = service.drain();
+    expect(second).toBe(first);
+    await runtime.advanceMs(60);
+    await first;
+    expect(warn).toHaveBeenCalledTimes(1);
+    const disconnected = service.disconnect();
+    await runtime.advanceMs(10);
+    await disconnected;
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it('disconnect() alone waits for a running job before disconnecting the adapter', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const adapter = new MemoryQueue();
+    const ack = vi.spyOn(adapter, 'ack');
+    const disconnected = vi.spyOn(adapter, 'disconnect');
+    const service = new QueueService(adapter, runtime, {
+      pollIntervalMs: 100,
+      drainTimeoutMs: 5000,
+    });
+    const work = Promise.withResolvers<void>();
+    service.process('slow', () => work.promise);
+    await service.connect();
+    await service.add('slow', {});
+    await runtime.advanceMs(100);
+    const stopped = service.disconnect();
+    await runtime.advanceMs(10);
+    expect(disconnected).not.toHaveBeenCalled();
+    work.resolve();
+    await runtime.advanceMs(10);
+    await stopped;
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(disconnected).toHaveBeenCalledTimes(1);
+  });
+
+  it('disconnect() waits for a reserve task that finishes during the drain, then disconnects', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const adapter = new MemoryQueue();
+    const order: string[] = [];
+    vi.spyOn(adapter, 'ack').mockImplementation(() => {
+      order.push('ack');
+      return Promise.resolve();
+    });
+    vi.spyOn(adapter, 'disconnect').mockImplementation(() => {
+      order.push('disconnect');
+      return Promise.resolve();
+    });
+    const pending = Promise.withResolvers<readonly StoredJob[]>();
+    vi.spyOn(adapter, 'reserve').mockImplementation(() => pending.promise);
+    const processor = vi.fn();
+    const service = new QueueService(adapter, runtime, {
+      pollIntervalMs: 100,
+      drainTimeoutMs: 50,
+    });
+    service.process('slow', processor);
+    await service.connect();
+    await service.add('slow', {});
+    await runtime.advanceMs(100);
+    const stopped = service.disconnect();
+    pending.resolve([
+      { id: 'late', name: 'slow', data: {}, attempts: 0, maxAttempts: 3, availableAtMs: 0 },
+    ]);
+    await stopped;
+    expect(processor).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(['ack', 'disconnect']);
+  });
+
+  it('connect() after disconnect() drains again on the next stop', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const adapter = new MemoryQueue();
+    const warn = vi.fn();
+    const service = new QueueService(adapter, runtime, {
+      pollIntervalMs: 100,
+      drainTimeoutMs: 50,
+      logger: { error: vi.fn(), warn },
+    });
+    // Room for a second job while the first, which never settles, holds a slot.
+    service.process('slow', () => new Promise(() => {}), { concurrency: 2 });
+    await service.connect();
+    await service.add('slow', {});
+    await runtime.advanceMs(100);
+    const stopped1 = service.disconnect();
+    await runtime.advanceMs(60);
+    await stopped1;
+    expect(warn).toHaveBeenCalledTimes(1);
+    await service.connect();
+    // The next connection's drain waits on the work it dispatched itself.
+    await service.add('slow', {});
+    await runtime.advanceMs(100);
+    const stopped2 = service.disconnect();
+    await runtime.advanceMs(60);
+    await stopped2;
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it('fires a claim renewal during the drain wait', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const adapter = new MemoryQueue() as MemoryQueue & {
+      claimRenewal?: NonNullable<QueueAdapter['claimRenewal']>;
+    };
+    const extend = vi
+      .fn<NonNullable<QueueAdapter['claimRenewal']>['extend']>()
+      .mockResolvedValue(true);
+    adapter.claimRenewal = { intervalMs: 50, extend };
+    const service = new QueueService(adapter, runtime, {
+      pollIntervalMs: 100,
+      drainTimeoutMs: 500,
+      logger: { error: vi.fn() },
+    });
+    const work = Promise.withResolvers<void>();
+    service.process('email', () => work.promise);
+    await service.connect();
+    await adapter.enqueue({
+      id: 'j',
+      name: 'email',
+      data: {},
+      attempts: 1,
+      maxAttempts: 3,
+      availableAtMs: 0,
+      claimToken: 'delivery',
+    });
+    await runtime.advanceMs(100);
+    const draining = service.drain();
+    await runtime.advanceMs(60);
+    expect(extend).toHaveBeenCalledWith('email', 'j', 'delivery');
+    work.resolve();
+    await draining;
   });
 });

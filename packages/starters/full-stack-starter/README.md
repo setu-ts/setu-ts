@@ -66,7 +66,7 @@ const options: FullStackStarterOptions = {
   featureFlags: { provider: 'memory' },
   notifications: { channels: {} },
   multiTenancy: { resolver: 'header' },
-  reactRouter: { serverBuildPath: './build/server/index.js' },
+  reactRouter: { serverBuildPath: new URL('./build/server/index.js', import.meta.url).href },
   static: { root: './build/client', urlPrefix: '/assets' },
 };
 
@@ -86,7 +86,7 @@ const app = createApplication({
   plugins: buildFullStackPlugins({
     cache: {}, // provide options object; omit to use default memory store
     events: {}, // provide options object; omit to use in-memory bus default
-    reactRouter: { serverBuildPath: './build/server/index.js' },
+    reactRouter: { serverBuildPath: new URL('./build/server/index.js', import.meta.url).href },
     // Omit featureFlags, notifications, multiTenancy if not needed
   }),
 });
@@ -126,13 +126,18 @@ const app = createApplication({
 
 OpenApiPlugin self-hosts Swagger UI by default, so install `swagger-ui-dist` (`^5`) in the consuming
 application, or pass `openapi: { swagger: { assets: 'cdn' } }`. Without either, startup fails with
-`OptionalDependencyUnavailableError`. On Cloudflare Workers, which has no filesystem to self-host
-from, the starter selects the CDN itself when no Swagger asset mode is chosen.
+`OptionalDependencyUnavailableError`. The documents of `createFullStackApp()` and
+`createFullStackAppFromConfig()` reference the `ProblemDetails` schema for error responses, as
+`createRestApp()`'s does, while `validation.errorFormat` is a Problem Details format (`'rfc9457'`,
+the default, its alias `'rfc7807'`, or the `rfc9457Formatter` reference); `buildFullStackPlugins()`
+promises no body unless you pass `{ errorHandlerInstalled: true }` after installing
+`errorHandler({ format: 'rfc9457' })` yourself. On Cloudflare Workers, which has no filesystem to
+self-host from, the starter selects the CDN itself when no Swagger asset mode is chosen.
 
 The inherited `auth` arm accepts any `AuthPluginOptions` with at least one passive strategy (`jwt`,
 `apiKey`, `session`, or `strategies`); a `signIn` block counts as one, so a password-only
 `signIn: { providers: [] }` with `local.verify` is a complete arm — see
-[the full-stack sign-in recipe](https://setu-ts.dev/packages/auth-plugin/#in-the-full-stack-template).
+[the full-stack sign-in recipe](https://setu-ts.dev/docs/auth-sign-in/#in-the-full-stack-template).
 When present, `AuthPlugin` installs authentication middleware globally at priority 300 unless
 `auth.middleware` disables or moves it.
 
@@ -275,6 +280,38 @@ Three things to know:
   `setu new` generates requests `/` as well as `/health`, so the project's own test script catches
   it; keep that request in.
 
+## Localization and `REQUEST_LOCALIZER`
+
+`createFullStackApp({ localization })` registers `LocalizationPlugin(options.localization)` — a
+gated arm, absent unless supplied. With it set, the starter also registers the request-bound
+`REQUEST_LOCALIZER` (`requestServiceToken<ILocalizer>('starter.request-localizer')`, whose factory
+is `localizerFor(ctx)`), so a loader reads the request's already-negotiated localizer in one line:
+
+```typescript
+import { createFullStackApp, REQUEST_LOCALIZER } from '@setu-ts/full-stack-starter';
+import { getService } from '@setu-ts/react-router-plugin';
+
+const app = createFullStackApp({
+  localization: {
+    supportedLocales: ['en', 'de'],
+    catalogues: {
+      en: { greeting: 'Hello' },
+      de: { greeting: 'Hallo' },
+    },
+  },
+});
+
+// In a page loader:
+// const localizer = getService(context, REQUEST_LOCALIZER);
+// localizer.t('greeting') … — formats in the request's resolved locale, negotiated from Accept-Language
+```
+
+Kernel code reads the same service with `resolveRequestService(ctx, REQUEST_LOCALIZER)`. The
+registration is an internal plugin named `full-stack-starter:request-localizer` (not exported),
+added right after `LocalizationPlugin` in the same gated arm. An app that registers the plugin after
+the starter keeps working; it must not also pass the option — a duplicate plugin name throws at
+startup.
+
 ## Composing from configuration
 
 Plugin options must be decided **before** the plugins are constructed — which is before
@@ -404,6 +441,8 @@ HTTP-security plugin keeps its own `no-referrer` default.
 
 ## Request body limit
 
+<!-- version:history -->
+
 Like the REST and microservice starters, a full-stack application refuses a request body over 1 MiB
 with `413` (since 0.13.0), whether declared or chunked. A client- or bidi-streaming gRPC call is
 streamed rather than buffered, so `GrpcPlugin({ readMaxBytes })` bounds it per message instead (a
@@ -423,9 +462,11 @@ createFullStackApp({ runtime: { maxBodyBytes: 10 * 1024 * 1024 } });
 | `createFullStackAppFromConfig`    | function  |
 | `fullStackConfigOf`               | function  |
 | `FullStackConfigUnavailableError` | class     |
+| `REQUEST_LOCALIZER`               | const     |
 | `FromConfigOptions`               | interface |
 | `FullStackStarterOptions`         | interface |
 | `RealtimeArm`                     | interface |
+| `StarterComposition`              | interface |
 | `StaticPluginOptions`             | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it

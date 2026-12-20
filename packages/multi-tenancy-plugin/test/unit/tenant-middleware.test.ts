@@ -256,7 +256,7 @@ describe('tenant middleware', () => {
     expect(getNextCalled()).toBeTruthy();
     const prefix = getTenantCachePrefix(ctx);
     expect(prefix).not.toEqual(undefined);
-    expect(prefix!.startsWith('acme')).toBeTruthy();
+    expect(prefix).toBe('4:acme:');
   });
 
   it('middleware — cache.prefix absent returns undefined', async () => {
@@ -760,7 +760,7 @@ describe('tenant middleware — the registry step (M127)', () => {
     })(ctx as never, next);
     expect(getNextCalled()).toBe(true);
     expect((ctx.request as { tenant?: ITenant }).tenant?.id).toBe('acme');
-    expect(getTenantCachePrefix(ctx as never)).toBe('acme:');
+    expect(getTenantCachePrefix(ctx as never)).toBe('4:acme:');
   });
 
   it('a session bound to a different tenant is still refused after replacement', async () => {

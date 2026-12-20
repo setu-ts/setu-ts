@@ -97,12 +97,14 @@ export function isKebabIdentifier(name: string): boolean {
  *
  * Beyond the path rules:
  *
- * - every derived form — Pascal, camel and SCREAMING — must be an identifier,
- *   `\p{ID_Start}\p{ID_Continue}*`. That refuses a leading digit (`2fa` would
- *   emit `class 2faService`) and every punctuation character `deriveNames`
- *   carries through: `a:b` emitted `class A:bService`, and `x'y` closed the
- *   `@Injectable` token literal early, which is source injection from argv.
- *   Unicode letters (`café`) are identifiers and pass;
+ * - every derived form must be an ASCII identifier: Pascal and camel
+ *   `[A-Za-z][A-Za-z0-9]*`, SCREAMING `[A-Z][A-Z0-9_]*`. That refuses a leading
+ *   digit (`2fa` would emit `class 2faService`) and every punctuation character
+ *   `deriveNames` carries through: `a:b` emitted `class A:bService`, and `x'y`
+ *   closed the `@Injectable` token literal early, which is source injection from
+ *   argv. Non-ASCII letters (`café`) are refused: the scanners `setu check` and
+ *   `setu sync` read barrels with are ASCII, and npm and Docker refuse such names
+ *   (see {@linkcode asciiNameHint} for the suggestion a refusal prints);
  * - the kebab must carry an ASCII letter — the refusals around this have always
  *   said "must contain a letter", and `setu adopt` derives its member name from a
  *   directory, where `--dir .` once produced `apps/.`.
@@ -117,7 +119,9 @@ export function isKebabIdentifier(name: string): boolean {
 export function isIdentifierSafe(names: DerivedNames): boolean {
   return (
     /[a-zA-Z]/.test(names.kebab) &&
-    [names.pascal, names.camel, names.screaming].every((form) => IDENTIFIER.test(form)) &&
+    IDENTIFIER.test(names.pascal) &&
+    IDENTIFIER.test(names.camel) &&
+    SCREAMING_IDENTIFIER.test(names.screaming) &&
     isPathSegmentSafe(names)
   );
 }
@@ -128,8 +132,10 @@ export function isIdentifierSafe(names: DerivedNames): boolean {
  * The rule every name-taking verb shares, because every one of them joins the
  * kebab into a path, and `setu new` also writes it into manifests as a string
  * (`wrangler.toml`'s `name = "<kebab>"`). It is an allowlist rather than a list
- * of refusals: the kebab starts with a letter or digit and holds only letters,
- * combining marks, digits, `.` and `-`, in at most {@linkcode MAX_COMPONENT_BYTES}.
+ * of refusals: the kebab starts with an ASCII letter or digit and holds only
+ * ASCII letters, digits, `.` and `-`, in at most {@linkcode MAX_COMPONENT_BYTES},
+ * and lower-cased it is a valid image-name component (`.` and `-` only between
+ * letters or digits), since the generated README tags the image with it.
  * That refuses, by construction:
  *
  * - an empty segment (`___` normalizes to nothing) and `.`/`..` or any leading
@@ -142,6 +148,9 @@ export function isIdentifierSafe(names: DerivedNames): boolean {
  *   the string it was written into;
  * - an over-long name, which the filesystem refused mid-write
  *   (`File name too long`) as an uncaught rejection rather than a refusal.
+ * - a non-ASCII letter (`café`), which npm refuses in a package name and
+ *   Docker in an image name, and which the barrel scanners do not read;
+ * - `a..b`, `x.-y` or a trailing `-`, which Docker refuses as an image name.
  *
  * The check looks at the derived kebab, not the raw input: a raw `a\r\nb`
  * normalizes the CR/LF away into `a-b`, which is harmless. A verb that APPENDS
@@ -155,6 +164,7 @@ export function isIdentifierSafe(names: DerivedNames): boolean {
 export function isPathSegmentSafe(names: DerivedNames): boolean {
   return (
     PATH_SEGMENT.test(names.kebab) &&
+    IMAGE_COMPONENT.test(names.kebab.toLowerCase()) &&
     !names.kebab.endsWith('.') &&
     !WINDOWS_DEVICE.test(names.kebab) &&
     utf8ByteLength(names.kebab) <= MAX_COMPONENT_BYTES
@@ -167,16 +177,18 @@ export function isPathSegmentSafe(names: DerivedNames): boolean {
  */
 export const IDENTIFIER_NAME_RULE: string =
   'it must contain a letter, must not start with a digit, and ' +
-  'may hold only letters, digits and the separators `-`, `_` and space — no path separator, ' +
+  'may hold only ASCII letters, digits and the separators `-`, `_` and space — no path separator, ' +
   'quote or other punctuation, since each form becomes a TypeScript identifier and a file ' +
   'name — and not a Windows device name (`con`, `nul`, `com1`, …), in at most 255 bytes.';
 
 /** The rule `setu new`'s project-name refusal states; see {@linkcode isPathSegmentSafe}. */
 export const PROJECT_NAME_RULE: string =
-  'It must start with a letter or digit and hold only letters, ' +
-  'digits, `.` and `-` (a space or `_` becomes `-`) — no path separator, control character, ' +
+  'It must start with an ASCII letter or digit and hold only ASCII letters, ' +
+  'digits, `.` and `-` (a space or `_` becomes `-`), with `.` and `-` only between ' +
+  'letters or digits once the name is in kebab case, so `My.App` (`my.-app`) is refused ' +
+  '(it becomes a Docker image name) — no path separator, control character, ' +
   'quote or other punctuation — not a Windows device name (`con`, `nul`, `com1`, …, with or ' +
-  'without an extension) and not ending in `.`, in at most 255 bytes.';
+  'without an extension), in at most 255 bytes.';
 
 /** The rule `setu new --runtime cloudflare-workers` states for its project name. */
 export const WORKER_NAME_RULE: string =
@@ -188,7 +200,7 @@ export const WORKER_NAME_RULE: string =
  * `setu new` writes the kebab into `wrangler.toml` as `name`, and wrangler
  * refuses anything outside `[a-z0-9-]` (no leading or trailing `-`) or longer
  * than 63 characters. The project-name path rule is deliberately wider — it
- * admits `.` and Unicode letters — so a target that reaches wrangler carries
+ * admits `.` — so a target that reaches wrangler carries
  * this check as well.
  *
  * @param kebab - The derived kebab-case project name
@@ -198,11 +210,22 @@ export function isWorkerNameSafe(kebab: string): boolean {
   return /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(kebab) && kebab.length <= 63;
 }
 
-/** One identifier: an ID_Start character, then ID_Continue characters. */
-const IDENTIFIER = /^\p{ID_Start}\p{ID_Continue}*$/u;
+/** A Pascal or camel form: an ASCII letter, then ASCII letters and digits. */
+const IDENTIFIER = /^[A-Za-z][A-Za-z0-9]*$/;
 
-/** A portable segment: letters, marks, digits, `.` and `-`, not dot-led. */
-const PATH_SEGMENT = /^[\p{L}\p{N}][\p{L}\p{M}\p{N}.-]*$/u;
+/** A SCREAMING form: an ASCII capital, then capitals, digits and `_`. */
+const SCREAMING_IDENTIFIER = /^[A-Z][A-Z0-9_]*$/;
+
+/** A portable segment: ASCII letters, digits, `.` and `-`, not dot-led. */
+const PATH_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9.-]*$/;
+
+/**
+ * One path component of a container image reference, per the Distribution
+ * reference grammar Docker uses: lowercase alphanumeric runs joined by one `.`,
+ * one `_`, `__`, or a run of `-`. The README's `docker build -t <name>` uses the
+ * kebab as that component, so a name it refuses (`a..b`, `x.-y`) is refused here.
+ */
+const IMAGE_COMPONENT = /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$/;
 
 /**
  * A Windows reserved device name, case-insensitive, with or without an
@@ -303,4 +326,30 @@ const CONTROL_TEST = /[\p{Cc}\u2028\u2029\u061C\u200E\u200F\u202A-\u202E\u2066-\
 /** One character as its `\uXXXX` escape. */
 function escapeChar(char: string): string {
   return `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`;
+}
+
+/**
+ * The extra sentence a name refusal prints when the name holds non-ASCII
+ * characters: the first such character and, when dropping accents
+ * (`normalize('NFKD')` without combining marks) yields an ASCII name the rules
+ * accept, that name to try instead (`café` → `cafe`). Empty for an ASCII name.
+ *
+ * @param raw - The name as the user typed it
+ * @param accepts - The rule the refusing command applies to the suggestion
+ * @returns A sentence starting with a space, or the empty string
+ */
+export function asciiNameHint(raw: string, accepts: (names: DerivedNames) => boolean): string {
+  const offending = [...raw].find((char) => char.codePointAt(0)! > 0x7f);
+  if (offending === undefined) return '';
+  // A combining mark, a format character or a non-ASCII space is invisible on
+  // its own, so it is named by its code point.
+  const shown = /^[\p{M}\p{Cf}\p{Z}]$/u.test(offending)
+    ? `U+${offending.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`
+    : escapeName(offending);
+  const stripped = raw.normalize('NFKD').replace(/\p{M}/gu, '');
+  const suggestion = /^[\x20-\x7e]+$/.test(stripped) ? deriveNames(stripped) : undefined;
+  return (
+    ` \`${shown}\` is not ASCII` +
+    (suggestion !== undefined && accepts(suggestion) ? `; try \`${suggestion.kebab}\`.` : '.')
+  );
 }

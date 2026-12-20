@@ -12,7 +12,8 @@
  */
 import { describe, expect, it } from 'vitest';
 
-import { withHttpStatusHint } from '@setu-ts/common';
+import { CAPABILITIES, withHttpStatusHint } from '@setu-ts/common';
+import type { IResponseSchemaService } from '@setu-ts/common';
 import { errorHandler, notFound } from '@setu-ts/exceptions';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -37,6 +38,41 @@ const THROWS = {
 } as const;
 
 describe('metrics label the served status for a thrown error (M131b)', () => {
+  it('records the response schema failure as the same 500 the client receives', async () => {
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MetricsPlugin(),
+        {
+          name: 'schema-provider',
+          version: '1.0.0',
+          provides: [CAPABILITIES.RESPONSE_SCHEMA],
+          register(ctx) {
+            ctx.services.register<IResponseSchemaService>(CAPABILITIES.RESPONSE_SCHEMA, {
+              compile: () => ({
+                shape: () => ({ success: false, error: [{ path: 'id', message: 'Invalid id' }] }),
+              }),
+            });
+          },
+        },
+      ],
+    });
+    app.middleware.add(errorHandler(), { priority: 0 });
+    app.router.get('/schema-failure', {
+      schema: { response: { 200: { safeParse: () => undefined } } },
+      handler: (ctx) => ctx.response.json({ id: null }),
+    });
+    await app.start();
+    try {
+      const res = await app.inject({ method: 'GET', url: '/schema-failure' });
+      expect(res.statusCode).toBe(500);
+      const scrape = await app.inject({ method: 'GET', url: '/metrics' });
+      expect(scrape.body).toMatch(/http_requests_total\{[^}]*status="500"[^}]*\} 1\b/);
+    } finally {
+      await app.stop();
+    }
+  });
+
   for (const handler of [false, true]) {
     it(`agrees with the response (errorHandler=${handler})`, async () => {
       const app = createApplication({ plugins: [RuntimePlugin(), MetricsPlugin()] });

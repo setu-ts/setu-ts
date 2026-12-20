@@ -63,20 +63,39 @@ describe('multi tenancy service', () => {
   it('MultiTenancyService — prefixCacheKey default separator', () => {
     const store = {} as unknown as ITenantDataStore;
     const service = new MultiTenancyService({ store });
-    expect(service.prefixCacheKey('t1', 'k')).toEqual('t1:k');
+    expect(service.prefixCacheKey('t1', 'k')).toEqual('2:t1:k');
   });
 
   it('MultiTenancyService — prefixCacheKey uses configured separator', () => {
     const store = {} as unknown as ITenantDataStore;
     const service = new MultiTenancyService({ store, separator: '/' });
-    expect(service.prefixCacheKey('t1', 'k')).toEqual('t1/k');
+    expect(service.prefixCacheKey('t1', 'k')).toEqual('2/t1/k');
   });
 
   it('MultiTenancyService — prefixCacheKey with dash separator', () => {
     const store = {} as unknown as ITenantDataStore;
     const service = new MultiTenancyService({ store, separator: '-' });
-    expect(service.prefixCacheKey('t1', 'k')).toEqual('t1-k');
+    expect(service.prefixCacheKey('t1', 'k')).toEqual('2-t1-k');
   });
+
+  // V13-284: a tenant id that contains the separator must not reach another
+  // tenant's keys, through the full call or through the middleware's stamp.
+  for (const separator of [':', '::', '/', '-', '|']) {
+    it(`MultiTenancyService — prefixCacheKey cannot be forged across tenants (separator ${JSON.stringify(separator)})`, () => {
+      const service = new MultiTenancyService({ store: {} as never, separator });
+      const forged = `a${separator}b`;
+      expect(service.prefixCacheKey(forged, 'c')).not.toEqual(
+        service.prefixCacheKey('a', `b${separator}c`),
+      );
+      expect(service.prefixCacheKey(forged, '') + 'secret').not.toEqual(
+        service.prefixCacheKey('a', '') + `b${separator}secret`,
+      );
+      // The id is recoverable from the key's own length field.
+      const key = service.prefixCacheKey(forged, 'c');
+      const length = Number(key.slice(0, key.indexOf(separator)));
+      expect(key.slice(key.indexOf(separator) + separator.length).slice(0, length)).toBe(forged);
+    });
+  }
 
   it('MultiTenancyService — getCurrentTenant returns tenant from ctx.request.tenant', () => {
     const store = {} as unknown as ITenantDataStore;

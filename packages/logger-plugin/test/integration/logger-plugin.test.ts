@@ -9,6 +9,7 @@ import type {
   MiddlewareOptions,
 } from '@setu-ts/common';
 import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import { createRedactionService } from '@setu-ts/common';
 
 import { composeLoggerRedaction, LoggerPlugin } from '../../src/plugin/logger-plugin.ts';
@@ -71,6 +72,9 @@ function createFakeContext(runtime: IRuntimeServices): {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     lifecycle: {
@@ -90,7 +94,6 @@ function createFakeContext(runtime: IRuntimeServices): {
     decorators: { register: () => {} },
     cli: { register: () => {} },
     environment: { validate: () => {} },
-    options: {},
     app: {} as unknown as IApplication,
   };
 
@@ -398,6 +401,9 @@ describe('LoggerPlugin (integration)', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       },
       lifecycle: {
@@ -417,7 +423,6 @@ describe('LoggerPlugin (integration)', () => {
       decorators: { register: () => {} },
       cli: { register: () => {} },
       environment: { validate: () => {} },
-      options: {},
       app: {} as unknown as IApplication,
     };
 

@@ -27,6 +27,9 @@ export type {
   DatabaseAdapterType,
   DatabaseConnectionOptions,
   DatabaseReadinessOptions,
+  DatabaseEncryptionOptions,
+  EncryptedEntityOptions,
+  EncryptedFieldOptions,
   IMigrationLedger,
   MigrationLedgerOptions,
   DatabasePluginOptions,
@@ -53,6 +56,8 @@ export type {
   PrismaCompositeKeyOptions,
   PrismaDatabaseOptions,
   PrismaSqlProvider,
+  /** Opt-in write-stamp configuration. @since 0.14.0 */
+  WriteStampOptions,
 } from './interfaces/index.ts';
 
 export {
@@ -112,16 +117,32 @@ export {
   DatabaseUnavailableError,
   DatabaseTimeoutError,
   EntityNotFoundError,
+  /** Database integrity refusal. See docs/problem-types.md. @since 0.14.0 */
+  ForeignKeyViolationError,
+  /** Required value refusal. See docs/problem-types.md. @since 0.14.0 */
+  NotNullViolationError,
   UnknownPayloadFieldError,
   MissingKeyColumnError,
   TenantColumnUnresolvedError,
   MongoTransactionUnavailableError,
+  /** Nested-transaction isolation refusal. @since 0.14.0 */
+  NestedTransactionOptionsError,
   SerializationConflictError,
+  /** Rolled-back-after-nested-failure refusal. @since 0.14.0 */
+  TransactionRollbackOnlyError,
+  /** One-transaction-one-tenant-schema refusal of the tenant data store. @since 0.14.0 */
+  TenantSchemaConflictError,
+  /** Tenant-id-outside-the-grammar refusal of the tenant data store. @since 0.14.0 */
+  TenantIdRefusedError,
+  /** Watched-entity outer-write refusal inside an open transaction. @since 0.14.0 */
+  OuterWriteInTransactionError,
   UnsupportedFilterOperatorError,
   UnsupportedIsolationLevelError,
   UnsupportedMigrationError,
   UnsupportedQueryFeatureError,
   UnsupportedRawQueryError,
+  UnsupportedRelationModeError,
+  UnsupportedSqlModeError,
   VersionConflictError,
 } from './errors.ts';
 
@@ -152,6 +173,12 @@ export type {
   TransactionOptions,
 } from '@setu-ts/common';
 export { decodeCursor, encodeCursor, keysetPredicate } from '@setu-ts/common';
+export {
+  EncryptedFieldQueryError,
+  FieldDecryptionError,
+  FieldEncryptionConfigError,
+} from './encryption/errors.ts';
+export type { EncryptedFieldOperation, FieldDecryptionFailure } from './encryption/errors.ts';
 
 // Services
 export { DatabaseService } from './services/database-service.ts';
@@ -163,6 +190,7 @@ export {
   DatabaseTenantDataStore,
   TenantStoreStrategyUnsupportedError,
 } from './tenancy/database-tenant-data-store.ts';
+export type { DatabaseTenantDataStoreOptions } from './tenancy/database-tenant-data-store.ts';
 // Tenant registry (M127) — tenants are rows, for the multi-tenancy plugin's
 // `tenants` option.
 export { createDatabaseTenantRegistry } from './tenancy/database-tenant-registry.ts';
@@ -194,6 +222,14 @@ export { OutboxStoreUnavailableError } from './outbox/errors.ts';
 export { createDatabaseInboxStore } from './inbox/database-inbox-store.ts';
 export type { DatabaseInboxStoreOptions } from './inbox/database-inbox-store.ts';
 export { InboxStoreUnavailableError } from './inbox/errors.ts';
+
+// Notification store bridge (M149) — the shipped `INotificationStore` over
+// `IDatabaseService`, for the notification plugin's `{ provider: 'store' }`
+// channel. The store class stays internal: it reaches an application only as
+// `INotificationStore`.
+export { createDatabaseNotificationStore } from './notifications/database-notification-store.ts';
+export type { DatabaseNotificationStoreOptions } from './notifications/database-notification-store.ts';
+export { NotificationStoreUnavailableError } from './notifications/errors.ts';
 
 // Tier-C idempotency store bridge (M109b) — the shipped
 // `ITransactionalIdempotencyStore` over `IDatabaseService`, for the idempotency

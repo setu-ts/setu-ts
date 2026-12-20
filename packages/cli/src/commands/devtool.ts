@@ -20,12 +20,26 @@
  * @module
  */
 
-import { FRAMEWORK_RANGE, frameworkSpecifier } from '../templates/framework-specifier.ts';
+import {
+  exactFrameworkSpecifier,
+  FRAMEWORK_RANGE,
+  frameworkSpecifier,
+} from '../templates/framework-specifier.ts';
+import { DENO_CLI_IMPORTS } from '../templates/root-settings.ts';
 import type { IFileSystem } from '@setu-ts/common';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
-import { DOCKERFILE, DOCKERIGNORE, workspaceContainerFiles } from '../workspace/compose.ts';
+import {
+  DOCKERFILE,
+  DOCKERIGNORE,
+  dryRunLine,
+  isPreloadPath,
+  logPreloadCreated,
+  workspaceContainerFiles,
+} from '../workspace/compose.ts';
+import type { WriteOutcome } from '../utils/file-writer.ts';
 import { brokerSpec } from '../workspace/transport.ts';
 import { detectTargetRuntime } from '../utils/runtime-detector.ts';
+import { detectPackageManager, installCommand } from '../utils/package-manager.ts';
 import { escapeName } from '../utils/names.ts';
 
 import type { ParsedArgs } from '../args.ts';
@@ -47,7 +61,8 @@ import {
   renderDevtoolSources,
   withDevtoolSourceWiring,
 } from '../devtool/sources.ts';
-import { planNodeDevtool } from '../devtool/npm-manifest.ts';
+import { nodeDevtoolEnvFileFlag, planNodeDevtool } from '../devtool/npm-manifest.ts';
+import type { NodeDevtoolEnvFileFlag } from '../devtool/npm-manifest.ts';
 import { envFileDeclaration } from '../templates/env-file.ts';
 import { reportAgentsHint } from '../utils/agents-hint.ts';
 import { devEntryPort, isDevEntry, renderDevEntry } from '../devtool/dev-entry.ts';
@@ -64,7 +79,12 @@ import {
   starterConfigRefusal,
 } from '../devtool/planner.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
-import { joinPath, resolveDir, writeFiles } from '../utils/file-writer.ts';
+import {
+  joinPath,
+  refusedDryRunContainment,
+  resolveDir,
+  writeFiles,
+} from '../utils/file-writer.ts';
 import { DISCOVERY_SPECIFIER, SERVICE_PORT_EXPORT } from '../workspace/discovery-module.ts';
 import {
   allocateDevtoolPort,
@@ -82,6 +102,7 @@ import { assumePortAvailable, type PortProbe } from '../workspace/port-probe.ts'
 import { LEGACY_DENO_RUN_ALL, workspaceProfile } from '../workspace/runtime-profile.ts';
 
 import { cliInvocation, cliCheckCommand } from '../templates/project-files.ts';
+import { refuseSymlinkedMember, type AncestorManifestWarning } from '../utils/symlinked-member.ts';
 
 /** The import-map key the development entry resolves the plugin through. */
 const DEVTOOL_DEPENDENCY = '@setu-ts/diagnostics-plugin';
@@ -96,10 +117,17 @@ const DEVTOOL_IMPORT = frameworkSpecifier('diagnostics-plugin', 'deno');
 
 /** Dependencies reached by the devtool command. */
 export interface DevtoolCommandDependencies {
+  /** Reports skipped ancestor manifests through the current command. */
+  readonly warnAboutAncestorManifest: AncestorManifestWarning;
   /** The filesystem all reads and writes go through. */
   readonly fs: IFileSystem;
   /** The working directory a relative `--dir` resolves against (absolute). */
   readonly cwd: string;
+  /**
+   * The shell's logical working directory, when it exported a trustworthy one:
+   * walked only to refuse a member reached through a link, never to authorize a write.
+   */
+  readonly logicalCwd?: string;
   /** Writes a line of normal output. */
   readonly log: (message: string) => void;
   /** Writes a line of error output. */
@@ -116,6 +144,8 @@ interface PlannedWrite {
   readonly contents: string;
   /** True when the file does not exist yet — the dry-run wording differs. */
   readonly creating: boolean;
+  /** Written only when it does not exist — an existing file is left byte for byte. */
+  readonly createOnly?: boolean;
 }
 
 /** Reads the target manifest and dotenv declaration and plans its conservative merge. */
@@ -143,12 +173,16 @@ async function planNodeManifestWrite(
     }
   }
   const declaration = envFileDeclaration(configSource);
-  const envFiles = declaration.kind === 'paths' ? declaration.paths : ['.env'];
-  // ConfigPlugin lets earlier files win; Node's repeated flags let later files win.
-  const envFileFlag = envFiles
-    .toReversed()
-    .map((file) => `--env-file-if-exists=${file} `)
-    .join('');
+  // A declaration that is not literal paths does not end the command here: the
+  // planner keeps an existing script of the CLI's shape with its preload and
+  // valid env-file paths (never recomputed from a guess), and every other case
+  // is refused with the line to write.
+  const envFileFlag: NodeDevtoolEnvFileFlag =
+    declaration.kind === 'paths'
+      ? nodeDevtoolEnvFileFlag(declaration.paths)
+      : declaration.kind === 'unreadable'
+        ? { unreadableConfigPath: joinPath(dir, CONFIG_MODULE) }
+        : nodeDevtoolEnvFileFlag();
   const plan = planNodeDevtool(source, path, envFileFlag);
   if (!plan.ok) return plan.message;
   if (plan.contents !== undefined) planned.push({ path, contents: plan.contents, creating: false });
@@ -297,6 +331,22 @@ function mergeTask(
   return undefined;
 }
 
+/** Migrates CLI-owned check tasks and pins the executable used by the locked task. */
+function mergeDenoCheck(handle: DenoJsonHandle): string | undefined {
+  const modules = 'deno check main.ts setu.config.ts';
+  const legacyCli = `deno run -A --no-lock ${exactFrameworkSpecifier('cli')} check`;
+  const current = handle.tasks['check'];
+  const predecessor =
+    current === `${modules} && ${legacyCli}` ||
+    current === `${modules} ${DEVTOOL_ENTRY_MODULE} && ${legacyCli}`
+      ? current
+      : `${modules} && ${cliCheckCommand('deno')}`;
+  const refusal = mergeTask(handle, 'check', devtoolCheckTask(), predecessor);
+  if (refusal !== undefined) return refusal;
+  Object.assign(handle.imports, DENO_CLI_IMPORTS);
+  return undefined;
+}
+
 /**
  * Merges the diagnostics-plugin pin into a handle's imports map.
  *
@@ -428,16 +478,29 @@ export async function runDevtoolCommand(
     return EXIT_USAGE;
   }
 
+  // A member reached through a link refuses before anything is read or planned:
+  // enabling writes the member's entry, tasks and policy, and a link would put
+  // them wherever it points.
+  const refusal = await refuseSymlinkedMember(
+    deps.fs,
+    deps.logicalCwd,
+    stringFlag(args.flags, 'dir'),
+    deps.cwd,
+    'setu devtool enable <member>',
+    deps.warnAboutAncestorManifest,
+  );
+  if (refusal !== undefined) return reportInapplicable(deps, refusal);
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   const memberName = args.positionals[1];
 
   const read = await readWorkspaceManifest(deps.fs, dir);
   if (read.ok) {
+    for (const warning of read.warnings) deps.error(`warning: ${warning}`);
     return enableInWorkspace(read.manifest, dir, memberName, requestedPort.port, args, deps);
   }
-  // An UNREADABLE manifest is not "no workspace": guessing standalone could
-  // write devtool files beside a manifest the developer believes governs the
-  // directory. Refused with the same treatment every other command gives it.
+  // An unusable manifest may still govern this directory. Only absence allows
+  // planning standalone files.
+  if (read.problem.kind === 'unreadable') return reportInapplicable(deps, read.problem.message);
   if (read.problem.kind !== 'absent') {
     deps.error(
       `A ${WORKSPACE_MANIFEST} exists in ${escapeName(dir)} but cannot be read (version` +
@@ -505,6 +568,17 @@ async function enableInWorkspace(
     return EXIT_ERROR;
   }
   const memberRoot = joinPath(MEMBERS_DIR, member.name);
+  // From the workspace root the member is named, not walked to: its entry under
+  // the root must not be a link either, for the same reason.
+  const memberRefusal = await refuseSymlinkedMember(
+    deps.fs,
+    undefined,
+    joinPath(dir, memberRoot),
+    dir,
+    `setu devtool enable ${escapeName(member.name)}`,
+    deps.warnAboutAncestorManifest,
+  );
+  if (memberRefusal !== undefined) return reportInapplicable(deps, memberRefusal);
 
   const configPath = joinPath(dir, memberRoot, CONFIG_MODULE);
   let configSource: string;
@@ -583,12 +657,7 @@ async function enableInWorkspace(
     }
     const devRefusal = mergeTask(memberHandle, 'dev', devTask);
     if (devRefusal !== undefined) return reportInapplicable(deps, devRefusal);
-    const checkRefusal = mergeTask(
-      memberHandle,
-      'check',
-      devtoolCheckTask(),
-      `deno check main.ts setu.config.ts && ${cliCheckCommand('deno')}`,
-    );
+    const checkRefusal = mergeDenoCheck(memberHandle);
     if (checkRefusal !== undefined) return reportInapplicable(deps, checkRefusal);
     // The entry imports the diagnostics plugin, so the MEMBER's import map must
     // pin it — the root map is untouched: the root has no development entry of
@@ -709,7 +778,10 @@ async function enableInWorkspace(
     brokerSpec(manifest.broker, manifest.redisClient),
     workspaceProfile(manifest.runtime),
   )) {
-    if (file.path !== DOCKERFILE && file.path !== DOCKERIGNORE) continue;
+    // The Dockerfile and the ignore file are the devtool's own; the preload is
+    // the member's, and it is kept create-only so the filter is widened to it.
+    if (file.path !== DOCKERFILE && file.path !== DOCKERIGNORE && !isPreloadPath(file.path))
+      continue;
     planned.push({
       ...file,
       path: joinPath(dir, file.path),
@@ -735,15 +807,23 @@ async function enableInWorkspace(
     const write = planned[index]!;
     try {
       const existing = new TextDecoder().decode(await deps.fs.readFile(write.path));
-      if (existing === write.contents) planned.splice(index, 1);
+      if (existing === write.contents || write.createOnly === true) {
+        // A byte-identical file is a no-op, create-only or not. A create-only
+        // file that already exists is never written at all — even when the
+        // project's own Prettier config laid it out differently than this
+        // rendering — so it is not a change to make either.
+        planned.splice(index, 1);
+      }
     } catch {
-      planned[index] = { ...write, creating: true };
+      // A missing file is created; a create-only file that is already there is
+      // never marked creating.
+      if (write.createOnly !== true) planned[index] = { ...write, creating: true };
     }
   }
   if (args.flags['dry-run'] === true) {
-    for (const write of planned) {
-      deps.log(`${write.creating ? 'would create' : 'would update'} ${escapeName(write.path)}`);
-    }
+    if (await refusedDryRunContainment(deps, planned as readonly GeneratedFile[], dir))
+      return EXIT_ERROR;
+    for (const write of planned) deps.log(await dryRunLine(deps.fs, write));
     return EXIT_OK;
   }
 
@@ -752,8 +832,9 @@ async function enableInWorkspace(
     return EXIT_OK;
   }
 
+  let outcomes: readonly WriteOutcome[];
   try {
-    await writeFiles(
+    outcomes = await writeFiles(
       deps.fs,
       planned as readonly GeneratedFile[],
       deps.interrupt === undefined ? { root: dir } : { root: dir, signal: deps.interrupt },
@@ -772,16 +853,18 @@ async function enableInWorkspace(
     return EXIT_ERROR;
   }
 
-  for (const write of planned) {
-    deps.log(`${write.creating ? 'created' : 'updated'} ${escapeName(write.path)}`);
+  for (const outcome of outcomes) {
+    deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
   }
+  logPreloadCreated(deps.log, outcomes, dir);
   deps.log('');
   deps.log(
     `Enabled the devtool for ${escapeName(member.name)}: the connector listens on` +
       ` 127.0.0.1:${devtoolPort} while the member runs.`,
   );
   deps.log('Next, from the workspace root:');
-  if (manifest.runtime === 'node') deps.log('  npm install');
+  if (manifest.runtime === 'node')
+    deps.log(`  ${installCommand('node', await detectPackageManager(deps.fs, dir))}`);
   deps.log(
     `  SETU_DEVTOOL_MEMBER=${escapeName(member.name)} ${workspaceProfile(manifest.runtime).runScript('dev')}`,
   );
@@ -884,12 +967,7 @@ async function enableStandalone(
 
     const devRefusal = mergeTask(handle, 'dev', devTask);
     if (devRefusal !== undefined) return reportInapplicable(deps, devRefusal);
-    const checkRefusal = mergeTask(
-      handle,
-      'check',
-      devtoolCheckTask(),
-      `deno check main.ts setu.config.ts && ${cliCheckCommand('deno')}`,
-    );
+    const checkRefusal = mergeDenoCheck(handle);
     if (checkRefusal !== undefined) return reportInapplicable(deps, checkRefusal);
     const importRefusal = mergeImport(handle, DEVTOOL_IMPORT);
     if (importRefusal !== undefined) return reportInapplicable(deps, importRefusal);
@@ -933,9 +1011,11 @@ async function enableStandalone(
   }
 
   if (args.flags['dry-run'] === true) {
-    for (const write of planned) {
-      deps.log(`${write.creating ? 'would create' : 'would update'} ${escapeName(write.path)}`);
-    }
+    // Classified like the first path's plan: a byte-identical file is a no-op,
+    // which is what the real write reports for it too.
+    if (await refusedDryRunContainment(deps, planned as readonly GeneratedFile[], dir))
+      return EXIT_ERROR;
+    for (const write of planned) deps.log(await dryRunLine(deps.fs, write));
     return EXIT_OK;
   }
 
@@ -972,7 +1052,10 @@ async function enableStandalone(
     `Enabled the devtool: the connector listens on 127.0.0.1:${devtoolPort} while the project runs.`,
   );
   deps.log('Next:');
-  if (runtime === 'node') deps.log('  npm install');
+  if (runtime === 'node') {
+    const manager = await detectPackageManager(deps.fs, dir);
+    deps.log(`  ${installCommand(runtime, manager)}`);
+  }
   deps.log(`  ${workspaceProfile(runtime).runScript('dev')}`);
   deps.log('The launcher supplies the session credentials through the environment.');
   await reportAgentsHint(deps, dir, runtime);
@@ -1043,27 +1126,35 @@ async function resolveDevtoolPort(
 /**
  * Refuses mixed framework versions before any manifest merge.
  *
- * A pin passes only as the npm form this CLI writes —
- * `npm:@setu-ts/<pkg>@^<version>`, optionally with a subpath. A project still
- * pinned to `jsr:` predates the npm packages; it is refused with the upgrade
- * guide named, never accepted because its version happens to match.
+ * Accepts the current npm package range and the exact CLI pins used by the
+ * locked check task. The old caret CLI import can be migrated on enable.
  */
 function frameworkPinRefusal(handle: DenoJsonHandle): string | undefined {
-  const wrong = Object.entries(handle.imports).filter(
-    ([key, value]) =>
-      key.startsWith('@setu-ts/') &&
-      (typeof value !== 'string' ||
-        /^npm:@setu-ts\/[^@]+@(\^[^/]+)(?:\/.*)?$/.exec(value)?.[1] !== FRAMEWORK_RANGE),
-  );
+  const wrong = Object.entries(handle.imports).flatMap(([key, value]) => {
+    const cliPin = Object.hasOwn(DENO_CLI_IMPORTS, key) ? DENO_CLI_IMPORTS[key] : undefined;
+    if (cliPin !== undefined) {
+      if (
+        value === cliPin ||
+        (key === '@setu-ts/cli' && value === frameworkSpecifier('cli', 'deno'))
+      )
+        return [];
+      return [{ key, value, expected: cliPin }];
+    }
+    if (
+      !key.startsWith('@setu-ts/') ||
+      (typeof value === 'string' &&
+        /^npm:@setu-ts\/[^@]+@(\^[^/]+)(?:\/.*)?$/.exec(value)?.[1] === FRAMEWORK_RANGE)
+    )
+      return [];
+    return [{ key, value, expected: frameworkSpecifier(key.slice('@setu-ts/'.length), 'deno') }];
+  });
   if (wrong.length === 0) return undefined;
   return (
     `Framework pins in ${escapeName(handle.path)} disagree with this CLI:\n` +
     wrong
       .map(
-        ([key, value]) =>
-          `  ${escapeName(key)}: ${escapeName(String(value))}; expected ${escapeName(
-            frameworkSpecifier(key.slice('@setu-ts/'.length), 'deno'),
-          )}`,
+        ({ key, value, expected }) =>
+          `  ${escapeName(key)}: ${escapeName(String(value))}; expected ${escapeName(expected)}`,
       )
       .join('\n') +
     `\nThe devtool entry imports types that exist only at ${VERSION}; upgrade the project first (see docs/upgrading.md), then run this again.`

@@ -1,5 +1,6 @@
 /** The gate and repair commands over real scaffolded project files. @module */
 import * as nodeFs from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import { tempDir } from '../../../../test/node-helpers.ts';
@@ -8,6 +9,7 @@ import { detectPlugins } from '../../src/utils/plugin-detector.ts';
 import { scanSeamSpecs } from '../../src/seams/registry.ts';
 import { deriveNames } from '../../src/utils/names.ts';
 import { createRecorder } from '../fixtures/fake-fs.ts';
+import { expectRepairResolves } from './repair-pointer.ts';
 
 const runtime = createNodeRuntimeServices();
 let root = '';
@@ -157,7 +159,9 @@ for (const template of ['rest', 'class-based', 'microservice']) {
       JSON.stringify({ silence: ['setu.W001'] }),
     );
     expect((await run(['check', '--strict', '--dir', project])).code).toBe(0);
-  });
+    // Dozens of real check/sync/generate runs: the microservice case took 22 s of the
+    // default 30 s on a green CI runner and timed out on a slower one.
+  }, 120_000);
 }
 
 it('checks two workspace members and names the broken member', async () => {
@@ -177,6 +181,69 @@ it('checks two workspace members and names the broken member', async () => {
   expect(result.err).toContain('billing: error setu.E003:');
   expect((await run(['sync', '--dir', workspace])).code).toBe(0);
   expect((await run(['check', '--dir', workspace])).code).toBe(0);
+});
+
+it('keeps a member config that passes transport options through sync and check', async () => {
+  expect((await run(['new', 'workspace', '--workspace'])).code).toBe(0);
+  const workspace = `${root}/workspace`;
+  // billing serves gRPC and orders calls it, so orders' CLI-owned transport
+  // module renders the `GrpcPlugin` call and its `TransportOptions` parameter.
+  expect(
+    (
+      await run([
+        'generate',
+        'app',
+        'billing',
+        '--template',
+        'microservice',
+        '--rpc',
+        'grpc',
+        '--dir',
+        workspace,
+      ])
+    ).code,
+  ).toBe(0);
+  expect(
+    (
+      await run([
+        'generate',
+        'app',
+        'orders',
+        '--template',
+        'microservice',
+        '--depends-on',
+        'billing',
+        '--dir',
+        workspace,
+      ])
+    ).code,
+  ).toBe(0);
+  const member = `${workspace}/apps/orders`;
+  const config = `${member}/setu.config.ts`;
+  const original = await nodeFs.readFile(config, 'utf8');
+  expect(original).toContain('...transportPlugins(),');
+  // The options live in the config — the file no command rewrites — passed
+  // through the call, which `setu check` and `setu sync` still read.
+  const edited = original.replace(
+    '...transportPlugins(),',
+    '...transportPlugins({ grpc: { clientInterceptors: [] } }),',
+  );
+  expect(edited).not.toBe(original);
+  await nodeFs.writeFile(config, edited);
+  // A dry run plans no change: the module depends on the manifest alone, and
+  // the config is the developer's.
+  const dry = await run(['sync', '--dry-run', '--dir', member]);
+  expect(dry.code, dry.err).toBe(0);
+  expect(
+    dry.log.split('\n').filter((line) => line.trim() !== '' && !line.startsWith('unchanged ')),
+  ).toEqual([]);
+  // The check still finds the module through the call, with its argument.
+  const checked = await run(['check', '--dir', member]);
+  expect(checked.code, checked.err).toBe(0);
+  expect(checked.log).toMatch(/\b0 error\(s\)/);
+  // A real sync leaves the config exactly as the developer wrote it.
+  expect((await run(['sync', '--dir', member])).code).toBe(0);
+  expect(await nodeFs.readFile(config, 'utf8')).toBe(edited);
 });
 
 it('refuses a workspace member reached through a symbolic link, writing nothing through it', async () => {
@@ -248,3 +315,248 @@ it('reports an unreadable artifact, and sync keeps the barrel import it cannot v
   await nodeFs.writeFile(barrelPath, '');
   expect((await run(['check', '--dir', project])).err).toContain('setu.E013');
 });
+
+it('V13-18 reports E020 for a class artifact the module declaration does not list', async () => {
+  expect((await run(['new', 'shop', '--template', 'class-based'])).code).toBe(0);
+  const project = `${root}/shop`;
+  expect(
+    (await run(['generate', 'module', 'orders', '--dir', project, '--adopt-controllers'])).code,
+  ).toBe(0);
+  const declaration = `${project}/src/modules/orders/orders.module.ts`;
+  const original = await nodeFs.readFile(declaration, 'utf8');
+  // A spread is not a plain array the CLI can edit, so the service is written
+  // with advice and the declaration does not list it.
+  await nodeFs.writeFile(
+    declaration,
+    original.replace(/providers: \[[^\]]*\]/, 'providers: [...SHARED]'),
+  );
+  expect(
+    (await run(['generate', 'service', 'x', '--module', 'orders', '--dir', project])).code,
+  ).toBe(0);
+  // Back to a plain array that still does not name XService: the spread is
+  // undecidable, so the scanner proves nothing; the plain array decides.
+  await nodeFs.writeFile(declaration, original);
+  const checked = await run(['check', '--dir', project]);
+  expect(checked.code).toBe(1);
+  expect(checked.err).toContain('setu.E020');
+  expect(checked.err).toContain(
+    'src/modules/orders/x.service.ts: XService is not listed in @Module({ providers }) in src/modules/orders/orders.module.ts; add it there.',
+  );
+  // Listing the class in the array clears the finding — with the IMPORT the
+  // array entry needs, or the fixed file would not compile. Keep every provider
+  // the adoption already listed (GreetingService) and ADD XService beside them.
+  await nodeFs.writeFile(
+    declaration,
+    original
+      .replace(
+        "import { Module } from '@setu-ts/decorator-plugin';",
+        "import { Module } from '@setu-ts/decorator-plugin';\nimport { XService } from './x.service.ts';",
+      )
+      .replace(/providers: \[([^\]]*)\]/, 'providers: [$1, XService]'),
+  );
+  const fixed = await run(['check', '--dir', project]);
+  expect(fixed.err).not.toContain('setu.E020');
+  expect(fixed.code).toBe(0);
+}, 120_000);
+
+it('warns on a stale brief, never on a stamp-only difference, and honours --strict and silencing', async () => {
+  expect((await run(['new', 'shop', '--template', 'rest'])).code).toBe(0);
+  const project = `${root}/shop`;
+  // No AGENTS.md at all: nothing to check, nothing reported.
+  const fresh = await run(['check', '--dir', project]);
+  expect(fresh.code).toBe(0);
+  expect(fresh.err).not.toContain('setu.W008');
+  expect((await run(['agents', '--dir', project])).code).toBe(0);
+  expect((await run(['check', '--dir', project])).err).not.toContain('setu.W008');
+  const brief = await nodeFs.readFile(`${project}/AGENTS.md`, 'utf8');
+  await nodeFs.writeFile(
+    `${project}/AGENTS.md`,
+    brief.replace('## Commands', '## Commands (edited)'),
+  );
+  const stale = await run(['check', '--dir', project]);
+  expect(stale.code).toBe(0);
+  expect(stale.err).toContain('warning setu.W008:');
+  expect((await run(['check', '--strict', '--dir', project])).code).toBe(1);
+  // A version stamp alone is not staleness — not even under --strict.
+  await nodeFs.writeFile(`${project}/AGENTS.md`, brief.replace('# Setu-TS ', '# Setu-TS old-'));
+  const stamped = await run(['check', '--strict', '--dir', project]);
+  expect(stamped.code).toBe(0);
+  expect(stamped.err).not.toContain('setu.W008');
+  // The warning is silencable like every other warning.
+  await nodeFs.mkdir(`${project}/.setu-ts`, { recursive: true });
+  await nodeFs.writeFile(
+    `${project}/.setu-ts/check.json`,
+    JSON.stringify({ silence: ['setu.W008'] }),
+  );
+  await nodeFs.writeFile(
+    `${project}/AGENTS.md`,
+    brief.replace('## Commands', '## Commands (edited)'),
+  );
+  expect((await run(['check', '--strict', '--dir', project])).code).toBe(0);
+}, 120_000);
+
+it('prints the docs and repair pointer lines for a planted finding', async () => {
+  expect((await run(['new', 'shop', '--template', 'rest'])).code).toBe(0);
+  const project = `${root}/shop`;
+  await nodeFs.writeFile(
+    `${project}/src/controllers/extra.controller.ts`,
+    'export function registerExtraRoutes() {}',
+  );
+  const result = await run(['check', '--dir', project]);
+  expect(result.code).toBe(1);
+  const lines = result.err.split('\n');
+  expect(lines).toContain('  Docs: https://setu-ts.dev/packages/cli/check-repairs/#setue003');
+  expect(lines).toContain(
+    '  Repair: node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue003',
+  );
+});
+
+/**
+ * Installs this tree's CLI package at `<dir>/node_modules/@setu-ts/cli` as a
+ * directory link to `packages/cli` — the link a pnpm workspace install makes —
+ * because these projects are scaffolded but never installed.
+ */
+async function linkCli(dir: string): Promise<void> {
+  await nodeFs.mkdir(`${dir}/node_modules/@setu-ts`, { recursive: true });
+  await nodeFs.symlink(
+    fileURLToPath(new URL('../..', import.meta.url)),
+    `${dir}/node_modules/@setu-ts/cli`,
+    'dir',
+  );
+}
+
+it('the printed repair path opens the finding section from a project and from a workspace member', async () => {
+  expect((await run(['new', 'shop', '--template', 'rest'])).code).toBe(0);
+  const project = `${root}/shop`;
+  await linkCli(project);
+  await nodeFs.writeFile(
+    `${project}/src/controllers/extra.controller.ts`,
+    'export function registerExtraRoutes() {}',
+  );
+  const standalone = await run(['check', '--dir', project]);
+  expect(standalone.code).toBe(1);
+  expect(await expectRepairResolves(standalone.err, project, 'setu.E003')).toBe(
+    'node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue003',
+  );
+
+  expect((await run(['new', 'workspace', '--workspace'])).code).toBe(0);
+  const workspace = `${root}/workspace`;
+  expect(
+    (await run(['generate', 'app', 'billing', '--template', 'rest', '--dir', workspace])).code,
+  ).toBe(0);
+  await linkCli(workspace);
+  const member = `${workspace}/apps/billing`;
+  await nodeFs.writeFile(
+    `${member}/src/controllers/extra.controller.ts`,
+    'export function registerExtraRoutes() {}',
+  );
+  for (const dir of [workspace, member]) {
+    const result = await run(['check', '--dir', dir]);
+    expect(result.code, dir).toBe(1);
+    expect(await expectRepairResolves(result.err, member, 'setu.E003')).toBe(
+      '../../node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue003',
+    );
+  }
+}, 120_000);
+
+it('a real --json run writes one parseable document with the documented shape', async () => {
+  expect((await run(['new', 'shop', '--template', 'rest'])).code).toBe(0);
+  const project = `${root}/shop`;
+  const clean = await run(['check', '--json', '--dir', project]);
+  expect(clean.code).toBe(0);
+  expect(clean.err).toBe('');
+  const cleanDoc = JSON.parse(clean.log) as {
+    version: number;
+    projects: {
+      dir: string;
+      errors: number;
+      warnings: number;
+      silenced: number;
+      findings: unknown[];
+    }[];
+  };
+  expect(cleanDoc.version).toBe(1);
+  expect(cleanDoc.projects).toHaveLength(1);
+  expect(cleanDoc.projects[0]).toEqual({
+    dir: project,
+    errors: 0,
+    warnings: 0,
+    silenced: 0,
+    findings: [],
+  });
+  await nodeFs.writeFile(
+    `${project}/src/controllers/extra.controller.ts`,
+    'export function registerExtraRoutes() {}',
+  );
+  const result = await run(['check', '--json', '--dir', project]);
+  expect(result.code).toBe(1);
+  expect(result.err).toBe('');
+  const doc = JSON.parse(result.log) as {
+    version: number;
+    projects: {
+      dir: string;
+      member?: string;
+      errors: number;
+      warnings: number;
+      silenced: number;
+      findings: {
+        id: string;
+        severity: string;
+        path: string;
+        message: string;
+        lines: string[];
+        docsUrl: string;
+        repair: string;
+      }[];
+    }[];
+  };
+  expect(doc.version).toBe(1);
+  expect(doc.projects).toHaveLength(1);
+  const entry = doc.projects[0]!;
+  expect(Object.keys(entry)).toEqual(['dir', 'errors', 'warnings', 'silenced', 'findings']);
+  expect(entry.dir).toBe(project);
+  expect(entry.errors).toBe(1);
+  expect(entry.warnings).toBe(0);
+  expect(entry.silenced).toBe(0);
+  expect(entry.findings).toHaveLength(1);
+  const finding = entry.findings[0]!;
+  expect(Object.keys(finding)).toEqual([
+    'id',
+    'severity',
+    'path',
+    'message',
+    'lines',
+    'docsUrl',
+    'repair',
+  ]);
+  expect(finding.id).toBe('setu.E003');
+  expect(finding.severity).toBe('error');
+  expect(finding.path).toBe('src/controllers/index.ts');
+  expect(finding.message).toContain('src/controllers/index.ts has barrel drift');
+  expect(finding.message).toContain('extra.controller.ts');
+  expect(finding.docsUrl).toBe('https://setu-ts.dev/packages/cli/check-repairs/#setue003');
+  expect(finding.repair).toBe('node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue003');
+});
+
+it('checks the workspace root brief only when the run targets the root', async () => {
+  expect((await run(['new', 'workspace', '--workspace'])).code).toBe(0);
+  const workspace = `${root}/workspace`;
+  expect(
+    (await run(['generate', 'app', 'orders', '--template', 'rest', '--dir', workspace])).code,
+  ).toBe(0);
+  expect((await run(['agents', '--dir', workspace])).code).toBe(0);
+  const rootBrief = await nodeFs.readFile(`${workspace}/AGENTS.md`, 'utf8');
+  await nodeFs.writeFile(
+    `${workspace}/AGENTS.md`,
+    rootBrief.replace('## Commands', '## Commands (edited)'),
+  );
+  // The member, addressed directly: its own brief is current and the root's is not checked.
+  const member = await run(['check', '--dir', `${workspace}/apps/orders`]);
+  expect(member.code).toBe(0);
+  expect(member.err).not.toContain('setu.W008');
+  // The run at the root: the root's brief is checked and reported.
+  const atRoot = await run(['check', '--dir', workspace]);
+  expect(atRoot.code).toBe(0);
+  expect(atRoot.err).toContain('warning setu.W008:');
+  expect(atRoot.err).not.toContain('orders: warning setu.W008');
+}, 120_000);

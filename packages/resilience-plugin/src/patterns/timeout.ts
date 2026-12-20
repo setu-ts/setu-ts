@@ -9,6 +9,31 @@ import { TimeoutError } from '../errors.ts';
 import { linkAbort, throwIfAborted } from './abort.ts';
 
 /**
+ * The longest delay a runtime timer honours (2^31 - 1 ms, about 24.8 days).
+ * Node runs a longer, negative or `NaN` `setTimeout` delay as 1 ms, so such a
+ * deadline would fire at once instead of waiting — the same bound the retry
+ * delay uses.
+ */
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/**
+ * Refuses a timeout deadline a runtime timer cannot honour.
+ *
+ * @param ms - The deadline in milliseconds
+ * @param label - Configuration location for the diagnostic
+ * @throws {RangeError} When `ms` is not finite, or is not above 0 and at
+ * most 2147483647 ms
+ * @internal
+ */
+export function validateTimeoutMs(ms: number, label: string): void {
+  if (!Number.isFinite(ms) || ms <= 0 || ms > MAX_TIMEOUT_MS) {
+    throw new RangeError(
+      `${label}: must be a finite number above 0 and at most ${MAX_TIMEOUT_MS} ms`,
+    );
+  }
+}
+
+/**
  * Runs `fn` under a `ms`-millisecond deadline, aborting the signal it receives
  * when the deadline elapses.
  *

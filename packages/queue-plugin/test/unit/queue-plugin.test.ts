@@ -1,10 +1,19 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { QueuePlugin } from '../../src/plugin/queue-plugin.ts';
-import type { IQueue, IRuntimeServices } from '@setu-ts/common';
+import type {
+  IQueue,
+  IQueueDiagnosticsSource,
+  QueueDiagnosticsSourceBatch,
+  IRuntimeServices,
+} from '@setu-ts/common';
 import { CAPABILITIES } from '@setu-ts/common';
-import type { ILogger } from '@setu-ts/common';
+import type { ILogger, IPlugin, IPluginContext } from '@setu-ts/common';
+import { createApplication } from '@setu-ts/kernel';
+import { RuntimePlugin } from '@setu-ts/runtime';
 import type { ISqsTransport } from '../../src/adapters/sqs-queue.ts';
 import { SqsQueue } from '../../src/adapters/sqs-queue.ts';
+import { FakeRuntimeServices } from '../fixtures/fake-runtime.ts';
+import { FakeRedisClient } from '../fixtures/fake-ioredis-client.ts';
 import manifest from '../../deno.json' with { type: 'json' };
 
 /**
@@ -129,9 +138,20 @@ class FakeHealthServices {
  */
 class FakeLifecycleServices {
   #onCloseHandlers: Array<() => Promise<void>> = [];
+  #onStoppingHandlers: Array<() => Promise<void>> = [];
 
   onClose(handler: () => Promise<void>): void {
     this.#onCloseHandlers.push(handler);
+  }
+
+  onStopping(handler: () => Promise<void>): void {
+    this.#onStoppingHandlers.push(handler);
+  }
+
+  async triggerStopping(): Promise<void> {
+    for (const handler of this.#onStoppingHandlers) {
+      await handler();
+    }
   }
 
   async triggerClose(): Promise<void> {
@@ -148,15 +168,17 @@ class FakeContext {
   services: FakeServicesRegistry;
   health: FakeHealthServices;
   lifecycle: FakeLifecycleServices;
+  #runtime: IRuntimeServices | undefined;
 
-  constructor() {
+  constructor(runtime?: IRuntimeServices) {
     this.services = new FakeServicesRegistry();
     this.health = new FakeHealthServices();
     this.lifecycle = new FakeLifecycleServices();
+    this.#runtime = runtime;
   }
 
   get runtime(): IRuntimeServices {
-    return new FakeRuntime();
+    return this.#runtime ?? new FakeRuntime();
   }
 }
 
@@ -436,6 +458,7 @@ describe('QueuePlugin SQS adapter', () => {
       adapter: 'sqs',
       sqs: {
         queues: { jobs: 'https://sqs.us-east-1.amazonaws.com/123456/jobs' },
+        deadLetterQueues: { jobs: 'https://sqs.local/dead' },
         client: transport,
       },
     });
@@ -515,7 +538,8 @@ describe('QueuePlugin logger propagation', () => {
 
     // Same resolveLogger pattern QueuePlugin uses
     const iLogger = ctx.services.get<ILogger>(CAPABILITIES.LOGGER);
-    const adapterLogger: { error: (msg: string) => void } = {
+    const adapterLogger = {
+      warn: (message: string) => iLogger.error(message),
       error: (message: string) => iLogger.error(message),
     };
 
@@ -531,17 +555,191 @@ describe('QueuePlugin logger propagation', () => {
       new FakeRuntime() as unknown as IRuntimeServices,
       {
         queues: { jobs: 'http://localhost:9324/jobs' },
+        deadLetterQueues: { jobs: 'https://sqs.local/dead' },
         client: transport,
       },
       adapterLogger,
     );
     await sqsQueue.connect();
 
-    // Trigger diagnostic: ack unknown id → logs "unknown or expired receipt"
-    await sqsQueue.ack('jobs', 'unknown-id', 'claim-token');
+    // Trigger the consumer-preparation policy warning through the same logger.
+    await sqsQueue.prepareConsumer('jobs');
 
     // The registered logger must have received the diagnostic
-    const diagnostic = logEntries.find((e) => e.includes('ack') && e.includes('unknown-id'));
+    const diagnostic = logEntries.find((e) => e.includes('jobs') && e.includes('RedrivePolicy'));
     expect(diagnostic).toBeDefined();
+  });
+});
+
+describe('QueuePlugin drain timeout option', () => {
+  it.each([-1, 1.5, NaN, 2147483648, '10'])(
+    'refuses drainTimeoutMs %s with the exact RangeError',
+    (value) => {
+      expect(() => QueuePlugin({ drainTimeoutMs: value as never })).toThrow(RangeError);
+      expect(() => QueuePlugin({ drainTimeoutMs: value as never })).toThrow(
+        'queue-plugin: options.drainTimeoutMs must be a whole number of milliseconds from 0 to 2147483647',
+      );
+    },
+  );
+
+  it('accepts 0 and 2147483647', () => {
+    expect(() => QueuePlugin({ drainTimeoutMs: 0 })).not.toThrow();
+    expect(() => QueuePlugin({ drainTimeoutMs: 2147483647 })).not.toThrow();
+  });
+
+  it('reaches the service at the default 10000ms bound', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const ctx = new FakeContext(runtime);
+    const warn = vi.fn();
+    const error = vi.fn();
+    ctx.services.register(CAPABILITIES.LOGGER, {
+      level: 'info',
+      fatal: () => {},
+      trace: () => {},
+      debug: () => {},
+      info: () => {},
+      warn: (message: string, metadata?: Record<string, unknown>) => warn(message, metadata),
+      error: (message: string, metadata?: Record<string, unknown>) => error(message, metadata),
+      child: () => ({}) as ILogger,
+    } as ILogger);
+    const plugin = QueuePlugin({ adapter: 'memory', pollIntervalMs: 100 });
+    await plugin.register(ctx as never);
+    const queue = ctx.services.get<IQueue>('queue');
+    const work = Promise.withResolvers<void>();
+    queue.process('slow', () => work.promise);
+    await queue.add('slow', {});
+    await runtime.advanceMs(100);
+    const stopping = ctx.lifecycle.triggerStopping();
+    await runtime.advanceMs(9999);
+    // The default bound has not expired yet — the drain still waits.
+    expect(warn).not.toHaveBeenCalled();
+    await runtime.advanceMs(1);
+    await stopping;
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('queue drain timed out', {
+      running: 1,
+      drainTimeoutMs: 10000,
+    });
+    work.resolve();
+    await ctx.lifecycle.triggerClose();
+  });
+});
+
+describe('QueuePlugin drain through a kernel app (D8, D9)', () => {
+  const JOB_NAME = 'email.send';
+  const POLL_MS = 100;
+
+  it('the job acks before stop() resolves, and nothing is reserved after stop() begins', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const client = new FakeRedisClient();
+    const batches: string[][] = [];
+    const delivered: number[] = [];
+    const gate = Promise.withResolvers<void>();
+    const observer: IPlugin = {
+      name: 'observer',
+      version: '0.0.0',
+      register(ctx: IPluginContext): void {
+        ctx.lifecycle.onShutdown(() => {
+          batches.push(client.calls.map((call) => call.method));
+        });
+      },
+    };
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin({ platform: 'node', adapters: { node: () => runtime } }),
+        QueuePlugin({
+          adapter: 'redis',
+          client,
+          pollIntervalMs: POLL_MS,
+          processors: [
+            {
+              name: JOB_NAME,
+              processor: async () => {
+                delivered.push(1);
+                await gate.promise;
+              },
+            },
+          ],
+        }),
+        observer,
+      ],
+    });
+    await app.start();
+    const queue = app.services.get<IQueue>('queue');
+    await queue.add(JOB_NAME, {});
+    await runtime.advanceMs(POLL_MS);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(delivered.length).toBe(1);
+    const stop = app.stop();
+    await runtime.advanceMs(POLL_MS);
+    // The intake is stopped: a second job added while the drain waits is never reserved.
+    await queue.add(JOB_NAME, {});
+    await runtime.advanceMs(POLL_MS * 2);
+    gate.resolve();
+    await stop;
+    expect(batches.length).toBe(1);
+    // The ack landed before stop() resolved (and before the queue closed).
+    expect(batches[0]).toContain('hdel');
+    // The second job is never reserved or run.
+    expect(delivered.length).toBe(1);
+  });
+
+  it('a diagnostics settlement is observed before the queue closes', async () => {
+    const runtime = new FakeRuntimeServices(0);
+    const observed: QueueDiagnosticsSourceBatch[] = [];
+    const delivered: number[] = [];
+    const gate = Promise.withResolvers<void>();
+    const observer: IPlugin = {
+      name: 'observer',
+      version: '0.0.0',
+      register(ctx: IPluginContext): void {
+        ctx.lifecycle.onShutdown(() => {
+          const source = ctx.services.getAll<IQueueDiagnosticsSource>(
+            CAPABILITIES.QUEUE_DIAGNOSTICS,
+          )[0];
+          observed.push(source.read(0));
+        });
+      },
+    };
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin({ platform: 'node', adapters: { node: () => runtime } }),
+        QueuePlugin({
+          adapter: 'memory',
+          pollIntervalMs: POLL_MS,
+          diagnostics: {
+            enabled: true,
+            instanceAlias: 'mailer',
+            queues: { [JOB_NAME]: 'emails' },
+          },
+          processors: [
+            {
+              name: JOB_NAME,
+              processor: async () => {
+                delivered.push(1);
+                await gate.promise;
+              },
+            },
+          ],
+        }),
+        observer,
+      ],
+    });
+    await app.start();
+    const queue = app.services.get<IQueue>('queue');
+    await queue.add(JOB_NAME, { secret: 'payload-canary-SYNTHETIC' });
+    await runtime.advanceMs(POLL_MS);
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+    expect(delivered.length).toBe(1);
+    const stop = app.stop();
+    await runtime.advanceMs(POLL_MS);
+    gate.resolve();
+    await stop;
+    expect(observed.length).toBe(1);
+    // The queue waited for the job — the settlement is observed before the
+    // collector closes at onClose.
+    expect(
+      observed[0].attempts.map((attempt) => [attempt.attempt, attempt.outcome, attempt.settlement]),
+    ).toEqual([[1, 'completed', 'acknowledged']]);
   });
 });

@@ -173,3 +173,10 @@ Never put literal key material in the committed config — the reference uses `$
 secret precisely so it is safe to publish. Supply the values through a container secret, a `.env`
 file that is git-ignored, or your orchestrator's secret store. Rotating a key is a collector env
 change, not an app change.
+
+## Exporting metrics to the Collector
+
+Configure `MetricsPlugin({ export: { otlp: { endpoint } } })` with the Collector's OTLP/HTTP metrics
+endpoint and add a metrics pipeline to the Collector. The metrics plugin exports its registry while
+the trace plugin continues to send traces to the trace endpoint. See
+[metrics export options and peers](../packages/metrics-plugin/README.md#otlp-export-and-openmetrics-scrapes).

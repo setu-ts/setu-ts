@@ -15,37 +15,44 @@ unregister the global provider. Use one global provider per process.
 Install peers within the ranges declared by this package's `peerDependencies`, where this package is
 installed — usually the root in an npm/Yarn/Bun workspace. A peer nested only under a member cannot
 be loaded by a root-hoisted plugin. `setu add telemetry` records `@opentelemetry/api`,
-`@opentelemetry/sdk-trace-base`, `@opentelemetry/resources` and
-`@opentelemetry/context-async-hooks`, plus `@opentelemetry/exporter-trace-otlp-http` everywhere but
-Cloudflare Workers; on Node it also records `@opentelemetry/instrumentation` and, when the project
-has a Redis client, its instrumentation (`@opentelemetry/instrumentation-ioredis` or
-`@opentelemetry/instrumentation-redis`). See
+`@opentelemetry/sdk-trace`, `@opentelemetry/resources` and `@opentelemetry/context-async-hooks` on
+every runtime; the microservice template lists these four peers too. It also records
+`@opentelemetry/exporter-trace-otlp-http` everywhere but Cloudflare Workers; on Node it records
+`@opentelemetry/instrumentation` and, when the project has a Redis client, its instrumentation
+(`@opentelemetry/instrumentation-ioredis` or `@opentelemetry/instrumentation-redis`), and when it
+has a `pg`, `mysql2` or `mongodb` driver, that driver's instrumentation. See
 [Optional peers in a workspace](https://setu-ts.dev/docs/plugins/#optional-peers-in-a-workspace).
+
+An application that also uses `@google-cloud/bigtable` must list `@opentelemetry/resources@^3.1.2`
+itself because Bigtable pulls version 1; the CLI writes this pin.
 
 ## Installation
 
-| Feature                                               | Optional peer packages loaded                                                                  |
-| ----------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| Any exporter                                          | `@opentelemetry/sdk-trace-base`, `@opentelemetry/resources`, `@opentelemetry/api`              |
-| `exporter: 'console'`                                 | The common peers above; the console exporter is in `@opentelemetry/sdk-trace-base`             |
-| `exporter: 'otlp'`                                    | Common peers plus `@opentelemetry/exporter-trace-otlp-http`                                    |
-| `contextPropagation: true` (default with an exporter) | `@opentelemetry/context-async-hooks`                                                           |
-| `instrumentations.http`                               | `@opentelemetry/instrumentation-http`                                                          |
-| `instrumentations.fetch`                              | `@opentelemetry/instrumentation-undici`                                                        |
-| `instrumentations.ioredis`                            | `@opentelemetry/instrumentation-ioredis`                                                       |
-| `instrumentations.redis`                              | `@opentelemetry/instrumentation-redis` (`^0.69.0`, the first release supporting node-redis v6) |
-| `instrumentations.amqplib`                            | `@opentelemetry/instrumentation-amqplib`                                                       |
-| `instrumentations.kafkajs`                            | `@opentelemetry/instrumentation-kafkajs`                                                       |
+| Feature                                               | Optional peer packages loaded                                                 |
+| ----------------------------------------------------- | ----------------------------------------------------------------------------- |
+| Any exporter                                          | `@opentelemetry/sdk-trace`, `@opentelemetry/resources`, `@opentelemetry/api`  |
+| `exporter: 'console'`                                 | The common peers above; the console exporter is in `@opentelemetry/sdk-trace` |
+| `exporter: 'otlp'`                                    | Common peers plus `@opentelemetry/exporter-trace-otlp-http`                   |
+| `contextPropagation: true` (default with an exporter) | `@opentelemetry/context-async-hooks`                                          |
+| `instrumentations.http`                               | `@opentelemetry/instrumentation-http`                                         |
+| `instrumentations.fetch`                              | `@opentelemetry/instrumentation-undici`                                       |
+| `instrumentations.ioredis`                            | `@opentelemetry/instrumentation-ioredis`                                      |
+| `instrumentations.redis`                              | `@opentelemetry/instrumentation-redis` (`^0.74.1`)                            |
+| `instrumentations.amqplib`                            | `@opentelemetry/instrumentation-amqplib`                                      |
+| `instrumentations.kafkajs`                            | `@opentelemetry/instrumentation-kafkajs`                                      |
+| `instrumentations.pg`                                 | `@opentelemetry/instrumentation-pg`                                           |
+| `instrumentations.mysql2`                             | `@opentelemetry/instrumentation-mysql2`                                       |
+| `instrumentations.mongodb`                            | `@opentelemetry/instrumentation-mongodb`                                      |
 
 A common OTLP setup with nested spans:
 
 ```bash
-npm install @setu-ts/telemetry-plugin @opentelemetry/sdk-trace-base @opentelemetry/resources @opentelemetry/api @opentelemetry/exporter-trace-otlp-http @opentelemetry/context-async-hooks
+npm install @setu-ts/telemetry-plugin @opentelemetry/sdk-trace @opentelemetry/resources @opentelemetry/api @opentelemetry/exporter-trace-otlp-http @opentelemetry/context-async-hooks
 ```
 
 A missing common SDK peer makes `app.start()` reject with `OptionalDependencyUnavailableError`
 naming the package; it does not switch to noop. For example, without the SDK on Node:
-`Optional dependency '@opentelemetry/sdk-trace-base' could not be loaded by '@setu-ts/telemetry-plugin'. Install it where '@setu-ts/telemetry-plugin' is installed, in the version range that package declares for it — in an npm, Yarn or Bun workspace that is usually the workspace root, not the member — or choose an option that does not need it on this runtime.`
+`Optional dependency '@opentelemetry/sdk-trace' could not be loaded by '@setu-ts/telemetry-plugin'. Install it where '@setu-ts/telemetry-plugin' is installed, in the version range that package declares for it — in an npm, Yarn or Bun workspace that is usually the workspace root, not the member — or choose an option that does not need it on this runtime.`
 A missing instrumentation package is instead a logged no-op, as described below; a missing context
 manager leaves spans unnested, as described under Propagation.
 
@@ -91,16 +98,33 @@ await app.start({ port: 3000 });
 | `instrumentations`      | `InstrumentationsConfig`                                   | none       | Per-instrumentation auto-instrumentation; see below.                                                                                                                                                                                                  |
 | `contextPropagation`    | `boolean`                                                  | `true`     | Activate real spans for nested work.                                                                                                                                                                                                                  |
 | `contextManagerFactory` | `() => Promise<{ enable(): unknown; disable(): unknown }>` | —          | Injectable async-local context manager loader: a **factory** returning a promise, not a manager instance. Its return type is structural on purpose, so the factory can resolve to an OTel context manager without importing a type from this package. |
-| `redaction`             | `RedactionPolicy \| IRedactionService`                     | —          | Policy applied to retained query-parameter values when `queryParameters: 'redact'`.                                                                                                                                                                   |
+| `redaction`             | `RedactionPolicy \| IRedactionService`                     | —          | Policy applied to retained query parameters and required for baggage attributes when `copyToSpans` is enabled.                                                                                                                                        |
 | `queryParameters`       | `'omit' \| 'redact'`                                       | `'omit'`   | How `http.url` query parameters are handled; see [Request URL handling](#request-url-handling). `'redact'` without a `redaction` policy warns and fails closed to omission.                                                                           |
 | `diagnostics`           | `TraceDiagnosticsOptions`                                  | —          | Opt-in minimized completed-span observations; see [Trace diagnostics (M98g)](#trace-diagnostics-m98g).                                                                                                                                                |
 
 ## Auto-instrumentation
 
+On Node, enable database drivers with `instrumentations.pg`, `instrumentations.mysql2` or
+`instrumentations.mongodb` and install the corresponding OpenTelemetry instrumentation peer. Load
+the instrumentation before the driver. The mysql2 default masks quoted strings and numeric literals,
+including hex, binary and exponent forms, and masks SQL comments. From an executable comment or
+optimizer hint (`/*!`, `/*M!`, `/*+`), or an unclosed quote or backtick, it masks the rest of the
+statement, and so does the first non-ASCII character, because the connection's character set decides
+how the server reads it. A number is masked even when letters follow it. The built-in tracer
+provider reduces mysql2 span names to the leading SQL verb or `mysql`. With masking enabled, it also
+truncates span error messages at their first quote. With `tracerProviderFactory`, the custom
+provider is responsible for span names and error status messages. Set `maskStatementHook` to replace
+the masker, or `maskStatement: false` to record statements unmasked. With the `NO_BACKSLASH_ESCAPES`
+or `ANSI_QUOTES` SQL mode, supply a `maskStatementHook`: the default treats backslash as an escape
+and a double quote as a string. MongoDB instrumentation masks command values by default. With pg,
+put values in query parameters. Prisma on MySQL uses the mariadb driver, which these options do not
+instrument.
+
 `instrumentations` takes a per-key object (`http`, `fetch`, `ioredis`, `redis`, `amqplib`,
-`kafkajs`), each `true` or an `InstrumentationConfig` — not a bare `string[]`. It is **Node-gated**:
-on an unsupported runtime, or when the `@opentelemetry/instrumentation-*` package is absent, the
-instrumentation is a documented **no-op, never a throw**, so one codebase deploys everywhere.
+`kafkajs`, `pg`, `mysql2`, `mongodb`), each `true` or an `InstrumentationConfig` — not a bare
+`string[]`. It is **Node-gated**: on an unsupported runtime, or when the
+`@opentelemetry/instrumentation-*` package is absent, the instrumentation is a documented **no-op,
+never a throw**, so one codebase deploys everywhere.
 
 `redis` traces node-redis (`redis` v5 and v6), including a client wrapped in `fromNodeRedis` from
 `@setu-ts/common`: a `SET` sent through the adapter is recorded as a `redis-SET` span with
@@ -140,9 +164,9 @@ the application starts with nothing wrapped.
 A Node project from `setu new` or `setu generate app` already has this file, runs it from its
 `start`, `start:dev` and `start:debug` scripts, and copies it into the production image, whose `CMD`
 passes the same flag. `setu add telemetry` installs `@opentelemetry/instrumentation`, the OTLP
-exporter, and the instrumentation for the Redis client the project uses, and prints the
-`instrumentations` key that enables it. Deno and Bun need no preload: OpenTelemetry's
-auto-instrumentation does not run there.
+exporter, the instrumentation for the Redis client the project uses, and the `pg`, `mysql2` or
+`mongodb` instrumentation for its database driver, and prints the `instrumentations` keys that
+enable them. Deno and Bun need no preload: OpenTelemetry's auto-instrumentation does not run there.
 
 Each plugin instance calls `setTracerProvider` on itself; there is no global singleton.
 
@@ -187,12 +211,37 @@ sweep dispatched from inside a request does not attribute that row to the reques
 carries the option to OpenTelemetry's own `SpanOptions.root`; an `ITelemetryService` implementation
 that ignores it starts the span under the active span.
 
+`SpanOptions.links` (since 0.14.0) attaches linked contexts to a span instead of parenting to one of
+them — for a span that summarizes many causally independent inputs. The real implementation converts
+each context exactly as it converts `parentContext` and passes them to the tracer's `startSpan`,
+skipping an invalid one; the no-op service ignores links. The messaging plugin's traced broker uses
+it: a batch delivery opens ONE consumer span with no parent and passes a link to each message's
+propagated context, so the batch relates to each message's trace without being a child of any. The
+OpenTelemetry SDK keeps at most `linkCountLimit` links per span (128 by default; set
+`OTEL_SPAN_LINK_COUNT_LIMIT` or the tracer provider's `spanLimits`): each link past the limit drops
+the OLDEST one, counted as a dropped link. A batch larger than that limit (`maxSize` allows up
+to 1000) is linked to its LAST 128 messages only.
+
 ## Request URL handling
 
 Request spans omit query strings and fragments from `http.url` by default. Set
 `queryParameters: 'redact'` together with `redaction` to retain query parameter names while applying
 the supplied policy to each value (`query.<name>`). If redact mode has no policy, the plugin warns
 at registration and continues to omit the query string.
+
+## Server span names
+
+A server span starts as the bare method — `GET` — and is renamed `{method} {route template}`
+(`GET /users/:id`) once the kernel matches a route; `http.route` carries the template, never the raw
+path. The `{method}` part is the request method only when it is one of the known methods — GET,
+HEAD, POST, PUT, PATCH, DELETE, OPTIONS, CONNECT, TRACE, compared case-sensitively — and `HTTP`
+otherwise. A request answered before route dispatch — a 404, or a later global middleware responding
+— keeps the bare-method name and gets no `http.route`, the OpenTelemetry HTTP semantic-conventions
+fallback. The rename runs on the throw path too, before the span ends, and a span whose
+implementation has no `updateName` (the optional `ISpan` member) keeps its start name. The
+`http.method` attribute follows the same rule — the OpenTelemetry `http.request.method` rule,
+applied to the `http.method` key this plugin still emits: an unknown method is recorded as `_OTHER`,
+and its raw value, cut to its first 64 characters, as `http.request.method_original`.
 
 ## Multiple backends
 
@@ -209,37 +258,56 @@ processor never exports and never throws into OTel — and every finished SAMPLE
 name appears in `operations` is reduced to its approved alias, W3C-validated identifiers,
 relationships, kind, outcome, duration and age before anything is retained. Attributes, events,
 resource labels, tracestate, baggage, exceptions and the raw span name never reach collector state.
-The plugin always registers an `ITraceDiagnosticsSource` under `CAPABILITIES.TRACE_DIAGNOSTICS`:
-without the option it answers `disabled`; with the option under a custom `tracerProviderFactory` or
-without an exporter it answers `unsupported` with the fixed coverage reason. Sampling, context
-activation and export behavior are unchanged. See
+`operations` matches each span's FINAL name: a matched server span carries its
+`{method} {route template}` rename, a request answered before dispatch the bare method — so list
+both forms, not raw paths. A sampler that reads the name at span start sees the bare method. The
+plugin always registers an `ITraceDiagnosticsSource` under `CAPABILITIES.TRACE_DIAGNOSTICS`: without
+the option it answers `disabled`; with the option under a custom `tracerProviderFactory` or without
+an exporter it answers `unsupported` with the fixed coverage reason. Sampling, context activation
+and export behavior are unchanged. See
 [PUBLIC_API.md](https://github.com/setu-ts/setu-ts/blob/main/PUBLIC_API.md#telemetry-setu-tstelemetry-plugin)
 and `docs/diagnostics-protocol.md`.
 
+## Parent-based sampling and baggage
+
+The built-in sampler applies `sampling.ratio` to roots. A child follows its parent's sampled
+decision, including a remote parent's decision. Set `sampling.parentBased: false` to restore the
+bare sampler. A public-facing service should strip or regenerate an inbound `traceparent` at its
+edge proxy: the ratio sampler decides by trace id, so a caller who chooses the trace id can force
+sampling either way.
+
+Baggage is opt-in. Set `baggage: { keys: ['region'] }` to accept and propagate that key, or supply a
+key predicate. With `copyToSpans: true`, the plugin adds accepted entries to request spans after
+applying the configured `redaction` policy. Without a policy it warns once at registration and
+continues propagating baggage without adding span attributes. Outbound instrumentation can read
+accepted entries through `ITelemetryService.activeBaggage` when the provider supports it.
+
 ## Exports
 
-| Export                    | Kind      |
-| ------------------------- | --------- |
-| `telemetryMiddleware`     | function  |
-| `TelemetryPlugin`         | function  |
-| `NoopTelemetryService`    | class     |
-| `TELEMETRY_SPAN_KEY`      | const     |
-| `InstrumentationConfig`   | interface |
-| `InstrumentationsConfig`  | interface |
-| `ISpan`                   | interface |
-| `ITelemetryService`       | interface |
-| `SamplingConfig`          | interface |
-| `SpanOptions`             | interface |
-| `TelemetryContext`        | interface |
-| `TelemetryPluginOptions`  | interface |
-| `TraceDiagnosticsOptions` | interface |
-| `TracerHost`              | interface |
-| `InstrumentationKind`     | type      |
-| `SpanAttributeValue`      | type      |
-| `SpanExporterKind`        | type      |
-| `SpanKind`                | type      |
-| `SpanProcessorKind`       | type      |
-| `SpanStatus`              | type      |
+| Export                        | Kind      |
+| ----------------------------- | --------- |
+| `telemetryMiddleware`         | function  |
+| `TelemetryPlugin`             | function  |
+| `NoopTelemetryService`        | class     |
+| `TELEMETRY_BAGGAGE_STATE_KEY` | const     |
+| `TELEMETRY_SPAN_KEY`          | const     |
+| `BaggageConfig`               | interface |
+| `InstrumentationConfig`       | interface |
+| `InstrumentationsConfig`      | interface |
+| `ISpan`                       | interface |
+| `ITelemetryService`           | interface |
+| `SamplingConfig`              | interface |
+| `SpanOptions`                 | interface |
+| `TelemetryContext`            | interface |
+| `TelemetryPluginOptions`      | interface |
+| `TraceDiagnosticsOptions`     | interface |
+| `TracerHost`                  | interface |
+| `InstrumentationKind`         | type      |
+| `SpanAttributeValue`          | type      |
+| `SpanExporterKind`            | type      |
+| `SpanKind`                    | type      |
+| `SpanProcessorKind`           | type      |
+| `SpanStatus`                  | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.

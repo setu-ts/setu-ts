@@ -1,5 +1,12 @@
-import { describe, expect, it } from 'vitest';
-import { CAPABILITIES } from '@setu-ts/common';
+import { describe, expect, it, vi } from 'vitest';
+import { Code, ConnectError } from '@connectrpc/connect';
+import {
+  CAPABILITIES,
+  UNPROCESSED_HEADER,
+  UNPROCESSED_SHUTDOWN,
+  retryHintOf,
+  withRetryHint,
+} from '@setu-ts/common';
 import type {
   GrpcClientOptions,
   GrpcServiceDefinition,
@@ -16,7 +23,6 @@ import {
   CLIENT_MAX_SESSION_MEMORY_MB,
   GrpcClients,
   instanceOrigin,
-  isRefusedStream,
   MAX_CLIENT_ORIGINS,
   MAX_CLIENTS_PER_DEFINITION,
   targetBase,
@@ -24,6 +30,9 @@ import {
   WORKERS_REFUSAL,
 } from '../../src/client/grpc-client.ts';
 import type { GrpcClientDeps } from '../../src/client/grpc-client.ts';
+import { isRefusedStream } from '../../src/client/call-outcome.ts';
+import { PeerHeaderListLimitError } from '../../src/client/header-list-guard.ts';
+import { loadConnectModule } from '../../src/transports/connect-loader.ts';
 import { grpcClient } from '../../src/client/grpc-client-helper.ts';
 import {
   CONNECT_NODE_SPECIFIER,
@@ -31,16 +40,267 @@ import {
   loadConnectNode,
 } from '../../src/client/connect-node-loader.ts';
 import type { ConnectNodeModuleLike } from '../../src/client/connect-node-loader.ts';
-import { GrpcRuntimeLoadError } from '../../src/errors/grpc-errors.ts';
+import {
+  GrpcExcessiveLoadError,
+  GrpcHeaderListTooLargeError,
+  GrpcRuntimeLoadError,
+} from '../../src/errors/grpc-errors.ts';
 import type { ClientTransportLike } from '../../src/interfaces/connect-runtime.ts';
 import { GrpcService } from '../../src/services/grpc-service.ts';
 import { EmbeddedDescriptors } from '../../src/descriptors/embedded-descriptors.ts';
 import {
   createFakeConnectRuntime,
+  FakeAbortedError,
+  FakeInternalError,
+  FakeNotFoundError,
+  FakeResourceExhaustedError,
   FakeUnavailableError,
 } from '../fixtures/fake-connect-runtime.ts';
 
 const BILLING: GrpcServiceDefinition = { typeName: 'billing.v1.BillingService', method: {} };
+
+/**
+ * What the fake runtime's `unavailable()` now builds, the way a real
+ * `ConnectError` is shaped: the message carries the code prefix, and
+ * `rawMessage` holds the plain text. Expectations of `runtime.unavailable(...)`
+ * rejections go through here; rejections the FAKE NODE built carry no prefix.
+ */
+function prefixedUnavailable(rawMessage: string): FakeUnavailableError {
+  return Object.assign(new FakeUnavailableError(`[unavailable] ${rawMessage}`), { rawMessage });
+}
+
+describe('unprocessed shutdown answers', () => {
+  const marked = (wire: boolean) => {
+    const error = Object.assign(new FakeUnavailableError('draining'), { isWireError: wire });
+    error.metadata.set(UNPROCESSED_HEADER, UNPROCESSED_SHUTDOWN);
+    return error;
+  };
+  for (const stop of ['abort', 'deadline', 'unbounded abort'] as const) {
+    for (const late of ['resolve', 'reject'] as const) {
+      it(`settles a pending retry pick on ${stop} before its late ${late}`, async () => {
+        vi.useFakeTimers();
+        const controller = new AbortController();
+        const refusal = marked(true);
+        const discovery = fakeDiscovery([instance('first', 1)]);
+        let picks = 0;
+        let finish!: (found: ServiceInstance) => void;
+        let fail!: (error: Error) => void;
+        const picking = new Promise<ServiceInstance>((yes, no) => {
+          finish = yes;
+          fail = no;
+        });
+        discovery.pick = () => (++picks === 1 ? Promise.resolve(instance('first', 1)) : picking);
+        let sends = 0;
+        const { clients: c } = clients(
+          { discovery: () => discovery, clock: () => performance.now() },
+          fakeNode(() => {
+            sends++;
+            return Promise.reject(refusal);
+          }),
+        );
+        const client = c.client(BILLING, 'billing') as { transport: ClientTransportLike };
+        let settled = false;
+        let result: unknown;
+        const pending = client.transport
+          .unary({}, controller.signal, stop === 'unbounded abort' ? 0 : 100, undefined, {})
+          .catch((error: unknown) => {
+            settled = true;
+            result = error;
+          });
+        try {
+          for (let n = 0; n < 50; n++) await Promise.resolve();
+          expect(picks).toBe(2);
+          if (stop === 'deadline') await vi.advanceTimersByTimeAsync(100);
+          else controller.abort(new Error('caller stopped'));
+          for (let n = 0; n < 50; n++) await Promise.resolve();
+          expect(settled).toBe(true);
+          expect(result).toBe(refusal);
+          if (late === 'resolve') finish(instance('late', 2));
+          else fail(new Error('late pick failure'));
+          await pending;
+          for (let n = 0; n < 50; n++) await Promise.resolve();
+          expect(sends).toBe(1);
+          expect(discovery.reports).toEqual([['first', 'failure']]);
+          expect(vi.getTimerCount()).toBe(0);
+        } finally {
+          finish(instance('cleanup', 2));
+          await pending;
+          c.close();
+          vi.useRealTimers();
+        }
+      });
+    }
+  }
+  it('preserves the first refusal when retry setup rejects after the budget', async () => {
+    let now = 0;
+    const refusal = marked(false);
+    const discovery = fakeDiscovery([instance('first', 1)]);
+    let picks = 0;
+    discovery.pick = () => {
+      if (++picks === 1) return Promise.resolve(instance('first', 1));
+      now = 101;
+      return Promise.reject(new Error('late resolution failure'));
+    };
+    const { clients: c } = clients(
+      { discovery: () => discovery, clock: () => now },
+      fakeNode(() => Promise.reject(refusal)),
+    );
+    try {
+      await expect(call(c.client(BILLING, 'billing'), undefined, 100)).rejects.toBe(refusal);
+      expect(discovery.reports).toEqual([['first', 'failure']]);
+    } finally {
+      c.close();
+    }
+  });
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, 3e9])(
+    'resends marked Unavailable when the per-call timeout is out of timer range (%s)',
+    async (timeoutMs) => {
+      const discovery = fakeDiscovery([instance('draining', 1), instance('live', 2)]);
+      let attempts = 0;
+      const node = fakeNode(() =>
+        ++attempts === 1 ? Promise.reject(marked(false)) : Promise.resolve('ok'),
+      );
+      const { clients: c } = clients({ discovery: () => discovery }, node);
+      try {
+        expect(await call(c.client(BILLING, 'billing'), undefined, timeoutMs)).toBe('ok');
+        expect(attempts).toBe(2);
+      } finally {
+        c.close();
+      }
+    },
+  );
+  it.each([false, true])(
+    'resends marked Unavailable once on a new pick with the remaining deadline (wire=%s)',
+    async (wire) => {
+      const discovery = fakeDiscovery([instance('draining', 1), instance('live', 2)]);
+      let now = 0;
+      let attempts = 0;
+      const error = marked(wire);
+      const node = fakeNode(() => {
+        if (++attempts === 1) {
+          now = 25.2;
+          return Promise.reject(error);
+        }
+        return Promise.resolve('ok');
+      });
+      const { clients: c } = clients({ discovery: () => discovery, clock: () => now }, node);
+      expect(await call(c.client(BILLING, 'billing'), undefined, 100)).toBe('ok');
+      expect(attempts).toBe(2);
+      expect(
+        node.built.map((built) => [built.options['baseUrl'], built.calls[0]!.timeoutMs]),
+      ).toEqual([
+        ['http://127.0.0.1:1', 100],
+        ['http://127.0.0.1:2', 74],
+      ]);
+      expect(discovery.reports).toEqual([
+        ['draining', 'failure'],
+        ['live', 'success'],
+      ]);
+    },
+  );
+  it.each(['missing', 'other value', 'other code', 'stream'] as const)(
+    'does not resend %s',
+    async (kind) => {
+      const error = kind === 'other code' ? new FakeResourceExhaustedError('busy') : marked(true);
+      if (kind === 'missing') error.metadata.delete(UNPROCESSED_HEADER);
+      else
+        error.metadata.set(
+          UNPROCESSED_HEADER,
+          kind === 'other value' ? 'Shutdown' : UNPROCESSED_SHUTDOWN,
+        );
+      let attempts = 0;
+      const node = fakeNode(() => {
+        attempts++;
+        return Promise.reject(error);
+      });
+      const discovery = fakeDiscovery([instance('a', 1), instance('b', 2)]);
+      const { clients: c } = clients({ discovery: () => discovery }, node);
+      const client = c.client(BILLING, 'billing');
+      await expect(kind === 'stream' ? callStream(client) : call(client)).rejects.toBe(error);
+      expect(attempts).toBe(1);
+      expect(discovery.reports).toHaveLength(1);
+    },
+  );
+  it('surfaces the second marked error without a third send', async () => {
+    const errors = [marked(false), marked(true)];
+    let attempts = 0;
+    const discovery = fakeDiscovery([instance('a', 1), instance('b', 2)]);
+    const { clients: c } = clients(
+      { discovery: () => discovery },
+      fakeNode(() => Promise.reject(errors[attempts++])),
+    );
+    await expect(call(c.client(BILLING, 'billing'))).rejects.toBe(errors[1]);
+    expect(attempts).toBe(2);
+    expect(discovery.reports).toEqual([
+      ['a', 'failure'],
+      ['b', 'failure'],
+    ]);
+  });
+  it('does not resend after the deadline is spent', async () => {
+    let now = 0;
+    let attempts = 0;
+    const error = marked(false);
+    const { clients: c } = clients(
+      { clock: () => now },
+      fakeNode(() => {
+        attempts++;
+        now = 100;
+        return Promise.reject(error);
+      }),
+    );
+    await expect(call(c.client(BILLING, 'http://h:1'), undefined, 100)).rejects.toBe(error);
+    expect(attempts).toBe(1);
+  });
+  it('does not resend when the caller aborts between the refusal and the resend', async () => {
+    const controller = new AbortController();
+    let reads = 0;
+    let attempts = 0;
+    const error = marked(false);
+    const { clients: c } = clients(
+      {
+        clock: () => {
+          if (++reads === 2) controller.abort();
+          return 0;
+        },
+      },
+      fakeNode(() => {
+        attempts++;
+        return Promise.reject(error);
+      }),
+    );
+    const client = c.client(BILLING, 'http://h:1') as { transport: ClientTransportLike };
+    await expect(client.transport.unary({}, controller.signal, 100, undefined, {})).rejects.toBe(
+      error,
+    );
+    expect(attempts).toBe(1);
+  });
+  it('does not send if the caller aborts while the resend is picking an instance', async () => {
+    const controller = new AbortController();
+    const error = marked(true);
+    let attempts = 0;
+    const discovery = fakeDiscovery([instance('a', 1), instance('b', 2)]);
+    const pick = discovery.pick.bind(discovery);
+    let picks = 0;
+    discovery.pick = (name, options) => {
+      if (++picks === 2) controller.abort();
+      return pick(name, options);
+    };
+    const { clients: c } = clients(
+      { discovery: () => discovery },
+      fakeNode(() => {
+        attempts++;
+        return Promise.reject(error);
+      }),
+    );
+    const client = c.client(BILLING, 'billing') as { transport: ClientTransportLike };
+    await expect(client.transport.unary({}, controller.signal, 100, undefined, {})).rejects.toBe(
+      error,
+    );
+    expect(picks).toBe(2);
+    expect(attempts).toBe(1);
+    expect(discovery.reports).toEqual([['a', 'failure']]);
+  });
+});
 
 /** What a fake transport was asked to do, and with which options it was built. */
 interface Built {
@@ -120,6 +380,9 @@ function fakeNode(outcome: () => Promise<unknown> = () => Promise.resolve('ok'))
         }
         abort(): void {
           this.#entry.aborted = true;
+        }
+        request(): Promise<never> {
+          return Promise.reject(new Error('the fake transport never opens a stream'));
         }
         state(): string {
           stateReads.count++;
@@ -359,6 +622,7 @@ describe('GrpcClients', () => {
       protocol: 'connect',
       httpVersion: '2',
       timeoutMs: 5000,
+      interceptors: [],
     });
   });
 
@@ -460,9 +724,14 @@ describe('GrpcClients', () => {
       'http://127.0.0.1:1/grpc',
       'http://127.0.0.1:2/grpc',
     ]);
-    fail = new FakeUnavailableError('refused');
+    fail = Object.assign(new FakeUnavailableError('refused'), {
+      cause: Object.assign(new Error('connect failed'), { code: 'ECONNREFUSED' }),
+    });
     await expect(call(client)).rejects.toBe(fail);
-    fail = new Error('InvalidArgument from the server');
+    fail = Object.assign(new Error('InvalidArgument from the server'), {
+      code: 3,
+      isWireError: true,
+    });
     await expect(callStream(client)).rejects.toBe(fail);
     expect(discovery.reports).toEqual([
       ['a', 'success'],
@@ -485,11 +754,11 @@ describe('GrpcClients', () => {
     const { clients: c, node } = clients({ discovery: () => (present ? discovery : undefined) });
     const client = c.client(BILLING, 'billing');
     await expect(call(client)).rejects.toEqual(
-      new FakeUnavailableError('no instance of "billing" is available'),
+      prefixedUnavailable('no instance of "billing" is available'),
     );
     present = false;
     await expect(call(client)).rejects.toEqual(
-      new FakeUnavailableError('no service discovery to resolve "billing"'),
+      prefixedUnavailable('no service discovery to resolve "billing"'),
     );
     expect(node.built).toHaveLength(0);
   });
@@ -526,6 +795,36 @@ describe('GrpcClients', () => {
       null,
       null,
     ]);
+  });
+
+  it('writes the allowlisted baggage beside the traceparent, never over a caller header', async () => {
+    let baggage: Readonly<Record<string, string>> | undefined = { 'tenant.id': 't-1' };
+    const telemetry = {
+      withSpan: () => Promise.resolve(undefined),
+      activeSpanContext: () => ({
+        traceId: 'a'.repeat(32),
+        spanId: 'b'.repeat(16),
+        traceFlags: '01',
+      }),
+      activeBaggage: () => baggage,
+    } as unknown as ITelemetryService;
+    const { clients: c, node } = clients({ telemetry: () => telemetry });
+    const client = c.client(BILLING, 'http://h:1');
+    await call(client);
+    await call(client, { baggage: 'tenant.id=caller' });
+    // Nothing reported: no baggage header is written.
+    baggage = undefined;
+    await call(client);
+    // An empty record is nothing reported too.
+    baggage = {};
+    await call(client);
+    const headers = node.built[0]!.calls.map((x) => x.header);
+    expect(headers[0]!.get('baggage')).toBe('tenant.id=t-1');
+    expect(headers[0]!.get('traceparent')).toBe(`00-${'a'.repeat(32)}-${'b'.repeat(16)}-01`);
+    // A caller-supplied header of the same name wins.
+    expect(headers[1]!.get('baggage')).toBe('tenant.id=caller');
+    expect(headers[2]!.get('baggage')).toBeNull();
+    expect(headers[3]!.get('baggage')).toBeNull();
   });
 
   /** A gate a test opens by hand. */
@@ -717,10 +1016,13 @@ describe('GrpcClients', () => {
     const pending = call(client);
     c.close();
     release();
-    await expect(pending).rejects.toEqual(new FakeUnavailableError('the gRPC client is closed'));
-    await expect(call(client)).rejects.toEqual(
-      new FakeUnavailableError('the gRPC client is closed'),
-    );
+    // The first rejection comes from `#transportFrom` — closed while
+    // connect-node still loads — and carries the refusal's brand from birth,
+    // like the `#attempt` site the second rejection exercises.
+    const closed: unknown = await pending.catch((e: unknown) => e);
+    expect(closed).toEqual(prefixedUnavailable('the gRPC client is closed'));
+    expect(retryHintOf(closed)).toEqual({ retryable: false });
+    await expect(call(client)).rejects.toEqual(prefixedUnavailable('the gRPC client is closed'));
     expect(node.built).toHaveLength(0);
 
     const { clients: open, node: node2 } = clients();
@@ -738,7 +1040,7 @@ describe('GrpcClients', () => {
     expect(error).toBeInstanceOf(GrpcRuntimeLoadError);
     expect((error as GrpcRuntimeLoadError).specifier).toBe(CONNECT_NODE_SPECIFIER);
     expect((error as Error).message).toBe(
-      'Cannot load Connect runtime module: @connectrpc/connect-node. Run: deno add npm:@connectrpc/connect-node@^2.1.2 · npm i @connectrpc/connect-node · bun add @connectrpc/connect-node',
+      'Cannot load Connect runtime module: @connectrpc/connect-node. Run: deno add npm:@connectrpc/connect-node@^2.2.0 · npm i @connectrpc/connect-node · bun add @connectrpc/connect-node',
     );
   });
 });
@@ -830,6 +1132,41 @@ function connectNodeReading(
 }
 
 describe('refused streams (REFUSED_STREAM)', () => {
+  it('resends an undersized header-limit refusal once and preserves size and limit if both picks refuse', async () => {
+    const real = await loadConnectModule();
+    for (const succeeds of [true, false]) {
+      const discovery = fakeDiscovery([instance('a', 1), instance('b', 2)]);
+      const local = new PeerHeaderListLimitError(8192, 1024);
+      const wrapped = ConnectError.from(local, Code.Internal);
+      expect(wrapped.cause).toBe(local);
+      let attempts = 0;
+      const node = fakeNode(() => {
+        attempts++;
+        return succeeds && attempts === 2 ? Promise.resolve('ok') : Promise.reject(wrapped);
+      });
+      const { clients: c } = clients(
+        {
+          discovery: () => discovery,
+          runtime: { ...createFakeConnectRuntime(), unavailable: real.unavailable },
+        },
+        node,
+      );
+      const result: unknown = await call(c.client(BILLING, 'billing')).catch((e: unknown) => e);
+      expect(attempts).toBe(2);
+      expect(discovery.reports).toEqual([
+        ['a', 'failure'],
+        ['b', succeeds ? 'success' : 'failure'],
+      ]);
+      if (succeeds) expect(result).toBe('ok');
+      else {
+        expect(result).toBeInstanceOf(ConnectError);
+        expect((result as ConnectError).code).toBe(Code.Unavailable);
+        expect((result as ConnectError).rawMessage).toBe(local.message);
+        expect((result as Error).cause).toBe(wrapped);
+      }
+    }
+  });
+
   it.each([
     ['Node stream error in the cause chain', nodeRefusal(), true],
     ["connect-node's reset-code reading", connectNodeReading(), true],
@@ -905,7 +1242,7 @@ describe('refused streams (REFUSED_STREAM)', () => {
     const { clients: c } = clients({ discovery: () => discovery }, node);
     const error = (await call(c.client(BILLING, 'billing')).catch((e: unknown) => e)) as Error;
     expect(error).toBeInstanceOf(FakeUnavailableError);
-    expect(error.message).toBe('"billing" refused the call before processing it');
+    expect(error.message).toBe('[unavailable] "billing" refused the call before processing it');
 
     // A URL target is named by its origin, never its path.
     const { clients: d } = clients(
@@ -915,11 +1252,76 @@ describe('refused streams (REFUSED_STREAM)', () => {
     const named = (await call(d.client(BILLING, 'http://h:1/secret-path')).catch(
       (e: unknown) => e,
     )) as Error;
-    expect(named.message).toBe('"http://h:1" refused the call before processing it');
+    expect(named.message).toBe('[unavailable] "http://h:1" refused the call before processing it');
     expect(discovery.reports).toEqual([
       ['a', 'failure'],
       ['a', 'failure'],
     ]);
+  });
+
+  it('neither reports nor resends a call the server reset with ENHANCE_YOUR_CALM, and names it', async () => {
+    const calm = Object.assign(
+      new Error('Stream closed with error code NGHTTP2_ENHANCE_YOUR_CALM'),
+      {
+        code: 'ERR_HTTP2_STREAM_ERROR',
+      },
+    );
+    for (const shape of [calm, new Error('[internal] reset', { cause: calm })]) {
+      const discovery = fakeDiscovery([instance('a', 1), instance('b', 2)]);
+      let attempts = 0;
+      const node = fakeNode(() => {
+        attempts++;
+        return Promise.reject(shape);
+      });
+      const { clients: c } = clients({ discovery: () => discovery }, node);
+      const error = (await call(c.client(BILLING, 'billing')).catch((e: unknown) => e)) as Error & {
+        cause?: unknown;
+      };
+      expect(attempts).toBe(1);
+      expect(discovery.reports).toEqual([]);
+      expect(error).toBeInstanceOf(FakeResourceExhaustedError);
+      expect(error.cause).toBeInstanceOf(GrpcExcessiveLoadError);
+      expect(error.message).toBe((error.cause as Error).message);
+      expect((error.cause as Error & { cause?: unknown }).cause).toBe(shape);
+      expect(isRefusedStream(error)).toBe(false);
+    }
+  });
+
+  it('a wire error copying the ENHANCE_YOUR_CALM text follows the normal outcome rule', async () => {
+    const discovery = fakeDiscovery([instance('a', 1)]);
+    const copied = Object.assign(
+      new Error('Stream closed with error code NGHTTP2_ENHANCE_YOUR_CALM'),
+      {
+        code: 'ERR_HTTP2_STREAM_ERROR',
+        isWireError: true,
+      },
+    );
+    const node = fakeNode(() => Promise.reject(copied));
+    const { clients: c } = clients({ discovery: () => discovery }, node);
+    expect(await call(c.client(BILLING, 'billing')).catch((e: unknown) => e)).toBe(copied);
+    expect(discovery.reports).toEqual([['a', 'failure']]);
+  });
+
+  it('a caller abort during an ENHANCE_YOUR_CALM reset rethrows the original error', async () => {
+    const discovery = fakeDiscovery([instance('a', 1)]);
+    const calm = Object.assign(
+      new Error('Stream closed with error code NGHTTP2_ENHANCE_YOUR_CALM'),
+      {
+        code: 'ERR_HTTP2_STREAM_ERROR',
+      },
+    );
+    const abort = new AbortController();
+    const node = fakeNode(() => {
+      abort.abort();
+      return Promise.reject(calm);
+    });
+    const { clients: c } = clients({ discovery: () => discovery }, node);
+    const { transport } = c.client(BILLING, 'billing') as { transport: ClientTransportLike };
+    const error = await transport
+      .unary({}, abort.signal, undefined, undefined, {})
+      .catch((e: unknown) => e);
+    expect(error).toBe(calm);
+    expect(discovery.reports).toEqual([]);
   });
 
   it("keeps connect-node's own Unavailable reading as is, and fails the retry with a different error as that error", async () => {
@@ -962,7 +1364,7 @@ describe('review fixes (M139b)', () => {
     const discovery = { pick: () => Promise.reject(backend) } as unknown as IServiceDiscovery;
     const { clients: c, node } = clients({ discovery: () => discovery });
     const error = (await call(c.client(BILLING, 'billing')).catch((e: unknown) => e)) as Error;
-    expect(error).toEqual(new FakeUnavailableError('could not resolve "billing"'));
+    expect(error).toEqual(prefixedUnavailable('could not resolve "billing"'));
     expect(node.built).toHaveLength(0);
   });
 
@@ -1047,6 +1449,410 @@ describe('review fixes (M139b)', () => {
       const { clients: h } = clients({ clock: () => now }, noDeadline);
       expect(await call(h.client(BILLING, 'http://h:1'), undefined, none)).toBe('ok');
       expect(noDeadline.built[0]!.calls.map((x) => x.timeoutMs)).toEqual([none, none]);
+    }
+  });
+});
+
+it('reports unary deadline failure, omits caller abort, and reports streaming success only at headers', async () => {
+  const discovery = fakeDiscovery([instance('a', 8080)]);
+  let error: unknown = Object.assign(new Error('deadline'), { code: 4 });
+  const node = fakeNode(() => Promise.reject(error));
+  const { clients: clientSet } = clients({ discovery: () => discovery }, node);
+  const client = clientSet.client(BILLING, 'billing');
+  await expect(call(client)).rejects.toBe(error);
+  expect(discovery.reports).toEqual([['a', 'failure']]);
+  discovery.reports.length = 0;
+  const abort = new AbortController();
+  abort.abort();
+  const transport = (client as { transport: ClientTransportLike }).transport;
+  error = Object.assign(new Error('canceled'), { code: 1 });
+  await expect(transport.unary({}, abort.signal, undefined, undefined, {})).rejects.toBe(error);
+  expect(discovery.reports).toEqual([]);
+  clientSet.close();
+  const streaming = clients(
+    { discovery: () => discovery },
+    fakeNode(() =>
+      Promise.resolve({
+        message: {
+          [Symbol.asyncIterator]: () => ({
+            next: () => Promise.reject(new Error('late deadline')),
+          }),
+        },
+      }),
+    ),
+  );
+  const result = (await callStream(streaming.clients.client(BILLING, 'billing'))) as {
+    message: AsyncIterable<unknown>;
+  };
+  await expect(result.message[Symbol.asyncIterator]().next()).rejects.toThrow('late deadline');
+  expect(discovery.reports).toEqual([['a', 'success']]);
+  streaming.clients.close();
+});
+
+it('does not resend an unmarked drain 503', async () => {
+  let calls = 0;
+  const discovery = fakeDiscovery([instance('a', 8080), instance('b', 8081)]);
+  const error = Object.assign(new FakeUnavailableError('HTTP 503'), {
+    metadata: new Headers({ 'content-type': 'text/plain' }),
+  });
+  const { clients: clientSet } = clients(
+    { discovery: () => discovery },
+    fakeNode(() => {
+      calls++;
+      return Promise.reject(error);
+    }),
+  );
+  await expect(call(clientSet.client(BILLING, 'billing'))).rejects.toBe(error);
+  expect(calls).toBe(1);
+  expect(discovery.reports).toEqual([['a', 'failure']]);
+  clientSet.close();
+});
+
+it('neither reports nor retries a caller-aborted refused stream', async () => {
+  const discovery = fakeDiscovery([instance('a', 8080), instance('b', 8081)]);
+  const abort = new AbortController();
+  const refused = Object.assign(new Error('NGHTTP2_REFUSED_STREAM'), {
+    code: 'ERR_HTTP2_STREAM_ERROR',
+  });
+  let calls = 0;
+  const { clients: clientSet } = clients(
+    { discovery: () => discovery },
+    fakeNode(() => {
+      calls++;
+      abort.abort();
+      return Promise.reject(refused);
+    }),
+  );
+  const client = clientSet.client(BILLING, 'billing') as { transport: ClientTransportLike };
+  await expect(client.transport.unary({}, abort.signal, undefined, undefined, {})).rejects.toBe(
+    refused,
+  );
+  expect(calls).toBe(1);
+  expect(discovery.reports).toEqual([]);
+  clientSet.close();
+});
+
+it('refuses an invalid caller header before picking or reporting an instance', async () => {
+  const discovery = fakeDiscovery([instance('a', 8080), instance('b', 8081)]);
+  let picks = 0;
+  const pick = discovery.pick.bind(discovery);
+  discovery.pick = (...args: Parameters<typeof pick>) => {
+    picks++;
+    return pick(...args);
+  };
+  let calls = 0;
+  const { clients: clientSet } = clients(
+    { discovery: () => discovery },
+    fakeNode(() => {
+      calls++;
+      return Promise.resolve({});
+    }),
+  );
+  const client = clientSet.client(BILLING, 'billing') as { transport: ClientTransportLike };
+  for (const header of [{ 'x a': '1' }, { 'x-a': 'a\nb' }, { 'x-a': 'é€' }]) {
+    await expect(
+      client.transport.unary({}, undefined, undefined, header, {}),
+    ).rejects.toBeInstanceOf(TypeError);
+    await expect(
+      client.transport.stream({}, undefined, undefined, header, (async function* () {})()),
+    ).rejects.toBeInstanceOf(TypeError);
+  }
+  expect(picks).toBe(0);
+  expect(calls).toBe(0);
+  expect(discovery.reports).toEqual([]);
+  // A valid header, given as a plain object, still reaches the transport.
+  await client.transport.unary({}, undefined, undefined, { 'x-a': 'ok' }, {});
+  expect(calls).toBe(1);
+  clientSet.close();
+});
+
+it('does not send or report a resend whose pick consumed the remaining deadline', async () => {
+  const discovery = fakeDiscovery([instance('first', 1), instance('second', 2)]);
+  let picks = 0;
+  let now = 0;
+  let sent = 0;
+  const pick = discovery.pick.bind(discovery);
+  discovery.pick = async (name) => {
+    const found = await pick(name);
+    if (++picks === 2) now = 101;
+    return found;
+  };
+  const refusal = Object.assign(new Error('NGHTTP2_REFUSED_STREAM'), {
+    code: 'ERR_HTTP2_STREAM_ERROR',
+  });
+  const node = fakeNode(() => {
+    sent++;
+    return Promise.reject(refusal);
+  });
+  const { clients: c } = clients({ discovery: () => discovery, clock: () => now }, node);
+  await expect(call(c.client(BILLING, 'billing'), undefined, 100)).rejects.toThrow(
+    'refused the call',
+  );
+  expect(picks).toBe(2);
+  expect(sent).toBe(1);
+  expect(discovery.reports).toEqual([['first', 'failure']]);
+});
+
+describe('retry-hint marking on the delegate transport', () => {
+  // A URL target: no discovery is consulted, so the transport's own rejection
+  // is the answer the marking sees.
+  const target = 'http://127.0.0.1:1';
+
+  it('marks a rejected wire Connect error and rethrows the SAME object', async () => {
+    // A wire error is the server's own answer: the code table decides. The
+    // fake runtime reports `isWireError` from the error's own property, the
+    // way the real adapter reports Connect's flag.
+    const refusal = Object.assign(new FakeUnavailableError('down'), { isWireError: true });
+    const { clients: c } = clients(
+      {},
+      fakeNode(() => Promise.reject(refusal)),
+    );
+    try {
+      const rejection: unknown = await call(c.client(BILLING, target)).catch((e: unknown) => e);
+      expect(rejection).toBe(refusal);
+      expect(retryHintOf(rejection)).toEqual({ retryable: true });
+    } finally {
+      c.close();
+    }
+  });
+
+  it('marks a rejected wire stream error the same way', async () => {
+    const refusal = Object.assign(new FakeResourceExhaustedError('calm'), { isWireError: true });
+    const { clients: c } = clients(
+      {},
+      fakeNode(() => Promise.reject(refusal)),
+    );
+    try {
+      const rejection: unknown = await callStream(c.client(BILLING, target)).catch(
+        (e: unknown) => e,
+      );
+      expect(rejection).toBe(refusal);
+      expect(retryHintOf(rejection)).toEqual({ retryable: true });
+    } finally {
+      c.close();
+    }
+  });
+
+  it('leaves a non-Connect rejection unmarked', async () => {
+    const plain = new Error('reset');
+    const { clients: c } = clients(
+      {},
+      fakeNode(() => Promise.reject(plain)),
+    );
+    try {
+      const rejection: unknown = await call(c.client(BILLING, target)).catch((e: unknown) => e);
+      expect(rejection).toBe(plain);
+      expect(retryHintOf(rejection)).toBeUndefined();
+    } finally {
+      c.close();
+    }
+  });
+
+  it('leaves a non-wire Aborted (a transport reset) unmarked', async () => {
+    // connect-node reports a connection the server dropped mid-call as a
+    // Connect `Aborted` — a CODE, but not a server answer. The code table is
+    // about answers, so a transport fault keeps the answer an unmarked error
+    // always got: the retry may repeat it.
+    const reset = new FakeAbortedError('[aborted] read ECONNRESET');
+    const { clients: c } = clients(
+      {},
+      fakeNode(() => Promise.reject(reset)),
+    );
+    try {
+      const rejection: unknown = await call(c.client(BILLING, target)).catch((e: unknown) => e);
+      expect(rejection).toBe(reset);
+      expect(retryHintOf(rejection)).toBeUndefined();
+    } finally {
+      c.close();
+    }
+  });
+
+  it("marks a wire Aborted (the server's own answer) false", async () => {
+    // The SAME code from the wire is an answer: the table refuses it.
+    const answer = Object.assign(new FakeAbortedError('the handler stopped'), {
+      isWireError: true,
+    });
+    const { clients: c } = clients(
+      {},
+      fakeNode(() => Promise.reject(answer)),
+    );
+    try {
+      const rejection: unknown = await call(c.client(BILLING, target)).catch((e: unknown) => e);
+      expect(rejection).toBe(answer);
+      expect(retryHintOf(rejection)).toEqual({ retryable: false });
+    } finally {
+      c.close();
+    }
+  });
+
+  it('keeps a hint its thrower already set', async () => {
+    // An error already carrying a hint keeps it: the code that threw it
+    // decided, and this client — which only observed the rejection — is not
+    // that code. Branding it again from the code would invert the decision.
+    const answer = Object.assign(
+      withRetryHint(new FakeAbortedError('quota'), { retryable: true }),
+      { isWireError: true },
+    );
+    const { clients: c } = clients(
+      {},
+      fakeNode(() => Promise.reject(answer)),
+    );
+    try {
+      const rejection: unknown = await call(c.client(BILLING, target)).catch((e: unknown) => e);
+      expect(rejection).toBe(answer);
+      expect(retryHintOf(rejection)).toEqual({ retryable: true });
+    } finally {
+      c.close();
+    }
+  });
+
+  it('rethrows a frozen Connect error unmarked and unchanged', async () => {
+    // Marking must never replace or lose the call's own error: branding a
+    // frozen error throws TypeError inside the marking, and the original is
+    // rethrown exactly as it arrived — same object, no marker.
+    const frozen = Object.freeze(new FakeUnavailableError('down'));
+    const { clients: c } = clients(
+      {},
+      fakeNode(() => Promise.reject(frozen)),
+    );
+    try {
+      const rejection: unknown = await call(c.client(BILLING, target)).catch((e: unknown) => e);
+      expect(rejection).toBe(frozen);
+      expect(retryHintOf(rejection)).toBeUndefined();
+    } finally {
+      c.close();
+    }
+  });
+
+  it("marks the closed client's refusal final (retryable: false)", async () => {
+    // `close()` is final: the sessions are gone, so a wrapped call must not
+    // keep backing off against a client that can never succeed again.
+    const { clients: c } = clients({});
+    const client = c.client(BILLING, target);
+    c.close();
+    const rejection: unknown = await call(client).catch((e: unknown) => e);
+    expect(rejection).toBeInstanceOf(FakeUnavailableError);
+    expect(retryHintOf(rejection)).toEqual({ retryable: false });
+  });
+
+  it("marks the closed client's refusal final through the REAL Connect adapter", async () => {
+    // A real `unavailable()` builds a `ConnectError` whose message carries the
+    // code (`[unavailable] …`), so a brand recognised from the message after
+    // the fact would never fire: the brand must sit on the error where it is
+    // thrown, and the fake world's client pair drives the call.
+    const real = await loadConnectModule();
+    const { clients: c } = clients({
+      runtime: {
+        ...real,
+        createClient: (service: unknown, transport: ClientTransportLike) => ({
+          service,
+          transport,
+        }),
+      },
+    });
+    const client = c.client(BILLING, target);
+    c.close();
+    const rejection: unknown = await call(client).catch((e: unknown) => e);
+    expect(rejection).toBeInstanceOf(ConnectError);
+    expect((rejection as ConnectError).rawMessage).toBe('the gRPC client is closed');
+    expect(retryHintOf(rejection)).toEqual({ retryable: false });
+  });
+
+  it('leaves a wire answer unmarked when the caller has aborted', async () => {
+    // The abort guard is what leaves this error unmarked: a wire `NotFound` is
+    // exactly what the code table brands `retryable: false`, but the caller
+    // stopped the call, and nothing in the marking decides a repeat.
+    const controller = new AbortController();
+    controller.abort();
+    const answer = Object.assign(new FakeNotFoundError('no such order'), { isWireError: true });
+    const { clients: c } = clients(
+      {},
+      fakeNode(() => Promise.reject(answer)),
+    );
+    try {
+      const rejection: unknown = await (
+        c.client(BILLING, target) as {
+          transport: ClientTransportLike;
+        }
+      ).transport
+        .unary({}, controller.signal, undefined, undefined, {})
+        .catch((e: unknown) => e);
+      expect(rejection).toBe(answer);
+      expect(retryHintOf(rejection)).toBeUndefined();
+    } finally {
+      c.close();
+    }
+  });
+
+  it('marks the excessive-load refusal final (retryable: false)', async () => {
+    // A stream reset with ENHANCE_YOUR_CALM: the client's behaviour looked
+    // excessive, the call was not resent, and repeating it would repeat the
+    // excess. The client wraps the reset in `ResourceExhausted` with the
+    // `GrpcExcessiveLoadError` as cause — the rejection is that wrap.
+    const calm = Object.assign(
+      new Error('http/2 stream closed with error code ENHANCE_YOUR_CALM (0xb)'),
+      {
+        rawMessage: 'http/2 stream closed with error code ENHANCE_YOUR_CALM (0xb)',
+        metadata: new Headers(),
+      },
+    );
+    const { clients: c } = clients(
+      {},
+      fakeNode(() => Promise.reject(calm)),
+    );
+    try {
+      const rejection: unknown = await call(c.client(BILLING, target)).catch((e: unknown) => e);
+      expect(rejection).toBeInstanceOf(FakeResourceExhaustedError);
+      expect(retryHintOf(rejection)).toEqual({ retryable: false });
+    } finally {
+      c.close();
+    }
+  });
+
+  it('marks a pre-send caller fault final (retryable: false)', async () => {
+    // The send-side refusals `callOutcome` exempts from instance reporting:
+    // the input is the caller's to shrink, so no other attempt helps.
+    const rows: ReadonlyArray<readonly [string, Error]> = [
+      [
+        'an input over writeMaxBytes',
+        Object.assign(
+          new FakeResourceExhaustedError(
+            'message size 1048576 is larger than configured writeMaxBytes 65536',
+          ),
+          { rawMessage: 'message size 1048576 is larger than configured writeMaxBytes 65536' },
+        ),
+      ],
+      [
+        'a binary serialization failure',
+        Object.assign(new FakeInternalError('serialize binary: field "message": not a string'), {
+          rawMessage: 'serialize binary: field "message": not a string',
+        }),
+      ],
+      [
+        'a connection-specific request header',
+        Object.assign(new FakeInternalError('Invalid HTTP/2 connection header received'), {
+          cause: { code: 'ERR_HTTP2_INVALID_CONNECTION_HEADERS' },
+        }),
+      ],
+      [
+        'a refused header list over the client threshold',
+        Object.assign(new FakeInternalError('the stream was refused before sending'), {
+          cause: new GrpcHeaderListTooLargeError(70000, 65536, 'unadvertised-refusal'),
+        }),
+      ],
+    ];
+    for (const [label, refusal] of rows) {
+      const { clients: c } = clients(
+        {},
+        fakeNode(() => Promise.reject(refusal)),
+      );
+      try {
+        const rejection: unknown = await call(c.client(BILLING, target)).catch((e: unknown) => e);
+        expect(rejection, label).toBe(refusal);
+        expect(retryHintOf(rejection), label).toEqual({ retryable: false });
+      } finally {
+        c.close();
+      }
     }
   });
 });

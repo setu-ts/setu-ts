@@ -6,6 +6,7 @@
  */
 
 import type { FlagContext, ILogger } from '@setu-ts/common';
+import { withDeadline } from '@setu-ts/common';
 import type {
   FlagProvider,
   FlagProviderStatus,
@@ -18,47 +19,177 @@ import type {
 } from './launchdarkly-module.ts';
 import { adaptLaunchDarklyModule, loadLaunchDarklyModule } from './launchdarkly-module.ts';
 
-/** Cache key used for a context carrying no `userId`. */
+/** The key LaunchDarkly evaluates for a context carrying no `userId`. */
 const ANONYMOUS_KEY = '__anonymous__';
+
+/**
+ * The attribute names LaunchDarkly reads as SDK-reserved context fields. A
+ * caller attribute of one of these names is dropped — the base fields are
+ * written after the attributes so they always win — because `_meta` is read
+ * by the SDK as an object of private and redacted attribute lists (a primitive
+ * there breaks the event filter), and a caller attribute must not steer those
+ * lists or the user key LaunchDarkly evaluates and the snapshot is cached for.
+ */
+const RESERVED_CONTEXT_ATTRIBUTES: ReadonlySet<string> = new Set([
+  'key',
+  'kind',
+  'anonymous',
+  '_meta',
+]);
 
 /** Default wait budget, in seconds, for the client's initial connection. */
 const DEFAULT_INIT_TIMEOUT_SECONDS = 5;
+
+/** The largest `initTimeoutSeconds` whose milliseconds fit the runtime timer range. */
+const MAX_INIT_TIMEOUT_SECONDS = 2_147_483;
+
+/** The most distinct unsupported attribute names warned about before one summary warning. */
+const MAX_UNSUPPORTED_WARNINGS = 100;
+
+/**
+ * The output of {@linkcode buildContext}: the SDK context, its cache key, the
+ * reserved names dropped, and the unsupported value names dropped.
+ */
+interface BuiltContext {
+  readonly ldContext: LaunchDarklyContext;
+  readonly cacheKey: string;
+  readonly dropped: string[];
+  readonly unsupported: string[];
+}
+
+/**
+ * Splits a context's attributes into what may be carried through and what must
+ * be dropped.
+ *
+ * `Object.entries` is read once, so the returned `kept` list is the single
+ * source of truth for both the SDK context and the cache key. Reserved names
+ * are dropped: the base fields written after the attributes are the only kind,
+ * key and anonymous pair this provider sends, and `_meta` is an SDK-private
+ * structure, not a targeting attribute. An attribute whose value is not a
+ * string, number or boolean is dropped as unsupported: `FlagContext` allows
+ * only those (LaunchDarkly itself accepts JSON values, but this provider's
+ * cache key writes each value as text, so two different arrays or objects
+ * could collapse into one key — M143v security audit F1).
+ *
+ * @param attributes - The `FlagContext` targeting attributes
+ * @returns The retained `[name, value]` pairs (in insertion order), the reserved
+ * names dropped, and the names dropped for holding an unsupported value
+ */
+function filterAttributes(attributes: FlagContext['attributes']): {
+  kept: Array<[string, string | number | boolean]>;
+  dropped: string[];
+  unsupported: string[];
+} {
+  const kept: Array<[string, string | number | boolean]> = [];
+  const dropped: string[] = [];
+  const unsupported: string[] = [];
+  for (const [name, value] of Object.entries(attributes ?? {})) {
+    if (RESERVED_CONTEXT_ATTRIBUTES.has(name)) {
+      dropped.push(name);
+    } else if (
+      typeof value !== 'string' &&
+      typeof value !== 'number' &&
+      typeof value !== 'boolean'
+    ) {
+      unsupported.push(name);
+    } else {
+      kept.push([name, value]);
+    }
+  }
+  return { kept, dropped, unsupported };
+}
+
+/**
+ * Builds both halves of a framework context: the SDK evaluation context and
+ * the cache key that identifies it.
+ *
+ * The kept attribute list is read once and used for both, so the context that
+ * is sent and the key the snapshot is cached under can never disagree. The
+ * base fields (`kind`, `key`, `anonymous`) are written AFTER the attributes,
+ * so they always win — reserved names never reach the SDK context either. An
+ * empty `userId` or `tenantId` counts as absent (the SDK refuses an empty key,
+ * and an invalid multi-context would fail the whole evaluation onto the
+ * fallback). The user and tenant are `null` in the cache key when absent,
+ * and the attribute triples carry a `typeof` tag — plain `JSON.stringify`
+ * writes `NaN`, `Infinity` and `-Infinity` as `null`, which would collapse
+ * three distinct values into one key. An attribute whose value is not a
+ * string, number or boolean is dropped as unsupported and reported by name, so
+ * neither the SDK context nor the cache key carries it.
+ *
+ * @param context - The framework targeting context
+ * @returns The SDK context, its cache key, the reserved names dropped, and the
+ * names dropped for holding an unsupported value
+ */
+function buildContext(context?: FlagContext): BuiltContext {
+  const userId = context?.userId === '' ? undefined : context?.userId;
+  const tenantId = context?.tenantId === '' ? undefined : context?.tenantId;
+  const { kept, dropped, unsupported } = filterAttributes(context?.attributes);
+
+  const user = userId ?? null;
+  const tenant = tenantId ?? null;
+  const triples = kept
+    .map(([name, value]) => [name, typeof value, String(value)] as const)
+    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const cacheKey = JSON.stringify([user, tenant, triples]);
+
+  // `Object.fromEntries` defines own properties, so an attribute named
+  // `__proto__` is kept rather than swallowed by the inherited setter.
+  const attributes: Record<string, string | number | boolean> = Object.fromEntries(kept);
+
+  let ldContext: LaunchDarklyContext;
+  if (tenantId !== undefined) {
+    // The tenant is a context of its own: LaunchDarkly targets an organisation
+    // through its own kind with its own key, so rules can address it directly.
+    ldContext = {
+      kind: 'multi',
+      user: {
+        ...attributes,
+        key: userId ?? ANONYMOUS_KEY,
+        ...(userId === undefined ? { anonymous: true } : {}),
+      },
+      tenant: { key: tenantId },
+    };
+  } else {
+    ldContext = {
+      ...attributes,
+      kind: 'user',
+      key: userId ?? ANONYMOUS_KEY,
+      ...(userId === undefined ? { anonymous: true } : {}),
+    };
+  }
+
+  return { ldContext, cacheKey, dropped, unsupported };
+}
 
 /**
  * Builds the LaunchDarkly evaluation context for a framework
  * {@linkcode FlagContext}.
  *
  * Exported for direct unit testing: it is the one place a framework context is
- * translated to the SDK's shape, and its anonymous fallback is what keeps a
- * context-less `isEnabled('flag')` evaluable.
+ * translated to the SDK's shape. Reserved names (`key`, `kind`, `anonymous`,
+ * `_meta`) are dropped and the base fields are written after the attributes —
+ * this function has no logger, so the drop is silent. The anonymous fallback
+ * is what keeps a context-less `isEnabled('flag')` evaluable.
  *
  * @param context - The framework targeting context
  * @returns The SDK context
  * @since 0.2.0
  */
 export function toLaunchDarklyContext(context?: FlagContext): LaunchDarklyContext {
-  const key = context?.userId ?? ANONYMOUS_KEY;
-  const base: LaunchDarklyContext =
-    context?.userId === undefined ? { kind: 'user', key, anonymous: true } : { kind: 'user', key };
-  const attributes = context?.attributes;
-  if (attributes === undefined) {
-    return base;
-  }
-  // Targeting attributes are carried through so LaunchDarkly's own rules can
-  // read them — the built-in evaluator ignores them, but this provider does not.
-  return { ...base, ...attributes };
+  return buildContext(context).ldContext;
 }
 
 /**
- * Derives the cache key for a context. Only `userId` participates: LaunchDarkly
- * re-evaluates the whole snapshot per context key, and keying on attributes too
- * would make the cache unbounded for callers that vary them per request.
+ * The identity the refill-failure warning carries: the user id (or the
+ * anonymous key), never the composite cache key, so tenant and attribute
+ * values do not reach the log.
  *
- * @param context - The framework targeting context
- * @returns The cache key
+ * @param context - The originating framework context
+ * @returns The user id, or the anonymous key when the context has no `userId`
  */
-function cacheKeyFor(context?: FlagContext): string {
-  return context?.userId ?? ANONYMOUS_KEY;
+function failureContextKey(context: FlagContext | undefined): string {
+  const userId = context?.userId;
+  return userId === undefined || userId === '' ? ANONYMOUS_KEY : userId;
 }
 
 /**
@@ -72,13 +203,18 @@ function cacheKeyFor(context?: FlagContext): string {
  * `LDFlagsState.getFlagValue`.
  *
  * - {@linkcode LaunchDarklyProvider.isEnabled} answers from a per-context
- *   snapshot cache. On a **cache miss** — the first evaluation for a given
- *   `userId` — it returns the configured `fallbackValue` and schedules a
- *   background refill, so every subsequent call for that user is answered from
- *   real LaunchDarkly state. `start()` prewarms the anonymous context, and an
- *   SDK `update` event drops the whole cache.
- * - {@linkcode LaunchDarklyProvider.isEnabledAsync} has no such caveat: it
- *   awaits `boolVariation` directly and is always correct.
+ *   snapshot cache. The cache key is the whole context — the user, the
+ *   tenant and the kept attributes — so one tenant's (or one attribute set's)
+ *   snapshot is never served to another. On a **cache miss** — the first
+ *   evaluation for a given context — it returns the configured `fallbackValue`
+ *   and schedules a background refill, so every subsequent call for that
+ *   context is answered from real LaunchDarkly state. `start()` prewarms the
+ *   anonymous context, and an SDK `update` event drops the whole cache and
+ *   bumps the epoch so a refill still in flight writes nothing.
+ * - {@linkcode LaunchDarklyProvider.isEnabledAsync} has no cold-context
+ *   caveat: it awaits `boolVariation` directly and is always correct. It also
+ *   schedules a background refill for a context that has no snapshot, so a
+ *   later synchronous read is answered from real state.
  *
  * Choose the async method wherever a wrong answer on a cold context would
  * matter.
@@ -100,31 +236,133 @@ export class LaunchDarklyProvider implements FlagProvider {
   readonly #fallbackValue: boolean;
   readonly #maxCachedContexts: number;
 
-  /** Per-context snapshots, keyed by `userId` (or the anonymous key). */
+  /** Per-context snapshots, keyed by the context's cache key. */
   readonly #snapshots = new Map<string, ILaunchDarklyFlagsState>();
   /** Context keys with a refill already in flight, so misses do not stampede. */
   readonly #refilling = new Set<string>();
+  /**
+   * Reserved attribute names already logged, so the drop warning fires once
+   * per name per provider rather than once per evaluation.
+   */
+  readonly #reservedWarned = new Set<string>();
+  /**
+   * Names of attributes dropped for holding an unsupported value, already
+   * logged, so that warning fires once per name per provider rather than once
+   * per evaluation. Bounded at `MAX_UNSUPPORTED_WARNINGS` distinct names.
+   */
+  readonly #unsupportedWarned = new Set<string>();
+  /** Set once the unsupported-name cap has logged its one summary warning. */
+  #unsupportedWarningsCapped = false;
 
   #client: ILaunchDarklyClient | undefined;
   #started = false;
+  /** The boot wait, in seconds, checked at construction. */
+  readonly #initTimeoutSeconds: number;
   /** Set when `start()` could not reach LaunchDarkly; surfaced by `status()`. */
   #startError: string | undefined;
+  #snapshotError: string | undefined;
+  /**
+   * Bumped by `stop()`, so a refill still in flight from an earlier start
+   * writes nothing into a later one (an injected client can be reused, so the
+   * client itself cannot tell the lifecycles apart).
+   */
+  #generation = 0;
+  /**
+   * Bumped by `update`, so a refill that started under an earlier epoch writes
+   * nothing — a kill switch flipped mid-refill cannot be overwritten by the
+   * pre-update snapshot.
+   */
+  #updateEpoch = 0;
 
   /**
    * @param config - The provider configuration
    * @param logger - Optional logger for background-refill failures
    * @param maxCachedContexts - Positive integer snapshot limit, default 10,000;
-   * least recently used contexts are evicted
-   * @throws {RangeError} When maxCachedContexts is not a positive integer
+   * least recently used contexts are evicted, and it also caps background
+   * refills in flight
+   * @throws {RangeError} When maxCachedContexts is not a positive integer, or
+   * `initTimeoutSeconds` is not a finite number in `(0, 2147483]`
    */
   constructor(config: LaunchDarklyProviderConfig, logger?: ILogger, maxCachedContexts = 10_000) {
     if (!Number.isInteger(maxCachedContexts) || maxCachedContexts <= 0) {
       throw new RangeError('feature-flags: maxCachedContexts must be a positive integer');
     }
+    const initTimeoutSeconds = config.initTimeoutSeconds ?? DEFAULT_INIT_TIMEOUT_SECONDS;
+    // No zero: LaunchDarkly reads `timeout: 0` as "do not wait" and the
+    // deadline below reads 0 as "unbounded", which mean opposite things.
+    if (
+      !Number.isFinite(initTimeoutSeconds) ||
+      initTimeoutSeconds <= 0 ||
+      initTimeoutSeconds > MAX_INIT_TIMEOUT_SECONDS
+    ) {
+      throw new RangeError(
+        `feature-flags: initTimeoutSeconds must be a finite number above 0 and at most ${MAX_INIT_TIMEOUT_SECONDS}`,
+      );
+    }
+    this.#initTimeoutSeconds = initTimeoutSeconds;
     this.#config = config;
     this.#logger = logger;
     this.#fallbackValue = config.fallbackValue ?? false;
     this.#maxCachedContexts = maxCachedContexts;
+  }
+
+  /**
+   * Logs a warning, best-effort: a throwing logger must not make the
+   * synchronous `isEnabled` throw, fail `start()`, or leave a background
+   * refill's promise rejected with no handler (M143v review).
+   *
+   * @param message - The log message
+   * @param metadata - Structured fields
+   */
+  #warn(message: string, metadata: Record<string, unknown>): void {
+    try {
+      this.#logger?.warn(message, metadata);
+    } catch {
+      // Logging is best-effort here; the evaluation goes on.
+    }
+  }
+
+  /**
+   * Logs each reserved name dropped since the last evaluation, once per name
+   * per provider, naming the attribute but never its value.
+   *
+   * @param dropped - The reserved attribute names this evaluation dropped
+   */
+  #logDroppedAttributes(dropped: readonly string[]): void {
+    for (const name of dropped) {
+      if (this.#reservedWarned.has(name)) continue;
+      this.#reservedWarned.add(name);
+      this.#warn('launchdarkly: dropped a reserved context attribute', { attribute: name });
+    }
+  }
+
+  /**
+   * Logs each name dropped for holding an unsupported value since the last
+   * evaluation, once per name per provider, naming the attribute but never its
+   * value. The set is capped at `MAX_UNSUPPORTED_WARNINGS` distinct names;
+   * after that one summary warning fires per provider and no name is added.
+   *
+   * @param unsupported - The unsupported attribute names this evaluation dropped
+   */
+  #logUnsupportedAttributes(unsupported: readonly string[]): void {
+    for (const name of unsupported) {
+      if (this.#unsupportedWarned.has(name)) continue;
+      if (this.#unsupportedWarned.size < MAX_UNSUPPORTED_WARNINGS) {
+        this.#unsupportedWarned.add(name);
+        this.#warn(
+          'launchdarkly: dropped a context attribute whose value is not a string, number or boolean',
+          { attribute: name },
+        );
+        continue;
+      }
+      if (!this.#unsupportedWarningsCapped) {
+        this.#unsupportedWarningsCapped = true;
+        this.#warn(
+          'launchdarkly: further context attributes whose value is not a string, number or boolean are dropped without a warning',
+          { limit: MAX_UNSUPPORTED_WARNINGS },
+        );
+      }
+    }
   }
 
   /**
@@ -136,16 +374,20 @@ export class LaunchDarklyProvider implements FlagProvider {
    * context has not been evaluated yet (a background refill is scheduled)
    */
   isEnabled(flag: string, context?: FlagContext): boolean {
-    const key = cacheKeyFor(context);
-    const snapshot = this.#snapshots.get(key);
+    const built = buildContext(context);
+    const { cacheKey } = built;
+    this.#logDroppedAttributes(built.dropped);
+    this.#logUnsupportedAttributes(built.unsupported);
+
+    const snapshot = this.#snapshots.get(cacheKey);
 
     if (snapshot === undefined) {
-      this.#scheduleRefill(key, context);
+      this.#scheduleRefill(built, failureContextKey(context));
       return this.#fallbackValue;
     }
     // Map insertion order is recency order; a read makes this entry newest.
-    this.#snapshots.delete(key);
-    this.#snapshots.set(key, snapshot);
+    this.#snapshots.delete(cacheKey);
+    this.#snapshots.set(cacheKey, snapshot);
 
     // An unknown flag reads back as null, and a non-boolean variation is not a
     // boolean flag; the committed contract says both evaluate to `false`.
@@ -156,8 +398,9 @@ export class LaunchDarklyProvider implements FlagProvider {
    * Evaluates a flag by awaiting LaunchDarkly directly.
    *
    * Unlike {@linkcode LaunchDarklyProvider.isEnabled} this has no cold-context
-   * caveat. It also refreshes the snapshot cache, so a later synchronous read
-   * for the same context is answered from real state.
+   * caveat. It also schedules a background refill for a context that has no
+   * snapshot, so a later synchronous read for the same context is answered from
+   * real state rather than the fallback.
    *
    * @param flag - Flag name
    * @param context - Targeting context
@@ -165,14 +408,20 @@ export class LaunchDarklyProvider implements FlagProvider {
    * client is unavailable
    */
   async isEnabledAsync(flag: string, context?: FlagContext): Promise<boolean> {
+    const built = buildContext(context);
+    const { ldContext, cacheKey } = built;
+    this.#logDroppedAttributes(built.dropped);
+    this.#logUnsupportedAttributes(built.unsupported);
+
     const client = this.#client;
     if (client === undefined) {
       return this.#fallbackValue;
     }
-    const ldContext = toLaunchDarklyContext(context);
     const value = await client.boolVariation(flag, ldContext, this.#fallbackValue);
     // Opportunistically warm the sync path for this context.
-    this.#scheduleRefill(cacheKeyFor(context), context);
+    if (!this.#snapshots.has(cacheKey)) {
+      this.#scheduleRefill(built, failureContextKey(context));
+    }
     return value;
   }
 
@@ -203,13 +452,16 @@ export class LaunchDarklyProvider implements FlagProvider {
     this.#client = this.#config.client ?? (await this.#buildClient());
     this.#started = true;
 
+    const client = this.#client;
     try {
-      await this.#client.waitForInitialization({
-        timeoutSeconds: this.#config.initTimeoutSeconds ?? DEFAULT_INIT_TIMEOUT_SECONDS,
-      });
+      // `timeout` is the SDK's option (seconds). The deadline races it too, so
+      // an injected client that ignores the option still cannot hold startup.
+      await this.#bounded(() =>
+        client.waitForInitialization({ timeout: this.#initTimeoutSeconds }),
+      );
     } catch (error) {
-      this.#startError = error instanceof Error ? error.message : String(error);
-      this.#logger?.warn(
+      this.#startError = errorText(error);
+      this.#warn(
         'launchdarkly: client did not initialize; serving fallback values until it connects',
         { error: this.#startError },
       );
@@ -217,12 +469,28 @@ export class LaunchDarklyProvider implements FlagProvider {
 
     // Any flag change invalidates every cached snapshot: the SDK reports which
     // key changed, but a percentage rollout or segment edit can move users the
-    // provider has already cached under other keys.
+    // provider has already cached under other keys. The epoch bump keeps a
+    // refill still in flight from overwriting the cleared map.
     this.#client.on('update', () => {
       this.#snapshots.clear();
+      this.#updateEpoch += 1;
     });
 
-    await this.#refill(this.#client, ANONYMOUS_KEY, undefined);
+    // The anonymous prewarm is awaited by `start()`, so it runs under the boot
+    // bound; background refills hold nothing and stay unbounded.
+    const anonymous = buildContext(undefined);
+    this.#logDroppedAttributes(anonymous.dropped);
+    this.#logUnsupportedAttributes(anonymous.unsupported);
+    await this.#refill(this.#client, anonymous, ANONYMOUS_KEY, true);
+  }
+
+  /** Runs one call under the boot bound (`initTimeoutSeconds`). */
+  #bounded<T>(run: () => Promise<T>): Promise<T> {
+    const seconds = this.#initTimeoutSeconds;
+    return withDeadline(run, {
+      timeoutMs: seconds * 1000,
+      onTimeout: () => new Error(`launchdarkly: no answer within ${seconds} s`),
+    });
   }
 
   /** Closes the client and drops every cached snapshot. */
@@ -231,7 +499,11 @@ export class LaunchDarklyProvider implements FlagProvider {
     this.#client = undefined;
     this.#snapshots.clear();
     this.#refilling.clear();
+    this.#unsupportedWarned.clear();
+    this.#unsupportedWarningsCapped = false;
     this.#started = false;
+    this.#snapshotError = undefined;
+    this.#generation += 1;
     return Promise.resolve();
   }
 
@@ -239,7 +511,8 @@ export class LaunchDarklyProvider implements FlagProvider {
    * Reports whether the client is connected.
    *
    * @returns `healthy: false` with a detail when the client is absent or has
-   * not completed initialization
+   * not completed initialization, or the startup snapshot failed and no
+   * successful refill has cleared that failure
    */
   status(): FlagProviderStatus {
     const client = this.#client;
@@ -252,6 +525,7 @@ export class LaunchDarklyProvider implements FlagProvider {
         detail: this.#startError ?? 'launchdarkly client has not completed initialization',
       };
     }
+    if (this.#snapshotError !== undefined) return { healthy: false, detail: this.#snapshotError };
     return { healthy: true };
   }
 
@@ -276,38 +550,61 @@ export class LaunchDarklyProvider implements FlagProvider {
    *
    * The synchronous read path cannot await, so a miss returns the fallback and
    * leaves this running; the coalescing set is what stops a hot loop over an
-   * uncached user from launching one SDK call per evaluation.
+   * uncached context from launching one SDK call per evaluation.
    *
-   * @param key - The cache key
-   * @param context - The originating framework context
+   * @param built - The context as the caller built it (one read of its attributes)
+   * @param logKey - The identity a failure warning names (`userId` or the anonymous key)
    */
-  #scheduleRefill(key: string, context: FlagContext | undefined): void {
+  #scheduleRefill(built: BuiltContext, logKey: string): void {
     const client = this.#client;
-    if (client === undefined || this.#refilling.has(key)) {
+    // The refills in flight are capped too: a client whose `allFlagsState`
+    // never settles must not grow pending work without bound. The synchronous
+    // read has already answered `fallbackValue`, so skipping is safe.
+    if (
+      client === undefined ||
+      this.#refilling.has(built.cacheKey) ||
+      this.#refilling.size >= this.#maxCachedContexts
+    ) {
       return;
     }
-    void this.#refill(client, key, context);
+    void this.#refill(client, built, logKey);
   }
 
   /**
    * Fetches and caches the snapshot for a context.
    *
    * @param client - The live client to fetch through
-   * @param key - The cache key
-   * @param context - The originating framework context
+   * The SDK context and its cache key come from the caller's single
+   * {@linkcode buildContext} call, never a second read of the attributes, so
+   * the snapshot is always cached under the key of the context it evaluated.
+   *
+   * @param client - The live client to fetch through
+   * @param built - The context and its cache key
+   * @param logKey - The identity a failure warning names (`userId` or the anonymous key)
+   * @param bounded - Run under the boot bound (the prewarm `start()` awaits)
    */
   async #refill(
     client: ILaunchDarklyClient,
-    key: string,
-    context: FlagContext | undefined,
+    built: BuiltContext,
+    logKey: string,
+    bounded = false,
   ): Promise<void> {
+    const { ldContext, cacheKey: key } = built;
+    const generation = this.#generation;
+    const updateEpoch = this.#updateEpoch;
     this.#refilling.add(key);
     try {
-      const state = await client.allFlagsState(toLaunchDarklyContext(context));
+      const fetchState = (): Promise<ILaunchDarklyFlagsState> => client.allFlagsState(ldContext);
+      const state = await (bounded ? this.#bounded(fetchState) : fetchState());
+      if (generation !== this.#generation) return;
       // An invalid snapshot means the SDK could not evaluate (offline, bad
       // context); caching it would pin every flag to the fallback until the
       // next update event.
       if (state.valid) {
+        this.#snapshotError = undefined;
+        // A flag change mid-refill means this snapshot is already stale;
+        // writing it would overwrite a cache the update just cleared.
+        if (updateEpoch !== this.#updateEpoch) return;
         this.#snapshots.delete(key);
         this.#snapshots.set(key, state);
         if (this.#snapshots.size > this.#maxCachedContexts) {
@@ -315,14 +612,37 @@ export class LaunchDarklyProvider implements FlagProvider {
           const oldest = this.#snapshots.keys().next().value as string;
           this.#snapshots.delete(oldest);
         }
+      } else if (bounded) {
+        // The startup snapshot is not a snapshot: report it until a valid
+        // refill replaces it, as a failed one is.
+        this.#snapshotError = 'LaunchDarkly returned an invalid flag snapshot';
       }
     } catch (error) {
-      this.#logger?.warn('launchdarkly: snapshot refresh failed', {
-        contextKey: key,
-        error: error instanceof Error ? error.message : String(error),
+      if (generation !== this.#generation) return;
+      if (bounded) this.#snapshotError = errorText(error);
+      this.#warn('launchdarkly: snapshot refresh failed', {
+        contextKey: logKey,
+        error: errorText(error),
       });
     } finally {
-      this.#refilling.delete(key);
+      if (generation === this.#generation) this.#refilling.delete(key);
     }
+  }
+}
+
+/**
+ * The message of a rejection, or its text; one with no text form (an object
+ * with no prototype) gets a fixed description instead of a `TypeError` that
+ * would escape a background refill.
+ *
+ * @param error - The rejection
+ * @returns Its text
+ */
+function errorText(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  try {
+    return String(error);
+  } catch {
+    return 'a value with no text form';
   }
 }

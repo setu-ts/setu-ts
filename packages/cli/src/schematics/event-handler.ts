@@ -14,6 +14,7 @@ import {
   renderDeclarationHeader,
   renderMethodSignature,
 } from '../utils/render-declaration.ts';
+import { fieldInterfaceMembers } from '../utils/fields.ts';
 
 /**
  * Generates an event handler and regenerates the seam barrel that subscribes it.
@@ -27,6 +28,10 @@ export function generateEventHandler(
   names: DerivedNames,
   options: SchematicOptions,
 ): readonly GeneratedFile[] {
+  const fields = options.fields;
+  const payloadMembers =
+    fields === undefined ? '  readonly id: string;' : fieldInterfaceMembers(fields);
+  const dataRef = fields === undefined ? 'event.data.id' : 'event.data';
   if (generatorMode(options.plugins) === 'class-based') {
     const ingress = ingressNames(names, 'event-handler');
     return [
@@ -40,19 +45,20 @@ ${renderConstAssignment(`${names.screaming}_EVENT`, `'${names.pascal}'`)}
 
 /** Payload carried by the ${names.kebab} event. */
 export interface ${names.pascal}Payload {
-  readonly id: string;
+${payloadMembers}
 }
 
 /**
  * Decorated event subscriber, registered through the ingress barrel.
- * Delivery is in-process and at-most-once: a handler that throws is logged and
- * the event is not redelivered. Cross-service events belong in messaging-plugin's
+ * Delivery is in-process and at-most-once: a handler that throws is logged when a
+ * logger is registered, otherwise dropped silently, and the event is not
+ * redelivered. Cross-service events belong in messaging-plugin's
  * \`defineIntegrationEvent\`.
  */
 export class ${ingress.pascal}Ingress {
   @OnEvent(${names.screaming}_EVENT)
   async handle(event: IDomainEvent<${names.pascal}Payload>): Promise<void> {
-    await Promise.resolve(event.data.id);
+    await Promise.resolve(${dataRef});
   }
 }
 `,
@@ -74,15 +80,15 @@ ${renderConstAssignment(`${names.screaming}_EVENT`, `'${names.pascal}'`)}
 
 /** Payload carried by the ${names.kebab} event. */
 export interface ${names.pascal}Payload {
-  /** Replace with the event's real payload. */
-  readonly id: string;
+${fields === undefined ? "  /** Replace with the event's real payload. */\n  readonly id: string;" : fieldInterfaceMembers(fields)}
 }
 
 /**
  * Handles the ${names.kebab} event.
  *
- * Delivery is in-process and at-most-once: a handler that throws is logged and
- * the event is not redelivered. Cross-service events belong in messaging-plugin's
+ * Delivery is in-process and at-most-once: a handler that throws is logged when a
+ * logger is registered, otherwise dropped silently, and the event is not
+ * redelivered. Cross-service events belong in messaging-plugin's
  * \`defineIntegrationEvent\`.
  *
  * Subscribed through the \`${EVENT_HANDLERS_EXPORT}\` barrel in \`src/events/index.ts\`,
@@ -107,7 +113,7 @@ ${renderMethodSignature(
   'Promise<void>',
 )}
     // Replace with the real reaction.
-    await Promise.resolve(event.data.id);
+    await Promise.resolve(${dataRef});
   }
 }
 

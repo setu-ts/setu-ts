@@ -37,19 +37,25 @@ describe('CLIENT_RANGES', () => {
         expect(CLIENT_RANGES[peer], `${pkg}: ${peer}`).toBe(manifest.peerDependencies[peer]);
     }
   });
+  it('pins the PostgreSQL type declarations at the framework range', () => {
+    // The pg client ships no declarations, so the schema tool's generated
+    // types and the app's own pg imports need @types/pg beside it.
+    expect(CLIENT_RANGES['@types/pg']).toBe('^8.23.1');
+    expect(CLIENT_RANGES['@types/pg']).toBe(EXTERNAL_RANGES['@types/pg']);
+  });
   // A project installs the client the plugin will `import()`; a range outside
   // the plugin's own peer range is a version the plugin was never built against.
   it('uses framework ranges except reviewed OpenTelemetry bounds and the Swagger integrity pin', () => {
     const otel: Readonly<Record<string, string>> = {
       'drizzle-kit': '^0.31.11',
       prisma: '^7.10.0',
-      '@opentelemetry/api': '~1.9.0',
-      '@opentelemetry/sdk-trace-base': '^2.9.0',
-      '@opentelemetry/resources': '^2.9.0',
-      '@opentelemetry/context-async-hooks': '^2.0.0',
+      '@opentelemetry/api': '~1.10.0',
+      '@opentelemetry/sdk-trace': '^3.1.2',
+      '@opentelemetry/resources': '^3.1.2',
+      '@opentelemetry/context-async-hooks': '^3.1.2',
       // The ESM loader hook the generated preload registers (M131a X88-4). Not
       // a framework dependency: on the line of the instrumentations' own.
-      '@opentelemetry/instrumentation': '^0.220.0',
+      '@opentelemetry/instrumentation': '^0.302.0',
     };
     for (const [name, range] of Object.entries(otel)) expect(CLIENT_RANGES[name]).toBe(range);
     expect(CLIENT_RANGES['swagger-ui-dist']).toBe(SWAGGER_UI_DIST_VERSION);

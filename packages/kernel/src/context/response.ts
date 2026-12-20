@@ -11,9 +11,23 @@ import type {
   ResponseSnapshotInit,
   StreamOptions,
 } from '@setu-ts/common';
+import { encodeRedirectLocation } from '@setu-ts/common';
 
 /** Opaque brand — only the kernel constructs values of this type. */
 const HANDLER_RESULT: HandlerResult = { __handlerResult: true };
+
+/**
+ * Shapes a route's JSON body for one status, or throws
+ * {@linkcode ResponseSchemaError}. `declares` reports whether a status has an
+ * enforced (compiled) schema; a documentation-only status reports `false`. A
+ * shaper without it is treated as declaring every status.
+ *
+ * @since 0.14.0
+ * @internal
+ */
+export type ResponseShaper = ((status: number, body: unknown) => unknown) & {
+  readonly declares?: (status: number) => boolean;
+};
 
 /** Marks a trailers promise's rejection as observed; the adapter that writes it reports it. */
 function ignoreRejection(): void {}
@@ -89,10 +103,52 @@ export class ResponseBuilder implements IResponse {
   #streaming = false;
   #trailers: Promise<Headers> | undefined;
   #ended = false;
+  /** The matched route's precomputed shaper, installed by dispatch. */
+  #shapeResponse: ResponseShaper | undefined;
+  #statusCheckFailure: { readonly error: unknown } | undefined;
+  #pendingJson: { readonly body: unknown; readonly shape: ResponseShaper } | undefined;
+
+  /**
+   * Installs the matched route's response shaper, or clears it.
+   *
+   * @param shaper - The route's precomputed shaper, or `undefined`
+   * @since 0.14.0
+   * @internal Called by the kernel after a route matches.
+   */
+  setResponseShaper(shaper: ResponseShaper | undefined): void {
+    this.#shapeResponse = shaper;
+    if (shaper === undefined) {
+      this.#pendingJson = undefined;
+      this.#statusCheckFailure = undefined;
+    }
+  }
 
   status(code: number): IResponse {
+    const pending = this.#pendingJson;
+    // A status with no enforced schema leaves the body (and any failed re-check)
+    // as they were, so a field an earlier schema removed never reaches the client.
+    if (
+      code !== this.#status &&
+      pending !== undefined &&
+      pending.shape.declares?.(code) !== false
+    ) {
+      try {
+        this.#body = JSON.stringify(pending.shape(code, pending.body));
+        this.#statusCheckFailure = undefined;
+      } catch (error) {
+        // Allow status(...).json(...) to supply a replacement for the new status.
+        // An unresolved failure is raised before this request stage returns.
+        this.#body = null;
+        this.#statusCheckFailure = { error };
+      }
+    }
     this.#status = code;
     return this;
+  }
+
+  /** Raises a failed status check if the stage kept the rejected JSON body. */
+  assertResponseShape(): void {
+    if (this.#statusCheckFailure !== undefined) throw this.#statusCheckFailure.error;
   }
 
   header(name: string, value: string): IResponse {
@@ -135,14 +191,45 @@ export class ResponseBuilder implements IResponse {
     return this;
   }
 
+  /** Replaces the response body with JSON, cancelling any prior stream. */
   json<T>(body: T): HandlerResult {
-    this.#body = JSON.stringify(body);
+    return this.#writeJson(body, true);
+  }
+
+  /**
+   * Writes a JSON body without the route's response shaper.
+   *
+   * `respondWithError` duck-types this member on the builder (kernel-internal
+   * class, not part of `IResponse`), so an error body is never shaped by the
+   * route's success schema.
+   *
+   * @param body - The already-safe error body
+   * @param status - The error status, defaulting to the current status
+   * @returns The handler result
+   * @since 0.14.0
+   * @internal Called by `respondWithError` only.
+   */
+  writeUnshapedJson(body: unknown, status: number = this.#status): HandlerResult {
+    const result = this.#writeJson(body, false);
+    this.#status = status;
+    return result;
+  }
+
+  /** Shapes and serializes before replacing the existing response. */
+  #writeJson(body: unknown, shape: boolean): HandlerResult {
+    const shaper = shape ? this.#shapeResponse : undefined;
+    const serialized = JSON.stringify(shaper === undefined ? body : shaper(this.#status, body));
+    this.#replaceStream();
+    this.#pendingJson = shaper === undefined ? undefined : { body, shape: shaper };
+    this.#body = serialized;
     this.#setBuiltInHeader('content-type', 'application/json; charset=utf-8', JSON_INIT);
     this.#ended = true;
     return HANDLER_RESULT;
   }
 
+  /** Replaces the response body with text, cancelling any prior stream. */
   text(body: string): HandlerResult {
+    this.#replaceStream();
     this.#body = body;
     this.#setBuiltInHeader('content-type', 'text/plain; charset=utf-8', TEXT_INIT);
     this.#ended = true;
@@ -156,13 +243,16 @@ export class ResponseBuilder implements IResponse {
    * @returns The handler result
    */
   html(body: string): HandlerResult {
+    this.#replaceStream();
     this.#body = body;
     this.#setBuiltInHeader('content-type', 'text/html; charset=utf-8', HTML_INIT);
     this.#ended = true;
     return HANDLER_RESULT;
   }
 
+  /** Replaces the response body with bytes, cancelling any prior stream. */
   send(body?: Uint8Array): HandlerResult {
+    this.#replaceStream();
     this.#body = body ?? null;
     if (body !== undefined && !this.#hasHeader('content-type')) {
       this.#setBuiltInHeader('content-type', 'application/octet-stream', BINARY_INIT);
@@ -171,9 +261,17 @@ export class ResponseBuilder implements IResponse {
     return HANDLER_RESULT;
   }
 
+  /**
+   * Replaces the response body with a redirect, cancelling any prior stream.
+   * The URL is percent-encoded first (`encodeRedirectLocation`), so any string
+   * whose encoded form fits in a JavaScript string is accepted and the value
+   * written is always a legal header value.
+   */
   redirect(url: string, status: number = 302): HandlerResult {
+    const location = encodeRedirectLocation(url);
+    this.#setBuiltInHeader('location', location, responseInit({ location }));
+    this.#replaceStream();
     this.#status = status;
-    this.#setBuiltInHeader('location', url, responseInit({ location: url }));
     this.#body = null;
     this.#ended = true;
     return HANDLER_RESULT;
@@ -196,6 +294,8 @@ export class ResponseBuilder implements IResponse {
    * @returns The handler result
    */
   stream(body: ReadableStream<Uint8Array>, options?: StreamOptions): HandlerResult {
+    this.#pendingJson = undefined;
+    this.#statusCheckFailure = undefined;
     this.#body = body;
     this.#streaming = true;
     const trailers = options?.trailers;
@@ -271,6 +371,22 @@ export class ResponseBuilder implements IResponse {
       this.#initHeaderName = undefined;
     }
     return this.#headers;
+  }
+
+  /** Cancels a stream replaced by a buffered terminal call without waiting. */
+  #replaceStream(): void {
+    this.#pendingJson = undefined;
+    this.#statusCheckFailure = undefined;
+    if (this.#streaming) {
+      const stream = this.#body as ReadableStream<Uint8Array>;
+      try {
+        void stream.cancel().catch(ignoreRejection);
+      } catch {
+        // A replacement must complete even when a custom stream throws.
+      }
+    }
+    this.#streaming = false;
+    this.#trailers = undefined;
   }
 
   /** Supplies the documented live headers view to an internal snapshot. */

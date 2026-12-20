@@ -11,6 +11,7 @@ export const DENO_LANE_TESTS = [
   'packages/mcp-plugin/test/integration/mcp-deno.test.ts',
 
   'packages/websocket-plugin/test/integration/guarded-upgrade.test.ts',
+  'packages/websocket-plugin/test/integration/handshake-refusals.test.ts',
   'packages/websocket-plugin/test/integration/upgrade-body-cap-slot.test.ts',
   'packages/websocket-plugin/test/integration/upgrade-guards.test.ts',
   'packages/websocket-plugin/test/integration/websocket-integration.test.ts',
@@ -20,6 +21,7 @@ export const DENO_LANE_TESTS = [
   'packages/runtime/test/e2e/worker-host-real.test.ts',
   'packages/runtime/test/e2e/deno-stop-bounded.test.ts',
   'packages/runtime/test/integration/deno-http-adapter.test.ts',
+  'packages/runtime/test/integration/dns-server-resolver-deno.test.ts',
   'packages/runtime/test/unit/deno-dns-resolver.test.ts',
   'packages/runtime/test/unit/deno-http-adapter-rpc.test.ts',
   'packages/runtime/test/unit/deno-http-adapter.test.ts',
@@ -67,6 +69,7 @@ export const NODE_EXCLUDED_TESTS = [
   'packages/runtime/test/e2e/worker-host-real.test.ts',
   'packages/runtime/test/e2e/deno-stop-bounded.test.ts',
   'packages/runtime/test/integration/deno-http-adapter.test.ts',
+  'packages/runtime/test/integration/dns-server-resolver-deno.test.ts',
   'packages/runtime/test/unit/deno-dns-resolver.test.ts',
   'packages/runtime/test/unit/deno-http-adapter-rpc.test.ts',
   'packages/runtime/test/unit/deno-http-adapter.test.ts',

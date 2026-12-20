@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { SecretsService } from '../../src/services/secrets-service.ts';
 import type { SecretProvider } from '../../src/interfaces/index.ts';
@@ -83,6 +83,28 @@ describe('SecretsService', () => {
     expect(await service.has('present')).toBe(true);
     expect(await service.get('present')).toBe('x');
     expect(provider.getCalls).toBe(2); // present(miss→cache) + absent(miss); cached reads add 0
+  });
+
+  it('the default clock expires the cache after the TTL', async () => {
+    const spy = vi.spyOn(performance, 'now');
+    try {
+      spy.mockReturnValue(1_000);
+      const provider = new FakeProvider();
+      provider.store.set('k', 'v');
+      const service = new SecretsService(provider, { cacheTtlSeconds: 1 });
+
+      expect(await service.get('k')).toBe('v');
+      // Within the TTL a second read is served from the cache.
+      expect(await service.get('k')).toBe('v');
+      expect(provider.getCalls).toBe(1);
+
+      // Past the TTL the entry is stale and the provider is re-fetched.
+      spy.mockReturnValue(1_000 + 1_001);
+      expect(await service.get('k')).toBe('v');
+      expect(provider.getCalls).toBe(2);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('rotate writes through the provider and updates the cache', async () => {

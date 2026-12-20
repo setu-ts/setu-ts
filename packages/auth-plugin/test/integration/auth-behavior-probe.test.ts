@@ -20,6 +20,7 @@ import { authMiddleware } from '../../src/middleware/auth-middleware.ts';
 import { requireAuth, requireRole } from '../../src/guards/index.ts';
 import { PasswordHasher } from '../../src/services/password-hasher.ts';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import type {
   HandlerResult,
   IAuthorizationService,
@@ -68,6 +69,9 @@ function createFakeContext(runtime: ReturnType<typeof createFakeRuntime>): {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     environment: {
@@ -92,7 +96,6 @@ function createFakeContext(runtime: ReturnType<typeof createFakeRuntime>): {
       onShutdown: () => {},
     },
     runtime,
-    options: {},
     app: null as unknown as IPluginContext['app'],
   };
 

@@ -150,6 +150,12 @@ await app.stop();
 
 ## Router
 
+Set a unique `name` on a route definition to build its path with `app.router.urlFor`. Set `version`
+separately from the path. The default URI strategy places the version after any route group prefix.
+The header and media-type strategies select a version from the request at the registered path. See
+the
+[kernel routing guide](../packages/kernel/README.md#named-routes-api-versioning-and-json-responses).
+
 ### Route Handler Context
 
 Route handlers receive a context object with the following properties:
@@ -311,9 +317,14 @@ ctx.lifecycle.onError((error, ctx) => {
 ### `onStopping(handler)`, `onShutdown(handler)`, `onClose(handler)`
 
 Shutdown lifecycle hooks. The kernel owns the guard, drain, and socket close. The actual shutdown
-order is: **stopping hooks while requests are still accepted → refuse new requests → drain in-flight
-requests → close the server socket → shutdown hooks → close hooks**. A rejecting stopping hook is
-reported only after the remaining shutdown phases finish.
+order is: **stopping hooks while requests are still accepted → new requests refused with `503` and
+in-flight requests draining, up to `drainTimeoutMs` → the server close starts (new connections
+refused at once) → shutdown hooks (LIFO) and close hooks (registration order), while the close is in
+progress → `stop()` waits for the server to finish closing**. A rejecting stopping hook is reported
+only after the remaining shutdown phases finish. Refused requests carry the reserved
+`x-setu-unprocessed: shutdown` marker, independent of the error responder's status, before any
+request lifecycle hook, middleware or handler ran. An application setting that header makes the same
+not-processed claim and a client that honours the marker may send that request again.
 
 ```typescript
 ctx.lifecycle.onStopping(() => {
@@ -321,7 +332,8 @@ ctx.lifecycle.onStopping(() => {
 });
 
 ctx.lifecycle.onShutdown(() => {
-  // Flush buffers and close resources after the kernel drains and closes the socket.
+  // Flush buffers and close resources after the kernel drains; the server has stopped accepting
+  // connections and its close is in progress.
 });
 
 ctx.lifecycle.onClose(() => {
@@ -495,7 +507,8 @@ ctx.decorators.register('MyDecorator', async (metadata, target) => {
 ### IRuntimeServices
 
 ```typescript
-type RuntimeSignal = 'SIGTERM' | 'SIGINT';
+type RuntimeSignal = 'SIGTERM' | 'SIGINT' | 'SIGHUP';
+type FatalErrorOrigin = 'uncaughtException' | 'unhandledRejection';
 
 interface IRuntimeServices {
   reportError?(record: Readonly<Record<string, unknown>>): void;
@@ -509,6 +522,7 @@ interface IRuntimeServices {
   hrtime(): number;
   setTimeout(fn: () => void, ms: number): TimerHandle;
   clearTimeout(handle: TimerHandle): void;
+  unrefTimer?(handle: TimerHandle): void;
   setInterval(fn: () => void, ms: number): TimerHandle;
   clearInterval(handle: TimerHandle): void;
   readonly env: Readonly<Record<string, string | undefined>>;
@@ -516,7 +530,32 @@ interface IRuntimeServices {
   readonly fs?: IFileSystem;
   readonly workers?: IWorkerHost;
   readonly dns?: IDnsResolver;
+  createDnsResolver?(options: DnsResolverOptions): IDnsResolver;
+  createGuardedFetch?(options?: GuardedFetchOptions): GuardedFetch;
   onSignal?(signal: RuntimeSignal, handler: () => void): void;
+  onFatalError?(handler: (error: unknown, origin: FatalErrorOrigin) => void): () => void;
+  waitUntil?(promise: Promise<unknown>): void;
+  createAsyncContext?<T>(): IAsyncContext<T>;
+}
+
+interface IAsyncContext<T> {
+  run<R>(value: T, fn: () => R): R;
+  get(): T | undefined;
+}
+
+interface DnsResolverOptions {
+  readonly servers: readonly string[];
+  readonly timeoutMs: number;
+}
+
+type GuardedFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
+
+interface GuardedFetchOptions {
+  readonly trustedOrigins?: readonly string[];
+  readonly timeoutMs?: number;
+  readonly maxResponseBytes?: number;
+  readonly maxRequestBytes?: number;
+  readonly resolver?: IDnsResolver;
 }
 ```
 
@@ -529,7 +568,30 @@ silent without a logger.
 signal API. It is **optional in two directions**, and both matter: Cloudflare Workers omits it
 because an isolate is evicted rather than signalled, and the Deno adapter omits it **on Windows**,
 where registering for `SIGTERM` throws. Call it as `runtime.onSignal?.(...)` — a present key means
-"this runtime can register one", never "this platform raises signals".
+"this runtime can register one", never "this platform raises signals". `RuntimeSignal` is
+`'SIGTERM' | 'SIGINT' | 'SIGHUP'`; `SIGHUP` is what a closed terminal or a lost session sends.
+
+`onFatalError` observes an uncaught exception or an unhandled rejection that is about to end the
+process, and returns a function that removes the handler. It never keeps the process alive: the
+runtime still exits as it would have and prints its own report. The kernel subscribes while an
+application runs and writes one `fatal` line, `Process failed`, through the registered logger. It is
+absent on Cloudflare Workers.
+
+`createDnsResolver` (since 0.14.0) returns a new resolver that asks the given IP-literal name
+servers and bounds each whole lookup by a positive `timeoutMs` (zero leaves only the runtime's own
+timeout); invalid options throw `RangeError`. Node, Bun and Deno provide it; it is absent on
+Cloudflare Workers.
+
+`createGuardedFetch` (since 0.14.0) returns a `GuardedFetch` — a `fetch`-compatible function for
+URLs a user or tenant supplied — that refuses internal addresses at the moment the socket picks its
+address, refuses IP-literal targets before connecting, refuses redirects, and bounds every call in
+time, request size and response size. Node, Bun and Deno provide it; Cloudflare Workers omit it —
+their platform refuses private, loopback and link-local targets itself. See
+[Outbound requests to user-supplied URLs](./outbound-requests.md) for the full contract.
+
+`createAsyncContext` (since 0.14.0) returns a new async context: `run(value, fn)` makes `value` what
+`get()` returns inside `fn` and everything it awaits or schedules. Every runtime adapter provides it
+through `AsyncLocalStorage`; the database plugin uses it to join nested transactions.
 
 ### Runtime Platform
 

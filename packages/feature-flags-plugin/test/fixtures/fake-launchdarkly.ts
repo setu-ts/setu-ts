@@ -39,6 +39,17 @@ export interface FakeClientOptions {
   readonly invalidSnapshot?: boolean;
 }
 
+/**
+ * The lookup key for a context: a multi-context is keyed by the user and
+ * tenant key it carries, a user context keeps its key.
+ *
+ * @param context - The context to key
+ * @returns The lookup key
+ */
+function lookupKeyOf(context: LaunchDarklyContext): string {
+  return context.kind === 'multi' ? `${context.user.key}@${context.tenant.key}` : context.key;
+}
+
 /** A controllable stand-in for LaunchDarkly's `LDClient`. */
 export class FakeLaunchDarklyClient implements ILaunchDarklyClient {
   readonly #options: FakeClientOptions;
@@ -46,6 +57,8 @@ export class FakeLaunchDarklyClient implements ILaunchDarklyClient {
   readonly variations: RecordedVariation[] = [];
   /** Every context key `allFlagsState` was called with, in order. */
   readonly snapshotCalls: string[] = [];
+  /** Every context the client received, in order — for assertions on what was sent. */
+  readonly contexts: LaunchDarklyContext[] = [];
   /** Registered `update` listeners. */
   readonly #listeners: Array<() => void> = [];
   /** Number of times `close()` was called. */
@@ -59,7 +72,11 @@ export class FakeLaunchDarklyClient implements ILaunchDarklyClient {
     return this.#options.neverInitializes !== true;
   }
 
-  waitForInitialization(_options?: { readonly timeoutSeconds?: number }): Promise<unknown> {
+  /** The options each `waitForInitialization` call received. */
+  readonly waitOptions: ({ readonly timeout?: number } | undefined)[] = [];
+
+  waitForInitialization(options?: { readonly timeout?: number }): Promise<unknown> {
+    this.waitOptions.push(options);
     if (this.#options.failInitialization === true) {
       return Promise.reject(new Error('LaunchDarkly client initialization timed out'));
     }
@@ -71,17 +88,20 @@ export class FakeLaunchDarklyClient implements ILaunchDarklyClient {
     context: LaunchDarklyContext,
     defaultValue: boolean,
   ): Promise<boolean> {
-    this.variations.push({ key, contextKey: context.key, defaultValue });
-    const value = this.#valueFor(context.key, key);
+    const contextKey = lookupKeyOf(context);
+    this.variations.push({ key, contextKey, defaultValue });
+    this.contexts.push(context);
+    const value = this.#valueFor(contextKey, key);
     return Promise.resolve(typeof value === 'boolean' ? value : defaultValue);
   }
 
   allFlagsState(context: LaunchDarklyContext): Promise<ILaunchDarklyFlagsState> {
-    this.snapshotCalls.push(context.key);
+    const contextKey = lookupKeyOf(context);
+    this.snapshotCalls.push(contextKey);
+    this.contexts.push(context);
     if (this.#options.failSnapshot === true) {
       return Promise.reject(new Error('snapshot unavailable'));
     }
-    const contextKey = context.key;
     const state: ILaunchDarklyFlagsState = {
       valid: this.#options.invalidSnapshot !== true,
       // Synchronous, exactly as the real LDFlagsState is — this is the property

@@ -35,6 +35,12 @@ async function repository(): Promise<string> {
   await fs.mkdir(join(root, 'packages/alpha/src'), { recursive: true });
   await fs.writeFile(join(root, 'packages/alpha/src/index.ts'), 'export const a = 1;\n');
   await fs.writeFile(join(root, 'packages/alpha/README.md'), '# alpha\n');
+  await fs.mkdir(join(root, 'packages/alpha/docs'), { recursive: true });
+  await fs.writeFile(join(root, 'packages/alpha/docs/guide.md'), '# guide\n');
+  await fs.writeFile(
+    join(root, 'packages/alpha/package.json'),
+    JSON.stringify({ name: '@setu-ts/alpha', files: ['dist', 'src', 'skills', 'docs/guide.md'] }),
+  );
   await fs.writeFile(join(root, 'package.json'), '{}');
   return root;
 }
@@ -113,6 +119,96 @@ describe('packCacheKey with a member that has no sources', () => {
       const self = fileURLToPath(new URL('../../scripts/pack-members.ts', import.meta.url));
       const key = await packCacheKey(root, ['packages/alpha'], self);
       expect(key).toMatch(/^[0-9a-f]{24}$/);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('packCacheKey with a manifest files list', () => {
+  const self = fileURLToPath(new URL('../../scripts/pack-members.ts', import.meta.url));
+
+  it('changes when a listed skills/ file or a listed file changes, not for an unlisted one', async () => {
+    const root = await repository();
+    try {
+      const skills = join(root, 'packages/alpha/skills/setu-check');
+      await fs.mkdir(skills, { recursive: true });
+      await fs.writeFile(join(skills, 'SKILL.md'), '# repair\n');
+      const base = await packCacheKey(root, ['packages/alpha'], self);
+      await fs.writeFile(join(skills, 'SKILL.md'), '# repair, edited\n');
+      const afterSkill = await packCacheKey(root, ['packages/alpha'], self);
+      expect(afterSkill, 'a skills/ edit must be a new key').not.toBe(base);
+      await fs.writeFile(join(root, 'packages/alpha/docs/guide.md'), '# guide, edited\n');
+      expect(await packCacheKey(root, ['packages/alpha'], self)).not.toBe(afterSkill);
+      const afterGuide = await packCacheKey(root, ['packages/alpha'], self);
+      await fs.writeFile(join(root, 'packages/alpha/notes.md'), 'unlisted\n');
+      expect(await packCacheKey(root, ['packages/alpha'], self)).toBe(afterGuide);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not hash built dist/ output, so an edit there moves no key', async () => {
+    const root = await repository();
+    try {
+      const dist = join(root, 'packages/alpha/dist');
+      await fs.mkdir(dist, { recursive: true });
+      await fs.writeFile(join(dist, 'index.js'), 'console.log("old");\n');
+      const before = await packCacheKey(root, ['packages/alpha'], self);
+      await fs.writeFile(join(dist, 'index.js'), 'console.log("new");\n');
+      expect(await packCacheKey(root, ['packages/alpha'], self)).toBe(before);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses a glob pattern in a files list, naming the member and the entry', async () => {
+    const root = await repository();
+    try {
+      await fs.writeFile(
+        join(root, 'packages/alpha/package.json'),
+        JSON.stringify({ name: '@setu-ts/alpha', files: ['skills/**/*.md'] }),
+      );
+      await expect(packCacheKey(root, ['packages/alpha'], self)).rejects.toThrow(
+        /packCacheKey: packages\/alpha: files entry "skills\/\*\*\/\*\.md"/,
+      );
+      // A negation and an extglob are refused the same way.
+      for (const entry of ['!skills/x.md', '+(skills|docs)']) {
+        await fs.writeFile(
+          join(root, 'packages/alpha/package.json'),
+          JSON.stringify({ name: '@setu-ts/alpha', files: [entry] }),
+        );
+        await expect(packCacheKey(root, ['packages/alpha'], self)).rejects.toThrow(
+          `files entry "${entry}"`,
+        );
+      }
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('treats a manifest it cannot read, or a files field that is no list, as listing nothing', async () => {
+    const root = await repository();
+    try {
+      const manifest = join(root, 'packages/alpha/package.json');
+      const skills = join(root, 'packages/alpha/skills');
+      // Neither an unreadable manifest nor a non-array `files` names anything,
+      // so creating skills/ cannot move the key for either.
+      for (const contents of ['{ broken', '{"files":"skills"}']) {
+        await fs.writeFile(manifest, contents);
+        const before = await packCacheKey(root, ['packages/alpha'], self);
+        await fs.mkdir(skills, { recursive: true });
+        await fs.writeFile(join(skills, 'SKILL.md'), '# repair\n');
+        expect(await packCacheKey(root, ['packages/alpha'], self), contents).toBe(before);
+        await fs.rm(skills, { recursive: true, force: true });
+      }
+      // String entries are kept, non-strings dropped and a dist-prefixed entry
+      // excluded as built output: the same skills/ creation is a new key.
+      await fs.writeFile(manifest, '{"files":["skills",7,"dist/sub"]}');
+      const without = await packCacheKey(root, ['packages/alpha'], self);
+      await fs.mkdir(skills, { recursive: true });
+      await fs.writeFile(join(skills, 'SKILL.md'), '# repair\n');
+      expect(await packCacheKey(root, ['packages/alpha'], self)).not.toBe(without);
     } finally {
       await fs.rm(root, { recursive: true, force: true });
     }

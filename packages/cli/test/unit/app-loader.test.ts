@@ -9,6 +9,7 @@ import {
   installSearchDirs,
   loadApp,
   parentDir,
+  workspaceManifestRefusal,
 } from '../../src/app-loader.ts';
 
 describe('configModulePath', () => {
@@ -254,6 +255,7 @@ describe('loadApp — discovery-time platform bindings', () => {
 const workspace = (...members: string[]) =>
   renderWorkspaceManifest({
     version: 2,
+    name: 'ws',
     basePort: 3000,
     runtime: 'deno',
     broker: 'memory',
@@ -357,6 +359,124 @@ describe('denoInstallRefusal', () => {
     const refusal = await denoInstallRefusal(fs, '/app');
     expect(refusal).toContain('docs/upgrading.md');
     expect(refusal).not.toContain('deno install');
+  });
+});
+
+describe('workspaceManifestRefusal', () => {
+  it('passes a project with no manifest above', async () => {
+    const fs = createFakeFs({ '/app/package.json': '{}' });
+    expect(await workspaceManifestRefusal(fs, '/app')).toBeUndefined();
+  });
+
+  it('passes a member whose manifest reads', async () => {
+    const fs = createFakeFs({ '/ws/setu.workspace.json': workspace('api') });
+    expect(await workspaceManifestRefusal(fs, '/ws/apps/api')).toBeUndefined();
+  });
+
+  it('refuses an invalid manifest, naming it and the problem', async () => {
+    const fs = createFakeFs({
+      '/ws/setu.workspace.json': renderWorkspaceManifest({
+        version: 2,
+        name: 'ws',
+        basePort: 3000,
+        runtime: 'deno',
+        broker: 'memory',
+        // The grammar `--dotenv` enforces: a manifest storing this path fails
+        // validation, so reading it cannot answer which member this is.
+        members: [{ name: 'api', port: 3000, envFilePaths: ['../../outside.env'] }],
+      }),
+    });
+    const refusal = await workspaceManifestRefusal(fs, '/ws/apps/api');
+    expect(refusal).toContain('/ws/setu.workspace.json');
+    expect(refusal).toContain('is not a valid workspace manifest');
+  });
+
+  it('refuses only at or under apps/<name> under an invalid manifest', async () => {
+    const fs = createFakeFs({ '/ws/setu.workspace.json': '{}' });
+    expect(await workspaceManifestRefusal(fs, '/ws/tools/x')).toBeUndefined();
+    expect(await workspaceManifestRefusal(fs, '/ws/apps')).toBeUndefined();
+    for (const dir of ['/ws/apps/api/nested', '/ws/apps/api/tools/seed']) {
+      const refusal = await workspaceManifestRefusal(fs, dir);
+      expect(refusal, dir).toContain('/ws/setu.workspace.json');
+      expect(refusal, dir).toContain('is not a valid workspace manifest');
+    }
+  });
+
+  it('refuses a manifest whose stat fails for a reason other than absence', async () => {
+    const base = createFakeFs();
+    const failing: Parameters<typeof workspaceManifestRefusal>[0] = {
+      ...base,
+      stat: (path) =>
+        path === '/ws/setu.workspace.json'
+          ? Promise.reject(
+              Object.assign(new Error('ELOOP: too many levels of symbolic links'), {
+                code: 'ELOOP',
+              }),
+            )
+          : base.stat(path),
+    };
+    const refusal = await workspaceManifestRefusal(failing, '/ws/apps/api');
+    expect(refusal).toContain('/ws/setu.workspace.json');
+    expect(refusal).toContain('cannot be read (ELOOP)');
+  });
+
+  it('walks past a member-tree candidate whose stat fails to an invalid root manifest', async () => {
+    const base = createFakeFs({ '/ws/setu.workspace.json': '{}' });
+    const failing: Parameters<typeof workspaceManifestRefusal>[0] = {
+      ...base,
+      stat: (path) =>
+        path === '/ws/apps/api/setu.workspace.json'
+          ? Promise.reject(Object.assign(new Error('ELOOP: loop'), { code: 'ELOOP' }))
+          : base.stat(path),
+    };
+    const refusal = await workspaceManifestRefusal(failing, '/ws/apps/api');
+    expect(refusal).toContain('/ws/setu.workspace.json');
+    expect(refusal).toContain('is not a valid workspace manifest');
+  });
+
+  it('keeps a project outside apps/<name> standalone when the manifest stat fails', async () => {
+    const base = createFakeFs();
+    const failing: Parameters<typeof workspaceManifestRefusal>[0] = {
+      ...base,
+      stat: (path) =>
+        path === '/ws/setu.workspace.json'
+          ? Promise.reject(Object.assign(new Error('EIO: i/o error'), { code: 'EIO' }))
+          : base.stat(path),
+    };
+    expect(await workspaceManifestRefusal(failing, '/ws/tools/x')).toBeUndefined();
+  });
+
+  it('walks past a manifest that is genuinely absent to a readable one above', async () => {
+    const fs = createFakeFs({ '/ws/setu.workspace.json': workspace('api') });
+    // /ws/apps/api and /ws/apps hold no manifest: their stat reads ENOENT and the
+    // walk continues to the readable manifest at /ws rather than refusing.
+    expect(await workspaceManifestRefusal(fs, '/ws/apps/api/nested')).toBeUndefined();
+  });
+
+  it('walks on past an absent manifest when the project sits under that ancestor apps tree', async () => {
+    // Every candidate from /srv/apps/proj upward reads ENOENT for the manifest,
+    // and /srv makes /srv/apps/proj "under apps": at that level the
+    // confirmed-absence branch is the only thing that keeps the walk going
+    // instead of refusing a manifest that is simply not there. The test above
+    // cannot show it — every ENOENT level there sits outside its own apps tree,
+    // so the fallback answers undefined with or without the branch.
+    const fs = createFakeFs();
+    expect(await workspaceManifestRefusal(fs, '/srv/apps/proj')).toBeUndefined();
+  });
+
+  it('includes the detail a named problem provides', async () => {
+    const fs = createFakeFs({
+      '/ws/setu.workspace.json': JSON.stringify({
+        version: 2,
+        name: 'Bad_Name',
+        basePort: 3000,
+        members: [],
+      }),
+    });
+    const refusal = await workspaceManifestRefusal(fs, '/ws/apps/api');
+    expect(refusal).toContain('/ws/setu.workspace.json');
+    expect(refusal).toContain('Its name');
+    expect(refusal).toContain('Bad_Name');
   });
 });
 

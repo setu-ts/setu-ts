@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/idempotency-plugin",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "license": "MIT",
   "exports": "./src/index.ts",
   "test": {
@@ -28,7 +28,7 @@
     "drizzle-orm/node-postgres": "npm:drizzle-orm@0.45.2/node-postgres",
     "drizzle-orm/pg-core": "npm:drizzle-orm@0.45.2/pg-core",
     "ioredis": "npm:ioredis@5.x",
-    "mongodb": "npm:mongodb@^6.21.0",
+    "mongodb": "npm:mongodb@^7.8.0",
     "pg": "npm:pg@^8.0.0",
     "redis": "npm:redis@6.x",
     "vitest": "npm:vitest@5.0.3",

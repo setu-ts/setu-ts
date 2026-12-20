@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseArgs } from '../../src/args.ts';
 import { resolveNewChoices } from '../../src/commands/new-interactive.ts';
 import type { PromptChoice, Prompter } from '../../src/prompt.ts';
+import { BROKERS, listBrokers, listQueues } from '../../src/workspace/transport.ts';
 
 /**
  * A scripted prompter: records every question in order and answers each from a
@@ -27,7 +28,7 @@ function scripted(answers: readonly (string | undefined)[]) {
 async function resolve(argv: readonly string[], answers: readonly (string | undefined)[]) {
   const { prompter, questions } = scripted(answers);
   const result = await resolveNewChoices(parseArgs(argv), prompter, () => {});
-  if (result.kind === 'cancelled') throw new Error('unexpected cancellation');
+  if (result.kind !== 'resolved') throw new Error(`unexpected ${result.kind}`);
   return { args: result.args, questions };
 }
 
@@ -155,11 +156,12 @@ describe('resolveNewChoices', () => {
   it('skips the broker and queue questions on Cloudflare Workers', async () => {
     // The Workers swap has already removed the wirings a broker arm would
     // rewrite — the same fact the command's refusal names.
-    const { questions } = await resolve(
+    const { args, questions } = await resolve(
       ['svc', '--template', 'microservice'],
       ['cloudflare-workers', 'functional'],
     );
-    expect(questions).toEqual(['Runtime?', 'Code style?', 'Logger?']);
+    expect(questions).toEqual(['Runtime?', 'Code style?']);
+    expect(args.flags['logger']).toBe('console');
   });
 
   it('leaves later flags absent but still asked when one answer is EOF', async () => {
@@ -267,7 +269,7 @@ describe('resolveNewChoices', () => {
       },
     };
     const result = await resolveNewChoices(parseArgs(['svc']), prompter, () => {});
-    if (result.kind === 'cancelled') throw new Error('unexpected cancellation');
+    if (result.kind !== 'resolved') throw new Error(`unexpected ${result.kind}`);
     // The class-based alias is omitted: two names for one project with nothing
     // telling them apart is what the alias annotation exists to prevent.
     expect(seen['Template?']?.map((choice) => choice.value)).toEqual([
@@ -330,3 +332,71 @@ for (const question of [
     expect(asked.at(-1)).toBe(question);
   });
 }
+
+/**
+ * The arms whose workspace description claims every member shares the backend.
+ * `memory` is the one arm that never did: a standalone project takes the same
+ * in-process default a workspace falls back to.
+ */
+const SHARED_ARMS: readonly string[] = [
+  'redis',
+  'rabbitmq',
+  'nats',
+  'kafka',
+  'pubsub',
+  'service-bus',
+];
+
+it('uses standalone broker and queue labels while workspace broker labels retain sharing', async () => {
+  /** Records every question's full choices, answering none of them. */
+  const menusOf = async (
+    argv: readonly string[],
+  ): Promise<Map<string, readonly PromptChoice[]>> => {
+    const menus = new Map<string, readonly PromptChoice[]>();
+    await resolveNewChoices(
+      parseArgs(argv),
+      {
+        select(question, choices) {
+          menus.set(question, choices);
+          return Promise.resolve({ kind: 'unavailable' as const });
+        },
+      },
+      () => {},
+    );
+    return menus;
+  };
+
+  // The microservice host leaves every backend legal, so the standalone run
+  // offers the FULL broker and queue lists — the table the label rule iterates.
+  const standalone = await menusOf([
+    'svc',
+    '--runtime',
+    'node',
+    '--template',
+    'microservice',
+    '--style',
+    'functional',
+    '--logger',
+    'console',
+  ]);
+  expect(standalone.get('Message broker?')?.map((choice) => choice.value)).toEqual([
+    ...listBrokers(),
+  ]);
+  expect(standalone.get('Job queue?')?.map((choice) => choice.value)).toEqual([...listQueues()]);
+  for (const choices of [standalone.get('Message broker?'), standalone.get('Job queue?')]) {
+    for (const choice of choices ?? []) {
+      expect(choice.label).not.toContain('shared by every member');
+    }
+  }
+
+  const workspace = await menusOf(['svc', '--runtime', 'node', '--workspace']);
+  const shared = workspace.get('Which broker should the workspace members share?');
+  expect(shared?.map((choice) => choice.value)).toEqual([...BROKERS]);
+  for (const choice of shared ?? []) {
+    if (SHARED_ARMS.includes(choice.value)) {
+      expect(choice.label).toContain('shared by every member');
+    } else {
+      expect(choice.label).not.toContain('shared by every member');
+    }
+  }
+});

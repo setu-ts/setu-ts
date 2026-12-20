@@ -1,55 +1,55 @@
-# @setu-ts/decorator-plugin — class controllers and injection
+# @setu-ts/decorator-plugin — controllers and injection
 
 **Add it:** `setu add decorator`; register `DecoratorPlugin({ controllers })` in `setu.config.ts`.
-Provides `CAPABILITIES.METADATA_STORE` (`IMetadataStore`).
+Provides `CAPABILITIES.METADATA_STORE`.
 
-## Inject configuration
+## Inject config
+
+Needs ConfigPlugin.
 
 ```ts
-import { CAPABILITIES } from "@setu-ts/common";
-import type { IConfig } from "@setu-ts/common";
+import { CAPABILITIES, type IConfig } from "@setu-ts/common";
 import { Controller, DecoratorPlugin, Get, Inject, Param, Params } from "@setu-ts/decorator-plugin";
 
 @Controller("/orders")
 @Inject(CAPABILITIES.CONFIG)
-export class OrdersController {
+class OrdersController {
   constructor(private readonly config: IConfig) {}
 
   @Get("/:id")
   @Params(Param("id"))
-  find(id: string): { id: string; currency: string } {
-    return { id, currency: this.config.get("CURRENCY", { default: "INR" }) };
+  find(id: string) {
+    return { id, currency: this.config.get("CURRENCY") };
   }
 }
 
 app.register(DecoratorPlugin({ controllers: [OrdersController] }));
 ```
 
-Provide `CAPABILITIES.CONFIG`.
-
 ## Behaviour
 
-- Decorators capture metadata; registered classes activate their routes.
-- These are standard decorators: `@Params(...)` goes on the method with one source per argument.
-  Constructor injection uses class-level `@Inject(...)`; a controller is a singleton, so it takes
-  `'scoped'` services as `@Params(Service(token))`.
-- Plain returns serialize as JSON; `Ctx()` supplies the response writer, which overrides shaping.
-- `enforceSchemas` defaults to `true`; without a validation service, schemas are descriptive and the
-  plugin warns.
-- `enforceRoles` defaults to `true`; role/permission routes fail `501` without an authorization
-  provider.
-- `@McpTool(meta?)` enables @setu-ts/mcp-plugin discovery; register `McpPlugin({})`. Name falls back
-  to operationId, then method; description to operation description, then summary. Tools need a
-  security brand or `schema.security`; `@Public()` declares public intent.
-- `Gateway(path, { guards })` supplies handshake options. HTTP auth decorators (`Roles`, `Public`…)
-  on gateway handlers fail startup; at class level too, unless the class serves HTTP routes and the
-  gateway has guards.
+- Use `@RouteName` on one binding and `@Version` for versioning. Register `@GrpcService` classes in
+  ingress with `@GrpcMethod`. Use one `@OnMessage(event)` per event and a bare fallback.
+- `@Transactional`, `@Cacheable`, `@CacheEvict`, `@Retryable` need plugin-built instances; other
+  calls reject with `DecoratedMethodUnboundError`.
+- `@Params(...)` supplies one source per method argument; constructor injection uses class-level
+  `@Inject(...)`; singletons take scoped services via `@Params(Service(token))`.
+- Plain returns serialize as JSON; `Ctx()` gives the response writer, overriding shaping.
+- `enforceSchemas` and `enforceRoles` default true: missing validation warns; no authz plugin yields
+  501 on protected routes.
+- `McpPlugin({})` from @setu-ts/mcp-plugin discovers `@McpTool`; declare security or `@Public()`.
+- `Gateway` guards vet handshakes. Class-level `UseGuards`/`UseMiddleware` need the class in
+  `controllers` with HTTP routes; not gateway/gRPC.
 
 ## Other options
 
-- `Body`, `Query`, `Header`, `Cookie`, `CurrentUser` and `Ctx` are argument sources for `Params`.
-- `services` lists injectable classes; `modules` expands `Module` definitions; `ingress` lists
-  classes with non-HTTP handlers (HTTP plus non-HTTP classes need both lists).
-- `HttpCode`, `ResponseHeader` and `Redirect` shape responses; `UseGuards`, `UseInterceptors` and
-  `UseFilters` add route middleware.
-- `autoDiscover` scans `controllersPath`; `policies` registers policy classes before controllers.
+- `Body`, `Query`, `Header`, `Cookie`, `CurrentUser`, `Ctx`: `Params` argument sources.
+- Lists: `controllers` (HTTP), `services` (injectable), `modules` (`Module` definitions), `ingress`
+  (non-HTTP); a class with both goes in both. `autoDiscover` scans `controllersPath`.
+- `@Processor(job)` handles jobs; `@OnJobEvent` observes progress, completion or failure.
+- `@Subscribe(topic)` consumes (`queue` or fan-out); `@Respond(topic)` replies, no ingress
+  behaviors; `@SubscribeBatch(topic, { maxSize, maxWaitMs })` takes batches; `@Subscription()`
+  returns a definition or factory.
+- `UseGuards`, `UseInterceptors`, `UseFilters`, `UseMiddleware` (optional
+  `{ position: 'after-idempotency' }`): functions, `IMiddleware` classes or capability tokens.
+  `HttpCode`, `ResponseHeader`, `Redirect` shape responses.

@@ -15,6 +15,7 @@ import type {
   PolicyDefinition,
   RbacConfig,
   RegistryFactory,
+  RequestOrigin,
   ScopedGrant,
   ScopeRef,
   SessionView,
@@ -330,6 +331,26 @@ export interface ResourceServerOptions {
    */
   readonly resource: string;
   /**
+   * Per-host resource (M143l §3.7): when set, a request whose origin differs
+   * from `resource`'s and for which the predicate returns `true` is served the
+   * metadata document naming the substituted resource (`resource` with its origin replaced
+   * by the request's) and a challenge whose `resource_metadata` points at the request's host (path unchanged), and a token whose
+   * `aud` is that substituted resource is accepted on that host's requests only. The
+   * predicate receives the request's `RequestOrigin` (`{ protocol, host,
+   * origin }`); it runs before the per-origin cache on every challenge and metadata request
+   * for a non-base host, and on every bearer request to one when `issuers` is configured, so a host the
+   * application stops accepting is refused on its next request. The bounded
+   * LRU (1,000 entries) holds only the built document, never the predicate's
+   * answer. A throw, or a result other than `true` (a Promise from an async lookup, any
+   * non-boolean), is treated as `false` and warned once, and a
+   * substituted URL that fails the `resource` URL check (https, or http on a
+   * localhost name) falls back to the fixed value, warned once per origin —
+   * the warned set evicts like the cache. Omit to keep the fixed value for
+   * every request.
+   * @since 0.14.0
+   */
+  readonly resourceHosts?: (origin: RequestOrigin) => boolean;
+  /**
    * Authorization-server issuer identifiers. Defaults to the distinct `issuer`
    * values of `issuers`; omitted from the document when empty.
    */
@@ -436,6 +457,172 @@ export interface AuthPluginOptions {
   readonly signIn?: SignInConfig;
   /** Outbound HTTP seam for `issuers` and `signIn`. Defaults to one over `fetch`. */
   readonly http?: IAuthHttp;
+  /**
+   * Purpose-bound signed values and signed route URLs. Presence registers
+   * `ISignedValues` under `CAPABILITIES.SIGNED_VALUES`.
+   *
+   * @since 0.14.0
+   */
+  readonly signedValues?: SignedValuesOptions;
+  /**
+   * Password reset and email verification. Presence registers `IAccountFlows`
+   * under `CAPABILITIES.ACCOUNT_FLOWS`; requires `signedValues`, and the `mail`
+   * capability when a flow is configured.
+   *
+   * @since 0.14.0
+   */
+  readonly accounts?: AccountFlowsOptions;
+}
+
+/**
+ * Options for {@linkcode AuthPluginOptions.signedValues}.
+ *
+ * @since 0.14.0
+ */
+export interface SignedValuesOptions {
+  /**
+   * The signing secret, or a rotation list (index 0 signs, every entry
+   * verifies). Each at least 32 bytes and different from the JWT secret.
+   * Omitted, it is read under {@linkcode SignedValuesOptions.secretName} from
+   * the secrets manager, then configuration, then the environment, where a
+   * comma-separated value is a rotation list.
+   */
+  readonly secret?: string | readonly string[];
+  /** The name the secret is read under. Default `'SIGNING_SECRET'`. */
+  readonly secretName?: string;
+}
+
+/**
+ * An account as the account flows see it: the four fields they read.
+ *
+ * @since 0.14.0
+ */
+export interface AccountRecord {
+  /** The account's id, the principal id it signs in as. */
+  readonly id: string;
+  /** Its current email address. */
+  readonly email: string;
+  /** Whether {@linkcode AccountRecord.email} is verified. */
+  readonly emailVerified: boolean;
+  /** The stored password hash, or `null` for an account without a password. */
+  readonly passwordHash: string | null;
+}
+
+/**
+ * The application's user records, as the account flows reach them.
+ *
+ * @since 0.14.0
+ */
+export interface AccountDirectory {
+  /**
+   * Finds the account with this email address.
+   *
+   * @param email - The address, as the user typed it (match case-insensitively if your store does)
+   * @returns The account, or `null`
+   */
+  findByEmail(email: string): Promise<AccountRecord | null>;
+  /**
+   * Finds an account by id. Redemption calls it with the id read from the token BEFORE the
+   * signature is checked (the signature is bound to the record it loads), so the id is
+   * caller-chosen text: answer `null` for an id your store cannot hold (a non-UUID for a UUID
+   * key) rather than throwing, or the redemption rejects instead of answering `invalid`.
+   *
+   * @param id - The account id
+   * @returns The account, or `null`
+   */
+  findById(id: string): Promise<AccountRecord | null>;
+  /**
+   * Stores a new password hash (a `PasswordHasher` hash) and changes whatever
+   * the session stamp derives from — but only if the stored hash is still
+   * `expectedHash` AND the stored email is still `expectedEmail`
+   * (`UPDATE … WHERE id = ? AND password_hash = ? AND email = ?`, with `IS NULL`
+   * for a `null` hash). That conditional write is what makes a reset token
+   * single-use when two redemptions race, and checking both is why a reset never
+   * writes across an email change: the token is bound to both.
+   *
+   * @param id - The account id
+   * @param hash - The new hash
+   * @param condition - The hash and the email the token was verified against
+   * @returns `true` when written; `false` when the stored hash or email had
+   *   already changed
+   */
+  setPasswordHash(
+    id: string,
+    hash: string,
+    condition: { readonly expectedHash: string | null; readonly expectedEmail: string },
+  ): Promise<boolean>;
+  /**
+   * Marks this address verified on the account — but only while the record's
+   * email is still `email` (`UPDATE … WHERE id = ? AND email = ?`), because a
+   * verification token is bound to the address it names.
+   *
+   * @param id - The account id
+   * @param email - The address that was verified
+   * @returns `true` when written; `false` when the account's email had already
+   *   changed
+   */
+  markEmailVerified(id: string, email: string): Promise<boolean>;
+}
+
+/**
+ * How a flow's mail is written.
+ *
+ * @since 0.14.0
+ */
+export interface AccountMailOptions {
+  /**
+   * A mail template name, rendered by the mailer with `{ link, expiresAt }`,
+   * where `expiresAt` is an ISO-8601 string.
+   * Omitted, a built-in plain-text and HTML body is sent.
+   */
+  readonly template?: string;
+  /** The subject line. Defaults to "Reset your password" or "Verify your email address". */
+  readonly subject?: string;
+}
+
+/**
+ * Options for one account flow (reset or verification).
+ *
+ * @since 0.14.0
+ */
+export interface AccountFlowOptions {
+  /**
+   * Builds the link the mail carries from the token, for example
+   * `` (token) => `https://app.example/password/reset?token=${token}` ``.
+   * Must return an absolute `http://` or `https://` URL with no space or
+   * control character; anything else throws `AccountFlowConfigurationError`
+   * before a mail is sent (for a reset, logged at `warn` under the
+   * `configuration` stage, since the reset answers before it is mailed).
+   */
+  readonly link: (token: string) => string;
+  /** The token's lifetime. Default `'1h'` for reset and `'24h'` for verification. */
+  readonly expiresIn?: string | number;
+  /** How the mail is written. */
+  readonly mail?: AccountMailOptions;
+}
+
+/**
+ * Options for {@linkcode AuthPluginOptions.accounts}.
+ *
+ * @since 0.14.0
+ */
+export interface AccountFlowsOptions {
+  /** The application's user records. */
+  readonly directory: AccountDirectory;
+  /** Password reset. Requires a session stamp. */
+  readonly passwordReset?: AccountFlowOptions;
+  /** Email verification. */
+  readonly emailVerification?: AccountFlowOptions;
+  /**
+   * The stamp a reset must change, read for the principal `{ id }` before and
+   * after the new hash is stored. Defaults to `signIn.sessionStamp`; pass it
+   * here when the application has no cookie sign-in (JWT and refresh tokens
+   * only), and pass the same function to `RefreshTokenService`. With
+   * `signIn` configured and no `signIn.sessionStamp`, cookie sessions check
+   * this stamp too, so a reset ends them; a different function in each place
+   * is refused at construction.
+   */
+  readonly sessionStamp?: SessionStamp;
 }
 
 /**
@@ -548,7 +735,8 @@ export interface OidcProvider extends SignInProviderBase {
     /**
      * Store the ID token at sign-in and send it as `id_token_hint`. Off by
      * default: an ID token routinely runs to kilobytes and would consume the
-     * session cookie's budget. The README recommends the store strategy for it.
+     * session cookie's budget. The auth sign-in guide (`docs/auth-sign-in.md`)
+     * recommends the store strategy for it.
      */
     readonly idTokenHint?: true;
   };
@@ -685,9 +873,12 @@ export interface SamlProvider {
 export type SignInProvider = OidcProvider | OAuth2Provider | SamlProvider;
 
 /**
- * Re-reads the stored principal on each request. Returning `null` makes that
- * request anonymous, which is how a deactivation or a revoked role takes effect
- * before the session ends.
+ * Re-reads the stored principal. As `signIn.refreshPrincipal` it runs on each
+ * request, and returning `null` (or a principal for another `id`) makes that
+ * request anonymous, which is how a deactivation or a revoked role takes
+ * effect before the session ends. As
+ * `RefreshTokenOptions.resolvePrincipal` it runs at each token refresh, and
+ * `null` refuses the refresh and revokes the token family.
  *
  * @since 0.8.0
  */
@@ -753,6 +944,25 @@ export interface RequireAuthOptions {
    * refuses one whose principal has none. Both refusals are `403`.
    */
   readonly delegation?: 'allow' | 'forbid' | 'require';
+  /**
+   * The names of the strategies whose principal the route accepts (M143l §3.5):
+   * the built-in names `jwt`, `issuers`, `api-key`, `session`, `auth-session`,
+   * or a caller-supplied strategy's `name`. Unset means any, as today. An
+   * empty list is refused when `requireAuth()` is built. A principal
+   * authenticated by a strategy that is not listed is treated as
+   * unauthenticated — refused `401` `authentication-required` beside the
+   * `credentials` check — and the list is recorded on the refusal so the
+   * `bearer-challenge` middleware withholds a Bearer challenge when it names
+   * neither `jwt` nor `issuers`. The recorded strategy applies only while
+   * `ctx.request.user` is the principal the plugin recorded: application
+   * middleware that replaces the principal leaves the stale name behind, and
+   * the swapped principal is refused with `401`; a custom `IAuthService` that
+   * lacks `authenticateWithSource` records no strategy, so every request on a
+   * `strategies` route is refused with `401`.
+   *
+   * @since 0.14.0
+   */
+  readonly strategies?: readonly string[];
 }
 
 /**
@@ -879,8 +1089,16 @@ export interface SignInConfig {
   /**
    * Re-read the principal on every request instead of trusting the session
    * snapshot. Return `null` to make the request anonymous — that is how a
-   * deactivation or a revoked role takes effect before the session ends. Absent,
+   * deactivation or a revoked role takes effect before the session ends. A
+   * principal whose `id` is not the session's is treated as `null`. Absent,
    * the snapshot is used and stays in force until sign-out.
+   *
+   * The request gets a copy: the `IPrincipal` fields, each read once (getters
+   * included; a throwing one reads as anonymous), plus — for a plain object
+   * only — its own enumerable string- and symbol-keyed properties (an
+   * accessor as the value it returned). Nothing else of the returned object
+   * is kept; keep a reference to it by `id` if the application needs the
+   * original. The `id` must be returned in the type the session stored.
    */
   refreshPrincipal?: RefreshPrincipal;
   /**
@@ -889,7 +1107,7 @@ export interface SignInConfig {
    * regenerates the session when the old cookie is next presented; a reader fault
    * only suspends that request. Move the stamp forward only: restoring an old
    * value revives sessions not yet presented and copied encrypted-cookie
-   * sessions. Read-only fromHeaders callers remain suspension-only. Absent, no stamp is recorded or compared. See
+   * sessions. Read-only fromHeaders callers remain suspension-only. Absent, `accounts.sessionStamp` is used when set; otherwise no stamp is recorded or compared. See
    * {@linkcode SessionStamp}.
    *
    * @since 0.11.0

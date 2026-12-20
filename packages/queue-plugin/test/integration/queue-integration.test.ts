@@ -51,9 +51,20 @@ class FakeHealthServices {
  */
 class FakeLifecycleServices {
   #onCloseHandlers: Array<() => Promise<void>> = [];
+  #onStoppingHandlers: Array<() => Promise<void>> = [];
 
   onClose(handler: () => Promise<void>): void {
     this.#onCloseHandlers.push(handler);
+  }
+
+  onStopping(handler: () => Promise<void>): void {
+    this.#onStoppingHandlers.push(handler);
+  }
+
+  async triggerStopping(): Promise<void> {
+    for (const handler of this.#onStoppingHandlers) {
+      await handler();
+    }
   }
 
   async triggerClose(): Promise<void> {
@@ -376,7 +387,7 @@ describe('QueuePlugin integration', () => {
     await ctx.lifecycle.triggerClose();
 
     // The adapter is disconnected, so further enqueues fail.
-    await expect(queue.add('test2', {})).rejects.toThrow('not connected');
+    await expect(queue.add('test2', {})).rejects.toMatchObject({ name: 'BackendUnavailableError' });
 
     // The health indicator reports the queue as down once closed.
     const health = await ctx.health.check();

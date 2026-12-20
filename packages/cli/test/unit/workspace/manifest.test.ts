@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
 import {
   allocatePort,
+  isMemberName,
   isUsablePort,
   manifestProblemDetail,
   MAX_PORT,
@@ -10,9 +11,13 @@ import {
   renderWorkspaceManifest,
   WORKSPACE_MANIFEST,
   WORKSPACE_VERSION,
+  workspaceProjectSlug,
+  workspaceProjectSlugOf,
+  type WorkspaceDeploySettings,
   type WorkspaceManifest,
 } from '../../../src/workspace/manifest.ts';
 import { escapeName } from '../../../src/utils/names.ts';
+import { readBoundedManifest } from '../../../src/utils/symlinked-member.ts';
 
 /**
  * Seeds a workspace root holding the given manifest text.
@@ -29,6 +34,7 @@ describe('readWorkspaceManifest', () => {
     const fs = workspace(
       renderWorkspaceManifest({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'deno',
         basePort: 3000,
         broker: 'memory',
@@ -42,10 +48,91 @@ describe('readWorkspaceManifest', () => {
     expect(result.manifest.members).toEqual([{ name: 'orders', port: 3000 }]);
   });
 
+  it('keeps the original decoding of a leading UTF-8 BOM', async () => {
+    const source = '{"version":2,"name":"ws","runtime":"node","basePort":3000,"members":[]}';
+    const result = await readWorkspaceManifest(workspace(source), '/ws');
+    expect(result.ok).toBe(true);
+    expect(await readWorkspaceManifest(workspace(`\uFEFF${source}`), '/ws')).toEqual(result);
+    expect(await readWorkspaceManifest(workspace(`\uFEFF\uFEFF${source}`), '/ws')).toEqual({
+      ok: false,
+      problem: { kind: 'malformed' },
+    });
+  });
+
+  it('names and escapes a manifest refused as a symbolic link', async () => {
+    const dir = '/ws\nspoof';
+    const path = `${dir}/${WORKSPACE_MANIFEST}`;
+    const fs = {
+      ...createFakeFs({ [path]: '{}' }),
+      readRegularFile(target: string, limit: number) {
+        expect(target).toBe(path);
+        expect(limit).toBe(1024 * 1024);
+        return Promise.reject(
+          new Error(`${target}: is a symbolic link; Setu does not read through links`),
+        );
+      },
+    };
+    expect(await readWorkspaceManifest(fs, dir)).toEqual({
+      ok: false,
+      problem: {
+        kind: 'unreadable',
+        message: `Cannot read ${escapeName(path)}: is a symbolic link; Setu does not read through links`,
+      },
+    });
+    expect(await readBoundedManifest(fs, dir)).toBeUndefined();
+  });
+
+  const boundedRefusals = [
+    {
+      name: 'oversized',
+      setup: () => workspace(' '.repeat(1024 * 1024 + 1)),
+      reason: 'expected a regular file at most 1 MiB',
+    },
+    {
+      name: 'non-regular',
+      setup: () => createFakeFs({ [`/ws/${WORKSPACE_MANIFEST}/child`]: '' }),
+      reason: 'expected a regular file at most 1 MiB',
+    },
+    {
+      name: 'invalid UTF-8',
+      setup: async () => {
+        const fs = createFakeFs();
+        await fs.writeFile(`/ws/${WORKSPACE_MANIFEST}`, new Uint8Array([0xff]));
+        return fs;
+      },
+      reason: 'is not valid UTF-8',
+    },
+  ];
+
+  it.each(boundedRefusals)('reports a $name manifest as unreadable', async ({ setup, reason }) => {
+    const fs = await setup();
+    const result = await readWorkspaceManifest(fs, '/ws');
+    expect(result).toEqual({
+      ok: false,
+      problem: { kind: 'unreadable', message: `Cannot read /ws/${WORKSPACE_MANIFEST}: ${reason}` },
+    });
+    expect(await readBoundedManifest(fs, '/ws')).toBeUndefined();
+  });
+
+  it('reports a bounded read rejection that is not an Error', async () => {
+    const fs = {
+      ...createFakeFs(),
+      readRegularFile: () => Promise.reject('read refused'),
+    };
+    expect(await readWorkspaceManifest(fs, '/ws')).toEqual({
+      ok: false,
+      problem: {
+        kind: 'unreadable',
+        message: `Cannot read /ws/${WORKSPACE_MANIFEST}: read refused`,
+      },
+    });
+  });
+
   it('reads dependency metadata only when every named sibling exists', async () => {
     const fs = workspace(
       renderWorkspaceManifest({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'deno',
         basePort: 3000,
         broker: 'memory',
@@ -231,6 +318,28 @@ describe('readWorkspaceManifest', () => {
     });
   }
 
+  // A recorded name outside the Compose/Docker grammar is named, not reported as an
+  // unreadable file, and never re-slugged (that would move every built image).
+  for (const name of ['Acme', 'my app', '-shop', 'shop_']) {
+    it(`refuses a recorded name outside the grammar by name: ${name}`, async () => {
+      const result = await read(
+        `{"version":${WORKSPACE_VERSION},"name":${JSON.stringify(name)},"basePort":3000,"members":[]}`,
+      );
+      expect(result).toEqual({ ok: false, problem: { kind: 'invalid-name', name } });
+      if (result.ok) return;
+      const detail = manifestProblemDetail(result.problem);
+      expect(detail).toContain('Fix `name` in the manifest.');
+      expect(detail).toContain(`"${name}"`);
+    });
+  }
+
+  it('still reads a name that is not a string as malformed', async () => {
+    const result = await read(
+      `{"version":${WORKSPACE_VERSION},"name":7,"basePort":3000,"members":[]}`,
+    );
+    expect(result).toEqual({ ok: false, problem: { kind: 'malformed' } });
+  });
+
   describe('a member name', () => {
     for (const name of ['Orders_V2', 'a--b', '123', 'billing\u000ax']) {
       it(`refuses ${JSON.stringify(name)} by name, and the detail suggests a rename where one exists`, async () => {
@@ -249,6 +358,53 @@ describe('readWorkspaceManifest', () => {
         expect(detail.includes('for example to')).toBe(name !== '123');
       });
     }
+
+    it.each(['orders-pods', 'a'.repeat(59)])(
+      'refuses the Kubernetes Service collision or overlong name %j',
+      async (name) => {
+        expect(isMemberName(name)).toBe(false);
+        const result = await read(
+          JSON.stringify({
+            version: WORKSPACE_VERSION,
+            basePort: 3000,
+            members: [{ name, port: 3000 }],
+          }),
+        );
+        expect(result).toEqual({ ok: false, problem: { kind: 'invalid-member-name', name } });
+        if (result.ok) return;
+        const detail = manifestProblemDetail(result.problem) ?? '';
+        expect(detail).toContain('-pods');
+        expect(detail).toContain('58 characters');
+      },
+    );
+
+    it('refuses a non-ASCII member name when the manifest is read', async () => {
+      expect(isMemberName('café')).toBe(false);
+      const result = await read(
+        JSON.stringify({
+          version: WORKSPACE_VERSION,
+          basePort: 3000,
+          members: [{ name: 'café', port: 3000 }],
+        }),
+      );
+      expect(result).toEqual({ ok: false, problem: { kind: 'invalid-member-name', name: 'café' } });
+    });
+
+    it('accepts an innocent 58-character name whose pods Service is exactly 63 characters', async () => {
+      const name = 'a'.repeat(58);
+      expect(isMemberName(name)).toBe(true);
+      expect(`${name}-pods`).toHaveLength(63);
+      const result = await read(
+        JSON.stringify({
+          version: WORKSPACE_VERSION,
+          basePort: 3000,
+          members: [{ name, port: 3000 }],
+        }),
+      );
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.manifest.members[0]?.name).toBe(name);
+    });
 
     it('gives no detail for a problem the generic refusal explains', () => {
       expect(manifestProblemDetail({ kind: 'malformed' })).toBeUndefined();
@@ -461,6 +617,858 @@ describe('readWorkspaceManifest', () => {
     );
     expect(result.ok).toBe(true);
   });
+
+  // A manifest made by 0.13.0 has no name. The reader derives it from the dir
+  // it already has, so every command sees a name without the file gaining one
+  // until the next write.
+  it('reads a manifest without name as the root basename’s slug', async () => {
+    const result = await readWorkspaceManifest(
+      workspace(
+        `{"version":${WORKSPACE_VERSION},"runtime":"deno","basePort":3000,"broker":"memory","members":[]}`,
+      ),
+      '/ws',
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.name).toBe('ws');
+  });
+
+  it('slugs the basename when the root directory needs one', async () => {
+    const fs = createFakeFs({
+      [`/work/My App/${WORKSPACE_MANIFEST}`]: `{"version":${WORKSPACE_VERSION},"runtime":"deno","basePort":3000,"broker":"memory","members":[]}`,
+    });
+    const result = await readWorkspaceManifest(fs, '/work/My App');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.name).toBe('myapp');
+  });
+
+  it('keeps a recorded name, which a renamed directory would otherwise change', async () => {
+    const fs = createFakeFs({
+      [`/work/renamed/${WORKSPACE_MANIFEST}`]: JSON.stringify({
+        version: WORKSPACE_VERSION,
+        runtime: 'deno',
+        basePort: 3000,
+        broker: 'memory',
+        name: 'original',
+        members: [],
+      }),
+    });
+    const result = await readWorkspaceManifest(fs, '/work/renamed');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.name).toBe('original');
+  });
+
+  it('refuses a recorded name outside Compose’s project-name grammar', async () => {
+    const fs = workspace(
+      `{"version":${WORKSPACE_VERSION},"runtime":"deno","basePort":3000,"broker":"memory","name":"My App","members":[]}`,
+    );
+    const result = await readWorkspaceManifest(fs, '/ws');
+    expect(result).toEqual({ ok: false, problem: { kind: 'invalid-name', name: 'My App' } });
+  });
+
+  it.each(['shop_', 'a_-b', 'a___b'])(
+    'refuses a recorded name outside the combined Compose and Docker grammar: %s',
+    async (name) => {
+      const result = await readWorkspaceManifest(
+        workspace(
+          JSON.stringify({
+            version: WORKSPACE_VERSION,
+            runtime: 'deno',
+            basePort: 3000,
+            broker: 'memory',
+            name,
+            members: [],
+          }),
+        ),
+        '/ws',
+      );
+      expect(result).toEqual({ ok: false, problem: { kind: 'invalid-name', name } });
+    },
+  );
+
+  it('accepts a recorded name with Docker’s valid double-underscore separator', async () => {
+    const result = await readWorkspaceManifest(
+      workspace(
+        JSON.stringify({
+          version: WORKSPACE_VERSION,
+          runtime: 'deno',
+          basePort: 3000,
+          broker: 'memory',
+          name: 'a__b',
+          members: [],
+        }),
+      ),
+      '/ws',
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.name).toBe('a__b');
+  });
+
+  it('refuses a recorded name that is not a string', async () => {
+    const fs = workspace(
+      `{"version":${WORKSPACE_VERSION},"runtime":"deno","basePort":3000,"broker":"memory","name":42,"members":[]}`,
+    );
+    const result = await readWorkspaceManifest(fs, '/ws');
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.problem.kind).toBe('malformed');
+  });
+});
+
+describe('deploy settings', () => {
+  function withDeploy(deploy: unknown, index = 0) {
+    return JSON.stringify({
+      version: WORKSPACE_VERSION,
+      name: 'ws',
+      runtime: 'deno',
+      basePort: 3000,
+      broker: 'memory',
+      members: Array.from({ length: index + 1 }, (_, i) => ({
+        name: ['orders', 'billing'][i],
+        port: 3000 + i,
+        // Probe paths and the healthcheck apply only to an HTTP-probed member.
+        ...(i === index ? { healthProbes: true, deploy } : {}),
+      })),
+    });
+  }
+
+  it('keeps WorkspaceDeploySettings closed to unknown keys', () => {
+    expectTypeOf<WorkspaceDeploySettings>().not.toHaveProperty('replias');
+  });
+
+  it('round-trips a deploy block through the renderer', async () => {
+    const manifest: WorkspaceManifest = {
+      version: WORKSPACE_VERSION,
+      name: 'ws',
+      runtime: 'deno',
+      basePort: 3000,
+      broker: 'memory',
+      members: [
+        {
+          name: 'orders',
+          port: 3000,
+          healthProbes: true,
+          deploy: {
+            replicas: 2,
+            resources: { cpuRequest: '500m', memoryRequest: '256Mi', memoryLimit: '1Gi' },
+            readiness: { path: '/ready-check', initialDelaySeconds: 3, periodSeconds: 7 },
+            liveness: { path: '/live-check', initialDelaySeconds: 12, periodSeconds: 14 },
+            healthcheck: { interval: '10s', retries: 20, startPeriod: '45s' },
+          },
+        },
+      ],
+    };
+    const result = await readWorkspaceManifest(workspace(renderWorkspaceManifest(manifest)), '/ws');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.warnings).toEqual([]);
+    expect(result.manifest.members).toEqual(manifest.members);
+  });
+
+  it('reads a member with no deploy block, and says nothing about it', async () => {
+    const result = await readWorkspaceManifest(
+      workspace(
+        `{"version":${WORKSPACE_VERSION},"basePort":3000,"members":[{"name":"orders","port":3000}]}`,
+      ),
+      '/ws',
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.members).toEqual([{ name: 'orders', port: 3000 }]);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it('refuses an explicit null deploy rather than reading it as absent', async () => {
+    // The same rule a recorded broker follows: only an ABSENT field takes the
+    // default, an explicit null is a value this CLI does not know.
+    const result = await readWorkspaceManifest(
+      workspace(
+        `{"version":${WORKSPACE_VERSION},"basePort":3000,"members":[{"name":"orders","port":3000,"deploy":null}]}`,
+      ),
+      '/ws',
+    );
+    expect(result).toEqual({
+      ok: false,
+      problem: {
+        kind: 'invalid-deploy-setting',
+        field: 'members[0].deploy',
+        requirement: 'must be an object',
+      },
+    });
+  });
+
+  it('refuses an invalid replicas with the field path and the requirement', async () => {
+    for (const replicas of [
+      0,
+      -1,
+      1.5,
+      '2',
+      null,
+      1e21,
+      2_147_483_648,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
+      const result = await readWorkspaceManifest(workspace(withDeploy({ replicas }, 1)), '/ws');
+      expect(result).toEqual({
+        ok: false,
+        problem: {
+          kind: 'invalid-deploy-setting',
+          field: 'members[1].deploy.replicas',
+          requirement: 'must be an integer from 1 through 2147483647',
+        },
+      });
+    }
+  });
+
+  it('accepts the int32 replicas boundaries', async () => {
+    for (const replicas of [1, 2_147_483_647]) {
+      const result = await readWorkspaceManifest(workspace(withDeploy({ replicas })), '/ws');
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      expect(result.manifest.members[0]?.deploy?.replicas).toBe(replicas);
+    }
+  });
+
+  it('refuses a resources quantity that is not a quantity', async () => {
+    for (const cpuRequest of [
+      'fast',
+      '50abcd',
+      '1MI',
+      '50m ',
+      '1.2.3',
+      // Outside the accepted subset: an exponent, an n or u suffix, a leading point,
+      // more than three decimals, or more than 19 digits.
+      '1e3',
+      '0e9223372036854775808',
+      '1E-3',
+      '1n',
+      '1000u',
+      '.5',
+      '1.0005',
+      '12345678901234567890',
+      // In the subset, but past int64 in the base unit or finer than 1m. A point
+      // needs a digit on both sides.
+      '5.',
+      '8Ei',
+      '8192Pi',
+      '9223372036854775808',
+      '0.5m',
+      '0.001m',
+    ]) {
+      const result = await readWorkspaceManifest(
+        workspace(withDeploy({ resources: { cpuRequest } })),
+        '/ws',
+      );
+      expect(result).toEqual({
+        ok: false,
+        problem: {
+          kind: 'invalid-deploy-setting',
+          field: 'members[0].deploy.resources.cpuRequest',
+          requirement:
+            'must be a quantity such as "50m" or "128Mi": one to 19 digits, optionally a point and one to three decimals, then an optional suffix (Ki to Ei, m, k, M, G, T, P, E), no exponent; zero, or a whole number of thousandths, at most 2^63-1 cores',
+        },
+      });
+    }
+  });
+
+  it('accepts unsigned and fractional quantities with a suffix', async () => {
+    for (const cpuRequest of [
+      '0',
+      '0.5',
+      '1000',
+      '0.001',
+      '1.5Gi',
+      '128Mi',
+      '50m',
+      '1.5k',
+      '7Ei',
+      '9223372036854775807',
+    ]) {
+      const result = await readWorkspaceManifest(
+        workspace(withDeploy({ resources: { cpuRequest } })),
+        '/ws',
+      );
+      expect(result.ok, cpuRequest).toBe(true);
+      if (!result.ok) return;
+      expect(result.manifest.members[0]?.deploy?.resources?.cpuRequest).toBe(cpuRequest);
+    }
+  });
+
+  it.each([
+    // The refusal names the field the developer wrote, and says when the other side is a default.
+    [
+      { resources: { memoryRequest: '1Gi' } },
+      0,
+      'memoryRequest',
+      'must not exceed memoryLimit (512Mi, the default)',
+    ],
+    [
+      { resources: { memoryRequest: '1G', memoryLimit: '512Mi' } },
+      1,
+      'memoryRequest',
+      'must not exceed memoryLimit (512Mi)',
+    ],
+    [
+      { resources: { memoryRequest: '128Mi', memoryLimit: '100Mi' } },
+      0,
+      'memoryRequest',
+      'must not exceed memoryLimit (100Mi)',
+    ],
+    [
+      { resources: { memoryLimit: '64Mi' } },
+      0,
+      'memoryLimit',
+      'must be at least the memory request (128Mi, the default)',
+    ],
+  ] as const)(
+    'refuses a memory request above the rendered limit: %j',
+    async (deploy, index, field, requirement) => {
+      const result = await readWorkspaceManifest(workspace(withDeploy(deploy, index)), '/ws');
+      expect(result).toEqual({
+        ok: false,
+        problem: {
+          kind: 'invalid-deploy-setting',
+          field: `members[${index}].deploy.resources.${field}`,
+          requirement,
+        },
+      });
+    },
+  );
+
+  it.each([
+    ['memoryRequest', '256m'],
+    ['memoryRequest', '0.5'],
+    ['memoryRequest', '1.5'],
+    ['memoryRequest', '999m'],
+    ['memoryLimit', '512m'],
+  ] as const)('refuses a fractional byte count for memory: %s %s', async (field, value) => {
+    const result = await readWorkspaceManifest(
+      workspace(withDeploy({ resources: { [field]: value } })),
+      '/ws',
+    );
+    expect(result).toEqual({
+      ok: false,
+      problem: {
+        kind: 'invalid-deploy-setting',
+        field: `members[0].deploy.resources.${field}`,
+        requirement:
+          'must be a quantity such as "50m" or "128Mi": one to 19 digits, optionally a point and one to three decimals, then an optional suffix (Ki to Ei, m, k, M, G, T, P, E), no exponent; a whole number of bytes up to 2^63-1',
+      },
+    });
+  });
+
+  it('accepts a zero memory request and limit', async () => {
+    const result = await readWorkspaceManifest(
+      workspace(withDeploy({ resources: { memoryRequest: '0', memoryLimit: '0' } })),
+      '/ws',
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  it.each([
+    ['1Ki', '1024'],
+    ['1Mi', '1024Ki'],
+    ['1Gi', '1024Mi'],
+    ['1Ti', '1024Gi'],
+    ['1Pi', '1024Ti'],
+    ['1Ei', '1024Pi'],
+    ['1k', '1000'],
+    ['1M', '1000k'],
+    ['1G', '1000M'],
+    ['1T', '1000G'],
+    ['1P', '1000T'],
+    ['1E', '1000P'],
+    ['0.001k', '1'],
+    ['1000m', '1'],
+    ['128Mi', '512Mi'],
+  ] as const)(
+    'accepts memory request %s at or below limit %s',
+    async (memoryRequest, memoryLimit) => {
+      const result = await readWorkspaceManifest(
+        workspace(withDeploy({ resources: { memoryRequest, memoryLimit } })),
+        '/ws',
+      );
+      expect(result.ok, `${memoryRequest} <= ${memoryLimit}`).toBe(true);
+      if (!result.ok) return;
+      expect(result.manifest.members[0]?.deploy?.resources).toEqual({ memoryRequest, memoryLimit });
+    },
+  );
+
+  it.each([
+    ['900Mi', '1Gi'],
+    ['1000M', '1Gi'],
+    ['1G', '1Gi'],
+    ['127Mi', '128Mi'],
+  ] as const)('accepts memory request %s below limit %s', async (memoryRequest, memoryLimit) => {
+    const result = await readWorkspaceManifest(
+      workspace(withDeploy({ resources: { memoryRequest, memoryLimit } })),
+      '/ws',
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  it.each(['-500m', '-1', '+500m', '+1'])(
+    'refuses a resource quantity with a sign: %s',
+    async (cpuRequest) => {
+      const result = await readWorkspaceManifest(
+        workspace(withDeploy({ resources: { cpuRequest } })),
+        '/ws',
+      );
+      expect(result).toEqual({
+        ok: false,
+        problem: {
+          kind: 'invalid-deploy-setting',
+          field: 'members[0].deploy.resources.cpuRequest',
+          requirement:
+            'must be a quantity such as "50m" or "128Mi": one to 19 digits, optionally a point and one to three decimals, then an optional suffix (Ki to Ei, m, k, M, G, T, P, E), no exponent; zero, or a whole number of thousandths, at most 2^63-1 cores',
+        },
+      });
+    },
+  );
+
+  it('refuses a readiness path with no leading slash', async () => {
+    const result = await readWorkspaceManifest(
+      workspace(withDeploy({ readiness: { path: 'ready' } })),
+      '/ws',
+    );
+    expect(result).toEqual({
+      ok: false,
+      problem: {
+        kind: 'invalid-deploy-setting',
+        field: 'members[0].deploy.readiness.path',
+        requirement: 'must be a path such as "/ready"',
+      },
+    });
+  });
+
+  it.each([
+    [
+      { liveness: { periodSeconds: 10.5 } },
+      'liveness.periodSeconds',
+      'must be an integer from 1 through 2147483647',
+    ],
+    [
+      { readiness: { periodSeconds: 0 } },
+      'readiness.periodSeconds',
+      'must be an integer from 1 through 2147483647',
+    ],
+    [
+      { readiness: { initialDelaySeconds: -1 } },
+      'readiness.initialDelaySeconds',
+      'must be an integer from 0 through 2147483647',
+    ],
+  ] as const)('refuses an invalid probe delay or period: %j', async (probe, field, requirement) => {
+    const result = await readWorkspaceManifest(workspace(withDeploy(probe)), '/ws');
+    expect(result).toEqual({
+      ok: false,
+      problem: {
+        kind: 'invalid-deploy-setting',
+        field: `members[0].deploy.${field}`,
+        requirement,
+      },
+    });
+  });
+
+  it.each([
+    [
+      { readiness: { initialDelaySeconds: 1e21 } },
+      'readiness.initialDelaySeconds',
+      'must be an integer from 0 through 2147483647',
+    ],
+    [
+      { readiness: { periodSeconds: 1e21 } },
+      'readiness.periodSeconds',
+      'must be an integer from 1 through 2147483647',
+    ],
+    [
+      { liveness: { initialDelaySeconds: 2_147_483_648 } },
+      'liveness.initialDelaySeconds',
+      'must be an integer from 0 through 2147483647',
+    ],
+    [
+      { liveness: { periodSeconds: 3_000_000_000 } },
+      'liveness.periodSeconds',
+      'must be an integer from 1 through 2147483647',
+    ],
+    [
+      { healthcheck: { retries: 1e21 } },
+      'healthcheck.retries',
+      'must be an integer from 1 through 2147483647',
+    ],
+    [
+      { healthcheck: { retries: 2_147_483_648 } },
+      'healthcheck.retries',
+      'must be an integer from 1 through 2147483647',
+    ],
+  ] as const)(
+    'refuses a probe or retry integer outside int32: %j',
+    async (deploy, field, requirement) => {
+      const result = await readWorkspaceManifest(workspace(withDeploy(deploy)), '/ws');
+      expect(result).toEqual({
+        ok: false,
+        problem: {
+          kind: 'invalid-deploy-setting',
+          field: `members[0].deploy.${field}`,
+          requirement,
+        },
+      });
+    },
+  );
+
+  it('accepts the int32 boundaries for probe delays, periods and retries', async () => {
+    const result = await readWorkspaceManifest(
+      workspace(
+        withDeploy({
+          readiness: { initialDelaySeconds: 0, periodSeconds: 2_147_483_647 },
+          liveness: { initialDelaySeconds: 2_147_483_647, periodSeconds: 1 },
+          healthcheck: { retries: 2_147_483_647 },
+        }),
+      ),
+      '/ws',
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.manifest.members[0]?.deploy).toMatchObject({
+      readiness: { initialDelaySeconds: 0, periodSeconds: 2_147_483_647 },
+      liveness: { initialDelaySeconds: 2_147_483_647, periodSeconds: 1 },
+      healthcheck: { retries: 2_147_483_647 },
+    });
+  });
+
+  it.each(['3000000h', '9223372037s', '153722868m'])(
+    'refuses a healthcheck duration past int64 nanoseconds: %s',
+    async (interval) => {
+      const result = await readWorkspaceManifest(
+        workspace(withDeploy({ healthcheck: { interval } })),
+        '/ws',
+      );
+      expect(result).toEqual({
+        ok: false,
+        problem: {
+          kind: 'invalid-deploy-setting',
+          field: 'members[0].deploy.healthcheck.interval',
+          requirement: 'must be a duration such as "5s"',
+        },
+      });
+    },
+  );
+
+  it.each(['2562047h', '9223372036s', '5s', '30ms'])(
+    'accepts a healthcheck duration within int64 nanoseconds: %s',
+    async (startPeriod) => {
+      const result = await readWorkspaceManifest(
+        workspace(withDeploy({ healthcheck: { startPeriod } })),
+        '/ws',
+      );
+      expect(result.ok).toBe(true);
+    },
+  );
+
+  it('refuses a healthcheck interval that is not a duration', async () => {
+    const result = await readWorkspaceManifest(
+      workspace(withDeploy({ healthcheck: { interval: '5' } })),
+      '/ws',
+    );
+    expect(result).toEqual({
+      ok: false,
+      problem: {
+        kind: 'invalid-deploy-setting',
+        field: 'members[0].deploy.healthcheck.interval',
+        requirement: 'must be a duration such as "5s"',
+      },
+    });
+  });
+
+  it.each([0, 1.5])(
+    'refuses healthcheck retries below one or not an integer: %s',
+    async (retries) => {
+      const result = await readWorkspaceManifest(
+        workspace(withDeploy({ healthcheck: { retries } })),
+        '/ws',
+      );
+      expect(result).toEqual({
+        ok: false,
+        problem: {
+          kind: 'invalid-deploy-setting',
+          field: 'members[0].deploy.healthcheck.retries',
+          requirement: 'must be an integer from 1 through 2147483647',
+        },
+      });
+    },
+  );
+
+  it('refuses a deploy block that is not an object', async () => {
+    for (const deploy of ['yes', 42, [], true]) {
+      const result = await readWorkspaceManifest(workspace(withDeploy(deploy)), '/ws');
+      expect(result).toEqual({
+        ok: false,
+        problem: {
+          kind: 'invalid-deploy-setting',
+          field: 'members[0].deploy',
+          requirement: 'must be an object',
+        },
+      });
+    }
+  });
+
+  it('refuses a nested block that is not an object', async () => {
+    for (const [nested, label] of [
+      [{ resources: '50m' }, 'resources'],
+      [{ readiness: null }, 'readiness'],
+      [{ healthcheck: [] }, 'healthcheck'],
+    ] as const) {
+      const result = await readWorkspaceManifest(workspace(withDeploy(nested)), '/ws');
+      expect(result).toEqual({
+        ok: false,
+        problem: {
+          kind: 'invalid-deploy-setting',
+          field: `members[0].deploy.${label}`,
+          requirement: 'must be an object',
+        },
+      });
+    }
+  });
+
+  it('reports the detail as "<field> <requirement>"', () => {
+    expect(
+      manifestProblemDetail({
+        kind: 'invalid-deploy-setting',
+        field: 'members[1].deploy.replicas',
+        requirement: 'must be an integer from 1 through 2147483647',
+      }),
+    ).toBe('members[1].deploy.replicas must be an integer from 1 through 2147483647');
+  });
+
+  it('warns that probe paths and a healthcheck are ignored without healthProbes, and not with it', async () => {
+    const settings = {
+      readiness: { path: '/healthz' },
+      liveness: { path: '/livez' },
+      healthcheck: { interval: '5s' },
+    };
+    const unprobed = JSON.parse(withDeploy(settings)) as { members: Record<string, unknown>[] };
+    delete unprobed.members[0]!['healthProbes'];
+    const tcp = await readWorkspaceManifest(workspace(JSON.stringify(unprobed)), '/ws');
+    expect(tcp.ok).toBe(true);
+    if (!tcp.ok) return;
+    expect(tcp.warnings).toEqual(
+      ['readiness.path', 'liveness.path', 'healthcheck'].map(
+        (field) =>
+          `member "orders" sets deploy.${field}, which applies only to HTTP health probes; without healthProbes: true it renders TCP probes and no Compose healthcheck, so the setting is ignored`,
+      ),
+    );
+    const http = await readWorkspaceManifest(workspace(withDeploy(settings)), '/ws');
+    expect(http.ok).toBe(true);
+    if (!http.ok) return;
+    expect(http.warnings).toEqual([]);
+  });
+
+  it('warns about an unknown top-level deploy key, once', async () => {
+    const result = await readWorkspaceManifest(workspace(withDeploy({ replias: 2 })), '/ws');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.warnings).toEqual([
+      'member "orders" has unknown deploy key "replias"; it is ignored and kept in setu.workspace.json until you fix or remove it',
+    ]);
+  });
+
+  it('warns about unknown nested keys by their dotted path', async () => {
+    const result = await readWorkspaceManifest(
+      workspace(withDeploy({ resources: { cpus: '50m', memoryLimit: '1Gi' } })),
+      '/ws',
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.warnings).toEqual([
+      'member "orders" has unknown deploy key "resources.cpus"; it is ignored and kept in setu.workspace.json until you fix or remove it',
+    ]);
+    expect(result.manifest.members[0]?.deploy?.resources).toEqual({
+      cpus: '50m',
+      memoryLimit: '1Gi',
+    });
+  });
+
+  it('keeps unknown deploy keys at the top level and inside every nested block', async () => {
+    const deploy = {
+      replias: 3,
+      replicas: 2,
+      resources: { memroyLimit: '1Gi', memoryLimit: '2Gi' },
+      readiness: { path: '/ready', patth: '/typo' },
+      liveness: { initialDelaySeconds: 2, initialDelaySecond: 3 },
+      healthcheck: { interval: '5s', intervall: '10s' },
+    };
+    const result = await readWorkspaceManifest(workspace(withDeploy(deploy)), '/ws');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.warnings).toEqual([
+      'member "orders" has unknown deploy key "replias"; it is ignored and kept in setu.workspace.json until you fix or remove it',
+      'member "orders" has unknown deploy key "resources.memroyLimit"; it is ignored and kept in setu.workspace.json until you fix or remove it',
+      'member "orders" has unknown deploy key "readiness.patth"; it is ignored and kept in setu.workspace.json until you fix or remove it',
+      'member "orders" has unknown deploy key "liveness.initialDelaySecond"; it is ignored and kept in setu.workspace.json until you fix or remove it',
+      'member "orders" has unknown deploy key "healthcheck.intervall"; it is ignored and kept in setu.workspace.json until you fix or remove it',
+    ]);
+    const rendered = renderWorkspaceManifest(result.manifest);
+    expect(JSON.parse(rendered).members[0].deploy).toEqual(deploy);
+  });
+
+  it('writes unknown keys back unchanged and warns about them again on the next read', async () => {
+    const deploy = { replias: 3, resources: { memroyLimit: '1Gi' } };
+    const warnings = [
+      'member "orders" has unknown deploy key "replias"; it is ignored and kept in setu.workspace.json until you fix or remove it',
+      'member "orders" has unknown deploy key "resources.memroyLimit"; it is ignored and kept in setu.workspace.json until you fix or remove it',
+    ];
+    const first = await readWorkspaceManifest(workspace(withDeploy(deploy)), '/ws');
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.warnings).toEqual(warnings);
+
+    const rendered = renderWorkspaceManifest(first.manifest);
+    expect(JSON.parse(rendered).members[0].deploy).toEqual(deploy);
+    const second = await readWorkspaceManifest(workspace(rendered), '/ws');
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.warnings).toEqual(warnings);
+  });
+
+  it('still refuses a bad known value next to an unknown deploy key', async () => {
+    const result = await readWorkspaceManifest(
+      workspace(
+        withDeploy({
+          replias: 3,
+          resources: { memroyLimit: '1Gi', memoryLimit: 'not-a-quantity' },
+        }),
+      ),
+      '/ws',
+    );
+    expect(result).toEqual({
+      ok: false,
+      problem: {
+        kind: 'invalid-deploy-setting',
+        field: 'members[0].deploy.resources.memoryLimit',
+        requirement:
+          'must be a quantity such as "50m" or "128Mi": one to 19 digits, optionally a point and one to three decimals, then an optional suffix (Ki to Ei, m, k, M, G, T, P, E), no exponent; a whole number of bytes up to 2^63-1',
+      },
+    });
+  });
+
+  it('warns once per unknown key, across members, in manifest order', async () => {
+    const result = await readWorkspaceManifest(
+      workspace(
+        JSON.stringify({
+          version: WORKSPACE_VERSION,
+          name: 'ws',
+          runtime: 'deno',
+          basePort: 3000,
+          members: [
+            { name: 'orders', port: 3000, deploy: { replicas: 2, wat: 1, wobble: 2 } },
+            {
+              name: 'billing',
+              port: 3001,
+              healthProbes: true,
+              deploy: { liveness: { path: '/up', wat: 1 } },
+            },
+          ],
+        }),
+      ),
+      '/ws',
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.warnings).toEqual([
+      'member "orders" has unknown deploy key "wat"; it is ignored and kept in setu.workspace.json until you fix or remove it',
+      'member "orders" has unknown deploy key "wobble"; it is ignored and kept in setu.workspace.json until you fix or remove it',
+      'member "billing" has unknown deploy key "liveness.wat"; it is ignored and kept in setu.workspace.json until you fix or remove it',
+    ]);
+  });
+
+  it('keeps a bad member’s warning out when the same read refuses', async () => {
+    // The whole read refuses on the bad member: a warning for a workspace that
+    // cannot be used at all would be noise.
+    const result = await readWorkspaceManifest(
+      workspace(
+        JSON.stringify({
+          version: WORKSPACE_VERSION,
+          basePort: 3000,
+          members: [
+            { name: 'orders', port: 3000, deploy: { replias: 2 } },
+            { name: 'billing', port: 3001, deploy: { replicas: 0 } },
+          ],
+        }),
+      ),
+      '/ws',
+    );
+    expect(result).toEqual({
+      ok: false,
+      problem: {
+        kind: 'invalid-deploy-setting',
+        field: 'members[1].deploy.replicas',
+        requirement: 'must be an integer from 1 through 2147483647',
+      },
+    });
+  });
+
+  it('warns for a key, not for a value, and never for a valid key', async () => {
+    const result = await readWorkspaceManifest(
+      workspace(withDeploy({ readiness: { path: '/ready', initialDelaySeconds: 0 } })),
+      '/ws',
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.warnings).toEqual([]);
+    expect(result.manifest.members[0]?.deploy?.readiness).toEqual({
+      path: '/ready',
+      initialDelaySeconds: 0,
+    });
+  });
+});
+
+describe('workspaceProjectSlugOf', () => {
+  // Every command that names a project from its root goes through this one
+  // function, so a trailing slash cannot turn the basename into ''.
+  it('slugs the last path segment, ignoring trailing slashes', () => {
+    expect(workspaceProjectSlugOf('/work/My Shop')).toBe('myshop');
+    expect(workspaceProjectSlugOf('/work/shop-a/')).toBe('shop-a');
+    expect(workspaceProjectSlugOf('/work/shop-a///')).toBe('shop-a');
+  });
+
+  it('falls back to setu-workspace for the filesystem root', () => {
+    expect(workspaceProjectSlugOf('/')).toBe('setu-workspace');
+  });
+});
+
+describe('workspaceProjectSlug', () => {
+  // The grammar is Compose’s project-name grammar, lower-cased: the first
+  // character alphanumeric, then alphanumerics, underscores and hyphens.
+  it('lower-cases the basename and keeps the grammar’s characters', () => {
+    expect(workspaceProjectSlug('my-app_2')).toBe('my-app_2');
+    expect(workspaceProjectSlug('My-App_2')).toBe('my-app_2');
+    expect(workspaceProjectSlug('MYAPP')).toBe('myapp');
+  });
+
+  it('collapses separator runs Docker forbids and drops trailing separators', () => {
+    expect(workspaceProjectSlug('shop_')).toBe('shop');
+    expect(workspaceProjectSlug('a_-b')).toBe('a-b');
+    expect(workspaceProjectSlug('a___b')).toBe('a-b');
+    expect(workspaceProjectSlug('a__b')).toBe('a__b');
+  });
+
+  it('drops a space rather than keeping one the grammar excludes', () => {
+    expect(workspaceProjectSlug('My App')).toBe('myapp');
+  });
+
+  it('never starts with punctuation, even when the basename does', () => {
+    expect(workspaceProjectSlug('-my-app')).toBe('my-app');
+    expect(workspaceProjectSlug('.hidden')).toBe('hidden');
+    expect(workspaceProjectSlug('._-x')).toBe('x');
+  });
+
+  it('is setu-workspace only when nothing of the grammar remains', () => {
+    expect(workspaceProjectSlug('')).toBe('setu-workspace');
+    expect(workspaceProjectSlug('...')).toBe('setu-workspace');
+    expect(workspaceProjectSlug('-_ ')).toBe('setu-workspace');
+  });
 });
 
 describe('isUsablePort', () => {
@@ -480,6 +1488,7 @@ describe('renderWorkspaceManifest', () => {
   it('round-trips through the reader', async () => {
     const manifest: WorkspaceManifest = {
       version: WORKSPACE_VERSION,
+      name: 'ws',
       runtime: 'deno',
       basePort: 4100,
       broker: 'memory',
@@ -494,15 +1503,90 @@ describe('renderWorkspaceManifest', () => {
     expect(result.manifest).toEqual(manifest);
   });
 
+  it('renders a known-only deploy block byte-for-byte in the existing field order', () => {
+    const rendered = renderWorkspaceManifest({
+      version: WORKSPACE_VERSION,
+      name: 'ws',
+      runtime: 'deno',
+      basePort: 3000,
+      broker: 'memory',
+      members: [
+        {
+          name: 'orders',
+          port: 3000,
+          deploy: {
+            replicas: 2,
+            resources: { cpuRequest: '500m', memoryRequest: '256Mi', memoryLimit: '1Gi' },
+            readiness: { path: '/ready', initialDelaySeconds: 3, periodSeconds: 7 },
+            liveness: { path: '/live', initialDelaySeconds: 12, periodSeconds: 14 },
+            healthcheck: { interval: '10s', retries: 20, startPeriod: '45s' },
+          },
+        },
+      ],
+    });
+    expect(rendered).toBe(`{
+  "version": 2,
+  "name": "ws",
+  "runtime": "deno",
+  "basePort": 3000,
+  "broker": "memory",
+  "members": [
+    {
+      "name": "orders",
+      "port": 3000,
+      "deploy": {
+        "replicas": 2,
+        "resources": {
+          "cpuRequest": "500m",
+          "memoryRequest": "256Mi",
+          "memoryLimit": "1Gi"
+        },
+        "readiness": {
+          "path": "/ready",
+          "initialDelaySeconds": 3,
+          "periodSeconds": 7
+        },
+        "liveness": {
+          "path": "/live",
+          "initialDelaySeconds": 12,
+          "periodSeconds": 14
+        },
+        "healthcheck": {
+          "interval": "10s",
+          "retries": 20,
+          "startPeriod": "45s"
+        }
+      }
+    }
+  ]
+}
+`);
+  });
+
   it('ends in a newline, so the file is not truncated on the last line', () => {
     const rendered = renderWorkspaceManifest({
       version: WORKSPACE_VERSION,
+      name: 'ws',
       runtime: 'deno',
       basePort: 3000,
       broker: 'memory',
       members: [],
     });
     expect(rendered.endsWith('\n')).toBe(true);
+  });
+
+  it('records name, right after version, in the file every command re-reads', () => {
+    const rendered = renderWorkspaceManifest({
+      version: WORKSPACE_VERSION,
+      name: 'acme',
+      runtime: 'deno',
+      basePort: 3000,
+      broker: 'memory',
+      members: [],
+    });
+    const keys = Object.keys(JSON.parse(rendered));
+    expect(keys.slice(0, 2)).toEqual(['version', 'name']);
+    expect(JSON.parse(rendered).name).toBe('acme');
   });
 });
 
@@ -511,6 +1595,7 @@ describe('allocatePort', () => {
     expect(
       allocatePort({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'deno',
         basePort: 3000,
         broker: 'memory',
@@ -523,6 +1608,7 @@ describe('allocatePort', () => {
     expect(
       allocatePort({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'deno',
         basePort: 3000,
         broker: 'memory',
@@ -540,6 +1626,7 @@ describe('allocatePort', () => {
     expect(
       allocatePort({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'deno',
         basePort: 3000,
         broker: 'memory',
@@ -559,6 +1646,7 @@ describe('allocatePort', () => {
     ];
     const forwards = allocatePort({
       version: WORKSPACE_VERSION,
+      name: 'ws',
       runtime: 'deno',
       basePort: 3000,
       broker: 'memory',
@@ -566,6 +1654,7 @@ describe('allocatePort', () => {
     });
     const backwards = allocatePort({
       version: WORKSPACE_VERSION,
+      name: 'ws',
       runtime: 'deno',
       basePort: 3000,
       broker: 'memory',
@@ -581,6 +1670,7 @@ describe('allocatePort', () => {
     expect(
       allocatePort({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'deno',
         basePort: MAX_PORT,
         broker: 'memory',
@@ -593,6 +1683,7 @@ describe('allocatePort', () => {
     expect(
       allocatePort({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'deno',
         basePort: MAX_PORT - 1,
         broker: 'memory',

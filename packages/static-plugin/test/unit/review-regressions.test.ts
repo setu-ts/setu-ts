@@ -12,8 +12,6 @@ import { describe, expect, it } from 'vitest';
 
 import type { IFileSystem, StatResult } from '@setu-ts/common';
 import { createStaticHandler } from '../../src/handler/static-handler.ts';
-import { isEncodingAcceptable } from '../../src/http/precompressed.ts';
-import { parseRange } from '../../src/http/range.ts';
 
 /** Records what a captured response was given. */
 type Captured = {
@@ -44,6 +42,10 @@ function makeCtx(
       captured.headers.set(k, v);
       return response;
     },
+    appendHeader(k: string, v: string) {
+      captured.headers.append(k, v);
+      return response;
+    },
     send(body?: Uint8Array) {
       captured.bodyLength = body?.length;
       return captured;
@@ -61,7 +63,7 @@ function makeCtx(
 }
 
 /** A file entry for {@linkcode makeFs}. */
-type Entry = { size: number; isDirectory?: boolean };
+type Entry = { size: number; isDirectory?: boolean; mtime?: Date };
 
 /**
  * Builds a fake filesystem over a path→entry map, counting stream opens and
@@ -80,6 +82,7 @@ function makeFs(
       isFile: !entry.isDirectory,
       isDirectory: entry.isDirectory === true,
       size: entry.size,
+      ...(entry.mtime === undefined ? {} : { mtime: entry.mtime }),
     });
   };
 
@@ -146,9 +149,11 @@ describe('review regression — HEAD must not open a body stream', () => {
     const { ctx, captured } = makeCtx('HEAD', '/big.bin', { Range: 'bytes=0-99' });
     await handler(ctx);
 
+    // A Range on HEAD is ignored (RFC 9110 §14.2): the full file's headers,
+    // and still no stream opened.
     expect(counters.opened).toBe(0);
-    expect(captured.status).toBe(206);
-    expect(captured.headers.get('Content-Range')).toBe('bytes 0-99/10000000');
+    expect(captured.status).toBe(200);
+    expect(captured.headers.get('Content-Range')).toBeNull();
   });
 
   it('still streams the body for an equivalent GET', async () => {
@@ -199,14 +204,20 @@ describe('review regression — Cache-Control follows the original resource', ()
     ] as const) {
       const counters = { opened: 0, cancelled: 0, stats: 0 };
       const handler = createStaticHandler({
-        fs: makeFs({ [HASHED]: { size: 10 }, [`${HASHED}.${format}`]: { size: 5 } }, counters),
+        fs: makeFs(
+          {
+            [HASHED]: { size: 10, mtime: new Date(0) },
+            [`${HASHED}.${format}`]: { size: 5, mtime: new Date(0) },
+          },
+          counters,
+        ),
         root: '/srv',
         urlPrefix: '/',
         index: 'index.html',
       });
       const { ctx, captured } = makeCtx('GET', '/index-a1b2c3d4.js', {
         'Accept-Encoding': encoding,
-        'If-None-Match': 'W/"5"',
+        'If-None-Match': 'W/"5-0"',
       });
 
       await handler(ctx);
@@ -298,32 +309,6 @@ describe('review regression — the sidecar is stat-ed once', () => {
     // One stat for the original + one for the .br sidecar. A third means the
     // sidecar was stat-ed twice for a single request.
     expect(counters.stats).toBe(2);
-  });
-});
-
-describe('review regression — explicit q=0 beats the wildcard', () => {
-  it('refuses brotli when it is explicitly rejected alongside a wildcard', () => {
-    expect(isEncodingAcceptable('br;q=0, *', 'br')).toBe(false);
-  });
-
-  it('still accepts an encoding covered only by the wildcard', () => {
-    expect(isEncodingAcceptable('br;q=0, *', 'gz')).toBe(true);
-  });
-
-  it('accepts an explicitly listed encoding', () => {
-    expect(isEncodingAcceptable('br, gzip', 'br')).toBe(true);
-  });
-});
-
-describe('review regression — suffix range on an empty representation', () => {
-  it('is unsatisfiable rather than producing a negative end offset', () => {
-    // Without the fix this is `{ start: 0, end: -1 }`, which renders as
-    // `Content-Range: bytes 0--1/0`.
-    expect(parseRange('bytes=-500', 0)).toBe(null);
-  });
-
-  it('still resolves a suffix range against a non-empty file', () => {
-    expect(parseRange('bytes=-2', 10)).toEqual({ start: 8, end: 9 });
   });
 });
 

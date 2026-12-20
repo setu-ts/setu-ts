@@ -5,6 +5,8 @@
  *
  * @module
  */
+import { createIdempotencyKeyPlugin } from './swagger-idempotency-key.ts';
+import { createCsrfRequestInterceptor } from './swagger-interceptor.ts';
 
 /**
  * Swagger UI asset delivery. Self-hosting requires swagger-ui-dist and runtime.fs;
@@ -14,6 +16,19 @@
 export type SwaggerOptions = {
   /** Defaults to 'self'. A custom base must serve the pinned, unmodified files. */
   readonly assets?: 'self' | 'cdn' | { readonly baseUrl: string };
+  /**
+   * The document name to load first in the spec selector. Must name a
+   * registered document (refused at construction) or be the implicit
+   * `'default'` whole document.
+   * @since 0.14.0
+   */
+  readonly primary?: string;
+  /**
+   * Persists the Swagger UI Authorize credentials in `localStorage` across
+   * reloads. Default `false`, passed through to the page.
+   * @since 0.14.0
+   */
+  readonly persistAuthorization?: boolean;
 };
 
 /** Fixed asset inventory; no request path is ever used as a filesystem path. */
@@ -80,7 +95,8 @@ export function resolveSwaggerAssets(
 }
 
 /**
- * Options for Swagger UI HTML generation.
+ * Options for Swagger UI HTML generation. On Execute, the page supplies a fresh key for an empty
+ * required header marked with `x-setu-idempotency-key: true`.
  *
  * @since 0.1.0
  */
@@ -93,6 +109,39 @@ export interface SwaggerUiOptions {
   readonly specUrl: string;
   /** The title of the page. */
   readonly title?: string;
+  /**
+   * The plugin's form-CSRF token route. When set, the page installs a request interceptor that
+   * sends the token on same-origin unsafe Try-it-out calls.
+   * @since 0.14.0
+   */
+  readonly csrfTokenUrl?: string;
+  /**
+   * The specs to list in the Swagger UI spec selector, in order. When set,
+   * the page uses `urls` (and drops the single `url`); when absent the page
+   * is byte-identical to the single-spec page.
+   * @since 0.14.0
+   */
+  readonly urls?: readonly { readonly name: string; readonly url: string }[];
+  /**
+   * The name of the spec to load first. Set through the flat
+   * `urls.primaryName` config key, which Swagger UI's config merge re-attaches
+   * onto the `urls` array.
+   * @since 0.14.0
+   */
+  readonly primaryName?: string;
+  /**
+   * Persists the Authorize credentials in `localStorage` across reloads.
+   * Emitted only when `true`.
+   * @since 0.14.0
+   */
+  readonly persistAuthorization?: boolean;
+  /**
+   * A Content-Security-Policy nonce written as `nonce="…"` on every `<script>`,
+   * `<style>` and stylesheet `<link>` the page emits. The plugin's `/docs`
+   * route passes the request's `cspNonceOf(ctx)`.
+   * @since 0.14.0
+   */
+  readonly nonce?: string;
 }
 
 /**
@@ -106,11 +155,11 @@ const HTML_TEMPLATE = `<!DOCTYPE html>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>API Documentation</title>
-  <link
+  <link__NONCE__
     rel="stylesheet"
     __CSS_ASSET__
   />
-  <style>
+  <style__NONCE__>
     body {
       margin: 0;
       padding: 0;
@@ -123,25 +172,28 @@ const HTML_TEMPLATE = `<!DOCTYPE html>
 </head>
 <body>
   <div id="swagger-ui"></div>
-  <script __BUNDLE_ASSET__></script>
-  <script __PRESET_ASSET__></script>
-  <script>
+  <script__NONCE__ __BUNDLE_ASSET__></script>
+  <script__NONCE__ __PRESET_ASSET__></script>
+  <script__NONCE__>
     window.onload = function () {
       window.ui = SwaggerUIBundle({
-        url: "__SPEC_URL__",
+        __SPEC_URLS__
         dom_id: "#swagger-ui",
         deepLinking: true,
         presets: [
           SwaggerUIBundle.presets.apis,
           SwaggerUIStandalonePreset,
         ],
-        layout: "StandaloneLayout",
+        layout: "StandaloneLayout",__PLUGINS____INTERCEPTOR__
       });
     };
   </script>
 </body>
 </html>
 `;
+/** The title element and every marker in {@linkcode HTML_TEMPLATE}, matched in one pass. */
+const TEMPLATE_SLOTS =
+  /<title>.*?<\/title>|__(?:SPEC_URLS|CSS_ASSET|BUNDLE_ASSET|PRESET_ASSET|PLUGINS|INTERCEPTOR)__/g;
 
 const AMP_ENTITY = '&amp;';
 const LT_ENTITY = '&lt;';
@@ -177,7 +229,9 @@ function htmlEscape(str: string): string {
 }
 
 /**
- * Generates the Swagger UI HTML page.
+ * Generates the Swagger UI HTML page. With `nonce`, every `<script>`,
+ * `<style>` and stylesheet `<link>` carries it. On Execute, the page supplies a fresh key for an
+ * empty required header marked with `x-setu-idempotency-key: true`.
  *
  * @param options - Options for the UI
  * @returns The complete HTML document
@@ -185,6 +239,33 @@ function htmlEscape(str: string): string {
  * @since 0.1.0
  */
 export function swaggerUiHtml(options: SwaggerUiOptions | string): string {
+  return swaggerUiPageParts(options).join(
+    nonceAttribute(typeof options === 'string' ? undefined : options.nonce),
+  );
+}
+
+/**
+ * The ` nonce="…"` attribute joined between the page's parts, escaped, or
+ * `''` without a nonce.
+ *
+ * @param nonce - The request's CSP nonce
+ * @returns The attribute text
+ * @internal
+ */
+export function nonceAttribute(nonce: string | undefined): string {
+  return nonce === undefined ? '' : ` nonce="${htmlEscape(nonce)}"`;
+}
+
+/**
+ * The page split at each nonce attribute site, so a route can build it once
+ * and join the request's ` nonce="…"` (or nothing) per request.
+ *
+ * @param options - Options for the UI; any `nonce` is ignored
+ * @returns The literal segments between the nonce sites
+ * @throws {TypeError} If the asset mode or custom base URL is invalid
+ * @internal
+ */
+export function swaggerUiPageParts(options: SwaggerUiOptions | string): readonly string[] {
   const assets = resolveSwaggerAssets(
     typeof options === 'string'
       ? true
@@ -208,13 +289,82 @@ export function swaggerUiHtml(options: SwaggerUiOptions | string): string {
 
   // Escape both title and specUrl to prevent XSS via malicious input
   const escapedTitle = htmlEscape(title);
-  const escapedSpecUrl = htmlEscape(specUrl);
+  const interceptor = interceptorOption(
+    typeof options === 'string' ? undefined : options.csrfTokenUrl,
+  );
+  const specUrls = specUrlsOption(
+    specUrl,
+    typeof options === 'string' ? undefined : options.urls,
+    typeof options === 'string' ? undefined : options.primaryName,
+    typeof options === 'string' ? undefined : options.persistAuthorization,
+  );
 
-  // Use function replacement for title to avoid JS $-pattern interpretation in replacement strings
-  // (e.g., $&, $1, $2 would otherwise be treated as backreferences)
-  return HTML_TEMPLATE.replace(/<title>.*?<\/title>/, () => `<title>${escapedTitle}</title>`)
-    .replace(/__SPEC_URL__/g, () => escapedSpecUrl)
-    .replace('__CSS_ASSET__', () => attributes[0]!)
-    .replace('__BUNDLE_ASSET__', () => attributes[1]!)
-    .replace('__PRESET_ASSET__', () => attributes[2]!);
+  const fills: Readonly<Record<string, string>> = {
+    __SPEC_URLS__: specUrls,
+    __CSS_ASSET__: attributes[0]!,
+    __BUNDLE_ASSET__: attributes[1]!,
+    __PRESET_ASSET__: attributes[2]!,
+    __PLUGINS__: `\n        plugins: [(${createIdempotencyKeyPlugin.toString()})(window)],`,
+    __INTERCEPTOR__: interceptor,
+  };
+  // The template is split at its nonce sites first, then each part filled in
+  // one pass: an inserted value (a title reading `__SPEC_URLS__` or
+  // `__NONCE__`, say) is never scanned again, so it stays literal text rather
+  // than receiving a later marker's value or a nonce. A function replacement
+  // also keeps `$&`, `$1`… in a value from being read as replacement patterns.
+  return HTML_TEMPLATE.split('__NONCE__').map((part) =>
+    part.replace(TEMPLATE_SLOTS, (slot) =>
+      slot.startsWith('<title>') ? `<title>${escapedTitle}</title>` : fills[slot]!,
+    ),
+  );
+}
+
+/**
+ * JSON-encodes a string with `<` escaped, so the value cannot close the
+ * script element. (`specUrl` itself is HTML-escaped, not JSON-encoded.)
+ */
+function escapeJson(value: string): string {
+  return JSON.stringify(value).replace(/</g, '\\u003c');
+}
+
+/**
+ * The spec-selection option lines for the page. Every returned line ends with
+ * a comma, so the template splices it directly before `dom_id`.
+ *
+ * The flat `"urls.primaryName": "…"` key (Swagger UI's config merge re-attaches
+ * it onto the `urls` array, which the spec selector reads as `urls.primaryName`)
+ * and `persistAuthorization: true` are emitted on both arms, so a single-document
+ * app still carries them. The `urls` array and `primaryName` are JSON-escaped
+ * with `<` escaped, so they cannot close the script element.
+ *
+ * With `urls` set: `urls: [ … ]` (the spec selector). Without: `url:
+ * "<htmlEscape(specUrl)>"` — the single-spec line, byte-identical to today when
+ * neither option is set (the template's own quotes wrap the htmlEscape value).
+ */
+function specUrlsOption(
+  specUrl: string,
+  urls: readonly { readonly name: string; readonly url: string }[] | undefined,
+  primaryName: string | undefined,
+  persistAuthorization: boolean | undefined,
+): string {
+  const primary =
+    primaryName === undefined ? '' : `\n        "urls.primaryName": ${escapeJson(primaryName)},`;
+  const persist = persistAuthorization === true ? '\n        persistAuthorization: true,' : '';
+  if (urls === undefined) {
+    return `url: "${htmlEscape(specUrl)}",${primary}${persist}`;
+  }
+  const escapedUrls = JSON.stringify(urls).replace(/</g, '\\u003c');
+  return `urls: ${escapedUrls},${primary}${persist}`;
+}
+
+/**
+ * The `requestInterceptor` option line for the page, or `''` without a token route. The URL is
+ * JSON-encoded with `<` escaped, so it cannot close the script element.
+ */
+function interceptorOption(tokenUrl: string | undefined): string {
+  if (tokenUrl === undefined) {
+    return '';
+  }
+  const url = JSON.stringify(tokenUrl).replace(/</g, '\\u003c');
+  return `\n        requestInterceptor: (${createCsrfRequestInterceptor.toString()})(${url}, window),`;
 }

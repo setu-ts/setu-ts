@@ -53,8 +53,19 @@ describe('the scaffolded application smoke test', () => {
           );
           return;
         }
-        expect(test?.contents).toContain("import { createTestApp } from '@setu-ts/testing';");
-        expect(test?.contents).toContain('createTestApp({ app: await createApp() })');
+        expect(test?.contents).toContain(
+          "import { createTestApplication } from './support/app.ts';",
+        );
+        expect(test?.contents).toContain('const app = await createTestApplication();');
+        // The helper is the one place every generated test builds the app (V12-70):
+        // written once, so a later `setu add` keeps them all offline with one edit.
+        const helper = files.find((file) => file.path === 'test/support/app.ts');
+        expect(helper?.createOnly).toBe(true);
+        expect(helper?.contents).toContain(
+          'export async function createTestApplication(): Promise<IKernelApplication> {',
+        );
+        expect(helper?.contents).toContain('return createTestApp({ app: await createApp() });');
+        expect(test?.contents).not.toContain('createTestApp({');
         expect(test?.contents).toContain('await app.stop();');
         expect(test?.contents).toContain(host === MINIMAL_HOST ? "url: '/'" : "url: '/health'");
         if (runtime === 'node') {
@@ -398,7 +409,7 @@ describe('class-based template', () => {
     //
     // `config-plugin` is deliberately NOT in this set: its dotenv argument is
     // template MANIFEST data rendered by `configModule`, so a literal on the
-    // wiring as well would be a second source of truth that `--env-file`
+    // wiring as well would be a second source of truth that `--dotenv`
     // silently overrides.
     const withArgs = new Set([
       'runtime',

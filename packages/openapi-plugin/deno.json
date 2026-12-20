@@ -1,9 +1,11 @@
 {
   "name": "@setu-ts/openapi-plugin",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "license": "MIT",
   "exports": "./src/index.ts",
   "imports": {
+    "playwright": "npm:playwright@1.63.0",
+    "swagger-ui-dist-floor/absolute-path.js": "npm:swagger-ui-dist@5.0.0/absolute-path.js",
     "swagger-ui-dist/absolute-path.js": "npm:swagger-ui-dist@^5/absolute-path.js",
     "vitest": "npm:vitest@5.0.3",
     "zod-v4": "npm:zod@^4.6.6"

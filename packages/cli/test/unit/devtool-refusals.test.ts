@@ -32,6 +32,13 @@ const CURRENT_CONFIG =
   '): IApplication {\n  return createApplication({ plugins: [...(devtool?.plugins ?? [])], ...(devtool?.diagnostics !== undefined ? { diagnostics: devtool.diagnostics } : {}) });\n}\n';
 
 /**
+ * A current config whose `envFilePath` is a variable, not literal paths: the
+ * CLI can see the property but cannot know which files the app loads.
+ */
+const UNREADABLE_ENV_CONFIG =
+  "const config = { envFilePath: process.env.ENV_FILE ?? '.env.production' };\n" + CURRENT_CONFIG;
+
+/**
  * The head of the runner every workspace created BEFORE the devtool carries,
  * verbatim from `main`'s `denoRunner()`.
  *
@@ -79,6 +86,7 @@ function workspaceHarness(seed: Record<string, string>): Harness {
     err,
     run: (argv) =>
       runDevtoolCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/ws',
         log: log.sink,
@@ -94,6 +102,7 @@ function workspaceSeed(
   return {
     [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
       version: WORKSPACE_VERSION,
+      name: 'ws',
       runtime: 'deno',
       basePort: 3000,
       broker: 'memory',
@@ -148,6 +157,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
             ? {
                 '/ws/setu.workspace.json': renderWorkspaceManifest({
                   version: 2,
+                  name: 'ws',
                   runtime: 'node',
                   broker: 'memory',
                   basePort: 3000,
@@ -170,10 +180,167 @@ describe('devtool enable refuses by name and writes nothing', () => {
       });
     }
   }
+  /** Seeds a Node project: standalone at /ws, or member `a` of a workspace. */
+  function nodeProjectHarness(member: boolean, manifest: Record<string, unknown>): Harness {
+    const packageJson = JSON.stringify(manifest);
+    return workspaceHarness(
+      member
+        ? {
+            '/ws/setu.workspace.json': renderWorkspaceManifest({
+              version: 2,
+              name: 'ws',
+              runtime: 'node',
+              broker: 'memory',
+              basePort: 3000,
+              members: [{ name: 'a', port: 3000 }],
+            }),
+            '/ws/package.json': '{}',
+            '/ws/apps/a/package.json': packageJson,
+            '/ws/apps/a/setu.config.ts': UNREADABLE_ENV_CONFIG,
+            '/ws/apps/a/.setu-member': '',
+          }
+        : {
+            '/ws/package.json': packageJson,
+            '/ws/setu.config.ts': UNREADABLE_ENV_CONFIG,
+          },
+    );
+  }
+  const projectPath = (member: boolean, file: string): string =>
+    member ? `/ws/apps/a/${file}` : `/ws/${file}`;
+  const enableArgs = (member: boolean, extra: readonly string[] = []): readonly string[] => [
+    'enable',
+    ...(member ? ['a'] : []),
+    ...extra,
+  ];
+
+  for (const member of [false, true]) {
+    it(`accepts a matching dev script when envFilePath is not literal paths (${member ? 'member' : 'standalone'})`, async () => {
+      // The old remedy asked for exactly this line, then refused it. It now
+      // completes: the flags are kept as written and the dependency is added.
+      // A script with no flags at all is accepted too.
+      for (const dev of [
+        'tsx --import ./instrumentation.mjs --env-file-if-exists=.env.production main.dev.ts',
+        'tsx --import ./instrumentation.mjs main.dev.ts',
+      ]) {
+        const h = nodeProjectHarness(member, {
+          devDependencies: { tsx: '^4.20.0' },
+          scripts: { dev },
+        });
+        expect(await h.run(enableArgs(member)), h.err.text()).toBe(0);
+        const manifest = JSON.parse(h.fs.read(projectPath(member, 'package.json'))) as {
+          scripts: Record<string, string>;
+          devDependencies: Record<string, string>;
+        };
+        expect(manifest.scripts.dev).toBe(dev);
+        expect(manifest.devDependencies['@setu-ts/diagnostics-plugin']).toBe(`^${VERSION}`);
+      }
+    });
+
+    it(`refuses placeholder and shell values in a dev script (${member ? 'member' : 'standalone'})`, async () => {
+      // The printed placeholder must never be accepted verbatim: `<file>` is a
+      // shell redirection and `$(id)` a substitution.
+      for (const value of ['<file>', '{file}', '$(id)', '.env.example']) {
+        const dev = `tsx --import ./instrumentation.mjs --env-file-if-exists=${value} main.dev.ts`;
+        const h = nodeProjectHarness(member, {
+          devDependencies: { tsx: '^4.20.0' },
+          scripts: { dev },
+        });
+        expect(await h.run(enableArgs(member)), h.err.text()).toBe(1);
+        expect(h.err.text()).toContain(`--env-file-if-exists=${value} is refused`);
+        expect(h.err.text()).toContain('an env file is a relative path of letters');
+        expect(h.err.text()).not.toContain('--dotenv');
+        expect(h.err.text()).toContain('--env-file-if-exists={file} main.dev.ts');
+        expect(h.fs.writes).toEqual([]);
+      }
+    });
+
+    it(`refuses a dev script with another shape or preload, never guessing .env (${member ? 'member' : 'standalone'})`, async () => {
+      for (const dev of [
+        'tsx --env-file-if-exists=.env.production main.dev.ts',
+        'tsx --import ./other.mjs --env-file-if-exists=.env main.dev.ts',
+        'tsx --import ./instrumentation.mjsx --env-file-if-exists=.env main.dev.ts',
+        'tsx --import ./instrumentation.mjs.bak --env-file-if-exists=.env main.dev.ts',
+        'tsx watch main.dev.ts',
+      ]) {
+        const h = nodeProjectHarness(member, {
+          devDependencies: { tsx: '^4.20.0' },
+          scripts: { dev },
+        });
+        expect(await h.run(enableArgs(member)), h.err.text()).toBe(1);
+        expect(h.err.text()).toContain(`current: ${dev}`);
+        // The refusal names the target line, but never a recomputed .env one.
+        expect(h.err.text()).toContain('--env-file-if-exists={file} main.dev.ts');
+        expect(h.err.text()).not.toContain('would write:');
+        expect(h.err.text()).not.toContain('use instead:');
+        expect(h.fs.writes).toEqual([]);
+      }
+    });
+
+    it(`refuses a missing dev script with the line to write and why it is reversed (${member ? 'member' : 'standalone'})`, async () => {
+      const h = nodeProjectHarness(member, { devDependencies: { tsx: '^4.20.0' } });
+      expect(await h.run(enableArgs(member)), h.err.text()).toBe(1);
+      for (const expected of [
+        projectPath(member, 'package.json'),
+        projectPath(member, 'setu.config.ts'),
+        'BEFORE main.dev.ts',
+        'REVERSE of envFilePath',
+        'a later Node flag wins',
+        'an earlier file win',
+      ])
+        expect(h.err.text()).toContain(expected);
+      expect(h.fs.writes).toEqual([]);
+    });
+
+    it(`a dev script written as the refusal prints lets enable finish (${member ? 'member' : 'standalone'})`, async () => {
+      const h = nodeProjectHarness(member, { devDependencies: { tsx: '^4.20.0' } });
+      expect(await h.run(enableArgs(member)), h.err.text()).toBe(1);
+      const printed = /"dev": "(.*)"/.exec(h.err.text())?.[1];
+      expect(printed).toBeDefined();
+      const script = printed!.replace(
+        '--env-file-if-exists={file}',
+        '--env-file-if-exists=.env.production',
+      );
+      const manifest = JSON.parse(h.fs.read(projectPath(member, 'package.json'))) as Record<
+        string,
+        unknown
+      >;
+      await h.fs.writeFile(
+        projectPath(member, 'package.json'),
+        new TextEncoder().encode(JSON.stringify({ ...manifest, scripts: { dev: script } })),
+      );
+      expect(await h.run(enableArgs(member)), h.err.text()).toBe(0);
+      expect(
+        (
+          JSON.parse(h.fs.read(projectPath(member, 'package.json'))) as {
+            scripts: Record<string, string>;
+          }
+        ).scripts.dev,
+      ).toBe(script);
+    });
+  }
+
+  it('writes every literal envFilePath flag in reverse order', async () => {
+    const config = CURRENT_CONFIG.replace(
+      '  return createApplication(',
+      "  const env = { envFilePath: ['.env.local', '.env'] };\n  return createApplication(",
+    );
+    const h = workspaceHarness({
+      '/ws/package.json': JSON.stringify({ devDependencies: { tsx: '^4.20.0' } }),
+      '/ws/setu.config.ts': config,
+    });
+    expect(await h.run(['enable']), h.err.text()).toBe(0);
+    expect(
+      (JSON.parse(h.fs.read('/ws/package.json')) as { scripts: Record<string, string> }).scripts
+        .dev,
+    ).toBe(
+      'tsx --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=.env.local main.dev.ts',
+    );
+  });
   it('refuses a stale Node workspace runner with the delete-and-rerun remedy', async () => {
     const h = workspaceHarness({
       '/ws/setu.workspace.json': renderWorkspaceManifest({
         version: 2,
+        name: 'ws',
         runtime: 'node',
         broker: 'memory',
         basePort: 3000,
@@ -217,6 +384,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     const h = workspaceHarness({
       [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'bun',
         basePort: 3000,
         broker: 'memory',
@@ -287,6 +455,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     const err = createRecorder();
     expect(
       await runDevtoolCommand(parseArgs(['enable']), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/ws',
         log: () => {},
@@ -447,6 +616,7 @@ describe('the devtool opt-in refusals on the creating commands', () => {
     const fs = createFakeFs({});
     const err = createRecorder();
     const code = await runNewCommand(parseArgs(['shop', '--devtool', '--runtime', 'bun']), {
+      warnAboutAncestorManifest: () => {},
       secret: generateSecret,
       fs,
       cwd: '/ws',
@@ -462,6 +632,7 @@ describe('the devtool opt-in refusals on the creating commands', () => {
     const fs = createFakeFs({});
     const err = createRecorder();
     const code = await runNewCommand(parseArgs(['shop', '--workspace', '--devtool']), {
+      warnAboutAncestorManifest: () => {},
       secret: generateSecret,
       fs,
       cwd: '/ws',
@@ -478,6 +649,7 @@ describe('the devtool opt-in refusals on the creating commands', () => {
     const fs = createFakeFs({});
     const err = createRecorder();
     const code = await runNewCommand(parseArgs(['shop', '--devtool-port', '4919']), {
+      warnAboutAncestorManifest: () => {},
       secret: generateSecret,
       fs,
       cwd: '/ws',
@@ -630,6 +802,7 @@ describe('devtool enable branch coverage', () => {
     const code = await runDevtoolCommand(
       parseArgs(['enable', 'orders', '--devtool-port', '4919']),
       {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/ws',
         log: log.sink,
@@ -646,6 +819,7 @@ describe('devtool enable branch coverage', () => {
     const fs = createFakeFs(seed);
     const log = createRecorder();
     const code = await runDevtoolCommand(parseArgs(['enable', 'orders']), {
+      warnAboutAncestorManifest: () => {},
       fs,
       cwd: '/ws',
       log: log.sink,
@@ -664,6 +838,7 @@ describe('devtool enable branch coverage', () => {
     const fs = createFakeFs(seed);
     const errors: string[] = [];
     const code = await runDevtoolCommand(parseArgs(['enable', 'orders']), {
+      warnAboutAncestorManifest: () => {},
       fs,
       cwd: '/ws',
       log: () => {},
@@ -755,6 +930,7 @@ describe('devtool enable branch coverage', () => {
           path === '/ws/package.json' ? Promise.reject(failure) : h.fs.stat(path),
       };
       const code = await runDevtoolCommand(parseArgs(['enable']), {
+        warnAboutAncestorManifest: () => {},
         fs: failing,
         cwd: '/ws',
         log: () => {},
@@ -808,6 +984,8 @@ describe('devtool enable branch coverage', () => {
       imports: Record<string, string>;
     };
     expect(manifest.imports).toEqual({
+      '@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
+      'npm:@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
       '@setu-ts/diagnostics-plugin': `npm:@setu-ts/diagnostics-plugin@^${VERSION}`,
     });
   });
@@ -827,6 +1005,8 @@ describe('devtool enable branch coverage', () => {
     expect(manifest.imports).toEqual({
       '~': './src/',
       '@setu-ts/common': `npm:@setu-ts/common@^${VERSION}`,
+      '@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
+      'npm:@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
       '@setu-ts/diagnostics-plugin': `npm:@setu-ts/diagnostics-plugin@^${VERSION}`,
     });
   });
@@ -902,6 +1082,7 @@ describe('generate app --devtool branch coverage', () => {
     const fs = createFakeFs({
       [`/ws/${WORKSPACE_MANIFEST}`]: renderWorkspaceManifest({
         version: WORKSPACE_VERSION,
+        name: 'ws',
         runtime: 'bun',
         basePort: 3000,
         broker: 'memory',
@@ -1014,11 +1195,15 @@ describe('devtool enable derives the dev task, refusing when it cannot', () => {
         tasks: {
           start: 'deno run --allow-net --allow-env main.ts',
           dev: 'deno run --allow-net --allow-env main.dev.ts',
-          check: `deno check main.ts setu.config.ts main.dev.ts && deno run -A --no-lock npm:@setu-ts/cli@${VERSION} check`,
+          check: `deno check main.ts setu.config.ts main.dev.ts && deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check`,
         },
         // The pin the enable flow merges: byte-identical, so the whole run is
         // a no-op, which is what makes the command idempotent.
-        imports: { '@setu-ts/diagnostics-plugin': `npm:@setu-ts/diagnostics-plugin@^${VERSION}` },
+        imports: {
+          '@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
+          'npm:@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
+          '@setu-ts/diagnostics-plugin': `npm:@setu-ts/diagnostics-plugin@^${VERSION}`,
+        },
       }),
       '/ws/setu.config.ts': CURRENT_CONFIG,
       // Byte-identical to what the command would write.

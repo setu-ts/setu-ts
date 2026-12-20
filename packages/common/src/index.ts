@@ -12,6 +12,8 @@
 // Static file serving utilities
 export { contentTypeFor } from './static/content-types.ts';
 export { assertRealPathContained, isLexicallyContained } from './static/path-containment.ts';
+export { sendStaticFile } from './static/serve-file.ts';
+export type { SendStaticFileOptions } from './static/serve-file.ts';
 
 // Error responder seam (M70f) — the request-scoped formatter carrier
 export {
@@ -21,6 +23,7 @@ export {
   errorResponderOf,
   resolveResponseStatus,
   respondWithError,
+  writeUnshapedJson,
 } from './errors/error-responder.ts';
 export type {
   ErrorResponderTarget,
@@ -89,6 +92,10 @@ export {
   withHttpStatusHint,
 } from './errors/status-hint.ts';
 export type { HttpStatusHint } from './errors/status-hint.ts';
+// Retry hint — the symbol-keyed brand a throwing library uses to tell the
+// default retry predicate whether repeating the failed call can help
+export { RETRY_HINT, retryHintOf, withRetryHint } from './errors/retry-hint.ts';
+export type { RetryHint } from './errors/retry-hint.ts';
 
 // Health probe
 export { createCachedProbe, resolveProbeTiming } from './health/probe.ts';
@@ -164,6 +171,7 @@ export {
   REQUEST_ORIGIN_STATE_KEY,
   CREDENTIAL_SOURCE_STATE_KEY,
   CSRF_EXEMPT_STATE_KEY,
+  CSP_NONCE_STATE_KEY,
   SESSION_STATE_KEY,
   SESSION_TENANT_BINDING_STATE_KEY,
 } from './state-keys.ts';
@@ -183,6 +191,25 @@ export {
   TRACESTATE_HEADER,
 } from './trace-context.ts';
 export type { TraceparentSource } from './trace-context.ts';
+
+// W3C trace/baggage header codec — the dependency-free leaf the SDK imports
+// directly (`@setu-ts/common/trace-headers`), re-exported here for the rest of
+// the workspace. `contextToTraceparent` and the header constants come from
+// `trace-context.ts` above.
+export {
+  BAGGAGE_HEADER,
+  BAGGAGE_MAX_BYTES,
+  BAGGAGE_MAX_MEMBER_BYTES,
+  BAGGAGE_MAX_MEMBERS,
+  parseBaggage,
+  serializeBaggage,
+  traceHeaders,
+} from './trace-headers.ts';
+export type {
+  ParsedTraceparent,
+  TelemetryContextSource,
+  TraceHeaderSource,
+} from './trace-headers.ts';
 
 // HTTP abstractions
 export type {
@@ -206,6 +233,7 @@ export type {
   RouteIdempotencyMetadata,
   RouteMcpToolMetadata,
   RouteRateLimitMetadata,
+  RouteMediaTypeDocumentation,
   RouteResponseDocumentation,
   RouteResponseHeader,
   SecurityRequirement,
@@ -239,6 +267,20 @@ export {
   rateLimitMetadataOf,
 } from './http.ts';
 
+// Shared content negotiation
+export {
+  acceptsMediaType,
+  appendVary,
+  negotiateMediaType,
+  parseAcceptHeader,
+  respondByAccept,
+} from './http/media-type-negotiation.ts';
+export type {
+  AcceptMediaRange,
+  AcceptsMediaTypeOptions,
+  RespondByAcceptOptions,
+} from './http/media-type-negotiation.ts';
+
 // Form body reading (M94b) — the ONE parse every `IRequest.formData?()`
 // producer shares, and the ONE classifier both form consumers read
 export { formEncodingOf, parseFormBody } from './form/form-body.ts';
@@ -249,12 +291,36 @@ export {
   formFileMetadataOf,
 } from './form/form-file-metadata.ts';
 export type { FormFileMetadata } from './form/form-file-metadata.ts';
+export {
+  FORM_JSON_METADATA,
+  withFormJsonMetadata,
+  formJsonMetadataOf,
+} from './form/form-json-metadata.ts';
+export type { FormJsonMetadata } from './form/form-json-metadata.ts';
+// JSON Schema brand (M143l) — the plain-schema pass-through marker
+// `ZodToOpenApi.transform` reads before its Zod check
+export { JSON_SCHEMA_BRAND, withJsonSchema, jsonSchemaOf } from './openapi/json-schema-brand.ts';
+// Conditional request handling (M143l) — the shared ETag / 304 helpers
+// `@setu-ts/static-plugin` and `@setu-ts/react-router-plugin` read
+export { computeETag, formatHttpDate, shouldReturn304 } from './static/conditional.ts';
+export type { ConditionalOptions } from './static/conditional.ts';
+// Upload brand (M143r) — what an upload middleware accepts, for documentation generators
+export { UPLOAD_METADATA, uploadMetadataOf, withUploadMetadata } from './form/upload-metadata.ts';
+export type { UploadMetadata } from './form/upload-metadata.ts';
 // Unsupported form encoding (M94b) — the 415-branded rejection every
 // `IRequest.formData?()` producer rejects with
 export { UnsupportedFormEncodingError } from './errors/unsupported-form-encoding.ts';
 
 // Runtime abstraction
+export { UNPROCESSED_HEADER, UNPROCESSED_SHUTDOWN } from './unprocessed-response.ts';
+export { OutboundRequestRefusedError } from './errors/outbound-request.ts';
+export type { OutboundRefusalReason } from './errors/outbound-request.ts';
 export type {
+  DnsResolverOptions,
+  FatalErrorOrigin,
+  GuardedFetch,
+  GuardedFetchOptions,
+  IAsyncContext,
   IDnsResolver,
   IFileSystem,
   IHttpAdapter,
@@ -306,6 +372,7 @@ export type {
   IPlugin,
   IPluginContext,
   IRouterApi,
+  IRouteUrls,
   MiddlewareOptions,
   RouteInfo,
   DispatchOptions,
@@ -314,6 +381,7 @@ export type {
 
 // Domain service contracts
 export type { IOpenApiService } from './services/openapi.ts';
+export type { CompiledResponseSchema, IResponseSchemaService } from './services/response-schema.ts';
 /** Request-bound services and typed service tokens (M130). */
 export {
   RequestServiceUnavailableError,
@@ -432,6 +500,9 @@ export { decodeCursor, encodeCursor, keysetPredicate } from './services/cursor.t
 export type { CursorPayload, CursorValue } from './services/cursor.ts';
 export { mintNextCursor, resolveKeysetSort, sortFingerprint } from './services/cursor.ts';
 export type { ICacheStore } from './services/cache.ts';
+// Cache service contract — `getOrSet` beside the store methods, so
+// `@Cacheable` can resolve the token without naming the cache plugin.
+export type { GetOrSetOptions, ICacheService } from './services/cache.ts';
 export type { EventHandler, IDomainEvent, IEventBus, Unsubscribe } from './services/events.ts';
 export {
   DEDUPLICATION_ID_HEADER,
@@ -441,6 +512,10 @@ export {
   MAX_PUBLISH_HEADERS,
   MAX_PUBLISH_ID_BYTES,
   ORDERING_KEY_HEADER,
+  DEFAULT_BATCH_MAX_SIZE,
+  DEFAULT_BATCH_MAX_WAIT_MS,
+  parseBatchSubscribeOptions,
+  chunkBatch,
   parsePublishOptions,
   publishHeaderNameProblem,
   publishHeaderValueProblem,
@@ -449,8 +524,12 @@ export {
   RESERVED_HEADER_PREFIXES,
 } from './services/messaging.ts';
 export type {
+  BatchMessage,
+  BatchMessageHandler,
+  BatchSubscribeOptions,
   IMessageBroker,
   ISubscription,
+  ParsedBatchBounds,
   MessageHandler,
   MessageMetadata,
   ParsedPublishOptions,
@@ -464,26 +543,76 @@ export type {
   IJob,
   IQueue,
   JobProcessor,
+  JobProgress,
+  JobState,
+  JobStateRecord,
   ProcessOptions,
+  QueueRateLimit,
   RecurringOptions,
 } from './services/queue.ts';
 export type { ISecretManager } from './services/secrets.ts';
+export { assertFieldKeyIds, createFieldKeyring } from './services/field-keys.ts';
+export type { FieldKeyMaterial, IFieldKeyring } from './services/field-keys.ts';
+export type {
+  ISignedValues,
+  SignedValueResult,
+  SignRouteOptions,
+  SignUrlOptions,
+  SignValueOptions,
+  VerifyUrlOptions,
+  VerifyValueOptions,
+} from './services/signed-values.ts';
+export type {
+  EmailVerificationOutcome,
+  EmailVerificationSendOutcome,
+  IAccountFlows,
+  PasswordResetOutcome,
+} from './services/account-flows.ts';
 export type { AuditEntry, IAuditLogger } from './services/audit.ts';
 export type {
   BackoffStrategy,
   BulkheadPolicy,
+  CircuitBreakerCountPolicy,
   CircuitBreakerPolicy,
+  CircuitBreakerRatePolicy,
   CircuitState,
   HardenedCall,
   ICircuitBreaker,
+  IResiliencePolicy,
   IResilienceService,
   ResilientCall,
   RetryPolicy,
   WrapOptions,
 } from './services/resilience.ts';
-export type { IStorage, PutObjectOptions, SignedUrlOptions } from './services/storage.ts';
-export type { IMailer, MailAttachment, MailMessage } from './services/mail.ts';
-export type { ChannelSendResult, INotifier, NotificationMessage } from './services/notification.ts';
+// Circuit-breaker trip rule (the SDK client's breaker runs on it)
+export { breakerPolicyRangeError, createBreakerWindow } from './services/breaker-window.ts';
+export type { IBreakerWindow } from './services/breaker-window.ts';
+export type {
+  IStorage,
+  PutObjectOptions,
+  SignedUpload,
+  SignedUploadUrlOptions,
+  SignedUrlOptions,
+} from './services/storage.ts';
+export type {
+  IMailer,
+  IMailEventSource,
+  MailAttachment,
+  MailEnvelope,
+  MailEvent,
+  MailInterceptor,
+  MailMessage,
+} from './services/mail.ts';
+export type {
+  ChannelSendResult,
+  INotificationInbox,
+  INotificationStore,
+  INotifier,
+  NotificationListOptions,
+  NotificationMessage,
+  NotificationPage,
+  StoredNotification,
+} from './services/notification.ts';
 export type { FlagContext, IFeatureFlags } from './services/feature-flags.ts';
 export type {
   IMultiTenancyService,
@@ -515,6 +644,30 @@ export type {
   OutboxStoreStats,
   OutboxTransition,
 } from './services/outbox.ts';
+// Data-change hooks — the subscription seam the database plugin serves
+// under `CAPABILITIES.DATA_CHANGES`, beside the outbox port it shares a
+// transaction scope with.
+export type {
+  DataChangeEvent,
+  DataChangeSubscription,
+  IDataChangeSource,
+} from './services/data-changes.ts';
+// Transaction scope — the seam a background refresh or `getOrSet`
+// loader runs through so it never joins the caller's database transaction.
+export type { ITransactionScope } from './services/transaction-scope.ts';
+// Transaction runner — the seam `@Transactional` runs a method through;
+// `IDatabaseService` extends it.
+export type { ITransactionRunner } from './services/transaction-runner.ts';
+// Authentication events — the subscription seam the auth plugin
+// serves under `CAPABILITIES.AUTH_EVENTS`: sign-in completions, refusals and
+// sign-outs (best-effort, with stated exceptions), with the submitted identifier and secret kept out of a
+// failure event by contract.
+export type {
+  AuthenticationEvent,
+  AuthenticationEventMethod,
+  AuthenticationEventReason,
+  IAuthEventSource,
+} from './services/auth-events.ts';
 export type {
   CqrsCommand,
   CqrsQuery,
@@ -561,6 +714,7 @@ export type {
   TransactionalIdempotencyRecord,
 } from './services/idempotency.ts';
 export type {
+  CronScheduleOptions,
   IScheduler,
   RetryOptions,
   ScheduledJob,
@@ -568,6 +722,7 @@ export type {
   SchedulerBackoff,
   SchedulerJobHandler,
 } from './services/scheduler.ts';
+export { CRON_PRESETS } from './scheduling/cron-presets.ts';
 export type {
   ISpan,
   ITelemetryService,
@@ -701,8 +856,14 @@ export type {
   RealtimeFrameHandler,
   RealtimeFrameKind,
 } from './services/realtime.ts';
+export { REALTIME_FRAME_EXCEPT_IDS_LIMIT } from './services/realtime.ts';
+export { hasConnectionLinks } from './services/realtime-links.ts';
+export type { IRealtimeConnectionLink, IRealtimeLinkBackplane } from './services/realtime-links.ts';
 export { decodeFrameData, encodeFrameData } from './realtime-codec.ts';
 export type { EncodedPayload } from './realtime-codec.ts';
+// Realtime event envelope: per-event gateway routing and acknowledgements
+export { NO_ACKNOWLEDGEMENT, parseEventFrame, sendEvent } from './realtime-events.ts';
+export type { ParsedEventFrame, RealtimeEvent } from './realtime-events.ts';
 
 // Cloudflare Workers env partition — shared by `runtime` and `cloudflare-plugin`
 export { splitWorkerEnv } from './cloudflare.ts';
@@ -716,6 +877,7 @@ export type {
   RoomBroadcastOptions,
   WebSocketCloseEvent,
   WebSocketConnectionContext,
+  WebSocketEventHandler,
   WebSocketEventSink,
   WebSocketGuardDecision,
   WebSocketHandlers,
@@ -755,6 +917,7 @@ export type {
 export type { ISsrService } from './services/ssr.ts';
 
 // View rendering contracts
+export { resolveViewEngine } from './services/view.ts';
 export type { Component, IViewEngine } from './services/view.ts';
 
 // Localization contracts
@@ -767,11 +930,22 @@ export type {
 
 // Session contracts
 export { SESSION_TENANT_BINDING_KEY, tenantBindingMismatch } from './services/session.ts';
+export { CSRF_TOKEN_ACCESS_STATE_KEY } from './services/csrf-token-access.ts';
+export {
+  markPerVisitorResponse,
+  PER_VISITOR_RESPONSE_STATE_KEY,
+  PRIVATE_NO_STORE,
+} from './services/per-visitor-response.ts';
+export { cspNonceOf } from './csp-nonce.ts';
+export type { CspNonceSlot } from './csp-nonce.ts';
+export { COOKIE_DEPENDENT_RESPONSE_STATE_KEY } from './services/cookie-dependent-response.ts';
+export type { ICsrfTokenAccess } from './services/csrf-token-access.ts';
 export type {
   ISession,
   ISessionService,
   ISessionStore,
   SessionData,
+  SessionPersistence,
   SessionView,
 } from './services/session.ts';
 
@@ -786,6 +960,8 @@ export type {
 
 // Cookie codec (shared by the session plugin and the decorator plugin's @Cookie)
 export { parseCookie, serializeCookie } from './cookie.ts';
+export { cacheControlDirectives } from './cache-control.ts';
+export { encodeRedirectLocation } from './redirect-location.ts';
 export type { CookieAttributes } from './cookie.ts';
 
 // Worker pool contracts
@@ -799,6 +975,7 @@ export type {
   WorkerTaskRequest,
 } from './services/worker-pool.ts';
 export {
+  assertTransferList,
   isWorkerReadySignal,
   isWorkerTaskReply,
   isWorkerTaskRequest,
@@ -822,12 +999,29 @@ export {
   toBackendFault,
 } from './errors/backend-fault.ts';
 export type { BackendFault } from './errors/backend-fault.ts';
+// Storage object not found (M143r) — the 404-hinted error every storage backend throws
+export { StorageObjectNotFoundError } from './errors/storage-object-not-found.ts';
+// Background work and app services (M149): named refusals shared by the queue,
+// messaging and storage implementations
+export {
+  JobPriorityUnsupportedError,
+  JobStateUnavailableError,
+  JobTimeoutError,
+  QueueRateLimitUnsupportedError,
+  QueueShutdownError,
+} from './errors/queue.ts';
+export {
+  BatchConsumptionUnsupportedError,
+  ScheduledDeliveryUnsupportedError,
+} from './errors/messaging.ts';
+export { StorageOperationUnsupportedError } from './errors/storage-operation-unsupported.ts';
 
-export { ReconnectSupervisor, fullJitterDelay } from './reconnect/reconnect-supervisor.ts';
+export { ReconnectSupervisor } from './reconnect/reconnect-supervisor.ts';
 export type {
   ReconnectMode,
   ReconnectSupervisorOptions,
 } from './reconnect/reconnect-supervisor.ts';
+export { fullJitterDelay } from './reconnect/reconnect-supervisor.ts';
 
 export { fromNodeRedis } from './redis/node-redis-adapter.ts';
 export type {
@@ -840,6 +1034,7 @@ export type {
 export { parseEnv } from './env-file.ts';
 
 export { RouteRegistrationError } from './errors/route-registration.ts';
+export { ResponseSchemaError } from './errors/response-schema.ts';
 
 /** Durable run contracts and persisted JSON rows. */
 export type {
@@ -865,3 +1060,7 @@ export {
 } from './errors/agent-runs.ts';
 
 export type { CapabilityServices, UnboundCapability } from './capability-services.ts';
+/** Stable database problem identities. @since 0.14.0 */
+export { ERROR_TYPE_BASE, DATABASE_PROBLEM_TYPES } from './errors/problem-types.ts';
+/** Options for joining an audit write to a transaction. @since 0.14.0 */
+export type { AuditLogOptions } from './services/audit.ts';

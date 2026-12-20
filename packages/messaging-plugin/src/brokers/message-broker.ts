@@ -1,4 +1,6 @@
 import type {
+  BatchMessageHandler,
+  BatchSubscribeOptions,
   IMessageBroker,
   ISubscription,
   MessageHandler,
@@ -57,6 +59,30 @@ export interface MessageBrokerAdapter extends IMessageBroker {
     topic: string,
     handler: MessageHandler<T>,
     options?: SubscribeOptions,
+  ): Promise<ISubscription>;
+  /**
+   * Subscribes in batches (M149 D8). OPTIONAL on both the public
+   * {@linkcode IMessageBroker} and this internal seam: a custom broker may
+   * omit it, and the custom adapter and wrappers expose the member only when
+   * their wrapped broker does, so the registered `IMessageBroker` reports its
+   * absence before `@SubscribeBatch` registers. Every first-party adapter
+   * implements it. The decorators (`PipelinedBroker`, `TracedBroker`)
+   * forward it when present, so the batch path gets the same behaviour chain
+   * and consumer spans as the per-message path.
+   *
+   * @typeParam T - The message payload type
+   * @param topic - Source topic
+   * @param handler - Invoked per batch of up to `options.maxSize` messages
+   * @param options - Batch bounds and consumer group behavior
+   * @returns The active subscription
+   * @throws {RangeError} As a rejected promise when the batch bounds are out
+   *   of range, BEFORE anything subscribes
+   * @since 0.14.0
+   */
+  subscribeBatch?<T>(
+    topic: string,
+    handler: BatchMessageHandler<T>,
+    options?: BatchSubscribeOptions,
   ): Promise<ISubscription>;
   /** Sends RPC traffic with framework-owned transport headers. */
   requestWithHeaders<TReq, TRes>(

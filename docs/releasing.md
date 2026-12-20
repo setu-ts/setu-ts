@@ -96,6 +96,74 @@ no session outlives a sitting.
 The procedure follows [npm trusted publishing](https://docs.npmjs.com/trusted-publishers) and
 [npm trust](https://docs.npmjs.com/cli/v11/commands/npm-trust).
 
+## Writing the CHANGELOG and the upgrade guide
+
+Each file answers one question, and each answer is short:
+
+- **`CHANGELOG.md` — what changed.** One line per change, linked to its PR.
+- **`docs/upgrading.md` — what a reader must do.** One step per change that needs action.
+- **The PR description — why, and everything else.** The reasoning, review findings, smoke-register
+  row ids, exact error texts and edge cases. Package READMEs and `PUBLIC_API.md` stay the full
+  reference for behaviour.
+
+### A CHANGELOG entry
+
+Sections follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/): `### Breaking changes`
+first, then `### Added`, `### Changed`, `### Fixed` and `### Security`, each only when it has
+entries. An entry is one or two sentences, about 40 words; `check:docs` refuses one over 60 (the
+`0.1.0-alpha` sections are exempt).
+
+```markdown
+### Breaking changes
+
+- **BREAKING — kernel, common** (M143s, !16) — `IPluginContext.options` is removed; read options in
+  the plugin factory ([upgrade step](docs/upgrading.md#iplugincontextoptions-is-removed)).
+
+### Changed
+
+- **kernel** (M143s, !16) — Every stopping, shutdown and close hook now runs even when one fails;
+  one failure is rethrown as itself, several reject together as an `AggregateError`.
+```
+
+- **The lead** names the packages by folder name (`kernel`, `auth-plugin`, `rest-starter`), then the
+  milestone and PR in parentheses on the entry's first line: `(M143h, #621)`, `(#575)` without a
+  milestone. Changes merged on GitLab between 2026-12-02 and 2026-12-17 keep their merge request
+  reference, `!N`. `release:verify` finds a milestone's entry by that `(M<id>` and any other entry
+  by its `#N` or `!N`.
+- **Name every new export.** `check:changelog-coverage` refuses an export added to a published
+  barrel that `Unreleased` does not name.
+- **A breaking change** goes under `### Breaking changes`, keeps the `BREAKING —` lead (the release
+  shape check counts it), and, when it asks the reader to act, links its upgrade step.
+- **Leave out** how the defect was found, review history, row ids, exact error messages and every
+  edge case; they belong in the PR description.
+
+### An upgrade-guide step
+
+A step exists only when a reader must change something. A change with nothing to do stays in the
+CHANGELOG. `check:docs` refuses a step with more than 120 words of prose (code blocks excluded; the
+`0.1.0-alpha` sections are exempt).
+
+````markdown
+### `ctx.options` is removed
+
+**Who:** plugins that read `ctx.options`, and tests that build an `IPluginContext` by hand.
+
+```typescript
+// Before
+register(ctx) { start(ctx.options); }
+// After: the factory's closure holds the options
+register() { start(options); }
+```
+
+Delete `options` from hand-built `IPluginContext` objects in tests.
+````
+
+- **The heading** says what changes and names its subject in backticks; every backticked word must
+  appear in that release's CHANGELOG section (`test/docs-gate.test.ts` checks it). Name packages on
+  the **Who:** line, not in the heading.
+- **The body** is a **Who:** line, then a Before/After code pair or one to three bullets, then at
+  most a line on the way back to the old behaviour where one exists.
+
 ## Cutting a release
 
 ### 1. Prepare on a release branch
@@ -211,13 +279,12 @@ own placeholder and trust configuration before their first real release.
     the bump.
   - **The CHANGELOG's references to "`docs/upgrading.md`, Unreleased"** are renamed with the
     headings.
-- Add the release's `CHANGELOG.md` entry.
-- **A release that carries reader action adds a `docs/upgrading.md` entry.** The CHANGELOG records
-  what the framework changed; the guide records what a reader must change in their own project. The
-  two answer different questions, and an entry that demands reader action — a breaking change to
+- Add the release's `CHANGELOG.md` entry, in the shape
+  [Writing the CHANGELOG and the upgrade guide](#writing-the-changelog-and-the-upgrade-guide) sets.
+- **A release that carries reader action adds a `docs/upgrading.md` step.** A breaking change to
   published or generated output, a required member added to a public interface, a manifest or
-  compiler-option edit — belongs in the guide, not buried in a feature entry. A release with none
-  needs no entry.
+  compiler-option edit: each gets a step in the guide, not a sentence buried in a feature entry. A
+  release with none needs no step.
 - **Rename `docs/upgrading.md`'s `## Unreleased` heading to the version being cut**, the same way
   the CHANGELOG's is renamed. Milestones file their reader actions under `Unreleased` as they land,
   so this step is a rename rather than a recall — which is the point: reconstructing what several
@@ -238,22 +305,35 @@ git rm -r -q plans ROADMAP.md
 git commit -m "chore(release): keep plans and the roadmap off main"
 ```
 
-The CI job **Main branch tree** fails any pull request into `main`, release or hotfix, whose tree
-still holds either path. Nothing outside them may link into them — `check:docs` resolves even a
-GitHub URL to this repository locally — so name them in text.
+CI's **Main branch tree** job refuses any PR into `main`, release or hotfix, whose tree still holds
+either path (`git ls-tree -r --name-only HEAD -- plans ROADMAP.md` must print nothing). Nothing
+outside them may link into them — `check:docs` resolves even a GitHub URL to this repository locally
+— so name them in text.
 
-**The back-merge restores them.** Merging `main` into `develop` would carry the removal back, so
-take `develop`'s copies before committing the merge:
+**The back-merge restores the roadmap, the plan template and any in-flight plans.** Open it from
+`chore/back-merge-v<version>`, which the changelog PR check exempts like a back-merge from `main`.
+List the in-flight plans with the first command below. If it lists any, append those paths
+explicitly to both the `git checkout` and `git diff` commands.
 
 ```fish
+git ls-tree --name-only origin/develop plans/ | grep -E '^plans/[^/]+\.md$' | grep -v '^plans/TEMPLATE.md$'
+git switch -c chore/back-merge-v0.14.0 origin/develop
 git merge --no-ff --no-commit origin/main
-git checkout origin/develop -- plans ROADMAP.md
+git checkout origin/develop -- ROADMAP.md plans/TEMPLATE.md
+git rm -r --ignore-unmatch -- plans/archive plans/evidence plans/reviews
 git commit
-git diff origin/develop HEAD -- plans ROADMAP.md
+git diff origin/develop HEAD -- ROADMAP.md plans/TEMPLATE.md
+git ls-tree -r --name-only HEAD -- plans/archive plans/evidence plans/reviews
 ```
 
-The last command must print nothing. If `develop` changed either path after the release was cut, the
-merge reports a modify/delete conflict on it; the `git checkout` line resolves that the same way.
+Both final commands must print nothing. If `develop` changed a restored path after the release was
+cut, the `git checkout` line also resolves its modify/delete conflict. The `git rm` line resolves
+conflicts on archived plans, evidence and reviews by deleting them, and clears files added to those
+directories on `develop` after the cut.
+
+Each release clears `plans/archive/`, `plans/evidence/` and `plans/reviews/` for good: those
+directories stay deleted on `develop` after the back-merge, and a completed plan survives only in
+Git history, on the commits before the release branch's last commit.
 
 ### 2. Verify the committed tree
 
@@ -266,11 +346,12 @@ pnpm run check:node-build --require-all
 pnpm run release:publish --dry-run
 ```
 
-The npm dry run builds once, packs all 55 with scripts disabled, checks each exact packed manifest,
-performs the packument lookup, and runs `npm publish <tarball> --dry-run`. It refuses publication
-holds, stale internal ranges, missing metadata and missing `dist` or `src` file entries. Only HTTP
-404 means a new package; registry errors fail the publisher. An existing version is skipped, so
-retries resume. A prerelease uses tag `next`; an ordinary release uses `latest`.
+The npm publisher, in a dry run or a real publish, runs `check:third-party` before it builds, then
+builds once, packs all 55 with scripts disabled, checks each exact packed manifest, performs the
+packument lookup, and runs `npm publish <tarball>`, adding `--dry-run` in a dry run. It refuses
+publication holds, stale internal ranges, missing metadata and missing `dist` or `src` file entries.
+Only HTTP 404 means a new package; registry errors fail the publisher. An existing version is
+skipped, so retries resume. A prerelease uses tag `next`; an ordinary release uses `latest`.
 
 `release:verify` checks version sites, source `workspace:^` ranges, release-list coverage, non-stub
 exports, non-empty READMEs, manifest metadata, release assets, changelog PRs, changelog link
@@ -284,35 +365,55 @@ merged yet, and fails on the tag (#452). JSR's slow-type dry run is replaced by 
 `@since` gate reads JSR through 0.8.x and later claims from npm tarball `package/src/` sources.
 `check:versions` still catches stale specifiers outside manifests; fixtures remain data.
 
+`check:third-party` also runs in CI's static shard, so `ci:local` runs it too. It scans every
+tracked text file in a published package's directory, except its top-level `test/` folder and its
+own `LICENSE`, and fails on a copyright line, an SPDX tag, a `@license` comment or licence wording.
+That includes this project's own copyright line anywhere but `LICENSE`. Rewrite such code, or keep
+its notice, add the file to `APPROVED_THIRD_PARTY` in `scripts/check-third-party-code.ts` with its
+source and SPDX licence, and add a line that is `` - `<path>` ``, alone or followed by whitespace,
+to `THIRD_PARTY_NOTICES.md` at the repository root, a file that may not contain `<` (write each link
+as a Markdown link with its text in square brackets), creating that file for the first approval.
+Only permissive licences (MIT, Apache-2.0, BSD, ISC and similar) can be approved, and the approved
+file must carry an `SPDX-License-Identifier` tag naming exactly that licence. An approved file that
+names a known copyleft or source-available licence, by its full name or by a short id such as GPL,
+MPL or BUSL, is refused unless its approval lists that name in `mentions`, for a file that only
+refers to it. The same applies to any `@license` value other than the approved licence or a
+permissive one. A tag followed on its line by more text after a closing `*/` or `-->` is refused;
+any other text after a tag counts as part of its value. The check cannot see code copied with its
+header removed, or some notices: one written as an HTML entity (`&copy;`) or a string escape, or one
+with no year such as `copyright Example` in lowercase or a comment such as `// (C) Example`. A
+UTF-16 file without a byte-order mark is read as binary and skipped.
+
 ### 3. Merge, tag, and let CI publish
 
-Open the release PR into `main`, request the normal review, and merge with a merge commit. Tag the
-merged commit, after confirming its SHA and running release verification there:
+Open the release PR into `main` (its CodeRabbit CLI review done before the push), and merge with a
+merge commit, never squashed. Tag the merged commit, after confirming its SHA and running release
+verification there:
 
 ```fish
 git tag v0.9.0 <reviewed-main-merge-sha>
 git push origin v0.9.0
 ```
 
-`release.yml` has four jobs. `gates` has `contents: read` and runs as nine parallel shards, split
-like ci.yml's `node` job: static checks, three CLI shards, messaging, the other packages, the Deno
+`release.yml` has four jobs. `gates` has `contents: read` and runs as ten parallel shards, split
+like ci.yml's `node` job: static checks, four CLI shards, messaging, the other packages, the Deno
 lane, tooling, and the release checks that verify the tag and upload `resolved-set.json`.
-`cli-coverage` merges the three CLI shards' reports and enforces the per-file bar. Sharded, the
-gates should take about as long as PR CI rather than the ~75 minutes one job took for `v0.11.0`, and
-a failed shard can be re-run alone. `publish` needs every shard and `cli-coverage`, names
-environment `npm`, and alone holds `id-token: write` (plus `contents: read`). It checks out without
-credentials, installs with `--ignore-scripts`, builds, packs and publishes with scripts disabled,
-and runs no tests. It uses OIDC alone; there is no npm token. `release` needs publish, holds
-`contents: write`, downloads the resolved-set artifact and creates the GitHub Release. Both
-`publish` and `release` run only for a pushed `v*` tag. A manual `workflow_dispatch` is always a
-rehearsal: it runs the gates and then the publisher's dry run INSIDE the gates job, which cannot
-request an OIDC token, and neither later job runs. Every action in the workflow is pinned to a full
-commit SHA, with its version in a comment; update a pin by resolving the new tag to its commit,
-never by switching back to a tag.
+`cli-coverage` merges the four CLI shards' reports and enforces the per-file bar. Sharded, the gates
+should take about as long as PR CI rather than the ~75 minutes one job took for `v0.11.0`, and a
+failed shard can be re-run alone. `publish` needs every shard and `cli-coverage`, names environment
+`npm`, and alone holds `id-token: write` (plus `contents: read`). It checks out without credentials,
+installs with `--ignore-scripts`, builds, packs and publishes with scripts disabled, and runs no
+tests. It uses OIDC alone; there is no npm token. `release` needs publish, holds `contents: write`,
+downloads the resolved-set artifact and creates the GitHub Release. Both `publish` and `release` run
+only for a pushed `v*` tag. A manual `workflow_dispatch` is always a rehearsal: it runs the gates
+and then the publisher's dry run INSIDE the gates job, which cannot request an OIDC token, and
+neither later job runs. Every action in the workflow is pinned to a full commit SHA, with its
+version in a comment; update a pin by resolving the new tag to its commit, never by switching back
+to a tag.
 
 The publisher requires npm ≥11.5.1 and adds `--provenance` on GitHub Actions. A local dry run cannot
 establish OIDC or live provenance; the first tag run supplies that proof. Back-merge `main` into
-`develop` with a merge commit after the release, preserving reviewed history.
+`develop` with a merge commit, never squashed, after the release, preserving reviewed history.
 
 ## If publishing stops partway
 

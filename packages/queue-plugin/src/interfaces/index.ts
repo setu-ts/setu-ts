@@ -12,6 +12,7 @@ import type {
   ProcessOptions,
   RegistryFactory,
 } from '@setu-ts/common';
+import type { QueueResultsOptions } from '../state/job-record.ts';
 
 /**
  * Structural client type for Redis operations used by RedisQueue.
@@ -59,11 +60,14 @@ export interface IRedisQueueClient {
    * Runs a Lua script atomically (ioredis `eval(script, numKeys, ...keys,
    * ...args)`). OPTIONAL so an existing injected fake still type-checks. When
    * present, every multi-command transition (`enqueue`, `reserve`, `ack`,
-   * `requeue`, dead-lettering) runs as one script, so a command timeout can
-   * leave it applied entirely or not at all. Without it those transitions run
-   * as separate commands, and a command that times out locally but is applied
-   * by the server afterwards can leave a job in neither the ready nor the
-   * processing set. The client the adapter builds itself always has it.
+   * `requeue`, dead-lettering, progress writes) runs as one script, so a
+   * command timeout can leave it applied entirely or not at all. Without it
+   * those transitions run as separate commands, and a command that times out
+   * locally but is applied by the server afterwards can leave a job in
+   * neither the ready nor the processing set. The client the adapter builds
+   * itself always has it. Job records and the per-priority ready sets need
+   * this member: without it no records are kept, and a priority above 0 is
+   * refused.
    *
    * @since 0.9.0
    */
@@ -202,6 +206,22 @@ export interface StoredJob<T = unknown> {
    * envelope and therefore names the member itself.
    */
   headers?: Readonly<Record<string, string>>;
+  /**
+   * This job's position among due jobs: a whole number from 0 to 9, larger
+   * first, `0` (absent) the default. `QueueService.add` copies it from
+   * `AddJobOptions.priority`; the adapters order their ready structures by it.
+   *
+   * @since 0.14.0
+   */
+  priority?: number;
+  /**
+   * Each attempt's time limit in milliseconds, carried from
+   * `AddJobOptions.timeoutMs` so the limit survives redelivery. Absent means
+   * the processor's `ProcessOptions.timeoutMs` applies, or no limit.
+   *
+   * @since 0.14.0
+   */
+  timeoutMs?: number;
 }
 
 /**
@@ -231,6 +251,38 @@ export type QueueAdapterType = 'memory' | 'redis' | 'rabbitmq' | 'sqs';
  * Options for configuring the queue plugin.
  */
 export interface QueuePluginOptions {
+  /**
+   * Retry delay for every adapter: a function or a finite non-negative number.
+   * Omitted or undefined uses exponential backoff. A function receives the attempt
+   * that just failed; results clamp to 0–2147483647. A throwing function or
+   * non-finite result warns once and retries immediately.
+   * @throws {RangeError} At QueuePlugin or QueueService construction for any other
+   * supplied value, including null or an invalid number.
+   * @since 0.14.0
+   */
+  retryDelayMs?: number | ((attempts: number) => number);
+  /**
+   * Keeps one stored record per job — its state, progress, result and
+   * failure — readable with `IQueue.getJob`. Bounded: a result is kept only
+   * when it round-trips as JSON within `maxBytes`; completed records are kept
+   * `retainCompletedMs` (default 24 hours) and failed ones `retainFailedMs`
+   * (default 7 days); the Memory adapter also keeps at most `maxRecords`
+   * finished records per name (default 1000, oldest first out).
+   *
+   * `false` keeps no records and makes `getJob` reject with a
+   * `JobStateUnavailableError`. Refused at construction on the adapters that
+   * keep no store (RabbitMQ, SQS).
+   *
+   * @since 0.14.0
+   */
+  results?: QueueResultsOptions | false;
+  /** Cached reachability policy; failed results share the same cache TTL. @since 0.14.0 */
+  health?: {
+    /** Cache TTL in integer ms, 0–2147483647, default 5000; 0 probes each read. @since 0.14.0 */
+    probeCacheMs?: number;
+    /** Probe bound in integer ms, 1–2147483647, default 2000. @since 0.14.0 */
+    probeTimeoutMs?: number;
+  };
   /** Redis key namespace, default `queue:`. Non-empty, at most 128 characters,
    * without control characters. Does not read the RabbitMQ `prefix` option.
    * @since 0.10.0
@@ -254,6 +306,12 @@ export interface QueuePluginOptions {
   defaultMaxAttempts?: number;
   /** Poll interval for worker loop (default 1000ms). */
   pollIntervalMs?: number;
+  /**
+   * The longest `stop()` waits for running jobs before the adapter disconnects. A
+   * whole number of milliseconds from 0 to 2147483647; `0` does not wait. Default 10000.
+   * @since 0.14.0
+   */
+  drainTimeoutMs?: number;
   /**
    * Queue name prefix for RabbitMQ adapter (default 'he.queue'). Queue names are
    * `<prefix>.<name>.ready|.delay|.dead`, each at most 255 UTF-8 bytes; a prefix
@@ -486,8 +544,15 @@ export interface QueueDiagnosticsOptions {
 export interface QueueProcessorDefinition<T = unknown> {
   /** The job name this processor handles (the `process()` name argument). */
   readonly name: string;
-  /** Invoked per delivered job, exactly as the imperative `process()` accepts. */
-  processor(job: IJob<T>): void | Promise<void>;
+  /**
+   * Invoked per delivered job, exactly as the imperative `process()` accepts.
+   * The resolved value is the job's result: it reaches `onCompleted` and, when
+   * it round-trips as JSON within the queue's result bound, the record
+   * `IQueue.getJob` reads.
+   *
+   * @since 0.14.0 — the resolved value is the job's result
+   */
+  processor(job: IJob<T>): unknown;
   /** Per-name configuration, exactly as the imperative `process()` accepts. */
   readonly options?: ProcessOptions;
 }
@@ -513,6 +578,20 @@ export interface RedisQueueOptions {
    * @since 0.10.0
    */
   keyPrefix?: string;
+  /**
+   * Receives the one warning a limiter registration that differs from the
+   * window's first configuration emits. `QueuePlugin` supplies one backed by
+   * its logger.
+   * @since 0.14.0
+   */
+  reportWarning?: (message: string) => void;
+  /**
+   * Job-record bounds; see {@link QueuePluginOptions.results}. Records need
+   * the client's `eval`; without it `getJob` rejects with a
+   * `JobStateUnavailableError`.
+   * @since 0.14.0
+   */
+  results?: QueueResultsOptions | false;
   /** Redis lease length in ms, default 30000; from 1000 to 2147483647.
    * Requires eval; otherwise inactive with one connection-error report.
    * Renewed every third of this duration. Redis 5+ required.
@@ -590,4 +669,28 @@ export interface RabbitMqQueueOptions {
    * @since 0.9.0
    */
   reportWarning?: (message: string) => void;
+}
+
+/**
+ * Options for configuring MemoryQueue.
+ *
+ * @since 0.14.0
+ */
+export interface MemoryQueueOptions {
+  /**
+   * Clock for the job records' timestamps and retention. The plugin passes
+   * `runtime.now`. Absent, the adapter keeps no job records: a record's
+   * timestamps and its retention both need a clock, and inventing one would
+   * put a runtime API outside `packages/runtime`.
+   *
+   * @since 0.14.0
+   */
+  readonly now?: () => number;
+  /**
+   * Job-record bounds; see {@link QueuePluginOptions.results}. `false` keeps
+   * no records.
+   *
+   * @since 0.14.0
+   */
+  readonly results?: QueueResultsOptions | false;
 }

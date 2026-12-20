@@ -7,7 +7,8 @@ import { createArgs } from '../../../create/src/index.ts';
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import { EXAMPLES, EXCLUDED_EXAMPLES, exampleTemplate } from '../../src/examples/catalog.ts';
 import { EXAMPLE_MANIFEST } from '../../src/examples/manifest.ts';
-import { examplePaths, FETCH_TIMEOUT_MS } from '../../src/examples/new.ts';
+import { examplePaths, FETCH_TIMEOUT_MS, runExampleNew } from '../../src/examples/new.ts';
+import { parseArgs } from '../../src/args.ts';
 import {
   exampleTsconfig,
   rewriteExamplePackage,
@@ -95,6 +96,93 @@ describe('example scaffolding', () => {
       [...examplePaths('durable-agent')].sort(),
     );
   });
+  it('downloads the data-retention example with the scheduler and decorator ranges', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'demo', '--example', 'data-retention']), h.err.text()).toBe(0);
+    const prefix = '/work/demo/';
+    const manifest = JSON.parse(h.fs.read(`${prefix}package.json`));
+    expect(manifest.dependencies['@setu-ts/scheduler-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/decorator-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/audit-plugin']).toBe(`^${VERSION}`);
+    expect(h.fs.read(`${prefix}src/modules/verifications/verifications.job.ts`)).toContain(
+      "timeZone: 'Europe/Berlin'",
+    );
+    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+      [...examplePaths('data-retention')].sort(),
+    );
+  });
+  it('downloads the accounts example with the auth, mail, secrets and audit ranges', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'demo', '--example', 'accounts']), h.err.text()).toBe(0);
+    const prefix = '/work/demo/';
+    const manifest = JSON.parse(h.fs.read(`${prefix}package.json`));
+    expect(manifest.dependencies['@setu-ts/auth-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/mail-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/secrets-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/audit-plugin']).toBe(`^${VERSION}`);
+    expect(h.fs.read(`${prefix}src/audit/verify.ts`)).toContain('verifyAuditEntries');
+    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+      [...examplePaths('accounts')].sort(),
+    );
+  });
+  it('downloads the background-jobs example with the queue, messaging and notification ranges', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'demo', '--example', 'background-jobs']), h.err.text()).toBe(0);
+    const prefix = '/work/demo/';
+    const manifest = JSON.parse(h.fs.read(`${prefix}package.json`));
+    expect(manifest.dependencies['@setu-ts/storage-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/queue-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/messaging-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/notification-plugin']).toBe(`^${VERSION}`);
+    expect(h.fs.read(`${prefix}src/modules/imports/imports.job.ts`)).toContain('updateProgress');
+    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+      [...examplePaths('background-jobs')].sort(),
+    );
+  });
+  it('downloads the webhooks example with the messaging, queue and signing ranges', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'demo', '--example', 'webhooks']), h.err.text()).toBe(0);
+    const prefix = '/work/demo/';
+    const manifest = JSON.parse(h.fs.read(`${prefix}package.json`));
+    expect(manifest.dependencies['standardwebhooks']).toBe('1.4.2');
+    expect(manifest.dependencies['@setu-ts/messaging-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/queue-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/scheduler-plugin']).toBe(`^${VERSION}`);
+    expect(h.fs.read(`${prefix}.env.example`)).toContain('WEBHOOKS_RECEIVER_SECRET=');
+    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+      [...examplePaths('webhooks')].sort(),
+    );
+  });
+  it('downloads the teams example with the scoped RBAC, mail and audit ranges', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'demo', '--example', 'teams']), h.err.text()).toBe(0);
+    const prefix = '/work/demo/';
+    const manifest = JSON.parse(h.fs.read(`${prefix}package.json`));
+    expect(manifest.dependencies['@setu-ts/auth-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/database-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/mail-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/audit-plugin']).toBe(`^${VERSION}`);
+    expect(h.fs.read(`${prefix}.env.example`)).toContain('TEAMS_INVITE_TTL=');
+    expect(h.fs.read(`${prefix}src/modules/catalogue.ts`)).toContain('CATALOGUE_ROLES');
+    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+      [...examplePaths('teams')].sort(),
+    );
+  });
+  it('downloads the teams-class-based example with the decorator and DI ranges', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'demo', '--example', 'teams-class-based']), h.err.text()).toBe(0);
+    const prefix = '/work/demo/';
+    const manifest = JSON.parse(h.fs.read(`${prefix}package.json`));
+    expect(manifest.dependencies['@setu-ts/auth-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/di-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/decorator-plugin']).toBe(`^${VERSION}`);
+    expect(h.fs.read(`${prefix}src/modules/members/members.controller.ts`)).toContain(
+      '@ScopedPermissions',
+    );
+    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+      [...examplePaths('teams-class-based')].sort(),
+    );
+  });
   it('downloads the semantic-search example with the vector store and AI SDK ranges', async () => {
     const h = harness();
     expect(await h.run(['new', 'demo', '--example', 'semantic-search']), h.err.text()).toBe(0);
@@ -130,7 +218,7 @@ describe('example scaffolding', () => {
       expect(h.fs.read(`${prefix}smoke-helpers.ts`)).not.toContain('source-register');
       expect(h.fs.read(`${prefix}README.md`)).toContain('https://setu-ts.dev/examples/grpc/');
       expect(h.fs.read(`${prefix}.gitignore`)).toBe('node_modules\ndist\n.env\n');
-      expect(h.out.text()).toContain('cd demo && npm install');
+      expect(h.out.text()).toContain('cd examples/demo && npm install');
       // The smoke check exits; `npm start` serves until stopped, so it comes last.
       expect(h.out.text().indexOf('npm run smoke')).toBeLessThan(h.out.text().indexOf('npm start'));
       // A tsx start needs no build step.
@@ -185,7 +273,7 @@ describe('example scaffolding', () => {
       '--devtool',
       '--devtool-port=4500',
       '--logger=console',
-      '--env-file=.env',
+      '--dotenv=.env',
       '--transport=http',
       '--transport-url=x',
       '--port=3000',
@@ -207,10 +295,23 @@ describe('example scaffolding', () => {
       const h = harness();
       expect(
         await h.run(['new', 'demo', '--example', ...(value === undefined ? [] : [value])]),
-      ).toBe(1);
-      for (const offered of EXAMPLES) expect(h.err.text()).toContain(offered);
+      ).toBe(value === undefined ? 2 : 1);
+      if (value === undefined) expect(h.err.text()).toContain('Option --example needs a value');
+      else for (const offered of EXAMPLES) expect(h.err.text()).toContain(offered);
       expect(h.fs.writes).toEqual([]);
     }
+    const direct = harness();
+    expect(
+      await runExampleNew('demo', parseArgs(['--example']), {
+        warnAboutAncestorManifest: () => {},
+        fs: direct.fs,
+        cwd: '/work',
+        log: direct.out.sink,
+        error: direct.err.sink,
+        secret: () => 'a'.repeat(64),
+      }),
+    ).toBe(1);
+    for (const offered of EXAMPLES) expect(direct.err.text()).toContain(offered);
     for (const [name, reason] of Object.entries(EXCLUDED_EXAMPLES)) {
       const h = harness();
       expect(await h.run(['new', 'demo', '--example', name])).toBe(1);
@@ -239,6 +340,7 @@ describe('example scaffolding', () => {
       expect(h.fs.mkdirs).toEqual([]);
     }
     expect(exampleTemplate('microservices')).toBe('microservice');
+    expect(exampleTemplate('microservices-decorators')).toBe('microservice');
   });
   it('appends a nested fetch cause and its code, escaped (X93-3)', async () => {
     const nested = Object.assign(new Error('getaddrinfo ENOTFOUND raw.githubusercontent.com'), {
@@ -340,10 +442,11 @@ describe('example scaffolding', () => {
     expect(h.err.text()).not.toContain('Cause:');
   });
   it('refuses unsafe names and collisions, including dry-run collisions', async () => {
-    for (const name of ['../escape', '.', 'bad\nname']) {
+    for (const name of ['../escape', '.', 'bad\nname', 'café', 'a..b']) {
       const h = harness();
       expect(await h.run(['new', name, '--example', 'minimal'])).toBe(2);
       expect(h.fs.writes).toEqual([]);
+      if (name === 'café') expect(h.err.text()).toContain(' `é` is not ASCII; try `cafe`.');
     }
     for (const dry of [[], ['--dry-run']]) {
       const fetchFile = vi.fn();

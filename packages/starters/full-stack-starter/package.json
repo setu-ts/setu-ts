@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/full-stack-starter",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "createFullStackApp — the microservice set plus caching, CQRS, storage, and SSR",
   "repository": {
     "type": "git",
@@ -46,6 +46,7 @@
     "@setu-ts/exceptions": "workspace:^",
     "@setu-ts/feature-flags-plugin": "workspace:^",
     "@setu-ts/kernel": "workspace:^",
+    "@setu-ts/localization-plugin": "workspace:^",
     "@setu-ts/mail-plugin": "workspace:^",
     "@setu-ts/microservice-starter": "workspace:^",
     "@setu-ts/multi-tenancy-plugin": "workspace:^",
@@ -60,6 +61,7 @@
   "devDependencies": {
     "@setu-ts/decorator-plugin": "workspace:^",
     "@setu-ts/session-plugin": "workspace:^",
+    "@setu-ts/validation-plugin": "workspace:^",
     "@types/node": "^24",
     "typescript": "6.0.3",
     "vitest": "5.0.3"

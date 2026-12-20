@@ -1,16 +1,15 @@
 import { parse } from 'yaml';
+import { readdir, rm } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 
+/**
+ * The CLI member's Vitest shards. Vitest shards by whole file, so the slowest single file sets the
+ * floor of a shard's time; the scaffold gate is split across files for that reason.
+ */
+export const CLI_SHARDS = ['cli-1', 'cli-2', 'cli-3', 'cli-4'] as const;
 /** The required CI matrix shards. */
-export const SHARDS = [
-  'static',
-  'cli-1',
-  'cli-2',
-  'cli-3',
-  'messaging',
-  'packages',
-  'tooling',
-] as const;
+export const SHARDS = ['static', ...CLI_SHARDS, 'messaging', 'packages', 'tooling'] as const;
 /** A required shard or an explicitly requested extra job. */
 export type Shard =
   (typeof SHARDS)[number] | 'cli-coverage' | 'deno-lane' | 'compat' | 'node-build';
@@ -31,8 +30,8 @@ export const SHARD_BUDGET_BYTES = 8 * 1024 ** 3;
 const SHARD_BUDGET_GIB = SHARD_BUDGET_BYTES / 1024 ** 3;
 
 /**
- * Deferred jobs run alone after the shared shards. CLI coverage consumes all three
- * completed blobs. `node-build` rewrites the worktree's shared install via
+ * Deferred jobs run alone after the shared shards. CLI coverage consumes every CLI
+ * shard's completed blob. `node-build` rewrites the worktree's shared install via
  * `scripts/check-node-build.ts`, which runs `pnpm install --frozen-lockfile` and `tsc -b`,
  * which the workflow-step filter cannot see; run beside a test shard, it deleted vitest under
  * that shard mid-run. These run one at a time, after every shared shard has finished.
@@ -50,7 +49,7 @@ export function cliReportMounts(directory: string, root: string, shard: Shard): 
   // its reports directory first (EBUSY). Each shard writes coverage-node/cli/shard-<i>.
   return ['-v', `${directory}/vitest-reports:${root}/.vitest-reports`];
 }
-/** Standard validation remains available without this optional accelerator. */
+/** The standard gates, which run without the local CI runner. */
 export const NORMAL_GATES =
   'pnpm run fmt:check, pnpm run lint, pnpm run check, pnpm test:coverage, pnpm run test:tooling:coverage';
 /** Read-only host probes, separated from preflight decisions for testing. */
@@ -89,7 +88,7 @@ export function preflight(host: IHostResources, requested?: number): string | un
               : undefined;
   return reason === undefined
     ? undefined
-    : `Optional local CI accelerator refused: ${reason}. Use the always-available standard gates: ${NORMAL_GATES}. CI and those gates remain the source of truth.`;
+    : `Local CI runner refused: ${reason}. The standard gates still run without it: ${NORMAL_GATES}. Run the full ci:local on a machine that meets this before the push, so the PR's CI run is not the first.`;
 }
 
 /** Prefer Linux's reclaimable available memory, falling back to os.freemem(). */
@@ -189,7 +188,7 @@ export function parseOptions(args: readonly string[]): ILocalOptions {
     } else if (flag === '--shard' || flag === '--include') {
       const value = args[++i];
       if (flag === '--shard' && value === 'cli') {
-        options.shards.push('cli-1', 'cli-2', 'cli-3');
+        options.shards.push(...CLI_SHARDS);
         continue;
       }
       const allowed: readonly string[] =
@@ -201,7 +200,7 @@ export function parseOptions(args: readonly string[]): ILocalOptions {
   }
   if (options.shards.length === 0) options.shards.push(...SHARDS);
   options.shards = [...new Set([...options.shards, ...extras])];
-  if (['cli-1', 'cli-2', 'cli-3'].every((shard) => options.shards.includes(shard as Shard)))
+  if (CLI_SHARDS.every((shard) => options.shards.includes(shard)))
     options.shards.push('cli-coverage');
   return options;
 }
@@ -390,6 +389,17 @@ export function backendSpecs(shard: Shard): IBackend[] {
       ['server', '/data'],
       { MINIO_ROOT_USER: 'minioadmin', MINIO_ROOT_PASSWORD: 'minioadmin' },
     ),
+    // CI maps host port 3307 to the service's 3306; here the server listens on 3307 itself,
+    // so MYSQL_URL reaches it unchanged.
+    spec(
+      'mysql',
+      'mysql:8.4',
+      [3307],
+      ['mysqladmin', 'ping', '-h', '127.0.0.1', '-P', '3307', '-psetu'],
+      ['--port=3307'],
+      { MYSQL_ROOT_PASSWORD: 'setu', MYSQL_DATABASE: 'setu_test' },
+      '1g',
+    ),
   ];
 }
 
@@ -486,4 +496,49 @@ export function memoryBytes(value: string): number {
   const match = value.match(/^([\d.]+)(B|KiB|MiB|GiB)\s*\//);
   if (match === null) throw new Error(`Invalid docker memory sample: ${value}`);
   return Number(match[1]) * { B: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3 }[match[2]!]!;
+}
+
+/** How an invocation ended, as far as its scratch directory is concerned. */
+export type RunOutcome = 'passed' | 'failed' | 'interrupted';
+
+/** An interrupt outranks the exit status; anything but a clean zero is a failure. */
+export function runOutcome(
+  interrupted: boolean,
+  exitCode: number | string | null | undefined,
+): RunOutcome {
+  if (interrupted) return 'interrupted';
+  return exitCode === 0 ? 'passed' : 'failed';
+}
+
+/** The evidence a failed run keeps: shard logs, the JSON summary and the Docker memory samples. */
+export function isRunEvidence(name: string): boolean {
+  return name.endsWith('.log') || name === 'summary.json' || name === 'docker-stats.jsonl';
+}
+
+/**
+ * Release an invocation's `.tmp/local-ci/<run-id>/` once its containers are gone. Each shard's
+ * `tmp/`, `home/`, `deno/` and `bun/` caches run to gigabytes, so leaving them grows the worktree
+ * without bound (and Prettier then walks them). A passed or interrupted run removes the whole
+ * directory; a failed run removes everything except its evidence ({@link isRunEvidence}); `--keep`
+ * retains a completed run's directory as it retains its containers, but an interrupt still removes
+ * both. Returns the retained directory, or `undefined` when nothing remains.
+ */
+export async function finishRunDirectory(
+  directory: string,
+  outcome: RunOutcome,
+  keep: boolean,
+): Promise<string | undefined> {
+  if (keep && outcome !== 'interrupted') return directory;
+  if (outcome !== 'failed') {
+    await rm(directory, { recursive: true, force: true });
+    return undefined;
+  }
+  let evidence = false;
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (entry.isFile() && isRunEvidence(entry.name)) evidence = true;
+    else await rm(resolve(directory, entry.name), { recursive: true, force: true });
+  }
+  if (evidence) return directory;
+  await rm(directory, { recursive: true, force: true });
+  return undefined;
 }

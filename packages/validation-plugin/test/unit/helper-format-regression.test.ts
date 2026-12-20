@@ -11,6 +11,7 @@
 import { describe, expect, it } from 'vitest';
 import type { IPluginContext, IValidationService } from '@setu-ts/common';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 
 import { ValidationPlugin } from '../../src/plugin/validation-plugin.ts';
 import { validateBody } from '../../src/middleware/validation-middleware.ts';
@@ -66,6 +67,9 @@ function registerPlugin(options?: Parameters<typeof ValidationPlugin>[0]): IVali
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     lifecycle: {
@@ -85,7 +89,6 @@ function registerPlugin(options?: Parameters<typeof ValidationPlugin>[0]): IVali
     decorators: { register: () => {} },
     cli: { register: () => {} },
     environment: { validate: () => {} },
-    options: {},
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     app: {} as any,
   };

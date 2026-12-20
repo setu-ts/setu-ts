@@ -151,11 +151,17 @@ export interface IMultiTenancyService {
    */
   lookupTenant(id: string): Promise<Option<ITenant>>;
   /**
-   * Build a cache key that includes the tenant id, joined by the separator
-   * the plugin was configured with (`cache.separator`, default `':'`). The
-   * separator is deliberately NOT a per-call argument: this method is the
-   * single home for separator resolution, so the middleware's `ctx.state`
-   * prefix and a caller's key can never disagree.
+   * Build a cache key scoped to one tenant:
+   * `<tenantId length><separator><tenantId><separator><key>`, with the
+   * separator the plugin was configured with (`cache.separator`, default
+   * `':'`), so `('acme', 'users:list')` gives `'4:acme:users:list'`. The length
+   * fixes where the id ends whatever it contains (for a separator that is
+   * non-empty and does not start with a digit), so a tenant whose id holds
+   * the separator cannot produce another tenant's key (since 0.14.0; before,
+   * `('a:b', 'c')` and `('a', 'b:c')` collided). The separator is deliberately
+   * NOT a per-call argument: this method is the single home for separator
+   * resolution, so the middleware's `ctx.state` prefix (`prefixCacheKey(id,
+   * '')`) and a caller's key can never disagree.
    *
    * @param tenantId - The resolved tenant id
    * @param key - The base cache key

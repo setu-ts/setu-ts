@@ -102,6 +102,8 @@ export const PACKAGE_DATA: ReadonlyMap<string, IPackageData> = new Map<string, I
         'JWT',
         'AUTH_SESSION',
         'AUTHORIZATION_DIAGNOSTICS',
+        'SIGNED_VALUES',
+        'ACCOUNT_FLOWS',
       ],
     },
   ],

@@ -13,14 +13,14 @@ describe('createSpanProcessor', () => {
   const fakeSdkMod = {
     SimpleSpanProcessor: class {
       public kind = 'simple';
-      constructor(exporter: unknown) {
-        expect(exporter).toBe(fakeExporter);
+      constructor(options: { exporter: unknown }) {
+        expect(options.exporter).toBe(fakeExporter);
       }
     } as unknown,
     BatchSpanProcessor: class {
       public kind = 'batch';
-      constructor(exporter: unknown) {
-        expect(exporter).toBe(fakeExporter);
+      constructor(options: { exporter: unknown }) {
+        expect(options.exporter).toBe(fakeExporter);
       }
     } as unknown,
   };

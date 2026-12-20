@@ -9,7 +9,12 @@
  * @module
  */
 
+import { createDenoServerDnsResolver } from './deno-server-dns-resolver.ts';
+import { createGuardedFetch as createSharedGuardedFetch } from '../shared/guarded-fetch.ts';
 import type {
+  DnsResolverOptions,
+  GuardedFetch,
+  GuardedFetchOptions,
   IDnsResolver,
   IFileSystem,
   IRuntimeServices,
@@ -17,6 +22,9 @@ import type {
   RuntimeSignal,
 } from '@setu-ts/common';
 import { mergeRuntimeServices } from '../../services/cross-runtime.ts';
+import { createAsyncContext } from '../../services/async-context.ts';
+import { createDenoFatalErrorObserver } from '../shared/fatal-error-observer.ts';
+import type { GlobalEventHost } from '../shared/fatal-error-observer.ts';
 import { createWebWorkerHost } from '../shared/web-worker-host.ts';
 import { createDenoDnsResolver } from './deno-dns-resolver.ts';
 import type { DenoSrvRecord } from './deno-dns-resolver.ts';
@@ -54,6 +62,8 @@ export interface DenoHost {
   realPath(path: string): Promise<string>;
   /** Write bytes to a file. */
   writeFile(path: string, data: Uint8Array): Promise<void>;
+  /** Renames a file. @since 0.14.0 */
+  rename?(from: string, to: string): Promise<void>;
   /** Get file/directory info. */
   stat(path: string): Promise<DenoFileInfo>;
   /**
@@ -67,11 +77,19 @@ export interface DenoHost {
   /** Remove a file or directory. */
   remove(path: string, options?: { recursive?: boolean }): Promise<void>;
   /** Resolves SRV records. */
-  resolveDns(query: string, recordType: 'SRV'): Promise<DenoSrvRecord[]>;
+  resolveDns(
+    query: string,
+    recordType: 'SRV',
+    options?: { nameServer?: { ipAddr: string; port: number }; signal?: AbortSignal },
+  ): Promise<DenoSrvRecord[]>;
   /** Resolves address records. */
-  resolveDns(query: string, recordType: 'A' | 'AAAA'): Promise<string[]>;
-  /** Open a file for reading. */
-  open(path: string): Promise<Deno.FsFile>;
+  resolveDns(
+    query: string,
+    recordType: 'A' | 'AAAA',
+    options?: { nameServer?: { ipAddr: string; port: number }; signal?: AbortSignal },
+  ): Promise<string[]>;
+  /** Opens a file for reading or writing. */
+  open(path: string, options?: Deno.OpenOptions): Promise<Deno.FsFile>;
 }
 
 /** File info returned by DenoHost.stat(). */
@@ -93,6 +111,9 @@ export interface DenoDirEntry {
  * @param host - Injected Deno host (defaults to real Deno global)
  * @param workers - Injected worker host (defaults to the web `Worker` host)
  * @param dns - Injected DNS resolver (defaults to one over the host's `resolveDns`)
+ * @param globalEvents - Where uncaught errors are announced (defaults to the global scope; `null` for none)
+ * @param createDnsResolver - Injected creator for resolvers with chosen name servers
+ * @param createGuardedFetch - Injected creator for guarded outbound fetches
  * @returns Complete runtime services for Deno
  */
 export function createDenoRuntimeServices(
@@ -105,11 +126,33 @@ export function createDenoRuntimeServices(
   // have detection it does not have. Do not pass an event name speculatively.
   workers: IWorkerHost = createWebWorkerHost(),
   dns: IDnsResolver = createDenoDnsResolver(host),
+  // Deno reports an uncaught error or rejection through the global `error`
+  // and `unhandledrejection` events, not through the `Deno` namespace.
+  // `null` (not `undefined`, which would take this default) means none.
+  globalEvents: GlobalEventHost | null = globalThis as unknown as GlobalEventHost,
+  createDnsResolver: (options: DnsResolverOptions) => IDnsResolver = (options) =>
+    createDenoServerDnsResolver(options, host),
+  createGuardedFetch: (options?: GuardedFetchOptions) => GuardedFetch = createSharedGuardedFetch,
 ): IRuntimeServices {
   const fs: IFileSystem = {
     readFile: (path: string) => host.readFile(path),
     realPath: (path: string) => host.realPath(path),
     writeFile: (path: string, data: Uint8Array) => host.writeFile(path, data),
+    writeStream: async (path: string, body: ReadableStream<Uint8Array>): Promise<void> => {
+      let opened: Awaited<ReturnType<typeof host.open>>;
+      try {
+        opened = await host.open(path, { create: true, truncate: true, write: true });
+      } catch (error) {
+        // Never opened, so nothing reads the body: release it here.
+        // Not awaited: an application's cancel hook need not settle.
+        void body.cancel(error).catch(() => {});
+        throw error;
+      }
+      using file = opened;
+      // Disposal covers failures before pipeTo has acquired the writable.
+      await body.pipeTo(file.writable);
+    },
+    ...(host.rename && { rename: host.rename.bind(host) }),
     stat: (path: string) =>
       host.stat(path).then((info) => ({
         isFile: info.isFile,
@@ -226,7 +269,13 @@ export function createDenoRuntimeServices(
           },
         };
 
+  const fatal =
+    globalEvents !== null && typeof globalEvents.addEventListener === 'function'
+      ? { onFatalError: createDenoFatalErrorObserver(globalEvents) }
+      : {};
+
   return mergeRuntimeServices({
+    ...fatal,
     platform: () => 'deno',
     reportError: (record) => {
       try {
@@ -242,6 +291,9 @@ export function createDenoRuntimeServices(
     fs,
     workers,
     dns,
+    createDnsResolver,
+    createGuardedFetch,
+    createAsyncContext,
     ...signals,
   });
 }

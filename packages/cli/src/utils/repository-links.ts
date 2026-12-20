@@ -1,29 +1,17 @@
 /**
- * Repository links a published CLI prints, pinned to its own release tag.
+ * The public site link a published CLI prints.
  *
  * Guidance printed by an installed CLI used to name `develop`, which moves under
  * a reader who is on a release: the line could stop resolving, or resolve to a
- * file that no longer exists at that revision. A release tag is immutable, and
- * the tag a CLI prints is exactly the release it shipped in.
- *
- * {@linkcode siteUrl} is the other half: generated READMEs link the rendered
- * site, which carries the same guides as pages and works for a reader with no
- * GitHub access (X93-7).
+ * file that no longer exists at that revision. The links now name the rendered
+ * site, which carries the same guides as pages, works for a reader with no
+ * GitHub access (X93-7). Callers name a package README by its package page,
+ * `packages/<pkg>/` with any `#anchor` (starters without the `starters/`
+ * segment), so a package's guidance is one stable route per package;
+ * `siteUrl` only joins the path to the site.
  *
  * @module
  */
-
-import { VERSION } from '../constants.ts';
-
-/**
- * Builds a `blob` URL for one repository file at this CLI's version tag.
- *
- * @param path - The repository-relative file path, with an optional `#anchor`
- * @returns The immutable URL naming the `v<version>` tag
- */
-export function repositoryFileUrl(path: string): string {
-  return `https://github.com/setu-ts/setu-ts/blob/v${VERSION}/${path}`;
-}
 
 /**
  * Builds a URL on the public site for a rendered page or file.

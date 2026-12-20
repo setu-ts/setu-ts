@@ -20,6 +20,7 @@ import type { IRuntimeServices } from '@setu-ts/common';
 import { splitWorkerEnv } from '@setu-ts/common';
 
 import { mergeRuntimeServices } from '../../services/cross-runtime.ts';
+import { createAsyncContext } from '../../services/async-context.ts';
 
 /**
  * Injectable environment seam for Cloudflare Workers bindings.
@@ -38,6 +39,13 @@ export interface CloudflareRuntimeOptions {
    * Defaults to an empty record.
    */
   env?: CloudflareEnv;
+  /**
+   * The platform's `waitUntil`, from `import { waitUntil } from
+   * 'cloudflare:workers'` (never one request's `ctx.waitUntil`). Exposed as
+   * {@linkcode IRuntimeServices.waitUntil}; omitted, that member is absent.
+   * @since 0.14.0
+   */
+  waitUntil?: (promise: Promise<unknown>) => void;
 }
 
 /**
@@ -51,13 +59,20 @@ export function createCloudflareRuntimeServices(
 ): IRuntimeServices {
   const { vars } = splitWorkerEnv(options?.env ?? {});
 
-  // `fs`, `workers`, `dns` and `onSignal` are all deliberately ABSENT here.
-  // For `onSignal` specifically: a Worker isolate is evicted, never signalled,
-  // so there is no signal to register for and no process to shut down
-  // gracefully. Supplying a no-op instead would be worse than omitting it — a
-  // caller checking `runtime.onSignal !== undefined` would conclude its
-  // shutdown handler will run, and it never would.
+  // `fs`, `workers`, `dns`, `createDnsResolver`, `createGuardedFetch`,
+  // `onSignal` and `onFatalError` are all deliberately ABSENT here: a Worker
+  // has no filesystem, no worker threads and no socket DNS (so neither a
+  // resolver, one with chosen name servers, nor a guarded fetch — its
+  // `lookup`-based address check has no socket hook to run in, the platform's
+  // egress controls own that), and the platform reports an uncaught error
+  // itself. For `onSignal` specifically: a Worker isolate is evicted, never
+  // signalled, so there is no signal to register for and no process to shut
+  // down gracefully. Supplying a no-op instead would be worse than omitting
+  // it — a caller checking `runtime.onSignal !== undefined` would conclude
+  // its shutdown handler will run, and it never would.
+  const waitUntil = options?.waitUntil;
   return mergeRuntimeServices({
+    ...(waitUntil === undefined ? {} : { waitUntil: (promise) => waitUntil(promise) }),
     platform: () => 'cloudflare-workers',
     reportError: (record) => {
       try {
@@ -70,6 +85,7 @@ export function createCloudflareRuntimeServices(
     version: () => '',
     hostname: () => '',
     env: vars,
+    createAsyncContext,
     exit: () => {
       throw new Error('Process exit is not supported in Cloudflare Workers');
     },

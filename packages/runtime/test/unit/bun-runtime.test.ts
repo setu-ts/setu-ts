@@ -1,8 +1,116 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { buildBunHost, createBunRuntimeServices } from '../../src/adapters/bun/bun-runtime.ts';
 import type { BunHost, BunModules } from '../../src/adapters/bun/bun-runtime.ts';
-import type { RuntimeSignal } from '@setu-ts/common';
+import type { GuardedFetch, GuardedFetchOptions, RuntimeSignal } from '@setu-ts/common';
+
+/** Default-host modules with a scripted `writeFileSync` and Bun writer. */
+function writerModules(
+  file: (path: string) => { writer(): { write: unknown; flush: unknown; end: unknown } },
+  writeFileSync: (path: string, data: Uint8Array) => void,
+): BunModules {
+  return {
+    fs: {
+      readFileSync: () => new Uint8Array(),
+      realpathSync: (p: string) => p,
+      writeFileSync,
+      statSync: () => ({
+        isFile: () => true,
+        isDirectory: () => false,
+        size: 0,
+        mtime: new Date(0),
+      }),
+      readdirSync: () => [],
+      mkdirSync: () => undefined,
+      rmSync: () => {},
+    },
+    proc: { version: 'v22.0.0', versions: {}, env: {}, exit: () => process.exit(), on: () => {} },
+    hostname: () => 'fake-host',
+    bunGlobal: { version: '1.4.5', file } as unknown as BunModules['bunGlobal'],
+  };
+}
+
+it('Bun filesystem truncates, flushes incremental chunks and closes its writer after a producer failure', async () => {
+  const write = vi.fn((_chunk: Uint8Array) => 1);
+  const flush = vi.fn(() => 1);
+  const end = vi.fn(() => 1);
+  const order: string[] = [];
+  const file = vi.fn((path: string) => {
+    order.push(`open:${path}`);
+    return { writer: () => ({ write, flush, end }) };
+  });
+  const truncate = vi.fn((path: string, data: Uint8Array) => {
+    order.push(`truncate:${path}:${data.byteLength}`);
+  });
+  const fs = createBunRuntimeServices(buildBunHost(writerModules(file, truncate))).fs!;
+  const text = new ReadableStream<Uint8Array>({
+    start(controller): void {
+      controller.enqueue(new Uint8Array([1]));
+      controller.enqueue(new Uint8Array([2]));
+      controller.close();
+    },
+  });
+  await fs.writeStream!('stage', text);
+  // `writer()` does not truncate: the file is emptied before it opens.
+  expect(order).toEqual(['truncate:stage:0', 'open:stage']);
+  expect(write.mock.calls.map(([chunk]) => [...chunk])).toEqual([[1], [2]]);
+  expect(flush).toHaveBeenCalledTimes(2);
+  expect(end).toHaveBeenCalledOnce();
+  const cause = new Error('Bun source failed');
+  end.mockImplementationOnce(() => {
+    throw new Error('close failed');
+  });
+  await expect(
+    fs.writeStream!(
+      'failed',
+      new ReadableStream({
+        start: (controller) => controller.error(cause),
+      }),
+    ),
+  ).rejects.toBe(cause);
+  expect(end).toHaveBeenCalledTimes(2);
+});
+
+it('Bun writeStream rejects, never throws, when the file cannot be opened, and cancels the body', async () => {
+  const refused = Object.assign(new Error('ENOENT: no such file or directory'), { code: 'ENOENT' });
+  for (const [label, file, truncate] of [
+    [
+      'truncate',
+      vi.fn(),
+      () => {
+        throw refused;
+      },
+    ],
+    [
+      'writer',
+      () => ({
+        writer: () => {
+          throw refused;
+        },
+      }),
+      () => {},
+    ],
+  ] as const) {
+    const fs = createBunRuntimeServices(
+      buildBunHost(
+        writerModules(
+          file as unknown as Parameters<typeof writerModules>[0],
+          truncate as unknown as Parameters<typeof writerModules>[1],
+        ),
+      ),
+    ).fs!;
+    // A hook that never settles must not hold the rejection.
+    const cancel = vi.fn(() => new Promise<void>(() => {}));
+    const body = new ReadableStream<Uint8Array>({ cancel });
+    let pending: Promise<void> | undefined;
+    expect(() => {
+      pending = fs.writeStream!('missing/file', body);
+    }, label).not.toThrow();
+    await expect(pending).rejects.toBe(refused);
+    expect(cancel, label).toHaveBeenCalledWith(refused);
+    expect(body.locked).toBe(false);
+  }
+});
 
 function createFakeBunHost(overrides: Partial<BunHost> = {}): BunHost {
   const files = new Map<string, Uint8Array>();
@@ -66,6 +174,65 @@ function createFakeBunHost(overrides: Partial<BunHost> = {}): BunHost {
 }
 
 describe('createBunRuntimeServices', () => {
+  for (const code of ['ENOENT', 'EACCES']) {
+    it(`preserves ${code} from injected host and filesystem modules`, async () => {
+      const error = { code };
+      const fail = (): never => {
+        throw error;
+      };
+      const host = createFakeBunHost({
+        readFile: fail,
+        realPath: fail,
+        writeFile: fail,
+        stat: fail,
+        readdir: fail,
+        mkdir: fail,
+        rm: fail,
+        createReadStream: fail,
+      });
+      const fs = createBunRuntimeServices(host).fs!;
+      for (const run of [
+        () => fs.readFile('/x'),
+        () => fs.realPath!('/x'),
+        () => fs.writeFile('/x', new Uint8Array()),
+        () => fs.stat('/x'),
+        () => fs.readdir('/x'),
+        () => fs.mkdir('/x'),
+        () => fs.rm('/x'),
+        () => fs.readStream!('/x'),
+      ]) {
+        await expect(run()).rejects.toBe(error);
+      }
+      const built = buildBunHost({
+        fs: {
+          readFileSync: fail,
+          realpathSync: fail,
+          writeFileSync: fail,
+          statSync: fail,
+          readdirSync: fail,
+          mkdirSync: fail,
+          rmSync: fail,
+          createReadStream: fail,
+        },
+        proc: { version: '', versions: {}, env: {}, exit: fail, on: () => {} },
+        hostname: () => '',
+        bunGlobal: undefined,
+      });
+      const builtFs = createBunRuntimeServices(built).fs!;
+      for (const run of [
+        () => builtFs.readFile('/x'),
+        () => builtFs.realPath!('/x'),
+        () => builtFs.writeFile('/x', new Uint8Array()),
+        () => builtFs.stat('/x'),
+        () => builtFs.readdir('/x'),
+        () => builtFs.mkdir('/x'),
+        () => builtFs.rm('/x'),
+        () => builtFs.readStream!('/x'),
+      ]) {
+        await expect(run()).rejects.toBe(error);
+      }
+    });
+  }
   it('returns platform "bun"', () => {
     const services = createBunRuntimeServices(createFakeBunHost());
     expect(services.platform()).toBe('bun');
@@ -310,16 +477,16 @@ describe('buildBunHost — the default host', () => {
     expect(calls).toEqual(['write:/tmp/a.bin:3', 'mkdir:/tmp/deep:true', 'rm:/tmp/deep:true']);
   });
 
-  it('reports null / false instead of throwing for missing paths', () => {
+  it('preserves ENOENT for missing paths', () => {
     const host = buildBunHost();
-    expect(host.readFile('/definitely/not/here')).toBeNull();
-    expect(host.realPath('/definitely/not/here')).toBeNull();
-    expect(host.stat('/definitely/not/here')).toBeNull();
-    expect(host.readdir('/definitely/not/here')).toBeNull();
-    expect(host.rm('/definitely/not/here')).toBe(false);
+    expect(() => host.readFile('/definitely/not/here')).toThrow(/ENOENT/);
+    expect(() => host.realPath('/definitely/not/here')).toThrow(/ENOENT/);
+    expect(() => host.stat('/definitely/not/here')).toThrow(/ENOENT/);
+    expect(() => host.readdir('/definitely/not/here')).toThrow(/ENOENT/);
+    expect(() => host.rm('/definitely/not/here')).toThrow(/ENOENT/);
   });
 
-  it('mkdir reports false when the underlying call fails', () => {
+  it('mkdir preserves the underlying failure', () => {
     const mods: BunModules = {
       fs: {
         readFileSync: () => new Uint8Array(),
@@ -350,7 +517,7 @@ describe('buildBunHost — the default host', () => {
       bunGlobal: undefined,
     };
     const host = buildBunHost(mods);
-    expect(host.mkdir('/anywhere')).toBe(false);
+    expect(() => host.mkdir('/anywhere')).toThrow('EEXIST');
     // Version comes from process.versions.bun when the Bun global is absent.
     expect(host.version).toBe('1.1.0');
     expect(host.hostname).toBe('fake-host');
@@ -483,7 +650,7 @@ describe('buildBunHost createReadStream wiring', () => {
     expect(buildBunHost(mods).createReadStream!('/tmp/x')).toBe(null);
   });
 
-  it('returns null when the underlying createReadStream throws', () => {
+  it('preserves the underlying createReadStream error', () => {
     const mods: BunModules = {
       fs: {
         readFileSync: () => new Uint8Array(),
@@ -507,7 +674,7 @@ describe('buildBunHost createReadStream wiring', () => {
       bunGlobal: { version: '1.1.0' },
     };
 
-    expect(buildBunHost(mods).createReadStream!('/tmp/x')).toBe(null);
+    expect(() => buildBunHost(mods).createReadStream!('/tmp/x')).toThrow('ENOENT');
   });
   // V6: Bun was the one adapter whose `onSignal` delegation nothing asserted.
   // Deno and Node each had this test; here the fixture supplied `onSignal: () =>
@@ -546,4 +713,52 @@ describe('buildBunHost createReadStream wiring', () => {
 
     expect(received).toBe(handler);
   });
+});
+
+it('exposes createDnsResolver and forwards options to the injected creator', () => {
+  const options = { servers: ['127.0.0.1:5353'], timeoutMs: 100 };
+  const resolver = {
+    resolveHost: () => Promise.resolve(['10.0.0.1']),
+    resolveSrv: () => Promise.resolve([]),
+  };
+  const seen: unknown[] = [];
+  const runtime = createBunRuntimeServices(createFakeBunHost(), undefined, undefined, (value) => {
+    seen.push(value);
+    return resolver;
+  });
+  expect(typeof runtime.createDnsResolver).toBe('function');
+  expect(runtime.createDnsResolver!(options)).toBe(resolver);
+  expect(seen).toEqual([options]);
+});
+
+it('validates chosen DNS options at creation and returns independent resolvers', () => {
+  const runtime = createBunRuntimeServices(createFakeBunHost());
+  expect(() => runtime.createDnsResolver!({ servers: [], timeoutMs: 0 })).toThrow(RangeError);
+  const options = { servers: ['::1'], timeoutMs: 1 };
+  expect(runtime.createDnsResolver!(options)).not.toBe(runtime.createDnsResolver!(options));
+});
+
+it('exposes createGuardedFetch and uses the injected creator', () => {
+  const guard: GuardedFetch = () => Promise.resolve(new Response(null, { status: 200 }));
+  const seen: unknown[] = [];
+  const runtime = createBunRuntimeServices(
+    createFakeBunHost(),
+    undefined,
+    undefined,
+    undefined,
+    (options?: GuardedFetchOptions) => {
+      seen.push(options);
+      return guard;
+    },
+  );
+  expect(typeof runtime.createGuardedFetch).toBe('function');
+  expect(runtime.createGuardedFetch?.()).toBe(guard);
+  expect(runtime.createGuardedFetch?.({ timeoutMs: 5_000 })).toBe(guard);
+  expect(seen).toEqual([undefined, { timeoutMs: 5_000 }]);
+});
+
+it('builds an independent guarded fetch per call with the default creator', () => {
+  const runtime = createBunRuntimeServices(createFakeBunHost());
+  expect(typeof runtime.createGuardedFetch).toBe('function');
+  expect(runtime.createGuardedFetch?.()).not.toBe(runtime.createGuardedFetch?.());
 });

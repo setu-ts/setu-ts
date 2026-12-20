@@ -96,7 +96,7 @@ describe('grpc-workspace example', () => {
 
   // Step 5: the same total, straight off billing's Quote procedure over Connect JSON.
   it('answers the same total on billing.v1.BillingService/Quote over Connect JSON', async () => {
-    const response = await jsonPost(`${billingUrl}/grpc/billing.v1.BillingService/Quote`, {
+    const response = await jsonPost(`${billingUrl}/billing.v1.BillingService/Quote`, {
       items: [...ITEMS],
     });
     assert.equal(response.status, 200);

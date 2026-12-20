@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { mkdir, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { parse } from 'yaml';
 import {
   assertUniquePorts,
@@ -23,13 +25,17 @@ import {
   NORMAL_GATES,
   SHARDS,
   shardCommands,
+  finishRunDirectory,
+  isRunEvidence,
+  runOutcome,
 } from '../../scripts/lib/local-ci-plan.ts';
+import { tempDir } from '../node-helpers.ts';
 
 const workflow = readFileSync('.github/workflows/ci.yml', 'utf8');
 
 describe('local CI plan', () => {
   it('shares blobs only within the invocation and isolates each CLI coverage writer', () => {
-    for (const shard of ['cli-1', 'cli-2', 'cli-3'] as const)
+    for (const shard of ['cli-1', 'cli-2', 'cli-3', 'cli-4'] as const)
       expect(cliReportMounts('/work/.tmp/run', '/work', shard)).toEqual([
         '-v',
         '/work/.tmp/run/vitest-reports:/work/.vitest-reports',
@@ -147,13 +153,14 @@ describe('local CI plan', () => {
     expect(started).toEqual(['static']);
   });
 
-  it('merges only after all three CLI shards finish, including failed shards', async () => {
+  it('merges only after all four CLI shards finish, including failed shards', async () => {
     const finished: string[] = [];
     const results = await scheduleShards(
-      ['cli-coverage', 'cli-1', 'cli-2', 'cli-3'],
+      ['cli-coverage', 'cli-1', 'cli-2', 'cli-3', 'cli-4'],
       3,
       async (shard) => {
-        if (shard === 'cli-coverage') expect(finished.sort()).toEqual(['cli-1', 'cli-2', 'cli-3']);
+        if (shard === 'cli-coverage')
+          expect(finished.sort()).toEqual(['cli-1', 'cli-2', 'cli-3', 'cli-4']);
         else {
           await new Promise((resolve) => setTimeout(resolve, shard === 'cli-2' ? 20 : 5));
           finished.push(shard);
@@ -221,11 +228,14 @@ describe('local CI plan', () => {
     ])
       expect(() => parseOptions(args)).toThrow();
   });
-  it('defaults to seven shards plus merge and expands the whole CLI alias', () => {
+  it('defaults to eight shards plus merge and expands the whole CLI alias', () => {
     expect(parseOptions([])).toEqual({ shards: [...SHARDS, 'cli-coverage'], keep: false });
     expect(
       parseOptions(['--shard', 'cli', '--shard', 'cli', '--include', 'compat', '--keep']),
-    ).toEqual({ shards: ['cli-1', 'cli-2', 'cli-3', 'compat', 'cli-coverage'], keep: true });
+    ).toEqual({
+      shards: ['cli-1', 'cli-2', 'cli-3', 'cli-4', 'compat', 'cli-coverage'],
+      keep: true,
+    });
     expect(parseOptions(['--include', 'compat']).shards).toEqual([
       ...SHARDS,
       'compat',
@@ -264,6 +274,7 @@ describe('local CI plan', () => {
       KAFKA_BROKERS: '127.0.0.1:9092',
       OUTBOX_POSTGRES_URL: 'postgres://postgres:postgres@127.0.0.1:5433/postgres',
       AGENT_RUNS_PG_URL: 'postgres://postgres:postgres@127.0.0.1:5433/postgres',
+      MYSQL_URL: 'mysql://root:setu@127.0.0.1:3307/setu_test',
       PGVECTOR_URL: 'postgres://postgres:postgres@127.0.0.1:5433/postgres',
       QDRANT_URL: 'http://127.0.0.1:6333',
       MONGODB_RS_URI: 'mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true',
@@ -277,25 +288,26 @@ describe('local CI plan', () => {
       expect(ciEnvironment(workflow, shard)).toEqual({});
   });
 
-  it('mirrors all seven shards and optional job commands, including step environments', () => {
+  it('mirrors all eight shards and optional job commands, including step environments', () => {
     expect(shardCommands(workflow, 'static')).toEqual([
       { run: 'pnpm run fmt:check', env: {} },
       { run: 'pnpm run lint', env: {} },
       { run: 'pnpm run check', env: {} },
       { run: 'pnpm run check:docs', env: {} },
+      { run: 'pnpm run check:third-party', env: {} },
       {
         run: 'pnpm run check:apps\ngit diff --exit-code -- apps\n',
         env: { ALLOW_SKIP: 'cloudflare' },
       },
       { run: 'node scripts/codemods/std-to-vitest.ts --check', env: {} },
     ]);
-    for (const [index, shard] of ['cli-1', 'cli-2', 'cli-3'].entries())
-      expect(shardCommands(workflow, shard as 'cli-1' | 'cli-2' | 'cli-3')).toEqual([
-        { run: `pnpm test:coverage --no-tooling cli --shard ${index + 1}/3`, env: {} },
+    for (const [index, shard] of ['cli-1', 'cli-2', 'cli-3', 'cli-4'].entries())
+      expect(shardCommands(workflow, shard as 'cli-1' | 'cli-2' | 'cli-3' | 'cli-4')).toEqual([
+        { run: `pnpm test:coverage --no-tooling cli --shard ${index + 1}/4`, env: {} },
       ]);
     expect(shardCommands(workflow, 'cli-coverage')).toEqual([
       {
-        run: 'for i in 1 2 3; do\n  test -f ".vitest-reports/cli/blob-$i.json"\ndone\npnpm test:coverage --no-tooling cli --merge\n',
+        run: 'for i in 1 2 3 4; do\n  test -f ".vitest-reports/cli/blob-$i.json"\ndone\npnpm test:coverage --no-tooling cli --merge\n',
         env: {},
       },
     ]);
@@ -303,6 +315,10 @@ describe('local CI plan', () => {
       { run: 'pnpm test:coverage --no-tooling messaging-plugin', env: {} },
     ]);
     expect(shardCommands(workflow, 'packages')).toEqual([
+      {
+        run: 'cd packages/database-plugin/test/fixtures/prisma-mysql && pnpm exec prisma generate --config prisma.config.ts && cd ../prisma-mysql-relation-prisma && pnpm exec prisma generate --config prisma.config.ts',
+        env: {},
+      },
       { run: 'pnpm test:coverage --no-tooling --skip cli --skip messaging-plugin', env: {} },
     ]);
     expect(shardCommands(workflow, 'tooling')).toEqual([
@@ -336,7 +352,7 @@ describe('local CI plan', () => {
     expect(ci.jobs.node.steps.filter((step) => step.run?.includes('docker run '))).toHaveLength(
       full.length - Object.keys(ci.jobs.node.services).length,
     );
-    expect(full).toHaveLength(14);
+    expect(full).toHaveLength(15);
     expect(backendSpecs('cli-1')).toEqual(full);
     expect(backendSpecs('messaging')).toEqual(full);
     for (const [name, service] of Object.entries(ci.jobs.node.services))
@@ -352,6 +368,11 @@ describe('local CI plan', () => {
       '--http-management-port=9100',
     );
     expect(full.find((spec) => spec.name === 'postgres')!.args).toEqual(['-c', 'port=5433']);
+    // MYSQL_URL names port 3307, so the local listener must be on 3307 too.
+    const mysql = full.find((spec) => spec.name === 'mysql')!;
+    expect(new URL(ciEnvironment(workflow).MYSQL_URL!).port).toBe('3307');
+    expect(mysql.ports).toEqual([3307]);
+    expect(mysql.args).toEqual(['--port=3307']);
     expect(() => assertUniquePorts([full[0]!, { ...full[1]!, ports: [5433] }])).toThrow(
       'Port 5433 claimed by postgres and mongo',
     );
@@ -417,5 +438,85 @@ describe('local CI plan', () => {
     ] as const)
       expect(memoryBytes(`1.5${unit} / 6GiB`)).toBe(1.5 * factor);
     expect(() => memoryBytes('bad')).toThrow('Invalid docker memory sample');
+  });
+});
+
+describe('local CI scratch directory', () => {
+  const roots: string[] = [];
+  afterEach(async () => {
+    for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+  });
+
+  /** A run directory shaped like a real one: evidence at the top, gigabyte caches per shard. */
+  async function runDirectory(): Promise<{ parent: string; directory: string }> {
+    const parent = await tempDir({ prefix: 'local-ci-' });
+    roots.push(parent);
+    const directory = resolve(parent, 'a1b2c3d4');
+    for (const cache of ['tmp', 'home/.cache', 'deno/npm', 'bun'])
+      await mkdir(resolve(directory, 'tooling', cache), { recursive: true });
+    await writeFile(resolve(directory, 'tooling', 'deno/npm/blob'), 'cache');
+    await mkdir(resolve(directory, 'vitest-reports/cli'), { recursive: true });
+    await writeFile(resolve(directory, 'vitest-reports/cli/blob-1.json'), '{}');
+    for (const name of ['tooling.log', 'static.log', 'summary.json', 'docker-stats.jsonl'])
+      await writeFile(resolve(directory, name), name);
+    return { parent, directory };
+  }
+
+  it('removes the whole run directory after a passed run', async () => {
+    const { parent, directory } = await runDirectory();
+    expect(await finishRunDirectory(directory, 'passed', false)).toBeUndefined();
+    expect(await readdir(parent)).toEqual([]);
+  });
+
+  it('removes the whole run directory after an interrupted run, even with --keep', async () => {
+    for (const keep of [false, true]) {
+      const { parent, directory } = await runDirectory();
+      expect(await finishRunDirectory(directory, 'interrupted', keep)).toBeUndefined();
+      expect(await readdir(parent)).toEqual([]);
+    }
+  });
+
+  it('keeps only the logs, summary and memory samples of a failed run', async () => {
+    const { directory } = await runDirectory();
+    expect(await finishRunDirectory(directory, 'failed', false)).toBe(directory);
+    expect((await readdir(directory)).sort()).toEqual([
+      'docker-stats.jsonl',
+      'static.log',
+      'summary.json',
+      'tooling.log',
+    ]);
+  });
+
+  it('removes a failed run that produced no evidence', async () => {
+    const { parent, directory } = await runDirectory();
+    for (const name of ['tooling.log', 'static.log', 'summary.json', 'docker-stats.jsonl'])
+      await rm(resolve(directory, name));
+    // A directory named like evidence is not evidence.
+    await mkdir(resolve(directory, 'cli.log'));
+    expect(await finishRunDirectory(directory, 'failed', false)).toBeUndefined();
+    expect(await readdir(parent)).toEqual([]);
+  });
+
+  it('retains everything of a completed run under --keep', async () => {
+    for (const outcome of ['passed', 'failed'] as const) {
+      const { directory } = await runDirectory();
+      expect(await finishRunDirectory(directory, outcome, true)).toBe(directory);
+      expect((await stat(resolve(directory, 'tooling', 'deno/npm/blob'))).isFile()).toBe(true);
+      expect((await readdir(directory)).sort()).toContain('vitest-reports');
+    }
+  });
+
+  it('names the evidence files exactly', () => {
+    for (const name of ['cli-1.log', 'summary.json', 'docker-stats.jsonl'])
+      expect(isRunEvidence(name)).toBe(true);
+    for (const name of ['tmp', 'home', 'vitest-reports', 'summary.json.bak', 'log'])
+      expect(isRunEvidence(name)).toBe(false);
+  });
+
+  it('lets an interrupt outrank the exit status, and treats any non-zero status as a failure', () => {
+    expect(runOutcome(true, 0)).toBe('interrupted');
+    expect(runOutcome(true, 1)).toBe('interrupted');
+    expect(runOutcome(false, 0)).toBe('passed');
+    for (const code of [1, 130, null, undefined]) expect(runOutcome(false, code)).toBe('failed');
   });
 });

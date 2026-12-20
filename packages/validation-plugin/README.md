@@ -1,7 +1,8 @@
 # @setu-ts/validation-plugin
 
 Zod-compatible request validation. Registers a validation service under `CAPABILITIES.VALIDATION`
-(`'validation'`) and ships middleware helpers for body, query, params, headers, and cookies.
+(`'validation'`) and a response schema compiler under `CAPABILITIES.RESPONSE_SCHEMA`. It ships
+middleware helpers for body, query, params, headers, and cookies.
 
 Schemas are duck-typed through the public `safeParse` method. The supported Zod range is
 **`>=4.6.6 <5`**, and validation is tested with Zod 4 only. The main entry does not import Zod;
@@ -64,6 +65,18 @@ or a later validator for the same target overwrote it — a programming error th
 masks to a 500. The old read still works and is unchanged:
 `ctx.state.get(validatedStateKey('body'))` keeps carrying the parsed value, and the
 `@ValidateBody`/`@ValidateQuery`/`@ValidateParams` resolvers read through it.
+
+Asynchronous rules (a Zod `refine` with an `async` callback) run on routes: the middleware calls the
+service's `validateAsync` (the plugin's service has it), so a rule that fails answers `400` with its
+issue and a passing body reaches the handler. A custom `IValidationService` without `validateAsync`
+passed to `createValidationMiddleware` is called through `validate` only for a schema without
+`safeParseAsync`; a Zod schema is parsed asynchronously by the middleware itself, so that service's
+`validate` logic does not run for it. Add `validateAsync` to keep it: the middleware calls it first.
+A `ValidationService` subclass that overrides `validate` must also override `validateAsync`: the
+middleware calls the inherited `validateAsync`, which never calls `this.validate`. The synchronous
+`validate()` refuses a schema with an asynchronous rule with a `TypeError` naming `validateAsync`;
+Zod has already started those rules by then and does not watch their promises, so never pass such a
+schema to `validate()`.
 
 ## Form bodies
 
@@ -146,6 +159,44 @@ unknown key by default and `forbidNonWhitelisted` (or the schema's own `.strict(
 an over-limit body answers `413` when `RuntimePlugin({ maxBodyBytes })` is set — previously such a
 body answered `400` on a validated route.
 
+### JSON fields
+
+`formJson(schema)` from `@setu-ts/validation-plugin/zod` parses and documents a JSON part of a form
+body. A string part (a multipart or urlencoded part) is parsed with `JSON.parse` and the result
+validated with `schema`. A file part — a value with the parsed `FormFile` shape (`filename`,
+`mimeType`, `data`) — is a JSON part only when its MIME essence, lower-cased with parameters dropped
+and checked with the same rules `formFile` uses, is `application/json` or ends in `+json`; its bytes
+are then decoded as UTF-8 with a fatal decoder (invalid bytes fail instead of becoming U+FFFD inside
+the text) and parsed like a string part. A file part of any other MIME type fails the same way,
+before its bytes are read. Any other non-string part (the same route's `application/json` arm, which
+`forms: true` also accepts) is validated with `schema` directly. A parse failure is a single
+`custom` issue on that field, `Expected a JSON value`, reported through the route's configured 400
+error format. The handler receives the parsed object.
+
+```typescript
+import { z } from 'zod';
+import { validateBody } from '@setu-ts/validation-plugin';
+import { formJson } from '@setu-ts/validation-plugin/zod';
+
+const body = validateBody(
+  z.object({
+    meta: formJson(z.object({ id: z.string() })),
+  }),
+  { forms: true },
+);
+
+app.router.post('/items', {
+  middleware: [body],
+  handler: (ctx) => ctx.response.json(body.value(ctx).meta.id),
+});
+```
+
+The schema is branded with `withFormJsonMetadata` from `@setu-ts/common`; `@setu-ts/openapi-plugin`
+reads the brand to document the part as the inner schema (not the wrapper's string input) and to add
+`encoding: { [field]: { contentType: 'application/json' } }` to the multipart and urlencoded arms
+(OpenAPI 3.1.1: `encoding` applies to both), so the wire and the document agree. A non-Zod argument
+throws `TypeError` when `formJson` is called. A route that parses the string by hand keeps working.
+
 ## Options
 
 | Option                 | Type                                               | Default     | Description                                                     |
@@ -186,6 +237,16 @@ imports the other; the `Symbol.for`-keyed brand in `common` is the whole channel
 The brand is a description, not a mechanism: it is symbol-keyed and non-enumerable, the middleware's
 identity and behaviour are unchanged, and removing it would change nothing this package does.
 
+## Enforcing declared JSON responses
+
+This plugin also provides `CAPABILITIES.RESPONSE_SCHEMA`. The kernel refuses a parseable response
+declaration without a provider. The plugin uses the parsed value for JSON at the declared status. A
+schema mismatch becomes a server error.
+
+Top-level objects with a supported strip operation lose extra fields. Nested schemas keep their own
+policy, and a top-level union or transform can retain extra fields. Framework error JSON bypasses
+the shaper. For documentation alone use a branded JSON Schema or documentation metadata.
+
 ## Exports
 
 ### `@setu-ts/validation-plugin`
@@ -221,6 +282,7 @@ identity and behaviour are unchanged, and removing it would change nothing this 
 | Export            | Kind      |
 | ----------------- | --------- |
 | `formFile`        | function  |
+| `formJson`        | function  |
 | `FormFileOptions` | interface |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it

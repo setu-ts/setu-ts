@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/logger-plugin",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Structured logging over console, pino, or noop, with request/response middleware",
   "repository": {
     "type": "git",
@@ -48,9 +48,9 @@
     }
   },
   "devDependencies": {
-    "@opentelemetry/api": "^1.9.0",
-    "@opentelemetry/resources": "^2.9.0",
-    "@opentelemetry/sdk-trace-base": "^2.9.0",
+    "@opentelemetry/api": "~1.10.0",
+    "@opentelemetry/resources": "^3.1.2",
+    "@opentelemetry/sdk-trace": "^3.1.2",
     "@setu-ts/exceptions": "workspace:^",
     "@setu-ts/kernel": "workspace:^",
     "@setu-ts/runtime": "workspace:^",

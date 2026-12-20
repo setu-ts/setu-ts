@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
 
-import type { IFileSystem } from '@setu-ts/common';
-
 import {
   isMemberName,
   manifestProblemDetail,
@@ -10,23 +8,32 @@ import {
   WORKSPACE_VERSION,
   type WorkspaceManifest,
 } from '../../src/workspace/manifest.ts';
-
-/** An in-memory filesystem holding one file. */
-function fsWith(files: Record<string, string>): IFileSystem {
-  return {
-    readFile: (path: string) => {
-      const contents = files[path];
-      if (contents === undefined) return Promise.reject(new Error('missing'));
-      return Promise.resolve(new TextEncoder().encode(contents));
-    },
-  } as unknown as IFileSystem;
-}
+import { MAX_EXISTING_FILE_BYTES } from '../../src/utils/file-writer.ts';
+import { createFakeFs } from '../fixtures/fake-fs.ts';
 
 function baseManifest(members: WorkspaceManifest['members']): WorkspaceManifest {
-  return { version: 2, basePort: 3000, broker: 'memory', runtime: 'deno', members };
+  return {
+    version: 2,
+    name: 'ws',
+    basePort: 3000,
+    broker: 'memory',
+    runtime: 'deno',
+    members,
+  };
 }
 
 describe('generatedSecrets in the workspace manifest', () => {
+  it('V13-140 reads stored member envFilePaths after the flag rename', async () => {
+    const manifest = {
+      ...baseManifest([]),
+      members: [{ name: 'api', port: 3000, envFilePaths: ['config/local.env', '.env'] }],
+    };
+    const read = await readWorkspaceManifest(
+      createFakeFs({ '/ws/setu.workspace.json': JSON.stringify(manifest) }),
+      '/ws',
+    );
+    expect(read.ok && read.manifest.members[0]?.envFilePaths).toEqual(['config/local.env', '.env']);
+  });
   it('round-trips valid names and drops absent or empty lists', async () => {
     for (const generatedSecrets of [undefined, [], ['SESSION_SECRET', 'JWT_SECRET']]) {
       const member = {
@@ -35,7 +42,7 @@ describe('generatedSecrets in the workspace manifest', () => {
         ...(generatedSecrets === undefined ? {} : { generatedSecrets }),
       };
       const read = await readWorkspaceManifest(
-        fsWith({
+        createFakeFs({
           '/ws/setu.workspace.json': renderWorkspaceManifest(baseManifest([member])),
         }),
         '/ws',
@@ -58,7 +65,7 @@ describe('generatedSecrets in the workspace manifest', () => {
       expect(
         (
           await readWorkspaceManifest(
-            fsWith({
+            createFakeFs({
               '/ws/setu.workspace.json': JSON.stringify(source),
             }),
             '/ws',
@@ -77,12 +84,12 @@ describe('generatedSecrets in the workspace manifest', () => {
     ['a//b.env'],
     ['bad name.env'],
     ['.env.example'],
-  ])('refuses member env file paths outside the --env-file grammar (%j)', async (envFilePaths) => {
+  ])('refuses member env file paths outside the --dotenv grammar (%j)', async (envFilePaths) => {
     const source = { ...baseManifest([]), members: [{ name: 'web', port: 3000, envFilePaths }] };
     expect(
       (
         await readWorkspaceManifest(
-          fsWith({ '/ws/setu.workspace.json': JSON.stringify(source) }),
+          createFakeFs({ '/ws/setu.workspace.json': JSON.stringify(source) }),
           '/ws',
         )
       ).ok,
@@ -91,7 +98,7 @@ describe('generatedSecrets in the workspace manifest', () => {
 
   it('round-trips member env file paths', async () => {
     const read = await readWorkspaceManifest(
-      fsWith({
+      createFakeFs({
         '/ws/setu.workspace.json': renderWorkspaceManifest(
           baseManifest([{ name: 'web', port: 3000, envFilePaths: ['config/local.env', 'a.env'] }]),
         ),
@@ -106,7 +113,7 @@ describe('generatedSecrets in the workspace manifest', () => {
 
   it('refuses two members whose secrets need the same Compose variable', async () => {
     const read = await readWorkspaceManifest(
-      fsWith({
+      createFakeFs({
         '/ws/setu.workspace.json': renderWorkspaceManifest(
           baseManifest([
             { name: 'admin', port: 3000, generatedSecrets: ['WEB_SESSION_SECRET'] },
@@ -140,10 +147,10 @@ it('X87-2 X87-6 round-trips and validates development ports without dropping fie
   };
   expect(
     await readWorkspaceManifest(
-      fsWith({ '/ws/setu.workspace.json': renderWorkspaceManifest(manifest) }),
+      createFakeFs({ '/ws/setu.workspace.json': renderWorkspaceManifest(manifest) }),
       '/ws',
     ),
-  ).toEqual({ ok: true, manifest });
+  ).toEqual({ ok: true, manifest, warnings: [] });
   for (const field of ['inspectPort', 'vitePort', 'devBasePort'] as const)
     for (const value of [0, 65536, -1, 3.2, '5100', null]) {
       const source =
@@ -153,7 +160,7 @@ it('X87-2 X87-6 round-trips and validates development ports without dropping fie
       expect(
         (
           await readWorkspaceManifest(
-            fsWith({ '/ws/setu.workspace.json': JSON.stringify(source) }),
+            createFakeFs({ '/ws/setu.workspace.json': JSON.stringify(source) }),
             '/ws',
           )
         ).ok,
@@ -165,18 +172,19 @@ describe('devtoolPort in the workspace manifest', () => {
   it('round-trips through render and read', async () => {
     const manifest = baseManifest([{ name: 'orders', port: 3000, devtoolPort: 4919 }]);
     const read = await readWorkspaceManifest(
-      fsWith({ '/ws/setu.workspace.json': renderWorkspaceManifest(manifest) }),
+      createFakeFs({ '/ws/setu.workspace.json': renderWorkspaceManifest(manifest) }),
       '/ws',
     );
     expect(read).toEqual({
       ok: true,
       manifest: { ...manifest, members: [{ name: 'orders', port: 3000, devtoolPort: 4919 }] },
+      warnings: [],
     });
   });
 
   it('absent stays absent', async () => {
     const read = await readWorkspaceManifest(
-      fsWith({
+      createFakeFs({
         '/ws/setu.workspace.json': renderWorkspaceManifest(
           baseManifest([{ name: 'orders', port: 3000 }]),
         ),
@@ -190,7 +198,7 @@ describe('devtoolPort in the workspace manifest', () => {
   it('range-checks a devtool port on read, naming the member and field', async () => {
     const manifest = baseManifest([{ name: 'orders', port: 3000, devtoolPort: 70000 }]);
     const read = await readWorkspaceManifest(
-      fsWith({ '/ws/setu.workspace.json': renderWorkspaceManifest(manifest) }),
+      createFakeFs({ '/ws/setu.workspace.json': renderWorkspaceManifest(manifest) }),
       '/ws',
     );
     expect(read).toEqual({
@@ -219,7 +227,7 @@ describe('devtoolPort in the workspace manifest', () => {
         members: [{ name: 'orders', port: 3000, devtoolPort: bad }],
       });
       const read = await readWorkspaceManifest(
-        fsWith({ '/ws/setu.workspace.json': source }),
+        createFakeFs({ '/ws/setu.workspace.json': source }),
         '/ws',
       );
       expect(read, `devtoolPort: ${JSON.stringify(bad)}`).toEqual({
@@ -241,7 +249,7 @@ describe('devtoolPort in the workspace manifest', () => {
     ]);
     const files = { '/ws/setu.workspace.json': renderWorkspaceManifest(manifest) };
     // The write must parse; the reader accepts both members.
-    return readWorkspaceManifest(fsWith(files), '/ws').then((read) => {
+    return readWorkspaceManifest(createFakeFs(files), '/ws').then((read) => {
       expect(read.ok).toBe(true);
     });
   });
@@ -254,7 +262,8 @@ describe('member names in the workspace manifest (M139b audit F9)', () => {
       ...baseManifest([{ name: 'placeholder', port: 3000 }]),
       members: [{ name, port: 3000 }],
     });
-    return (await readWorkspaceManifest(fsWith({ '/ws/setu.workspace.json': source }), '/ws')).ok;
+    return (await readWorkspaceManifest(createFakeFs({ '/ws/setu.workspace.json': source }), '/ws'))
+      .ok;
   }
 
   it.each(['billing', 'orders', 'api-gateway', 'svc2', 'a'])('accepts %s', async (name) => {
@@ -283,4 +292,32 @@ describe('member names in the workspace manifest (M139b audit F9)', () => {
     expect(isMemberName('api-gateway')).toBe(true);
     expect(isMemberName("x'y")).toBe(false);
   });
+});
+
+it('warns about a bounded manifest with enough deploy keys to overflow a spread call', async () => {
+  // Short JSON keys fit the stress case under the manifest reader's byte cap.
+  const alphabet = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).filter(
+    (char) => char !== '"' && char !== '\\',
+  );
+  const count = 132_000;
+  const spreadTarget: number[] = [];
+  expect(() => spreadTarget.push(...new Array<number>(count).fill(0))).toThrow(RangeError);
+  const deploy = Object.fromEntries(
+    Array.from({ length: count }, (_, index) => {
+      let key = '';
+      do {
+        key = alphabet[index % alphabet.length]! + key;
+        index = Math.floor(index / alphabet.length);
+      } while (index > 0);
+      return [key, 0] as const;
+    }),
+  );
+  const manifest = { ...baseManifest([]), members: [{ name: 'api', port: 3000, deploy }] };
+  const source = JSON.stringify(manifest);
+  expect(new TextEncoder().encode(source).byteLength).toBeLessThanOrEqual(MAX_EXISTING_FILE_BYTES);
+  const read = await readWorkspaceManifest(
+    createFakeFs({ '/ws/setu.workspace.json': source }),
+    '/ws',
+  );
+  expect(read.ok && read.warnings.length).toBe(count);
 });

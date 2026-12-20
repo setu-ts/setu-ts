@@ -1,7 +1,7 @@
 # @setu-ts/auth-plugin — request authentication
 
 **Add it:** `setu add auth`; register `AuthPlugin({ jwt: {}, rbac: { roles: {} } })`. Provides
-`CAPABILITIES.AUTH`, `CAPABILITIES.JWT` with `jwt`, and `CAPABILITIES.AUTHORIZATION` with `rbac`.
+`CAPABILITIES.AUTH`, `CAPABILITIES.JWT`, `CAPABILITIES.AUTHORIZATION`.
 
 ## Protect orders
 
@@ -26,8 +26,10 @@ import { CAPABILITIES } from '@setu-ts/common';
 import type { IAuthService, IJwtService } from '@setu-ts/common';
 
 const auth = ctx.services.get<IAuthService>(CAPABILITIES.AUTH);
-const body = await ctx.request.json<{ identifier: string; secret: string }>();
-const principal = await auth.verifyCredentials(body, ctx.request);
+const principal = await auth.verifyCredentials(
+  await ctx.request.json<{ identifier: string; secret: string }>(),
+  ctx.request,
+);
 if (principal === null) {
   ctx.response.status(401).json({ error: 'Invalid credentials' });
 } else {
@@ -37,21 +39,21 @@ if (principal === null) {
 }
 ```
 
-## Behaviour and options
+## Behaviour
 
-- Passive auth runs at 300; add guards. Missing principal: 401; denied permission: 403; no
-  RBAC: 501.
-- API-key `validate`: return null for invalid keys; throws become `AuthenticationUnavailableError`
-  (503 with `errorHandler`; log names the cause's class only), even on public key-bearing routes.
-  Validate format first.
-- API-key, JWT and issuer headers refuse Cookie in any case. Use session authentication for cookies.
-- JWT_SECRET: option → secrets → config → environment. HS256 needs ≥32 UTF-8/raw bytes.
-  Missing/short keys throw `AuthPluginConfigurationError`; RS256 skips lookup.
-- Sign-in/MFA clear CSRF. Fetch a fresh token. `signIn.sessionStamp` revokes sessions.
-- JWTs need non-empty `sub`; scoped tokens fail RBAC guards. `tenantClaim` binds tokens to tenants.
-- `requireAuth({ credentials: 'header' })` restricts credential kind; `signInPage` redirects browser
-  navigations with `returnTo`. APIs keep 401.
-- `requireScopes` is ALL-of; `definePolicy`/`requirePolicy` cover policies; `scopedRbac` scopes
-  roles.
-- `createQuota({ message })` sets the shared 429 detail; empty/non-string messages are refused.
-  `quota.usage(key)` reads budgets. See README for factors and exchanges.
+- For signed route links, `ISignedValues.signRoute` binds the method. Sign GET for HEAD callers.
+- Guards enforce authentication (401) or authorization (403, or 501 without RBAC).
+- API-key `validate`: null = bad; throw → 503.
+- JWT_SECRET: option → secrets → config → env. HS256 needs ≥32 bytes; RS256 skips lookup.
+- `requireAuth({ strategies: ['api-key'] })` selects strategies by configured name.
+- Sign-in/MFA clear CSRF. `signIn.sessionStamp` (else `accounts.sessionStamp`) revokes sessions.
+  JWTs need non-empty `sub`; scoped tokens fail RBAC guards; `tenantClaim` binds tenants.
+- `requireAuth({ credentials: 'header' })` limits credential kind. `signInPage` redirects GET/HEAD
+  navigations (Sec-Fetch-Mode navigate, else an HTML/XHTML Accept; never XHR or its own path) with
+  `returnTo`; else 401.
+- `requireScopes` is ALL-of; `definePolicy`/`requirePolicy` for policies; `scopedRbac` scopes.
+- `issuers` trusts external JWTs. `resourceServer` sets resourceHosts; top-level
+  confineScopedTokens. `signIn` needs SessionPlugin and supplies `CAPABILITIES.AUTH_EVENTS`.
+- `RefreshTokenService` requires `resolvePrincipal`. Set sessionStamp for revocation and
+  refreshTokenFamilyMaxAge for lifetime.
+- Links: `signedValues`/`requireSignedUrl`, not JWTs; `accounts` reset/verify.

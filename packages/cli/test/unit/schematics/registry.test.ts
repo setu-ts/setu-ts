@@ -8,8 +8,8 @@ import { deriveNames } from '../../../src/utils/names.ts';
 import { options } from './_shared.ts';
 
 describe('schematic registry', () => {
-  it('registers exactly seventeen built-in schematics', () => {
-    expect(listSchematics()).toHaveLength(17);
+  it('registers exactly eighteen built-in schematics', () => {
+    expect(listSchematics()).toHaveLength(18);
   });
 
   it('names the custom pseudo-schematic', () => {
@@ -35,6 +35,7 @@ describe('schematic registry', () => {
       .map((s) => s.name);
     // `controller` left this list in M70h/E8: it is now mode-aware rather than
     // gated, so it works in a bare project.
+    // `policy` is ungated: a stock full-stack scaffold installs no plugin.
     expect(gated.sort()).toEqual([
       'command-handler',
       'event-handler',
@@ -136,7 +137,11 @@ describe('schematic registry', () => {
   it('every registered factory emits TypeScript under src/', () => {
     for (const { name } of listSchematics()) {
       for (const file of getSchematic(name)!.factory(deriveNames('order-item'), options())) {
-        expect(file.path.startsWith('src/') || file.path === 'test/support/server.ts').toBe(true);
+        expect(
+          file.path.startsWith('src/') ||
+            file.path === 'test/support/server.ts' ||
+            file.path === 'test/support/app.ts',
+        ).toBe(true);
         expect(file.path.endsWith('.ts')).toBe(true);
       }
     }

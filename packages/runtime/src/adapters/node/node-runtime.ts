@@ -10,7 +10,12 @@
  * @module
  */
 
+import { createNodeServerDnsResolver } from '../shared/node-server-dns-resolver.ts';
+import { createGuardedFetch as createSharedGuardedFetch } from '../shared/guarded-fetch.ts';
 import type {
+  DnsResolverOptions,
+  GuardedFetch,
+  GuardedFetchOptions,
   IDnsResolver,
   IFileSystem,
   IRuntimeServices,
@@ -23,8 +28,15 @@ import * as nodeFs from 'node:fs/promises';
 // module exports no such function, so binding the default `fs` module to
 // `nodeFs` alone leaves `readStream` permanently unable to open a stream.
 import { createReadStream as nodeCreateReadStream } from 'node:fs';
+import { pipeline } from 'node:stream/promises';
 import process from 'node:process';
 import { mergeRuntimeServices } from '../../services/cross-runtime.ts';
+import { createAsyncContext } from '../../services/async-context.ts';
+import {
+  createNodeFatalErrorObserver,
+  processFatalErrors,
+} from '../shared/fatal-error-observer.ts';
+import type { FatalErrorHandler } from '../shared/fatal-error-observer.ts';
 import { createNodeWorkerHost } from './node-worker-host.ts';
 import { createNodeDnsResolver } from '../shared/node-dns-resolver.ts';
 
@@ -43,6 +55,10 @@ export interface NodeFsOperations {
   readFile(path: string): Promise<Uint8Array | Buffer>;
   realpath(path: string): Promise<string>;
   writeFile(path: string, data: Uint8Array | Buffer): Promise<void>;
+  /** Streams to a file. @since 0.14.0 */
+  writeStream?: NonNullable<IFileSystem['writeStream']>;
+  /** Renames a file. @since 0.14.0 */
+  rename?: NonNullable<IFileSystem['rename']>;
   stat(path: string): Promise<StatsLike>;
   readdir(path: string): Promise<string[]>;
   mkdir(path: string, options?: { recursive?: boolean }): Promise<string | void>;
@@ -96,12 +112,22 @@ export interface NodeHost {
   exit: (code?: number) => never;
   /** Registers a process-termination signal listener. */
   onSignal: (signal: RuntimeSignal, handler: () => void) => void;
+  /**
+   * Observes an error about to end the process (see
+   * `IRuntimeServices.onFatalError`). Absent when the process object cannot
+   * remove a listener or count them.
+   */
+  onFatalError?: (handler: FatalErrorHandler) => () => void;
   /** Read file as bytes. */
   readFile: (path: string) => Promise<Uint8Array>;
   /** Resolve a path to its canonical absolute form, following symlinks. */
   realPath: (path: string) => Promise<string>;
   /** Write bytes to a file. */
   writeFile: (path: string, data: Uint8Array) => Promise<void>;
+  /** Streams to a file. @since 0.14.0 */
+  writeStream?: NonNullable<IFileSystem['writeStream']>;
+  /** Renames a file. @since 0.14.0 */
+  rename?: NonNullable<IFileSystem['rename']>;
   /** Get file/directory info. */
   stat: (path: string) => Promise<NodeFsInfo>;
   /** List directory entries. */
@@ -140,7 +166,24 @@ export function buildNodeHost(
     // `createReadStream` is merged in from `node:fs` because `node:fs/promises`
     // does not export it. Without this the default host resolves it to
     // `undefined` and every `readStream` call throws.
-    fs: Object.assign({}, nodeFs, { createReadStream: nodeCreateReadStream }),
+    fs: Object.assign({}, nodeFs, {
+      createReadStream: nodeCreateReadStream,
+      writeStream: async (path: string, body: ReadableStream<Uint8Array>): Promise<void> => {
+        // Opened before piping: a caller that removes the file after a
+        // failure never races a late open that recreates it. The stream owns
+        // the handle and closes it before the pipeline settles.
+        let handle: Awaited<ReturnType<typeof nodeFs.open>>;
+        try {
+          handle = await nodeFs.open(path, 'w');
+        } catch (error) {
+          // Never opened, so nothing reads the body: release it here.
+          // Not awaited: an application's cancel hook need not settle.
+          void body.cancel(error).catch(() => {});
+          throw error;
+        }
+        await pipeline(body, handle.createWriteStream());
+      },
+    }),
     proc: process,
     hostname: osHostname,
   },
@@ -151,9 +194,12 @@ export function buildNodeHost(
     env: mods.proc.env,
     exit: (code?: number) => mods.proc.exit(code),
     onSignal: (signal: RuntimeSignal, handler: () => void) => mods.proc.on(signal, handler),
+    ...processFatalErrors(mods.proc, createNodeFatalErrorObserver),
     readFile: (path: string) => mods.fs.readFile(path) as Promise<Uint8Array>,
     realPath: (path: string) => mods.fs.realpath(path),
     writeFile: (path: string, data: Uint8Array) => mods.fs.writeFile(path, data) as Promise<void>,
+    ...(mods.fs.writeStream && { writeStream: mods.fs.writeStream.bind(mods.fs) }),
+    ...(mods.fs.rename && { rename: mods.fs.rename.bind(mods.fs) }),
     stat: (path: string): Promise<NodeFsInfo> =>
       mods.fs.stat(path).then((st: StatsLike) => ({
         isFile: st.isFile(),
@@ -195,6 +241,8 @@ export function buildNodeHost(
  * @param host - Injected Node host (defaults to real Node.js via static node: imports)
  * @param workers - Injected worker host (defaults to the `node:worker_threads` host)
  * @param dns - Injected DNS resolver (defaults to the `node:dns/promises` resolver)
+ * @param createDnsResolver - Injected creator for resolvers with chosen name servers
+ * @param createGuardedFetch - Injected creator for guarded outbound fetches
  * @returns Complete runtime services for Node.js
  */
 export function createNodeRuntimeServices(
@@ -205,11 +253,15 @@ export function createNodeRuntimeServices(
   host: NodeHost = buildNodeHost(),
   workers: IWorkerHost = createNodeWorkerHost(),
   dns: IDnsResolver = createNodeDnsResolver(),
+  createDnsResolver: (options: DnsResolverOptions) => IDnsResolver = createNodeServerDnsResolver,
+  createGuardedFetch: (options?: GuardedFetchOptions) => GuardedFetch = createSharedGuardedFetch,
 ): IRuntimeServices {
   const fsImpl: IFileSystem = {
     readFile: host.readFile,
     realPath: host.realPath,
     writeFile: host.writeFile,
+    ...(host.writeStream && { writeStream: host.writeStream.bind(host) }),
+    ...(host.rename && { rename: host.rename.bind(host) }),
     stat: host.stat,
     readdir: host.readdir,
     mkdir: host.mkdir,
@@ -245,8 +297,12 @@ export function createNodeRuntimeServices(
     env: host.env as Readonly<Record<string, string | undefined>>,
     exit: (code?: number) => host.exit(code),
     onSignal: (signal: RuntimeSignal, handler: () => void) => host.onSignal(signal, handler),
+    ...(host.onFatalError === undefined ? {} : { onFatalError: host.onFatalError }),
     fs: fsImpl,
     workers,
     dns,
+    createDnsResolver,
+    createGuardedFetch,
+    createAsyncContext,
   });
 }

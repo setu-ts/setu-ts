@@ -5,6 +5,7 @@
   "type": "module",
   "dependencies": {
     "tsx": "^4.20.6",
+    "@setu-ts/audit-plugin": "workspace:^",
     "@setu-ts/common": "workspace:^",
     "@setu-ts/kernel": "workspace:^",
     "@setu-ts/runtime": "workspace:^",

@@ -9,16 +9,13 @@
  * discover in production —
  *
  * - `conn.send(msg)` throws to the caller;
- * - `channel.publish(msg)` with no backplane delivers to NOBODY and reports
- *   NOTHING, because `publishLocal` wraps each member send in a swallow;
- * - `channel.publish(msg)` WITH a backplane throws synchronously, because the
- *   publisher builds its frame with `JSON.stringify(msg)` outside any `try`.
+ * - `channel.publish(msg)` throws synchronously BEFORE any delivery — with
+ *   or without a backplane — because the message is encoded FIRST, so a
+ *   non-serializable payload reaches neither a member nor the transport.
  *
- * So the same payload is silent, loud, or loud-in-a-different-place depending
- * on configuration. §3.8 of the milestone plan records the decision not to add
- * runtime reporting: the swallow is correct for the case it exists to serve
- * (one unwritable member must never abort a fan-out), and the type removes the
- * payload before it can reach any of these paths.
+ * The swallow remains for the one case it exists to serve: a member whose send
+ * fails MID-fan-out must not abort the broadcast of a valid message. The type
+ * removes the payload before it can reach any of these paths.
  *
  * @module
  */
@@ -61,24 +58,24 @@ describe('non-serializable SSE data (M74 / X3-8)', () => {
     expect(() => encodeSseMessage({ data: bigintPayload })).toThrow(TypeError);
   });
 
-  it('is swallowed by a channel publish with no backplane — no delivery, no error', () => {
+  it('is refused by a channel publish with no backplane — no delivery, the error propagates', () => {
     const received: SseMessage[] = [];
     const channel = new SseChannelImpl('deploys');
     channel.add(recordingConn(received));
 
-    // Reports success while delivering to nobody. This is the case the type
-    // removes; nothing here is a defect to fix at runtime.
+    // The same payload now throws out of publish before ANY delivery — the
+    // encode runs first, so nothing reaches the member and nothing is forwarded.
     expect(() => {
       channel.publish({ data: bigintPayload });
-    }).not.toThrow();
+    }).toThrow(TypeError);
     expect(received).toEqual([]);
   });
 
   it('throws synchronously out of publish when a backplane is registered', () => {
-    // Same payload, same call, opposite observable behaviour — because the
-    // backplane publisher JSON.stringify-es the whole message outside a try.
+    // Same payload, same call, as with no backplane — the encode now runs
+    // before any delivery or forwarding, so the publisher is never reached.
     const registry = new ChannelRegistry(() => {
-      JSON.stringify({ data: bigintPayload });
+      throw new Error('the backplane publisher must not run for an unencodable message');
     });
 
     expect(() => {

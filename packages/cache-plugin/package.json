@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/cache-plugin",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Cache over memory (LRU), Redis, or noop, with transparent response caching",
   "repository": {
     "type": "git",
@@ -53,7 +53,9 @@
     "@setu-ts/logger-plugin": "workspace:^",
     "@setu-ts/multi-tenancy-plugin": "workspace:^",
     "@setu-ts/runtime": "workspace:^",
+    "@setu-ts/session-plugin": "workspace:^",
     "@types/node": "^24",
+    "bentocache": "^1.6.1",
     "ioredis": "5.x",
     "redis": "6.x",
     "typescript": "6.0.3",

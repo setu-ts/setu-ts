@@ -3,93 +3,28 @@ import type { PartitionAssigner } from 'kafkajs';
 /** Internal per-partition high watermarks, encoded as decimal strings. */
 export type KafkaStartOffsets = Readonly<Record<string, string>>;
 
-/** Successfully delivered offset interval to suppress after a first-join rewind. @internal */
-export interface KafkaSkipWindow {
-  readonly from: string;
-  readonly to: string;
-}
-
 /**
- * Chooses first-join seeks and the already-delivered intervals they would replay.
- * Decisions are synchronous and offsets retain BigInt precision.
+ * Chooses the first-join seeks: every assigned partition that is still
+ * uncommitted and has a group minimum start offset is sought back to it.
+ * Offsets stay decimal strings, so no precision is lost. Nothing has been
+ * delivered when this runs: the consumer's pages wait for the decision.
  * @param assigned - This member's assigned partitions
  * @param uncommitted - Partitions without a committed offset
  * @param minimum - Group minimum start offsets
- * @param firstDelivered - First offset observed per partition
- * @param lastDelivered - Last successfully delivered offset per partition
- * @returns Seeks in assignment order and delivered windows to skip after seeking
+ * @returns Seeks in assignment order
  * @internal
  */
 export function partitionsToSeek(
   assigned: readonly number[],
   uncommitted: ReadonlySet<number>,
   minimum: KafkaStartOffsets,
-  firstDelivered: ReadonlyMap<number, string>,
-  lastDelivered: ReadonlyMap<number, string> = firstDelivered,
-): {
-  seeks: Array<{ partition: number; offset: string }>;
-  skipThrough: Map<number, KafkaSkipWindow>;
-} {
+): Array<{ partition: number; offset: string }> {
   const seeks: Array<{ partition: number; offset: string }> = [];
-  const skipThrough = new Map<number, KafkaSkipWindow>();
   for (const partition of assigned) {
     if (!uncommitted.has(partition) || !Object.hasOwn(minimum, partition)) continue;
-    const offset = minimum[partition]!;
-    const first = firstDelivered.get(partition);
-    if (first !== undefined && BigInt(first) <= BigInt(offset)) continue;
-    seeks.push({ partition, offset });
-    // A partition whose first delivery has not completed yet gets an empty
-    // window (`to` one below `from`); `extendSkipWindow` widens it if that
-    // delivery succeeds, and the replay clears it if the delivery failed.
-    if (first !== undefined)
-      skipThrough.set(partition, {
-        from: first,
-        to: lastDelivered.get(partition) ?? String(BigInt(first) - 1n),
-      });
+    seeks.push({ partition, offset: minimum[partition]! });
   }
-  return { seeks, skipThrough };
-}
-
-/**
- * Suppresses only an already-delivered offset; clears a partition's window past its end.
- * @param windows - First-join rewind windows owned by this consumer
- * @param partition - Partition of the delivery
- * @param offset - Decimal offset of the delivery
- * @returns Whether the caller should commit without invoking the handler
- * @internal
- */
-export function skipDeliveredOffset(
-  windows: Map<number, KafkaSkipWindow>,
-  partition: number,
-  offset: string,
-): boolean {
-  const window = windows.get(partition);
-  if (window === undefined) return false;
-  const current = BigInt(offset);
-  if (current > BigInt(window.to)) {
-    windows.delete(partition);
-    return false;
-  }
-  return current >= BigInt(window.from);
-}
-
-/**
- * Widens a partition's live first-join window to cover a delivery that
- * completed after the window was decided. A window already cleared stays
- * cleared, and a window is never narrowed.
- * @param windows - First-join rewind windows owned by this consumer
- * @param partition - Partition of the completed delivery
- * @param offset - Decimal offset of the completed delivery
- * @internal
- */
-export function extendSkipWindow(
-  windows: Map<number, KafkaSkipWindow>,
-  partition: number,
-  offset: string,
-): void {
-  const window = windows.get(partition);
-  if (window !== undefined && BigInt(offset) > BigInt(window.to))
-    windows.set(partition, { from: window.from, to: offset });
+  return seeks;
 }
 
 /**
@@ -171,7 +106,8 @@ export function startAwareRoundRobin(
  * lowering is not logged. Joining needs only Read on the group, while
  * committing offsets also needs Read on the topic, so under split ACLs this
  * gives a principal that cannot commit a way to make a new group replay. The
- * README states the trust and that restricting group membership is the remedy.
+ * brokers guide (`docs/messaging-brokers.md`) states the trust and that
+ * restricting group membership is the remedy.
  *
  * @param own - This member's snapshot for `topic`
  * @param topic - The topic whose advertisements are read

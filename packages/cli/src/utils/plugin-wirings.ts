@@ -40,9 +40,17 @@ export const ZERO_CONFIG_WIRINGS: ReadonlyMap<string, IPluginWiring> = new Map([
 
 /**
  * Providers that need options, so `setu add` prints their registration rather
- * than inserting it. `setu check` (W006) reports an installed one with no call,
- * like a zero-config provider: an installed package nothing registers is the
- * same mistake whichever way the call was meant to arrive. `auth-plugin` is not
+ * than inserting it — with insertions now where the CLI can build the whole
+ * call: `database-plugin`, `auth-plugin` and `telemetry-plugin`
+ * are written when their registration needs no application-owned value
+ * (`DatabasePlugin({ type: 'memory' })`,
+ * `AuthPlugin({ jwt: {}, rbac: { roles: {} } })`, a bare `TelemetryPlugin()`),
+ * and `mail-plugin` for the providers whose options the CLI can render (smtp
+ * and ses — never sendgrid, whose empty API key stops the app at startup).
+ * The rest are still printed: their options name values only the project has.
+ * `setu check` (W006) reports an installed one with no call, like a
+ * zero-config provider: an installed package nothing registers is the same
+ * mistake whichever way the call was meant to arrive. `auth-plugin` is not
  * listed: its quota and error helpers (`createQuota`, `respondQuotaExceeded`)
  * are used without registering `AuthPlugin`, so an installed copy with no call
  * is not evidence of a missing registration.

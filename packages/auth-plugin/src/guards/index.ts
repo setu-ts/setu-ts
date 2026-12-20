@@ -6,6 +6,7 @@
 
 import type { IAuthorizationService, IRequestContext, MiddlewareFunction } from '@setu-ts/common';
 import {
+  acceptsMediaType,
   CAPABILITIES,
   CREDENTIAL_SOURCE_STATE_KEY,
   respondWithAuthorizationFailure,
@@ -38,6 +39,27 @@ const AUTHENTICATED_FORBIDS: RouteSecurityMetadata = Object.freeze({
 
 /** Brand for a guard that explicitly marks a route public. */
 const PUBLIC: RouteSecurityMetadata = Object.freeze({ authenticated: false });
+
+/**
+ * The internal `ctx.state` key under which `authMiddleware` records the
+ * `{ principal, name }` pair for the strategy that authenticated the request
+ * (M143l §3.5), beside `CREDENTIAL_SOURCE_STATE_KEY`. Internal to `auth-plugin`:
+ * declared here, not in `common`, and not exported from the package barrel.
+ * The principal is recorded with the name so the `strategies` check can refuse
+ * a principal that application middleware replaced: the recorded strategy
+ * applies only while `ctx.request.user` is that same principal object.
+ */
+export const AUTHENTICATED_STRATEGY_STATE_KEY = 'auth-plugin:authenticated-strategy';
+
+/**
+ * The internal `ctx.state` key under which `requireAuth({ strategies })`
+ * records the route's accepted strategy names on every `401` refusal
+ * (M143l §3.5). The `bearer-challenge` middleware reads it: a list naming
+ * neither `jwt` nor `issuers` withholds the Bearer challenge. Internal to
+ * `auth-plugin`: declared here, not in `common`, and not exported from the
+ * package barrel.
+ */
+export const ROUTE_STRATEGIES_STATE_KEY = 'auth-plugin:route-strategies';
 
 /**
  * Resolves the authorization service, or answers `501` when none is registered.
@@ -89,9 +111,10 @@ const URL_BASE = 'http://localhost';
  * drop its body. An `X-Requested-With: XMLHttpRequest` request is script, never
  * a navigation. `Sec-Fetch-Mode` decides when present —
  * a browser sends `navigate` for a page load and something else for `fetch()`.
- * Without it, `Accept` must NAME `text/html` or `application/xhtml+xml`; the bare
- * any-type wildcard is not enough, because `curl` and most HTTP clients send
- * only that.
+ * Without it, `Accept` must NAME `text/html` or `application/xhtml+xml` with
+ * `q > 0`; the bare any-type wildcard is not enough, because `curl` and most
+ * HTTP clients send only that, and `q=0` means "not acceptable"
+ * (RFC 9110 §12.4.2).
  *
  * @param method - The request method
  * @param headers - The request headers
@@ -112,10 +135,10 @@ function isNavigation(method: string, headers: Headers): boolean {
   if (accept === null) {
     return false;
   }
-  return accept.split(',').some((range) => {
-    const type = (range.split(';')[0] ?? '').trim().toLowerCase();
-    return type === 'text/html' || type === 'application/xhtml+xml';
-  });
+  return (
+    acceptsMediaType(accept, 'text/html', { explicit: true }) ||
+    acceptsMediaType(accept, 'application/xhtml+xml', { explicit: true })
+  );
 }
 
 /**
@@ -191,10 +214,21 @@ function delegationRefuses(
  * Credential restrictions read CREDENTIAL_SOURCE_STATE_KEY and treat a mismatch
  * or missing source as unauthenticated, before the delegation check.
  *
- * @param options - Optional sign-in page and delegation policy
+ * Strategy restrictions (M143l §3.5) read AUTHENTICATED_STRATEGY_STATE_KEY and
+ * treat a principal from a strategy the route does not list — or one with no
+ * recorded strategy, or whose recorded principal is not the current
+ * `ctx.request.user` — as unauthenticated, beside the credential check. An
+ * unlisted principal is refused `401` `authentication-required` exactly like a
+ * credentials mismatch, and the route's list is stored under
+ * ROUTE_STRATEGIES_STATE_KEY on every such refusal, where the
+ * `bearer-challenge` middleware withholds a Bearer challenge when it names
+ * neither `jwt` nor `issuers`.
+ *
+ * @param options - Optional sign-in page, delegation policy and accepted strategy names
  * @returns Middleware function
  * @throws {AuthPluginConfigurationError} When `signInPage` is not a same-origin
- *   absolute path, credentials is unknown, or delegation is unknown
+ *   absolute path, credentials is unknown, delegation is unknown, or strategies
+ *   is an empty list
  *
  * @example
  * ```typescript
@@ -215,6 +249,42 @@ export function requireAuth(options?: RequireAuthOptions): MiddlewareFunction {
   }
   const matchesCredential = (ctx: IRequestContext): boolean =>
     credentials === 'any' || ctx.state.get(CREDENTIAL_SOURCE_STATE_KEY) === credentials;
+  // The names of the strategies whose principal the route accepts (M143l §3.5).
+  // Unset means any, as today; an empty list is a configuration error, refused
+  // here so a typo'd name list cannot silently refuse every request.
+  const strategies = options?.strategies;
+  if (strategies !== undefined && strategies.length === 0) {
+    throw new AuthPluginConfigurationError(
+      'auth-plugin: requireAuth strategies must not be an empty list',
+    );
+  }
+  const matchesStrategy = (ctx: IRequestContext): boolean => {
+    if (strategies === undefined) {
+      return true;
+    }
+    // The recorded strategy applies only to the principal object it recorded:
+    // application middleware that replaces the principal (an impersonation
+    // middleware, a test double) leaves the stale name behind, so the swapped
+    // principal is treated as one whose strategy is unknown.
+    const recorded = ctx.state.get(AUTHENTICATED_STRATEGY_STATE_KEY);
+    if (
+      typeof recorded !== 'object' ||
+      recorded === null ||
+      !('principal' in recorded) ||
+      !('name' in recorded)
+    ) {
+      return false;
+    }
+    const { principal, name } = recorded as { readonly principal: unknown; readonly name: unknown };
+    return principal === ctx.request.user && typeof name === 'string' && strategies.includes(name);
+  };
+  /** Records the route's list where the challenge writer reads it, then refuses. */
+  const refuseWithStrategies = (ctx: IRequestContext): void => {
+    if (strategies !== undefined) {
+      ctx.state.set(ROUTE_STRATEGIES_STATE_KEY, strategies);
+    }
+    respondWithAuthorizationFailure(ctx, 'authentication-required');
+  };
   const delegation = options?.delegation ?? 'allow';
   if (!DELEGATION_MODES.has(delegation)) {
     throw new AuthPluginConfigurationError(
@@ -229,8 +299,8 @@ export function requireAuth(options?: RequireAuthOptions): MiddlewareFunction {
   if (signInPage === undefined) {
     const guard = async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
       const user = ctx.request.user;
-      if (!user || !matchesCredential(ctx)) {
-        respondWithAuthorizationFailure(ctx, 'authentication-required');
+      if (!user || !matchesCredential(ctx) || !matchesStrategy(ctx)) {
+        refuseWithStrategies(ctx);
         return;
       }
       if (delegationRefuses(delegation, user)) {
@@ -245,7 +315,7 @@ export function requireAuth(options?: RequireAuthOptions): MiddlewareFunction {
   const page = compileSignInPage(signInPage);
   const guard = async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
     const user = ctx.request.user;
-    if (user && matchesCredential(ctx)) {
+    if (user && matchesCredential(ctx) && matchesStrategy(ctx)) {
       if (delegationRefuses(delegation, user)) {
         respondWithAuthorizationFailure(ctx, 'insufficient-privileges');
         return;
@@ -263,7 +333,7 @@ export function requireAuth(options?: RequireAuthOptions): MiddlewareFunction {
       requested.pathname === page.pathname ||
       !isNavigation(ctx.request.method, ctx.request.headers)
     ) {
-      respondWithAuthorizationFailure(ctx, 'authentication-required');
+      refuseWithStrategies(ctx);
       return;
     }
     const target = new URL(page);

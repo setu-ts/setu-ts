@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { RULE_BLOCKS } from '../../../src/agents/rules.ts';
+import { CORRECTIONS } from '../../../src/agents/corrections.ts';
 import { ADDABLE } from '../../../src/commands/add.ts';
 import { agentFacts } from '../../fixtures/agent-facts.ts';
 import {
@@ -20,6 +21,9 @@ describe('composition-specific rule blocks', () => {
       expect(text).toContain('getService(context, TOKEN)');
       expect(text).toContain('@setu-ts/react-router-plugin');
       expect(text).toContain('context keys carry only non-service values');
+      expect(text).toContain(
+        'Pages write through their `action` (`<Form>`/`useFetcher`; refusals: `pageAction`, `serviceCall`); files and streams: resource routes. `/api` is for outside callers (`g module --page --api`).',
+      );
     }
   });
   const always = ['verify', 'generate', 'services', 'add-first', 'time', 'config', 'imports'];
@@ -62,6 +66,20 @@ describe('composition-specific rule blocks', () => {
     expect(text).toContain('wrangler dev');
     expect(text).not.toContain('start:dev');
   });
+  it('matches both full-stack rules to the template', () => {
+    for (const id of ['full-stack', 'full-stack-workers']) {
+      const text = RULE_BLOCKS.find((entry) => entry.id === id)!.text;
+      expect(text).toContain(
+        'Route middleware (`export const middleware = [requireUser]`) guards pages and actions for sign-in',
+      );
+      expect(text).toContain(
+        "`pagePolicies` map a route id to `{ middleware: [...], on: 'action' }` — kernel middleware `(ctx, next)` for kernel-level guards (rate limits, uploads) on one operation",
+      );
+      expect(text).toContain(
+        'The module’s `Map` is a sample store a repository replaces; no other module-level caches',
+      );
+    }
+  });
   it('states the absent-key default and empty-value fallback in the config rule', () => {
     const text = RULE_BLOCKS.find((rule) => rule.id === 'config')!.text;
     expect(text).toContain('`config.get(k, { default })` absent only');
@@ -92,10 +110,30 @@ describe('composition-specific rule blocks', () => {
       const allowed = new Set(
         ['common', ...rule.packages].flatMap((pkg) => [...inventory.get(`packages/${pkg}`)!]),
       );
-      // The Workers rule names a generated project helper, not a package export.
+      // The Workers rule names a generated project helper, not a package export;
+      // the socket test rules name the app-owned `createTestApplication`.
       if (rule.id === 'workers-tests') allowed.add('startTestServer');
+      if (rule.id === 'node-tests' || rule.id === 'bun-tests' || rule.id === 'deno-tests')
+        allowed.add('createTestApplication');
       expect(identifierProblems(rule.text, allowed), rule.id).toEqual([]);
       expect(await checkFences(rule.id, rule.text, '.tmp/agent-rule-fences')).toBe(0);
+    }
+  });
+  it('checks correction identifiers against common and each pair’s required packages', async () => {
+    // The same export check the rules get; the right side's calls are compiled
+    // against the real packages by test/brief-fence-compiler.test.ts (tooling).
+    const packages = [...new Set(['common', ...CORRECTIONS.flatMap((c) => c.packages)])].map(
+      (p) => `packages/${p}`,
+    );
+    const inventory = await exportedIdentifiers(packages);
+    for (const entry of CORRECTIONS) {
+      const allowed = new Set(
+        ['common', ...entry.packages].flatMap((pkg) => [...inventory.get(`packages/${pkg}`)!]),
+      );
+      expect(
+        identifierProblems(`- Wrong: ${entry.wrong}. Right: \`${entry.right}\``, allowed),
+        entry.id,
+      ).toEqual([]);
     }
   });
   it('tells a functional project to read the validated value from the same validator instance', () => {

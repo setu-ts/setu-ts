@@ -316,6 +316,28 @@ export type WebSocketUpgradeGuard = (
 ) => WebSocketGuardDecision | Promise<WebSocketGuardDecision>;
 
 /**
+ * One named-event handler of a routable gateway route.
+ *
+ * It is invoked for a text frame whose `event` member names it, with the
+ * frame's `data` member — `undefined` when the sender omitted it. The resolved
+ * value is sent back as the acknowledgement when the frame carried an `id`; a
+ * throw is answered as `{ id, error: { status, title } }`, masked unless the
+ * thrown value carries a status hint.
+ *
+ * Returning {@linkcode NO_ACKNOWLEDGEMENT} tells the server the handler
+ * answered the request itself — a short-circuiting behaviour did the replying,
+ * or the handler wrote its own reply — so NO acknowledgement is sent for the
+ * frame, even though it carried an id. An application handler that resolves
+ * `undefined` without the marker still gets the bare `{ id }` reply.
+ *
+ * @since 0.14.0
+ */
+export type WebSocketEventHandler = (
+  conn: IWebSocketConnection,
+  data: unknown,
+) => unknown | Promise<unknown>;
+
+/**
  * The lifecycle callbacks an application supplies per WebSocket route.
  *
  * Every callback may be async; a rejected promise is routed to
@@ -333,12 +355,68 @@ export interface WebSocketHandlers {
    */
   onOpen?(conn: IWebSocketConnection, context: WebSocketConnectionContext): void | Promise<void>;
   /**
-   * Called for every inbound frame.
+   * Fallback for binary and unmatched text frames after heartbeat and size checks.
+   *
+   * With no {@linkcode WebSocketHandlers.events} table this is every frame, as
+   * before. With one, it receives exactly:
+   *
+   * - each binary frame (its bytes are the application's own protocol, never
+   *   an envelope);
+   * - each text frame that is not an event envelope;
+   * - each envelope naming an event the table does not hold.
+   *
+   * Omitting it on a routable route drops what would have reached it, and
+   * answers what asked for an answer — through the plugin-level ingress
+   * behaviours, exactly as a known event dispatches, so a throttle or auth
+   * behaviour sees unknown-event probes too:
+   *
+   * - a non-envelope or an envelope WITHOUT an `id` is dropped with one
+   *   `debug` log — no behaviour chain runs for it, because nothing is
+   *   replied, so nothing leaks;
+   * - an envelope WITH a valid `id` runs the plugin-level behaviour chain,
+   *   which answers `{ id, error: { status: 404, title: 'Not Found' } }` and
+   *   logs once at `debug` — the caller asked for a reply, and "nothing
+   *   handles this" is one. At most one reply goes out per id: a behaviour
+   *   that answers without `next()` short-circuits the 404 (the same silence
+   *   a known event's short-circuit gets), and one that throws after
+   *   `next()` earns the masked error reply (or the status its error hints)
+   *   instead of a 404 followed by another reply. The chain here is the plugin-level one — a decorator
+   *   gateway's own ingress behaviours are bound to its handlers, so they see
+   *   no unknown-event frames;
+   * - a binary frame is dropped with one `debug` log.
+   *
+   * An envelope whose `id` is outside the 1–64 printable-ASCII grammar is
+   * dropped either way — with `onMessage` or without — never routed and never
+   * answered.
    *
    * @param conn - The connection that received the frame
    * @param data - Text as `string`, binary as `Uint8Array`
    */
   onMessage?(conn: IWebSocketConnection, data: string | Uint8Array): void | Promise<void>;
+  /**
+   * Named event handlers, selected by the `event` member of an inbound
+   * `{ event, data, id? }` text frame.
+   *
+   * The table is copied into a `Map` at registration, so an event name is
+   * matched only against the names that were declared: a name that happens to
+   * spell an inherited member — `toString`, `constructor`, `__proto__` — is an
+   * ordinary event name when declared, and an unknown event when not. No
+   * lookup ever consults a prototype. Declare such a name with a COMPUTED key
+   * — `{ ['__proto__']: handler }` — or build the record with
+   * `Object.fromEntries(map)` from a `Map`: a bare `{ __proto__: handler }` key in an
+   * object literal writes the prototype instead of the property, registering
+   * nothing. An empty name is refused at registration for the same reachability
+   * reason: the parser refuses an empty `event` member, so no frame could
+   * address it.
+   *
+   * A frame's `id` (1–64 printable ASCII characters) asks for a reply — the
+   * handler's resolved value as `{ id, data }`, or `{ id, error: { status,
+   * title } }` when it throws. No `id` means no reply, ever; the server keeps no
+   * acknowledgement state.
+   *
+   * @since 0.14.0
+   */
+  events?: Readonly<Record<string, WebSocketEventHandler>>;
   /**
    * Called once, when the connection closes for any reason.
    *

@@ -1,5 +1,5 @@
 /**
- * The `app/` tree emitted by the `full-stack` template (M130 §3.3).
+ * The `app/` tree and public assets emitted by the `full-stack` template (M130 §3.3).
  *
  * `app/` is pages only: `routes/`, `components/`, client-safe `lib/` and
  * server-only `server/` glue (the session, the CSRF token, the signed-in user,
@@ -7,8 +7,9 @@
  * `src/modules/`, and a loader reaches a module's service with
  * `getService(context, TOKEN)`, importing only types and token modules through
  * the `~kernel/*` alias — `setu check` refuses any other value import
- * (setu.E017). Framework capabilities a plugin owns (logger, secrets, cache) are
- * reached the same way, never reimplemented here.
+ * (setu.E017) except from a data module under `src/shared/`. Framework
+ * capabilities a plugin owns (logger, secrets, cache) are reached the same way,
+ * never reimplemented here.
  *
  * @module
  */
@@ -46,7 +47,9 @@ const rootModule = `import {
   ScrollRestoration,
   useRouteError,
 } from 'react-router';
+import { useContext } from 'react';
 
+import { NonceContext } from '~/lib/nonce.ts';
 import { THEME_SCRIPT } from '~/lib/theme.ts';
 import './app.css';
 
@@ -54,12 +57,22 @@ import './app.css';
  * The document shell. Everything the browser needs before hydration.
  */
 export function Layout({ children }: { children: React.ReactNode }) {
+  // The request's CSP nonce, from entry.server.tsx. The theme script is the one
+  // inline script React Router does not render, so it carries the nonce itself;
+  // <Scripts> and <ScrollRestoration> take ServerRouter's. The browser hides
+  // a nonce attribute's value, so hydration has nothing to patch.
+  const nonce = useContext(NonceContext);
   return (
     <html lang='en' suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+        <script
+          nonce={nonce}
+          suppressHydrationWarning
+          dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }}
+        />
         <meta charSet='utf-8' />
         <meta name='viewport' content='width=device-width, initial-scale=1' />
+        <link rel='icon' href='/favicon.svg' type='image/svg+xml' />
         <Meta />
         <Links />
       </head>
@@ -106,10 +119,23 @@ export function ErrorBoundary() {
 const entryServerModule = `import { renderToReadableStream } from 'react-dom/server';
 import { type EntryContext, isRouteErrorResponse, ServerRouter } from 'react-router';
 import { CAPABILITIES, describeError, type ILogger, maskUrlUserinfo } from '@setu-ts/common';
-import { getService } from '@setu-ts/react-router-plugin';
+import { cspNonceContext, getService } from '@setu-ts/react-router-plugin';
 
 import type { AppLoadContext } from '~/lib/load-context.ts';
+import { NonceContext } from '~/lib/nonce.ts';
 import { requestIdContext } from '~/server/context-keys.server.ts';
+
+/**
+ * How long React Router streams loader data before it stops, in milliseconds.
+ *
+ * The bound covers a loader promise that is RETURNED — deferred data the page
+ * streams with \`<Await>\`: the render is aborted one second later, so such a
+ * promise cannot hold the response open. A loader that AWAITS a promise that
+ * never settles never returns, so it holds the request before this module
+ * runs, and the bound does not reach it. React Router reads this export from
+ * this module; raise it for a page that legitimately streams for longer.
+ */
+export const streamTimeout = 5_000;
 
 /**
  * Server entry.
@@ -124,24 +150,78 @@ import { requestIdContext } from '~/server/context-keys.server.ts';
  * means the document is NOT delivered incrementally. To stream shell-first,
  * drop the await for browser requests and keep it for crawlers, which need the
  * finished markup.
+ *
+ * Every failure answers 500 and is logged exactly once. An error reported after
+ * the shell exists is logged straight away; an error before the shell is kept
+ * and logged the moment the shell resolves. That case is real: a component
+ * that throws inside a \`<Suspense>\` boundary before the shell is ready makes
+ * React render the fallback and the render RESOLVE — no rejection, so React
+ * Router reports nothing. A render that does reject (a throw outside any
+ * boundary) is reported by React Router itself, and this module stays out of
+ * that path — one failure, one log line.
+ *
+ * The Content-Security-Policy nonce comes from the security headers in
+ * setu.config.ts. React Router puts it on <Scripts>, <Links> and
+ * <ScrollRestoration>; NonceContext hands it to the inline theme script.
  */
 export default async function handleRequest(
   request: Request,
   responseStatusCode: number,
   responseHeaders: Headers,
   routerContext: EntryContext,
+  loadContext: AppLoadContext,
 ): Promise<Response> {
   let didError = false;
+  let shellRendered = false;
+  // Errors onError received before the shell resolved. A component that throws
+  // inside a <Suspense> boundary before the shell is ready produces one: React
+  // renders the fallback and the render RESOLVES, so React Router reports
+  // nothing and these would go unlogged. They are logged once the shell exists.
+  const earlyErrors: unknown[] = [];
+  // React calls onError once per pending <Suspense> boundary, and a render
+  // timeout hands the SAME abort reason to every boundary still in flight.
+  // Each distinct error value is reported once per request; the repeats are
+  // the one failure re-reported, not new ones.
+  const reportedErrors = new Set<unknown>();
+  const nonce = loadContext.get(cspNonceContext) ?? undefined;
+  // Spread, not \`nonce={nonce}\`: without a CSP nonce the prop is left out.
+  const nonceProps = nonce === undefined ? {} : { nonce };
 
   const stream = await renderToReadableStream(
-    <ServerRouter context={routerContext} url={request.url} />,
+    <NonceContext value={nonce}>
+      <ServerRouter context={routerContext} url={request.url} {...nonceProps} />
+    </NonceContext>,
     {
-      signal: request.signal,
-      onError() {
+      ...nonceProps,
+      // The client leaving aborts request.signal; a RETURNED loader promise
+      // (deferred data) is cut one second after React Router stops streaming
+      // loader data. A loader that AWAITS a promise that never settles holds
+      // the request before this entry runs, and the bound does not reach it.
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(streamTimeout + 1_000)]),
+      onError(error) {
+        // The client left: not a fault, and the kernel logs the request as 499.
+        if (request.signal.aborted) return;
+        // One failure, one log line: the same error value re-reported through
+        // another pending boundary is dropped here.
+        if (reportedErrors.has(error)) return;
+        reportedErrors.add(error);
         didError = true;
+        // After the shell, this module reports the failure. Before it, the
+        // error is kept: a Suspense-boundary throw before the shell resolves
+        // the render without a React Router report, while a render that
+        // REJECTS (a throw outside any boundary) is reported by React Router
+        // itself — logging that case here as well would double-log it.
+        if (shellRendered) handleError(error, { request, context: loadContext });
+        else earlyErrors.push(error);
       },
     },
   );
+  shellRendered = true;
+  // The shell resolved, so no rejection report from React Router can follow:
+  // report each kept pre-shell error once, oldest first.
+  for (const early of earlyErrors) {
+    handleError(early, { request, context: loadContext });
+  }
 
   await stream.allReady;
 
@@ -197,6 +277,16 @@ const appCss = `@import "tailwindcss";
 
 ${renderTokenCss()}`;
 
+const nonceModule = `import { createContext } from 'react';
+
+/**
+ * The request's Content-Security-Policy nonce, provided by entry.server.tsx and
+ * read by the inline theme script in root.tsx. Undefined in the browser, where
+ * hydration needs no nonce.
+ */
+export const NonceContext = createContext<string | undefined>(undefined);
+`;
+
 const loadContextModule = `import type { RouterContextKey } from '@setu-ts/react-router-plugin';
 
 /**
@@ -248,10 +338,11 @@ export const requestIdContext = contextKeyFor<string | null>('app.request-id', n
 export const sessionContext = contextKeyFor<ISession | null>('app.session', null);
 
 /**
- * The CSRF token for the current request, for embedding in a form; set in
- * \`setu.config.ts\`. The check itself lives in the session plugin's middleware.
+ * The CSRF token for the current request, as a getter; set in
+ * \`setu.config.ts\`. A request that never renders a form never calls it, so it
+ * sets no cookie; the check itself lives in the session plugin's middleware.
  */
-export const csrfContext = contextKeyFor<string | null>('app.csrf', null);
+export const csrfContext = contextKeyFor<(() => string) | null>('app.csrf', null);
 
 /**
  * The signed-in user, on the routes \`requireUser\` guards. Set by that route
@@ -302,7 +393,7 @@ export function getSession(context: AppLoadContext): ISession {
  * — which ship to the browser — never import a server-only module.
  */
 export function getCsrfToken(context: AppLoadContext): string {
-  return requireValue(context.get(csrfContext), 'CSRF token');
+  return requireValue(context.get(csrfContext), 'CSRF token')();
 }
 
 /**
@@ -405,7 +496,7 @@ export const requireUser: MiddlewareFunction<Response> = ({ context }, next) => 
 `;
 
 const appLayout = `import { useEffect, useRef } from 'react';
-import { NavLink, Outlet, useLocation } from 'react-router';
+import { Link, NavLink, Outlet, useLocation } from 'react-router';
 
 import { ThemeToggle } from '~/components/theme-toggle.tsx';
 import { APP_NAV, isActive } from '~/lib/nav-utils.ts';
@@ -439,7 +530,13 @@ export default function AppLayout() {
         className='flex h-14 shrink-0 items-center justify-between border-b px-6'
       >
         <span className='font-semibold'>Setu-TS</span>
-        <ThemeToggle />
+        <div className='flex items-center gap-3'>
+          <ThemeToggle />
+          {/* A link, not a form: see app/routes/_app/logout.tsx. */}
+          <Link to='/logout' className='text-sm underline-offset-4 hover:underline'>
+            Sign out
+          </Link>
+        </div>
       </header>
       <nav
         aria-label='Mobile navigation'
@@ -548,20 +645,22 @@ export default function IndexRoute() {
   );
 }
 `;
-const productsRoute = `import { useLoaderData } from 'react-router';
-import { getService } from '@setu-ts/react-router-plugin';
+const productsRoute = `import { Form, redirect, useActionData, useLoaderData } from 'react-router';
+import { getService, pageAction } from '@setu-ts/react-router-plugin';
 
+import { Button } from '~/components/ui/button.tsx';
 import { Card, CardContent } from '~/components/ui/card.tsx';
 import type { AppLoadContext } from '~/lib/load-context.ts';
-import { getCurrentUser } from '~/server/session.server.ts';
+import { getCsrfToken, getCurrentUser } from '~/server/session.server.ts';
 import { requireUser } from '~/server/require-user.server.ts';
 import type { Product } from '~kernel/modules/products/products.types.ts';
 import { PRODUCTS } from '~kernel/modules/products/products.token.ts';
 
 /**
- * Route middleware: runs before the loader, and sends a visitor who is not
- * signed in to /login. See \`app/server/require-user.server.ts\` for how this
- * layer differs from the kernel middleware \`setu generate middleware\` writes.
+ * Route middleware: runs before the loader and the action, and sends a visitor
+ * who is not signed in to /login. See \`app/server/require-user.server.ts\` for
+ * how this layer differs from the kernel middleware \`setu generate middleware\`
+ * writes.
  */
 export const middleware = [requireUser];
 
@@ -578,7 +677,29 @@ export async function loader({ context }: { context: AppLoadContext }) {
   // redirects before the loader runs when there is no user.
   const user = getCurrentUser(context);
   const products = await getService(context, PRODUCTS).list();
-  return { products, total: products.length, signedInAs: user.email };
+  return {
+    products,
+    total: products.length,
+    signedInAs: user.email,
+    csrfToken: getCsrfToken(context),
+  };
+}
+
+/**
+ * Adds a product from the form, through the same service as the loader.
+ *
+ * The page writes through this action, never through \`/api/products\`. A
+ * validation message or a refusal (a duplicate name answers 409 in the service)
+ * comes back to the form; a fault goes to the error boundary. On success the
+ * redirect reloads the list, so a reload does not post again.
+ */
+export async function action({ request, context }: { request: Request; context: AppLoadContext }) {
+  const form = await request.formData();
+  const products = getService(context, PRODUCTS);
+  const input = products.parse({ name: form.get('name'), price: form.get('price') });
+  if (typeof input === 'string') return { error: input };
+  const result = await pageAction('create', () => products.create(input));
+  return result.ok ? redirect('/products', 303) : { error: result.error };
 }
 
 /** Formats a price in minor units for display. */
@@ -587,7 +708,8 @@ function formatPrice(product: Product): string {
 }
 
 export default function ProductsRoute() {
-  const { products, total, signedInAs } = useLoaderData<typeof loader>();
+  const { products, total, signedInAs, csrfToken } = useLoaderData<typeof loader>();
+  const actionData = useActionData<typeof action>();
 
   return (
     <Card>
@@ -601,6 +723,90 @@ export default function ProductsRoute() {
             </li>
           ))}
         </ul>
+        <Form method='post' className='grid gap-3 sm:grid-cols-[1fr_8rem_auto] sm:items-end'>
+          <input type='hidden' name='_csrf' value={csrfToken} />
+          <label className='grid gap-2 text-sm font-medium'>
+            Name
+            <input
+              name='name'
+              required
+              className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs'
+            />
+          </label>
+          <label className='grid gap-2 text-sm font-medium'>
+            Price
+            <input
+              name='price'
+              type='number'
+              min='0'
+              step='0.01'
+              required
+              className='h-9 w-full rounded-md border border-input bg-transparent px-3 shadow-xs'
+            />
+          </label>
+          <Button type='submit'>Add product</Button>
+        </Form>
+        {actionData?.error
+          ? <p role='alert' className='text-sm text-destructive'>{actionData.error}</p>
+          : null}
+      </CardContent>
+    </Card>
+  );
+}
+`;
+const logoutRoute = `import { Form, redirect, useLoaderData } from 'react-router';
+
+import { Button } from '~/components/ui/button.tsx';
+import { Card, CardContent } from '~/components/ui/card.tsx';
+import type { AppLoadContext } from '~/lib/load-context.ts';
+import { getCsrfToken, getSession } from '~/server/session.server.ts';
+import { requireUser } from '~/server/require-user.server.ts';
+
+/**
+ * Only a signed-in visitor has anything to sign out of; others go to /login.
+ *
+ * Sign-out is this page, which the layout links to, because the form needs a
+ * CSRF token: a loader on the layout could supply it, but React Router renders
+ * a child route's middleware refusal at the highest route with a loader, so
+ * every child's refusal would move up to the layout's error boundary.
+ */
+export const middleware = [requireUser];
+
+/** Hands the sign-out form its CSRF token. */
+export function loader({ context }: { context: AppLoadContext }) {
+  return { csrfToken: getCsrfToken(context) };
+}
+
+/**
+ * Signs out. A POST, so a link or a prefetch cannot sign anyone out, and the
+ * session plugin's form-CSRF check has already passed when this runs. It ends
+ * the session the way the login action starts it: \`clear()\` drops the
+ * signed-in user, and \`regenerate()\` gives the browser a new session id and
+ * CSRF token. An application on the auth plugin's sign-in calls its session
+ * service's \`signOut(ctx)\` from a request-bound service instead.
+ *
+ * With the default cookie-held session this does not revoke a copy of the old
+ * cookie; use the session plugin's store strategy, or the auth plugin's
+ * \`signIn.sessionStamp\`, when sign-out must end every copy.
+ */
+export function action({ context }: { context: AppLoadContext }) {
+  const session = getSession(context);
+  session.clear();
+  session.regenerate();
+  return redirect('/login', 303);
+}
+
+export default function LogoutRoute() {
+  const { csrfToken } = useLoaderData<typeof loader>();
+
+  return (
+    <Card>
+      <CardContent className='grid gap-4'>
+        <h1 className='text-2xl font-semibold'>Sign out</h1>
+        <Form method='post' className='flex gap-3'>
+          <input type='hidden' name='_csrf' value={csrfToken} />
+          <Button type='submit'>Sign out</Button>
+        </Form>
       </CardContent>
     </Card>
   );
@@ -691,7 +897,20 @@ export default function LoginRoute() {
 `;
 
 /**
- * Every file under `app/`, in the order they are written.
+ * The browser tab icon, served by the platform from `public/`.
+ *
+ * A plain shape with no external references, so it renders under the
+ * template's Content Security Policy.
+ */
+const faviconSvg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="Setu-TS">
+  <rect width="32" height="32" rx="7" fill="#0f172a" />
+  <path d="M8 22 16 10l8 12H8z" fill="#38bdf8" />
+</svg>
+`;
+
+/**
+ * Every file the full-stack app ships — the `app/` tree and its public assets
+ * — in the order they are written.
  *
  * Exported as data so the template stays declarative and a test can assert the
  * emitted path set — including the modules that must NOT be here, because a
@@ -704,6 +923,7 @@ export const FULL_STACK_APP_FILES: readonly GeneratedFile[] = [
   { path: 'app/entry.client.tsx', contents: entryClientModule },
   { path: 'app/app.css', contents: appCss },
   { path: 'app/lib/load-context.ts', contents: loadContextModule },
+  { path: 'app/lib/nonce.ts', contents: nonceModule },
   { path: 'app/lib/nav-utils.ts', contents: navUtilsModule },
   { path: 'app/server/context-keys.server.ts', contents: contextKeysModule },
   { path: 'app/server/session.server.ts', contents: sessionAccessModule },
@@ -712,7 +932,9 @@ export const FULL_STACK_APP_FILES: readonly GeneratedFile[] = [
   { path: 'app/components/layouts/LoginLayout.tsx', contents: loginLayout },
   { path: 'app/routes/_app/_index.tsx', contents: indexRoute },
   { path: 'app/routes/_app/products._index.tsx', contents: productsRoute },
+  { path: 'app/routes/_app/logout.tsx', contents: logoutRoute },
   { path: 'app/routes/_auth/login.tsx', contents: loginRoute },
+  { path: 'public/favicon.svg', contents: faviconSvg },
 ];
 
 /**
@@ -763,7 +985,7 @@ public files in \`public/\`.
   return `## Modules and pages
 
 Business logic lives in kernel modules under \`src/modules/<name>/\`: the service, its types, its
-token and its \`/api/<name>\` routes. \`src/modules/products/\` is the example. A module registers its
+token and its \`/api/<name>\` routes or a page action. \`src/modules/products/\` is the example. A module registers its
 service per request (\`requestService\`), so a page and the API share one instance within a request.
 
 Pages live in \`app/\`: \`routes/\`, \`components/\`, client-safe \`lib/\` and server-only \`server/\` (the
@@ -777,22 +999,39 @@ import { PRODUCTS } from '~kernel/modules/products/products.token.ts';
 const products: readonly Product[] = await getService(context, PRODUCTS).list();
 \`\`\`
 
-\`app/\` imports kernel code only through \`~kernel/*\`, and only types and \`*.token.ts\` modules:
-\`setu check\` refuses any other value import (setu.E017), except in React Router .server modules, so no server code reaches the browser
-bundle. Keep a token file to its token. Add a module, and optionally its page, with
-\`${invocation} generate module <name> --page\`.
+A page writes through its own \`action\`, never through its \`/api\` routes. The products page adds a
+product with \`pageAction\`, which returns a refusal (a duplicate name answers 409 in the service) to
+the form, and the header's Sign out opens \`app/routes/_app/logout.tsx\`, whose form posts to its action. Use
+\`serviceCall\` in a loader or a resource route so a refusal keeps its status instead of answering
+500. \`/api\` routes are for callers outside the app.
+
+\`app/\` imports kernel code only through \`~kernel/*\`, and only types, \`*.token.ts\` modules and
+data modules under \`src/shared/\`: \`setu check\` refuses any other value import (setu.E017), except in
+React Router .server modules, so no server code reaches the browser bundle. Keep a token file to its token. Add a module with
+\`${invocation} generate module <name>\` (\`/api/<name>\` routes), or with \`--page\` (a page whose
+action writes through the service, and no \`/api\` routes); add \`--api\` to \`--page\` for both.
 
 ## Calling the API
 
 Every unsafe request (POST, PUT, PATCH, DELETE) passes the session's CSRF check, \`/api\` included.
-Browser code sends the page's token in an \`x-csrf-token\` header with the session cookie. A client
-outside the browser authenticates with a bearer token once an \`auth\` arm is configured: the CSRF
-check exempts bearer-authenticated requests. Without an auth arm, a plain POST answers 403 by
-design.
+A page's form posts the token as its \`_csrf\` field. Other browser code sends it in an
+\`x-csrf-token\` header with the session cookie. A client outside the browser authenticates with a
+header credential (\`Authorization: Bearer\` or \`X-API-Key\` through an auth strategy) and sends
+no session cookie, so it skips form CSRF with no exclusion; a request that also restores a session
+from its cookie still needs the token. Without an auth arm, a plain POST answers 403 by design. A
+route no browser session ever reaches (an unauthenticated machine endpoint such as a webhook
+receiver, or a separately mounted protocol surface) goes in \`csrf.exclude\`; never list a form
+route there.
 
-The generated \`/api\` routes are not behind sign-in: \`requireUser\` guards pages, not kernel routes,
-and any visitor can get a session and its CSRF token from \`/login\`. Add authentication to a module's
-routes before they serve or accept real data.
+Routes \`setu generate module\` writes are behind sign-in: it writes a \`requireSignedIn\`
+middleware to \`src/shared/require-signed-in.ts\` — once, and never overwritten — and lists it
+on every route it writes, so an anonymous GET, or an unsafe request from a session that has not
+signed in (even with its CSRF token), answers a Problem Details 401 before the handler runs, while
+an unsafe request without the token is refused 403 by the CSRF check first. The shipped \`/api/products\` route is open and that file does not exist yet:
+run \`setu generate module <name>\` once to write it, then add \`middleware: [requireSignedIn]\`
+to the products route before it serves real data. A client outside the browser with a session
+cookie signs in like the page does; a header-credential client needs a credential check added to
+\`requireSignedIn\` (the CSRF check exempts header-credential requests that restored no session).
 
 ## Styling and theme
 
@@ -804,8 +1043,40 @@ Tailwind classes with \`cn\` from shadcn's \`cn\` package, which the components 
 The app shell has a fixed header and sidebar and one scrolling content region; navigation resets
 that region. Below the medium breakpoint the sidebar becomes a horizontal navigation row. The header
 toggle cycles system, light and dark and stores the preference locally. A static script is the first
-child of the document head so the theme is applied before paint. If adding a CSP, allow the inline
-theme script by hash or nonce. With JavaScript disabled the page renders light.
+child of the document head so the theme is applied before paint; it carries the request's CSP nonce.
+With JavaScript disabled the page renders light.
+
+## Content Security Policy
+
+\`setu.config.ts\` sends a nonce-based Content Security Policy: \`script-src 'self' 'strict-dynamic'\`
+plus a fresh \`'nonce-…'\` on every request. \`app/entry.server.tsx\` passes the nonce to
+\`ServerRouter\`, which puts it on React Router's scripts, and \`NonceContext\` hands it to the
+inline theme script. Every page the server entry renders reads the nonce, so it is sent
+\`Cache-Control: private, no-store\` and no cache shares it; a resource route that never reads
+\`cspNonceContext\` keeps its own \`Cache-Control\`.
+
+The policy is enforced everywhere except the Vite development server (\`dev.ts\`), where it is
+report-only because Vite injects inline styles and an HMR websocket. Read the CSP reports in the
+browser console before you deploy: every other run, a deployed Worker included, blocks whatever they
+report.
+
+A page that compiles WebAssembly needs more: add \`'wasm-unsafe-eval'\` to \`scriptSrc\`. Set
+\`workerSrc: "'self' blob:"\` too, so the worker sources are named rather than left to how each
+browser carries \`'strict-dynamic'\` trust to a worker. Threaded WebAssembly also needs
+\`crossOriginIsolated\`: set \`crossOriginOpenerPolicy: 'same-origin'\` and
+\`crossOriginEmbedderPolicy: 'require-corp'\` in \`httpSecurity.headers\`.
+
+GraphiQL, which \`setu add graphql\` serves, loads its stylesheet from unpkg and embeds its fonts as
+\`data:\` URLs: add \`https://unpkg.com\` to \`styleSrc\` and set \`fontSrc: "'self' data:"\`, or the
+page renders unstyled. Its scripts need nothing more, because they carry the nonce; do not add unpkg
+to \`scriptSrc\`.
+
+Browsers that follow CSP Level 3, Chromium among them, apply \`formAction: "'self'"\` to the
+redirects after a form \`POST\` too. If you add an OIDC provider with \`rpInitiatedLogout\`, its
+sign-out redirects to the provider's end-session endpoint: add that origin, as in
+\`formAction: "'self' https://login.example.com"\`, or the provider's session stays open. When
+\`postLogoutRedirectUri\` is not this app's own and the provider redirects straight back to it, add
+that origin too, or the browser stops on the blocked redirect back.
 
 ## Middleware
 
@@ -826,5 +1097,10 @@ attaches it; export it from a layout module to guard every route in that group.
 Import workspace libraries from \`.server.ts\` modules and \`setu.config.ts\`. The SSR build leaves
 their declared package names external so the server runtime resolves them through the workspace.
 Client modules cannot import a Deno workspace library: the browser bundle has no Deno workspace.
+
+## Server source maps
+
+Server source maps name files and lines but carry no source text; set \`SETU_SOURCE_MAPS=off\` to
+leave them out.
 ${workers === '' ? (member ? '\n## Development ports\n\nApplication and Vite ports come from `setu.workspace.json` through the generated discovery module.\n' : DEVELOPMENT_PORTS) : workers}`;
 };

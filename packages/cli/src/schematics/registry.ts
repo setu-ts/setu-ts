@@ -11,6 +11,7 @@
 import type { TargetRuntime } from '../constants.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
 import type { DerivedNames } from '../utils/names.ts';
+import type { Field } from '../utils/fields.ts';
 import { generatorMode } from '../utils/generator-mode.ts';
 
 import { generatePlugin } from './plugin.ts';
@@ -19,6 +20,7 @@ import { generateService } from './service.ts';
 import { generateRoute } from './route.ts';
 import { generateMiddleware } from './middleware.ts';
 import { generateGuard } from './guard.ts';
+import { generatePolicy } from './policy.ts';
 import { generateHealthIndicator } from './health-indicator.ts';
 import { generateMetric } from './metric.ts';
 import { generateCommandHandler } from './command-handler.ts';
@@ -76,6 +78,8 @@ export interface SchematicOptions {
    * by the module schematic in a full-stack project; refused elsewhere.
    */
   readonly page?: boolean;
+  /** With `--page`, also generate the module's API controller. */
+  readonly api?: boolean;
   /**
    * Pre-module-declaration directories that retain the old controller/service
    * barrel exports until their application converts to `MODULES`.
@@ -111,6 +115,16 @@ export interface SchematicOptions {
    * custom schematic's own test with no deprecation path.
    */
   readonly migrations?: readonly string[];
+  /**
+   * The `--fields name:type[,name:type…]` list, parsed and validated by the
+   * command layer. Read only by `module`, `job` and `event-handler`; absent when
+   * the flag is absent, so every other schematic's output is unchanged.
+   *
+   * Optional on the same public-interface precedent as `modules`: a custom
+   * schematic's own test constructs a `SchematicOptions` with no deprecation path
+   * for a newly required field.
+   */
+  readonly fields?: readonly Field[];
 }
 
 /**
@@ -160,6 +174,8 @@ const REGISTRY: ReadonlyMap<string, SchematicMetadata> = new Map<string, Schemat
   ['schema', { factory: generateSchema, requiresPlugin: 'validation-plugin' }],
   ['middleware', { factory: generateMiddleware }],
   ['guard', { factory: generateGuard, requiresPlugin: 'auth-plugin' }],
+  // Ungated: a per-route or per-page middleware (`pagePolicies`), never global.
+  ['policy', { factory: generatePolicy }],
   ['health-indicator', { factory: generateHealthIndicator, requiresPlugin: 'health-plugin' }],
   ['metric', { factory: generateMetric, requiresPlugin: 'metrics-plugin' }],
   ['command-handler', { factory: generateCommandHandler, requiresPlugin: 'cqrs-plugin' }],

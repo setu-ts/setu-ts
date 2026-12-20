@@ -13,10 +13,13 @@
  * top. A conversion that moved "everything" would relocate the repository's
  * history into `apps/<name>/.git` and quietly break the checkout.
  *
- * **Every move is copy → verify → delete, in that order.** `IFileSystem` has no
- * rename, so a move is three operations, and the order decides what a failure
- * leaves behind: this way a crash leaves the file in BOTH places, which is
- * recoverable and reported. The other order loses it.
+ * **Moves rename where the filesystem can, and copy → verify → delete where it
+ * cannot.** A rename moves the entry itself, so the journaled transaction undoes
+ * it by renaming back and the bytes are never read; the copy path remains for
+ * filesystems without the rename and for a rename refused with EXDEV (a
+ * different device), and there the order decides what a failure leaves behind:
+ * this way a crash leaves the file in BOTH places, which is recoverable and
+ * reported. The other order loses it.
  *
  * @module
  */
@@ -25,7 +28,13 @@ import type { IFileSystem, StatResult } from '@setu-ts/common';
 
 import { CONFIG_MODULE } from '../constants.ts';
 import { configuredEnvFilePath, isCoveredDotenvName } from '../templates/env-file.ts';
-import { assertInsideProject, joinPath } from '../utils/file-writer.ts';
+import {
+  assertInsideProject,
+  joinPath,
+  MAX_EXISTING_FILE_BYTES,
+  type ICliFileSystem,
+} from '../utils/file-writer.ts';
+import { isMissingPath } from '../utils/filesystem-errors.ts';
 import { escapeName } from '../utils/names.ts';
 
 /**
@@ -54,6 +63,10 @@ export const ADOPTED_ENTRIES: readonly string[] = [
   'README.md',
   'vite.config.ts',
   'react-router.config.ts',
+  'instrumentation.mjs',
+  'eslint.config.js',
+  '.prettierrc.json',
+  '.prettierignore',
   'src',
   'app',
   'test',
@@ -67,6 +80,28 @@ export const ADOPTED_ENTRIES: readonly string[] = [
  * command was responsible for.
  */
 export const ADOPTED_DIRECTORIES: readonly string[] = ['src', 'app', 'test'];
+
+/**
+ * Describes a path a conversion could not inspect, as the command reports it.
+ *
+ * Only a positively missing path means "absent". Every other failure to inspect a
+ * path the conversion visits — a `stat`, a read of a manifest or the config, or a
+ * runtime marker — is a refusal: recording facts about, or writing above, a
+ * project it could not read is how a conversion persists what it never saw.
+ *
+ * @param path - The path that could not be inspected
+ * @param cause - The failure, or its description when only that survives
+ * @returns The single refusal line, naming the path and the failure's errno code
+ *   when it carries one, its message otherwise
+ */
+export function inspectionFailureMessage(path: string, cause: unknown): string {
+  const code =
+    cause instanceof Error && 'code' in cause && typeof cause.code === 'string'
+      ? cause.code
+      : undefined;
+  const reason = code ?? (cause instanceof Error ? cause.message : String(cause));
+  return `Failed to inspect existing files: ${escapeName(path)} (${escapeName(reason)})`;
+}
 
 /** The starter packages that register `HealthPlugin` and `MetricsPlugin` themselves. */
 const STARTER_PACKAGES: ReadonlySet<string> = new Set([
@@ -155,7 +190,9 @@ export async function walkProjectFiles(
     await assertInsideProject(fs, root, joinPath(root, relative));
     const stat = await fs.stat(joinPath(root, relative));
     if (stat.isDirectory) {
-      found.push(...(await walkProjectFiles(fs, root, relative)));
+      // One push per file: a spread call with more than ~125,000 arguments
+      // overflows the stack, and one folder can hold that many files.
+      for (const file of await walkProjectFiles(fs, root, relative)) found.push(file);
     } else {
       found.push(relative);
     }
@@ -182,9 +219,13 @@ export async function planAdoption(
 ): Promise<AdoptPlan> {
   // The one file that makes this a Setu project. Without it there is no plugin
   // list to move and nothing here would produce a working member.
+  const configPath = joinPath(project, CONFIG_MODULE);
   try {
-    await fs.stat(joinPath(project, CONFIG_MODULE));
-  } catch {
+    await fs.stat(configPath);
+  } catch (cause) {
+    if (!isMissingPath(cause)) {
+      return { ok: false, message: inspectionFailureMessage(configPath, cause) };
+    }
     return {
       ok: false,
       message:
@@ -195,11 +236,17 @@ export async function planAdoption(
 
   const files: AdoptedFile[] = [];
   for (const entry of ADOPTED_ENTRIES) {
+    const entryPath = joinPath(project, entry);
     let isDirectory: boolean;
     try {
-      isDirectory = (await fs.stat(joinPath(project, entry))).isDirectory;
-    } catch {
-      // Absent: the entry set spans every template, and no project has all of it.
+      isDirectory = (await fs.stat(entryPath)).isDirectory;
+    } catch (cause) {
+      // An entry the project does not have is normal: the set spans every
+      // template. Anything else is a path this could not inspect, and planning
+      // around it would move files out from under a project it never saw.
+      if (!isMissingPath(cause)) {
+        return { ok: false, message: inspectionFailureMessage(entryPath, cause) };
+      }
       continue;
     }
 
@@ -243,24 +290,30 @@ export async function planAdoption(
   let envFilePath: string | undefined;
   const creates: AdoptCreatedFile[] = [];
   const configured = await readConfiguredEnvPath(fs, project);
-  if (configured !== undefined) {
-    if (configured.includes('/')) {
+  if (!configured.ok) return { ok: false, message: configured.message };
+  const configuredPath = configured.path;
+  if (configuredPath !== undefined) {
+    if (configuredPath.includes('/')) {
       // A `.gitignore` pattern WITH a slash is anchored to its directory, so the
       // root rule would stop matching after the move. Left in place, with the step
       // named rather than silently unignored.
       notes.push(
-        `The configured envFilePath "${configured}" spans directories, so it was not moved: ` +
-          `move it into ${joinPath(memberRoot, configured)} by hand and add an ignore rule for ` +
+        `The configured envFilePath "${configuredPath}" spans directories, so it was not moved: ` +
+          `move it into ${joinPath(memberRoot, configuredPath)} by hand and add an ignore rule for ` +
           `it — a pattern containing a slash is anchored to its directory.`,
       );
     } else {
       const planned = new Set(files.map((file) => file.from));
-      for (const [index, name] of [configured, `${configured}.example`].entries()) {
+      for (const [index, name] of [configuredPath, `${configuredPath}.example`].entries()) {
         if (planned.has(name)) continue;
+        const envPath = joinPath(project, name);
         let isDirectory: boolean;
         try {
-          isDirectory = (await fs.stat(joinPath(project, name))).isDirectory;
-        } catch {
+          isDirectory = (await fs.stat(envPath)).isDirectory;
+        } catch (cause) {
+          if (!isMissingPath(cause)) {
+            return { ok: false, message: inspectionFailureMessage(envPath, cause) };
+          }
           // Absent: the example is optional, and a project need not commit either.
           continue;
         }
@@ -352,7 +405,10 @@ async function memberGitignore(
   let metadata: StatResult | undefined;
   try {
     metadata = await fs.stat(target);
-  } catch {
+  } catch (cause) {
+    if (!isMissingPath(cause)) {
+      return { ok: false, message: inspectionFailureMessage(target, cause) };
+    }
     // The member directory is new, so this is the normal case. A pre-existing
     // file is appended to rather than overwritten.
   }
@@ -380,9 +436,14 @@ async function memberGitignore(
     }
     try {
       existing = new TextDecoder().decode(await fs.readFile(target));
-    } catch {
-      // The file was there a moment ago; a read failure leaves the generated
-      // contents as they would be for a new member rather than failing planning.
+    } catch (cause) {
+      // A file that exists but cannot be read is refused, not treated as absent:
+      // appending to it would need contents nobody saw, and the writer's own
+      // read would fail after the moves.
+      if (!isMissingPath(cause)) {
+        return { ok: false, message: inspectionFailureMessage(target, cause) };
+      }
+      // Raced away after the `stat`: a new member's contents are the right answer.
     }
   }
   const comment =
@@ -395,26 +456,36 @@ async function memberGitignore(
 }
 
 /**
- * Reads a project's configured dotenv path, tolerating an unreadable config.
+ * What reading the config's dotenv declaration produced: a path, or a refusal.
  *
- * The config's presence was checked before planning; this is the contents read.
- * A failure here means the file cannot be moved meaningfully anyway, so planning
- * skips the pair rather than turning conversion into a read error.
+ * A refusal is carried rather than thrown so `planAdoption` can report it on the
+ * command's error sink like every other planning refusal.
+ */
+type ConfiguredEnvPath =
+  | { readonly ok: true; readonly path: string | undefined }
+  | { readonly ok: false; readonly message: string };
+
+/**
+ * Reads a project's configured dotenv path.
+ *
+ * Only a missing config reads as "no configured dotenv path". Any other failure
+ * refuses planning: the config is about to be read again by its own move, so a
+ * plan that skipped the dotenv pair would be one the real run refuses.
  *
  * @param fs - The filesystem to read through
  * @param project - The project directory
- * @returns The validated path, or `undefined`
+ * @returns The validated path, or the refusal to print
  */
-async function readConfiguredEnvPath(
-  fs: IFileSystem,
-  project: string,
-): Promise<string | undefined> {
+async function readConfiguredEnvPath(fs: IFileSystem, project: string): Promise<ConfiguredEnvPath> {
+  const path = joinPath(project, CONFIG_MODULE);
   try {
-    return configuredEnvFilePath(
-      new TextDecoder().decode(await fs.readFile(joinPath(project, CONFIG_MODULE))),
-    );
-  } catch {
-    return undefined;
+    return {
+      ok: true,
+      path: configuredEnvFilePath(new TextDecoder().decode(await fs.readFile(path))),
+    };
+  } catch (cause) {
+    if (isMissingPath(cause)) return { ok: true, path: undefined };
+    return { ok: false, message: inspectionFailureMessage(path, cause) };
   }
 }
 
@@ -422,11 +493,18 @@ async function readConfiguredEnvPath(
 export type MoveOutcome = { readonly ok: true } | { readonly ok: false; readonly message: string };
 
 /**
- * Moves one file: copy, verify, then delete the original.
+ * Moves one file: rename when the filesystem can, else copy, verify, then
+ * delete the original.
  *
- * The verification is a byte-length comparison rather than a hash — enough to
- * catch a truncated write, which is the failure that would otherwise delete the
- * only copy of a file.
+ * The rename moves the entry itself, so the journaled transaction undoes it by
+ * renaming back and the moved bytes are never read — size does not matter. It
+ * never replaces an entry that exists when it checks (see `renameFile` for the
+ * race) and never follows a link at the source. The copy
+ * fallback runs where the filesystem has no rename and after an EXDEV refusal
+ * (a move across devices); there the verification is a byte-length comparison
+ * rather than a hash — enough to catch a truncated write, which is the failure
+ * that would otherwise delete the only copy — and the journal's snapshot keeps
+ * its 1 MiB rule for that path.
  *
  * @param fs - The filesystem to move through
  * @param project - The project root the paths are relative to (absolute)
@@ -434,7 +512,7 @@ export type MoveOutcome = { readonly ok: true } | { readonly ok: false; readonly
  * @returns Whether it completed
  */
 export async function moveFile(
-  fs: IFileSystem,
+  fs: ICliFileSystem,
   project: string,
   file: AdoptedFile,
 ): Promise<MoveOutcome> {
@@ -446,9 +524,36 @@ export async function moveFile(
     // committed `apps` link would put the moved files outside the project.
     await assertInsideProject(fs, project, from);
     await assertInsideProject(fs, project, to);
-    const bytes = await fs.readFile(from);
     const parent = to.slice(0, to.lastIndexOf('/'));
     if (parent !== '') await fs.mkdir(parent, { recursive: true });
+    if (fs.renameFile !== undefined) {
+      try {
+        await fs.renameFile(from, to);
+        return { ok: true };
+      } catch (cause) {
+        // A different device cannot rename; the copy below can — and the copy
+        // is bounded: its journal snapshot refuses anything over 1 MiB. Check
+        // that here, from metadata before any read, so an oversized file is not
+        // read and written in full before the refusal.
+        if (!(cause instanceof Error && 'code' in cause && cause.code === 'EXDEV')) throw cause;
+        const stat = await fs.stat(from);
+        if (!stat.isFile) {
+          throw new Error(
+            `${escapeName(file.from)} crosses devices, so adopt must copy it, and it copies ` +
+              'only a regular file',
+            { cause },
+          );
+        }
+        if (stat.size > MAX_EXISTING_FILE_BYTES) {
+          throw new Error(
+            `${escapeName(file.from)} crosses devices, so adopt must copy it, and it copies ` +
+              `at most 1 MiB; this file is ${stat.size} bytes — move it out of the project first`,
+            { cause },
+          );
+        }
+      }
+    }
+    const bytes = await fs.readFile(from);
     await fs.writeFile(to, bytes);
 
     const written = await fs.readFile(to);
@@ -519,11 +624,14 @@ export async function pruneAdoptedDirectories(
 /**
  * Rewrites the member's entry to bind its allocated port.
  *
- * A standalone project's entry either reads `PORT` from the runtime services (the
- * current form, defaulting to `3000`) or carries the legacy literal `3000`; a
- * member binds the port the workspace allocated it, read from the generated
- * discovery module, so the port it binds and the port its siblings dial stay ONE
- * datum.
+ * A standalone project's entry reads `PORT` from the runtime services (defaulting
+ * to `3000`) — today with `drainTimeoutMs: 10_000` beside it, and an entry an
+ * earlier release wrote carries the read alone — or it carries the legacy literal
+ * `3000` from before the read. The read appears twice the entry binds the port:
+ * in the start call and, on Node and Bun, in the listening banner. A member
+ * binds the port the workspace allocated it, read from the generated discovery
+ * module, so the port it binds and the port its siblings dial stay ONE datum:
+ * every occurrence of the read, and the literal start call, become the symbol.
  *
  * Returns `undefined` when either piece is missing — the start line or the
  * `createApp` import — because a developer may have changed the entry, and the
@@ -539,14 +647,20 @@ export function rewriteEntryPort(
   symbol: string,
   specifier: string,
 ): string | undefined {
-  // Both shipped forms: the current entry reads PORT from the runtime services
-  // (X4-10), and a project scaffolded before that carries the literal. Quotes
-  // are either kind because Prettier may have rewritten the file.
-  const current =
-    /await app\.start\(\{ port: Number\(runtime\.env\.PORT (?:\|\||\?\?) (['"])3000\1\) \}\);/;
-  const legacy = /await app\.start\(\{ port: 3000 \}\);/;
-  const binding = current.exec(entry) ?? legacy.exec(entry);
-  if (binding === null) return undefined;
+  // The shipped forms. The current entry reads PORT from the runtime services
+  // with the drain bound beside it (M143j), an entry an earlier release wrote
+  // carries the read alone, and a project scaffolded before the read (X4-10)
+  // carries the literal. Quotes are either kind because Prettier may have
+  // rewritten the file, and the read is logical-or since M140b and nullish
+  // before it.
+  const PORT_READ = /Number\(runtime\.env\.PORT (?:\|\||\?\?) (['"])3000\1\)/g;
+  const START_CALLS: readonly RegExp[] = [
+    /await app\.start\(\{ port: Number\(runtime\.env\.PORT (?:\|\||\?\?) (['"])3000\1\), drainTimeoutMs: 10_000 \}\);/,
+    /await app\.start\(\{ port: Number\(runtime\.env\.PORT (?:\|\||\?\?) (['"])3000\1\) \}\);/,
+    /await app\.start\(\{ port: 3000 \}\);/,
+  ];
+  const binding = START_CALLS.map((shape) => shape.exec(entry)).find((match) => match !== null);
+  if (binding === undefined) return undefined;
 
   // The import goes immediately after the createApp import, wherever that is and
   // whichever quote style the file uses. Without it there is no `createApp` call
@@ -580,10 +694,11 @@ export function rewriteEntryPort(
     `\nimport { ${symbol} } from '${specifier}';` +
     entry.slice(afterImport);
 
+  // The port is one datum everywhere the entry binds it: the start call and —
+  // on Node and Bun — the banner repeat the same read, so every occurrence
+  // becomes the symbol. The literal start call has no read to replace; its
+  // whole call is rewritten instead.
   return withImport
-    .replace(binding[0], `await app.start({ port: ${symbol} });`)
-    .replace(
-      /console\.log\(`Listening on http:\/\/localhost:\$\{Number\(runtime\.env\.PORT (?:\|\||\?\?) (['"])3000\1\)\}\/`\);/,
-      `console.log(\`Listening on http://localhost:\${${symbol}}/\`);`,
-    );
+    .replace(PORT_READ, symbol)
+    .replace(binding[0], `await app.start({ port: ${symbol} });`);
 }

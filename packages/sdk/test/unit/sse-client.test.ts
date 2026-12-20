@@ -108,6 +108,132 @@ describe('createSseClient', () => {
     expect(client.state).toBe('closed');
   });
 
+  it.each(['clean end', 'read error'])(
+    'keeps reconnecting after stable streams ending in %s',
+    async (ending) => {
+      let now = 0;
+      let connections = 0;
+      const delays: number[] = [];
+      const errors: unknown[] = [];
+      const readError = new Error('stream terminated');
+      let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+      const client = createSseClient({
+        url: 'https://example.test/events',
+        reconnect: { maxAttempts: 3, delayMs: 100 },
+        timing: {
+          now: () => now,
+          sleep: (delay) => {
+            delays.push(delay);
+            return Promise.resolve();
+          },
+        },
+        fetch: () => {
+          connections++;
+          return Promise.resolve(
+            new Response(
+              new ReadableStream<Uint8Array>({
+                start(controller) {
+                  streamController = controller;
+                  controller.enqueue(new TextEncoder().encode('data: null\n\n'));
+                },
+              }),
+            ),
+          );
+        },
+        onEvent: () => {
+          now += 5_000;
+          if (connections === 6) client.close();
+          else if (ending === 'read error') streamController?.error(readError);
+          else streamController?.close();
+        },
+        onError: (error) => errors.push(error),
+      });
+      try {
+        await flush();
+        expect(connections).toBe(6);
+        expect(delays).toEqual([100, 100, 100, 100, 100]);
+        expect(errors).toEqual(ending === 'read error' ? Array<Error>(5).fill(readError) : []);
+      } finally {
+        client.close();
+      }
+    },
+  );
+
+  it.each([
+    { retry: 70, expected: 70 },
+    { retry: 9007199254740991, expected: 100 },
+  ])(
+    'keeps the earlier server retry hint of $retry ms after a stable stream fails',
+    async ({ retry, expected }) => {
+      let now = 0;
+      let connections = 0;
+      const delays: number[] = [];
+      const error = new Error('stream terminated');
+      const errors: unknown[] = [];
+      const client = createSseClient({
+        url: 'https://example.test/events',
+        reconnect: { maxAttempts: 1, delayMs: 20, maxDelayMs: 100 },
+        timing: {
+          now: () => now,
+          sleep: (delay) => {
+            delays.push(delay);
+            return Promise.resolve();
+          },
+        },
+        fetch: () => {
+          connections++;
+          if (connections === 1) return Promise.resolve(streamResponse(`retry: ${retry}\n\n`));
+          if (connections === 2) return Promise.resolve(streamResponse('data: null\n\n'));
+          now += 5_000;
+          return Promise.reject(error);
+        },
+        onEvent: () => {
+          now += 5_000;
+          throw error;
+        },
+        onError: (failure) => errors.push(failure),
+      });
+      try {
+        await flush();
+        expect(connections).toBe(3);
+        expect(delays).toEqual([expected, expected]);
+        expect(errors).toEqual([error, error]);
+        expect(client.state).toBe('closed');
+      } finally {
+        client.close();
+      }
+    },
+  );
+
+  it('doubles delays for consecutive short stream errors and stops at the attempt limit', async () => {
+    let connections = 0;
+    const delays: number[] = [];
+    const client = createSseClient({
+      url: 'https://example.test/events',
+      reconnect: { maxAttempts: 3, delayMs: 100, maxDelayMs: 250 },
+      timing: {
+        now: () => 4_999 * connections,
+        sleep: (delay) => {
+          delays.push(delay);
+          return Promise.resolve();
+        },
+      },
+      fetch: () => Promise.resolve(streamResponse('data: null\n\n')),
+      onEvent: () => {
+        connections++;
+        throw new Error('stream terminated');
+      },
+    });
+    try {
+      await flush();
+      expect(connections).toBe(4);
+      expect(delays).toEqual([100, 200, 250]);
+      expect(client.state).toBe('closed');
+    } finally {
+      client.close();
+    }
+  });
+
   it('clears a prior event ID when the server supplies an empty ID', async () => {
     const calls: Headers[] = [];
     const client = createSseClient({

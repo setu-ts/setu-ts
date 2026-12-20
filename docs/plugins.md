@@ -92,25 +92,26 @@ the three starters. `cli` is on that list too, which is worth saying out loud be
 full of package names: those are DATA it writes into a generated project's manifest, not specifiers
 it imports.
 
-| Package                     | Optional peer drivers                                                                                                                                                         | Arm that needs them                                                                 |
-| --------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `auth-plugin`               | `ioredis`, `@node-saml/node-saml`                                                                                                                                             | `RedisRateLimitStore`; a `saml` sign-in provider (needs `nodejs_compat` on Workers) |
-| `cache-plugin`              | `ioredis`                                                                                                                                                                     | `store: 'redis'`                                                                    |
-| `database-plugin`           | `drizzle-orm`, `mongodb`, `@aws-sdk/client-dynamodb`, `@azure/cosmos`, `@google-cloud/bigtable`                                                                               | the matching `type` arm (Prisma and D1 are inject-only — neither declares a driver) |
-| `feature-flags-plugin`      | `@launchdarkly/node-server-sdk`                                                                                                                                               | `provider: 'launchdarkly'`                                                          |
-| `graphql-plugin`            | `graphql`                                                                                                                                                                     | always (the execution engine)                                                       |
-| `grpc-plugin`               | `@connectrpc/connect`, `@bufbuild/protobuf`                                                                                                                                   | always (the RPC runtime)                                                            |
-| `logger-plugin`             | `pino`                                                                                                                                                                        | `PinoLogger`                                                                        |
-| `mail-plugin`               | `nodemailer`, `@aws-sdk/client-sesv2`                                                                                                                                         | `smtp` / `ses` providers                                                            |
-| `messaging-plugin`          | `ioredis`, `amqplib`, `kafkajs`, `nats`, `@google-cloud/pubsub`, `@azure/service-bus`                                                                                         | the matching broker                                                                 |
-| `queue-plugin`              | `ioredis`, `amqplib`, `@aws-sdk/client-sqs`, `@aws-sdk/client-sns`                                                                                                            | the matching adapter                                                                |
-| `react-router-plugin`       | `react-router`                                                                                                                                                                | always (SSR request handler)                                                        |
-| `realtime-backplane-plugin` | `ioredis`                                                                                                                                                                     | `transport: 'redis'`                                                                |
-| `runtime`                   | `ws`                                                                                                                                                                          | the Node WebSocket adapter                                                          |
-| `scheduler-plugin`          | `ioredis`                                                                                                                                                                     | `RedisLock`                                                                         |
-| `secrets-plugin`            | `@aws-sdk/client-secrets-manager`, `@google-cloud/secret-manager`, `@azure/identity`, `@azure/keyvault-secrets`                                                               | the matching cloud provider                                                         |
-| `storage-plugin`            | `@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`, `@google-cloud/storage`, `@azure/storage-blob`                                                                         | the matching provider                                                               |
-| `telemetry-plugin`          | `@opentelemetry/{api,resources,sdk-trace-base,exporter-trace-otlp-http,context-async-hooks}` and `@opentelemetry/instrumentation-{http,undici,ioredis,redis,amqplib,kafkajs}` | any non-noop exporter, or `instrumentations`                                        |
+| Package                     | Optional peer drivers                                                                                                                                                                      | Arm that needs them                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
+| `auth-plugin`               | `ioredis`, `@node-saml/node-saml`                                                                                                                                                          | `RedisRateLimitStore`; a `saml` sign-in provider (needs `nodejs_compat` on Workers) |
+| `cache-plugin`              | `ioredis`                                                                                                                                                                                  | `store: 'redis'`                                                                    |
+| `database-plugin`           | `drizzle-orm`, `mongodb`, `@aws-sdk/client-dynamodb`, `@azure/cosmos`, `@google-cloud/bigtable`                                                                                            | the matching `type` arm (Prisma and D1 are inject-only — neither declares a driver) |
+| `feature-flags-plugin`      | `@launchdarkly/node-server-sdk`                                                                                                                                                            | `provider: 'launchdarkly'`                                                          |
+| `graphql-plugin`            | `graphql`                                                                                                                                                                                  | always (the execution engine)                                                       |
+| `grpc-plugin`               | `@connectrpc/connect`, `@bufbuild/protobuf`                                                                                                                                                | always (the RPC runtime)                                                            |
+| `logger-plugin`             | `pino`                                                                                                                                                                                     | `PinoLogger`                                                                        |
+| `mail-plugin`               | `nodemailer`, `@aws-sdk/client-sesv2`                                                                                                                                                      | `smtp` / `ses` providers                                                            |
+| `messaging-plugin`          | `ioredis`, `amqplib`, `kafkajs`, `nats`, `@google-cloud/pubsub`, `@azure/service-bus`                                                                                                      | the matching broker                                                                 |
+| `queue-plugin`              | `ioredis`, `amqplib`, `@aws-sdk/client-sqs`, `@aws-sdk/client-sns`                                                                                                                         | the matching adapter                                                                |
+| `react-router-plugin`       | `react-router`                                                                                                                                                                             | always (SSR request handler)                                                        |
+| `realtime-backplane-plugin` | `ioredis`                                                                                                                                                                                  | `transport: 'redis'`                                                                |
+| `runtime`                   | `ws`                                                                                                                                                                                       | the Node WebSocket adapter                                                          |
+| `scheduler-plugin`          | `ioredis`                                                                                                                                                                                  | `RedisLock`                                                                         |
+| `secrets-plugin`            | `@aws-sdk/client-secrets-manager`, `@google-cloud/secret-manager`, `@azure/identity`, `@azure/keyvault-secrets`                                                                            | the matching cloud provider                                                         |
+| `storage-plugin`            | `@aws-sdk/client-s3`, `@aws-sdk/s3-request-presigner`, `@google-cloud/storage`, `@azure/storage-blob`                                                                                      | the matching provider                                                               |
+| `metrics-plugin`            | `@opentelemetry/{sdk-metrics,exporter-metrics-otlp-http,resources}`                                                                                                                        | optional OTLP/HTTP export                                                           |
+| `telemetry-plugin`          | `@opentelemetry/{api,resources,sdk-trace,exporter-trace-otlp-http,context-async-hooks}` and `@opentelemetry/instrumentation-{http,undici,ioredis,redis,amqplib,kafkajs,pg,mysql2,mongodb}` | any non-noop exporter, or `instrumentations`                                        |
 
 The three `always` rows — `graphql-plugin`, `grpc-plugin` and `react-router-plugin` — have no
 zero-driver arm, and none of them claims one. Everything else here is genuinely optional: the arm
@@ -128,7 +129,8 @@ takes `client` and `subscriber`). `ioredis` is then never loaded, and `redis` is
 own dependency, which no Setu-TS package declares. Traces come from `instrumentations.redis` in
 `telemetry-plugin`, on Node only. See
 [Using node-redis](https://github.com/setu-ts/setu-ts/blob/main/packages/common/README.md#using-node-redis-0110)
-and `setu new --redis-client node-redis` in [the CLI guide](./cli.md#choosing-the-redis-client).
+and `setu new --redis-client node-redis` in
+[the CLI guide](./cli-scaffolding.md#choosing-the-redis-client).
 
 ## Tier 1: Core Infrastructure
 
@@ -255,7 +257,7 @@ management.
 - `@Controller`, `@Get`, `@Post`, etc.
 - `@Injectable`, `@Inject`
 - `@Body`, `@Query`, `@Param`
-- `@UseGuards`, `@UseInterceptors`, `@UseFilters`
+- `@UseGuards`, `@UseInterceptors`, `@UseFilters`, `@UseMiddleware`
 
 **Note:** Decorators are **optional** and require explicit token injection (standard decorators
 carry no parameter type information).
@@ -385,6 +387,7 @@ carry no parameter type information).
 **Features:**
 
 - Route-based OpenAPI spec generation
+- Named documents filtered by API version and available to `setu client --document`
 - Zod schema transformer
 - Swagger UI serving
 
@@ -680,7 +683,8 @@ rather than ignored.
 
 - Counter, Gauge, Histogram, Summary
 - HTTP metrics collection
-- `/metrics` endpoint
+- `/metrics` serves Prometheus text and negotiates OpenMetrics 1.0.0
+- Optional OTLP/HTTP push export and exemplars for sampled traces
 
 **Links:**
 
@@ -729,8 +733,9 @@ rather than ignored.
 **Features:**
 
 - Request tracing
-- W3C traceparent propagation
-- OTLP exporter
+- W3C trace context and opt-in allowlisted baggage propagation
+- Parent-based sampling with a configurable root ratio
+- OpenTelemetry JS 3.x trace export
 - Auto-instrumentation (Node-only)
 
 **Links:**
@@ -754,7 +759,7 @@ rather than ignored.
 
 **Features:**
 
-- 5-field UTC cron parser
+- 5-field cron parser, read in an IANA time zone (`timeZone`), with `CRON_PRESETS`
 - Fixed-interval and one-shot jobs
 - Retry with backoff
 - Distributed locking
@@ -834,7 +839,7 @@ rather than ignored.
 **Patterns:**
 
 - Circuit breaker
-- Retry with backoff
+- Capped retry backoff with full jitter by default for exponential policies
 - Timeout
 - Bulkhead
 
@@ -1110,7 +1115,8 @@ the browser.
 
 ### @setu-ts/grpc-plugin
 
-**Purpose:** gRPC and Connect-ES support.
+**Purpose:** gRPC and Connect-ES support, including decorated services and outbound client
+interceptors.
 
 **Capability Token:** `CAPABILITIES.GRPC`
 
@@ -1260,7 +1266,7 @@ named by reference.
 
 ### @setu-ts/websocket-plugin
 
-**Purpose:** WebSocket support with room broadcasting.
+**Purpose:** WebSocket support with room broadcasting, named events and acknowledgements.
 
 **Capability Token:** `CAPABILITIES.WEBSOCKET`
 
@@ -1435,9 +1441,9 @@ RuntimePlugin)
 | ---- | ---- | --- | ------- |
 | ✅   | ✅   | ❌  | N/A     |
 
-The table describes the importable package. The `setu` command itself is a Node program (Node 22 or
-later), published to npm with a `bin`; `--runtime` scaffolds projects for all four runtimes, Node by
-default.
+The table describes the importable package. The `setu` command itself is a Node program (Node
+22.15.0 or newer; supported `^22.23.4 || ^24.22.1 || >=26.12.1`), published to npm with a `bin`;
+`--runtime` scaffolds projects for all four runtimes, Node by default.
 
 **Commands:**
 
@@ -1448,9 +1454,9 @@ default.
   `--template rest --style class-based`
 - `setu new <name> --workspace` - Create a monorepo root (`--port`, `--broker`);
   `setu workspace broker|rpc` changes it later
-- `setu generate <type> <name>` - Generate code; 16 schematics, every one except `guard`,
-  `migration` and (in a functional project) `service` and `job` wired into a registration site with
-  no edit to a file you own
+- `setu generate <type> <name>` - Generate code; 18 schematics, every one except `guard`, `policy`,
+  `migration`, `schema` and (in a functional project) `service`, and `job` without `queue-plugin`,
+  wired into a registration site with no edit to a file you own
 - `setu generate app <name>` - Add a service to a workspace, allocating its port and registering it
   in every sibling's discovery map
 - `setu commands` - List the commands this project's plugins provide

@@ -1,13 +1,10 @@
 # @setu-ts/telemetry-plugin — trace requests and application work
 
-**Add it:** `setu add telemetry` adds it with the OTLP exporter and, on Node, the loader hook and
-the instrumentation for the project's Redis client, and prints the registration for
-`setu.config.ts`. `TelemetryPlugin` provides `CAPABILITIES.TELEMETRY` (`ITelemetryService`); without
-an exporter it registers a no-op service.
+**Add it:** `setu add telemetry` wires the plugin or prints registration. It adds OpenTelemetry JS
+3.x peers, skips the OTLP exporter on Workers and adds Node hooks. Provides `CAPABILITIES.TELEMETRY`
+(`ITelemetryService`).
 
 ## Export sampled request traces
-
-Put this plugin in the config's plugins array:
 
 ```ts
 import { TelemetryPlugin } from '@setu-ts/telemetry-plugin';
@@ -43,19 +40,21 @@ export function registerOrderRoutes(router: IRouterApi): void {
 
 ## Behaviour the types do not show
 
-- No exporter means no SDK load; callbacks still run and return their result.
-- `withSpan` ends the span in a finally path; a thrown error is rethrown after marking failure.
+- Sampling honors the parent by default. `sampling.parentBased: false` uses the bare sampler.
+  Allowlist propagation with `baggage.keys`. Read through `telemetry.activeBaggage?.()`.
+  `copyToSpans` needs redaction.
+- No exporter means no SDK load; callbacks still run.
+- `withSpan` always ends its span and marks thrown errors before rethrowing.
 - `serviceName` is required with an exporter; OTLP also needs `endpoint`.
-- `serviceVersion` defaults to `'1.0.0'`; `spanProcessor` defaults to `'simple'`.
-- Request middleware runs at priority 30 and propagates W3C traceparent; query strings are omitted
-  from the recorded URL by default.
+- Pass `links` to `withSpan` for fan-in, such as a broker batch.
+- Request middleware runs at priority 30, propagates W3C traceparent and names server spans
+  `{method} {route template}` (bare method if no route matched; HTTP outside the known set), and
+  omits query strings from the recorded URL by default.
 
 ## Other options
 
 - `exporter: 'console'` writes spans locally; `middleware: false` disables request spans.
-- `instrumentations` enables `http`, `fetch`, `ioredis`, `redis` (node-redis), `amqplib` or
-  `kafkajs` on Node only. An ES-module app records those spans only when `instrumentation.mjs` runs
-  first (`node --import ./instrumentation.mjs`); generated Node projects already do.
+- `instrumentations` runs on Node only. Load `instrumentation.mjs` first for ES modules; generated
+  Node apps do this. Options include HTTP, fetch, Redis, brokers and database drivers.
 - `parentContext` or `root: true` controls span ancestry; `contextPropagation: false` disables
   activation.
-- `diagnostics` retains minimized observations only for explicitly approved operations.

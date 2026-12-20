@@ -35,10 +35,19 @@ building production-ready applications with our plugin-first, runtime-independen
   - Dependency injection
   - Custom decorators
 
+- [Pages that write through actions](./pages.md)
+  - Forms, refusals, uploads, downloads, streams and sign-out in a full-stack page
+  - Testing a page the way the browser drives it
+
 - [Authorization](./authorization.md)
   - Roles versus policies, and where attribute rules go
   - Route guards, `@RequirePolicy`, and checks inside a handler
   - The fixed evaluation rules
+
+- [Team management](./team-management.md)
+  - The recipe: members, invitations and roles an application defines over scoped RBAC
+  - The rules that are yours to change: the escalation check, the owner fence, single-use
+    invitations
 
 - [Tools for AI agents (MCP)](./mcp.md)
   - Scoped route tools, retries, rate limits and per-principal archive quotas
@@ -53,9 +62,13 @@ building production-ready applications with our plugin-first, runtime-independen
   - Server views, React Router and browser clients
   - Caching localized responses
 
-- [Inbound webhooks](./webhooks.md)
-  - Raw-body signatures and replay windows
-  - Tier-C de-duplication, outbox events and queue retries
+- [Webhooks](./webhooks.md)
+  - Receiving: Standard Webhooks signatures, replay windows, tier-C de-duplication
+  - Sending: outbox events, one queue job per endpoint, guarded delivery, retries and rotation
+
+- [Outbound requests to user-supplied URLs](./outbound-requests.md)
+  - The guarded fetch: why the check lives in the connection's own lookup
+  - Options, refusal reasons, refused address ranges, and the runtimes
 
 ## Tooling
 
@@ -73,6 +86,7 @@ building production-ready applications with our plugin-first, runtime-independen
   - Package links and API references
 
 - [Durable agent runs](./durable-runs.md)
+- [Database problem types and retry actions](./problem-types.md)
 - [Retrieval (vector search)](./retrieval.md)
   - Tenant-scoped embedding storage and similarity search
   - pgvector, Qdrant, memory and Cloudflare Vectorize adapters

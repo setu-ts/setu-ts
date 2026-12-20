@@ -210,6 +210,27 @@ describe('request-bridge', () => {
     expect(respState.setCookies).toContain('token=xyz; Secure');
   });
 
+  it("a route's Cache-Control replaces the value already set; other headers still append", async () => {
+    const handler: SsrRequestHandler = () => {
+      const resp = new Response('<html>ok</html>');
+      resp.headers.set('Cache-Control', 'public, s-maxage=60');
+      resp.headers.set('Vary', 'Accept-Language');
+      resp.headers.append('Set-Cookie', 'a=1');
+      resp.headers.append('Set-Cookie', 'b=2');
+      return Promise.resolve(resp);
+    };
+
+    const { ctx, respState } = buildCtx({ method: 'GET' });
+    // The session plugin marked the page before the route ran.
+    respState.headers.set('cache-control', 'private, no-store');
+    respState.headers.set('vary', 'Cookie');
+    await bridgeRequestToRR(ctx, handler, createFakeLoadContextFactory());
+
+    expect(respState.headers.get('cache-control')).toBe('public, s-maxage=60');
+    expect(respState.headers.get('vary')).toBe('Cookie, Accept-Language');
+    expect(respState.setCookies).toEqual(['a=1', 'b=2']);
+  });
+
   it('built Request carries ctx.request.method/url/headers', async () => {
     let receivedMethod = '';
     let receivedUrl = '';
@@ -514,5 +535,100 @@ describe('request-bridge multi-value headers', () => {
     // With appendHeader, the first call captures 'val1'; subsequent entries get 'val2'.
     // Headers.entries() returns one entry with "val1, val2" since they share a key.
     expect(values!.some((v) => v.includes('val1') || v === 'val1')).toBe(true);
+  });
+});
+
+/**
+ * Stream cancel hand-off (M143l §3.15): the bridge hands the handler's response
+ * stream to the kernel unchanged, so cancelling it settles as that stream's own
+ * cancel does, and loaders receive `ctx.signal`, so aborting the request aborts
+ * them. This checks only the bridge: the handler here returns a plain stream
+ * with no `cancel` callback, so no React renderer runs and React's own cancel
+ * behaviour is not exercised.
+ */
+describe('request-bridge stream cancel (M143l §3.15)', () => {
+  it('hands the handler stream to the kernel, whose cancel settles, and passes ctx.signal to the loader', async () => {
+    const controller = new AbortController();
+    let capturedStream: ReadableStream<Uint8Array> | undefined;
+    const handlerResult = { __handlerResult: true } as HandlerResult;
+
+    const ctx = {
+      id: 'r1',
+      request: {
+        method: 'GET' as const,
+        url: 'http://localhost/',
+        path: '/',
+        headers: new Headers(),
+        json: (): Promise<Record<string, unknown>> => Promise.resolve({}),
+        text: (): Promise<string> => Promise.resolve(''),
+        bytes: (): Promise<Uint8Array> => Promise.resolve(new Uint8Array()),
+      },
+      response: {
+        status(_c: number) {
+          return this;
+        },
+        header(_n: string, _v: string) {
+          return this;
+        },
+        appendHeader(_n: string, _v: string) {
+          return this;
+        },
+        send(_b?: Uint8Array | undefined) {
+          return handlerResult;
+        },
+        stream(s: ReadableStream) {
+          capturedStream = s;
+          return handlerResult;
+        },
+        json(_b: unknown) {
+          return handlerResult;
+        },
+        text(_b: string) {
+          return handlerResult;
+        },
+        redirect(_u: string) {
+          return handlerResult;
+        },
+        snapshot() {
+          return { streaming: false, body: null };
+        },
+      } as never,
+      services: {} as never,
+      params: {},
+      query: {},
+      state: new Map(),
+      startTime: 0,
+      signal: controller.signal,
+    } as never;
+
+    let loaderSignal: AbortSignal | undefined;
+    const handler: SsrRequestHandler = (_req) => {
+      loaderSignal = _req.signal as AbortSignal | undefined;
+      // A stream that never ends on its own and has no `cancel` callback: its
+      // cancel settles through the default algorithm.
+      return Promise.resolve(
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull: () => {
+              // never enqueues and never closes
+            },
+          }),
+        ),
+      );
+    };
+
+    await bridgeRequestToRR(ctx, handler, createFakeLoadContextFactory());
+
+    expect(capturedStream).toBeDefined();
+
+    // The handed-off stream's cancel settles (here through the default
+    // algorithm, since the handler's stream defines no cancel).
+    await capturedStream!.cancel();
+
+    // The loader's signal is ctx.signal through the bridge (request-bridge.ts:53):
+    // aborting the request aborts the loader.
+    controller.abort();
+    expect(loaderSignal).toBeDefined();
+    expect(loaderSignal!.aborted).toBe(true);
   });
 });

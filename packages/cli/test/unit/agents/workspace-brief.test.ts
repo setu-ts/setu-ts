@@ -10,6 +10,7 @@ import { agentFacts } from '../../fixtures/agent-facts.ts';
 describe('workspace briefs', () => {
   const manifest: WorkspaceManifest = {
     version: 2,
+    name: 'ws',
     basePort: 3000,
     runtime: 'node',
     broker: 'redis',

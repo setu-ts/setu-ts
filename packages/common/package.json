@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/common",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Shared contracts, capability tokens, and pure codecs every Setu-TS package builds on",
   "repository": {
     "type": "git",
@@ -31,6 +31,18 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./breaker-window": {
+      "types": "./dist/services/breaker-window.d.ts",
+      "default": "./dist/services/breaker-window.js"
+    },
+    "./retry-delay": {
+      "types": "./dist/services/retry-delay.d.ts",
+      "default": "./dist/services/retry-delay.js"
+    },
+    "./trace-headers": {
+      "types": "./dist/trace-headers.d.ts",
+      "default": "./dist/trace-headers.js"
     }
   },
   "scripts": {

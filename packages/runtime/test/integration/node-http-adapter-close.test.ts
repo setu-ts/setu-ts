@@ -1,0 +1,228 @@
+import { connect as connectHttp2 } from 'node:http2';
+import { readFile } from 'node:fs/promises';
+import type { AddressInfo } from 'node:net';
+import { connect as connectNet } from 'node:net';
+import { connect as connectTls } from 'node:tls';
+import WebSocket from 'ws';
+import { describe, expect, it } from 'vitest';
+import { setUpgradeIntent } from '@setu-ts/common';
+import type { IResponse, ServerHandle, WebSocketEventSink } from '@setu-ts/common';
+import { createTestContext } from '@setu-ts/testing';
+
+import {
+  isNodeHttpServerHandle,
+  NodeHttpAdapter,
+} from '../../src/adapters/node/node-http-adapter.ts';
+import type { NodeServer } from '../../src/adapters/node/node-http-adapter.ts';
+
+/** Returns the TCP port from an adapter's real Node listener. */
+function portOf(handle: ServerHandle): number {
+  if (!isNodeHttpServerHandle(handle) || handle.server === null) {
+    throw new Error('expected a listening Node HTTP server');
+  }
+  const server = handle.server as NodeServer & { address(): AddressInfo | string | null };
+  const address = server.address();
+  if (address === null || typeof address === 'string') throw new Error('expected TCP address');
+  return address.port;
+}
+
+/** Resolves after a socket closes or after the supplied timeout. */
+function closesWithin(closed: Promise<void>, timeoutMs: number): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    const timeout = setTimeout(() => resolve(false), timeoutMs);
+    closed.then(
+      () => {
+        clearTimeout(timeout);
+        resolve(true);
+      },
+      () => {
+        clearTimeout(timeout);
+        resolve(false);
+      },
+    );
+  });
+}
+
+/** Creates a response through the testing package's contract-faithful response double. */
+function response(body: string): IResponse {
+  const result = createTestContext().response;
+  result.text(body);
+  return result;
+}
+
+describe('NodeHttpAdapter.close with real sockets', () => {
+  it('ends a client holding a half-sent request within the close bound', async () => {
+    const adapter = new NodeHttpAdapter();
+    adapter.setHandler(() => response('ok'));
+    const handle = await adapter.listen(0, '127.0.0.1');
+    const server = (
+      handle as unknown as {
+        readonly server: {
+          on(
+            event: 'connection',
+            listener: (socket: { readonly destroyed: boolean }) => void,
+          ): unknown;
+        };
+      }
+    ).server;
+    let acceptedSocket: { readonly destroyed: boolean } | undefined;
+    const accepted = new Promise<void>((resolve) => {
+      server.on('connection', (connection) => {
+        acceptedSocket = connection;
+        resolve();
+      });
+    });
+    const socket = connectNet(portOf(handle), '127.0.0.1');
+    await new Promise<void>((resolve) => socket.once('connect', resolve));
+    socket.write('POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\nx');
+    await accepted;
+
+    const started = performance.now();
+    try {
+      await adapter.close(handle);
+      expect(performance.now() - started).toBeLessThan(1800);
+      expect(acceptedSocket?.destroyed).toBe(true);
+    } finally {
+      socket.destroy();
+    }
+  });
+
+  it('ends a held HTTP/1.1-over-TLS request on the TLS HTTP/2 listener', async () => {
+    const [key, cert] = await Promise.all([
+      readFile(new URL('../fixtures/tls/localhost-key.pem', import.meta.url), 'utf8'),
+      readFile(new URL('../fixtures/tls/localhost-cert.pem', import.meta.url), 'utf8'),
+    ]);
+    const adapter = new NodeHttpAdapter(undefined, undefined, { http2: { key, cert } });
+    adapter.setHandler(() => response('ok'));
+    const handle = await adapter.listen(0, '127.0.0.1');
+    // The server is closed even when the handshake or the request never arrives.
+    let socket: ReturnType<typeof connectTls> | undefined;
+    try {
+      const server = (
+        handle as unknown as {
+          readonly server: {
+            on(
+              event: 'connection',
+              listener: (socket: { readonly destroyed: boolean }) => void,
+            ): unknown;
+            on(event: 'request', listener: () => void): unknown;
+            closeAllConnections?(): void;
+          };
+        }
+      ).server;
+      server.closeAllConnections = () => {};
+      let acceptedSocket: { readonly destroyed: boolean } | undefined;
+      const accepted = new Promise<void>((resolve) => {
+        server.on('connection', (connection) => {
+          acceptedSocket = connection;
+          resolve();
+        });
+      });
+      const requestStarted = new Promise<void>((resolve) => {
+        server.on('request', () => resolve());
+      });
+      const tls = connectTls({
+        port: portOf(handle),
+        host: '127.0.0.1',
+        rejectUnauthorized: false,
+        ALPNProtocols: ['http/1.1'],
+      });
+      socket = tls;
+      await new Promise<void>((resolve, reject) => {
+        tls.once('secureConnect', resolve);
+        tls.once('error', reject);
+      });
+      tls.write('POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 100\r\n\r\nx');
+      await accepted;
+      await requestStarted;
+
+      const started = performance.now();
+      await adapter.close(handle);
+      expect(performance.now() - started).toBeLessThan(1800);
+      expect(acceptedSocket?.destroyed).toBe(true);
+    } finally {
+      socket?.destroy();
+      await adapter.close(handle);
+    }
+  });
+
+  it('closes an idle keep-alive connection promptly', async () => {
+    const adapter = new NodeHttpAdapter();
+    adapter.setHandler(() => response('ok'));
+    const handle = await adapter.listen(0, '127.0.0.1');
+    const socket = connectNet(portOf(handle), '127.0.0.1');
+    const closed = new Promise<void>((resolve) => socket.once('close', () => resolve()));
+    await new Promise<void>((resolve) => socket.once('connect', resolve));
+    socket.write('GET / HTTP/1.1\r\nHost: localhost\r\n\r\n');
+    await new Promise<void>((resolve) => socket.once('data', () => resolve()));
+
+    try {
+      await adapter.close(handle);
+      expect(await closesWithin(closed, 250)).toBe(true);
+    } finally {
+      socket.destroy();
+    }
+  });
+
+  it('terminates a held WebSocket client', async () => {
+    const adapter = new NodeHttpAdapter();
+    const sink: WebSocketEventSink = {
+      onOpen() {},
+      onMessage() {},
+      onClose() {},
+      onError() {},
+    };
+    adapter.setHandler((request) => {
+      setUpgradeIntent(request, { sink });
+      return response('ok');
+    });
+    adapter.setUpgradeRouter(() => Promise.resolve(null));
+    const handle = await adapter.listen(0, '127.0.0.1');
+    const socket = new WebSocket(`ws://127.0.0.1:${portOf(handle)}/socket`);
+    await new Promise<void>((resolve, reject) => {
+      socket.once('open', resolve);
+      socket.once('error', reject);
+    });
+    const closed = new Promise<void>((resolve) => socket.once('close', () => resolve()));
+
+    try {
+      await adapter.close(handle);
+      expect(await closesWithin(closed, 1500)).toBe(true);
+    } finally {
+      socket.terminate();
+    }
+  });
+
+  it('destroys a held h2c stream', async () => {
+    const adapter = new NodeHttpAdapter(undefined, undefined, { http2: true });
+    adapter.setHandler(() => {
+      const result = createTestContext().response;
+      result.stream(new ReadableStream<Uint8Array>());
+      return result;
+    });
+    const handle = await adapter.listen(0, '127.0.0.1');
+    const session = connectHttp2(`http://127.0.0.1:${portOf(handle)}`);
+    const stream = session.request({ ':path': '/' });
+    await new Promise<void>((resolve, reject) => {
+      stream.once('response', () => resolve());
+      stream.once('error', reject);
+    });
+    const closed = new Promise<void>((resolve) => stream.once('close', () => resolve()));
+
+    try {
+      await adapter.close(handle);
+      expect(await closesWithin(closed, 1500)).toBe(true);
+    } finally {
+      session.destroy();
+    }
+  });
+
+  it('rejects a bad handle instead of throwing synchronously', async () => {
+    const adapter = new NodeHttpAdapter();
+    let closing: Promise<void> | undefined;
+    expect(() => {
+      closing = adapter.close({} as ServerHandle);
+    }).not.toThrow();
+    await expect(closing).rejects.toThrow('Invalid server handle');
+  });
+});

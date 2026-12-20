@@ -130,6 +130,46 @@ locale.
 `ctx.request.locale` accepts one implicit write per request, like `user` and `tenant`; a second
 plain assignment throws. Use `replaceLocale` for a deliberate change.
 
+## Reading the locale in a decorated handler
+
+With `@setu-ts/decorator-plugin`, the resolved locale and the request's localizer travel as custom
+parameters: a `Custom(name)` source reads whatever resolver the application registers under the same
+name, so a handler asks for its locale instead of reading `ctx.request` itself:
+
+```typescript
+import {
+  Controller,
+  Custom,
+  Get,
+  Params,
+  registerParameterResolver,
+} from '@setu-ts/decorator-plugin';
+import { localizerFor } from '@setu-ts/localization-plugin';
+import type { IRequestContext, ILocalizer } from '@setu-ts/common';
+
+// The resolved locale: `undefined` on an excluded path or before priority 45.
+registerParameterResolver('locale', (ctx: IRequestContext) => ctx.request.locale);
+export const Locale = () => Custom<string | undefined>('locale');
+
+// The request's localizer: `localizerFor` answers the default locale when the
+// locale is absent, so this parameter is always a localizer.
+registerParameterResolver('localizer', (ctx: IRequestContext) => localizerFor(ctx));
+export const Localizer = () => Custom<ILocalizer>('localizer');
+
+@Controller('/greetings')
+export class GreetingController {
+  @Get()
+  @Params(Locale(), Localizer())
+  greet(locale: string | undefined, localizer: ILocalizer) {
+    return { locale, greeting: localizer.t('greeting') };
+  }
+}
+```
+
+The resolvers are registered once at module scope; each runs per request, when the decorator plugin
+binds the handler's arguments. `localizerFor` throws only when no `CAPABILITIES.LOCALIZATION`
+provider is registered — the plugin's own registration is what supplies it.
+
 ## Response headers
 
 Every governed response carries `Vary: Accept-Language`, plus `Cookie` while the cookie source is
@@ -222,7 +262,7 @@ export const localizerContext = contextKeyFor<ILocalizer | null>('app.localizer'
 
 // setu.config.ts
 export const ssr = ReactRouterPlugin({
-  serverBuildPath: './build/server/index.js',
+  serverBuildPath: new URL('./build/server/index.js', import.meta.url).href,
   populateLoadContext: (ctx, context) => context.set(localizerContext, localizerFor(ctx)),
 });
 
@@ -273,6 +313,12 @@ default `Cache-Control` is `private, max-age=3600`: browser-cached, never shared
 with `rolling` or `idleTimeoutMs` refreshes its cookie on every response and a shared cache must not
 store that. Set `cacheControl: 'public, max-age=3600'` when no session cookie reaches the route.
 
+`keyPrefixes` must be dense: sparse arrays throw `TypeError`. The route validates and freezes a
+copy. `keyPrefixes` limits what the route serves to the keys a browser page needs:
+`exposeCatalogues: { basePath: '/i18n', keyPrefixes: ['page.', 'form.'] }` serves only keys that
+start with one of the prefixes, so server-only text stays on the server. It must be a non-empty
+array of non-empty strings; anything else throws when the plugin is created.
+
 ## Formatting
 
 Numbers use `Intl.NumberFormat(locale)` defaults; dates use `Intl.DateTimeFormat(locale)` defaults
@@ -307,21 +353,21 @@ translation gap never fails a request. At most 256 distinct keys are tracked. Se
 
 ## Options
 
-| Option                   | Default         | Description                                                                                                        |
-| ------------------------ | --------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `supportedLocales`       | —               | BCP 47 tags; the first is the default. Required.                                                                   |
-| `catalogues`             | —               | Catalogues keyed by tag. Exactly one of this and `source`.                                                         |
-| `source`                 | —               | An `IMessageSource` loaded once at `register()`.                                                                   |
-| `allowPartialCatalogues` | `false`         | Accept locales missing default keys, with one warning each.                                                        |
-| `onMissing`              | `'key'`         | `'throw'` throws `MissingMessageError` for an unknown key.                                                         |
-| `timeZone`               | runtime zone    | IANA zone `Date` values are formatted in; validated at startup.                                                    |
-| `tenantLocale`           | —               | `(tenant) => tag`, consulted after `Accept-Language`.                                                              |
-| `middleware.enabled`     | `true`          | `false` registers no global middleware; use `localeMiddleware`.                                                    |
-| `middleware.priority`    | `45`            | After tenant (40), before logging (50).                                                                            |
-| `middleware.query`       | `'locale'`      | Query parameter source; `false` disables it.                                                                       |
-| `middleware.cookie`      | `'setu_locale'` | Cookie source; `false` disables it and drops `Cookie` from `Vary`.                                                 |
-| `middleware.exclude`     | six probe paths | Paths skipped entirely; `[]` disables exclusion.                                                                   |
-| `exposeCatalogues`       | off             | `{ basePath, cacheControl? }` serves `GET <basePath>/:locale`; `cacheControl` defaults to `private, max-age=3600`. |
+| Option                   | Default         | Description                                                                                                                                                            |
+| ------------------------ | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `supportedLocales`       | —               | BCP 47 tags; the first is the default. Required.                                                                                                                       |
+| `catalogues`             | —               | Catalogues keyed by tag. Exactly one of this and `source`.                                                                                                             |
+| `source`                 | —               | An `IMessageSource` loaded once at `register()`.                                                                                                                       |
+| `allowPartialCatalogues` | `false`         | Accept locales missing default keys, with one warning each.                                                                                                            |
+| `onMissing`              | `'key'`         | `'throw'` throws `MissingMessageError` for an unknown key.                                                                                                             |
+| `timeZone`               | runtime zone    | IANA zone `Date` values are formatted in; validated at startup.                                                                                                        |
+| `tenantLocale`           | —               | `(tenant) => tag`, consulted after `Accept-Language`.                                                                                                                  |
+| `middleware.enabled`     | `true`          | `false` registers no global middleware; use `localeMiddleware`.                                                                                                        |
+| `middleware.priority`    | `45`            | After tenant (40), before logging (50).                                                                                                                                |
+| `middleware.query`       | `'locale'`      | Query parameter source; `false` disables it.                                                                                                                           |
+| `middleware.cookie`      | `'setu_locale'` | Cookie source; `false` disables it and drops `Cookie` from `Vary`.                                                                                                     |
+| `middleware.exclude`     | six probe paths | Paths skipped entirely; `[]` disables exclusion.                                                                                                                       |
+| `exposeCatalogues`       | off             | `{ basePath, cacheControl?, keyPrefixes? }` serves `GET <basePath>/:locale`; `cacheControl` defaults to `private, max-age=3600`; `keyPrefixes` limits the served keys. |
 
 ## Health Indicator
 

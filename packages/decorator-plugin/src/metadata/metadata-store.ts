@@ -13,16 +13,18 @@
  * @module
  */
 import type {
+  BatchSubscribeOptions,
   Component,
   Constructor,
+  CronScheduleOptions,
   IdempotentRouteOptions,
   IIngressBehavior,
   IMetadataStore,
   IPipelineBehavior,
-  MiddlewareFunction,
   ModuleFactoryProvider,
   PolicyDefinition,
   ProcessOptions,
+  RegistryFactory,
   RouteMcpToolMetadata,
   ScheduleOptions,
   ScopeSource,
@@ -30,8 +32,44 @@ import type {
   WebSocketRouteOptions,
 } from '@setu-ts/common';
 
-import { takePending } from './pending.ts';
-import type { HttpMethod } from '@setu-ts/common';
+import { carrierOwner, takePending } from './pending.ts';
+import type { HttpMethod, RetryPolicy } from '@setu-ts/common';
+// Type-only back-import (the `pending.ts` pattern): the decorators import the
+// store's bridge, so the store must not import them at runtime.
+import type { TransactionalOptions } from '../decorators/transactional.ts';
+import type { MiddlewareEntry } from '../internal.ts';
+
+/**
+ * What the start walk reads from one recorded `@Cacheable` application: the
+ * named cache, if any, and the key option. The key function's parameter tuple
+ * is the decorator factory's own type parameter, so the key is recorded
+ * erased.
+ *
+ * @since 0.14.0
+ */
+export interface RecordedCacheableOptions {
+  /** Named cache suffix; absent means the bare `CAPABILITIES.CACHE` token. */
+  readonly cache?: string;
+  /** The key option, erased: the walk refuses one that is not a function. */
+  readonly key?: unknown;
+}
+
+/**
+ * What the start walk reads from one recorded `@CacheEvict` application. A
+ * by-key application carries `key` (erased here — its parameter tuple lives
+ * on the decorator factory); the whole-instance arm carries `allEntries`;
+ * both or neither is refused at start.
+ *
+ * @since 0.14.0
+ */
+export interface RecordedCacheEvictOptions {
+  /** Named cache suffix; absent means the bare `CAPABILITIES.CACHE` token. */
+  readonly cache?: string;
+  /** The key option, erased: the walk refuses one that is not a function. */
+  readonly key?: unknown;
+  /** Present and `true` on the whole-instance arm. */
+  readonly allEntries?: true;
+}
 
 /**
  * Where a request parameter is sourced from.
@@ -121,16 +159,22 @@ export interface RouteBinding {
 export interface ControllerMetadata {
   /** Base path prefix for all routes in this controller. */
   path: string;
-  /** API version prefix (e.g. `'v1'`). */
+  /** API version assigned to every route of the controller (e.g. `'v1'`). */
   version?: string;
   /** Class-level middleware appended to every route. */
-  middleware: MiddlewareFunction[];
+  middleware: MiddlewareEntry[];
+  /**
+   * Class-level middleware declared with `position: 'after-idempotency'`,
+   * appended after the idempotency middleware (or, on a route without
+   * `@Idempotent`, after the validation band). Absent when none was declared.
+   */
+  middlewareAfterIdempotency?: MiddlewareEntry[];
   /** Class-level guards appended to every route. */
-  guards: MiddlewareFunction[];
+  guards: MiddlewareEntry[];
   /** Class-level interceptors appended to every route. */
-  interceptors: MiddlewareFunction[];
+  interceptors: MiddlewareEntry[];
   /** Class-level error filters appended to every route. */
-  filters: MiddlewareFunction[];
+  filters: MiddlewareEntry[];
   /** Class-level OpenAPI tags inherited by every route. */
   tags: string[];
   /** Default roles for all routes (overridden by method-level `@Roles`). */
@@ -186,15 +230,34 @@ export type IngressMetadata =
       readonly options?: ProcessOptions;
     }
   | {
+      /**
+       * One `@OnJobEvent` method, mapped onto the matching `ProcessOptions`
+       * callback of the class's `@Processor` registrations (since 0.14.0).
+       * `method` is `false` only when the decorator was applied at class
+       * level, which registration refuses.
+       */
+      readonly kind: 'job-event';
+      readonly handler: string;
+      readonly event: 'completed' | 'failed' | 'progress';
+      readonly method: boolean;
+      readonly jobName?: string;
+    }
+  | {
       readonly kind: 'scheduler-cron';
       readonly handler: string;
       readonly expression: string;
-      readonly options?: ScheduleOptions;
+      readonly options?: CronScheduleOptions;
     }
   | {
       readonly kind: 'scheduler-every';
       readonly handler: string;
       readonly intervalMs: number;
+      readonly options?: ScheduleOptions;
+    }
+  | {
+      readonly kind: 'scheduler-delay';
+      readonly handler: string;
+      readonly delayMs: number;
       readonly options?: ScheduleOptions;
     }
   | { readonly kind: 'event'; readonly handler: string; readonly type: string }
@@ -204,16 +267,68 @@ export type IngressMetadata =
       readonly topic: string;
       readonly options?: SubscribeOptions;
     }
+  | {
+      /**
+       * One `@Respond(topic)` responder method, registered through
+       * `broker.respond` (since 0.14.0). No ingress behaviours apply: the RPC
+       * responder RETURNS a value where ingress handlers are void, so
+       * `PipelinedBroker.respond` is deliberately unwrapped.
+       */
+      readonly kind: 'messaging-respond';
+      readonly handler: string;
+      readonly topic: string;
+      readonly options?: SubscribeOptions;
+    }
+  | {
+      /**
+       * One `@SubscribeBatch(topic)` batch-consumer method, registered through
+       * `broker.subscribeBatch` (since 0.14.0). Its `@UseIngressBehaviors`
+       * chain sees a `kind: 'messaging-batch'` envelope, as
+       * `PipelinedBroker.subscribeBatch` builds.
+       */
+      readonly kind: 'messaging-batch';
+      readonly handler: string;
+      readonly topic: string;
+      readonly options?: BatchSubscribeOptions;
+    }
+  | {
+      /**
+       * One `@Subscription()` method whose return — a subscription definition
+       * or a factory producing one — is subscribed through `broker.subscribe`
+       * (since 0.14.0).
+       */
+      readonly kind: 'subscription';
+      readonly handler: string;
+    }
   | { readonly kind: 'gateway'; readonly path: string; readonly options?: WebSocketRouteOptions }
   | { readonly kind: 'websocket-open'; readonly handler: string }
   | { readonly kind: 'websocket-message'; readonly handler: string }
+  | {
+      readonly kind: 'websocket-event';
+      readonly handler: string;
+      /** The event name this method handles. */
+      readonly event: string;
+    }
   | { readonly kind: 'websocket-close'; readonly handler: string }
   | { readonly kind: 'command'; readonly handler: string; readonly type: string }
   | { readonly kind: 'query'; readonly handler: string; readonly type: string }
   | {
+      /** One `@GrpcService(definition)` application on the class (since 0.14.0). */
+      readonly kind: 'grpc-service';
+      /** The service descriptor, as given to the decorator. */
+      readonly definition: unknown;
+    }
+  | {
+      /** One `@GrpcMethod(name?)` handler of a `@GrpcService` class (since 0.14.0). */
+      readonly kind: 'grpc-method';
+      readonly handler: string;
+      /** The connect-es local name the handler answers under. */
+      readonly localName: string;
+    }
+  | {
       readonly kind: 'ingress-behaviors';
       readonly handler: string;
-      readonly behaviors: readonly IIngressBehavior[];
+      readonly behaviors: readonly (IIngressBehavior | RegistryFactory<IIngressBehavior>)[];
     }
   | {
       readonly kind: 'pipeline-behaviors';
@@ -267,13 +382,19 @@ export interface RouteMetadata {
   /** Handler parameters. */
   readonly params: readonly ParameterMetadata[];
   /** Method-level middleware. */
-  readonly middleware: readonly MiddlewareFunction[];
+  readonly middleware: readonly MiddlewareEntry[];
+  /**
+   * Method-level middleware declared with `position: 'after-idempotency'`,
+   * appended after the idempotency middleware (or, on a route without
+   * `@Idempotent`, after the validation band). Absent when none was declared.
+   */
+  readonly middlewareAfterIdempotency?: readonly MiddlewareEntry[];
   /** Method-level guards. */
-  readonly guards: readonly MiddlewareFunction[];
+  readonly guards: readonly MiddlewareEntry[];
   /** Method-level interceptors. */
-  readonly interceptors: readonly MiddlewareFunction[];
+  readonly interceptors: readonly MiddlewareEntry[];
   /** Method-level error filters. */
-  readonly filters: readonly MiddlewareFunction[];
+  readonly filters: readonly MiddlewareEntry[];
   /** Validation schemas. */
   readonly schema?: RouteSchemaMetadata;
   /** OpenAPI operation metadata. */
@@ -291,6 +412,8 @@ export interface RouteMetadata {
   readonly view?: Component<unknown>;
   /** Success status declared by `@HttpCode(status)`. */
   readonly httpCode?: number;
+  /** Stable route name declared by `@RouteName(name)`. */
+  readonly name?: string;
   /** Redirect declared by `@Redirect(url, status?)`. */
   readonly redirect?: RedirectMetadata;
   /** Response headers declared by `@ResponseHeader(name, value)`. */
@@ -370,13 +493,18 @@ export interface MethodMeta {
   /** Handler parameters. */
   readonly params: ParameterMetadata[];
   /** Method-level middleware. */
-  readonly middleware: MiddlewareFunction[];
+  readonly middleware: MiddlewareEntry[];
+  /**
+   * Method-level middleware declared with `position: 'after-idempotency'`
+   * (mutable twin).
+   */
+  readonly middlewareAfterIdempotency: MiddlewareEntry[];
   /** Method-level guards. */
-  readonly guards: MiddlewareFunction[];
+  readonly guards: MiddlewareEntry[];
   /** Method-level interceptors. */
-  readonly interceptors: MiddlewareFunction[];
+  readonly interceptors: MiddlewareEntry[];
   /** Method-level error filters. */
-  readonly filters: MiddlewareFunction[];
+  readonly filters: MiddlewareEntry[];
   /** Validation schemas. */
   schema?: RouteSchemaMetadata;
   /** OpenAPI operation metadata. */
@@ -391,6 +519,13 @@ export interface MethodMeta {
   view?: Component<unknown>;
   /** Success status declared by `@HttpCode(status)` (mutable twin). */
   httpCode?: number;
+  /**
+   * Stable route name declared by `@RouteName(name)` (mutable twin). It
+   * requires exactly one HTTP binding. Decorator registration throws
+   * `TypeError` for a named method with multiple bindings, before registering
+   * its routes. Applied twice, the decorator above wins.
+   */
+  name?: string;
   /** Redirect declared by `@Redirect(url, status?)` (mutable twin). */
   redirect?: RedirectMetadata;
   /**
@@ -414,6 +549,32 @@ export interface MethodMeta {
   scopedRoles?: ScopedRequirement;
   /** `@ScopedPermissions` (mutable twin, M110b). */
   scopedPermissions?: ScopedRequirement;
+  /**
+   * Every `@Transactional` application on this method, in application order
+   * (mutable twin). A SECOND application of the same decorator is refused at
+   * start; a single entry marks the method as intercepted, so the plugin
+   * binds every instance it builds of the class.
+   */
+  transactional?: TransactionalOptions[];
+  /**
+   * Every `@Cacheable` application on this method, in application order
+   * (mutable twin; second application refused at start).
+   */
+  cacheable?: RecordedCacheableOptions[];
+  /**
+   * Every `@CacheEvict` application on this method, in application order
+   * (mutable twin; second application refused at start).
+   */
+  cacheEvict?: RecordedCacheEvictOptions[];
+  /**
+   * Every `@Retryable` application on this method, in application order
+   * (mutable twin; a second application is refused at start). Each entry is
+   * the `retry` value the replacement passes to `wrap` — `true` for a bare
+   * `@Retryable()`, otherwise the partial policy — merged over the plugin's
+   * `defaultRetry` by `ResilienceService#wrap`, so the decorated call and a
+   * hand-written `resilience.wrap` with the same value share ONE merge.
+   */
+  retryable?: Array<boolean | Partial<RetryPolicy>>;
 }
 
 /**
@@ -445,6 +606,7 @@ function emptyMethod(handler: string): MethodMeta {
     bindings: [],
     params: [],
     middleware: [],
+    middlewareAfterIdempotency: [],
     guards: [],
     interceptors: [],
     filters: [],
@@ -516,6 +678,10 @@ export class MetadataStore implements IMetadataStore {
    */
   mergeController(target: Constructor, partial: Partial<ControllerMetadata>): void {
     const existing = this._controllers.get(target) ?? emptyController(partial.path ?? '');
+    const middlewareAfterIdempotency = [
+      ...(existing.middlewareAfterIdempotency ?? []),
+      ...(partial.middlewareAfterIdempotency ?? []),
+    ];
     const merged: ControllerMetadata = {
       path: partial.path ?? existing.path,
       middleware: [...existing.middleware, ...(partial.middleware ?? [])],
@@ -523,6 +689,7 @@ export class MetadataStore implements IMetadataStore {
       interceptors: [...existing.interceptors, ...(partial.interceptors ?? [])],
       filters: [...existing.filters, ...(partial.filters ?? [])],
       tags: [...existing.tags, ...(partial.tags ?? [])],
+      ...(middlewareAfterIdempotency.length > 0 ? { middlewareAfterIdempotency } : {}),
       ...(partial.version !== undefined
         ? { version: partial.version }
         : existing.version !== undefined
@@ -568,8 +735,19 @@ export class MetadataStore implements IMetadataStore {
    * @param target - The class being read
    */
   #drain(target: Constructor): void {
-    for (const write of takePending(target)) {
-      write(this, target);
+    // An undecorated subclass reads its base's carrier through the chain; the
+    // writes belong to the base, whichever class is read first.
+    // The method-level reads (`getMethods`, `getIngress`, `getRoutesFor`)
+    // then look the records up under that same owner, so such a subclass
+    // still sees the methods it inherits — and with them a base's `@Gateway`,
+    // which is recorded as ingress. The class-level reads stay keyed by the
+    // class (a class decorator files its records under the class it decorates
+    // when it runs); a caller that pairs a subclass's inherited ingress with
+    // its class-level declarations reads those under `carrierOwner` itself,
+    // as the ingress refusals do.
+    const owner = carrierOwner(target);
+    for (const write of takePending(owner)) {
+      write(this, owner);
     }
   }
 
@@ -735,7 +913,7 @@ export class MetadataStore implements IMetadataStore {
    */
   getIngress(target: Constructor): readonly IngressMetadata[] {
     this.#drain(target);
-    return this._ingress.get(target) ?? [];
+    return this._ingress.get(carrierOwner(target)) ?? [];
   }
 
   /**
@@ -852,7 +1030,7 @@ export class MetadataStore implements IMetadataStore {
    */
   getMethods(target: Constructor): ReadonlyMap<string, MethodMeta> {
     this.#drain(target);
-    return this._methods.get(target) ?? new Map();
+    return this._methods.get(carrierOwner(target)) ?? new Map();
   }
 
   /**
@@ -867,7 +1045,7 @@ export class MetadataStore implements IMetadataStore {
    */
   getRoutesFor(target: Constructor): RouteMetadata[] {
     this.#drain(target);
-    const methods = this._methods.get(target);
+    const methods = this._methods.get(carrierOwner(target));
     if (methods === undefined) {
       return [];
     }
@@ -925,6 +1103,9 @@ export class MetadataStore implements IMetadataStore {
       handler: meta.handler,
       params: [...meta.params],
       middleware: [...meta.middleware],
+      ...(meta.middlewareAfterIdempotency.length > 0
+        ? { middlewareAfterIdempotency: [...meta.middlewareAfterIdempotency] }
+        : {}),
       guards: [...meta.guards],
       interceptors: [...meta.interceptors],
       filters: [...meta.filters],
@@ -935,6 +1116,7 @@ export class MetadataStore implements IMetadataStore {
       ...(meta.permissions !== undefined ? { permissions: [...meta.permissions] } : {}),
       ...(meta.view !== undefined ? { view: meta.view } : {}),
       ...(meta.httpCode !== undefined ? { httpCode: meta.httpCode } : {}),
+      ...(meta.name !== undefined ? { name: meta.name } : {}),
       ...(meta.idempotent !== undefined ? { idempotent: meta.idempotent } : {}),
       ...(meta.mcpTool !== undefined ? { mcpTool: meta.mcpTool } : {}),
       ...(meta.redirect !== undefined ? { redirect: meta.redirect } : {}),

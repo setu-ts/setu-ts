@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/react-router-plugin",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "React Router 8 framework-mode SSR with file-based routing, as a plugin",
   "repository": {
     "type": "git",
@@ -52,6 +52,7 @@
     "@setu-ts/kernel": "workspace:^",
     "@setu-ts/runtime": "workspace:^",
     "@types/node": "^24",
+    "esbuild": "~0.28.0",
     "react-router": "^8",
     "typescript": "6.0.3",
     "vitest": "5.0.3"

@@ -1,7 +1,8 @@
 # @setu-ts/notification-plugin
 
-Multi-channel notifications — email, SMS, push, Slack. Registers an `INotifier` under
-`CAPABILITIES.NOTIFICATION` (`'notification'`).
+Multi-channel notifications — email, SMS, push, Slack, and a store channel with a read-side inbox.
+Registers an `INotifier` under `CAPABILITIES.NOTIFICATION` (`'notification'`), and with a store
+channel an `INotificationInbox` under `CAPABILITIES.NOTIFICATION_INBOX` (`'notification-inbox'`).
 
 Two layers: **channels** own address extraction and payload shaping, **providers** own transport.
 Every provider speaks web-standard `fetch` through one injectable `INotificationHttp` seam, so there
@@ -62,8 +63,77 @@ capability throws during `register()`. See [Channels](#channels) for what each o
 | `sms`   | `to.phone`      | `TwilioProvider`                                |
 | `push`  | `to.token`      | `FcmProvider` (`subject` becomes the title)     |
 | `slack` | `to.channel` *  | `SlackProvider` (incoming webhook)              |
+| `store` | `to.user`       | an `INotificationStore` — see below             |
 
 \* optional.
+
+## Store channel and inbox
+
+A `{ provider: 'store', store }` channel keeps each notification as a row for `to.user` instead of
+sending it anywhere: `send` inserts `{ recipient: to.user, subject?, body, data? }`, where `data` is
+the message's `metadata` when it is JSON (anything else is a `TypeError` naming the path). The
+plugin then registers `NotificationInboxService` under `CAPABILITIES.NOTIFICATION_INBOX` — the read
+side: `list`, `countUnread`, `markRead`, `markAllRead` and `delete`, every call scoped to its
+recipient, and an id belonging to someone else ignored, never read, changed or deleted. A recipient
+that is not a non-empty string is refused with `TypeError` before the store is called, and both
+shipped stores refuse it too.
+
+`store` is an `INotificationStore` instance — `MemoryNotificationStore`, shipped for development and
+tests — or a `RegistryFactory` the plugin resolves in `onInit`, so it may sit over a database
+(`createDatabaseNotificationStore`, `@setu-ts/database-plugin`). A factory store is not ready before
+`onInit`: an inbox call made before it rejects with `NotificationStoreNotReadyError`, and a send
+fails the store channel with it (`send` rejects with an `AggregateError` whose member for that
+channel carries it as `cause`; `sendSettled` reports the channel's error serialized, with
+`name: 'NotificationStoreNotReadyError'`). One store channel per plugin — a second is refused when
+`NotificationPlugin(...)` is called, naming both.
+
+```typescript
+import { NotificationPlugin } from '@setu-ts/notification-plugin';
+import { MemoryNotificationStore } from '@setu-ts/notification-plugin';
+import { CAPABILITIES, type INotificationInbox, type INotifier } from '@setu-ts/common';
+
+app.register(
+  NotificationPlugin({
+    channels: {
+      inbox: {
+        provider: 'store',
+        store: (services) => new MemoryNotificationStore(services.get(CAPABILITIES.RUNTIME)),
+      },
+    },
+  }),
+);
+
+const notifier = app.services.get<INotifier>(CAPABILITIES.NOTIFICATION);
+await notifier.send({
+  channels: ['inbox'],
+  to: { user: 'user-1' },
+  subject: 'Deploy finished',
+  body: 'Build 412 is live.',
+  metadata: { build: 412 },
+});
+
+// The recipient comes from the authenticated principal — never from request
+// input — with the tenant id in it in a multi-tenant app.
+const inbox = app.services.get<INotificationInbox>(CAPABILITIES.NOTIFICATION_INBOX);
+const page = await inbox.list('user-1', { unreadOnly: true, limit: 50 });
+await inbox.markRead('user-1', page.items.map((notification) => notification.id));
+const unread = await inbox.countUnread('user-1');
+```
+
+`list` pages by descending `createdAt`. The memory store breaks ties in reverse insertion order. The
+database store breaks ties by descending `id`. `limit` is a whole number from 1 to 100 (default 20,
+`RangeError` above it, checked before any store is called). `nextCursor` is an opaque cursor bound
+to its recipient — a cursor from another recipient, or a malformed one, is refused with `RangeError`
+— and is absent on the last page. Both stores bind it through an unkeyed SHA-256 digest of the
+recipient: the digest does not reveal the recipient, but whoever holds the cursor can test a guessed
+recipient against it. `markRead` counts only the rows it changed; `markAllRead` marks the
+recipient's unread rows. Retention is the application's: the store never deletes a row on its own —
+use `delete`, or your own sweep.
+
+On `slack` a non-empty `subject` leads the posted text in bold (`*subject*`, then the body on the
+next line); the subject is escaped (`&`, `<`, `>`), so it cannot mention a channel. The body is
+posted as given. The Slack wire shape is proved against an in-test capture server only; no live
+Slack workspace was used.
 
 ## Semantics
 
@@ -86,6 +156,7 @@ and did not answer takes the indicator `down`.
 | `twilio` | none                                        | `'unknown'`              |
 | `fcm`    | none                                        | `'unknown'`              |
 | `slack`  | none                                        | `'unknown'`              |
+| `store`  | none                                        | `'unknown'`              |
 
 `'unknown'` for the send-only transports is the honest answer rather than a gap: a health probe may
 not deliver a notification to a real person, and none of them offers a side-effect-free alternative
@@ -138,43 +209,53 @@ unused and the runtime requirement does not apply.
 
 ## Exports
 
-| Export                          | Kind      |
-| ------------------------------- | --------- |
-| `createChannel`                 | function  |
-| `createDefaultNotificationHttp` | function  |
-| `createProvider`                | function  |
-| `NotificationPlugin`            | function  |
-| `EmailChannel`                  | class     |
-| `FcmProvider`                   | class     |
-| `NotificationService`           | class     |
-| `PushChannel`                   | class     |
-| `SlackChannel`                  | class     |
-| `SlackProvider`                 | class     |
-| `SmsChannel`                    | class     |
-| `TwilioProvider`                | class     |
-| `FcmChannelConfig`              | interface |
-| `FcmProviderOptions`            | interface |
-| `FcmTokenSource`                | interface |
-| `INotificationHttp`             | interface |
-| `INotifier`                     | interface |
-| `MailChannelConfig`             | interface |
-| `NotificationHttpResponse`      | interface |
-| `NotificationMessage`           | interface |
-| `NotificationPluginOptions`     | interface |
-| `PushMessage`                   | interface |
-| `PushTransport`                 | interface |
-| `SlackChannelConfig`            | interface |
-| `SlackMessage`                  | interface |
-| `SlackProviderOptions`          | interface |
-| `SlackTransport`                | interface |
-| `SmsMessage`                    | interface |
-| `SmsTransport`                  | interface |
-| `TwilioChannelConfig`           | interface |
-| `TwilioProviderOptions`         | interface |
-| `ChannelConfig`                 | type      |
-| `ChannelsMap`                   | type      |
-| `NotificationTransport`         | type      |
-| `ProviderType`                  | type      |
+| Export                           | Kind      |
+| -------------------------------- | --------- |
+| `createChannel`                  | function  |
+| `createDefaultNotificationHttp`  | function  |
+| `createProvider`                 | function  |
+| `NotificationPlugin`             | function  |
+| `EmailChannel`                   | class     |
+| `FcmProvider`                    | class     |
+| `MemoryNotificationStore`        | class     |
+| `NotificationInboxService`       | class     |
+| `NotificationService`            | class     |
+| `NotificationStoreNotReadyError` | class     |
+| `PushChannel`                    | class     |
+| `SlackChannel`                   | class     |
+| `SlackProvider`                  | class     |
+| `SmsChannel`                     | class     |
+| `StoreChannel`                   | class     |
+| `TwilioProvider`                 | class     |
+| `FcmChannelConfig`               | interface |
+| `FcmProviderOptions`             | interface |
+| `FcmTokenSource`                 | interface |
+| `INotificationHttp`              | interface |
+| `INotificationStore`             | interface |
+| `INotifier`                      | interface |
+| `MailChannelConfig`              | interface |
+| `NotificationHttpResponse`       | interface |
+| `NotificationListOptions`        | interface |
+| `NotificationMessage`            | interface |
+| `NotificationPage`               | interface |
+| `NotificationPluginOptions`      | interface |
+| `PushMessage`                    | interface |
+| `PushTransport`                  | interface |
+| `SlackChannelConfig`             | interface |
+| `SlackMessage`                   | interface |
+| `SlackProviderOptions`           | interface |
+| `SlackTransport`                 | interface |
+| `SmsMessage`                     | interface |
+| `SmsTransport`                   | interface |
+| `StoreChannelConfig`             | interface |
+| `StoredNotification`             | interface |
+| `TwilioChannelConfig`            | interface |
+| `TwilioProviderOptions`          | interface |
+| `ChannelConfig`                  | type      |
+| `ChannelsMap`                    | type      |
+| `INotificationInbox`             | type      |
+| `NotificationTransport`          | type      |
+| `ProviderType`                   | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.

@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/websocket-plugin",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "license": "MIT",
   "exports": "./src/index.ts",
   "test": {
@@ -10,6 +10,6 @@
   },
   "imports": {
     "vitest": "npm:vitest@5.0.3",
-    "ws": "npm:ws@^8.18.0"
+    "ws": "npm:ws@^8.23.0"
   }
 }

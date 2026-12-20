@@ -4,7 +4,8 @@
  * instance such as `URLSearchParams` or `Map` has no own enumerable fields and
  * would otherwise encode to an empty form without an error.
  * @param body - A `FormData`, or a plain object of own enumerable form fields
- * @returns Form data with repeated keys for arrays
+ * @returns Form data with repeated keys for arrays, and `undefined` and `null`
+ *   fields and array elements omitted
  * @throws {TypeError} For a body that is neither, or a value a flat form cannot
  *   carry, naming the field
  * @since 0.13.0
@@ -17,7 +18,7 @@ export function encodeMultipart(body: object): FormData {
   }
   const form = new FormData();
   const append = (key: string, value: unknown): void => {
-    if (value === undefined) return;
+    if (value === undefined || value === null) return;
     if (value instanceof Blob) form.append(key, value);
     else if (typeof value === 'string') form.append(key, value);
     else if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {

@@ -106,3 +106,39 @@ export class TenantDataStoreNotReadyError extends Error {
     this.name = 'TenantDataStoreNotReadyError';
   }
 }
+
+/**
+ * Thrown by the `SchemaPerTenant` strategy's `resolveSchema`
+ * when a tenant id makes a schema name outside the schema-name
+ * grammar — a dash, an uppercase letter, an empty id, or a name longer than
+ * 63 characters. The database tenant data store refuses such a name with a
+ * bare `TypeError`, which the error handler serves as a masked `500`; this
+ * named refusal answers the caller's unknown tenant with a `404` instead —
+ * the same status the registry answers `Unknown Tenant` with by default —
+ * before any database call.
+ *
+ * The message names the grammar and never the tenant id or the derived name:
+ * both are caller-supplied text that would otherwise be reflected into an
+ * unauthenticated response body.
+ *
+ * @since 0.14.0
+ */
+export class TenantSchemaNameRefusedError extends Error {
+  /**
+   * Records a refused derivation.
+   *
+   * @param grammar - The schema-name grammar the derived name failed, as the
+   *   regular expression source the refusal names
+   */
+  constructor(grammar: string) {
+    super(
+      `SchemaPerTenant: the derived schema name must match ${grammar}; a name is a lowercase letter or underscore first, then lowercase letters, digits and underscores, at most 63 characters`,
+    );
+    this.name = 'TenantSchemaNameRefusedError';
+    withHttpStatusHint(this, {
+      status: 404,
+      title: 'Not Found',
+      detail: 'The tenant does not exist.',
+    });
+  }
+}

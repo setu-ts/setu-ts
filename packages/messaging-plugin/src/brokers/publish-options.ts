@@ -21,7 +21,48 @@
  */
 
 import type { ParsedPublishOptions } from '@setu-ts/common';
-import { DEDUPLICATION_ID_HEADER, ORDERING_KEY_HEADER, parsePublishOptions } from '@setu-ts/common';
+import {
+  DEDUPLICATION_ID_HEADER,
+  ORDERING_KEY_HEADER,
+  parsePublishOptions,
+  ScheduledDeliveryUnsupportedError,
+} from '@setu-ts/common';
+
+/** Internal outbox intent: accepting a publish requires a bound route. @since 0.14.0 */
+export const PUBLISH_REQUIRE_ROUTE: unique symbol = Symbol('publish-require-route');
+/**
+ * Internal registry: a broker that can only honour a required route with
+ * publisher confirms registers a probe here; a facade registers one that
+ * forwards to its inner broker. A WeakMap rather than a symbol-keyed member,
+ * so nothing appears on the brokers' public declarations.
+ */
+const ROUTED_PUBLISH_PROBES = new WeakMap<object, () => boolean | undefined>();
+
+/**
+ * Registers whether `broker` can confirm a required route.
+ * @param broker - The broker or facade instance
+ * @param probe - Answers at call time; `undefined` means not applicable
+ * @returns Nothing
+ * @throws Never
+ * @since 0.14.0
+ * @internal
+ */
+export function registerRoutedPublish(broker: object, probe: () => boolean | undefined): void {
+  ROUTED_PUBLISH_PROBES.set(broker, probe);
+}
+
+/**
+ * Whether `broker` can confirm a required route: `false` only for a broker
+ * that needs publisher confirms and has none; `undefined` when not applicable.
+ * @param broker - The (possibly wrapped) broker
+ * @returns The broker's answer, or undefined
+ * @throws Never
+ * @since 0.14.0
+ * @internal
+ */
+export function routedPublishAvailable(broker: object): boolean | undefined {
+  return ROUTED_PUBLISH_PROBES.get(broker)?.();
+}
 
 /** The validated, frozen form of caller-supplied publish options. @internal */
 export type ValidatedPublishOptions = ParsedPublishOptions;
@@ -45,6 +86,59 @@ export type ValidatedPublishOptions = ParsedPublishOptions;
 // eslint-disable-next-line require-await
 export async function validatePublishOptions(options: unknown): Promise<ValidatedPublishOptions> {
   return parsePublishOptions(options);
+}
+
+/**
+ * Refuses a delayed publish on a broker with no native delayed delivery (M149
+ * D7) — the ONE refusal every arm without a schedule shares, so no arm
+ * hand-rolls its own check. `parsePublishOptions` drops a `delayMs` of 0, so
+ * this fires for a delay above 0 only; an undelayed publish is untouched.
+ *
+ * Called AFTER {@linkcode validatePublishOptions}, before the transport is
+ * touched: a refused delay sends nothing.
+ *
+ * @param broker - The broker name the refusal carries
+ * @param validated - The frozen copy `validatePublishOptions` returned
+ * @throws {ScheduledDeliveryUnsupportedError} When the caller asked for a delay
+ * @internal
+ * @since 0.14.0
+ */
+export function refuseScheduledDelivery(broker: string, validated: ValidatedPublishOptions): void {
+  if (validated.delayMs !== undefined) {
+    throw new ScheduledDeliveryUnsupportedError(broker);
+  }
+}
+
+/**
+ * The latest instant a JavaScript `Date` can hold, in milliseconds since the
+ * epoch (ECMA-262 §21.4.1.1).
+ */
+const MAX_DATE_MS = 8.64e15;
+
+/**
+ * Turns a validated `delayMs` into the absolute instant an arm with a native
+ * schedule hands its transport (M149 D7). `parsePublishOptions` admits a
+ * delay up to `Number.MAX_SAFE_INTEGER`, but a `Date` holds instants only up
+ * to 8.64e15 ms since the epoch: a due instant past that is refused here,
+ * by name, before the transport is touched, instead of becoming an Invalid
+ * Date the transport rejects with an unnamed error or mis-schedules.
+ *
+ * @param broker - The broker name the refusal carries
+ * @param now - The runtime's wall clock, in milliseconds since the epoch
+ * @param delayMs - The validated delay, above 0
+ * @returns The scheduled instant
+ * @throws {RangeError} When `now + delayMs` is past the latest `Date` instant
+ * @internal
+ * @since 0.14.0
+ */
+export function scheduledInstant(broker: string, now: number, delayMs: number): Date {
+  const due = now + delayMs;
+  if (!(due <= MAX_DATE_MS)) {
+    throw new RangeError(
+      `${broker}: publish options delayMs ${delayMs} puts the delivery past the latest instant a Date can hold (${MAX_DATE_MS} ms since the epoch)`,
+    );
+  }
+  return new Date(due);
 }
 
 /**

@@ -4,6 +4,8 @@
 import { describe, expect, it } from 'vitest';
 import { JobRegistry } from '../../src/jobs/job-registry.ts';
 import type { RegistryEntry } from '../../src/interfaces/index.ts';
+import { compileCron } from '../../src/cron/cron-parser.ts';
+import { ZoneClock } from '../../src/cron/time-zone.ts';
 
 describe('JobRegistry', () => {
   function makeEntry(name: string): RegistryEntry<unknown> {
@@ -11,6 +13,8 @@ describe('JobRegistry', () => {
       name,
       kind: 'cron',
       expression: '* * * * *',
+      compiled: compileCron('* * * * *'),
+      clock: new ZoneClock('UTC'),
       handler: () => {},
       paused: false,
       nextRunAtMs: 1000,

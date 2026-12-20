@@ -11,6 +11,7 @@ page answers all three in one place. The details live in the guides it links to;
 - [Stopping](#stopping)
 - [Where a Service Lives](#where-a-service-lives)
 - [Replacing a Service in a Test](#replacing-a-service-in-a-test)
+- [What Crosses a Call Between Services](#what-crosses-a-call-between-services)
 - [Next Steps](#next-steps)
 
 ## When Things Run
@@ -108,12 +109,22 @@ everything the application registered.
 
 1. **`onStopping`** hooks, last-registered first, while the application is still serving. This is
    the moment to deregister from service discovery, so no new traffic arrives.
-2. New requests get `503` from here on.
-3. Requests already in flight get up to 10 seconds to finish.
-4. The HTTP server closes its socket.
-5. **`onShutdown`** hooks, last-registered first.
-6. **`onClose`** hooks, in registration order. Every hook runs even if an earlier one fails. If
-   several fail, `stop()` rejects with an `AggregateError` listing them.
+2. New requests get `503` from here on, and in-flight requests drain, up to `drainTimeoutMs` (10
+   seconds by default).
+3. The server close starts — new connections are refused at once and the close is already in
+   progress while the next hooks run. On Node and Bun, connections still open 1000 ms after the
+   close started are ended (Node also destroys HTTP/2 sessions and terminates WebSocket clients); if
+   the Node or Bun server has still not closed 1000 ms after that, `stop()` resolves anyway and a
+   warning is reported. Deno waits up to 1000 ms for its server and does not end connections.
+4. **`onShutdown`** hooks, last-registered first, while the close is in progress.
+5. **`onClose`** hooks, in registration order.
+6. `stop()` waits for the server to finish closing.
+
+Every hook runs even when one rejects — a stopping, a shutdown or a close hook that fails does not
+skip the rest; `stop()` rejects with one failure as itself, several failures inside one phase as a
+single `AggregateError` (`One or more stopping hooks failed.` / `One or more shutdown hooks failed.`
+/ `One or more close hooks failed.`), and more than one failed step as an
+`AggregateError('One or more shutdown steps failed.')`.
 
 Release connections (database, broker, Redis) in `onClose`. That way a failed `start()` releases
 them too, because `onClose` also runs when startup fails part-way.
@@ -215,6 +226,67 @@ time the double replaces the service, the real plugin's `register()` has run, an
 has already connected. To keep that from happening, remove the plugin with `without` and provide the
 token yourself. [Programmatic API](./programmatic-api.md#testing-utilities) has the full
 `createTestApp` options.
+
+## What Crosses a Call Between Services
+
+Nothing propagates itself except trace context, and even that only through the paths built for it.
+What an outbound call carries:
+
+| What                 | How it crosses                                                                                                                                                                                                                                                                                                                                                   |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Trace context        | Through `createTraceContextInterceptor` on an `@setu-ts/sdk` client; automatically on `grpcClient` when telemetry is registered (it adds `traceparent`/`baggage`); on broker messages every first-party messaging broker sends `traceparent` and reads it on delivery when telemetry is registered, and the outbox row and traced queue publishers carry it too. |
+| Credentials          | Only through the SDK's auth interceptors (`createBearerAuthInterceptor`, `createApiKeyAuthInterceptor`). Nothing reads a credential from the incoming request to spend it outbound.                                                                                                                                                                              |
+| Request id           | Nowhere. `ctx.id` is a fresh `runtime.uuid()` per request, and no package reads an inbound `x-request-id` — every service mints its own.                                                                                                                                                                                                                         |
+| Tenant and principal | Only when the application copies them. No middleware, interceptor or broker publisher forwards `ctx.request.tenant` or `ctx.request.user`.                                                                                                                                                                                                                       |
+
+So a caller chain needs two explicit choices: attach `createTraceContextInterceptor` so the next
+service's spans join the trace, and copy the tenant (and the principal, if the next service needs
+one) with an interceptor of your own:
+
+```typescript
+import {
+  CAPABILITIES,
+  type IRequestContext,
+  type IServiceRegistry,
+  type ITelemetryService,
+} from '@setu-ts/common';
+import {
+  createClient,
+  createTraceContextInterceptor,
+  type ClientRequestInterceptor,
+} from '@setu-ts/sdk';
+
+/** The tenant header this application's edge resolves; nothing propagates it for you. */
+const TENANT_HEADER = 'x-tenant-id';
+
+/** Copies the server-resolved tenant onto the outbound call. */
+function tenantInterceptor(ctx: IRequestContext): ClientRequestInterceptor {
+  return (outbound) => {
+    const tenant = ctx.request.tenant?.id;
+    if (tenant !== undefined && !outbound.headers.has(TENANT_HEADER)) {
+      outbound.headers.set(TENANT_HEADER, tenant);
+    }
+  };
+}
+
+/** Trace context crosses only through the interceptor; the tenant only because this copies it. */
+export function billingClient(services: IServiceRegistry, ctx: IRequestContext) {
+  const telemetry = services.has(CAPABILITIES.TELEMETRY)
+    ? services.get(CAPABILITIES.TELEMETRY)
+    : undefined;
+  return createClient({
+    baseUrl: 'https://billing.internal',
+    requestInterceptors: [
+      ...(telemetry === undefined ? [] : [createTraceContextInterceptor(telemetry)]),
+      tenantInterceptor(ctx),
+    ],
+  });
+}
+```
+
+Omit the trace interceptor and the next service starts a new trace; omit the tenant interceptor and
+the next service resolves no tenant. That is the contract today: propagation of these values in code
+is application work, not framework behaviour.
 
 ## Next Steps
 

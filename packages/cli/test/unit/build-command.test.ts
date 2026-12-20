@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { build } from 'esbuild';
 import { resolve } from 'node:path';
 import type { BuildOptions, BuildResult, Metafile } from 'esbuild';
@@ -8,7 +8,17 @@ import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import * as diagnostics from '../../src/diagnostics/diagnose.ts';
 import { CHECK_FINDINGS } from '../fixtures/check-findings.ts';
 
-afterEach(() => vi.restoreAllMocks());
+beforeEach(() => {
+  // commands/build.ts reads SETU_SOURCE_MAPS from process.env directly, so a
+  // developer or CI shell that exports the documented production switch would
+  // otherwise flip every expectation in this file.
+  delete process.env['SETU_SOURCE_MAPS'];
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 it('V12-12 includes task entries and lists their outputs without writing', async () => {
   const h = harness({
@@ -142,7 +152,14 @@ function harness(seed: Record<string, string> = {}, meta: Metafile = { inputs: {
       mangleCache: undefined,
     }),
   );
-  const deps = { fs, cwd: '/app', log: log.sink, error: error.sink, bundle };
+  const deps = {
+    warnAboutAncestorManifest: () => {},
+    fs,
+    cwd: '/app',
+    log: log.sink,
+    error: error.sink,
+    bundle,
+  };
   return {
     fs,
     log,
@@ -210,7 +227,7 @@ it.each([
 it.each([false, true])(
   'refuses setu build in a fresh Bun scaffold (custom env file %s)',
   async (customEnvFile) => {
-    const flags = customEnvFile ? ['--env-file', 'local.env'] : [];
+    const flags = customEnvFile ? ['--dotenv', 'local.env'] : [];
     const fs = createFakeFs();
     const error = createRecorder();
     const deps = { fs, cwd: '/work', now: () => 0, log: () => {}, error: error.sink };
@@ -256,7 +273,9 @@ it('writes a bundle with the production options and removes old real dist first'
       platform: 'node',
       format: 'esm',
       target: 'node22',
+      // A map names files and lines; the source text stays out of dist/.
       sourcemap: true,
+      sourcesContent: false,
       outdir: 'dist',
       outbase: '.',
       logLevel: 'silent',
@@ -267,6 +286,68 @@ it('writes a bundle with the production options and removes old real dist first'
   expect(h.fs.read('/app/dist/main.js')).toBe('compiled');
   expect(h.log.text()).toContain('built dist/main.js');
   expect(h.log.text()).toContain('built dist/src/migrations/run.js');
+});
+
+it('writes no map with SETU_SOURCE_MAPS=off and removes stale ones inside the project', async () => {
+  const h = harness({
+    '/app/build/server/index.js': '',
+    '/app/build/server/index.js.map': '',
+    '/app/build/server/assets/page.js': '',
+    '/app/build/server/assets/deep/page.js.map': '',
+    '/app/dist/old.map': '',
+    '/outside/kept.map': '',
+  });
+  vi.stubEnv('SETU_SOURCE_MAPS', 'off');
+  expect(await h.run(), h.error.text()).toBe(0);
+  expect(h.bundle).toHaveBeenCalledWith(expect.objectContaining({ sourcemap: false }));
+  expect(h.bundle.mock.calls[0]?.[0]).not.toHaveProperty('sourcesContent');
+  expect(h.fs.has('/app/build/server/index.js')).toBe(true);
+  expect(h.fs.has('/app/build/server/index.js.map')).toBe(false);
+  expect(h.fs.has('/app/build/server/assets/deep/page.js.map')).toBe(false);
+  // Only maps go, and only inside the project.
+  expect(h.fs.has('/app/build/server/assets/page.js')).toBe(true);
+  expect(h.fs.has('/outside/kept.map')).toBe(true);
+  // No server build at all: the sweep has nothing to walk and says nothing.
+  const noServerBuild = harness();
+  expect(await noServerBuild.run(), noServerBuild.error.text()).toBe(0);
+});
+
+it('refuses a stale map reached through a link instead of removing outside it', async () => {
+  const h = harness({ '/app/build/server/escaped.map': '', '/outside/escaped.map': '' });
+  vi.stubEnv('SETU_SOURCE_MAPS', 'off');
+  h.fs.realPath = (path) =>
+    Promise.resolve(path === '/app/build/server/escaped.map' ? '/outside/escaped.map' : path);
+  const remove = vi.spyOn(h.fs, 'rm');
+  expect(await h.run()).toBe(1);
+  expect(h.error.text()).toContain('symbolic link');
+  expect(remove).not.toHaveBeenCalledWith('/app/build/server/escaped.map');
+  expect(h.fs.has('/outside/escaped.map')).toBe(true);
+});
+
+it('treats an empty SETU_SOURCE_MAPS like no value and keeps the maps', async () => {
+  const h = harness({ '/app/dist/old.js': '' });
+  vi.stubEnv('SETU_SOURCE_MAPS', '');
+  expect(await h.run(), h.error.text()).toBe(0);
+  expect(h.bundle).toHaveBeenCalledWith(
+    expect.objectContaining({ sourcemap: true, sourcesContent: false }),
+  );
+  expect(h.log.text()).toContain('built dist/main.js');
+});
+
+it('refuses an unknown SETU_SOURCE_MAPS value before building', async () => {
+  for (const value of ['on', 'false', 'OFF']) {
+    const h = harness({ '/app/dist/old.js': '' });
+    vi.stubEnv('SETU_SOURCE_MAPS', value);
+    const remove = vi.spyOn(h.fs, 'rm');
+    expect(await h.run()).toBe(2);
+    // The echoed value in the assertion, not any substring: 'on' occurs inside
+    // "only", so dropping the echo would pass for that row.
+    expect(h.error.text()).toContain(`SETU_SOURCE_MAPS accepts only 'off' (or no value)`);
+    expect(h.error.text()).toContain(`got '${value}'`);
+    expect(h.bundle).not.toHaveBeenCalled();
+    expect(h.fs.writes).toEqual([]);
+    expect(remove).not.toHaveBeenCalled();
+  }
 });
 
 it('gates error findings, but prints warnings and continues', async () => {
@@ -301,6 +382,79 @@ it('reports esbuild locations, plain failures and filesystem failures', async ()
   expect(h.error.text()).toContain('main.ts:3: Cannot resolve bad');
   h.bundle.mockRejectedValueOnce({ errors: [{ text: 'bad option' }] });
   expect(await h.run()).toBe(1);
+  // No location: the text alone, never a leading `:` or `::`.
+  expect(h.error.lines.at(-1)).toBe('bad option');
+  h.bundle.mockRejectedValueOnce({ errors: [{ text: 'no file', location: { line: 3 } }] });
+  expect(await h.run()).toBe(1);
+  expect(h.error.lines.at(-1)).toBe('no file');
+  h.bundle.mockRejectedValueOnce({
+    errors: [{ text: 'empty file', location: { file: '', line: 2 } }],
+  });
+  expect(await h.run()).toBe(1);
+  expect(h.error.lines.at(-1)).toBe('empty file');
+  h.bundle.mockRejectedValueOnce({
+    errors: [{ text: 'file only', location: { file: 'main.ts' } }],
+  });
+  expect(await h.run()).toBe(1);
+  expect(h.error.lines.at(-1)).toBe('main.ts: file only');
+  // A plugin throw carries the plugin's name and a location in esbuild's own
+  // lib/main.js, relative to `absWorkingDir`, which resolves inside the project
+  // when esbuild is installed there. The text is what the reader needs; the
+  // internal frame is not.
+  h.bundle.mockRejectedValueOnce({
+    errors: [
+      {
+        text: '/app/main.ts:1: worker task target is outside the project',
+        pluginName: 'setu-worker-tasks',
+        location: {
+          file: 'node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild/lib/main.js',
+          line: 1552,
+        },
+      },
+    ],
+  });
+  expect(await h.run()).toBe(1);
+  expect(h.error.lines.at(-1)).toBe('/app/main.ts:1: worker task target is outside the project');
+  // A plugin error is printed without a frame whatever its location.
+  h.bundle.mockRejectedValueOnce({
+    errors: [
+      {
+        text: 'plugin says no',
+        pluginName: 'setu-worker-tasks',
+        location: { file: 'main.ts', line: 4 },
+      },
+    ],
+  });
+  expect(await h.run()).toBe(1);
+  expect(h.error.lines.at(-1)).toBe('plugin says no');
+  // A parse error in a source outside the project keeps its location.
+  h.bundle.mockRejectedValueOnce({
+    errors: [
+      {
+        text: 'Unexpected "}"',
+        pluginName: '',
+        location: { file: '../libs/shared/src/x.ts', line: 1 },
+      },
+    ],
+  });
+  expect(await h.run()).toBe(1);
+  expect(h.error.lines.at(-1)).toBe('../libs/shared/src/x.ts:1: Unexpected "}"');
+  // An unknown option name has an EMPTY plugin name and an absolute location in
+  // that same esbuild file, which is still not the project's.
+  h.bundle.mockRejectedValueOnce({
+    errors: [
+      {
+        text: 'Invalid option in build() call: "unknownOption"',
+        pluginName: '',
+        location: {
+          file: '/home/dev/project/node_modules/.pnpm/esbuild@0.28.2/node_modules/esbuild/lib/main.js',
+          line: 540,
+        },
+      },
+    ],
+  });
+  expect(await h.run()).toBe(1);
+  expect(h.error.lines.at(-1)).toBe('Invalid option in build() call: "unknownOption"');
   h.bundle.mockRejectedValueOnce('plain failure');
   expect(await h.run()).toBe(1);
   expect(h.error.text()).toContain('plain failure');

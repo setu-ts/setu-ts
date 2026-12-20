@@ -11,6 +11,7 @@ import type {
   StoredAuditEntry,
 } from '../interfaces/index.ts';
 import { fromAuditRow, orderAndLimit, toAuditRow } from './audit-record.ts';
+import type { IOutboxWriteScope } from '@setu-ts/common';
 
 /**
  * Primary-key value the reachability probe selects on. Deliberately not a
@@ -47,14 +48,22 @@ export class DatabaseAuditStorage implements IAuditStorage {
     await this.client.insert(this.table, toAuditRow(entry));
   }
 
+  /** Appends the same serialized row through the caller's transaction. @since 0.14.0 */
+  async appendIn(scope: IOutboxWriteScope, entry: StoredAuditEntry): Promise<void> {
+    await scope.getRepository(this.table).create(toAuditRow(entry));
+  }
+
   /** Selects rows via `client.select`, filters, maps to frozen entries. */
   async query(criteria?: AuditQuery): Promise<StoredAuditEntry[]> {
+    // Present means filtered, exactly as `AuditQuery` says and the memory and
+    // file storages do: an empty string matches only an empty value, never
+    // every row.
     const where: Record<string, unknown> = {};
-    if (criteria?.action) where.action = criteria.action;
-    if (criteria?.resource) where.resource = criteria.resource;
-    if (criteria?.result) where.result = criteria.result;
-    if (criteria?.userId) where.user_id = criteria.userId;
-    if (criteria?.resourceId) where.resource_id = criteria.resourceId;
+    if (criteria?.action !== undefined) where.action = criteria.action;
+    if (criteria?.resource !== undefined) where.resource = criteria.resource;
+    if (criteria?.result !== undefined) where.result = criteria.result;
+    if (criteria?.userId !== undefined) where.user_id = criteria.userId;
+    if (criteria?.resourceId !== undefined) where.resource_id = criteria.resourceId;
 
     const rows = await this.client.select(
       this.table,

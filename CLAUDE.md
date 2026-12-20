@@ -13,14 +13,15 @@ appears in any published package's dependency graph (see AI_GUIDELINES §12.2).
 **Step 0 — be on the milestone's feature branch, in its own worktree, before you touch anything.**
 `develop` and `main` are both protected; never work on either and never commit to either directly
 (AI_GUIDELINES §15.3). `develop` is the integration branch every PR targets except release and
-hotfix PRs; `main` holds only the last release, is the repository's default branch (so
-`gh pr create` needs `--base develop`), and changes only through a release or hotfix PR (see
-"Branches" under Key conventions). A milestone gets exactly ONE feature branch —
-`feat/[milestone]-[description]` (e.g. `feat/m4-logger-plugin`) — and ALL work for that milestone
-lives on it: the initial implementation AND every follow-up fix, review change, or bug repair, right
-up until the branch is merged. Every new task — milestone or not — starts in a NEW git worktree at
-`.claude/worktrees/<name>`, never in the main checkout, which stays on `develop` (AI_GUIDELINES
-§15.4). Your FIRST action is:
+hotfix PRs; `main` holds only the last release and changes only through a release or hotfix PR (see
+"Branches" under Key conventions). The repository lives on GitHub (`origin` =
+`github.com/setu-ts/setu-ts`); GitLab (`gitlab` remote) is a mirror of `develop`, `main` and the
+release tags — see "Where the repository lives" under Key conventions. A milestone gets exactly ONE
+feature branch — `feat/[milestone]-[description]` (e.g. `feat/m4-logger-plugin`) — and ALL work for
+that milestone lives on it: the initial implementation AND every follow-up fix, review change, or
+bug repair, right up until the branch is merged. Every new task — milestone or not — starts in a NEW
+git worktree at `.claude/worktrees/<name>`, never in the main checkout, which stays on `develop`
+(AI_GUIDELINES §15.4). Your FIRST action is:
 
 ```bash
 git worktree list                    # does the branch already have a worktree?
@@ -854,8 +855,203 @@ here.
   `routeMiddlewareOf` for the `requirePolicy` scan; `pageRoutes` from the default loader and the dev
   entry; `setu add` wiring value-free and generated-seam full-stack arms itself) — complete (PR
   #599).
-- **Release `v0.13.0`** — cut 2026-11-17 (PR #600); 55 packages. From this release `plans/` and
-  `ROADMAP.md` stay off `main` and completed plans are deleted, not archived.
+- **Release `v0.13.0`** — cut 2026-11-17 (PR #600), with 55 packages. This was the first release to
+  remove `plans/` and `ROADMAP.md` from the tree merged into `main`.
+- **Milestone 142** (`packages/cli` — page actions in the module generator: `g module --page` writes
+  a loader, an action and a CSRF form with no `/api` controller, `--page --api` adds the controller,
+  and the service's trimming `parse` is the one input rule; widened 2026-11-20 to refusals in pages,
+  the template, `apps/full-stack`, `setu.W007` and `docs/pages.md`) — complete (PR #604).
+- **Milestone 143i** (`kernel` + `runtime` + `common` + `logger-plugin` — what the process says, and
+  what differs between runtimes: fatal-error, stop and drain log lines, `drainTimeoutMs`, `SIGHUP`,
+  GOAWAY at drain start, `StartCancelledError`, implicit `HEAD`, abort-time `defer`, refused-upgrade
+  and stream-failure parity; 13 V13 rows and the V13-110 logger half; ships in `0.14.0`) — complete
+  (PR #611).
+- **Milestone 143a** (`session-plugin` + `cache-plugin` + `http-security-plugin` + `openapi-plugin`
+  - `react-router-plugin` + `common` — sessions and shared caches: revocation markers and a commit
+    fence, `storeCommit`, per-visitor `Cache-Control`, `cacheMiddleware` credentialed rule, security
+    headers at 10 and CORS at 125, Swagger UI Try-it-out CSRF token; V13-111, V13-112, V13-135,
+    V13-136, V13-137, V13-20, V13-34, V13-60) — complete (PR #609).
+- **Milestone 143b** (`packages/cli` + `packages/create` + `telemetry-plugin` README — a first
+  command that fails: `--env-file` renamed `--dotenv`, valued flags refused when empty, the `new`
+  target checked, a project write lock, a Node 22.9.0 floor through `@setu-ts/cli/node-version`,
+  telemetry peers on every runtime, Pub/Sub emulator host in the dotenv, view CSS before tests, an
+  empty workspace's root test; V13-36, V13-140…V13-143, V13-145, V13-148, V13-154, V13-161, V13-166,
+  V13-168) — complete (PR #610).
+- **Milestone 143p** (`queue-plugin` + `messaging-plugin` + `realtime-backplane-plugin` + `common` —
+  queued work and frames that are lost or repeated: SQS claim renewal, dead-letter targets or a
+  start refusal, `publishJob`, unreadable retirement; `fanOut` subscriptions on every broker and the
+  backplane's refusal without them; Pub/Sub and Service Bus `consumerRetry`, Pub/Sub stream recovery
+  and per-key ordering; a routed RabbitMQ outbox; opt-in `maxFrameAgeMs`; 11 rows; ships in
+  `0.14.0`) — complete (PR #616).
+- **Milestone 143 Core follow-up — circuit breaker** (`common` + `sdk`, plus a one-line
+  `resilience-plugin` guard — V13-104's Core and SDK halves: the `CircuitBreakerPolicy` union with a
+  failure-rate arm, `createBreakerWindow` and `breakerPolicyRangeError` at
+  `@setu-ts/common/breaker-window`, the SDK breaker on them) — complete (PR #612).
+- **Milestone 143 Core follow-up** (`common` + `runtime` + `kernel` — DNS resolver with chosen name
+  servers and a whole-lookup bound, `resolveHost` failing with every lookup's error, and the drain
+  503's `x-setu-unprocessed` marker; Core halves of V13-246 and V13-23) — complete (PR #613).
+- **Milestone 143o** (`cloudflare-plugin` + `websocket-plugin` + `runtime` + `kernel` + `common` +
+  `static-plugin` — Workers rooms through per-connection Durable Object links, exhausted Workers
+  jobs dead-lettered, edge-cache credential rule and eviction, lock TTL, binding guards, broker
+  trace, `IRuntimeServices.waitUntil`; 12 V13 rows and six halves) — complete (PR #619).
+- **Milestone 143r** (`storage-plugin` + `secrets-plugin` + `mail-plugin` + `feature-flags-plugin`
+  - `notification-plugin` + `localization-plugin` + additive `common` — provider arms and their
+    options: every cloud arm bounded by `requestTimeoutMs`, outages as 503/504, one
+    `exists`/`delete` answer, GCS/Azure/B2/SES endpoints, the LaunchDarkly boot bound, worker-pool
+    calls cancelled by `WorkerRunOptions.signal`) — complete (PR #614).
+- **Milestone 143c** (`service-discovery-plugin` + `grpc-plugin` — calls between services that hang
+  or pile up: bounded cold reads and background refresh of warm names, one empty-answer grace rule,
+  stable Consul ids, DNS absence and health, server answers versus instance faults in gRPC call
+  outcomes, header-list and `ENHANCE_YOUR_CALM` caller faults, stream cancel aborting the handler;
+  V13-101, V13-24, V13-25, V13-102, V13-103, V13-247, V13-52; V13-104, V13-246's name-server half
+  and V13-23's client half follow the Core follow-ups) — complete (PR #618).
+- **Milestone 143q** (`database-plugin` — databases off PostgreSQL: MySQL conditional writes on
+  Prisma (Branch B, by connector) and Drizzle, NoSQL call bounds, readiness probes and transactional
+  conditional writes, the Bigtable emulator defaults, the Drizzle mysql2 `NO_BACKSLASH_ESCAPES`
+  refusal; 12 V13 rows plus V13-272) — complete (PR #617).
+- **Milestone 143m** (`messaging-plugin` + `queue-plugin` + `realtime-backplane-plugin` — broker and
+  queue bounds, health, errors and options: Service Bus publish bound and concurrency, SQS/SNS
+  request bounds and probe, RabbitMQ 503/504 sources, RPC 504/502, Pub/Sub dead-letter bound, outbox
+  catch-up, an injected Redis pair's bounded open; 15 V13 rows plus V13-279) — complete (PR #620).
+- **Milestone 143h** (`database-plugin` + `common` + `exceptions` + `audit-plugin` +
+  `agent-runs-plugin` + `vector-store-plugin` + `multi-tenancy-plugin` + `idempotency-plugin` —
+  database errors a client can act on, and store signals: eleven problem types under
+  `https://setu-ts.dev/errors`, FK/NOT NULL/value/lock-timeout classification, `TimeoutError` as
+  504, transaction-work and commit verdicts, audit inside the caller's transaction, pg-pool releases
+  as progress, strongly consistent DynamoDB pre-reads; 15 V13/V12 rows) — complete (PR #621).
+- **Milestone 143l** (`openapi-plugin`, `auth-plugin`, `react-router-plugin` and 4 more — pages,
+  sign-in options and the OpenAPI document: multipart upload documents, `formJson`, named documents
+  by prefix, Bearer challenges and `requireAuth({ strategies })`, per-host `resourceHosts` audience
+  checked before its cache, grant outages as 503, `PagePolicy.intent` read with the runtime's parser
+  and failing safe on list `Content-Type`s, the MCP route document; D1–D26) — complete (MR !3).
+- **Milestone 146** (`common` + `static-plugin` + `react-router-plugin` + `http-security-plugin` +
+  `openapi-plugin` + `graphql-plugin` + `cli` + `database-plugin` + `secrets-plugin` — cached public
+  files through one `sendStaticFile`, a nonce-based CSP with COOP/COEP/CORP and an enforced
+  full-stack policy, GraphiQL pinned with integrity hashes, and field-level encryption with blind
+  indexes and a `field-keyring` capability) — complete (MR !9).
+- **Move to GitLab, phase 1** (`CLAUDE.md` + `AI_GUIDELINES.md` + `scripts/changelog-prs.ts` — merge
+  requests on GitLab, the CodeRabbit CLI review before the push, the `ci:local` merge gate, and
+  `release:verify` reading GitLab merge commits and `!N`; `chore/` approved by the maintainer
+  2026-12-02) — complete (MR !1).
+- **Milestone 145** (`scheduler-plugin` + `common` + `decorator-plugin` + `apps/data-retention` —
+  IANA time zones for cron jobs with a stated daylight-saving rule, `timezone` renamed `timeZone`,
+  `CRON_PRESETS`, `@Delay`, a README led by decorators and `jobs`, and the data-retention example) —
+  complete (MR !5).
+- **Milestone 143d** (`packages/cli` — `adopt` and workspace output: adopted members that start and
+  read their transport module, the workspace name in Compose and image tags, per-member `deploy`
+  settings with a root `setu sync` and a drift refusal, gRPC at the root with an anchored CSRF
+  exemption, discovery for gRPC callers and SRV spreading over replicas, no emulator value in the
+  cluster, symlinked-member refusals, exit 130 on Ctrl-C; 16 V13/V12 rows) — complete (MR !10).
+- **Milestone 143t** (`auth-plugin` + `multi-tenancy-plugin` + `cache-plugin` + `database-plugin` +
+  `audit-plugin` — identity, tenancy and shared caches: a required `resolvePrincipal` re-reading the
+  user at each refresh with a 30-day family cap and the stored scopes/actor kept, length-prefixed
+  tenant cache keys, `cacheMiddleware` for GET/HEAD only, one TTL rule and JSON copies across the
+  memory and Redis stores, `transaction()` as the only finalizer, audit empty-string filters,
+  rate-limit keys per policy and window; 10 gap-hunt rows, security-audited) — complete (MR !12).
+- **Milestone 143g** (`packages/cli` — `setu check` and CLI-owned files: `setu.config.ts` read with
+  `@babel/parser`, CLI-owned files compared to what the CLI would write with marker-line ownership,
+  a deleted module index restored rather than dropped, `src/shared/` modules a page may import by
+  value, duplicate starter registrations and discarded plugin factories, unlisted route registrars
+  (W005), ASCII names, no project file read through a link; 10 V13/V12 rows, security-audited) —
+  complete (MR !14).
+- **Milestone 143u** (`sse-plugin` + `graphql-plugin` + `websocket-plugin` + `events-plugin` +
+  additive `common` — realtime and query protocols: SSE fields refused or split so no text adds a
+  field or event, a fragment-aware GraphQL depth limit with parse-time token and nesting bounds,
+  masked errors that show only GraphQL request errors, explicit codes and 4xx `HttpError`s, an
+  event-bus snapshot per publish, `requestContext` in `buildContext`, heartbeat replies kept out of
+  `onMessage`, and released subscriptions on every transport; 6 gap-hunt rows, security-audited) —
+  complete (MR !15).
+- **Milestone 143s** (`kernel` + `runtime` + `common` + `testing` + `decorator-plugin` +
+  `view-plugin` + `validation-plugin` + `openapi-plugin` + `starters` — process lifecycle and the
+  request pipeline: every stopping, shutdown and close hook runs with one snapshot per phase,
+  `stop()` resolving once the server has closed, in-process 500 for a stream that throws, applied
+  environment defaults, `IPluginContext.options` removed, `ctx.route`, binary and abortable
+  `inject`, `resolveViewEngine`, `validateAsync`, percent-encoded redirect targets; 19 rows,
+  security-audited) — complete (MR !16).
+- **Milestone 143v** (`queue-plugin` + `feature-flags-plugin` + `resilience-plugin` +
+  `secrets-plugin` + `cloudflare-plugin` + `common` + `logger-plugin` — background work, resilience
+  and provider arms: a bounded queue drain in `onStopping` that cancels an idle SQS long poll, the
+  LaunchDarkly user key and tenant kind no attribute can replace with a whole-context snapshot key,
+  an awaited flag guard limited to 400–599, refused out-of-range resilience timeouts and bulkheads,
+  a monotonic default secrets clock, the KV TTL rule, and redaction of the form the serializer
+  writes; 9 gap-hunt rows, security-audited) — complete (MR !17).
+- **Milestone 143e** (`packages/cli` — `add` wiring that is incomplete: complete registrations
+  written, transports merged into an existing call, starter options on full-stack, re-runs that
+  write nothing, Workers refusals and written auth/telemetry/websocket, a `postgres` Compose
+  service, `process.env` on every runtime with a Deno 2.8 floor, project refusals exiting 1, and
+  four `scaffold-runs` e2e shards; 23 V13/V12 rows) — complete (MR !19).
+- **Milestone 147** (`auth-plugin` + `session-plugin` + `secrets-plugin` + additive `common` —
+  account flows and signed tokens: an `ISignedValues` service with per-purpose keys, signed route
+  links bound to method, tenant and origin behind `requireSignedUrl()`, single-use password reset
+  and email verification through `IAccountFlows`, refresh families revoked on a session-stamp
+  change, opt-in remember-me, and a read-only AES-256-GCM credentials file; IP lists left to the
+  edge, security-audited) — complete (MR !21).
+- **Milestone 148** (`database-plugin` + `audit-plugin` + `cache-plugin` + `multi-tenancy-plugin` +
+  `auth-plugin` + additive `common` — transactions, audit, caching and tenancy: nested transactions
+  with a rollback-only join and repository save hooks, automatic and tamper-evident audit of data
+  changes and authentication events, stale-while-revalidate and a custom cache store, schema and
+  database tenant isolation under a bounded per-tenant pool; security-audited) — complete (MR !23).
+- **Milestone 143f** (`packages/cli` — `generate` output that is wrong or unwired: `--fields` on
+  `g module`, `g job` and `g event-handler`, full-stack `/api` routes behind sign-in through
+  `requireSignedIn`, `anonymousSession`, generated tests through `test/support/app.ts`, `setu.E020`
+  read with `@babel/parser`, dry runs that match the real run, rollback and 143/129 on SIGTERM and
+  SIGHUP with a per-command interrupt claim, and `add queue` listing existing jobs; 15 V13/V12 rows)
+  — complete (MR !25).
+- **Milestone 149** (`queue-plugin`, `messaging-plugin`, `worker-pool-plugin`,
+  `notification-plugin`, `storage-plugin`, `mail-plugin`, `common` and 7 more — background work and
+  app services: job timeouts, progress, results, priorities and rate limits; delayed publish and
+  batch consumption; worker transfer lists; a notification inbox; signed and streamed uploads; mail
+  interceptors and lifecycle events; security-audited) — complete (MR !26).
+- **Milestone 143k** (`packages/cli` + `packages/sdk` + `packages/telemetry-plugin` — prompts,
+  devtool, briefs, client and build: `setu add` asks open choices with a dry-run preflight and one
+  cancellation line, `setu adopt` refuses what it cannot inspect and moves by rename at any size,
+  generated clients type responses by media type with `idempotencyHeader`, multipart form bodies and
+  JSON parts, a realtime client that keeps binary frames in order, and `_OTHER` for unknown HTTP
+  methods; 15 V13/V12 rows, security-audited) — complete (MR !28).
+- **Decorator ergonomics** (`decorator-plugin` + `database-plugin` + `cache-plugin` + `testing` +
+  `common` — transaction and cache decorators, write stamps, test fakes) — complete (MR !30).
+- **Milestone 143j** (`packages/cli` + `apps/*` + docs — the full-stack and Workers templates: a
+  logged, bounded SSR render with `streamTimeout`, source maps without source text behind one
+  `SETU_SOURCE_MAPS` switch, a CSRF getter, a 10 s drain, Deno `no-legacy-abort` and a locked CLI
+  pin, project-named Workers queues, service-binding guidance and the 2026-10-23 compatibility date;
+  7 V13/V12 rows plus the template half of M143a, M143i, M143o and M143q) — complete (MR !32).
+- **Swagger UI idempotency key** (`packages/openapi-plugin` — Swagger UI supplies the idempotency
+  key: Execute with an empty required box marked `x-setu-idempotency-key` sends a fresh UUID v4 from
+  `crypto.getRandomValues` and empties the box again, a typed key is sent unchanged, and a declared
+  key header stays unmarked as on develop) — complete (MR !35).
+- **Milestone 144** (`packages/cli` + `website/` + docs — agent guidance: a repair section per
+  `setu check` id in `skills/setu-check/SKILL.md` with a generated catalog, `Docs:`/`Repair:`
+  pointer lines in check, build and sync, `setu check --json`, wrong/right corrections in the brief,
+  and `llms.txt`/`llms-full.txt` on the website) — complete (MR !36).
+- **Milestone 150** (`kernel` + `decorator-plugin` + `openapi-plugin` + `websocket-plugin` +
+  `grpc-plugin` + `resilience-plugin` + `metrics-plugin` + `telemetry-plugin` + `sdk` + additive
+  `common` — HTTP, protocols and observability: response schemas enforced on JSON replies, `Accept`
+  negotiation with 406, gateway handlers split by event name with acknowledgements, gRPC client
+  interceptors, jittered retry defaults, OpenMetrics and OTLP metric export with exemplars,
+  parent-based sampling, W3C baggage and database spans; security-audited) — complete (MR !37).
+- **Move back to GitHub** (`CLAUDE.md` + `AI_GUIDELINES.md` + `AGENTS.md` + docs +
+  `scripts/changelog-prs.ts` + `.github/workflows/mirror.yml` — pull requests on GitHub again, PRs
+  into `develop` squash-merged and read by `release:verify` from their `(#N)` subject, GitHub CI as
+  the merge gate, CodeRabbit still through its CLI, and GitLab a mirror of `develop`, `main` and the
+  release tags; `chore/` approved by the maintainer 2026-12-17) — complete (PR #627).
+- **Milestone 143n** (docs + READMEs + agent cards + `PUBLIC_API.md` + the website + `cli` text —
+  documentation: the 30 V13/V12 rows, the CLI guide split into `docs/cli-*.md` pages with a trimmed
+  CLI README, the database, messaging and auth READMEs split into guide pages, README sections
+  ordered under a `check:docs` rule, a reworked `deployment.md` and a docs contents column on wide
+  screens) — complete (PR #626).
+- **Milestone 143** (the `v0.13.0` smoke closeout, 294 rows in twenty-two letters, M143a–M143v) —
+  complete with M143n.
+- **Milestone 151** (`runtime` + `common` + `apps/webhooks` — outbound requests to user-supplied
+  URLs and webhooks: `IRuntimeServices.createGuardedFetch` refusing private and mixed addresses,
+  credentials, redirects and oversized requests or responses within one time bound, and a Standard
+  Webhooks example with outbox delivery, signature checks and secret rotation; security-audited) —
+  complete (PR #628).
+- **Resilience policies for per-request arguments** (`common` + `resilience-plugin` —
+  `IResilienceService.policy(options)` returns an `IResiliencePolicy` whose `execute(fn, signal?)`
+  runs calls with per-request arguments through one shared breaker, bulkhead and retry policy, and
+  `wrap` runs through the same chain; on a `fix/` branch) — complete (PR #631).
+- **Release `v0.14.0`** — cut 2026-12-20 (PR #636); 55 packages. From this release each cut deletes
+  `plans/archive/`, `plans/evidence/` and `plans/reviews/` for good.
 - **Next milestone** — not yet chosen.
 
 ## Verification (run before declaring any work done)
@@ -878,6 +1074,23 @@ For the edit loop, `pnpm test:coverage <members…>` measures those members and 
 target. Each member owns its source coverage, so a targeted failure is authoritative. A milestone
 hands back the complete Node, Deno-lane, and root coverage reports.
 
+**Running suites — the rules every session forgets.**
+
+- **Never run the CLI member unsharded.** `pnpm test:coverage packages/cli` (or a `pnpm test` that
+  includes `cli`) runs it in one process: 40+ minutes, with timeouts and wrong-directory failures
+  under load that read as regressions. Run it as `pnpm run ci:local --shard cli` (four shards plus
+  the merged coverage). For the other members, `pnpm test:coverage <members…>` is fine.
+- **Fix rounds run only the shards they touch** (`--shard cli`, `--shard packages`,
+  `--shard tooling`, …), not the whole `ci:local`; a single test file runs as
+  `SETU_TEST_MEMBER=<member path> pnpm exec vitest run <file>`, where the member path is the
+  workspace folder (`packages/cli`, `packages/starters/rest-starter`) or `tooling` for root tests.
+- **One suite at a time, machine-wide.** The CLI e2e suites bind real ports, so two suites at once
+  (two worktrees included) fail in each other's named tests. On a machine that has
+  `setu-suite-queue`, start every run through it (`setu-suite-queue timeout <s> <command>`); it
+  queues runs from every session in order.
+- **Run once, keep the log.** Redirect a run's output to a file and read the file; do not re-run a
+  passed suite to see its output again.
+
 **A milestone that changes what `packages/cli` GENERATES ALSO boots a scaffolded project — the gates
 above type-check generated output and stop there.** M63 repaired four defects that every one of the
 four gates, both publish gates, and the per-file coverage bar passed over, and three of them are
@@ -885,13 +1098,19 @@ invisible to a type-checker by construction: a scaffolded project could not `den
 (no `minimumDependencyAge`, and `setu new` pins the CLI's own just-published version); a stock
 `--template rest` project answered **500 on `/health`** because its generated `start` task never
 requested `--allow-sys`; and a fresh scaffold failed `deno fmt --check` on 62 of 74 files the CLI
-itself had just written. `packages/cli/test/e2e/scaffold-runs-e2e.test.ts` is the gate — it formats,
-lints, installs, type-checks and BOOTS each template, then requests the endpoints the project
-advertises. Its boot deliberately does not use `-A`: a permission the generated task forgot to ask
-for is unobservable under a blanket grant.
+itself had just written. The `packages/cli/test/e2e/scaffold-runs*-e2e.test.ts` files (four parts of
+one gate, sharing `scaffold-runs-cases.ts`) are the gate — they format, lint, install, type-check
+and BOOT each template, then request the endpoints the project advertises. Their boot deliberately
+does not use `-A`: a permission the generated task forgot to ask for is unobservable under a blanket
+grant.
 
-**A milestone that adds or changes a package ALSO runs the two publish gates — the four above cannot
-see a publish-blocking defect.**
+**A milestone that adds or changes a package ALSO runs the publish gates — the four above cannot see
+a publish-blocking defect.** `release:publish --dry-run` runs for every change to a package;
+`release:verify` runs locally only when a package is added or removed or a package manifest
+(`package.json`) changes (CI's publish dry-run job runs it on every PR anyway), and always on a
+release branch against its new version (maintainer decision 2026-12-06: on a feature branch the
+packages still carry the last release's version, so its version, CHANGELOG-section and
+merged-request checks only re-confirm that release, and it never tests what the code does).
 
 ```bash
 pnpm run release:publish --dry-run  # pack, packed-manifest rules, npm lookup and publish dry run
@@ -1095,12 +1314,14 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   somewhere other than its declaration and assignment; (3) diff each spec-named output (RFC 7807,
   compatibility, OpenAPI) field-by-field against its PUBLIC_API.md example; (4) if a behavior has
   two entry points, confirm one test drives BOTH under a non-default configuration.
-- **Run the two publish gates on the committed tree.** `pnpm run release:publish --dry-run` and
-  `pnpm run release:verify <version>` — see the Verification section for the three M51 defects that
-  every other gate passed over. A milestone whose package cannot publish is not done, and CI's
-  `npm publish dry-run` job will say so on the PR after you have handed it back.
+- **Run the publish gates on the committed tree.** `pnpm run release:publish --dry-run`, and
+  `pnpm run release:verify <version>` when a package is added or removed or a `package.json` changes
+  — see the Verification section for the three M51 defects that every other gate passed over. A
+  milestone whose package cannot publish is not done, and the merge gate (Key conventions) refuses a
+  PR without the publish gates it requires passing.
 - **Report the evidence.** When handing back, paste the ANSI-stripped per-file coverage table, the
-  grep result, and the exit status of both publish gates. "Done" without that evidence is not done.
+  grep result, and the exit status of each publish gate that ran. "Done" without that evidence is
+  not done.
 - **Flip the milestone's status IN the milestone PR, before it merges.** A completed milestone is
   not done until its ROADMAP.md "Progress Tracking" row is `✅` AND the CLAUDE.md "Current status"
   section reflects it (mark the finished milestone complete with its PR number and point "Next
@@ -1116,24 +1337,29 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   `git add` it. M10 shipped four `plans/milestone-10-*.md` files into the tree (main plan + three
   fix/continuation prompts) because scratch was committed — do not repeat this. Before every commit
   run `git status --short` and `git diff --cached --name-only`; if a transient plan/prompt file is
-  staged, `git rm --cached` (or delete) it. **A completed milestone's plan is DELETED** — `git rm`
-  it in the same PR that flips the status, so `plans/` holds only `TEMPLATE.md` and the plans being
-  built. There is no `plans/archive/` (maintainer decision, 2026-11-17): a shipped plan is a copy of
-  what the code, tests, ROADMAP and CHANGELOG already say, and
-  `git log --diff-filter=D --name-only -- plans/` recovers it.
+  staged, `git rm --cached` (or delete) it. **A completed milestone's plan is ARCHIVED** — `git mv`
+  it to `plans/archive/` in the same PR that flips the status, so the `plans/` root holds only
+  `TEMPLATE.md` and the plans being built. Each release clears `plans/archive/`, `plans/evidence/`
+  and `plans/reviews/`. Completed plans remain available in Git history after the release.
 - **No plan file and no `ROADMAP.md` ever reach `main`.** Both are working documents of `develop`.
-  The release branch removes them as its last commit, a CI job fails any pull request into `main`
-  whose tree still holds them, and the back-merge restores them on `develop`. `docs/releasing.md`
-  ("Keep plans and the roadmap off `main`") has the commands. So no file outside `plans/` and
-  `ROADMAP.md` may link into either — not even to the `develop` copy on GitHub, which `check:docs`
-  resolves locally. Name them in text.
+  The release branch removes them as its last commit, a release PR into `main` must show
+  `git ls-tree -r --name-only HEAD -- plans ROADMAP.md` printing nothing on its head, and the
+  back-merge restores only `ROADMAP.md`, `plans/TEMPLATE.md` and any in-flight plans at the `plans/`
+  root on `develop`. `docs/releasing.md` ("Keep plans and the roadmap off `main`") has the commands.
+  So no file outside `plans/` and `ROADMAP.md` may link into either — not even to the `develop` copy
+  on GitHub, which `check:docs` resolves locally. Name them in text.
 
 ## Key conventions
 
-- Plans: one committed plan per milestone (`plans/milestone-<N>-<desc>.md`), deleted on completion
-  in the milestone's own PR; plans and `ROADMAP.md` live on `develop` only, never on `main`. All
-  other prompts/notes are scratchpad only and never committed (see the plan-cleanup rule in "Before
-  reporting a task done").
+- Plans: one committed plan per milestone (`plans/milestone-<N>-<desc>.md`), archived to
+  `plans/archive/` on completion in the milestone's own PR; plans and `ROADMAP.md` live on `develop`
+  only, never on `main`, and each release clears `plans/archive/`, `plans/evidence/` and
+  `plans/reviews/` for good. All other prompts/notes are scratchpad only and never committed (see
+  the plan-cleanup rule in "Before reporting a task done").
+- `CHANGELOG.md` is one line per change; `docs/upgrading.md` is one short step per change a reader
+  must act on. The reasoning, review findings and row ids go in the PR description.
+  `docs/releasing.md` ("Writing the CHANGELOG and the upgrade guide") has the shape, and
+  `check:docs` refuses an entry or a step over its length.
 - Package tests use `describe`, `it`, hooks, and `expect` from `vitest` in
   `test/{unit,integration,e2e}/` and run on Node 24. Root `test/` also imports `vitest` and runs in
   the `tooling` member. Deno-only proofs use the same Vitest-shaped files through the Deno-lane
@@ -1142,6 +1368,15 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
 - No plugin imports another plugin — communicate via `ctx.services.get<T>(CAPABILITIES.X)`.
 - Heavy deps (Prisma, Redis clients, …) are never hard dependencies: injected via options or lazy
   bare-package imports (AI_GUIDELINES §12.2).
+- **Where the repository lives.** Development happens on GitHub: `origin` is
+  `git@github.com:setu-ts/setu-ts.git`, and changes merge through pull requests, referenced as `#N`.
+  From 2026-12-02 to 2026-12-17 the repository lived on GitLab (`dkpaul911/setu-ts`) while GitHub
+  had the `setu-ts` organisation flagged; the merge requests of that period are referenced as `!N`
+  (`!1`–`!38`), stay readable on GitLab, and keep their `!N` references in CHANGELOG.md and above.
+  GitLab is now a mirror, kept as the `gitlab` remote: `.github/workflows/mirror.yml` pushes each
+  push to `develop` and `main` and each `v*` tag to it with a deploy key, and nothing else (feature
+  branches are not mirrored). Never push to the `gitlab` remote by hand, and open no merge request
+  there.
 - **Two long-lived branches; PRs target `develop` except release and hotfix PRs, which target
   `main`.** `develop` is where milestones, fixes and docs integrate. `main` is the repository's
   DEFAULT branch, so a `gh pr create` without `--base` targets it — always pass `--base develop` (or
@@ -1149,13 +1384,27 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   release PR merges, and each merge to `main` redeploys the public website (Cloudflare Workers
   Builds watches `main`). Both are protected by rulesets ("protect develop", "protect main"), which
   name each branch explicitly — never point one at `~DEFAULT_BRANCH`, since that silently moves
-  protection when the default changes. The release flow is `docs/releasing.md`'s: cut
-  `release/vX.Y.Z` from `develop`, PR it into `main` with a MERGE COMMIT (the `main` ruleset refuses
-  squash and rebase, because either rewrites the history `develop` must share), tag that merge
-  commit, then open a back-merge PR `main` → `develop`, also as a merge commit, so the release's
-  version-bump commits reach `develop`. A defect in a PUBLISHED release that cannot wait for the
-  next one goes on `hotfix/[issue]-[description]` cut from `main`, PRs into `main`, ships as a patch
-  release, and back-merges the same way.
+  protection when the default changes. A PR into `develop` (feature, fix, docs, chore) is
+  SQUASH-merged, so it lands as one commit whose subject GitHub writes as `<PR title> (#N)`; the
+  branch keeps its full history on the PR. The squash commit message is the PR title in
+  conventional-commit form, at most 100 words, with no attribution lines (maintainer decisions
+  2026-12-03 and 2026-12-17):
+  `gh pr merge <N> --squash --match-head-commit <full sha> --subject "<title> (#<N>)" --body ""`,
+  where `--match-head-commit` refuses the merge if the head moved after the evidence. Merge with
+  that command, which pins the head; the web UI button squashes with the same title and an empty
+  body (the repository's squash defaults are the PR title and a blank message, set 2026-12-17) but
+  pins nothing. A milestone PR's title is a `feat` title ending with its milestone in parentheses,
+  `feat: … (M151)`, because a squash commit names no branch and `release:verify` reads the milestone
+  only from a `feat` title (a milestone built on a `fix/` branch, like M113h, needs an entry naming
+  its PR `#N` when it changes a published `src/`). A release PR into `main`, a hotfix, and every
+  back-merge `main` → `develop` merge with a MERGE COMMIT and are NEVER squashed (the `main` ruleset
+  refuses squash and rebase; rebase merges are off for the repository and refused by the `develop`
+  ruleset too, since 2026-12-18), because squashing them rewrites the history `develop` and `main`
+  must share. The release flow is `docs/releasing.md`'s: cut `release/vX.Y.Z` from `develop`, PR it
+  into `main` with a merge commit, tag that merge commit, then open a back-merge PR `main` →
+  `develop`, also as a merge commit, so the release's version-bump commits reach `develop`. A defect
+  in a PUBLISHED release that cannot wait for the next one goes on `hotfix/[issue]-[description]`
+  cut from `main`, PRs into `main`, ships as a patch release, and back-merges the same way.
 - **Every new task starts in a new worktree** —
   `git worktree add -b <branch> .claude/worktrees/<name> origin/develop` (`origin/main` for a
   hotfix), then work only inside it. The main checkout stays on `develop` and is never edited; a
@@ -1174,48 +1423,81 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   a defect in merged code, nor documentation-only work (for example, CI/release reproducibility
   across several packages). Record that approval and the scope in the PR; do not silently invent a
   `chore/…` branch type. A doc edit that belongs to a milestone still ships on that milestone's own
-  `feat/…` branch — the status flip, the PUBLIC_API correction, and the plan deletion are part of
+  `feat/…` branch — the status flip, the PUBLIC_API correction, and the plan archiving are part of
   the milestone, not separate work. Commits: conventional format (`feat(scope): subject`); **no
   commit message may exceed 100 words** in total (AI_GUIDELINES §15.1) — the plan, the PR body, and
   the code comments are where the long reasoning goes; no direct commits to `develop` or `main`.
-- **Pushing and opening the PR are yours to do — but only when asked.** Remote credentials ARE
-  available (`gh auth status` reports a logged-in account; SSH for git operations), so `git push`
-  and `gh pr create` work. This bullet previously said the opposite — that no credentials existed
-  and any attempt would fail and waste time — which was stale: PRs #123 and #124 were pushed and
-  opened this way. Do not push or open a PR unprompted, though: finish the milestone, report the
-  evidence, and wait for the human to ask. Publishing a branch is outward-facing and their call to
-  time.
-- **A new non-`docs/…` PR requests its CodeRabbit review with a comment, once its head is final** —
-  `gh pr comment <pr> --body '@coderabbitai review'`, posted AFTER the PR-number commit below has
-  been pushed, never before it. CodeRabbit aborts a review whose head commit moves while it runs
-  ("⚠️ Action not completed — Head commit changed.") and does not retry, which is how
-  setu-ts/setu-ts#440 lost its first review; if a push lands mid-review, trigger it again.
-  `.coderabbit.yaml` sets `auto_review.enabled: false` with no `labels` or `description_keyword`, so
-  CodeRabbit never reviews on its own. Applies to `feat/…`, `fix/…`, `hotfix/…`, `release/…` and
-  `chore/…` PRs; **`docs/…` PRs are excluded** (the review is for code) and so is a `main` →
-  `develop` back-merge (already-reviewed commits). Automatic review was dropped when `main` became
-  the default branch: it covers the default branch plus `base_branches`, so it would have to be
-  re-scoped to `develop` and would then fire on `docs/…` PRs too — nothing in CodeRabbit's config
-  excludes by HEAD branch. **The failure is silent**: `review_status: false` suppresses the "review
-  skipped" notice, so a PR nobody asked to review looks exactly like one whose review has not
-  arrived — check the comment was posted. A re-review after pushing fixes is another
-  `@coderabbitai review`. Also attach the `maintainer-review` label to every such PR
-  (`gh pr edit <pr> --add-label maintainer-review`) — the maintainer keeps it as the marker of a PR
-  awaiting their review, though it no longer triggers CodeRabbit; the comment does. The repo file
-  overrides the CodeRabbit dashboard, so the web toggle changes nothing. Fork PRs are proposals and
-  are not reviewed (CONTRIBUTING.md). AI_GUIDELINES §16.7 is canonical.
-- **Automated review comments get one reply per thread, never a bundled summary.** CodeRabbit and
-  the code-quality bot anchor findings to lines; answer in the thread
+- **Pushing and opening the PR are yours to do — but only when asked.** `gh auth status` reports a
+  logged-in account and git uses SSH, so `git push` and `gh pr create` work. Do not push or open a
+  PR unprompted: finish the work, report the evidence, and wait for the human to ask. Publishing a
+  branch is outward-facing and their call to time. When asked, in this order:
+  1. Before the first push, the branch's review passes and the CodeRabbit CLI run are done on the
+     committed head (next bullet), every finding answered, and `pnpm run ci:local` (or the shards
+     the change touches) has passed.
+  2. Push to `origin` (GitHub) — never to the `gitlab` mirror: `git push -u origin <branch>`.
+  3. Open the PR with its description from a file:
+     `gh pr create --base develop --head <branch> --title "<title>" --body-file <file>`
+     (`--base main` for a release or hotfix). Add no label and post no `@coderabbitai review`
+     comment: CodeRabbit does not review PRs, and the `maintainer-review` label was deleted on
+     2026-12-17.
+  4. Record the PR number (the "Record the PR number" bullet below): the one second push.
+  5. Watch the PR's CI. A failure, or review feedback, is fixed as local commits, reviewed again,
+     and pushed once per round.
+
+  **Every push stays batched: one push per review round.** Each push to a PR runs the full CI
+  matrix, and GitHub flagged the organisation as spammy on 2026-11-29 after 48 workflow runs in one
+  day.
+
+- **CodeRabbit reviews before the push, through its CLI — never on the PR.** `.coderabbit.yaml`
+  keeps `auto_review.enabled: false`, and no `@coderabbitai review` is requested. Instead, once the
+  branch's own review passes are done, CodeRabbit's CLI reviews the committed head:
+  `coderabbit review --agent --committed --base-commit "$(git merge-base HEAD origin/develop)"`, run
+  from the workspace root. On the maintainer's machine the private review system wraps that command
+  and keeps a ledger (`cr_cli.ts run`, setu-review); without it, list each finding and its answer in
+  the PR description. Every finding is answered — fixed with its commit, refuted or declined with
+  the evidence, or deferred with the owning milestone — instead of in a thread. Verify before
+  agreeing: several findings have been right about the defect and wrong about the mechanism. A
+  finding against a plan the PR archives is declined, and any implementation half of it is fixed.
+  Run it again on each new head until it is clean: the last run raised nothing new, nothing is still
+  open, and nothing marked fixed was raised again (the wrapper prints "clean"; without it, compare
+  the run with the findings already answered). The CLI gives no merge-risk rating; that clean run is
+  the stop condition. **A run that returns no findings at all, on the whole diff or on one `--dir`
+  area, ends CodeRabbit on the branch** (maintainer, 2026-12-03): no later CLI run on it, for any
+  commit or area, so a clean area run leaves the remaining areas without a CLI review; later
+  commits, fix rounds and merges of `develop` get the code-review and docs-claims passes only, and
+  that 0-finding run is the branch's CodeRabbit record (the wrapper refuses a further `run`).
+  Applies to `feat/…`, `fix/…`, `hotfix/…`, `release/…` and `chore/…` branches; a `docs/…` branch
+  gets NO CodeRabbit review — the docs-claims pass is its review, and it is required (maintainer,
+  2026-12-03); a `main` → `develop` back-merge is excluded too (already-reviewed commits).
+  AI_GUIDELINES §16.7 is canonical; the CLI allows 3 reviews an hour and 100–300 files a review
+  (split a large diff with `--dir`; files at the repository root need §16.7 item 4).
+- **Automated review comments get one reply per thread, never a bundled summary.** The code-quality
+  bot anchors findings to lines; answer in the thread
   (`gh api repos/<owner>/<repo>/pulls/<pr>/comments/<id>/replies -f body='…'`), stating fixed (with
-  the commit), refuted (with the evidence), or deferred (with the owning milestone). Verify before
-  agreeing — several such findings have been correct about the defect and wrong about the mechanism,
-  and one was wholly refuted. A plan in `plans/` belongs to a milestone under construction and is
-  corrected normally; a finding against a plan the PR deletes is declined, and any implementation
-  half of it is fixed. AI_GUIDELINES §16.5 is canonical and binds every agent (Claude,
-  ChatGPT/Codex, Roo).
-- **Record the PR number in the same PR.** The CLAUDE.md "Current status" entry needs the number,
-  which does not exist until the PR does, so the order is: commit the status entry as "complete (PR
-  pending)" → push → `gh pr create` → edit the entry to the real number → commit and push again →
-  only then post `@coderabbitai review` (see above). That second commit lands on the same branch
-  before merge, so the merged history never carries "PR pending". Same for the ROADMAP row and the
-  plan deletion — all of it ships in the milestone's own PR (see "Before reporting a task done").
+  the commit), refuted (with the evidence), or deferred (with the owning milestone). AI_GUIDELINES
+  §16.5 is canonical and binds every agent.
+- **The merge gate.** A PR merges only when, on its exact head commit:
+  - **every GitHub CI job is green** — not only the checks the rulesets require: `ci.yml` (the Node
+    shards and merged CLI coverage, the Deno lane, boundary compatibility, the Node build, browser,
+    Docker/Kubernetes, the publish dry run with `release:verify` and `check:versions`, the
+    dependency audit, and the `main` branch tree; `deno-view-plugin-resolution` installs the
+    published view plugin from npm, so it checks a release rather than the branch: the one job a PR
+    may merge with red, once the failure is reported and shown not to come from the PR), plus
+    `website.yml` and `compat.yml` where their paths changed. Run `pnpm run ci:local` (or the shards
+    the change touches) before the push, so the push is not the first run;
+  - and its description carries what CI cannot run: the clean CodeRabbit CLI run with its findings
+    table (`cr_cli.ts summary`, or the same table written by hand without the wrapper) — on the
+    head, or on the earlier commit whose run returned no findings, which ends CodeRabbit on the
+    branch; the code-review and docs-claims passes; and the security audit record where the plan
+    requires one or the diff crosses a trust boundary (see "Verification"). A `docs/…` branch drops
+    the CodeRabbit CLI run and the code review, both replaced by the docs-claims pass on its head; a
+    `main` → `develop` back-merge drops the CodeRabbit CLI run (its commits were reviewed).
+- **Record the PR number in the same PR.** The CLAUDE.md "Current status" entry and the CHANGELOG
+  entry need the number, which does not exist until the PR does, so the order is: commit the status
+  entry as "complete (PR pending)" → push → `gh pr create` → edit the entry to the real `#N` →
+  commit and push again. That second push is the one exception to one-push-per-round, and the merged
+  history never carries "PR pending". Same for the plan archiving — all of it ships in the
+  milestone's own PR (see "Before reporting a task done"). A non-milestone entry in `CHANGELOG.md`
+  names its PR as `#N`; `release:verify` reads the `(#N)` of a squash commit, the merge commits of
+  release and back-merge PRs, and the GitLab merge commits of 2026-12-02 to 2026-12-17, and checks
+  for it.

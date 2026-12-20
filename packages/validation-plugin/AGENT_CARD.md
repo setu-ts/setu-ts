@@ -1,8 +1,7 @@
 # @setu-ts/validation-plugin — validate and read parsed requests
 
-**Add it:** `setu add validation` adds this package and `zod`; register `ValidationPlugin()` in
-`setu.config.ts` (the REST scaffold uses `errorFormat: "rfc9457"`). It provides
-`CAPABILITIES.VALIDATION` (`IValidationService`).
+**Add it:** `setu add validation` adds the plugin and `zod`. Register `ValidationPlugin()` for
+`CAPABILITIES.VALIDATION` and `CAPABILITIES.RESPONSE_SCHEMA`. REST defaults to RFC 9457.
 
 ## Validate a JSON body
 
@@ -38,12 +37,15 @@ export function registerSearchRoutes(router: IRouterApi): void {
 
 ## Behaviour the types do not show
 
-- Helpers resolve the configured validation service from `ctx.services`, so they use its error
-  format and unknown-property policy.
-- `body.value(ctx)` returns parsed output, including transformations and defaults. It throws
-  TypeError if that validator never ran successfully or a later validator overwrote its target.
-- Invalid input answers `400` before the handler runs. Body validation requires a JSON media type by
-  default; unsupported or missing content types answer `415`, malformed JSON answers `400`.
+- Parseable response schemas shape JSON. Stripping requires top-level object support; nested
+  schemas, unions and transforms keep their own rules.
+- Helpers use the service's error format and unknown-property policy via `ctx.services`.
+- `body.value(ctx)` reads parsed output with transforms and defaults. It throws TypeError if
+  validation did not succeed or another validator overwrote the target.
+- Invalid input returns 400 before the handler. By default, missing or unsupported body media types
+  return 415; malformed JSON returns 400.
+- Async Zod rules run on routes (the middleware calls `validateAsync`); the service's synchronous
+  check throws TypeError for one.
 - `errorFormat` defaults to `"default"`; `"rfc9457"` serves `application/problem+json`.
 - `whitelist` uses the schema strip method; `forbidNonWhitelisted` uses its strict method and takes
   precedence. Schemas without the respective methods are unchanged.
@@ -51,7 +53,7 @@ export function registerSearchRoutes(router: IRouterApi): void {
 ## Other options
 
 - `validateBody(schema, { forms: true })` also accepts URL-encoded and multipart forms.
-- `formFile` from `@setu-ts/validation-plugin/zod` validates a file field.
-- `validateParams`, `validateHeaders` and `validateCookies` validate the other request targets.
+- From `@setu-ts/validation-plugin/zod`, use `formFile` for files and `formJson` for JSON parts.
+- Other targets: `validateParams`, `validateHeaders`, `validateCookies`.
 - `errorFormat` also accepts `"nestjs"` or a custom formatter; `ValidatedOutput` names inferred
   output.

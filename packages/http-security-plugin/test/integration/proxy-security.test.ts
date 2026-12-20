@@ -330,6 +330,39 @@ describe('proxy security through a kernel application', () => {
       await app.stop();
     }
   });
+  // M147: an IPv6 CIDR in trustedProxies matches its range, so a proxy inside
+  // the range vouches for the client it forwarded, and one outside it does not.
+  it('trusts a forwarded client from an IPv6 proxy inside an IPv6 CIDR', async () => {
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        HttpSecurityPlugin({
+          ipSecurity: { trustProxy: true, trustedProxies: ['2001:db8:1::/48'] },
+        }),
+      ],
+    });
+    app.router.get('/', (ctx) => ctx.response.json({ client: ctx.state.get(CLIENT_IP_STATE_KEY) }));
+    await app.start();
+    try {
+      const inside = await app.inject({
+        method: 'GET',
+        url: 'http://internal/',
+        ip: '2001:db8:1::5',
+        headers: { 'X-Forwarded-For': '203.0.113.7' },
+      });
+      expect(inside.json()).toEqual({ client: '203.0.113.7' });
+      // A peer outside the range is the client: its header is ignored.
+      const outside = await app.inject({
+        method: 'GET',
+        url: 'http://internal/',
+        ip: '2001:db8:2::5',
+        headers: { 'X-Forwarded-For': '203.0.113.7' },
+      });
+      expect(outside.json()).toEqual({ client: '2001:db8:2::5' });
+    } finally {
+      await app.stop();
+    }
+  });
   it('V10-28: mapped and unmapped forwarded forms of one client publish one value', async () => {
     const app = createApplication({
       plugins: [

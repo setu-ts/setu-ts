@@ -45,10 +45,9 @@ function startWrangler(port: number): Host {
     'wrangler.toml',
     '--local',
     '--test-scheduled',
-    '--compatibility-date',
-    '2025-09-01',
-    '--compatibility-flag',
-    'nodejs_compat',
+    // No --compatibility-date/-flag overrides: CLI args win over the config,
+    // and wrangler.toml already names the compatibility date and flags this
+    // example deploys with.
     '--persist-to',
     `${SCRATCH}/state`,
     '--port',

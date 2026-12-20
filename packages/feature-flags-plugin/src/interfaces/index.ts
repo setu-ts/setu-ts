@@ -164,7 +164,10 @@ export interface LaunchDarklyProviderConfig {
   /**
    * Seconds to wait for the client's initial connection. Defaults to `5`. A
    * timeout is logged and tolerated, leaving the provider degraded rather than
-   * failing application startup.
+   * failing application startup. The startup snapshot `start()` awaits gets
+   * the same bound separately, so startup can take up to twice it; later
+   * background refills are not bounded. Must be a finite number above `0` and at most `2147483`;
+   * anything else throws `RangeError` when the provider is constructed.
    */
   readonly initTimeoutSeconds?: number;
   /** Options forwarded verbatim as the SDK `init()` second argument. */
@@ -215,7 +218,14 @@ export type FeatureFlagsPluginOptions =
 export interface FlagGuardOptions {
   /** Fallback URL for a 302 redirect when the flag is off. */
   fallback?: string;
-  /** HTTP status code when no fallback is provided (default 404). */
+  /**
+   * HTTP status code when no fallback is provided (default 404).
+   *
+   * Must be an integer from 400 to 599 — the guard refuses any other
+   * status at `createFlagGuard` time, so the title it serves always describes
+   * the status it actually sends. The refusal is `RangeError`, whether or not
+   * `fallback` is set.
+   */
   statusCode?: number;
   /** Static context override for the flag evaluation. */
   context?: FlagContext;

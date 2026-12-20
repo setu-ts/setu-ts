@@ -69,12 +69,32 @@ export interface IValidationService {
   /**
    * Validates data against a schema.
    *
+   * Synchronous: a schema with an asynchronous rule is refused with a `TypeError`;
+   * use `validateAsync` (the validation middleware does). Zod has already started
+   * those rules by then and does not watch their promises, so a rule that later
+   * rejects is an unhandled rejection: never pass such a schema to `validate()`.
+   *
    * @typeParam T - The validated output type
    * @param schema - The schema (Zod schema by default)
    * @param data - The value to validate
    * @returns `Ok` with the parsed value, or `Err` with the issues
+   * @throws {TypeError} When the schema has an asynchronous rule
    */
   validate<T>(schema: unknown, data: unknown): Result<T, readonly ValidationIssue[]>;
+  /**
+   * Validates data against a schema, honouring asynchronous rules.
+   *
+   * Optional, so an implementation written before it existed still satisfies the interface. The
+   * validation middleware calls it when present; otherwise it parses a schema that exposes
+   * `safeParseAsync` asynchronously itself and calls `validate` only for other schemas.
+   *
+   * @typeParam T - The validated output type
+   * @param schema - The schema (Zod schema by default)
+   * @param data - The value to validate
+   * @returns `Ok` with the parsed value, or `Err` with the issues
+   * @since 0.14.0
+   */
+  validateAsync?<T>(schema: unknown, data: unknown): Promise<Result<T, readonly ValidationIssue[]>>;
   /**
    * Creates middleware that validates one part of the request and stores
    * the parsed value in request state.

@@ -1,5 +1,8 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { NO_ACKNOWLEDGEMENT } from '@setu-ts/common';
 import type {
+  IIngressBehavior,
+  IngressContext,
   IWebSocketConnection,
   WebSocketCloseEvent,
   WebSocketEventSink,
@@ -7,6 +10,7 @@ import type {
 import {
   buildContext,
   frameByteLength,
+  isHeartbeatEcho,
   resolveOptions,
   WebSocketService,
 } from '../../src/services/websocket-service.ts';
@@ -41,6 +45,45 @@ function open(sink: WebSocketEventSink): FakeTransport {
   return transport;
 }
 
+/** Builds a service with a fresh fake runtime. */
+function build(
+  options?: Parameters<typeof resolveOptions>[0],
+  available = true,
+  logger?: FakeLogger,
+) {
+  const runtime = createFakeRuntime();
+  return {
+    runtime,
+    service: new WebSocketService(runtime, resolveOptions(options), available, logger),
+  };
+}
+
+describe('websocket acknowledgements', () => {
+  it('preserves data and the acknowledgement marker through a void ingress behaviour', async () => {
+    const { service } = build();
+    service.replaceIngressBehaviors([
+      {
+        async handle(_ctx, next) {
+          await next();
+        },
+      },
+    ]);
+    const quiet = vi.fn(() => NO_ACKNOWLEDGEMENT);
+    service.route('/ws', { events: { echo: (_conn, data) => Promise.resolve(data), quiet } });
+    const sink = await accept(service, 'http://localhost/ws');
+    const transport = open(sink);
+    try {
+      sink.onMessage('{"event":"echo","id":"1","data":7}');
+      sink.onMessage('{"event":"quiet","id":"2"}');
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(quiet).toHaveBeenCalledOnce();
+      expect(transport.sent).toEqual(['{"id":"1","data":7}']);
+    } finally {
+      service.closeAll();
+    }
+  });
+});
+
 describe('resolveOptions', () => {
   it.each([Number.NaN, Infinity, -Infinity, -1, 1.5, 2 ** 31])(
     'refuses a frame limit Node ws would coerce to unlimited (%s)',
@@ -50,6 +93,28 @@ describe('resolveOptions', () => {
       );
     },
   );
+
+  it.each([
+    ['heartbeatMs', Number.NaN],
+    ['heartbeatMs', -1],
+    ['heartbeatMs', Infinity],
+    ['idleTimeoutMs', Number.NaN],
+    ['idleTimeoutMs', -5],
+  ] as const)('refuses %s = %s, which would spin or disable the sweep', (name, value) => {
+    expect(() => resolveOptions({ heartbeatMs: 1000, [name]: value })).toThrow(
+      `${name} must be a finite number of milliseconds from 0 (off)`,
+    );
+  });
+
+  it('refuses a heartbeat setInterval would fire after 1 ms, and accepts 2^31 - 1', () => {
+    expect(() => resolveOptions({ heartbeatMs: 2 ** 31 })).toThrow(
+      'heartbeatMs must be a finite number of milliseconds from 0 (off) to 2147483647',
+    );
+    expect(resolveOptions({ heartbeatMs: 2 ** 31 - 1 }).heartbeatMs).toBe(2 ** 31 - 1);
+    expect(resolveOptions({ heartbeatMs: 1000, idleTimeoutMs: 2 ** 31 }).idleTimeoutMs).toBe(
+      2 ** 31,
+    );
+  });
 
   it('accepts the largest representable frame limit', () => {
     expect(resolveOptions({ maxMessageBytes: 2 ** 31 - 1 }).maxMessageBytes).toBe(2 ** 31 - 1);
@@ -142,18 +207,6 @@ describe('buildContext', () => {
 });
 
 describe('WebSocketService', () => {
-  function build(
-    options?: Parameters<typeof resolveOptions>[0],
-    available = true,
-    logger?: FakeLogger,
-  ) {
-    const runtime = createFakeRuntime();
-    return {
-      runtime,
-      service: new WebSocketService(runtime, resolveOptions(options), available, logger),
-    };
-  }
-
   it('reports availability and starts empty', () => {
     const { service } = build();
 
@@ -590,5 +643,252 @@ describe('WebSocketService.peek (M74 / X3-8)', () => {
 
     service.room('a');
     expect(service.roomCount).toBe(1);
+  });
+});
+
+describe('heartbeat echo', () => {
+  it('drops the payload frame, then delivers a real one', async () => {
+    const { service } = build({ heartbeatMs: 1000 });
+    const received: (string | Uint8Array)[] = [];
+    service.route('/ws', {
+      onMessage: (_conn, data) => {
+        received.push(data);
+      },
+    });
+
+    const sink = await accept(service, 'http://localhost/ws');
+    open(sink);
+    sink.onMessage('ping');
+
+    expect(received).toEqual([]);
+
+    sink.onMessage('hello');
+    expect(received).toEqual(['hello']);
+  });
+
+  it('counts an echo as activity for the idle sweep', async () => {
+    const { runtime, service } = build({ heartbeatMs: 1000 });
+    let opened: IWebSocketConnection | undefined;
+    let handlerCalled = false;
+    service.route('/ws', {
+      onOpen: (conn) => {
+        opened = conn;
+      },
+      onMessage: () => {
+        handlerCalled = true;
+      },
+    });
+
+    const sink = await accept(service, 'http://localhost/ws');
+    open(sink);
+    runtime.advance(500);
+    sink.onMessage('ping');
+
+    expect(handlerCalled).toBe(false);
+    expect(opened).toBeDefined();
+    expect((opened as unknown as { lastSeenAt: number }).lastSeenAt).toBe(runtime.hrtime());
+  });
+
+  it('delivers the payload frame when the heartbeat is disabled', async () => {
+    const { service } = build();
+    const received: (string | Uint8Array)[] = [];
+    service.route('/ws', {
+      onMessage: (_conn, data) => {
+        received.push(data);
+      },
+    });
+
+    const sink = await accept(service, 'http://localhost/ws');
+    open(sink);
+    sink.onMessage('ping');
+
+    expect(received).toEqual(['ping']);
+  });
+
+  it('delivers the payload frame on a route that opted out of the heartbeat', async () => {
+    const { service } = build({ heartbeatMs: 1000 });
+    const received: (string | Uint8Array)[] = [];
+    service.route(
+      '/ws',
+      {
+        onMessage: (_conn, data) => {
+          received.push(data);
+        },
+      },
+      { heartbeat: false },
+    );
+
+    const sink = await accept(service, 'http://localhost/ws');
+    open(sink);
+    sink.onMessage('ping');
+
+    expect(received).toEqual(['ping']);
+  });
+
+  it('delivers a binary frame that encodes the payload', async () => {
+    const { service } = build({ heartbeatMs: 1000 });
+    const received: (string | Uint8Array)[] = [];
+    service.route('/ws', {
+      onMessage: (_conn, data) => {
+        received.push(data);
+      },
+    });
+
+    const sink = await accept(service, 'http://localhost/ws');
+    open(sink);
+    const frame = new TextEncoder().encode('ping');
+    sink.onMessage(frame);
+
+    expect(received).toEqual([frame]);
+  });
+
+  it('drops the custom payload and delivers the default one', async () => {
+    const { service } = build({ heartbeatMs: 1000, heartbeatPayload: 'hb' });
+    const received: (string | Uint8Array)[] = [];
+    service.route('/ws', {
+      onMessage: (_conn, data) => {
+        received.push(data);
+      },
+    });
+
+    const sink = await accept(service, 'http://localhost/ws');
+    open(sink);
+    sink.onMessage('hb');
+
+    expect(received).toEqual([]);
+
+    sink.onMessage('ping');
+    expect(received).toEqual(['ping']);
+  });
+
+  it('delivers an empty frame when the payload is empty', async () => {
+    const { service } = build({ heartbeatMs: 1000, heartbeatPayload: '' });
+    const received: (string | Uint8Array)[] = [];
+    service.route('/ws', {
+      onMessage: (_conn, data) => {
+        received.push(data);
+      },
+    });
+
+    const sink = await accept(service, 'http://localhost/ws');
+    open(sink);
+    sink.onMessage('');
+
+    expect(received).toEqual(['']);
+  });
+
+  it('never reaches an ingress behaviour, but a real frame does', async () => {
+    const runtime = createFakeRuntime();
+    const seen: string[] = [];
+    const service = new WebSocketService(
+      runtime,
+      resolveOptions({ heartbeatMs: 1000 }),
+      true,
+      undefined,
+      undefined,
+      [
+        {
+          handle(ctx: IngressContext, next: () => Promise<void>): void | Promise<void> {
+            seen.push(String(ctx.payload));
+            return next();
+          },
+        },
+      ] satisfies readonly IIngressBehavior[],
+    );
+    const received: (string | Uint8Array)[] = [];
+    service.route('/ws', {
+      onMessage: (_conn, data) => {
+        received.push(data);
+      },
+    });
+
+    const sink = await accept(service, 'http://localhost/ws');
+    open(sink);
+    sink.onMessage('ping');
+    await Promise.resolve();
+
+    expect(seen).toEqual([]);
+    expect(received).toEqual([]);
+
+    sink.onMessage('hello');
+    await Promise.resolve();
+
+    expect(seen).toEqual(['hello']);
+    expect(received).toEqual(['hello']);
+  });
+
+  it('closes with 1009 and never reaches the echo drop when the frame is oversized', async () => {
+    const { service } = build({
+      heartbeatMs: 1000,
+      heartbeatPayload: 'a-very-long-heartbeat-payload',
+      maxMessageBytes: 4,
+    });
+    const received: (string | Uint8Array)[] = [];
+    service.route('/ws', {
+      onMessage: (_conn, data) => {
+        received.push(data);
+      },
+    });
+
+    const sink = await accept(service, 'http://localhost/ws');
+    const transport = open(sink);
+    sink.onMessage('a-very-long-heartbeat-payload');
+
+    expect(transport.closes).toEqual([{ code: 1009, reason: 'Message too large' }]);
+    expect(received).toEqual([]);
+  });
+
+  it('drops the payload frame in request-bound mode (Workers) too', async () => {
+    const runtime = { ...createFakeRuntime(), platform: () => 'cloudflare-workers' as const };
+    const service = new WebSocketService(runtime, resolveOptions({ heartbeatMs: 1000 }), true);
+    const received: (string | Uint8Array)[] = [];
+    service.route('/ws', {
+      onMessage: (_conn, data) => {
+        received.push(data);
+      },
+    });
+
+    const sink = await accept(service, 'http://localhost/ws');
+    open(sink);
+    sink.onMessage('ping');
+    sink.onMessage('hello');
+
+    expect(received).toEqual(['hello']);
+    service.closeAll();
+  });
+
+  it('is false for a binary frame whose bytes match the payload', () => {
+    expect(
+      isHeartbeatEcho(
+        new TextEncoder().encode('ping'),
+        resolveOptions({ heartbeatMs: 1000 }),
+        true,
+      ),
+    ).toBe(false);
+  });
+
+  it('is false when the heartbeat is disabled', () => {
+    expect(isHeartbeatEcho('ping', resolveOptions({ heartbeatMs: 0 }), true)).toBe(false);
+  });
+
+  it('is false when the payload is empty', () => {
+    expect(
+      isHeartbeatEcho('', resolveOptions({ heartbeatMs: 1000, heartbeatPayload: '' }), true),
+    ).toBe(false);
+  });
+
+  it('is false on a route that opted out of the heartbeat', () => {
+    expect(isHeartbeatEcho('ping', resolveOptions({ heartbeatMs: 1000 }), false)).toBe(false);
+  });
+
+  it('is false when the frame is not exactly the payload', () => {
+    expect(isHeartbeatEcho('pong', resolveOptions({ heartbeatMs: 1000 }), true)).toBe(false);
+  });
+
+  it('is true when every condition holds', () => {
+    expect(isHeartbeatEcho('ping', resolveOptions({ heartbeatMs: 1000 }), true)).toBe(true);
+    expect(
+      isHeartbeatEcho('hb', resolveOptions({ heartbeatMs: 1000, heartbeatPayload: 'hb' }), true),
+    ).toBe(true);
   });
 });

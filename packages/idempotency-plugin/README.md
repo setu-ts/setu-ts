@@ -67,8 +67,9 @@ await app.start({ port: 3000 });
 
 **List `idempotent()` LAST in the route's `middleware` array — after guards and validation.** An
 unkeyed or invalid request that never reaches the store must not consume a key, and a request that
-fails validation must be retryable with the same key. `@Idempotent()` is appended last by the
-decorator plugin for the same reason.
+fails validation must be retryable with the same key. `@Idempotent()` is appended by the decorator
+plugin after every band of the route's chain except `@UseMiddleware` entries declared with
+`position: 'after-idempotency'`, for the same reason.
 
 ## The HTTP check order
 
@@ -97,6 +98,8 @@ The middleware runs these steps in this order:
 | claim in progress              | `409`  |
 | capacity exceeded              | `429`  |
 | claim failed / bad record      | `503`  |
+
+<!-- version:history -->
 
 `@setu-ts/openapi-plugin` documents this table for every non-GET/HEAD/OPTIONS route that carries the
 middleware (`deriveErrorResponses`, on by default): `400`, `409`, `422`, `429`, and `401` unless the
@@ -169,6 +172,30 @@ id is per process, so a redelivery to another replica is not de-duplicated.
 On a listed topic or job with no key, the behaviour throws a named refusal: a queue job dead-letters
 after its attempts, and a broker redelivers per its own policy.
 
+**The decorator form.** A broker or queue handler written with `@setu-ts/decorator-plugin` passes
+the factory straight to `@UseIngressBehaviors` — it is resolved once per method at registration,
+against the service registry:
+
+```typescript
+import { Subscribe, UseIngressBehaviors } from '@setu-ts/decorator-plugin';
+import { idempotentIngress } from '@setu-ts/idempotency-plugin';
+
+class Orders {
+  @Subscribe('orders')
+  @UseIngressBehaviors(idempotentIngress({ topics: ['orders'] }))
+  onOrder(_message: unknown): void {}
+}
+```
+
+The idempotency plugin must be registered alongside it. A queue-less subscription's consumer id is
+unique per process, so its dedupe records survive a restart only when the subscription declares a
+`queue`.
+
+**Batches.** A batch delivery has no per-message idempotency key — its envelope carries no headers
+and its payload is an array — so a LISTED topic delivered as a batch is refused with a plain `Error`
+naming the topic and the way out (consume it per message, or remove the topic from the allow-list).
+An unlisted topic passes through untouched, as every other envelope does.
+
 ## Store guarantees
 
 | Tier | Store                    | Claim atomicity                      | Across replicas | Crash mid-work                                | Clock               |
@@ -190,7 +217,11 @@ record are all-or-nothing. A repeated key whose record is committed returns the 
 without running `fn` (`replayed: true`); a concurrent duplicate loses the race on the claim's
 primary key and its business writes roll back with it, then it replays the winner's result — or,
 where the backend reports a write conflict before the winner committed, rejects with a retryable
-`409` (which `@setu-ts/sdk`'s keyed client retries).
+`409` (which `@setu-ts/sdk`'s keyed client retries). An application-supplied transactional store
+must raise `DuplicateKeyError` to signal a key held by another call. Only that class and the
+`duplicate-key`, `write-conflict` or `lock-timeout` problem types count as holder conflicts. The
+duplicate-key type also recognises errors from another copy of common. A foreign-key violation or a
+status-only `409` is `store-failed` (`503`).
 
 On both the first call and a replay, `value` is the JSON round trip of what `fn` returned: a `Date`
 becomes an ISO string, `undefined` object members are absent, and nested `toJSON()` methods

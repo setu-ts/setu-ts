@@ -13,6 +13,7 @@ import {
   serializeSfString,
 } from '../../src/middleware/rate-limit-middleware.ts';
 import type { RateLimitResult, RateLimitStore } from '../../src/stores/rate-limit-store.ts';
+import { MemoryRateLimitStore } from '../../src/stores/rate-limit-store.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 import { createContext } from '../fixtures/rate-limit-context.ts';
 import { CLIENT_IP_STATE_KEY, rateLimitMetadataOf } from '@setu-ts/common';
@@ -392,9 +393,55 @@ describe('rateLimitMiddleware', () => {
 
     // The default key namespaces its source (`ip:` / `user:`) so an id that
     // happens to equal an address cannot share a bucket with it.
-    expect(calls).toEqual([{ key: 'ip:9.9.9.9', windowMs: 12345 }]);
+    expect(calls).toEqual([{ key: 'p:7:default|w:12345|ip:9.9.9.9', windowMs: 12345 }]);
     expect(captured.status).toBe(429); // injected store's count drives the decision
     expect(captured.headers.get('Retry-After')).toBe('5'); // ceil(5000/1000)
+  });
+
+  // V13-298: limiters sharing a store must not move each other's counters.
+  it('two limiters with different policy names on one store count separately', async () => {
+    const runtime = createFakeRuntime();
+    const store = new MemoryRateLimitStore(runtime);
+    const upload = rateLimitMiddleware({
+      windowMs: 3_600_000,
+      max: 3,
+      store,
+      policyName: 'upload',
+    });
+    const search = rateLimitMiddleware({ windowMs: 1_000, max: 2, store, policyName: 'search' });
+    const status = async (limiter: typeof upload): Promise<number> => {
+      const { ctx, captured } = createContext(runtime, { ip: '203.0.113.9' });
+      await limiter(ctx, () => Promise.resolve());
+      return captured.status;
+    };
+
+    for (let i = 0; i < 3; i++) {
+      expect(await status(upload)).toBe(200);
+    }
+    // Three uploads leave the search budget untouched...
+    expect(await status(search)).toBe(200);
+    expect(await status(search)).toBe(200);
+    // ...and the search window's reset does not refill the upload budget.
+    runtime.setNow(runtime.now() + 1_500);
+    expect(await status(upload)).toBe(429);
+  });
+
+  it('two limiters with the same policy name and window share one budget, deliberately', async () => {
+    const runtime = createFakeRuntime();
+    const store = new MemoryRateLimitStore(runtime);
+    const first = rateLimitMiddleware({ windowMs: 60_000, max: 2, store, policyName: 'api' });
+    const second = rateLimitMiddleware({ windowMs: 60_000, max: 2, store, policyName: 'api' });
+    const other = rateLimitMiddleware({ windowMs: 30_000, max: 2, store, policyName: 'api' });
+    const status = async (limiter: typeof first): Promise<number> => {
+      const { ctx, captured } = createContext(runtime, { ip: '203.0.113.9' });
+      await limiter(ctx, () => Promise.resolve());
+      return captured.status;
+    };
+    expect(await status(first)).toBe(200);
+    expect(await status(second)).toBe(200);
+    expect(await status(first)).toBe(429);
+    // A different window is a different policy, even under the same name.
+    expect(await status(other)).toBe(200);
   });
 
   it('builds the default memory store once and shares it across requests', async () => {

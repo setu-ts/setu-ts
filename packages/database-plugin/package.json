@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/database-plugin",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Repository pattern and Unit of Work over MongoDB, Prisma, Drizzle, D1, or memory",
   "repository": {
     "type": "git",
@@ -44,7 +44,7 @@
     "@azure/cosmos": "^4",
     "@google-cloud/bigtable": "^6",
     "drizzle-orm": "0.45.2",
-    "mongodb": "^6.21.0"
+    "mongodb": "^7.8.0"
   },
   "peerDependenciesMeta": {
     "@aws-sdk/client-dynamodb": {
@@ -67,6 +67,7 @@
     "@aws-sdk/client-dynamodb": "^3",
     "@azure/cosmos": "^4",
     "@google-cloud/bigtable": "^6",
+    "@prisma/adapter-mariadb": "^7.10.1",
     "@prisma/adapter-pg": "^7.10.0",
     "@prisma/client": "^7.10.0",
     "@setu-ts/exceptions": "workspace:^",
@@ -79,8 +80,10 @@
     "@types/node": "^24",
     "@types/pg": "^8.23.1",
     "drizzle-orm": "0.45.2",
-    "mongodb": "^6.21.0",
+    "mongodb": "^7.8.0",
+    "mysql2": "^3.24.4",
     "pg": "^8.0.0",
+    "prisma": "7.10.1",
     "typescript": "6.0.3",
     "vitest": "5.0.3"
   }

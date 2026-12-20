@@ -207,15 +207,18 @@ describe('the CLI executable (M111d §3.2, §3.3)', () => {
     'src/index.ts': "import type { X } from '@setu-ts/common';",
     'src/utils/ts-loader.ts': "const { tsImport } = await import('tsx/esm/api');",
     'src/utils/prettier-format.ts': "const prettier = await import('prettier');",
+    'src/diagnostics/config-ast.ts': "const parser = await import('@babel/parser');",
   });
   const { classified, refusals } = classifyMember(CLI, nameToDir);
 
-  it('makes tsx and prettier regular dependencies, never optional peers the consumer must add', () => {
+  it('makes tsx, prettier and Babel regular dependencies, never optional peers the consumer must add', () => {
     expect(refusals).toEqual([]);
     expect(classified.dependencies.get('tsx')).toBe('^4.23.0');
     expect(classified.peerDependencies.has('tsx')).toBe(false);
     expect(classified.dependencies.get('prettier')).toBe('^3.9.10');
     expect(classified.peerDependencies.has('prettier')).toBe(false);
+    expect(classified.dependencies.get('@babel/parser')).toBe('^7.29.14');
+    expect(classified.peerDependencies.has('@babel/parser')).toBe(false);
   });
 
   it('renders the setu bin and lists the executable as its only side effect', () => {
@@ -264,11 +267,12 @@ describe('classifyMember — refusals name the file and the specifier', () => {
     );
   });
 
-  it('ignores relative paths, node: builtins and masked text', () => {
+  it('ignores relative paths, node: and cloudflare: builtins and masked text', () => {
     const source = [
       "import { a } from './a.ts';",
       "import { b } from '../b.ts';",
       "import { readFile } from 'node:fs/promises';",
+      "import { waitUntil } from 'cloudflare:workers';",
       "/** @example import { x } from 'left-pad'; */",
       "const text = `import { y } from 'left-pad';`;",
     ].join('\n');
@@ -569,10 +573,12 @@ describe('generateWorkspace — rendered files', () => {
   it('carries the formatter and linter at the root, with their scripts', () => {
     const root = JSON.parse(renderRootPackageJson());
     expect(root.scripts).toMatchObject({
-      format: 'prettier --write .',
-      'format:check': 'prettier --check .',
+      format: "prettier --write . '!**/.tmp'",
+      'format:check': "prettier --check . '!**/.tmp'",
       lint: 'eslint .',
     });
+    expect(root.scripts.fmt).toMatch(/^pnpm exec prettier --write \. '!\*\*\/\.tmp' && /);
+    expect(root.scripts['fmt:check']).toMatch(/^pnpm exec prettier --check \. '!\*\*\/\.tmp' && /);
     expect(root.devDependencies).toMatchObject({
       prettier: '3.9.10',
       eslint: '10.12.0',
@@ -675,6 +681,22 @@ describe('runNodeManifests — the I/O seam, against a throwaway workspace', () 
       await writeFile(`${root}/packages/a/src/index.ts`, "import x from 'left-pad';");
       expect(await runNodeManifests(['--write'], root)).toBe(1);
       await expect(stat(`${root}/packages/a/package.json`)).rejects.toThrow();
+    } finally {
+      await rm(root, { recursive: true });
+    }
+  });
+
+  it("skips a generated Prisma client, whose imports are not the member's", async () => {
+    const root = await workspace();
+    try {
+      const generated = `${root}/packages/a/test/fixtures/prisma-client-generated-mysql`;
+      await mkdir(generated, { recursive: true });
+      // An undeclared import that would otherwise be refused or recorded.
+      await writeFile(`${generated}/client.ts`, "import x from 'left-pad';");
+      expect(await runNodeManifests(['--write'], root)).toBe(0);
+      expect(await runNodeManifests(['--check'], root)).toBe(0);
+      const deno = JSON.parse(await readFile(`${root}/packages/a/deno.json`, 'utf8'));
+      expect(Object.keys(deno.imports)).not.toContain('left-pad');
     } finally {
       await rm(root, { recursive: true });
     }
@@ -836,5 +858,28 @@ describe('npm publish metadata', () => {
     expect(() => renderPackageJson(unknown, classifyMember(unknown, new Map()).classified)).toThrow(
       'description',
     );
+  });
+});
+
+describe('per-member manifest extras', () => {
+  const cli = member('packages/cli', '@setu-ts/cli', {
+    'src/index.ts': "import type { X } from '@setu-ts/common';",
+  });
+  const pkg = JSON.parse(renderPackageJson(cli, classifyMember(cli, nameToDir).classified));
+
+  it('ships the repair-skill folder from the CLI member', () => {
+    expect(pkg.files).toEqual(['dist', 'src', 'README.md', 'LICENSE', 'AGENT_CARD.md', 'skills']);
+  });
+
+  it('carries the tanstack-intent keyword on the CLI member', () => {
+    expect(pkg.keywords).toEqual(['tanstack-intent']);
+  });
+
+  it('changes no other member', () => {
+    const common = JSON.parse(
+      renderPackageJson(COMMON, classifyMember(COMMON, nameToDir).classified),
+    );
+    expect(common.files).toEqual(['dist', 'src', 'README.md', 'LICENSE', 'AGENT_CARD.md']);
+    expect('keywords' in common).toBe(false);
   });
 });

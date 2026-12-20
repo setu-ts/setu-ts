@@ -36,18 +36,18 @@ sse.peek('deploys')?.publish({ id: '412', event: 'deployment', data: { build: 41
 
 - `open` sets stream headers; return the connection's `result` from the handler. Disconnects remove
   channel membership automatically.
-- `channel` creates a channel; `peek` returns `undefined` without creating one. Channel names remain
-  registered until shutdown even when empty, so avoid creating unbounded names.
-- String `data` is written literally; other values are JSON-encoded. Undefined data throws; circular
-  values also throw. Messages to a closed connection are ignored.
-- The incoming last-event-id header is exposed as `lastEventId` (or `null`). There is no automatic
-  replay: application code must supply missed events.
+- `channel` creates a channel; `peek` returns `undefined` without creating one. Channel names
+  persist until shutdown even when empty — avoid unbounded names.
+- String `data` is written literally, split at any line break; other values are JSON-encoded.
+  `send`/`publish` throw TypeError for undefined or circular data, a non-string or line-broken
+  `id`/`event`, or bad `retry`; `publish` delivers nothing. Closed connections are ignored.
+- The incoming last-event-id header is exposed as `lastEventId` (or `null`); no automatic replay —
+  application code must supply missed events.
 - Channels are process-local without a cross-process backplane. A backplane failure logs and
   preserves local delivery; channel size still counts only local connections.
 - `heartbeatMs` defaults to 30000 milliseconds; `0` disables its comment heartbeat. `retryMs` is
-  omitted by default and sends the browser's reconnect delay when configured. `heartbeatMs` must be
-  a whole number from 0 to 2147483647; a NaN, negative, fractional or larger value is refused at
-  registration.
+  omitted by default and sends the browser's reconnect delay when configured. Both must be whole
+  numbers from 0 to 2147483647; anything else is refused at registration.
 
 ## Other options
 

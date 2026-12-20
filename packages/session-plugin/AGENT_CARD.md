@@ -1,9 +1,9 @@
 # @setu-ts/session-plugin — cookie sessions and form CSRF
 
-**Add it:** `setu add session` prints the registration for `setu.config.ts`; use
-`SessionPlugin({ csrf: {} })`. It provides `CAPABILITIES.SESSION` (`ISessionService`).
+**Add it:** `setu add session` prints registration. Use `SessionPlugin({ csrf: {} })` for
+`CAPABILITIES.SESSION` (`ISessionService`).
 
-## Save and read a shopping cart
+## Save and read a cart
 
 ```ts
 import type { IRouterApi } from '@setu-ts/common';
@@ -22,7 +22,7 @@ export function registerCartRoutes(router: IRouterApi): void {
 }
 ```
 
-## Render a form that passes CSRF verification
+## Render a form that passes CSRF
 
 ```ts
 import type { IRouterApi } from '@setu-ts/common';
@@ -37,23 +37,29 @@ export function registerCartFormRoutes(router: IRouterApi): void {
 }
 ```
 
-## Behaviour the types do not show
+## Behaviour the types hide
 
-- Cookies encrypt by default; `mode: 'sign'` exposes payloads. `maxAge`: 7200 seconds; optional
-  `idleTimeoutMs`: milliseconds. Defaults: secure, httpOnly, sameSite lax; local HTTP needs
+- Cookies encrypt by default; `mode: 'sign'` exposes them. `maxAge`: 7200 s; optional
+  `idleTimeoutMs` in ms. Defaults: secure, httpOnly, lax; local HTTP needs
   `cookie: { secure: false }`.
-- Missing keys return `undefined`. Nested mutations need another `set`.
-- `csrf: {}` checks unsafe methods: `_csrf` field or `x-csrf-token` header. The helper follows
-  config.
-- `csrf.exemptBearer` defaults true: authenticated header credentials with a new session skip CSRF
-  and commit no cookie, even on excluded paths. Restored sessions/non-Bearer Authorization prevent
-  exemption. Bearer/API-key-to-cookie exchanges need false; see README.
-- Secrets: option → secrets manager → config → environment; ≥32 characters. Arrays rotate keys, with
-  index 0 sealing new cookies.
+- Missing keys yield `undefined`; commit nested changes with `set`.
+- `csrf: {}` checks unsafe methods: use the _csrf form field or send `getCsrfToken(ctx)` in the
+  x-csrf-token header.
+- `csrf.exemptBearer` defaults true: a header credential (Bearer, X-API-Key) that restored no
+  session skips CSRF and commits no cookie, even on excluded paths; not for restored sessions or
+  non-Bearer Authorization. Token-to-cookie exchanges need false.
+- `csrf.exclude`: only for a route no browser session ever reaches (a mounted machine surface or an
+  unauthenticated webhook), never a form route.
+- Use `secretName` to choose the lookup key (secrets, config, env). Secrets need ≥32 chars. Arrays
+  rotate with index 0 current.
 
 ## Other options
 
-- `store: 'memory'`, `'cache'` or an `ISessionStore` enables server-side payload storage.
-- `regenerate` rotates the session id and clears the form-CSRF token; fetch a fresh token after
-  sign-in or MFA promotion. Other data, including the tenant binding, stays. `destroy` logs out.
-- `rolling` renews expiry; `tenantBinding` defaults to true and refuses a tenant mismatch with 403.
+- `store: 'memory'`, `'cache'` or `ISessionStore` stores server-side. Default
+  `storeCommit: 'changes'` merges keys with current state. Snapshot replaces it.
+- `regenerate` rotates id, keeps data and clears CSRF; refetch after sign-in/MFA; `destroy` logs
+  out.
+- Remember-me: `rememberMaxAge` and `setPersistence`.
+- `rolling` renews expiry; `tenantBinding` defaults true; mismatch refuses (403).
+- Per-visitor responses get private, no-store and Vary: Cookie.
+- `public`-cached pages' forms fail CSRF.

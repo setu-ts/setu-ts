@@ -8,6 +8,17 @@ import { runCli } from '../../../src/cli.ts';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
 
 describe('project brief rendering', () => {
+  it.each(['node', 'cloudflare-workers'] as const)(
+    'keeps %s page-write guidance formatter-stable',
+    async (runtime) => {
+      const text = renderBrief(
+        agentFacts({ runtime, installed: new Set(['react-router-plugin']) }),
+      );
+      expect(text).toContain('Pages write through their `action`');
+      expect(text).toContain('`g module --page --api`');
+      expect(await format(text, { ...PRETTIER_OPTIONS, parser: 'markdown' })).toBe(text);
+    },
+  );
   it('V12-1 survives real Prettier with the scaffold options', async () => {
     const fs = createFakeFs();
     const deps = { fs, cwd: '/work', now: () => 0, log: () => {}, error: () => {} };
@@ -18,6 +29,7 @@ describe('project brief rendering', () => {
     const workspace = renderWorkspaceRoot(
       {
         version: 2,
+        name: 'ws',
         runtime: 'node',
         basePort: 3000,
         broker: 'memory',
@@ -27,6 +39,18 @@ describe('project brief rendering', () => {
     );
     for (const text of [brief, workspace])
       expect(await format(text, { ...PRETTIER_OPTIONS, parser: 'markdown' })).toBe(text);
+  });
+  it('renders the template guard and sample-store story', () => {
+    const text = renderBrief(agentFacts({ installed: new Set(['react-router-plugin']) }));
+    expect(text).toContain(
+      'Route middleware (`export const middleware = [requireUser]`) guards pages and actions for sign-in',
+    );
+    expect(text).toContain(
+      "`pagePolicies` map a route id to `{ middleware: [...], on: 'action' }` — kernel middleware `(ctx, next)` for kernel-level guards (rate limits, uploads) on one operation",
+    );
+    expect(text).toContain(
+      'The module’s `Map` is a sample store a repository replaces; no other module-level caches',
+    );
   });
   it('V12-22 lists starter-provided queue separately from Not installed', () => {
     const text = renderBrief(agentFacts({ installed: new Set(['full-stack-starter']) }));
@@ -73,7 +97,7 @@ describe('project brief rendering', () => {
   it('describes generation and its opt-in CI drift check', () => {
     const text = renderBrief(agentFacts({ commands: ['client', 'client:check'] }));
     expect(text).toContain(
-      '`npm run client` — generate src/clientsdk/api.ts; boots the app unless --input is supplied',
+      '`npm run client` — generate src/clientsdk/api.ts. Use --document for a named spec or --input to skip boot',
     );
     expect(text).toContain('`npm run client:check` — read-only client drift gate');
   });
@@ -186,6 +210,7 @@ describe('project brief rendering', () => {
       '## Commands',
       '## Schematics',
       '## Rules',
+      '## Corrections',
       '## Project map',
       '## Installed',
       '## Not installed',
@@ -236,6 +261,88 @@ describe('project brief rendering', () => {
         expect(text.split('## Not installed')[1]).toContain('`cloudflare`');
       }
     }
+  });
+});
+
+describe('corrections and the index sentence', () => {
+  const fullStack = agentFacts({
+    installed: new Set([
+      'common',
+      'runtime',
+      'react-router-plugin',
+      'auth-plugin',
+      'storage-plugin',
+      'cache-plugin',
+    ]),
+  });
+  const server = agentFacts({
+    installed: new Set(['common', 'runtime', 'auth-plugin', 'storage-plugin', 'cache-plugin']),
+  });
+  const correctionsOf = (text: string): string =>
+    text.split('## Corrections\n')[1]!.split('\n## Project map')[0]!.trim();
+
+  it('gives a REST project without auth, storage or cache only the module-cache add line', () => {
+    const text = renderBrief(agentFacts());
+    expect(correctionsOf(text)).toBe(
+      '- Wrong: a module-level `Map` used as a cache. Right: `setu add cache`',
+    );
+    expect(text).not.toContain('rateLimitMiddleware');
+    expect(text).not.toContain('createUploadMiddleware');
+    expect(text).not.toContain('getService(context, TOKEN)');
+  });
+
+  it('gives a full-stack project with auth, storage and cache the page forms', () => {
+    const text = renderBrief(fullStack);
+    expect(correctionsOf(text).split('\n')).toEqual([
+      "- Wrong: a `Map` of attempt times kept in a service or page action. Right: `const pagePolicies: Record<string, PagePolicy> = { invite: { on: 'action', intent: 'invite', middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })] } };`",
+      "- Wrong: hand-written size and type checks on a form file. Right: `const pagePolicies: Record<string, PagePolicy> = { upload: { on: 'action', middleware: [createUploadMiddleware({ maxSize: 5 * 1024 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })] } };`",
+      '- Wrong: a module-level `Map` used as a cache. Right: `const cache = ctx.services.get<ICacheStore>(CAPABILITIES.CACHE);`',
+      "- Wrong: `fetch('/api/…')` from a page. Right: `export const action = async ({ context }: { context: RouterLoadContext }) => getService(context, TOKEN).invite();`",
+    ]);
+    expect(text).not.toContain('const invite: RouteDefinition');
+    expect(text).not.toContain('const upload: RouteDefinition');
+    expect(text).not.toContain('`setu add cache`');
+  });
+
+  it('gives a non-full-stack project with auth and storage the route-middleware forms', () => {
+    const text = renderBrief(server);
+    expect(correctionsOf(text).split('\n')).toEqual([
+      '- Wrong: a `Map` of attempt times kept in a service or page action. Right: `const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })], handler };`',
+      "- Wrong: hand-written size and type checks on a form file. Right: `const upload: RouteDefinition = { middleware: [createUploadMiddleware({ maxSize: 5 * 1024 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })], handler };`",
+      '- Wrong: a module-level `Map` used as a cache. Right: `const cache = ctx.services.get<ICacheStore>(CAPABILITIES.CACHE);`',
+    ]);
+    expect(text).not.toContain('pagePolicies');
+    expect(text).not.toContain("`fetch('/api/…')` from a page");
+  });
+
+  it('names the docs index in both member and project forms', () => {
+    for (const member of [false, true]) {
+      expect(renderBrief(agentFacts(), member)).toContain(
+        'What neither documents does not exist. For packages that are not installed, read https://setu-ts.dev/llms.txt.',
+      );
+    }
+  });
+
+  it('leaves the workspace-root brief byte-identical: no corrections, no index sentence', () => {
+    // Captured from renderWorkspaceRoot before the corrections section was added (2026-12-17).
+    const expected =
+      "<!-- setu-agents:begin -->\n\n`setu agents` reads manifests and overwrites these markers' contents.\n\n# Setu-TS 0.14.0 — agent brief\n\nDo not guess Setu-TS APIs from other frameworks or Hono.\n\n**Rule 0:** For symbols, options or patterns absent here and in project code, read `node_modules/@setu-ts/<package>/AGENT_CARD.md` and that package's `dist/**/*.d.ts`. What neither documents does not exist.\n\n## Commands\n\n- `npm run dev` — every member's `start:dev` loop, in dependency order\n- `npm test` — every member's tests\n- `npm run build` — every member's image (`setu workspace build`)\n- `npm run deploy` — build, ship and roll out to Kubernetes; secrets in `k8s/secrets/<member>/.env`\n- `cd apps/<member> && npm run start:dev` — the member's development loop\n- `cd apps/<member> && npm run start` — production entry\n\n## Members\n\n- orders — port: 3000; dependsOn: —; devtool port: —; brief: apps/orders/AGENTS.md\n- billing — port: 3001; dependsOn: orders; devtool port: —; brief: apps/billing/AGENTS.md\n\nBroker: memory; URL variable: none. Endpoint override: broker default. gRPC members: none.\nRead the member’s own AGENTS.md before working in it.\n\n<!-- setu-agents:end -->\n";
+    expect(
+      renderWorkspaceRoot(
+        {
+          version: 2,
+          name: 'ws',
+          runtime: 'node',
+          basePort: 3000,
+          broker: 'memory',
+          members: [
+            { name: 'orders', port: 3000 },
+            { name: 'billing', port: 3001, dependsOn: ['orders'] },
+          ],
+        },
+        '0.14.0',
+      ),
+    ).toBe(expected);
   });
 });
 

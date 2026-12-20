@@ -4,7 +4,10 @@ Optional decorators as syntactic sugar over the kernel's programmatic API.
 
 Decorators capture metadata in a plain `MetadataStore` — **no `reflect-metadata`, no reflection
 polyfill**. `DecoratorPlugin` reads that store at registration time and registers routes, services,
-and middleware with the kernel. Decorators are inert unless the plugin is registered.
+and middleware with the kernel. The metadata decorators are inert unless the plugin is registered;
+the four data decorators (`@Transactional`, `@Cacheable`, `@CacheEvict` and `@Retryable`) are not —
+on an instance the plugin never built or bound they reject with `DecoratedMethodUnboundError` before
+the method body runs.
 
 The store itself is registered under `CAPABILITIES.METADATA_STORE` (`'metadata-store'`).
 
@@ -50,6 +53,93 @@ class UsersController {
 }
 
 app.register(DecoratorPlugin({ controllers: [UsersController] }));
+```
+
+## Route middleware
+
+`@UseMiddleware(...)` attaches middleware to a controller or route, in the band between interceptors
+and filters. The plugin composes a decorated route as guards, declarative authorization,
+interceptors, middleware, filters (class-level before method-level within each band), validation,
+idempotency, then the handler. Entries are middleware functions, `IMiddleware` classes (constructed
+per request), or capability tokens. An optional LAST argument `{ position: 'after-idempotency' }`
+moves those entries after the idempotency middleware — and on a route without `@Idempotent`, to the
+same point (after validation, before the handler) — so a middleware that must not run on a REPLAYED
+request (a per-key quota, say) sits behind the replay check. A refusal the band answers is recorded
+and replayed for that idempotency key — unless it answers below 200, 408, 425, 429 or 5xx, or
+throws, all of which release the key so a later attempt with the same key runs afresh; a quota
+middleware should answer 429.
+
+```typescript
+import type { MiddlewareFunction } from '@setu-ts/common';
+import {
+  Controller,
+  DecoratorPlugin,
+  Idempotent,
+  Post,
+  UseMiddleware,
+} from '@setu-ts/decorator-plugin';
+import { IdempotencyPlugin } from '@setu-ts/idempotency-plugin';
+
+let remaining = 10;
+const chargeQuota: MiddlewareFunction = (_ctx, next) => {
+  remaining -= 1;
+  return next();
+};
+
+@Controller('/tools')
+class ToolController {
+  @Post('/run')
+  @Idempotent()
+  @UseMiddleware(chargeQuota, { position: 'after-idempotency' })
+  run() {
+    return { ok: true };
+  }
+}
+
+app.register(IdempotencyPlugin());
+app.register(DecoratorPlugin({ controllers: [ToolController] }));
+```
+
+`@UseGuards`, `@UseInterceptors`, `@UseFilters` and `@UseMiddleware` also accept a capability token
+— the branded string `createCapabilityToken` (or `serviceToken`) returns. A token is resolved ONCE
+PER APPLICATION at `onInit`, after every plugin has registered: the route's middleware slot calls
+the resolved function, so no request ever sees an unresolved one, and each application resolves its
+own registered value even when two share one controller class. A token nobody registered, one whose
+provider requires a request scope or cannot be resolved, one whose value is not a function, or one
+whose value is a class refuses the start with a `TypeError` naming the token, the class and the
+method. When a container provider cannot be resolved because one of its dependencies is wired in
+another plugin's `onInit`, wire that dependency in the supplying plugin's `register()` instead. The
+class check is structural — the value's own `prototype` is non-writable AND its source text starts
+with `class`, so a frozen plain function is accepted — and it misses a bound class (which has no own
+`prototype`), a Proxy-wrapped class and built-ins such as `Map` (their source prints as native
+code); a constructor that slips through fails per request because it cannot be called without `new`,
+rather than at the start.
+
+```typescript
+import { createCapabilityToken } from '@setu-ts/common';
+import type { MiddlewareFunction } from '@setu-ts/common';
+import {
+  Controller,
+  DecoratorPlugin,
+  Get,
+  UseMiddleware,
+} from '@setu-ts/decorator-plugin';
+
+const RATE_LIMIT = createCapabilityToken('acme.rate-limiter');
+
+const rateLimiter: MiddlewareFunction = (_ctx, next) => next();
+
+@Controller('/search')
+class SearchController {
+  @Get('/')
+  @UseMiddleware(RATE_LIMIT)
+  search() {
+    return { hits: [] };
+  }
+}
+
+app.services.register(RATE_LIMIT, rateLimiter);
+app.register(DecoratorPlugin({ controllers: [SearchController] }));
 ```
 
 ## MCP tools
@@ -98,12 +188,20 @@ controller contributed by a `@Module` or by `autoDiscover` counts as registered 
 `@Module` has no ingress list, so a module controller with ingress decorators still needs `ingress`.
 
 ```typescript
-import { DecoratorPlugin, Processor } from '@setu-ts/decorator-plugin';
+import { Cron, DecoratorPlugin, Delay, Processor } from '@setu-ts/decorator-plugin';
 import type { IJob } from '@setu-ts/common';
 
 class BackgroundWork {
   @Processor('email')
   process(_job: IJob): void {}
+
+  // 03:00 Berlin time; see the scheduler plugin's Time zones section.
+  @Cron('0 3 * * *', { timeZone: 'Europe/Berlin' })
+  purge(): void {}
+
+  // Once, five seconds after startup.
+  @Delay(5_000)
+  warmCaches(): void {}
 }
 
 app.register(DecoratorPlugin({ ingress: [BackgroundWork] }));
@@ -112,16 +210,217 @@ app.register(DecoratorPlugin({ ingress: [BackgroundWork] }));
 Register the provider plugins a class uses (`QueuePlugin`, `SchedulerPlugin`, `EventsPlugin`,
 `MessagingPlugin`, `WebSocketPlugin`, or `CqrsPlugin`) alongside the decorator plugin.
 
+`@UseIngressBehaviors(...)` accepts behaviour VALUES or behaviour FACTORIES: an entry may be an
+`IIngressBehavior`, or a `RegistryFactory` producing one — for example
+`idempotentIngress({ topics: ['orders'] })` from `@setu-ts/idempotency-plugin`, whose behaviour
+needs the resolved idempotency service. A factory is resolved ONCE per method at registration,
+against the service registry; a factory that throws refuses `start()` naming the class and method,
+with the original error as `cause`:
+
+```typescript
+import { DecoratorPlugin, Subscribe, UseIngressBehaviors } from '@setu-ts/decorator-plugin';
+import { IdempotencyPlugin, idempotentIngress } from '@setu-ts/idempotency-plugin';
+import { MessagingPlugin } from '@setu-ts/messaging-plugin';
+
+class Orders {
+  @Subscribe('orders')
+  @UseIngressBehaviors(idempotentIngress({ topics: ['orders'] }))
+  onOrder(_message: unknown): void {}
+}
+
+app.register(MessagingPlugin());
+app.register(IdempotencyPlugin());
+app.register(DecoratorPlugin({ ingress: [Orders] }));
+```
+
+The startup pre-pass runs over EVERY registered class BEFORE any class subscribes, and refuses
+there: blank topics, the batch bounds, `fanOut` together with `queue` on subscriptions (a responder
+is exempt: `broker.respond` warns and honours the `queue`), a broker without `subscribeBatch`, a
+missing provider plugin for every ingress kind (`QueuePlugin`, `SchedulerPlugin`, `EventsPlugin`,
+`CqrsPlugin`, `WebSocketPlugin`, `GrpcPlugin`, and `MessagingPlugin` for the messaging decorators),
+conflicting job-event options, the metadata-only refusals (duplicate primaries, HTTP guards on
+non-HTTP ingress, the gateway refusals, the behaviour-kind fit, the job-event bindings, orphan
+handlers), and behaviour factory failures. Anything a provider's own registration call refuses (for
+example a gRPC service's declaration errors, scheduler values, queue options or a duplicate gateway
+path) and anything the class's construction or a `@Subscription` method refuses fires only when that
+class registers, after earlier classes may already be live. A failed `start()` then runs the
+provider plugins' close hooks, and the first-party providers release what earlier classes
+registered. One caveat the consumer contract states: a queue-less subscription's consumer id is
+unique per process, so idempotency records survive a restart only when the subscription declares a
+`queue`.
+
+`@Gateway(path, options)` accepts WebSocket route options, including handshake guards, protocols and
+heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP
+`@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and method-level
+`@Public` declarations on gateways fail registration; use handshake guards instead. `@UseGuards` and
+`@UseMiddleware` (both bands) are refused on non-HTTP ingress: a method-level declaration always. A
+class-level declaration is accepted on a class listed in `controllers` with HTTP routes whose
+ingress is queue, scheduler, event, messaging or CQRS; a gateway class is refused — the declaration
+would guard the HTTP routes only, never the handshake, so put the same decorator on each HTTP route
+method instead and guard the upgrade with `@Gateway(path, { guards })` — and a gRPC class is
+refused. A listed class with no HTTP routes is refused too: the declaration would guard nothing. For
+an inherited declaration, the declaring class is the one that must be listed with HTTP routes.
+Class-level HTTP authorization on a gateway is accepted only when the class is listed in
+`controllers`, has HTTP routes and handshake guards; it guards the HTTP routes only, never the
+handshake. The WebSocket handler methods are always checked.
+
+### Job event handlers
+
+`@OnJobEvent('completed' | 'failed' | 'progress', jobName?)` goes on methods of a class whose other
+methods carry `@Processor`. The plugin turns each one into the matching `ProcessOptions` callback —
+`onCompleted(job, result)`, `onFailed(job, error)`, `onProgress(job, progress)` — and passes it
+through the same `queue.process(name, fn, options)` call, so `queue.process`,
+`QueuePlugin({ processors })` and the decorator all reach one implementation. `'failed'` keeps its
+meaning: the final attempt only, before the job is dead-lettered.
+
+```typescript
+import { DecoratorPlugin, OnJobEvent, Processor } from '@setu-ts/decorator-plugin';
+import { QueuePlugin } from '@setu-ts/queue-plugin';
+import type { IJob, JobProgress } from '@setu-ts/common';
+
+class ReportJobs {
+  @Processor('report')
+  async run(_job: IJob<{ url: string }>): Promise<number> {
+    return 200;
+  }
+
+  @OnJobEvent('completed', 'report')
+  onDone(_job: IJob<unknown>, _result: unknown): void {}
+
+  @OnJobEvent('progress', 'report')
+  onProgress(_job: IJob<unknown>, _progress: JobProgress): void {}
+}
+
+app.register(QueuePlugin());
+app.register(DecoratorPlugin({ ingress: [ReportJobs] }));
+```
+
+`jobName` may be omitted only when the class has exactly one `@Processor`. A class without a
+`@Processor`, a handler for a name no processor registers, an ambiguous unnamed handler, two
+handlers for one event and name, or a handler whose `@Processor` options already set the callback
+for the same event all fail startup with an `Error` naming the class and method. TypeScript rejects
+`@OnJobEvent` on a class at compile time; from untyped JavaScript, a class-level use fails startup
+the same way.
+
+### Request-reply responders
+
+`@Respond(topic, options?)` registers the method as the responder for a request topic — the brokered
+request-reply arm. At `onInit` it calls `broker.respond(topic, handler, options)`; the method's
+return value (or the value its promise resolves to) is the reply the requesting caller receives, and
+a throw reaches the caller as the broker's remote-handler failure. No ingress behaviours run on a
+responder — `PipelinedBroker.respond` is deliberately unwrapped — so `@UseIngressBehaviors` on a
+`@Respond` method refuses `start()` with an `Error` naming the class and method.
+
+```typescript
+import { DecoratorPlugin, Respond } from '@setu-ts/decorator-plugin';
+import { MessagingPlugin } from '@setu-ts/messaging-plugin';
+
+class Pricing {
+  @Respond('pricing.quote', { queue: 'pricing-workers' })
+  quote(request: { readonly sku: string }): { readonly cents: number } {
+    return { cents: request.sku === 'tea' ? 4250 : 999 };
+  }
+}
+
+// A caller, from any service that resolves CAPABILITIES.MESSAGING:
+// const reply = await broker.request<{ readonly sku: string }, { readonly cents: number }>(
+//   'pricing.quote',
+//   { sku: 'tea' },
+// );
+
+app.register(MessagingPlugin());
+app.register(DecoratorPlugin({ ingress: [Pricing] }));
+```
+
+### Batch consumers
+
+`@SubscribeBatch(topic, options?)` delivers messages in batches: the method receives
+`readonly BatchMessage<T>[]` — at least one and at most `options.maxSize` messages, in delivery
+order. Resolving acknowledges the batch; throwing fails every message through the broker's own retry
+path. Like every messaging ingress declaration it is checked in the startup pre-pass over EVERY
+registered class BEFORE any subscription of any class goes live — the committed
+`parseBatchSubscribeOptions` bounds, a blank topic, `fanOut` together with `queue`, and the presence
+of `subscribeBatch` on the configured broker (its absence refuses with
+`BatchConsumptionUnsupportedError`). `@UseIngressBehaviors` runs around the handler with an envelope
+whose `kind` is `'messaging-batch'`, whose `payload` is the delivered array and whose `consumer` is
+the subscription's identity — the `queue` when given, otherwise a per-subscription id unique to this
+process, so idempotency records survive a restart only when the subscription declares a `queue`;
+behaviours must branch on `kind` themselves.
+
+```typescript
+import { DecoratorPlugin, SubscribeBatch } from '@setu-ts/decorator-plugin';
+import { MessagingPlugin } from '@setu-ts/messaging-plugin';
+
+const seen: string[] = [];
+
+class Ingest {
+  @SubscribeBatch('ingest.events', { maxSize: 100, maxWaitMs: 1000 })
+  handle(messages: readonly { readonly message: { readonly id: string } }[]): void {
+    for (const delivered of messages) {
+      seen.push(delivered.message.id);
+    }
+  }
+}
+
+app.register(MessagingPlugin());
+app.register(DecoratorPlugin({ ingress: [Ingest] }));
+```
+
+### Produced subscriptions
+
+`@Subscription()` goes on a method that takes no arguments and returns a subscription definition
+(`{ topic, handler, options? }`) or a factory `(services: IServiceRegistry) => definition` — for
+example the value of `onIntegrationEvent(...)`, whose inbox form binds the inbox store out of the
+registry. At `onInit` the plugin calls the method once, calls a factory return with the service
+registry, and passes the result to `broker.subscribe(topic, handler, options)`. The refusals that
+name the class and method: a return that is neither — a blank topic, a non-function handler,
+`undefined`, or `options` that is not shaped exactly like `SubscribeOptions` (`fanOut` is `true` or
+absent, `queue` a string or absent, and no other key — an unknown key is named in the refusal) — is
+a `TypeError`; `fanOut: true` together with `queue` is a `RangeError` carrying the same wording and
+error class `@Subscribe` refuses in the pre-pass; a throw from the method, and a factory that throws
+or whose promise rejects, are `Error`s carrying the original as `cause`.
+
+```typescript
+import { DecoratorPlugin, Subscription } from '@setu-ts/decorator-plugin';
+import {
+  defineIntegrationEvent,
+  MessagingPlugin,
+  onIntegrationEvent,
+} from '@setu-ts/messaging-plugin';
+
+const orderPlaced = defineIntegrationEvent<{ readonly orderId: string }>({
+  type: 'orders.placed',
+  version: 1,
+  topic: 'orders.placed.v1',
+  parse: (value) => value as { readonly orderId: string },
+});
+
+const handled: string[] = [];
+
+class Consumers {
+  @Subscription()
+  orders() {
+    return onIntegrationEvent(orderPlaced, async (payload) => {
+      handled.push(payload.orderId);
+    });
+  }
+}
+
+app.register(MessagingPlugin());
+app.register(DecoratorPlugin({ ingress: [Consumers] }));
+```
+
 ## Validation is enforced
 
 `@ValidateBody(schema)` (and `@ValidateQuery` / `@ValidateParams`) do not merely describe a route
 for OpenAPI. When a `CAPABILITIES.VALIDATION` provider is registered — `ValidationPlugin`, or any
-replacement — and `enforceSchemas` is not `false`, the capability's middleware is appended LAST in
-the route's chain (innermost, after guards), so an invalid request is answered `400` before the
-handler runs while guard `401`/`403` precedence is preserved. `@Body()`, `@Query()` and `@Param()`
-then hand the handler the VALIDATED value — transforms, defaults and coercions included — falling
-back to the raw source when no validated value exists. Without a validation provider the schemas
-stay description-only and the plugin logs one warning per affected route naming `ValidationPlugin`.
+replacement — and `enforceSchemas` is not `false`, the capability's middleware is appended after
+guards, authorization checks, interceptors, middleware and filters, and before idempotency and the
+handler, so an invalid request is answered `400` before the handler runs while guard `401`/`403`
+precedence is preserved. `@Body()`, `@Query()` and `@Param()` then hand the handler the VALIDATED
+value — transforms, defaults and coercions included — falling back to the raw source when no
+validated value exists. Without a validation provider the schemas stay description-only and the
+plugin logs one warning per affected route naming `ValidationPlugin`.
 
 ```typescript
 import {
@@ -183,15 +482,20 @@ class PagesController {
 }
 ```
 
-The engine is resolved from `CAPABILITIES.VIEW` once at `register()` — which is why the token joins
-this plugin's `optionalDependencies` (a real ordering edge, not priority luck). A rendered route
-with no provider FAILS at `register()`, naming the controller, the handler and both remedies
-(register `ViewPlugin`, or any other `CAPABILITIES.VIEW` provider); the check is per route, so an
-application with no `@Render` route needs no view plugin. A FIXED status or header alongside a
-rendered body is declared with `@HttpCode` / `@ResponseHeader` (see below), and a computed one goes
-through `@Params(Ctx())`; the return value IS the props bag, so it cannot also carry a status, which
-is why `@Render` grows no `status` argument of its own. Rendering itself — engines, escaping, the
-`Suspense` refusal — lives in `@setu-ts/view-plugin`; this package imports no rendering runtime.
+Whether a view engine exists is checked once at `register()`, by resolving it when the first
+`@Render` route registers, so an engine that cannot be built from the root container (a
+request-scoped provider, a throwing constructor) fails the start with its own error; one waiting for
+a later plugin's dependency is built once the DI container closes, still during startup. That is why
+the token joins this plugin's `optionalDependencies` (a real ordering edge, not priority luck). A
+rendered route with no provider FAILS at `register()`, naming the controller, the handler and both
+remedies (register `ViewPlugin`, or any other `CAPABILITIES.VIEW` provider); the check is per route,
+so an application with no `@Render` route needs no view plugin. The engine itself is resolved on
+every request through `resolveViewEngine` (`@setu-ts/common`), the same lookup `renderView` uses. A
+FIXED status or header alongside a rendered body is declared with `@HttpCode` / `@ResponseHeader`
+(see below), and a computed one goes through `@Params(Ctx())`; the return value IS the props bag, so
+it cannot also carry a status, which is why `@Render` grows no `status` argument of its own.
+Rendering itself — engines, escaping, the `Suspense` refusal — lives in `@setu-ts/view-plugin`; this
+package imports no rendering runtime.
 
 ## Response shaping
 
@@ -244,23 +548,144 @@ builder BEFORE the handler runs, so `ctx.response.status(202).json(...)` answers
 **`@Redirect` does not skip the handler** — a decorator cannot decline to call the method, so the
 body still runs and a plain return is still serialised alongside `Location`. **Every argument is
 refused at `register()`, never per request**: `@HttpCode` takes an integer in `[200, 599]`,
-`@Redirect` one in `[300, 399]` plus a non-blank target the runtime will carry as a `Location`
-header, a header pair must be one the runtime accepts, a name may not be declared twice, and one
-handler may not carry both `@HttpCode` and `@Redirect`. Each refusal names the controller, the
-method and the value — the alternative is a `RangeError` thrown inside the HTTP adapter after the
-pipeline has finished, or a `TypeError` while headers are written, answering `500` on every request.
+`@Redirect` one in `[300, 399]` plus a non-blank target with no control character (any other target
+is sent percent-encoded, so `@Redirect('/中')` sends `/%E4%B8%AD`), a header pair must be one the
+runtime accepts, a name may not be declared twice, and one handler may not carry both `@HttpCode`
+and `@Redirect`. Each refusal names the controller, the method and the value — the alternative is a
+`RangeError` thrown inside the HTTP adapter after the pipeline has finished, or a `TypeError` while
+headers are written, answering `500` on every request.
 
 `@HttpCode(204)` serves a bodiless response, which is what a `DELETE` handler wants.
+
+<!-- version:history -->
 
 `@setu-ts/openapi-plugin` derives an operation's success status from `@HttpCode`/`@Redirect` (on by
 default, `deriveResponseStatus`), so a `201` route is documented under `201` rather than the assumed
 `200`. `@ResponseHeader` is deliberately not derived: an OpenAPI response-header entry needs a
 schema and a description the declaration does not carry. Document a header with
 `@ApiResponse({ status, headers: { Location: { description, required } } })` instead (since 0.13.0).
-`@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles` and `@ScopedPermissions` carry the
-`forbids` security brand, so the generated document lists their `401` and `403`.
+`@ApiResponse` also takes a `content` map, keyed by media type, that declares the response's own
+media types — for example `application/pdf` for a download route — in the generated document (since
+0.14.0); each value is a `RouteMediaTypeDocumentation` (a `schema`). `@Roles`, `@Permissions`,
+`@RequirePolicy`, `@ScopedRoles` and `@ScopedPermissions` carry the `forbids` security brand, so the
+generated document lists their `401` and `403`.
+
+## Data decorators
+
+`@Transactional(options?)`, `@Cacheable(options)` and `@CacheEvict(options)` declare that a method
+runs as one transaction's work, reads its result through the cache, or evicts after success. Each is
+a call into one existing service method — `transaction()`, `getOrSet()`, `delete()`, `clear()` — so
+every rule of those services applies unchanged, and each requires a plugin-bound instance: on an
+instance `DecoratorPlugin` never built or bound the call REJECTS with `DecoratedMethodUnboundError`
+before the method body runs, so a decorated method never silently runs without its transaction or
+its cache read-through.
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IDatabaseService } from '@setu-ts/database-plugin';
+import {
+  Cacheable,
+  CacheEvict,
+  DecoratorPlugin,
+  Inject,
+  Injectable,
+  Transactional,
+} from '@setu-ts/decorator-plugin';
+
+interface Report {
+  readonly id: string;
+}
+
+@Injectable()
+@Inject(CAPABILITIES.DATABASE)
+class ReportService {
+  constructor(readonly db: IDatabaseService) {}
+
+  @Cacheable({ key: (id: string) => `report:${id}`, ttlSeconds: 60 })
+  async read(id: string): Promise<Report | null> {
+    return this.db.getRepository<Report>('Report').findById(id);
+  }
+
+  @Transactional()
+  async save(report: Report): Promise<Report> {
+    return this.db.transaction((uow) => uow.getRepository<Report>('Report').create(report));
+  }
+
+  @CacheEvict({ key: (id: string) => `report:${id}` })
+  async refresh(id: string): Promise<Report | null> {
+    return this.read(id);
+  }
+}
+
+app.register(DecoratorPlugin({ services: [ReportService] }));
+```
+
+**Binding.** The four data decorators work only on an instance the plugin built or bound: classes
+listed in `services`, `controllers`, `ingress` or `policies`, a `@Module` factory's product, or an
+instance the application itself registered under a listed class's token. For singleton overrides,
+binding uses the instance's runtime class, including a subclass that adds decorated methods.
+
+For classes in `services` or `controllers` without intercepted methods, the plugin retries a
+pre-registered provider that failed to resolve during register. It retries during bootstrap, after
+`onInit` in registry mode and after the container closes in DI mode. If the retry fails, a
+controller fails startup and a service stays unbound. Policies must resolve during register and
+ingress classes during their `onInit` hook. Register the plugin that provides their dependencies so
+it runs before `DecoratorPlugin` (a priority number below `PLUGIN_PRIORITY.LOW`, or equal to it and
+registered earlier), or list a class dependency in `services`; a capability token or factory
+dependency has only the first way.
+
+For a listed class without intercepted methods, a decorated subclass resolved directly through a
+request-scoped or transient override token is unbound. Resolve through the class token to get a
+bound instance. For a request-scoped override, resolve within the request scope and declare the
+listed class with `@Injectable({ scope: 'scoped' })`. DI rejects a singleton class alias that
+depends on a scoped provider as a captive dependency. A call on an unbound instance rejects with
+`DecoratedMethodUnboundError`. This includes an override of a `@Module` factory's token supplied
+outside the plugin. For such an override, list the decorated class itself or resolve it through its
+class token.
+
+A class in `services` with intercepted methods and a lazy registry factory can bind in
+`DecoratorPlugin`'s `onInit` once its dependency is available. A controller with intercepted methods
+and a registry factory must resolve during register. An earlier plugin calling an unbound service in
+its own `onInit` gets `DecoratedMethodUnboundError`. Call it from `onBootstrap` or register
+`DecoratorPlugin` before the calling plugin.
+
+**Start refusals.** After every plugin has registered, `DecoratorPlugin` checks the database, cache
+and resilience capabilities that decorated methods use. The start fails with an error named
+`DecoratorCapabilityError` (the class is not exported) if a provider is missing, lacks a required
+method, or requires a request scope. Register a singleton or a service registry provider for the
+capability. The error identifies the class, method and token. If a DI provider cannot resolve in
+`onInit`, the plugin retries the member check during `onBootstrap` after the container closes.
+
+A pre-registered request-scoped token for a listed class with intercepted methods fails startup with
+an error named `DecoratorScopedOverrideError`. Remove that override and let `DecoratorPlugin`
+register the class, declared with `@Injectable({ scope: 'scoped' })`; each instance resolved in a
+scope is then bound.
+
+Startup also refuses repeated applications of the same interceptor decorator to one method,
+`@CacheEvict` with both or neither of `key` and `allEntries`, and a `key` that is not a function.
+Different interceptor decorators compose. Inherited decorations are checked too, and the error
+identifies the declaring class (`Sub.m (declared on Base)`).
+
+**`@Cacheable` results.** A method whose resolved type admits `undefined` is refused at COMPILE time
+— that includes `Promise<void>`, `Promise<any>`, `Promise<unknown>` and any union with `undefined`;
+give the method a concrete return type, because the cache stores have no JSON form for `undefined`.
+A `null` result is a miss, with or without `staleSeconds`, so the method runs again; so is one whose
+JSON form is `null`, such as `NaN`, on the memory and Redis stores and any custom store that
+serializes to JSON. A custom store that keeps values as given caches it unless `staleSeconds` is
+set. The key is never derived — the application's `key` function builds it from the method's own
+arguments — and the cache service's keys carry no tenant segment, so a tenant-scoped method puts the
+tenant in its key. A hit returns the stored value without running the method body, so the key must
+include every identity the result depends on, and a per-caller check belongs before the cached call
+or in a route guard, never inside the cached method.
+
+**Inheritance.** An undecorated subclass inherits its base's decorated methods; a subclass override
+WITHOUT the decorator is not intercepted (the base's replacement stays reachable through `super`). A
+subclass listed in `ingress` inherits the base's handlers and its class-level `@Roles`/ `@UseGuards`
+refusals.
 
 ## What it exports
+
+<!-- version:history -->
 
 - **Routing** — `@Controller`, `@Version`,
   `@Get`/`@Post`/`@Put`/`@Patch`/`@Delete`/`@Head`/`@Options`
@@ -271,24 +696,31 @@ schema and a description the declaration does not carry. Document a header with
   constructs — a gRPC client from `grpcClientProvider()`, say. Entries register before classes, so a
   class `@Inject`s one by its (string) token. With `DiPlugin` the entry is a container provider;
   without it the factory runs once against the service registry, with string tokens only
-- **Non-HTTP ingress** — `@Processor`, `@Cron`, `@Every`, `@OnEvent`, `@Subscribe`,
-  `@CommandHandler`, `@QueryHandler`, `@Gateway` (+ `@OnOpen`/`@OnMessage`/`@OnClose`)
+- **Non-HTTP ingress** — `@Processor`, `@Cron`, `@Every`, `@Delay`, `@OnEvent`, `@Subscribe`,
+  `@Respond`, `@SubscribeBatch`, `@Subscription`, `@CommandHandler`, `@QueryHandler`, `@Gateway` (+
+  `@OnOpen`/`@OnMessage`/`@OnClose`)
 - **Injection** — `@Injectable`, `@Inject`, `@Optional`
 - **Security** — `@Roles`, `@Permissions` (enforced — see below), `@Public` (unrestricted OpenAPI
   marking)
 - **Authorization policies** — `@Policy`, `@Ability`, `@RequirePolicy` (see Authorization policies
   below)
-- **Pipeline** — `@UseGuards`, `@UseInterceptors`, `@UseFilters`
+- **Pipeline** — `@UseGuards`, `@UseInterceptors`, `@UseFilters`, `@UseMiddleware` (see Route
+  middleware; all four also accept capability tokens)
 - **Validation** — `@ValidateBody`, `@ValidateQuery`, `@ValidateParams`
 - **Idempotency** — `@Idempotent(options?)`, appended LAST in a route's middleware (after guards,
-  declarative authorization and validation), so a refused or invalid request consumes no key; it
-  requires a `CAPABILITIES.IDEMPOTENCY` provider — see `@setu-ts/idempotency-plugin`
+  declarative authorization and validation) except for `@UseMiddleware` entries declared with
+  `position: 'after-idempotency'`, which follow it, so a refused or invalid request consumes no key;
+  it requires a `CAPABILITIES.IDEMPOTENCY` provider — see `@setu-ts/idempotency-plugin`
 - **Views** — `@Render(Component)` (renders through a `CAPABILITIES.VIEW` provider — see
   `@setu-ts/view-plugin`)
 - **Response shaping** — `@HttpCode`, `@ResponseHeader`, `@Redirect`
+- **Data decorators** — `@Transactional`, `@Cacheable`, `@CacheEvict` (see Data decorators)
 - **OpenAPI** — `@ApiTags`, `@ApiOperation`, `@ApiResponse` (`@ApiOperation` forwards `operationId`,
   `summary`, `description`, `deprecated` and `excludeFromDocument` into the route schema; OpenAPI
-  uses a declared id verbatim and derives one from method and path when it is absent.)
+  uses a declared id verbatim and derives one from method and path when it is absent. `@ApiTags`
+  also works on a method — its tags follow the controller's `@ApiTags` and are added to that route —
+  and `@ApiOperation({ tags })` adds tags after the controller's; class tags come first and
+  duplicates are listed once.)
 - **Extension** — `createDecorator`, `Custom`, `registerParameterResolver`
 - **Discovery** — `discoverControllers`
 
@@ -449,115 +881,153 @@ checked through the permissions it bundles). They run after `@Roles`/`@Permissio
 `enforceRoles`. See
 [Scoped Roles](https://github.com/setu-ts/setu-ts/blob/main/docs/authorization.md#scoped-roles).
 
+## Named routes, gateway events, gRPC and retries
+
+Use `@RouteName('users.show')` on a method with one HTTP binding. `@Version('v1')` declares a
+version and the kernel chooses whether it goes into the URI, a header or an Accept parameter.
+
+Use bare `@OnMessage` for a gateway's fallback and `@OnMessage('chat.send')` for a named text event.
+Startup requires one handler per name and at most one fallback. A named handler's return value is
+the acknowledgement when the sender gave an id. With named handlers configured, a malformed id drops
+the frame. Binary frames go to the fallback when present.
+
+Register a class decorated with `@GrpcService(definition)` in the plugin's `ingress` array. Mark
+methods with `@GrpcMethod()` or supply the descriptor's local method name. gRPC methods and their
+service class refuse HTTP auth decorators. If the class also serves HTTP, put those decorators on
+the HTTP methods.
+
+`@Retryable()` uses the resilience provider's default retry policy. `@Retryable({ limit: 3 })`
+overrides a field of that policy. Include `limit` and `delay` when there is no default and supply a
+registered resilience provider. The decorator supplies no caller cancellation signal. A pending
+retry sleep can outlive app shutdown, up to the scheduled delay. Subsequent attempts remain bounded
+by the policy limit. For cancellable work use `IResilienceService.wrap` with an abort-aware
+operation and a caller signal.
+
 ## Exports
 
-| Export                       | Kind      |
-| ---------------------------- | --------- |
-| `Ability`                    | function  |
-| `ApiOperation`               | function  |
-| `ApiResponse`                | function  |
-| `ApiTags`                    | function  |
-| `Body`                       | function  |
-| `clearParameterResolvers`    | function  |
-| `CommandHandler`             | function  |
-| `Controller`                 | function  |
-| `Cookie`                     | function  |
-| `createDecorator`            | function  |
-| `Cron`                       | function  |
-| `Ctx`                        | function  |
-| `CurrentUser`                | function  |
-| `Custom`                     | function  |
-| `DecoratorPlugin`            | function  |
-| `discoverControllers`        | function  |
-| `Every`                      | function  |
-| `Gateway`                    | function  |
-| `getParameterResolver`       | function  |
-| `Header`                     | function  |
-| `HttpCode`                   | function  |
-| `Idempotent`                 | function  |
-| `Inject`                     | function  |
-| `Injectable`                 | function  |
-| `McpTool`                    | function  |
-| `Module`                     | function  |
-| `OnEvent`                    | function  |
-| `Optional`                   | function  |
-| `Param`                      | function  |
-| `Params`                     | function  |
-| `parseCookies`               | function  |
-| `Permissions`                | function  |
-| `Policy`                     | function  |
-| `Processor`                  | function  |
-| `Public`                     | function  |
-| `Query`                      | function  |
-| `QueryHandler`               | function  |
-| `Redirect`                   | function  |
-| `registerParameterResolver`  | function  |
-| `Render`                     | function  |
-| `RequirePolicy`              | function  |
-| `resolveParameter`           | function  |
-| `resolveParameters`          | function  |
-| `ResponseHeader`             | function  |
-| `Roles`                      | function  |
-| `ScopedPermissions`          | function  |
-| `ScopedRoles`                | function  |
-| `Service`                    | function  |
-| `Subscribe`                  | function  |
-| `UseFilters`                 | function  |
-| `UseGuards`                  | function  |
-| `UseIngressBehaviors`        | function  |
-| `UseInterceptors`            | function  |
-| `UsePipelineBehaviors`       | function  |
-| `ValidateBody`               | function  |
-| `ValidateParams`             | function  |
-| `ValidateQuery`              | function  |
-| `Version`                    | function  |
-| `MetadataStore`              | class     |
-| `Delete`                     | const     |
-| `Get`                        | const     |
-| `Head`                       | const     |
-| `metadataStore`              | const     |
-| `OnClose`                    | const     |
-| `OnMessage`                  | const     |
-| `OnOpen`                     | const     |
-| `Options`                    | const     |
-| `Patch`                      | const     |
-| `Post`                       | const     |
-| `Put`                        | const     |
-| `AbilityOptions`             | interface |
-| `ApiOperationConfig`         | interface |
-| `ApiResponseConfig`          | interface |
-| `DecoratorPluginOptions`     | interface |
-| `DiscoveryOptions`           | interface |
-| `DiscoveryResult`            | interface |
-| `InjectableOptions`          | interface |
-| `ModuleOptions`              | interface |
-| `OptionalToken`              | interface |
-| `ParameterMetadata`          | interface |
-| `ParamSource`                | interface |
-| `CustomParameterResolver`    | type      |
-| `HttpMethodDecorator`        | type      |
-| `InjectToken`                | type      |
-| `MiddlewareLike`             | type      |
-| `ModuleImporter`             | type      |
-| `ParameterType`              | type      |
-| `PolicyClassAbility`         | type      |
-| `PolicyClassTarget`          | type      |
-| `RenderDecorator`            | type      |
-| `SetuClassDecorator`         | type      |
-| `SetuClassOrMethodDecorator` | type      |
-| `SetuMethodDecorator`        | type      |
-| `SourceValues`               | type      |
+| Export                        | Kind      |
+| ----------------------------- | --------- |
+| `Ability`                     | function  |
+| `ApiOperation`                | function  |
+| `ApiResponse`                 | function  |
+| `ApiTags`                     | function  |
+| `Body`                        | function  |
+| `Cacheable`                   | function  |
+| `CacheEvict`                  | function  |
+| `clearParameterResolvers`     | function  |
+| `CommandHandler`              | function  |
+| `Controller`                  | function  |
+| `Cookie`                      | function  |
+| `createDecorator`             | function  |
+| `Cron`                        | function  |
+| `Ctx`                         | function  |
+| `CurrentUser`                 | function  |
+| `Custom`                      | function  |
+| `DecoratorPlugin`             | function  |
+| `Delay`                       | function  |
+| `discoverControllers`         | function  |
+| `Every`                       | function  |
+| `Gateway`                     | function  |
+| `getParameterResolver`        | function  |
+| `GrpcMethod`                  | function  |
+| `GrpcService`                 | function  |
+| `Header`                      | function  |
+| `HttpCode`                    | function  |
+| `Idempotent`                  | function  |
+| `Inject`                      | function  |
+| `Injectable`                  | function  |
+| `McpTool`                     | function  |
+| `Module`                      | function  |
+| `OnEvent`                     | function  |
+| `OnJobEvent`                  | function  |
+| `OnMessage`                   | function  |
+| `Optional`                    | function  |
+| `Param`                       | function  |
+| `Params`                      | function  |
+| `parseCookies`                | function  |
+| `Permissions`                 | function  |
+| `Policy`                      | function  |
+| `Processor`                   | function  |
+| `Public`                      | function  |
+| `Query`                       | function  |
+| `QueryHandler`                | function  |
+| `Redirect`                    | function  |
+| `registerParameterResolver`   | function  |
+| `Render`                      | function  |
+| `RequirePolicy`               | function  |
+| `resolveParameter`            | function  |
+| `resolveParameters`           | function  |
+| `Respond`                     | function  |
+| `ResponseHeader`              | function  |
+| `Retryable`                   | function  |
+| `Roles`                       | function  |
+| `RouteName`                   | function  |
+| `ScopedPermissions`           | function  |
+| `ScopedRoles`                 | function  |
+| `Service`                     | function  |
+| `Subscribe`                   | function  |
+| `SubscribeBatch`              | function  |
+| `Subscription`                | function  |
+| `Transactional`               | function  |
+| `UseFilters`                  | function  |
+| `UseGuards`                   | function  |
+| `UseIngressBehaviors`         | function  |
+| `UseInterceptors`             | function  |
+| `UseMiddleware`               | function  |
+| `UsePipelineBehaviors`        | function  |
+| `ValidateBody`                | function  |
+| `ValidateParams`              | function  |
+| `ValidateQuery`               | function  |
+| `Version`                     | function  |
+| `DecoratedMethodUnboundError` | class     |
+| `MetadataStore`               | class     |
+| `Delete`                      | const     |
+| `Get`                         | const     |
+| `Head`                        | const     |
+| `metadataStore`               | const     |
+| `OnClose`                     | const     |
+| `OnOpen`                      | const     |
+| `Options`                     | const     |
+| `Patch`                       | const     |
+| `Post`                        | const     |
+| `Put`                         | const     |
+| `AbilityOptions`              | interface |
+| `ApiOperationConfig`          | interface |
+| `ApiResponseConfig`           | interface |
+| `CacheableOptions`            | interface |
+| `CacheEvictAllEntriesOptions` | interface |
+| `CacheEvictByKeyOptions`      | interface |
+| `DecoratorPluginOptions`      | interface |
+| `DiscoveryOptions`            | interface |
+| `DiscoveryResult`             | interface |
+| `InjectableOptions`           | interface |
+| `ModuleOptions`               | interface |
+| `OptionalToken`               | interface |
+| `ParameterMetadata`           | interface |
+| `ParamSource`                 | interface |
+| `TransactionalOptions`        | interface |
+| `UseMiddlewareOptions`        | interface |
+| `CacheableMethodDecorator`    | type      |
+| `CacheEvictMethodDecorator`   | type      |
+| `CacheEvictOptions`           | type      |
+| `CustomParameterResolver`     | type      |
+| `HttpMethodDecorator`         | type      |
+| `InjectToken`                 | type      |
+| `InterceptingMethodDecorator` | type      |
+| `MiddlewareLike`              | type      |
+| `ModuleImporter`              | type      |
+| `OnJobEventType`              | type      |
+| `ParameterType`               | type      |
+| `PolicyClassAbility`          | type      |
+| `PolicyClassTarget`           | type      |
+| `RenderDecorator`             | type      |
+| `SetuClassDecorator`          | type      |
+| `SetuClassOrMethodDecorator`  | type      |
+| `SetuMethodDecorator`         | type      |
+| `SourceValues`                | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.
-
-`@Gateway(path, options)` accepts WebSocket route options, including handshake guards, protocols and
-heartbeat participation. Use `@Gateway('/ws', { guards: [guard] })` to authorize an upgrade. HTTP
-`@Roles`, `@Permissions`, `@RequirePolicy`, `@ScopedRoles`, `@ScopedPermissions` and method-level
-`@Public` declarations on gateways fail registration; use handshake guards instead. `@UseGuards`
-remains invalid on non-HTTP ingress. On a class that also serves HTTP routes, only the WebSocket
-handler methods are checked, and class-level authorization, which applies to those routes, is
-accepted only when `@Gateway(path, { guards })` declares the handshake's own guards.
 
 ## Full API
 

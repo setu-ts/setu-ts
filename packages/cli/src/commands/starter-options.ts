@@ -7,6 +7,7 @@ import {
   referencesIdentifier,
 } from '../devtool/sources.ts';
 import { reindentLiteral } from '../templates/plugin-args.ts';
+import { renderArgument } from '../utils/render-call.ts';
 import { composingStarter } from '../utils/starter-arms.ts';
 import { barrelImportPlan } from '../utils/barrel-imports.ts';
 import type { LocalImport } from '../templates/registry.ts';
@@ -245,12 +246,49 @@ export function withStarterOption(
   const returned = object.start;
   const lineStart = source.lastIndexOf('\n', returned - 1) + 1;
   const indent = /^ */.exec(source.slice(lineStart))![0].length + 2;
-  const nested = parts.slice(1).reduceRight((value, child) => `{ ${child}: ${value} }`, literal);
-  const value = reindentLiteral(nested, LITERAL_DEPTH, indent);
+  const children = parts.slice(1);
+  const nested = children.reduceRight((value, child) => `{ ${child}: ${value} }`, literal);
+  // A single-line literal is rendered at the width the project formats at: a
+  // long options literal — the SMTP arm's, say — breaks the way `deno fmt`
+  // breaks it, and one that already fits stays the line it was. The value lands
+  // at the column `parent: ` leaves for it, not at the property's indent, so the
+  // engine breaks what overflows that real column; renderArgument lays the bare
+  // value out through the same engine the plain-config insertion uses. A literal
+  // that already spans lines keeps its own layout, shifted to the property's
+  // depth. A dotted arm's wrapper objects then expand one object per line — each
+  // brace ends its line, each child an indent deeper with a trailing comma — the
+  // layout `deno fmt` breaks the arm into and keeps.
+  const value = nested.includes('\n')
+    ? children.length > 0
+      ? expandNestedArm(literal, children, indent)
+      : reindentLiteral(nested, LITERAL_DEPTH, indent)
+    : renderArgument(nested, indent, indent + parent.length + 2, 1);
   const inserted = `\n${' '.repeat(indent)}${parent}: ${value},`;
   const edited = `${source.slice(0, returned)}${inserted}${source.slice(returned)}`;
   const at = plan.at > returned ? plan.at + inserted.length : plan.at;
   return `${edited.slice(0, at)}${plan.text}${edited.slice(at)}`;
+}
+
+/**
+ * Expands a dotted arm's wrapper objects so the inserted text keeps the layout
+ * `deno fmt` breaks the arm into and keeps: each wrapper's opening brace ends
+ * its line and each child key sits one indent level deeper with a trailing
+ * comma. The innermost multi-line literal keeps its own line breaks, shifted to
+ * the depth the innermost wrapper leaves for its value.
+ * @param literal - Multi-line option literal, indented for an eight-space property
+ * @param children - The dotted arm's wrapper keys, outermost first
+ * @param indent - Column the parent property sits at
+ * @returns The expanded value; the shifted literal alone when there are no wrappers
+ */
+function expandNestedArm(literal: string, children: readonly string[], indent: number): string {
+  let value = reindentLiteral(literal, LITERAL_DEPTH, indent + 2 * children.length);
+  for (let i = children.length - 1; i >= 0; i--) {
+    const child = children[i]!;
+    const open = ' '.repeat(indent + 2 * (i + 1));
+    const close = ' '.repeat(indent + 2 * i);
+    value = `{\n${open}${child}: ${value},\n${close}}`;
+  }
+  return value;
 }
 
 /** Splits a located literal with the existing masked top-level walker. */
@@ -306,14 +344,15 @@ export function starterLiteralEntries(
 /**
  * Adds one absent property to a starter arm without replacing developer-owned values.
  * @param source - Configuration source
- * @param key - Starter arm
+ * @param key - Starter arm, any nested one (`queue`, `realtime`, …); a parent
+ *   that is not an object literal refuses the edit
  * @param property - Property to add
  * @param value - Source expression for its value
  * @returns Edited source, or undefined for an existing property or uncertain shape
  */
 export function withStarterArmEntry(
   source: string,
-  key: 'events' | 'cqrs' | 'queue' | 'messaging',
+  key: string,
   property: string,
   value: string,
 ): string | undefined {
@@ -332,7 +371,10 @@ export function withStarterArmEntry(
     return undefined;
   const lineStart = source.lastIndexOf('\n', arm.start) + 1;
   const indent = /^ */.exec(source.slice(lineStart))![0].length + 2;
-  const rendered = reindentLiteral(value, 10, indent);
+  // The merged body lands under `property:` at `indent`, so its own lines sit
+  // two columns deeper than the value's source depth. reindentLiteral shifts
+  // every line by `toDepth - fromDepth`, so the destination is `indent + 2`.
+  const rendered = reindentLiteral(value, 10, indent + 2);
   const padding = ' '.repeat(indent);
   let body = source.slice(inner.start, end).trimEnd();
   if (!body.includes('\n')) {

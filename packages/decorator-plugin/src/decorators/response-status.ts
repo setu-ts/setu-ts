@@ -26,6 +26,8 @@
  */
 import '../metadata/symbol-metadata.ts';
 
+import { encodeRedirectLocation } from '@setu-ts/common';
+
 import type { RedirectMetadata, ResponseHeaderMetadata } from '../metadata/metadata-store.ts';
 
 /** Lowest status the web `Response` constructor accepts. */
@@ -47,7 +49,7 @@ const MAX_REDIRECT = 399;
 export interface ResponseShaping {
   /** The success status to set before the handler runs, when one was declared. */
   readonly status?: number;
-  /** The `Location` header value a `@Redirect` declared. */
+  /** The `Location` header value a `@Redirect` declared, already percent-encoded. */
   readonly location?: string;
   /** Headers declared by `@ResponseHeader`, already checked for duplicates. */
   readonly headers: readonly ResponseHeaderMetadata[];
@@ -97,16 +99,19 @@ export function assertRedirectStatus(status: number, url: string, where: string)
 }
 
 /**
- * Refuses a `@Redirect` target the `Location` header could not carry, or one
- * that would carry nothing.
+ * Refuses a `@Redirect` target that carries a control character, or one that
+ * would carry nothing.
  *
- * `@Redirect` writes a header exactly as `@ResponseHeader` does, so it needs
- * the same check for the same reason: an invalid value throws `TypeError`
- * inside the handler wrapper, answering `500` on every request to the route
- * with the diagnostic reachable only in the log. A URL carrying a newline is
- * the header-injection shape, and the runtime is right to refuse it — but a
- * per-request `500` is the wrong place to learn that about a compile-time
- * literal.
+ * Every other target is accepted and served percent-encoded: the decorator
+ * passes it through `encodeRedirectLocation` once, at registration, the same
+ * encoding `IResponse.redirect` applies, so `@Redirect('/中')` sends
+ * `/%E4%B8%AD`.
+ *
+ * A control character (`U+0000`–`U+001F`, `U+007F`) is refused instead of
+ * encoded. In a compile-time literal it is a mistake — a newline is the
+ * header-injection shape — and encoding it would turn a typo into a redirect
+ * to a path nobody meant, so the class, method and value are named at
+ * `register()`.
  *
  * An EMPTY or whitespace-only target is refused separately, because the runtime
  * accepts it (`Headers.set` trims, so `'   '` becomes `''`) and serves a
@@ -116,7 +121,7 @@ export function assertRedirectStatus(status: number, url: string, where: string)
  *
  * @param url - The declared redirect target
  * @param where - The route label the message names
- * @throws {Error} When the target is blank, or the runtime refuses it
+ * @throws {Error} When the target is blank or carries a control character
  */
 export function assertRedirectUrl(url: string, where: string): void {
   if (url.trim() === '') {
@@ -126,14 +131,14 @@ export function assertRedirectUrl(url: string, where: string): void {
         'Name the target path or URL.',
     );
   }
-  try {
-    new Headers().set('location', url);
-  } catch (cause) {
+  // eslint-disable-next-line no-control-regex -- the control range is what this refuses
+  const control = /[\x00-\x1f\x7f]/.exec(url);
+  if (control !== null) {
+    const code = control[0].charCodeAt(0).toString(16).toUpperCase().padStart(4, '0');
     throw new Error(
-      `${where} is decorated with @Redirect('${url}'), whose target the runtime refuses as a ` +
-        `Location header: ${String(cause)}. An invalid target throws while the response headers ` +
-        'are written, so every request to this route would answer 500.',
-      { cause },
+      `${where} is decorated with @Redirect(${JSON.stringify(url)}), whose target carries the ` +
+        `control character U+${code}. A control character in a redirect target is the ` +
+        'header-injection shape and never part of a real path; remove it.',
     );
   }
 }
@@ -211,7 +216,9 @@ export function validateResponseShaping(
   }
   return {
     ...(httpCode !== undefined ? { status: httpCode } : {}),
-    ...(redirect !== undefined ? { status: redirect.status, location: redirect.url } : {}),
+    ...(redirect !== undefined
+      ? { status: redirect.status, location: encodeRedirectLocation(redirect.url) }
+      : {}),
     headers,
   };
 }

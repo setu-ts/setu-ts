@@ -47,6 +47,7 @@ export function freezeAuditRecord(record: StoredAuditEntry): StoredAuditEntry {
     before: record.before ? structuredClone(record.before) : undefined,
     after: record.after ? structuredClone(record.after) : undefined,
     metadata: record.metadata ? structuredClone(record.metadata) : undefined,
+    integrity: record.integrity ? structuredClone(record.integrity) : undefined,
     id: record.id,
     timestamp: record.timestamp,
   };
@@ -54,6 +55,7 @@ export function freezeAuditRecord(record: StoredAuditEntry): StoredAuditEntry {
   if (copy.before) deepFreeze(copy.before);
   if (copy.after) deepFreeze(copy.after);
   if (copy.metadata) deepFreeze(copy.metadata);
+  if (copy.integrity) deepFreeze(copy.integrity);
   Object.freeze(copy);
   return copy;
 }
@@ -104,6 +106,9 @@ export function toAuditRow(record: StoredAuditEntry): Record<string, unknown> {
     before: record.before ? JSON.stringify(record.before) : null,
     after: record.after ? JSON.stringify(record.after) : null,
     metadata: record.metadata ? JSON.stringify(record.metadata) : null,
+    // Only a signed entry carries the column, so an audit table created
+    // before integrity existed keeps working while integrity is off.
+    ...(record.integrity === undefined ? {} : { integrity: JSON.stringify(record.integrity) }),
   };
 }
 
@@ -126,6 +131,52 @@ export function orderAndLimit(entries: StoredAuditEntry[], limit?: number): Stor
 }
 
 /**
+ * The stamp an unreadable `integrity` column comes back as: an
+ * EMPTY stamp — no key id and no MAC — that `verifyAuditEntries` reports
+ * `mac-mismatch` under every key set. A column that does not parse,
+ * or parses to something that is not a stamp object, is one failed entry,
+ * never a `SyntaxError` that kills the whole trail — and never the `missing`
+ * report an absent column keeps. The column's own text is never part of it:
+ * it reaches no error, no log line and no report. A signed stamp never
+ * carries this shape — its MAC is 64 hex characters — so the verifier can
+ * tell it from a real stamp by shape alone.
+ */
+const UNREADABLE_INTEGRITY: StoredAuditEntry['integrity'] = Object.freeze({
+  keyId: '',
+  mac: '',
+});
+
+/**
+ * Reads a row's `integrity` column.
+ *
+ * - A non-string column (null or absent) means the entry was written without
+ *   a stamp: it comes back ABSENT, never as a different value — an absent
+ *   stamp breaks `verifyAuditEntries`' `missing` report and its round trip.
+ *   Unchanged behaviour.
+ * - A string column that parses to a plain object is that object: a real
+ *   stamp, returned as-is and verified normally.
+ * - A string column that does not parse, or parses to a number, string,
+ *   boolean, null or array, comes back as {@linkcode UNREADABLE_INTEGRITY}:
+ *   a corrupt column is a reported failure, never a thrown error, and the
+ *   column's text never leaves this function.
+ */
+function parseIntegrityColumn(column: unknown): StoredAuditEntry['integrity'] {
+  if (typeof column !== 'string') return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(column);
+  } catch {
+    return UNREADABLE_INTEGRITY;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return UNREADABLE_INTEGRITY;
+  }
+  // A plain object is stamp-shaped enough for the verifier, which reads the
+  // field back as `unknown` and defends every shape below it itself.
+  return parsed as StoredAuditEntry['integrity'];
+}
+
+/**
  * Deserializes a flat row back into a {@linkcode StoredAuditEntry}, applying
  * {@linkcode freezeAuditRecord} so the returned record is immutable.
  */
@@ -137,6 +188,10 @@ export function fromAuditRow(row: Record<string, unknown>): StoredAuditEntry {
     before: typeof row.before === 'string' ? JSON.parse(row.before) : undefined,
     after: typeof row.after === 'string' ? JSON.parse(row.after) : undefined,
     metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : undefined,
+    // The `null`-column → absent-stamp behaviour lives in
+    // `parseIntegrityColumn`, unchanged; a corrupt column comes back as the
+    // unreadable stamp instead of throwing.
+    integrity: parseIntegrityColumn(row.integrity),
     resourceId:
       row.resource_id !== null && row.resource_id !== undefined
         ? String(row.resource_id)

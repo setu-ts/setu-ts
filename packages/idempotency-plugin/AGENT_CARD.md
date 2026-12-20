@@ -29,7 +29,8 @@ export function registerPaymentRoutes(router: IRouterApi): void {
 - `leaseMs` and `ttlMs` are milliseconds, defaulting to 60000 and 86400000 for HTTP.
 - The default memory store is process-local; it cannot coordinate replicas. A completed record
   suppresses repeat processing only within the store's retention and claim limits.
-- Place `idempotent()` last: rejected guards or validation must not consume the key.
+- Place `idempotent()` last so rejected guards or validation leave the key unused. Forward
+  `derivedIdempotencyKey(ctx)` to a downstream provider that deduplicates.
 
 ## Other options
 
@@ -37,6 +38,10 @@ export function registerPaymentRoutes(router: IRouterApi): void {
   on node-redis, `client: nodeRedisClient(url)`. `setu add idempotency --store redis` wires it on
   the Redis URL through the project's Redis client.
 - `required: false` passes unkeyed requests; `response: 'status'` retains no body or headers.
-- `idempotentIngress({ topics, jobNames })` builds a factory for the host's `behaviors` array; work
-  outside its allow-list passes through.
-- `within` needs `transactional: { store }` to commit work and its idempotency record together.
+- `idempotentIngress({ topics, jobNames })` builds a factory for the host's `behaviors` array. Work
+  outside its allow-list passes through. `@UseIngressBehaviors(idempotentIngress({...}))`
+  (`@setu-ts/decorator-plugin`) accepts the same factory on a decorated handler, resolved once at
+  registration. Listed batch topics refuse. Unlisted topics pass. Set `queue` for a stable consumer
+  ID across restarts.
+- `within` needs `transactional: { store }` to commit work and the record together. Custom stores
+  must use `DuplicateKeyError` from @setu-ts/common for claim races.

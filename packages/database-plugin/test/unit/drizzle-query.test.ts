@@ -17,8 +17,13 @@ import {
   getDrizzleDatabase,
   getDrizzleTransaction,
 } from '../../src/index.ts';
-import { DRIZZLE_QUERY_HANDLE } from '../../src/query/drizzle-query.ts';
+import {
+  DRIZZLE_QUERY_HANDLE,
+  type NativeDrizzleQueryHandle,
+} from '../../src/query/drizzle-query.ts';
 import { isDrizzleDatabase, readDrizzleDatabase } from '../../src/query/drizzle-database.ts';
+import { drizzle as mysqlProxy } from 'drizzle-orm/mysql-proxy';
+import { mysqlTable, varchar, json } from 'drizzle-orm/mysql-core';
 import {
   createFakeDrizzleInstance,
   createFakeDrizzleTable,
@@ -34,6 +39,105 @@ function emptySource(): DataSource {
     count: () => Promise.resolve(0),
   };
 }
+
+describe('MySQL portable query SQL', () => {
+  it('renders literal scalar and JSON contains and exact offset-only limits', async () => {
+    const calls: { text: string; params: unknown[] }[] = [];
+    const warnings: string[] = [];
+    const db = mysqlProxy(async (text, params) => {
+      calls.push({ text, params });
+      return { rows: [] };
+    });
+    const table = mysqlTable('rows', {
+      id: varchar('id', { length: 191 }).primaryKey(),
+      name: varchar('name', { length: 191 }),
+      profile: json('profile'),
+    });
+    const adapter = new DrizzleAdapter(
+      {
+        drizzleInstance: createDrizzleDatabase(db, (database, work) => database.transaction(work)),
+        drizzleTables: { Row: table },
+        dialect: 'mysql',
+      },
+      (message) => warnings.push(message),
+    );
+    await adapter.connect();
+    await adapter.connect();
+    expect(warnings).toHaveLength(1);
+    try {
+      const source = adapter.createDataSource('Row');
+      for (const field of ['name', ['profile', 'name']]) {
+        await source.findAll({
+          where: {},
+          orderBy: {},
+          limit: 0,
+          offset: 2,
+          select: [],
+          filter: { type: 'comparison', field, operator: 'contains', value: '%_!' },
+        });
+        const call = calls.at(-1)!;
+        expect(call.text).toContain("escape '!'");
+        expect(call.text).toContain('limit 18446744073709551615 offset ?');
+        expect(call.params).toContain('%!%!_!!%');
+      }
+      await source.findAll({
+        where: {},
+        orderBy: {},
+        limit: -1,
+        offset: 1,
+        select: [],
+        filter: { type: 'comparison', field: 'name', operator: 'contains', value: '\\' },
+      });
+      expect(calls.at(-1)!.text).toContain('char(92)');
+      expect(
+        calls.at(-1)!.params.some((value) => typeof value === 'string' && value.includes('\\')),
+      ).toBe(false);
+    } finally {
+      await adapter.disconnect();
+    }
+  });
+
+  it('renders a contains value of many backslashes as one flat concat', async () => {
+    const calls: { text: string; params: unknown[] }[] = [];
+    const db = mysqlProxy(async (text, params) => {
+      calls.push({ text, params });
+      return { rows: [] };
+    });
+    const table = mysqlTable('rows', {
+      id: varchar('id', { length: 191 }).primaryKey(),
+      name: varchar('name', { length: 191 }),
+    });
+    const adapter = new DrizzleAdapter(
+      {
+        drizzleInstance: createDrizzleDatabase(db, (database, work) => database.transaction(work)),
+        drizzleTables: { Row: table },
+        dialect: 'mysql',
+      },
+      () => {},
+    );
+    await adapter.connect();
+    try {
+      const source = adapter.createDataSource('Row');
+      const value = `a${'\\'.repeat(5000)}b`;
+      await source.findAll({
+        where: {},
+        orderBy: {},
+        limit: 0,
+        offset: 0,
+        select: [],
+        filter: { type: 'comparison', field: 'name', operator: 'contains', value },
+      });
+      const call = calls.at(-1)!;
+      expect(call.text.match(/concat\(/g)).toHaveLength(1);
+      expect(call.text.match(/char\(92\)/g)).toHaveLength(5000);
+      expect(call.params.slice(0, 2)).toEqual(['%a', '']);
+      expect(call.params.at(-1)).toBe('b%');
+      expect(call.params.some((p) => typeof p === 'string' && p.includes('\\'))).toBe(false);
+    } finally {
+      await adapter.disconnect();
+    }
+  });
+});
 
 function adapterService(adapter: IDatabaseAdapter, type: DatabaseAdapterType): DatabaseService {
   return new DatabaseService(adapter, () => emptySource(), type);
@@ -76,6 +180,52 @@ describe('typed Drizzle accessors', () => {
     await service.transaction(async (uow: IUnitOfWork) => {
       expect(getDrizzleTransaction(uow, database)).toBe(fakeDb);
     });
+  });
+
+  it('refuses a unit of work transaction query handle once its transaction has ended', async () => {
+    const fakeDb = createFakeDrizzleInstance();
+    const database = createDrizzleDatabase(fakeDb, (configured, work) =>
+      configured.transaction(work),
+    );
+    // The recording fake: every read of the transaction's handle seam is
+    // counted, so "the adapter receives no call for it" is observable.
+    const handleReads: number[] = [];
+    const adapter: IDatabaseAdapter = {
+      connect: () => Promise.resolve(),
+      disconnect: () => Promise.resolve(),
+      isReady: () => true,
+      createDataSource: () => emptySource(),
+      beginTransaction: (): Promise<IAdapterTransaction> => {
+        const txn: IAdapterTransaction & {
+          [DRIZZLE_QUERY_HANDLE](): NativeDrizzleQueryHandle;
+        } = {
+          commit: () => Promise.resolve(),
+          rollback: () => Promise.resolve(),
+          createDataSource: () => emptySource(),
+          [DRIZZLE_QUERY_HANDLE]: () => {
+            handleReads.push(1);
+            return { database, query: fakeDb, scope: 'transaction' };
+          },
+        };
+        return Promise.resolve(txn);
+      },
+      rawQuery: <T>(): Promise<T[]> => Promise.resolve([]),
+    };
+    const service = adapterService(adapter, 'drizzle');
+    let outerUow: IUnitOfWork | undefined;
+    await service.transaction(async (uow) => {
+      outerUow = uow;
+      // The seam works while the transaction is live.
+      expect(getDrizzleTransaction(uow, database)).toBe(fakeDb);
+    });
+    expect(handleReads).toHaveLength(1);
+    // Once the transaction committed, the handle seam refuses — the native
+    // handle would be a connection back in the pool, inside someone else's
+    // transaction.
+    expect(() => getDrizzleTransaction(outerUow!, database)).toThrow(
+      'The unit of work has ended: its transaction was committed or rolled back',
+    );
+    expect(handleReads).toHaveLength(1);
   });
 
   for (const type of ['memory', 'prisma', 'custom'] as const) {

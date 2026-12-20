@@ -17,36 +17,49 @@
 import type { ResolvedHost } from './project-files.ts';
 import { SWAGGER_UI_DIST_VERSION } from './swagger-version.ts';
 
+/** The common OpenTelemetry peers needed by an exporter on every runtime. */
+export const TELEMETRY_PEERS: Readonly<Record<string, string>> = {
+  // The 3.x OpenTelemetry packages require @opentelemetry/api >=1.10.0 <1.11.0.
+  '@opentelemetry/api': '~1.10.0',
+  '@opentelemetry/sdk-trace': '^3.1.2',
+  '@opentelemetry/resources': '^3.1.2',
+  '@opentelemetry/context-async-hooks': '^3.1.2',
+};
+
 /** Each client package and its compatible install range. */
 export const CLIENT_RANGES: Readonly<Record<string, string>> = {
   '@aws-sdk/client-sqs': '^3',
   '@azure/service-bus': '^7',
   '@bufbuild/protobuf': '^2.7.0',
-  '@connectrpc/connect': '^2.1.2',
-  '@connectrpc/connect-node': '^2.1.2',
+  '@connectrpc/connect': '^2.2.0',
+  '@connectrpc/connect-node': '^2.2.0',
   '@google-cloud/pubsub': '^6',
-  graphql: '^16',
+  graphql: '^16.6.0',
   '@modelcontextprotocol/server': '^2.4.0',
-  // OpenTelemetry 2.x peers require @opentelemetry/api <1.10.0.
-  '@opentelemetry/api': '~1.9.0',
-  '@opentelemetry/sdk-trace-base': '^2.9.0',
-  '@opentelemetry/resources': '^2.9.0',
-  '@opentelemetry/context-async-hooks': '^2.0.0',
+  ...TELEMETRY_PEERS,
   // `setu add telemetry` (M131a X88-10): the OTLP exporter, the ESM loader hook
   // the generated preload registers, and the Redis client's instrumentation.
-  '@opentelemetry/exporter-trace-otlp-http': '^0.220.0',
-  '@opentelemetry/instrumentation': '^0.220.0',
-  '@opentelemetry/instrumentation-ioredis': '^0.68.0',
-  '@opentelemetry/instrumentation-redis': '^0.69.0',
+  '@opentelemetry/exporter-trace-otlp-http': '^0.302.0',
+  '@opentelemetry/instrumentation': '^0.302.0',
+  '@opentelemetry/instrumentation-ioredis': '^0.74.1',
+  '@opentelemetry/instrumentation-redis': '^0.74.1',
+  // The database driver instrumentations `setu add telemetry` installs
+  // per database arm (pg, mysql2, mongodb).
+  '@opentelemetry/instrumentation-pg': '^0.79.1',
+  '@opentelemetry/instrumentation-mysql2': '^0.72.1',
+  '@opentelemetry/instrumentation-mongodb': '^0.79.1',
   nodemailer: '^10',
   '@aws-sdk/client-sesv2': '^3',
   'drizzle-orm': '0.45.2',
-  mongodb: '^6.21.0',
+  mongodb: '^7.8.0',
   '@aws-sdk/client-dynamodb': '^3',
   '@azure/cosmos': '^4',
   '@google-cloud/bigtable': '^6',
   'drizzle-kit': '^0.31.11',
   prisma: '^7.10.0',
+  // pg ships no declarations, so the PostgreSQL schema-tool arms pin the type
+  // declarations beside the tool they generate against.
+  '@types/pg': '^8.23.1',
   amqplib: '0.10.x',
   hono: '^4.12.30',
   ioredis: '5.x',
@@ -58,7 +71,8 @@ export const CLIENT_RANGES: Readonly<Record<string, string>> = {
   'swagger-ui-dist': SWAGGER_UI_DIST_VERSION,
   // The Node WebSocket server is an optional peer of `@setu-ts/runtime`; a
   // package manager never installs it for the consumer (M113h §3.8).
-  ws: '^8.18.0',
+  // 8.23.0 fixes GHSA-37g9-w4hg-h9qr (memory exhaustion via unbounded automatic pong replies).
+  ws: '^8.23.0',
   zod: '^4.6.6',
 };
 

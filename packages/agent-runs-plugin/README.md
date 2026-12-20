@@ -36,6 +36,8 @@ Scheduled idempotency purging instead needs a scheduler. The run plugin provides
 
 ## Starting from a job or scheduler
 
+<!-- version:history -->
+
 Since 0.13.0, `runs.startAs({ tenantId: 't1', principalId: 'u1' }, 'assistant', { messages: [] })`
 creates a run without retaining a request context. Resolve `runs` from `CAPABILITIES.AGENT_RUNS`.
 The tenant must be a string (empty means no tenant), and the principal must be a non-empty string or
@@ -65,11 +67,12 @@ continues in that process or is picked up by the next sweep. Custom implementati
 
 Input messages may be `user` or `assistant`; their parts pass through except tool parts
 (`tool-call`, `tool-result`, `tool-approval-*`), and `role: 'tool'` messages are dropped. `image`
-and `file` parts survive a JSON round trip, so their `data` must already be a JSON value: a base64
-string or a URL. A `Uint8Array` becomes an index-keyed object, not bytes. The whole encoded input
-counts against `maxInputBytes` (default 262144; over it, `start` is refused with 413). A tool's
-result reaches the model as `{ type: 'json' }` or `{ type: 'error-text' }`, so a tool cannot return
-an image to the model as an image.
+and `file` parts survive a JSON round trip, so an image part's `image` field and a file part's
+`data` field must already be JSON values: a base64 string or a URL. A `Uint8Array` becomes an
+index-keyed object, not bytes. The whole encoded input counts against `maxInputBytes` (default
+262144; over it, `start` is refused with 413). A tool's result reaches the model as
+`{ type: 'json' }` or `{ type: 'error-text' }`, so a tool cannot return an image to the model as an
+image.
 
 Definitions require `name`, `version`, `model(run)` and `maxOutputTokens`; `maxSteps` defaults to 20
 (1–1000). Optional `system`, `tools`, `toolsContext`, `compatibleVersions`, `approval`,
@@ -128,6 +131,103 @@ receive deltas.
 Errors are shared from common: missing/cross-tenant 404, conflicting state 409, forbidden approval
 403, repeated decision 409, input bound 413 and unavailable store 503. Served details contain no
 provider messages or request values. Definition and lease errors are internal.
+
+A failed model call logs the original error's class and HTTP status hint at `warn` (for example,
+`QuotaExceededError` and 429). It never logs the provider message or inputs. An error chunk with no
+captured cause keeps the generic `Error` fallback.
+
+Cancelling a replay stream aborts its pump and waits for the store read already in flight. It starts
+no new read after cancellation. A client disconnect does the same: the stream stays open until that
+read settles, so the request's cleanups run after it, and a request that is already aborted starts
+no read. The wait has no separate bound: configure a bound on the store, such as pg `query_timeout`,
+so response cleanup can finish.
+
+## Tables
+
+The example schema is PostgreSQL, and it is the exact DDL the
+[durable agent example](https://github.com/setu-ts/setu-ts/blob/main/apps/durable-agent/schema.sql)
+applies with `npm run db:setup`:
+
+```sql
+CREATE TABLE IF NOT EXISTS agent_runs (
+  id               text    PRIMARY KEY,
+  tenant_id        text    NOT NULL,
+  principal_id     text,
+  definition       text    NOT NULL,
+  version          text    NOT NULL,
+  status           text    NOT NULL,
+  input            jsonb   NOT NULL,
+  lease_owner      text    NOT NULL,
+  lease_version    bigint  NOT NULL,
+  lease_until      bigint  NOT NULL,
+  entry_count      integer NOT NULL,
+  approval_ids     jsonb   NOT NULL,
+  chunk_count      integer NOT NULL,
+  step_chunk_start integer NOT NULL,
+  tool_timeout_key text NOT NULL,
+  tool_timeouts integer NOT NULL,
+  cancel_requested boolean NOT NULL,
+  error            text,
+  created_at       bigint  NOT NULL,
+  updated_at       bigint  NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_runs_status ON agent_runs (status, lease_until, updated_at);
+
+CREATE TABLE IF NOT EXISTS agent_run_entries (
+  id               text    PRIMARY KEY,
+  run_id           text    NOT NULL,
+  tenant_id        text    NOT NULL,
+  seq              integer NOT NULL,
+  kind             text    NOT NULL,
+  messages         jsonb   NOT NULL,
+  finish_reason    text,
+  usage            jsonb,
+  tool_call_id     text,
+  step_chunk_start integer,
+  lease_version    bigint  NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_run_entries_run ON agent_run_entries (run_id, seq);
+
+CREATE TABLE IF NOT EXISTS agent_run_chunks (
+  id            text    PRIMARY KEY,
+  run_id        text    NOT NULL,
+  tenant_id     text    NOT NULL,
+  seq           integer NOT NULL,
+  chunks        jsonb   NOT NULL,
+  lease_version bigint  NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_run_chunks_run ON agent_run_chunks (run_id, seq);
+
+CREATE TABLE IF NOT EXISTS agent_run_approvals (
+  id            text    PRIMARY KEY,
+  run_id        text    NOT NULL,
+  tenant_id     text    NOT NULL,
+  seq           integer NOT NULL,
+  tool_call_id  text    NOT NULL,
+  tool_name     text    NOT NULL,
+  input         jsonb,
+  status        text    NOT NULL,
+  deadline      bigint  NOT NULL,
+  decided_by    text,
+  decided_at    bigint,
+  reason        text,
+  lease_version bigint  NOT NULL
+);
+CREATE INDEX IF NOT EXISTS agent_run_approvals_status ON agent_run_approvals (status, deadline);
+CREATE INDEX IF NOT EXISTS agent_run_approvals_run ON agent_run_approvals (run_id, seq);
+```
+
+- `agent_runs` holds the run row: identity, input, version, lease, committed counters, approval ids
+  and tool-timeout key/count, beside its status — the columns the sweep's status index orders.
+- `agent_run_entries` holds one row per committed model entry (its rebuilt messages, finish reason
+  and usage), ordered by `seq`.
+- `agent_run_chunks` holds retained UI-message chunks per batch (`seq`), including the
+  `data-setu-log-truncated` marker.
+- `agent_run_approvals` holds pending and decided tool approvals with their deadline, decider and
+  reason — the deadline/status pair its first index orders for the sweep.
+
+The three child tables and the run row all carry `lease_version`; a custom `IAgentRunStore` must
+return it, since it is the event-id epoch.
 
 ## Development
 

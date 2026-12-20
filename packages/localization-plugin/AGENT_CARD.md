@@ -46,8 +46,12 @@ export function registerGreetingRoutes(router: IRouterApi): void {
 
 ## Other options
 
+- Import browser-safe format and locale negotiation from @setu-ts/localization-plugin/format.
 - Supply `source` instead of `catalogues` to load an `IMessageSource` once at registration.
-- `middleware.query: false` or `middleware.cookie: false` disables that resolution source.
+- Disable query/cookie lookup with middleware options. `localeMiddleware` supports route-level
+  wiring.
 - `timeZone` configures formatting; `allowPartialCatalogues` accepts missing default-locale keys.
-- `exposeCatalogues: { basePath: '/i18n' }` serves catalogues; `replaceLocale` changes a request
-  locale.
+- `exposeCatalogues` sets basePath, keyPrefixes and cacheControl for browser catalogues. Use
+  `replaceLocale` from @setu-ts/common to change a request locale.
+- Starter loaders can resolve `REQUEST_LOCALIZER` from @setu-ts/full-stack-starter via `getService`
+  from @setu-ts/react-router-plugin.

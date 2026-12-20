@@ -106,10 +106,12 @@ mode is chosen; an explicit choice, such as `assets: { baseUrl: '/assets' }`, is
 package while self-hosting fails startup with `OptionalDependencyUnavailableError`.
 `createRestApp()`'s OpenAPI document gives generated error responses an RFC 9457 body
 (`errorSchema: 'rfc9457'`), matching its validation and error-handler format. `buildRestPlugins()`
-installs no error handler, so it sets no `errorSchema`; add one when you install
-`errorHandler({ format: 'rfc9457' })` yourself. When `validation.errorFormat` names another format,
-such as `'nestjs'`, the starter sets no `errorSchema`, so the document names no body the validator
-does not send; pass `openapi: { errorSchema: 'rfc9457' }` to set it anyway.
+installs no error handler, so it sets no `errorSchema`; when you install
+`errorHandler({ format: 'rfc9457' })` yourself, pass
+`buildRestPlugins(options, { errorHandlerInstalled: true })` to promise the same `ProblemDetails`
+body. When `validation.errorFormat` names another format, such as `'nestjs'`, the starter sets no
+`errorSchema`, so the document names no body the validator does not send; pass
+`openapi: { errorSchema: 'rfc9457' }` to set it anyway.
 
 `RestStarterOptions` is one optional field per plugin. Every field is optional and `createRestApp()`
 with no arguments is valid.
@@ -129,9 +131,12 @@ defaults, except `runtime` and `httpSecurity`, which carry the body bound below:
 | `openapi`      | `OpenApiPluginOptions`      |
 | `decorators`   | `DecoratorPluginOptions`    |
 
+<!-- version:history -->
+
 **The request body is bounded at 1 MiB by default** (since 0.13.0). `runtime` is spread over
-`{ maxBodyBytes: 1_048_576 }`, which bounds the body read — chunked bodies included — and answers
-`413` past it; the same value becomes `httpSecurity.requestSize.maxBodySize` unless you set
+`{ maxBodyBytes: 1_048_576 }`, which bounds the framework's body readers — chunked bodies included —
+and answers `413` past it (`ctx.request.raw.body`, the undisturbed `Request` stream, is not bounded
+by it); the same value becomes `httpSecurity.requestSize.maxBodySize` unless you set
 `requestSize.maxBodySize` (or `enabled: false`) yourself, so a declared oversize body is refused
 before anything is read. A client- or bidi-streaming gRPC call is streamed rather than buffered, so
 `GrpcPlugin({ readMaxBytes })` bounds it per message instead (a `Content-Length` it declares is
@@ -335,6 +340,7 @@ accepts additional registrations.
 | `createRestApp`      | function  |
 | `RealtimeArm`        | interface |
 | `RestStarterOptions` | interface |
+| `StarterComposition` | interface |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.

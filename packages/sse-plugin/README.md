@@ -68,11 +68,21 @@ app.router.get('/subscribers/:build', (ctx) => {
 exactly what the frame encoder can write. A `bigint` (which `JSON.stringify` throws on) and a
 function or symbol value (which it silently drops) are compile errors rather than runtime surprises.
 A property written `T | undefined` is fine: `JSON.stringify` drops the key. Three limits remain: a
-circular structure still throws at runtime; `NaN`, `Infinity` and `-Infinity` reach the wire as
-`null`, because `JSON.stringify` normalizes them rather than failing, so send the number as a string
-when that distinction matters; and a named `interface` does not assign, because TypeScript grants
-implicit index signatures only to object-literal types. Declare the payload with a `type` alias, or
-extend `Record<string, JsonValue | undefined>`.
+circular structure makes `send` and `publish` throw a `TypeError`; `NaN`, `Infinity` and `-Infinity`
+reach the wire as `null`, because `JSON.stringify` normalizes them rather than failing, so send the
+number as a string when that distinction matters; and a named `interface` does not assign, because
+TypeScript grants implicit index signatures only to object-literal types. Declare the payload with a
+`type` alias, or extend `Record<string, JsonValue | undefined>`.
+
+A string `data` is written literally and split at every line terminator the browser recognises —
+`\r\n`, `\r` and `\n` — into one `data:` line per piece. A message whose `id` contains a line break
+(`\r` or `\n`) or NUL (U+0000), whose `event` contains a line break, whose `id` or `event` is not a
+string, whose `retry` is not a non-negative whole number of milliseconds, or whose `data` is
+`undefined` is refused: `send` and `publish` throw a `TypeError` naming the problem, and nothing is
+written. `publish` also checks the message once before delivering — a message it cannot encode (the
+refusals above, plus a circular structure or a `bigint` nested in data) throws from `publish`, and
+no member and no cross-replica backplane receives it. On a closed connection `send` and `comment` do
+nothing — no throw, nothing written; check `isOpen`.
 
 ## Scaling beyond one replica
 
@@ -106,7 +116,9 @@ reuse whichever broker `MessagingPlugin` already registered.
 Channels now fan out across every replica sharing that transport. Remove the plugin and behavior
 returns to in-process, with no application change. `channel.size` stays local by design: it counts
 this replica's subscribers, because a cluster-wide count is inherently asynchronous and cannot
-satisfy the synchronous getter.
+satisfy the synchronous getter. A message a remote replica publishes that this replica refuses (an
+unencodable message) is dropped and logged at `warn` (`sse: refused backplane message`, with the
+channel and the reason, not the content); local members do not receive it.
 
 When no backplane is registered this plugin logs one `info` line at startup stating the limitation.
 If you are running a single replica, that line is informational and safe to ignore — and if you have
@@ -120,12 +132,12 @@ That suppresses the message only. Channel delivery is identical either way.
 
 ## Options
 
-| Option          | Type                         | Default  | Description                                                                                    |
-| --------------- | ---------------------------- | -------- | ---------------------------------------------------------------------------------------------- |
-| `heartbeatMs`   | `number`                     | `30_000` | Sends a heartbeat comment every 30 seconds by default; `0` disables the timer.                 |
-| `retryMs`       | `number`                     | disabled | Emits a leading `retry: <ms>` advertising the reconnect delay.                                 |
-| `scalingNotice` | `boolean`                    | `true`   | Logs one `info` line at startup when no realtime backplane is registered. `false` silences it. |
-| `diagnostics`   | `RealtimeDiagnosticsOptions` | omitted  | Opt-in realtime observations (M98l); see below.                                                |
+| Option          | Type                         | Default  | Description                                                                                                                                                      |
+| --------------- | ---------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `heartbeatMs`   | `number`                     | `30_000` | Sends a heartbeat comment every 30 seconds by default; `0` disables the timer.                                                                                   |
+| `retryMs`       | `number`                     | disabled | Emits a leading `retry: <ms>` advertising the reconnect delay. Must be a whole number from 0 to 2147483647 — anything else is refused when the plugin registers. |
+| `scalingNotice` | `boolean`                    | `true`   | Logs one `info` line at startup when no realtime backplane is registered. `false` silences it.                                                                   |
+| `diagnostics`   | `RealtimeDiagnosticsOptions` | omitted  | Opt-in realtime observations (M98l); see below.                                                                                                                  |
 
 `heartbeatMs` must be a whole number from 0 to 2147483647; a NaN, negative, fractional or larger
 value is refused when the plugin registers.

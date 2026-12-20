@@ -19,7 +19,7 @@ const ALLOWED_GITHUB_KINDS = [
     kind: 'package source documents',
     path: /^packages\/.+\/(?!(?:README|AGENT_CARD)\.md$)[^/]+\.md$/,
   },
-  { kind: 'example source', path: /^apps\/.+\.(?:ts|tsx|json|toml)$/ },
+  { kind: 'example source', path: /^apps\/.+\.(?:ts|tsx|json|toml|sql)$/ },
   { kind: 'infrastructure', path: /^(?:docker|k8s)(?:\/|$)/ },
   { kind: 'repository tooling', path: /^(?:scripts|test)(?:\/|$)/ },
   {
@@ -31,7 +31,7 @@ const ALLOWED_GITHUB_KINDS = [
 describe('repository reading routes', () => {
   it('covers the release allowlist and all app READMEs', () => {
     expect(PACKAGES).toHaveLength(55);
-    expect(APPS).toHaveLength(22);
+    expect(APPS).toHaveLength(36);
     expect(PACKAGES.filter((pkg) => pkg.card)).toHaveLength(53);
     for (const [app, files] of Object.entries(EXAMPLE_FILES)) {
       expect(files, app).toContain('smoke.ts');

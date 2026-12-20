@@ -23,7 +23,9 @@ import { siteUrl } from '../utils/repository-links.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
 import { renderDockerfile, renderDockerignore } from '../workspace/compose.ts';
 import { workspaceProfile } from '../workspace/runtime-profile.ts';
+import { BUNFIG_FILE } from '../workspace/library.ts';
 import { renderDevtoolSources, withSourceArgs } from '../devtool/sources.ts';
+import { renderPluginCall } from '../utils/render-call.ts';
 import type {
   AppFactoryRenderContext,
   AppFactoryWiring,
@@ -42,15 +44,24 @@ import type {
 import { packagesOf } from './registry.ts';
 import { renderConfigOptions } from './env-file.ts';
 import { defaultLogger, withLogger } from './logger.ts';
-import { GENERATED_LINE_WIDTH, rootManifestSettings } from './root-settings.ts';
+import {
+  DENO_CLI_IMPORTS,
+  GENERATED_LINE_WIDTH,
+  renderReleaseAgeBunInstall,
+  renderReleaseAgeNpmrc,
+  rootManifestSettings,
+} from './root-settings.ts';
 import { wrapProse } from '../utils/wrap-prose.ts';
 import {
   renderEquals,
   testHarnessFor,
   renderTestServer,
   renderAppE2e,
+  renderTestAppSupport,
+  APP_SUPPORT_PATH,
 } from '../schematics/test-harness.ts';
-import { exactFrameworkSpecifier, frameworkSpecifier } from './framework-specifier.ts';
+import { frameworkSpecifier } from './framework-specifier.ts';
+import { isWorkerNameSafe } from '../utils/names.ts';
 import { generateSecret } from './secret.ts';
 import {
   NPM_TOOLING_DEV_DEPENDENCIES,
@@ -162,7 +173,7 @@ export interface ResolvedHost {
   /** Lines appended verbatim to the Workers entry, for a re-exported DO class. */
   readonly entryReExports: readonly string[];
   /** TOML appended to the generated `wrangler.toml`. */
-  readonly wranglerToml: string;
+  readonly wranglerToml: NonNullable<RuntimeSwap['wranglerToml']>;
   readonly middleware: readonly MiddlewareWiring[];
   readonly localImports: readonly LocalImport[];
   readonly packageImports: readonly PackageImport[];
@@ -534,13 +545,11 @@ function configModule(runtime: TargetRuntime, host: ResolvedHost): string {
       parameter === undefined ? '' : `\n * @param ${parameterName} - ${parameter.doc}`;
     const factoryParameterLine =
       parameter === undefined ? '' : `\n  ${parameterName}?: ${parameter.type},`;
-    // M113d §3.8: on Workers the platform sink is the SECOND parameter of every
-    // generated factory, so the entry can pass it positionally whether or not
-    // this composition reads it. Underscore-prefixed where nothing reads it.
-    const workersWaitUntilLine =
-      runtime === 'cloudflare-workers'
-        ? `\n  _waitUntil?: (promise: Promise<unknown>) => void,`
-        : '';
+    // The starter's runtime arm forwards the platform sink to RuntimePlugin.
+    const onWorkers = runtime === 'cloudflare-workers';
+    const workersWaitUntilLine = onWorkers
+      ? `\n  waitUntil?: (promise: Promise<unknown>) => void,`
+      : '';
     return `${imports}
 
 /**
@@ -552,10 +561,8 @@ function configModule(runtime: TargetRuntime, host: ResolvedHost): string {
  * @param env - The discovery environment \`setu commands\` passes positionally
  * on every target; the starter reads configuration itself, so this is
  * forwarded through unchanged.${
-   runtime === 'cloudflare-workers'
-     ? `\n * @param _waitUntil - The platform's post-response sink, from \`src/index.ts\`,` +
-       `\n * accepted for one signature on every target; the starter owns its construction,` +
-       `\n * so nothing here reads it.`
+   onWorkers
+     ? `\n * @param waitUntil - The platform's post-response sink, from \`src/index.ts\`.`
      : ''
  }
  * @param _devtool - Accepted for one signature on every target. The starter
@@ -564,13 +571,14 @@ function configModule(runtime: TargetRuntime, host: ResolvedHost): string {
  * @returns The configured, unstarted application
  */
 export async function ${CONFIG_EXPORT}(
-  env?: Readonly<Record<string, unknown>>,${workersWaitUntilLine}
+  ${onWorkers ? 'env: Readonly<Record<string, unknown>> = {}' : 'env?: Readonly<Record<string, unknown>>'},${workersWaitUntilLine}
   _${DEVTOOL_PARAMETER}${factoryParameterLine}
 ): Promise<IKernelApplication> {
   const app = await ${appFactory.symbol}(${
     appFactory.args?.({
       runtime,
       ...host.appFactoryContext,
+      ...(onWorkers ? { runtimeOptions: '{ env, ...(waitUntil ? { waitUntil } : {}) }' } : {}),
     }) ?? ''
   });
 ${factoryPluginLines}${middlewareLines}${setupLines}
@@ -584,15 +592,20 @@ ${factoryPluginLines}${middlewareLines}${setupLines}
   // `fetch` handler and is threaded through the factory.
   const onWorkers = runtime === 'cloudflare-workers';
   const pluginList = [
-    ...plugins.map(
-      (p) =>
-        `      ${p.symbol}(${
-          onWorkers
-            ? (p.workersArgs ?? pluginArgs(p))
-            : host.devtoolPort === undefined
-              ? pluginArgs(p)
-              : withSourceArgs(p.pkg, pluginArgs(p), sourceInstalled, sourceNames)
-        }),`,
+    ...plugins.map((p) =>
+      onWorkers || host.devtoolPort === undefined
+        ? `      ${p.symbol}(${onWorkers ? (p.workersArgs ?? pluginArgs(p)) : pluginArgs(p)}),`
+        : // The devtool wiring re-lays the call through the one renderer the
+          // `devtool enable` splice uses, at the list's own indentation: the
+          // wrapped spread of a broker's options overflows the width the
+          // project formats at, and the raw interpolation writes it in a form
+          // `deno fmt` rewrites. A call whose wrapped form fits comes out
+          // byte-identical to the raw one.
+          `      ${renderPluginCall(
+            p.symbol,
+            withSourceArgs(p.pkg, pluginArgs(p), sourceInstalled, sourceNames),
+            6,
+          )},`,
     ),
     ...pluginSpreads.map((spread) => `      ${spread},`),
     // The devtool composition lands LAST: the kernel resolves plugins by
@@ -602,27 +615,18 @@ ${factoryPluginLines}${middlewareLines}${setupLines}
     ...(onWorkers ? [] : ['      ...(devtool?.plugins ?? []),']),
   ].join('\n');
 
-  // M113d §3.8: on Workers the parameter is ALWAYS declared, so the entry can
-  // pass the platform sink positionally whether or not the plugin list
-  // consumes it. It is underscore-prefixed only when nothing in the factory
-  // reads it, so a project that never registers CloudflarePlugin passes its
-  // own lint.
-  const waitUntilParameter = consumesWaitUntil(plugins) ? 'waitUntil' : '_waitUntil';
-  // The devtool composition is the SECOND parameter on every target, never
-  // the first: `setu commands` calls this factory with its inert discovery
-  // env as the FIRST positional argument on every target (`app-loader.ts`), so
-  // a first-parameter composition would capture that proxy and throw on the
-  // spread. The parameter is emitted for every template and target — a
-  // project that adds the devtool later must not need its config module
-  // rewritten, and an optional parameter nothing supplies costs nothing.
-  // Underscore-prefixed where this target reads none of it. One parameter per
+  // M113d §3.8: on Workers the parameter is ALWAYS declared, and every
+  // template's Workers plugin list carries the runtime wiring whose spread
+  // reads it — `RuntimePlugin({ env, ...(waitUntil ? { waitUntil } : {}) … })`
+  // — so the parameter is never underscore-prefixed: the factory always has
+  // post-response work to hand the sink to. One parameter per
   // line, which is what `deno fmt` produces for a signature past the emitted
   // line width — a generated project has to pass its OWN `deno fmt --check`
   // (M63/D6).
   const factoryParam = !onWorkers
     ? `\n  _env?: Readonly<Record<string, unknown>>,\n  ${DEVTOOL_PARAMETER}\n`
     : '\n  env: Readonly<Record<string, unknown>> = {},' +
-      `\n  ${waitUntilParameter}?: (promise: Promise<unknown>) => void,` +
+      '\n  waitUntil?: (promise: Promise<unknown>) => void,' +
       `\n  _${DEVTOOL_PARAMETER}\n`;
   // The kernel-diagnostics option is gated on the SAME condition as the plugin
   // spread above: on Workers the parameter is rendered `_devtool`, so emitting
@@ -647,7 +651,7 @@ ${factoryPluginLines}${middlewareLines}${setupLines}
       `\n * FIRST argument on every target, which the unused \`_env\` above absorbs.`;
   const envDoc = onWorkers
     ? `\n * @param env - The Worker's bindings and variables, from the \`fetch\` handler` +
-      `\n * @param ${waitUntilParameter} - The platform's post-response sink, from \`src/index.ts\`.` +
+      `\n * @param waitUntil - The platform's post-response sink, from \`src/index.ts\`.` +
       `\n * Only the Worker ENTRY can import it: \`setu\` loads this module on Node through tsx,` +
       `\n * which cannot resolve \`cloudflare:workers\` at all.${devtoolDoc}`
     : `\n * @param _env - The discovery environment \`setu commands\` passes positionally on` +
@@ -684,30 +688,13 @@ ${middlewareLines}${setupLines}
 }
 
 /**
- * Whether any wiring's Workers arguments consume the post-response sink.
- *
- * Read off the RENDERED argument string rather than a flag beside it, so the
- * parameter is emitted exactly when something references it — a flag could say
- * yes while the args said nothing, leaving the generated project with an unused
- * parameter, or say no while the args named it, leaving it undeclared.
- *
- * @param plugins - The host's resolved wirings
- * @returns Whether the factory must accept a `waitUntil` argument
- */
-function consumesWaitUntil(plugins: readonly Wiring[]): boolean {
-  return plugins.some((wiring) => wiring.workersArgs?.includes('waitUntil') === true);
-}
-
-/**
  * The application entry shared by the Deno, Node, and Bun targets.
  *
  * All three bind a socket through `app.start({ port })`, which delegates to the
  * runtime's Hono serve adapter (M23). The plugin list lives in
  * {@linkcode configModule}, not here.
  *
- * @param runtime - The selected runtime target. It no longer decides how the
- * shutdown signal is caught — all three socket targets emit one identical body —
- * and is threaded on only so `shutdownBlock` can assert the Workers case away
+ * @param runtime - The selected socket runtime
  * @param port - Where the bound port comes from, when it is not the literal
  * default. A workspace member imports it, so the port it binds and the port its
  * siblings dial are one datum rather than two that can drift.
@@ -720,8 +707,8 @@ function serveEntry(runtime: TargetRuntime, port?: EntryPort, serverBuild = fals
   // dial stay ONE datum (M62). A standalone project has no such map and used to
   // carry the literal `3000`, so the port could not be set without editing the
   // source (X4-10). It now reads `PORT` from the PROCESS environment, through
-  // `IRuntimeServices` rather than `Deno.env`/`process.env`, so the entry stays
-  // portable across all three socket runtimes.
+  // `IRuntimeServices`, so the entry stays portable across all three socket
+  // runtimes.
   //
   // Deliberately not the emitted `.env`: `ConfigPlugin({ envFilePath })` loads
   // that into its own store, and this expression is evaluated before any plugin
@@ -729,9 +716,13 @@ function serveEntry(runtime: TargetRuntime, port?: EntryPort, serverBuild = fals
   // and not by this.
   const portExpression =
     port === undefined ? `Number(${runtimeEnvRead('PORT', '3000')})` : port.symbol;
+  const shutdown = shutdownBlock(runtime, true)
+    .trimEnd()
+    .replaceAll(/^(?=.)/gm, '  ');
 
   return `${serverBuild ? "import * as serverBuild from './build/server/index.js';\n" : ''}import { ${CONFIG_EXPORT} } from './${CONFIG_MODULE}';
 import { createRuntimeServices } from '@setu-ts/runtime';
+import { StartCancelledError } from '@setu-ts/kernel';
 import { CAPABILITIES, describeError } from '@setu-ts/common';
 import type { ILogger } from '@setu-ts/common';
 ${portImport}
@@ -740,20 +731,27 @@ ${portImport}
 // own instance: runtime services are a stateless facade over platform globals.
 const runtime = createRuntimeServices();
 
-// A failed boot prints one line and exits 1. Left to the runtime's default
-// printer, the error is dumped with every property it carries, and a malformed
-// REDIS_URL's TypeError carries the URL, password included, as \`input\`.
+// Report startup failures without dumping error properties that may carry secrets.
 async function boot() {
-  const app = await ${CONFIG_EXPORT}(${serverBuild ? 'undefined, undefined, { serverBuild }' : ''});
-  await app.start({ port: ${portExpression} });
-${runtime === 'deno' ? '' : `  console.log(\`Listening on http://localhost:\${${portExpression}}/\`);\n`}  return app;
+  const app = await ${CONFIG_EXPORT}(${serverBuild ? 'undefined, undefined, { serverBuild }' : ''});${shutdown}
+  await app.start({ port: ${portExpression}, drainTimeoutMs: 10_000 });${
+    runtime === 'deno'
+      ? ''
+      : `
+  console.log(\`Listening on http://localhost:\${${portExpression}}/\`);`
+  }
 }
 
-const app = await boot().catch((error: unknown) => {
+const startup = boot().catch((error: unknown) => {
+  if (error instanceof StartCancelledError) {
+    console.info('Startup cancelled by a stop signal.');
+    return;
+  }
   console.error(\`Startup failed: \${describeError(error)}\`);
   return runtime.exit(1);
 });
-${shutdownBlock(runtime)}`;
+await startup;
+`;
 }
 
 /**
@@ -769,22 +767,18 @@ ${shutdownBlock(runtime)}`;
  * disconnect). `terminationGracePeriodSeconds` and `stop_grace_period` are
  * decorative without it.
  *
- * The framework still does not install this itself, though the seam it needs now
- * exists: M39 recorded an `IRuntimeServices` widening as out of scope, and this
- * milestone shipped it as `onSignal?` — which is exactly what the emitted body
- * calls. What is deliberate is that the KERNEL does not register the handler;
- * `app.start({ gracefulShutdown: true })` is the option that would, and it is
- * deferred to M40. Emitting the block here is what makes the documented pattern
- * the default rather than something a reader has to find in a deployment
- * guide.
- *
- * `SIGINT` is caught beside `SIGTERM` so a local `Ctrl+C` exercises the exact
- * path the container runtime will take.
+ * The socket entry sets `StartOptions.drainTimeoutMs` to 10 000 ms. The whole
+ * budget is queue 10 s + kernel 10 s + 5 s hooks = 25 s, which fits the
+ * generated 30 s grace minus the 5 s pre-stop sleep with or without
+ * `QueuePlugin`.
  *
  * @param runtime - The selected runtime target
- * @returns The block appended to the entry, empty on Cloudflare Workers
+ * @param duringStartup - Install before start, when the logger may still be absent.
+ * The devtool's `main.dev.ts` renders the same before-start loop; the
+ * after-start form remains only in the historical entry ownership checks.
+ * @returns The shutdown listener, empty on Cloudflare Workers
  */
-export function shutdownBlock(runtime: TargetRuntime): string {
+export function shutdownBlock(runtime: TargetRuntime, duringStartup = false): string {
   // Workers never reaches here (it renders a `fetch` export, not a socket
   // entry), and has no process to signal: an isolate is evicted, not stopped.
   if (runtime === 'cloudflare-workers') return '';
@@ -804,6 +798,32 @@ export function shutdownBlock(runtime: TargetRuntime): string {
   //
   // `onSignal` is called optionally because it is genuinely absent on Windows
   // and on Workers; `?.` is the honest read, not defensive noise.
+  if (duringStartup) {
+    return `
+
+// Install before start() so a signal can cancel startup.
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+  runtime.onSignal?.(signal, () => {
+    const logger = app.services.has(CAPABILITIES.LOGGER)
+      ? app.services.get<ILogger>(CAPABILITIES.LOGGER)
+      : undefined;
+    const stopping = app.stop();
+    void stopping
+      .then(async () => {
+        // Let the startup catch report cancellation before exiting.
+        await startup;
+        runtime.exit(0);
+      })
+      .catch((error: unknown) => {
+        if (logger !== undefined) logger.error('Graceful shutdown failed', { error });
+        else console.error(\`Graceful shutdown failed: \${describeError(error)}\`);
+        runtime.exit(1);
+      });
+  });
+}
+`;
+  }
+
   return `
 // Graceful shutdown. Without this the process dies from the signal itself and
 // \`app.stop()\` never runs, so in-flight requests are cut, the service never
@@ -914,7 +934,7 @@ function workersEntry(
   // process-wide — bindings and variables arrive as the `env` argument below —
   // so a factory-composed app would otherwise resolve its configuration from
   // nothing, and a plugin-list app would register a RuntimePlugin whose
-  // `runtime.env` is empty. A failed boot is NOT permanent (M70l X9-8): only a
+  // `runtime.env` is empty. A failed boot is NOT permanent: only a
   // SUCCESSFUL boot is memoised, so a transient failure is retried on the next
   // request instead of being cached for the isolate's life.
   // THE import lives here and nowhere else. `setu commands` loads
@@ -923,9 +943,10 @@ function workersEntry(
   // the plugin README's only usage example shows, breaks the CLI outright with
   // `Unsupported scheme "cloudflare"`. This entry module is never loaded by
   // `setu`, so it is the one place the specifier is safe.
-  // M113d §3.8: the sink is imported and passed on EVERY Workers project — a
-  // factory that never reads it takes it as `_waitUntil`, so the positional
-  // pass type-checks either way and a plugin added later needs no entry edit.
+  // M113d §3.8: the sink is imported and passed on EVERY Workers project —
+  // the generated factory always declares `waitUntil` and passes it
+  // positionally, so a plugin that gains post-response work later needs no
+  // entry edit.
   const waitUntilImport = "import { waitUntil } from 'cloudflare:workers';\n";
   // M113d §3.10: a starter-composed host reads its `ssr` argument on Workers
   // too, so the entry statically imports the compiled server build and passes
@@ -944,7 +965,7 @@ function workersEntry(
   // and one earlier defect:
   // - A FAILED boot is never cached. `??= boot(env)` cached the raw promise, so
   //   ONE failed boot — a mistyped binding, a broker briefly down at cold start
-  //   — was permanent for the isolate's life (M70l X9-8).
+  //   — was permanent for the isolate's life.
   // - Bindings can change without a new isolate. Cloudflare may keep an
   //   isolate running across a bindings-only deploy, so an application built
   //   from one `env` would keep its bindings forever. Apps are keyed by the
@@ -1133,7 +1154,7 @@ export default {
         }
       });
     } catch (error) {
-      // A failed boot must not leak the stack to the client (M70l X9-8): the
+      // A failed boot must not leak the stack to the client: the
       // body is generic and the real error goes to the platform's logs. 503,
       // because the instance genuinely has no application to serve with.
       console.error('setu: application failed to start', error);
@@ -1212,9 +1233,8 @@ function frameworkImports(host: ResolvedHost, runtime: TargetRuntime): Record<st
   for (const [name, range] of Object.entries(host.manifest?.npmDependencies ?? {})) {
     imports[name] = `npm:${name}@${range}`;
   }
-  // Template aliases last: an alias like `~/` is not a framework package and
-  // must not be able to displace one.
-  return { ...imports, ...host.extraImports, ...host.manifest?.denoImports };
+  // Merge template aliases, then enforce the exact CLI pin for the check task.
+  return { ...imports, ...host.extraImports, ...host.manifest?.denoImports, ...DENO_CLI_IMPORTS };
 }
 
 /**
@@ -1293,12 +1313,11 @@ function denoTasks(
   // M131a X88-2: a local start script loads `.env` into the environment before
   // the process starts (the plugin options are evaluated in createApp(), before
   // any plugin runs, so only the process environment is available there). Deno
-  // uses `--env-file`; a missing `.env` is a hard error, so the flag is passed
-  // only when the manifest writes the dotenv. Production images and Compose keep
+  // uses `--env-file`; a missing dotenv warns and continues. The flag is passed
+  // when the manifest declares the dotenv. Production images and Compose keep
   // the platform environment and pass no flag (the image CMD runs the entry
   // directly, never `npm start`), so this flag cannot reach a container.
-  const denoEnvFile =
-    manifest?.envFilePath !== undefined ? `--env-file=${manifest.envFilePath} ` : '';
+  const denoEnvFile = dotenvFlag(runtime, manifest);
   const start = `NODE_ENV=production deno run ${denoPermissions(manifest)} ${denoEnvFile}${entry}`;
 
   // A3: every Deno template emits a `test` task now. `setu generate module`
@@ -1312,8 +1331,8 @@ function denoTasks(
   // executes them (V10-23). A `deno test --permit-no-files` task beside it was
   // the defect's visible symptom — a "test" command that ran nothing.
   const test = {
-    test: "deno test -A --ignore='**/*.e2e.test.ts'",
-    'test:e2e': "deno test -A '**/*.e2e.test.ts'",
+    test: `deno test -A ${denoEnvFile}--ignore='**/*.e2e.test.ts'`,
+    'test:e2e': `deno test -A ${denoEnvFile}'**/*.e2e.test.ts'`,
   };
   const development = {
     'start:dev': `deno run --watch ${denoPermissions(manifest)} ${denoEnvFile}main.ts`,
@@ -1373,7 +1392,14 @@ export function cliCommand(runtime: TargetRuntime, args: string): string {
 /** The exact CLI half of a generated project's check task. */
 export function cliCheckCommand(runtime: TargetRuntime): string {
   return runtime === 'deno'
-    ? `deno run -A --no-lock ${exactFrameworkSpecifier('cli')} check`
+    ? // `--allow-run` is measured (M143j fix 2): on a full-stack project the
+      // check compiles every page with esbuild, whose API spawns its native
+      // binary by absolute path — under Deno that spawn needs the unscoped
+      // grant, and a scoped `--allow-run=esbuild` still fails every page with
+      // setu.E018. A REST project needs no spawn and passes without it, but
+      // this command is rendered from the runtime alone, so every Deno
+      // project's check carries the grant.
+      'deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check'
     : cliCommand(runtime, 'check');
 }
 
@@ -1405,9 +1431,9 @@ export const DEVTOOL_ENTRY_MODULE = 'main.dev.ts';
 export function devtoolTasks(manifest?: TemplateManifest): Record<string, string> {
   // M131a X88-2: the local `dev` task loads `.env` through the runtime, exactly
   // as the `start` task does, so `dev` differs from `start` only in the entry
-  // module and `start`'s `NODE_ENV=production` prefix (M140c). Deno's `--env-file` is a hard error when the file is missing, so
-  // the flag is passed only when the manifest writes the dotenv.
-  const envFile = manifest?.envFilePath !== undefined ? `--env-file=${manifest.envFilePath} ` : '';
+  // module and `start`'s `NODE_ENV=production` prefix. A missing Deno dotenv warns
+  // and continues; the flag names only a file declared by the manifest.
+  const envFile = dotenvFlag('deno', manifest);
   const run = `deno run ${denoPermissions(manifest)} ${envFile}${DEVTOOL_ENTRY_MODULE}`;
   return {
     dev: manifest?.npmBuild === undefined ? run : `deno task build && ${run}`,
@@ -1645,13 +1671,32 @@ function denoCompilerOptions(
 }
 
 /**
+ * Renders only the runtime's dotenv fragment, shared by local start and test scripts.
+ *
+ * @param runtime - The runtime executing the generated command
+ * @param manifest - The declared dotenv path, when present
+ * @returns An env-file flag followed by a space, or an empty fragment
+ */
+function dotenvFlag(runtime: TargetRuntime, manifest?: TemplateManifest): string {
+  if (runtime === 'cloudflare-workers') return '';
+  if (runtime === 'deno')
+    return manifest?.envFilePath === undefined ? '' : `--env-file=${manifest.envFilePath} `;
+  const path = manifest?.envFilePath ?? '.env';
+  return runtime === 'bun'
+    ? path === '.env'
+      ? ''
+      : `--env-file=${path} `
+    : `--env-file-if-exists=${path} `;
+}
+
+/**
  * The `test` and `test:e2e` scripts a generated npm project runs.
  *
  * One owner for both manifest paths: a Node or Bun project merges them through
  * {@linkcode npmScripts}, and a Workers project — whose manifest comes from
  * `standaloneNpmFiles` — gets the same commands there (V10-23). Workers keeps
- * `node:test` as its harness, so its scripts are the Node arm's verbatim; the
- * generated tests themselves start the Worker on workerd through wrangler.
+ * `node:test` as its harness and gets no dotenv flag; the generated tests start
+ * the Worker on workerd through wrangler.
  *
  * A template with a frontend build builds first in both scripts, because the
  * entry a test boots imports the compiled server module.
@@ -1664,6 +1709,14 @@ function generatedTestScripts(
   runtime: TargetRuntime,
   manifest?: TemplateManifest,
 ): Record<string, string> {
+  // `bun test` loads `.env`, `.env.test` and `.env.test.local` in that order (the last
+  // wins) until any `--env-file` is named, so a custom dotenv is followed by both test
+  // layers it would otherwise hide (measured on Bun 1.4.5).
+  const startEnv = dotenvFlag(runtime, manifest);
+  const envFile =
+    runtime === 'bun' && startEnv !== ''
+      ? `${startEnv}--env-file=.env.test --env-file=.env.test.local `
+      : startEnv;
   // A3 applies to every target, not just the Deno ones: `setu generate module`
   // emits a `<name>.test.ts` here too, and before this nothing could run it.
   // Each runtime's own runner, matching the harness the schematic emits — `bun
@@ -1671,12 +1724,12 @@ function generatedTestScripts(
   // since the generated test is TypeScript.
   const test =
     runtime === 'bun'
-      ? "bun test --path-ignore-patterns='**/*.e2e.test.ts'"
-      : `${NODE_RUNNER} --test --test-force-exit '**/!(*.e2e).test.ts'`;
+      ? `bun test ${envFile}--path-ignore-patterns='**/*.e2e.test.ts'`
+      : `${NODE_RUNNER} ${envFile}--test --test-force-exit '**/!(*.e2e).test.ts'`;
   const e2e =
     runtime === 'bun'
-      ? 'bun test .e2e.test'
-      : `${NODE_RUNNER} --test --test-force-exit '**/*.e2e.test.ts'`;
+      ? `bun test ${envFile}.e2e.test`
+      : `${NODE_RUNNER} ${envFile}--test --test-force-exit '**/*.e2e.test.ts'`;
   const build = runtime === 'cloudflare-workers' ? 'npm run build' : manifest?.npmBuild?.script;
   return manifest?.npmBuild === undefined
     ? { test, 'test:e2e': e2e }
@@ -1717,19 +1770,14 @@ function npmScripts(
   // M131a X88-2: a local start script loads the project's dotenv file into the
   // environment before the process starts (the plugin options are evaluated in
   // createApp(), before any plugin runs, so only the process environment is
-  // available there). The file is the one the project declares (`--env-file
+  // available there). The file is the one the project declares (`--dotenv
   // local.env` included; CodeRabbit #543), `.env` by default. Node uses
   // `--env-file-if-exists` (safe when the file is absent); Bun loads `.env`
   // itself and takes `--env-file=` for any other name (measured, Bun 1.4: a
   // missing file is tolerated). Production images and Compose keep the platform
   // environment and pass no flag (the image CMD runs the entry directly, never
   // `npm start`), so this flag cannot reach a container.
-  const dotenv = manifest?.envFilePath ?? '.env';
-  const envFile = bun
-    ? dotenv === '.env'
-      ? ''
-      : `--env-file=${dotenv} `
-    : `--env-file-if-exists=${dotenv} `;
+  const envFile = dotenvFlag(runtime, manifest);
   // M131a X88-4: Node runs the OpenTelemetry preload first, so the hook is in
   // place before any driver loads. Bun gets none (see telemetry-preload.ts).
   const preload = bun ? '' : `${TELEMETRY_PRELOAD_FLAG} `;
@@ -1790,6 +1838,12 @@ const NODE_RUNNER = 'tsx';
  */
 const NODE_TYPES_RANGE = '^24.0.0';
 
+/** Wrangler minor tested by the generated Workers templates. */
+export const WRANGLER_PIN = '~4.153.0';
+
+/** Compatibility date of the workerd version bundled with the Wrangler pin. */
+export const WORKERS_COMPATIBILITY_DATE = '2026-10-23';
+
 /**
  * npm packages a generated project needs because of its RUNTIME, not its
  * template.
@@ -1835,11 +1889,13 @@ function runtimeDevDependencies(runtime: TargetRuntime): Readonly<Record<string,
   // a patch release keeps the peer major (its floor still moves, which the `^5`
   // range absorbs), while a minor that changes it is admitted only by bumping
   // this pin. The guarded `npm install` in `workers-install-e2e.test.ts` is what
-  // fails first when an upstream release breaks the set.
+  // fails first when an upstream release breaks the set. 4.153 is the first
+  // minor whose miniflare pins undici 7.30.1 and sharp 0.35.5: 4.148's 7.29.1
+  // and 0.35.4 carry High advisories that land in every generated project.
   if (runtime === 'cloudflare-workers') {
     return {
-      wrangler: '~4.148.0',
-      [WORKERS_TYPES_PACKAGE]: '^5.20261006.1',
+      wrangler: WRANGLER_PIN,
+      [WORKERS_TYPES_PACKAGE]: '^5.20261023.1',
       // The generated tests boot the Worker through wrangler's test harness
       // under `tsx --test`, so the runner must be installed. `@types/node`
       // declares the `node:test`, `node:assert` and `process` surfaces those
@@ -2035,16 +2091,47 @@ function servedRoutesSection(host: ResolvedHost, runtime: TargetRuntime, port?: 
   return `\n## What it serves\n\n${where}:\n\n${lines.join('\n')}\n${workersNote}`;
 }
 
+const WORKERS_QUEUE_NAME_MAX = 63;
+
+/** The project-name budget after reserving the longest generated queue suffix. */
+export function workersQueueProjectNameLimit(host: ResolvedHost): number {
+  const suffixLengths = host.workerExports.flatMap((entry) =>
+    entry.routes.flatMap(({ queueName, deadLetterQueueName }) =>
+      deadLetterQueueName === undefined
+        ? [queueName.length]
+        : [queueName.length, deadLetterQueueName.length],
+    ),
+  );
+  const longestSuffix = Math.max(0, ...suffixLengths);
+  return longestSuffix === 0 ? WORKERS_QUEUE_NAME_MAX : WORKERS_QUEUE_NAME_MAX - 1 - longestSuffix;
+}
+
+/**
+ * Qualifies a queue suffix with its owning project's name.
+ *
+ * @param projectName - The Worker name
+ * @param suffix - The template's queue suffix
+ * @returns The queue name shared by configuration, dispatch and deployment
+ * @throws {RangeError} If the resulting queue name exceeds Cloudflare's name rules
+ */
+function workersQueueName(projectName: string, suffix: string): string {
+  const name = `${projectName}-${suffix}`;
+  if (!isWorkerNameSafe(name)) {
+    throw new RangeError(
+      `Cloudflare queue "${name}" must use lowercase letters, digits and hyphens and fit in ${WORKERS_QUEUE_NAME_MAX} characters.`,
+    );
+  }
+  return name;
+}
+
 /**
  * Renders the deployment steps shared by every Workers host.
  *
- * @param host - The host declaring queue routes and generated secrets
+ * @param host - The host declaring generated secrets
+ * @param queues - The project-scoped queues to create
  * @returns The Workers deployment section
  */
-function workersDeploySection(host: ResolvedHost): string {
-  const queues = [
-    ...new Set(host.workerExports.flatMap((entry) => entry.routes.map((route) => route.queueName))),
-  ];
+function workersDeploySection(host: ResolvedHost, queues: readonly string[]): string {
   const secrets =
     host.manifest?.envVariables?.filter((variable) => variable.generated === 'secret') ?? [];
   // The same condition that writes `.dev.vars` (any declared variable).
@@ -2080,7 +2167,7 @@ export const LOCAL_TRANSPORT_HEADING = '## Local transport services';
  * @param transportNotes - Each selected transport's operational note, already
  *   wrapped and joined, or the empty string
  * @param lead - The opening sentence for services that are not all transports
- *   (Mailpit, Qdrant, pgvector from `setu add`); the transport sentence otherwise
+ *   (Mailpit, Qdrant, pgvector, PostgreSQL from `setu add`); the transport sentence otherwise
  * @returns The section, starting with a newline and ending with one
  * @since 0.13.0
  */
@@ -2142,6 +2229,7 @@ export function exposureParagraph(metrics: boolean, openapi: boolean): string {
  * default (a workspace member imports it)
  * @param options - Optional secret generator for ignored local configuration
  * @returns The files to create, relative to the project root
+ * @throws {RangeError} If a generated Workers queue name violates Cloudflare's name rules
  */
 export function projectFiles(
   projectName: string,
@@ -2150,6 +2238,25 @@ export function projectFiles(
   port?: EntryPort,
   options?: { readonly secret?: () => string },
 ): readonly GeneratedFile[] {
+  const workerExports = host.workerExports.map((entry) => ({
+    ...entry,
+    routes: entry.routes.map((route) => ({
+      ...route,
+      queueName: workersQueueName(projectName, route.queueName),
+      ...(route.deadLetterQueueName === undefined
+        ? {}
+        : { deadLetterQueueName: workersQueueName(projectName, route.deadLetterQueueName) }),
+    })),
+  }));
+  const workerQueues = [
+    ...new Set(
+      workerExports.flatMap((entry) =>
+        entry.routes.flatMap(({ queueName, deadLetterQueueName }) =>
+          deadLetterQueueName === undefined ? [queueName] : [queueName, deadLetterQueueName],
+        ),
+      ),
+    ),
+  ];
   const manifest = host.manifest;
   const generatedVariables =
     manifest?.envVariables?.filter((variable) => variable.generated === 'secret') ?? [];
@@ -2242,7 +2349,7 @@ docker run --rm -p 3000:3000 ${generatedVariables.map((variable) => `-e ${variab
   }`;
 
   // Deno's nodeModulesDir: 'auto' creates node_modules for standalone projects too.
-  const gitignore = `node_modules/\ncoverage/\n.env\n.env.*\n!.env.example\n${runtime === 'node' ? 'dist/\n' : ''}${runtime === 'cloudflare-workers' ? '.wrangler/\n' : ''}${
+  const gitignore = `node_modules/\ncoverage/\n.setu-ts/write.lock/\n.env\n.env.*\n!.env.example\n${runtime === 'node' ? 'dist/\n' : ''}${runtime === 'cloudflare-workers' ? '.wrangler/\n' : ''}${
     // A frontend build's output and its typegen directory are generated, so
     // they are ignored like any other build artifact — the generated file used
     // to list only `coverage/` and the env file, which left a minified bundle
@@ -2265,6 +2372,7 @@ docker run --rm -p 3000:3000 ${generatedVariables.map((variable) => `-e ${variab
           {
             path: '.dockerignore',
             contents: renderDockerignore(
+              'standalone',
               manifest?.envFilePath === undefined || manifest.envFilePath === '.env'
                 ? []
                 : [manifest.envFilePath],
@@ -2277,7 +2385,7 @@ docker run --rm -p 3000:3000 ${generatedVariables.map((variable) => `-e ${variab
   if (runtime === 'cloudflare-workers') {
     files[0] = {
       path: 'README.md',
-      contents: `${readme}${workersDeploySection(host)}\n## Testing\n\nThe tests boot the real Worker on workerd through wrangler, so they run in the platform\nenvironment with the bindings \`wrangler.toml\` declares:\n\n\`\`\`bash\nnpm test\nnpm run test:e2e\n\`\`\`\n`,
+      contents: `${readme}${workersDeploySection(host, workerQueues)}\n## Testing\n\nThe tests boot the real Worker on workerd through wrangler, so they run in the platform\nenvironment with the bindings \`wrangler.toml\` declares:\n\n\`\`\`bash\nnpm test\nnpm run test:e2e\n\`\`\`\n`,
     };
   }
 
@@ -2333,12 +2441,11 @@ describe('application composition', () => {
 });
 `
       : `${testHarnessFor(runtime).imports}
-import { createTestApp } from '@setu-ts/testing';
-import { createApp } from '../setu.config.ts';
+import { createTestApplication } from './support/app.ts';
 
 describe('application composition', () => {
   it('serves its smoke-test endpoint', async () => {
-    const app = await createTestApp({ app: await createApp() });
+    const app = await createTestApplication();
     try {
       const response = await app.inject({ method: 'GET', url: '${path}' });
       ${renderEquals(runtime, 'response.statusCode', '200')}${ssrProbe}
@@ -2349,13 +2456,19 @@ describe('application composition', () => {
 });
 `;
   files.push({ path: 'test/app.test.ts', contents: appTest });
+  // Written once: test/app.test.ts and every later `g module` test build the
+  // application through it, so `setu add`'s offline note names one file (D3).
+  // A Workers project's tests boot the Worker and take no such file.
+  if (runtime !== 'cloudflare-workers') {
+    files.push({ path: APP_SUPPORT_PATH, createOnly: true, contents: renderTestAppSupport() });
+  }
 
+  // A workspace member is the only caller that passes a port, and a member
+  // inherits every root-level install policy instead of carrying its own: the
+  // workspace root already declares it for every member, and Deno refuses some
+  // root settings outright in a member (`nodeModulesDir` is the precedent).
+  const isWorkspaceMember = port !== undefined;
   if (runtime === 'deno') {
-    // A workspace member is the only caller that passes a port, and a member's
-    // manifest must not carry the root-only settings below: the workspace root
-    // already declares them for every member, and Deno refuses some of them
-    // outright in a member (`nodeModulesDir` is the precedent).
-    const isWorkspaceMember = port !== undefined;
     const compilerOptions = denoCompilerOptions(manifest);
     files.push({
       path: 'deno.json',
@@ -2450,6 +2563,20 @@ describe('application composition', () => {
     }
   }
 
+  // The dependency-age cooldown is a root-level install policy for npm and Bun
+  // too, so a standalone project carries it at its own root and a member is
+  // never emitted one: npm and Bun both read the root file when installing from
+  // a member directory, so a workspace root carries it once for every member
+  // (the workspace root files render it for a Node root). Deno needs none here —
+  // its own `minimumDependencyAge` above already covers a Deno project,
+  // including the full-stack template's `package.json`.
+  if (!isWorkspaceMember && runtime === 'bun') {
+    files.push({ path: BUNFIG_FILE, contents: `[install]\n${renderReleaseAgeBunInstall()}` });
+  }
+  if (!isWorkspaceMember && (runtime === 'node' || runtime === 'cloudflare-workers')) {
+    files.push({ path: '.npmrc', contents: renderReleaseAgeNpmrc() });
+  }
+
   files.push({
     path: CONFIG_MODULE,
     contents: configModule(runtime, host),
@@ -2516,7 +2643,7 @@ describe('application composition', () => {
     files.push({
       path: 'src/index.ts',
       contents: workersEntry(
-        host.workerExports,
+        workerExports,
         host.entryReExports,
         host.appFactory?.parameter === undefined
           ? undefined
@@ -2528,14 +2655,12 @@ describe('application composition', () => {
     });
     files.push({
       path: 'wrangler.toml',
-      // The compatibility date has to postdate 2025-08-08, when Cloudflare
-      // shipped `import { waitUntil } from 'cloudflare:workers'`. A project
-      // scaffolded against an earlier date cannot import it, so
-      // CloudflarePlugin's background-work seam would be unreachable.
+      // Match the pinned Wrangler's workerd so local development accepts the
+      // date. Request abort signals must be enabled explicitly at this date.
       contents: `name = "${projectName}"
 main = "src/index.ts"
-compatibility_date = "2025-09-01"
-compatibility_flags = ["nodejs_compat"]
+compatibility_date = "${WORKERS_COMPATIBILITY_DATE}"
+compatibility_flags = ["nodejs_compat", "enable_request_signal"]
 
 # Platform bindings reach the application through the \`env\` argument of the
 # \`fetch\` handler, which \`src/index.ts\` threads into \`${CONFIG_EXPORT}()\`.
@@ -2543,10 +2668,8 @@ compatibility_flags = ["nodejs_compat"]
 # cache, storage, database, queue, messaging and realtime capabilities from the
 # bindings below. Add a package with \`${cliInvocation(runtime)} add cloudflare\`.
 #
-# The binding types most projects reach for are listed. Uncomment what you use — a
-# binding declared here but absent from the plugin's options is inert, and one
-# the plugin names but wrangler does not declare fails at startup with an error
-# naming the binding and the ones that ARE present.
+# Uncomment the bindings you use. When a plugin option names a binding,
+# declare it here so the plugin can resolve it at startup.
 #
 # KV — CloudflarePlugin({ cache: { binding: 'CACHE_KV' } })
 # [[kv_namespaces]]
@@ -2583,15 +2706,22 @@ ${
 # of 5s alone exhausts the 5000ms default request budget.
 # [[queues.consumers]]
 # queue = "<your-queue-name>"
+# max_batch_size = 10
 # max_batch_timeout = 0
 #
-# Durable Objects — the realtime backplane and the distributed lock. The class
-# must be EXPORTED from your own src/index.ts; the plugin ships the core it
-# delegates to, not the class itself.
+# Durable Objects support the realtime backplane and distributed locks.
+# Export the class from the Worker that owns it. The class delegates to
+# the core provided by the plugin.
 # CloudflarePlugin({ durableObject: { binding: 'REALTIME', topic: '…' } })
 # [[durable_objects.bindings]]
 # name = "REALTIME"
 # class_name = "RealtimeBackplaneObject"
+# script_name = "<worker-that-owns-the-class>"
+#
+# One Worker calls another through a service binding.
+# [[services]]
+# binding = "BILLING"
+# service = "billing-worker"
 #
 # [[migrations]]
 # tag = "v1"
@@ -2599,10 +2729,12 @@ ${
 #
 # Cron Triggers — Cloudflare runs a \`scheduled\` export, which src/index.ts does not have.
 # Add one beside \`fetch\`; import WorkersCron, createScheduledHandler and the type
-# IScheduledController from @setu-ts/cloudflare-plugin:
+# IScheduledController from @setu-ts/cloudflare-plugin. Import CAPABILITIES and the
+# type ILogger from @setu-ts/common. Register LoggerPlugin for this example.
 # async scheduled(controller: IScheduledController, env: Record<string, unknown>): Promise<void> {
 #   await withApplication(env, async (app) => {
-#     const cron = new WorkersCron();
+#     const logger = app.services.get<ILogger>(CAPABILITIES.LOGGER);
+#     const cron = new WorkersCron({ logger });
 #     // One handler per expression in [triggers] below; each can reach app.
 #     cron.on('0 * * * *', async () => {
 #       // the scheduled work, using app
@@ -2614,7 +2746,7 @@ ${
 # SchedulerPlugin cannot honour runtime schedule() calls on Workers, so the schedule lives here.
 # [triggers]
 # crons = ["0 * * * *"]
-${host.wranglerToml}`,
+${typeof host.wranglerToml === 'string' ? host.wranglerToml : host.wranglerToml((suffix) => workersQueueName(projectName, suffix))}`,
     });
   } else {
     files.push({

@@ -80,21 +80,80 @@ describe('RedisQueue atomic transitions (eval present)', () => {
       RESERVE_SCRIPT,
       ACK_SCRIPT,
     ]);
-    // KEYS then ARGV, with numKeys naming how many keys lead.
+    // KEYS then ARGV, with numKeys naming how many keys lead. The ready
+    // levels 1-9, the rate window, its config and the record prefix complete
+    // the eighteen keys the M149 scripts touch.
     expect(client.evals[1]).toEqual([
       RESERVE_SCRIPT,
-      6,
+      18,
       'queue:email:ready',
+      'queue:email:ready:1',
+      'queue:email:ready:2',
+      'queue:email:ready:3',
+      'queue:email:ready:4',
+      'queue:email:ready:5',
+      'queue:email:ready:6',
+      'queue:email:ready:7',
+      'queue:email:ready:8',
+      'queue:email:ready:9',
       'queue:email:processing',
       'queue:email:jobs',
       'queue:email:claims',
       'queue:email:stalls',
       'queue:email:claimseq',
+      'queue:email:rate',
+      'queue:email:rate:config',
+      'queue:email:record:',
       10,
       30000,
       100,
+      '0',
+      0,
+      0,
+      // ARGV[7]: the records flag — records are kept by default.
+      '1',
     ]);
     await queue.disconnect();
+  });
+
+  it('the reserve carries the records flag, and with results: false writes no record', async () => {
+    // With records enabled the reserve writes the active state into the
+    // record hash.
+    const client = new FakeEvalRedisClient();
+    const queue = new RedisQueue({ client });
+    await queue.connect();
+    await queue.enqueue({
+      id: 'j1',
+      name: 'email',
+      data: {},
+      attempts: 1,
+      maxAttempts: 3,
+      availableAtMs: 0,
+    });
+    await queue.reserve('email', 1, 100);
+    expect(client.evals.at(-1)!.at(-1)).toEqual('1');
+    expect(await client.hget('queue:email:record:j1', 'state')).toBe('active');
+    await queue.disconnect();
+
+    // With results: false the reserve writes NOTHING: no record key ever
+    // exists, so none can leak past its expiry.
+    const off = new FakeEvalRedisClient();
+    const recordsOff = new RedisQueue({ client: off, results: false });
+    await recordsOff.connect();
+    await recordsOff.enqueue({
+      id: 'j2',
+      name: 'email',
+      data: {},
+      attempts: 1,
+      maxAttempts: 3,
+      availableAtMs: 0,
+    });
+    await recordsOff.reserve('email', 1, 100);
+    expect(off.evals.at(-1)!.at(-1)).toEqual('0');
+    expect(await off.hget('queue:email:record:j2', 'state')).toBeNull();
+    // And the completion writes nothing either.
+    expect(await off.hget('queue:email:record:j2', 'finishedAt')).toBeNull();
+    await recordsOff.disconnect();
   });
 
   it('requeue of a job whose payload is gone rejects without a script', async () => {
@@ -116,7 +175,8 @@ describe('RedisQueue atomic transitions (eval present)', () => {
 
     const last = client.evals.at(-1)!;
     expect(last[0]).toBe(DEAD_LETTER_SCRIPT);
-    expect(last.slice(-2, -1)).toEqual(['0']);
+    // ARGV: id, nowMs, move, token, recordsEnabled, failureName, retainFailedMs.
+    expect(last.at(-5)).toEqual('0');
     expect(await client.zrangebyscore('queue:email:dead', '-inf', '+inf')).toEqual(['j1']);
     expect(await client.hget('queue:email:jobs', 'j1')).not.toBeNull();
     await queue.disconnect();
@@ -130,7 +190,7 @@ describe('RedisQueue atomic transitions (eval present)', () => {
     const [reserved] = await queue.reserve('email', 10, 100);
     await queue.deadLetter('email', 'j1', 300, reserved.claimToken);
 
-    expect(client.evals.at(-1)!.slice(-2, -1)).toEqual(['1']);
+    expect(client.evals.at(-1)!.at(-5)).toEqual('1');
     expect(await client.hget('queue:email:jobs', 'j1')).toBeNull();
     expect(await client.hget('queue:email:dead:jobs', 'j1')).not.toBeNull();
     expect(client.calls.some((c) => c.method === 'expire')).toBe(true);

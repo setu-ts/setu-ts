@@ -343,16 +343,16 @@ await app.start();
 
 ### What a scoped check decides
 
-| Situation                                                                      | Outcome                                                                            |
-| ------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
-| A grant of a role carrying the permission, in the scope or a scope it inherits | Allowed                                                                            |
-| A global grant (`scope: null`)                                                 | Counts in every scope, unless `grantableIn` restricts the role                     |
-| A role or permission the principal carries itself (a JWT `roles` claim, `'*'`) | Counts in no scope — set `principalAuthorityIsGlobal: true` to count it everywhere |
-| A route scope naming a different tenant than the resolved request tenant       | Denied — a parameter cannot reach outside the caller's tenant                      |
-| A parent tenant's grant, checked in a child that names it in `inheritsFrom`    | Allowed — child requests inherit parent grants, never the reverse                  |
-| Any grant source rejects, throws, or exceeds `sourceTimeoutMs`                 | Denied, and logged with the source name and error class only                       |
-| More grants, a deeper walk, or more scopes than the configured bounds          | Denied                                                                             |
-| A guard naming a permission or role outside the catalogue                      | `app.start()` fails, naming the route — a typo is never a silent 403               |
+| Situation                                                                                 | Outcome                                                                                                                                                                                                                                                     |
+| ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A grant of a role carrying the permission, in the scope or a scope it inherits            | Allowed                                                                                                                                                                                                                                                     |
+| A global grant (`scope: null`)                                                            | Counts in every scope, unless `grantableIn` restricts the role                                                                                                                                                                                              |
+| A role or permission the principal carries itself (a JWT `roles` claim, `'*'`)            | Counts in no scope — set `principalAuthorityIsGlobal: true` to count it everywhere                                                                                                                                                                          |
+| A route scope naming a different tenant than the resolved request tenant                  | Denied — a parameter cannot reach outside the caller's tenant                                                                                                                                                                                               |
+| A parent tenant's grant, checked in a child that names it in `inheritsFrom`               | Allowed — child requests inherit parent grants, never the reverse                                                                                                                                                                                           |
+| Any grant source rejects, throws, or exceeds `sourceTimeoutMs` or `maxGrantsPerPrincipal` | Denied: the guard answers `503` (a grant source that cannot resolve), logged with the source name and error class only. `requirePolicy('scoped-rbac', …)` answers `503` only when its target carries `context`; a target that omits `context` answers `403` |
+| A deeper walk or more scopes than the configured bounds                                   | Denied (`403`); exceeding `maxGrantsPerPrincipal` is the `503` row above                                                                                                                                                                                    |
+| A guard naming a permission or role outside the catalogue                                 | `app.start()` fails, naming the route — a typo is never a silent 403                                                                                                                                                                                        |
 
 Grant sources are **unioned**, and one failing source denies the whole check: a check that silently
 skipped a source would allow on a partial answer. The wildcard `*` is never checkable by name.
@@ -390,6 +390,10 @@ When grants are resolved decides how fast a revocation takes effect:
 
 `'sign-in'` stores grants under a private session key, never in the principal's claims, so a
 federated token carrying a claim of the same name grants nothing.
+
+Who may grant which role — invitations, owner rules, custom-role management and their audit — is
+application policy, not a source option; [Team management](./team-management.md) walks one complete
+recipe over these sources.
 
 ### The class form, and checks inside a handler
 

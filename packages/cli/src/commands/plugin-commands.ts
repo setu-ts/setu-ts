@@ -4,8 +4,8 @@
  * Plugins publish commands through the committed `ICliApi`; the kernel stores
  * each as `{ name, handler }` under `CAPABILITIES.CLI_COMMAND` with
  * `{ multi: true }`. Reading them means booting the user's application, so
- * every path here loads the config module, starts WITHOUT a port, and tears
- * down in a `finally`.
+ * every path here loads the project's dotenv files first, then the config
+ * module, starts WITHOUT a port, and tears down in a `finally`.
  *
  * @module
  */
@@ -18,6 +18,7 @@ import {
   BUILT_IN_COMMANDS,
   firstUnknownFlag,
   PLUGIN_COMMAND_FLAGS,
+  suggestName,
   unknownOptionMessage,
 } from '../flags.ts';
 import {
@@ -30,7 +31,12 @@ import {
   PROGRAM_NAME,
 } from '../constants.ts';
 import { resolveDir } from '../utils/file-writer.ts';
-import { awaitInterruptibly, InterruptedError, throwIfInterrupted } from '../utils/interruption.ts';
+import {
+  awaitInterruptibly,
+  InterruptedError,
+  isStartCancelled,
+  throwIfInterrupted,
+} from '../utils/interruption.ts';
 import { escapeName } from '../utils/names.ts';
 import {
   type AppLoader,
@@ -40,6 +46,7 @@ import {
   loadApp,
 } from '../app-loader.ts';
 
+import { loadProjectDotenv } from '../utils/project-dotenv.ts';
 import { detectTargetRuntime } from '../utils/runtime-detector.ts';
 import { cliInvocation } from '../templates/project-files.ts';
 
@@ -70,7 +77,17 @@ export interface PluginCommandDependencies {
   readonly error: (message: string) => void;
   /** Loads the config module; defaults to a real import through `tsx`. */
   readonly loadApp?: AppLoader;
-  /** Interrupts dispatch and runs application teardown before returning 130. */
+  /**
+   * The environment record the project's dotenv values are assigned into;
+   * defaults to `process.env`. A key is assigned only when the record does
+   * not already hold it, so a shell value wins and an earlier declared file
+   * overrides a later one, on every runtime.
+   */
+  readonly env?: Record<string, string | undefined>;
+  /**
+   * Interrupts dispatch and runs application teardown before returning the
+   * interrupted status: 130 (SIGINT), 143 (SIGTERM) or 129 (SIGHUP).
+   */
   readonly interrupt?: AbortSignal;
 }
 
@@ -78,10 +95,24 @@ export interface PluginCommandDependencies {
  * Boots the project's application, hands it to `use`, and always
  * tears down.
  *
+ * The project's dotenv files are loaded before the config module is imported
+ * through `loadProjectDotenv`: a value kept in the project's dotenv file
+ * reaches the configuration and every plugin, and a variable already set in
+ * the shell wins over every file. On Bun only the declared files or `.env`
+ * load — not `.env.local`/`.env.<NODE_ENV>` or `${VAR}` expansion Bun's own
+ * `start` applies.
+ *
  * `start()` is called with NO port: the kernel skips `listen` when none is
  * given, so discovery binds no socket. It does still run every plugin's init
  * and bootstrap hooks — a database plugin WILL connect — which is why the
  * teardown is unconditional.
+ *
+ * The config-module import and `start()` both run user code, and either can
+ * hang (a top-level await, a bootstrap hook awaiting an unreachable
+ * dependency), so both are raced against the interrupt: an abort rejects the
+ * await, the teardown below runs `stop()` — which the kernel turns into a
+ * cancelled start — and the command reports the interrupted status. A
+ * cancelled start that surfaces directly is the interrupted path too.
  *
  * @param deps - Filesystem, working directory, and the loader seam
  * @param dir - The project root (absolute)
@@ -100,16 +131,26 @@ export async function withStartedApp<T>(
   throwIfInterrupted(deps.interrupt);
   const refusal = await denoInstallRefusal(deps.fs, dir);
   if (refusal !== undefined) throw new Error(refusal);
-  const app = await loadApp(dir, config, deps.loadApp, purpose);
+  // The generated start scripts load the project's dotenv file before the app
+  // boots; this boot does not run them, so `loadProjectDotenv` loads the same
+  // files here — before the config module is imported. On Bun it reads only
+  // the declared files or `.env`, not `.env.local`/`.env.<NODE_ENV>` or
+  // `${VAR}` expansion. A shell value wins.
+  await loadProjectDotenv(deps, dir, config);
+  const app = await awaitInterruptibly(
+    () => loadApp(dir, config, deps.loadApp, purpose),
+    deps.interrupt,
+  );
   try {
     throwIfInterrupted(deps.interrupt);
-    await app.start();
+    await awaitInterruptibly(() => app.start(), deps.interrupt);
     throwIfInterrupted(deps.interrupt);
     return await use(app);
   } finally {
     // Teardown is attempted on every path: stop() no-ops when start() never
     // completed, and is idempotent. Without it, a bootstrap hook's timer or
-    // pool keeps the process alive after the command finishes.
+    // pool keeps the process alive after the command finishes — and after an
+    // interrupted start it is what cancels the pending start.
     //
     // A FAILING teardown is reported but must NOT change the outcome: masking
     // a successful `db:migrate` as exit 1 would invite the user to re-run a
@@ -252,7 +293,14 @@ export async function runCommandsListing(
       return EXIT_OK;
     });
   } catch (cause) {
-    if (cause instanceof InterruptedError) {
+    if (
+      cause instanceof InterruptedError ||
+      // A cancelled start is the interrupted path only when OUR signal caused
+      // it: the kernel also cancels a start for a stop() no signal delivered
+      // (a plugin's register() stopping the application), and that is a boot
+      // failure, not an interrupt.
+      (isStartCancelled(cause) && deps.interrupt?.aborted === true)
+    ) {
       deps.error('Interrupted; plugin command stopped.');
       return EXIT_INTERRUPTED;
     }
@@ -284,9 +332,14 @@ export async function dispatchPluginCommand(
 ): Promise<number> {
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   const config = stringFlag(args.flags, 'config');
+  // Only a BUILT-IN command is ever suggested: a plugin command's name is the
+  // project's own, and the nearest built-in is the one typo this can repair.
+  const suggestion = suggestName(name, [...BUILT_IN_COMMANDS]);
+  const didYouMean =
+    suggestion === undefined ? '' : ` Did you mean \`${PROGRAM_NAME} ${suggestion}\`?`;
 
   if (!(await configModuleExists(deps.fs, dir, config))) {
-    deps.error(`Unknown command: ${escapeName(name)}`);
+    deps.error(`Unknown command: ${escapeName(name)}.${didYouMean}`);
     reportMissingConfig(dir, config, deps.error);
     return EXIT_USAGE;
   }
@@ -308,7 +361,7 @@ export async function dispatchPluginCommand(
     return await withPluginCommands(deps, dir, config, async (commands) => {
       const match = commands.find((command) => command.name === name);
       if (match === undefined) {
-        deps.error(`Unknown command: ${escapeName(name)}`);
+        deps.error(`Unknown command: ${escapeName(name)}.${didYouMean}`);
         if (commands.length === 0) {
           deps.error('This application registers no plugin commands.');
         } else {
@@ -322,7 +375,14 @@ export async function dispatchPluginCommand(
       return EXIT_OK;
     });
   } catch (cause) {
-    if (cause instanceof InterruptedError) {
+    if (
+      cause instanceof InterruptedError ||
+      // A cancelled start is the interrupted path only when OUR signal caused
+      // it: the kernel also cancels a start for a stop() no signal delivered
+      // (a plugin's register() stopping the application), and that is a boot
+      // failure, not an interrupt.
+      (isStartCancelled(cause) && deps.interrupt?.aborted === true)
+    ) {
       deps.error('Interrupted; plugin command stopped.');
       return EXIT_INTERRUPTED;
     }

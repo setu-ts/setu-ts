@@ -9,7 +9,14 @@
  *
  * @module
  */
-import { contextToTraceparent } from '@setu-ts/common';
+import {
+  UNPROCESSED_HEADER,
+  UNPROCESSED_SHUTDOWN,
+  retryHintOf,
+  traceHeaders,
+  withDeadline,
+  withRetryHint,
+} from '@setu-ts/common';
 import type {
   GrpcClientOptions,
   GrpcServiceDefinition,
@@ -22,9 +29,77 @@ import type {
 import { DEFAULT_READ_MAX_BYTES } from '../interfaces/index.ts';
 import type { ClientTransportLike, ConnectRuntime } from '../interfaces/connect-runtime.ts';
 import type { ConnectNodeModuleLike, Http2SessionLike } from './connect-node-loader.ts';
+import {
+  callOutcome,
+  isExcessiveLoadReset,
+  isPreSendFault,
+  isRefusedStream,
+  retryableGrpcCode,
+} from './call-outcome.ts';
+import { GrpcExcessiveLoadError } from '../errors/grpc-errors.ts';
+import { findPeerHeaderListLimitError, guardHeaderList } from './header-list-guard.ts';
+
+/** Structural subset of the transport's context-values contract. */
+interface CallContextKey<T> {
+  readonly id: symbol;
+  readonly defaultValue: T;
+}
+
+interface CallContextValues {
+  get<T>(key: CallContextKey<T>): T;
+  set<T>(key: CallContextKey<T>, value: T): CallContextValues;
+  delete(key: CallContextKey<unknown>): CallContextValues;
+}
+
+const REACHED_TRANSPORT: CallContextKey<(() => void) | undefined> = {
+  id: Symbol('reached gRPC transport'),
+  defaultValue: undefined,
+};
+
+/** Carries the attempt marker while preserving caller-supplied context values. */
+function attemptContext(values: unknown, reached: () => void): CallContextValues {
+  const caller = values as CallContextValues | undefined;
+  const local = new Map<symbol, unknown>();
+  const context: CallContextValues = {
+    get<T>(key: CallContextKey<T>): T {
+      if (key.id === REACHED_TRANSPORT.id) return reached as T;
+      if (caller !== undefined) return caller.get(key);
+      return local.has(key.id) ? (local.get(key.id) as T) : key.defaultValue;
+    },
+    set<T>(key: CallContextKey<T>, value: T): CallContextValues {
+      if (caller === undefined) local.set(key.id, value);
+      else caller.set(key, value);
+      return context;
+    },
+    delete(key: CallContextKey<unknown>): CallContextValues {
+      if (caller === undefined) local.delete(key.id);
+      else caller.delete(key);
+      return context;
+    },
+  };
+  return context;
+}
+
+/** Marks only requests that entered the innermost transport interceptor. */
+function markTransport<Request extends { readonly contextValues: CallContextValues }, Result>(
+  next: (request: Request) => Promise<Result>,
+): (request: Request) => Promise<Result> {
+  return (request) => {
+    request.contextValues.get(REACHED_TRANSPORT)?.();
+    return next(request);
+  };
+}
 
 /** Every option, resolved. */
 type ResolvedClientOptions = Required<GrpcClientOptions>;
+
+/**
+ * The resolved options of ONE client, carrying the interceptor list its
+ * plugin-wide and per-client options merged into, and the cache-key fragment
+ * that list hashes to — both computed once, when the client is created, and
+ * passed down so no attempt recomputes them.
+ */
+type ResolvedClient = ResolvedClientOptions & { readonly interceptorFragment: string };
 
 /** The defaults §3.12 settles on. */
 export const CLIENT_DEFAULTS: ResolvedClientOptions = {
@@ -32,6 +107,7 @@ export const CLIENT_DEFAULTS: ResolvedClientOptions = {
   protocol: 'connect',
   httpVersion: '2',
   timeoutMs: 5000,
+  interceptors: [],
 };
 
 /**
@@ -62,6 +138,8 @@ export const CLIENT_IDLE_TIMEOUT_MS = 60_000;
 /** How many origins keep a transport (and session) before the oldest is forgotten. */
 export const MAX_CLIENT_ORIGINS = 64;
 
+/** Largest delay a runtime timer accepts. */
+const MAX_TIMER_MS = 2_147_483_647;
 const PROTOCOLS: ReadonlySet<string> = new Set(['connect', 'grpc', 'grpc-web']);
 const HTTP_VERSIONS: ReadonlySet<string> = new Set(['2', '1.1']);
 const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
@@ -74,6 +152,29 @@ const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 const SERVICE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/;
 
 /**
+ * Checks an interceptor list, so a misconfiguration fails where it is written.
+ * Shared by the per-client option and the plugin's plugin-wide one.
+ *
+ * @param interceptors - The list to check
+ * @param path - The option path to name in a refusal (`clientInterceptors`,
+ *   `interceptors`, `interceptors[2]`)
+ * @throws {TypeError} When the list is not an array or an element is not a
+ *   function, naming the option path
+ */
+export function validateInterceptors(interceptors: readonly unknown[], path: string): void {
+  if (!Array.isArray(interceptors)) {
+    throw new TypeError(
+      `${path} must be an array of interceptor functions, received ${JSON.stringify(interceptors)}`,
+    );
+  }
+  for (const [index, interceptor] of interceptors.entries()) {
+    if (typeof interceptor !== 'function') {
+      throw new TypeError(`${path}[${index}] must be a function, received ${typeof interceptor}`);
+    }
+  }
+}
+
+/**
  * Checks client options, so a misconfiguration fails where it is written.
  *
  * @param options - The options
@@ -81,7 +182,7 @@ const SERVICE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,252}$/;
  * @throws {TypeError} Naming the first option out of range
  */
 export function validateClientOptions(options: GrpcClientOptions, where: string): void {
-  const { basePath, protocol, httpVersion, timeoutMs } = options;
+  const { basePath, protocol, httpVersion, timeoutMs, interceptors } = options;
   if (
     basePath !== undefined &&
     (typeof basePath !== 'string' ||
@@ -103,7 +204,7 @@ export function validateClientOptions(options: GrpcClientOptions, where: string)
   }
   if (
     timeoutMs !== undefined &&
-    (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2_147_483_647)
+    (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMER_MS)
   ) {
     throw new TypeError(
       `${where}: timeoutMs must be an integer from 1 to 2147483647, received ${String(timeoutMs)}`,
@@ -112,6 +213,7 @@ export function validateClientOptions(options: GrpcClientOptions, where: string)
   if (protocol === 'grpc' && httpVersion === '1.1') {
     throw new TypeError(`${where}: protocol 'grpc' needs httpVersion '2'`);
   }
+  if (interceptors !== undefined) validateInterceptors(interceptors, `${where}: interceptors`);
 }
 
 /**
@@ -192,63 +294,7 @@ export function instanceOrigin(instance: ServiceInstance): string {
   return `${scheme}://${host}:${instance.port}`;
 }
 
-/** connect-node's message for a `REFUSED_STREAM` reset code (`connectErrorFromH2ResetCode`). */
-const CONNECT_NODE_REFUSED = 'http/2 stream closed with error code REFUSED_STREAM (0x7)';
-
-/**
- * Whether a call failed because the server refused its HTTP/2 stream
- * (`REFUSED_STREAM`, RFC 9113 §8.7): the server did not process it, which a
- * server that has sent `GOAWAY` while shutting down does to a stream already on
- * the wire. connect-node maps the reset code to `Unavailable` when it reads it,
- * but reports the stream-error event Node raises for the same refusal as
- * `Internal`; the cause chain names it either way. A stream that could not be
- * opened because the session had already received `GOAWAY`
- * (`ERR_HTTP2_GOAWAY_SESSION`) is the same case: the request never left.
- *
- * @param error - The call's error
- * @returns `true` when some error in the cause chain is that refusal
- */
-export function isRefusedStream(error: unknown): boolean {
-  let current: unknown = error;
-  for (let depth = 0; depth < 5 && typeof current === 'object' && current !== null; depth++) {
-    const { message, code, cause } = current as {
-      message?: unknown;
-      code?: unknown;
-      cause?: unknown;
-    };
-    if (typeof message === 'string') {
-      // Node's stream error for the refusal, and connect-node's reading of the
-      // reset code: exactly these two, so a server's own error message that
-      // happens to name the code is never taken for a refusal and retried.
-      if (code === 'ERR_HTTP2_STREAM_ERROR' && message.includes('NGHTTP2_REFUSED_STREAM')) {
-        return true;
-      }
-      // The stream was never opened: the session had already received GOAWAY
-      // (seen on Bun, whose node:http2 races the session manager's reconnect).
-      if (code === 'ERR_HTTP2_GOAWAY_SESSION') return true;
-      if (isLocalResetRefusal(current)) return true;
-    }
-    current = cause;
-  }
-  return false;
-}
-
-/**
- * connect-node's own reading of a `REFUSED_STREAM` reset code: exactly its
- * message, and no response metadata. A server's error that merely names the
- * code always arrives with the response headers, so it never matches (a server
- * that rethrows a downstream refusal ran its handler, and is not resent).
- */
-function isLocalResetRefusal(error: object): boolean {
-  const { rawMessage, metadata } = error as { rawMessage?: unknown; metadata?: unknown };
-  return (
-    rawMessage === CONNECT_NODE_REFUSED &&
-    metadata instanceof Headers &&
-    metadata.keys().next().done === true
-  );
-}
-
-/** A refused stream, carrying the `Unavailable` error the caller will see. */
+/** An unprocessed call, carrying the `Unavailable` error the caller will see. */
 class RefusedStream {
   // A field, not a parameter property: the sources run through type stripping,
   // which accepts only erasable syntax.
@@ -256,6 +302,24 @@ class RefusedStream {
   constructor(error: Error) {
     this.error = error;
   }
+}
+
+/**
+ * Internal observation seam for tests, passed in through
+ * {@linkcode GrpcClientDeps.observe}. Nothing in the plugin reads it; it is
+ * not exported from the package barrel.
+ */
+export interface GrpcClientObservation {
+  /**
+   * Counts one non-empty interceptor list hashed into a client cache-key
+   * fragment — once per client, never per attempt.
+   */
+  readonly onFragmentComputed?: () => void;
+  /**
+   * Receives the per-interceptor-set transport cache size right after an
+   * origin eviction's cleanup.
+   */
+  readonly onOriginEvicted?: (interceptedCacheSize: number) => void;
 }
 
 /** What a client needs from the plugin. */
@@ -275,6 +339,13 @@ export interface GrpcClientDeps {
   readonly readMaxBytes?: number;
   /** Per-target defaults from `GrpcPluginOptions.clients`. */
   readonly targets: Readonly<Record<string, GrpcClientOptions>>;
+  /**
+   * Plugin-wide client interceptors (`GrpcPluginOptions.clientInterceptors`),
+   * applied before every client's own. Absent or empty: none.
+   */
+  readonly clientInterceptors?: readonly unknown[];
+  /** Internal observation seam; absent: nothing observed. */
+  readonly observe?: GrpcClientObservation;
   /** The runtime platform, when a runtime capability reports one. */
   readonly platform?: () => RuntimePlatform | undefined;
   /**
@@ -312,6 +383,32 @@ function effectiveDeadline(timeoutMs: number | undefined, configured: number): n
 /** connect-node states in which a session holds no connection to close. */
 const ENDED: ReadonlySet<string> = new Set(['closed', 'error']);
 
+/**
+ * Why a closed client refuses a call. `close()` is final — the sessions are
+ * gone — so a refusal raised with this message is one no other attempt can
+ * help, and the rejection carries `retryable: false`.
+ */
+const CLOSED_CLIENT_REFUSAL = 'the gRPC client is closed';
+
+/**
+ * Whether a non-wire Connect rejection is a fault the client itself knows is
+ * final — one no other attempt can help: the excessive-load refusal (whose
+ * message says the call was not resent), or a send-side caller fault
+ * (`writeMaxBytes`, binary serialization, a refused header list — the faults
+ * {@linkcode callOutcome} exempts from instance reporting). The closed-client
+ * refusal is branded where it is thrown, not recognised here: a real
+ * `ConnectError` carries the code in its `message` (`[unavailable] …`), so a
+ * message match made after the fact would never fire. Every other non-wire
+ * fault is left unmarked.
+ *
+ * @param error - The rejected call
+ * @param code - The gRPC code the runtime reported for it
+ * @returns Whether the rejection is known-final
+ */
+function isFinalClientFault(error: unknown, code: number): boolean {
+  return isExcessiveLoadReset(error) || isPreSendFault(error, code);
+}
+
 /** A session's state; one whose `state()` throws reads as still connected. */
 function stateOf(session: Http2SessionLike): string {
   try {
@@ -327,6 +424,25 @@ export class GrpcClients {
   readonly #clients = new WeakMap<object, Map<string, unknown>>();
   readonly #origins = new Map<string, OriginEntry>();
   /**
+   * Transports built for one origin AND one interceptor list, keyed
+   * `<origin key>\u0000<interceptor fragment>`. Interceptors cannot ride on
+   * the shared per-origin transport — every client of the origin would run
+   * them — so a client with interceptors gets its own transport over the
+   * origin's one session (see {@linkcode GrpcClients.#transportFrom}). The
+   * entries hold no session of their own, so eviction drops the transport
+   * alone and `close()` has nothing extra to close.
+   */
+  readonly #intercepted = new Map<string, ClientTransportLike>();
+  /**
+   * Interceptor identity, for the client cache key: the first time a
+   * function is seen in an interceptor list it takes the next serial number,
+   * and the fragment is the sequence of those numbers. Two lists with the
+   * same functions in the same order produce one fragment; two clients that
+   * differ in interceptors never collide.
+   */
+  readonly #interceptorIds = new WeakMap<object, number>();
+  #interceptorSerial = 0;
+  /**
    * Evicted sessions, by when they were evicted (or last found still
    * connected). The client never closes one itself — a call may still be on
    * it — connect-node does, once it has been idle for
@@ -340,6 +456,12 @@ export class GrpcClients {
   #closed = false;
 
   constructor(deps: GrpcClientDeps) {
+    // Checked here, once per clients set, so a directly-built GrpcClients (a
+    // test, an embedder) refuses a bad plugin-wide list where the plugin
+    // factory would have; `client()` then merges two validated arrays.
+    if (deps.clientInterceptors !== undefined) {
+      validateInterceptors(deps.clientInterceptors, 'grpc client: clientInterceptors');
+    }
     this.#deps = deps;
   }
 
@@ -362,7 +484,6 @@ export class GrpcClients {
     options: GrpcClientOptions = {},
   ): unknown {
     if (this.#deps.platform?.() === 'cloudflare-workers') throw new TypeError(WORKERS_REFUSAL);
-    validateClientOptions(options, 'grpc client');
     const base = targetBase(target);
     if (base === undefined && this.#deps.discovery() === undefined) {
       throw new TypeError(
@@ -374,8 +495,15 @@ export class GrpcClients {
       ...definedOptions(this.#deps.targets[target]),
       ...definedOptions(options),
     };
+    // Validated once, before the merge: the raw per-client shape (a non-array
+    // `interceptors`, an element that is not a function) must be refused as
+    // itself, not after a spread turned it into something else.
     validateClientOptions(resolved, 'grpc client');
-    const key = `${target}\u0000${resolved.basePath}\u0000${resolved.protocol}\u0000${resolved.httpVersion}\u0000${resolved.timeoutMs}`;
+    // The plugin-wide interceptors run first, then this client's own; the
+    // merged list is the client's, and its fragment is the cache key's.
+    const interceptors = [...(this.#deps.clientInterceptors ?? []), ...resolved.interceptors];
+    const interceptorFragment = this.#interceptorFragment(interceptors);
+    const key = `${target}\u0000${resolved.basePath}\u0000${resolved.protocol}\u0000${resolved.httpVersion}\u0000${resolved.timeoutMs}${interceptorFragment}`;
     let byKey = this.#clients.get(definition);
     if (byKey === undefined) {
       byKey = new Map();
@@ -388,9 +516,10 @@ export class GrpcClients {
       byKey.set(key, cached);
       return cached;
     }
+    const resolvedClient: ResolvedClient = { ...resolved, interceptors, interceptorFragment };
     const created = this.#deps.runtime.createClient(
       definition,
-      this.#delegate(target, base, resolved),
+      this.#delegate(target, base, resolvedClient),
     );
     byKey.set(key, created);
     if (byKey.size > MAX_CLIENTS_PER_DEFINITION) {
@@ -405,13 +534,14 @@ export class GrpcClients {
     for (const entry of this.#origins.values()) entry.session?.abort();
     for (const session of this.#evicted.keys()) session.abort();
     this.#origins.clear();
+    this.#intercepted.clear();
     this.#evicted.clear();
   }
 
   #delegate(
     target: string,
     base: string | undefined,
-    options: ResolvedClientOptions,
+    options: ResolvedClient,
   ): ClientTransportLike {
     return {
       // A unary call can be sent again: its input is one message. A streaming
@@ -420,48 +550,165 @@ export class GrpcClients {
       // interceptor: an interceptor is one more async layer on every call, even
       // one with no active span to carry.
       unary: (method, signal, timeoutMs, header, input, contextValues) => {
-        const traced = this.#withTraceparent(header);
-        return this.#call(
-          target,
-          base,
-          options,
-          true,
-          (transport, timeout) =>
-            transport.unary(method, signal, timeout, traced, input, contextValues),
-          timeoutMs,
+        let traced: HeadersInit | undefined;
+        try {
+          traced = this.#withTraceparent(header);
+        } catch (error) {
+          // An invalid caller header is the caller's fault: refused before
+          // any instance is picked, so it is never reported against one.
+          return Promise.reject(error);
+        }
+        return this.#markRejection(
+          this.#call(
+            target,
+            base,
+            options,
+            true,
+            (transport, timeout, reached) =>
+              transport.unary(
+                method,
+                signal,
+                timeout,
+                traced,
+                input,
+                reached === undefined ? contextValues : attemptContext(contextValues, reached),
+              ),
+            timeoutMs,
+            signal,
+          ),
+          signal,
         );
       },
       stream: (method, signal, timeoutMs, header, input, contextValues) => {
-        const traced = this.#withTraceparent(header);
-        return this.#call(
-          target,
-          base,
-          options,
-          false,
-          (transport, timeout) =>
-            transport.stream(method, signal, timeout, traced, input, contextValues),
-          timeoutMs,
+        let traced: HeadersInit | undefined;
+        try {
+          traced = this.#withTraceparent(header);
+        } catch (error) {
+          // An invalid caller header is the caller's fault: refused before
+          // any instance is picked, so it is never reported against one.
+          return Promise.reject(error);
+        }
+        return this.#markRejection(
+          this.#call(
+            target,
+            base,
+            options,
+            false,
+            (transport, timeout, reached) =>
+              transport.stream(
+                method,
+                signal,
+                timeout,
+                traced,
+                input,
+                reached === undefined ? contextValues : attemptContext(contextValues, reached),
+              ),
+            timeoutMs,
+            signal,
+          ),
+          signal,
         );
       },
     };
   }
 
   /**
-   * Runs one call, retrying a unary call once when the server refused its
-   * stream (see {@linkcode isRefusedStream}).
+   * Marks the error a call rejects with with a retry hint, so a retry
+   * predicate that reads the marker (`retryHintOf` in `@setu-ts/common`) can
+   * answer without knowing the gRPC code table. Applied to the promise
+   * `#call` returns, so it covers errors the client made itself
+   * (`runtime.unavailable(...)`, `runtime.resourceExhausted(...)`) as well as
+   * ones that came back over the wire.
+   *
+   * What is marked, and how:
+   *
+   * - An error already carrying a hint is rethrown unchanged: the code that
+   *   threw it decided, and this client — which only observed the
+   *   rejection — is not that code.
+   * - A wire error (`runtime.isWireError` — the server's own answer) is
+   *   branded from its code through {@linkcode retryableGrpcCode}. The code
+   *   table is about ANSWERS, so it decides only here: connect reuses codes
+   *   for local transport faults with other meanings — a connection reset
+   *   arrives as `Aborted`, a peer stream cancel as `Canceled` — and those
+   *   stay retryable.
+   * - A non-wire Connect error is branded `retryable: false` only when the
+   *   client itself knows the call can never succeed
+   *   ({@linkcode isFinalClientFault}). Every other non-wire fault — the
+   *   commonest being the reset connection above — is left UNMARKED, so a
+   *   retry predicate keeps the answer an unmarked error always got:
+   *   repeat it.
+   * - A call whose caller signal has aborted is left untouched entirely: the
+   *   caller stopped it, and nothing here decides a repeat.
+   *
+   * When the runtime reports no code for the rejection, the error is not a
+   * Connect error and passes through untouched. A frozen error cannot carry
+   * the brand, and marking must never replace or lose the call's own error:
+   * when branding throws, the original is rethrown unmarked.
+   *
+   * Server-streaming errors raised mid-iteration, after `stream()` resolved,
+   * are NOT in scope: only the rejection of the call's own promise is marked.
+   */
+  #markRejection(pending: Promise<unknown>, signal: AbortSignal | undefined): Promise<unknown> {
+    const { runtime } = this.#deps;
+    return pending.catch((error: unknown) => {
+      // The caller stopped the call: nothing here decides a repeat.
+      if (signal?.aborted) throw error;
+      // Already hinted: the code that threw the error decided, and this
+      // client — which only observed the rejection — is not that code.
+      if (retryHintOf(error) !== undefined) throw error;
+      const code = runtime.errorCode(error);
+      if (typeof code !== 'number') throw error;
+      // `errorCode` reports a number only for a Connect error, which is an
+      // `Error` — the same narrowing `#attempt` applies to `isUnavailable`'s
+      // answer before it casts.
+      const branded = error as Error;
+      try {
+        if (runtime.isWireError(error)) {
+          // The server's own answer: the code table decides.
+          withRetryHint(branded, { retryable: retryableGrpcCode(code) });
+        } else if (isFinalClientFault(error, code)) {
+          // The client's own known-final refusals.
+          withRetryHint(branded, { retryable: false });
+        }
+        // Any other non-wire fault — a connection reset arriving as `Aborted`,
+        // a peer stream cancel arriving as `Canceled`, an instance discovery
+        // could not find — stays unmarked, so a retry predicate keeps the
+        // answer an unmarked error always got: repeat it.
+      } catch {
+        // The error is frozen and cannot carry the brand. The call's own
+        // error is the answer: rethrow it unmarked rather than losing it.
+      }
+      throw branded;
+    });
+  }
+
+  /**
+   * Runs one call, resending a unary call once when the peer guarantees it
+   * was not processed (a refused stream or marked shutdown Unavailable).
    */
   async #call(
     target: string,
     base: string | undefined,
-    options: ResolvedClientOptions,
+    options: ResolvedClient,
     unary: boolean,
-    run: (transport: ClientTransportLike, timeoutMs: number | undefined) => Promise<unknown>,
+    run: (
+      transport: ClientTransportLike,
+      timeoutMs: number | undefined,
+      reached?: () => void,
+    ) => Promise<unknown>,
     timeoutMs: number | undefined,
+    signal: AbortSignal | undefined,
   ): Promise<unknown> {
     const now = this.#deps.clock ?? (() => performance.now());
     const started = now();
     try {
-      return await this.#attempt(target, base, options, (transport) => run(transport, timeoutMs));
+      return await this.#attempt(
+        target,
+        base,
+        options,
+        (transport, reached) => run(transport, timeoutMs, reached),
+        signal,
+      );
     } catch (error) {
       if (!(error instanceof RefusedStream)) throw error;
       // The retry gets what is left of the call's deadline — the call's own, or
@@ -470,23 +717,81 @@ export class GrpcClients {
       // A call with no deadline is retried with none.
       const deadline = effectiveDeadline(timeoutMs, options.timeoutMs);
       const remaining = deadline === undefined ? undefined : deadline - Math.ceil(now() - started);
-      if (!unary || (remaining !== undefined && remaining <= 0)) throw error.error;
-      return this.#attempt(target, base, options, (transport) =>
-        run(transport, remaining ?? timeoutMs),
-      ).catch((again: unknown) => {
-        throw again instanceof RefusedStream ? again.error : again;
-      });
+      if (!unary || signal?.aborted || (remaining !== undefined && remaining <= 0))
+        throw error.error;
+      // Bound each setup wait by the same original budget. The abandoned pick
+      // may settle later, but only the race's result can reach the transport.
+      const setup = <T>(pending: Promise<T>): Promise<T> => {
+        const left = deadline === undefined ? undefined : deadline - Math.ceil(now() - started);
+        return withDeadline(
+          async (bound) => {
+            const stopped = signal === undefined ? bound : AbortSignal.any([bound, signal]);
+            let onAbort!: () => void;
+            const cancelled = new Promise<never>((_, reject) => {
+              onAbort = () => reject(error);
+              if (stopped.aborted || (left !== undefined && left <= 0)) onAbort();
+              else stopped.addEventListener('abort', onAbort, { once: true });
+            });
+            try {
+              return await Promise.race([cancelled, pending]);
+            } finally {
+              stopped.removeEventListener('abort', onAbort);
+            }
+          },
+          // A per-call timeout Connect passes unchecked (NaN, Infinity, above the timer range)
+          // leaves the setup wait unbounded rather than failing the resend.
+          {
+            timeoutMs:
+              left !== undefined && Number.isFinite(left) && left <= MAX_TIMER_MS
+                ? Math.max(0, left)
+                : 0,
+            onTimeout: () => error.error,
+          },
+        );
+      };
+      let sent = false;
+      return this.#attempt(
+        target,
+        base,
+        options,
+        (transport, reached) => {
+          const left = deadline === undefined ? undefined : deadline - Math.ceil(now() - started);
+          // Return the refusal as an unsent sentinel: #attempt must record no outcome.
+          if (signal?.aborted || (left !== undefined && left <= 0)) return Promise.resolve(error);
+          sent = true;
+          return run(transport, left ?? timeoutMs, reached);
+        },
+        signal,
+        setup,
+      ).then(
+        (result) => {
+          if (result instanceof RefusedStream) throw result.error;
+          return result;
+        },
+        (again: unknown) => {
+          if (!sent && (signal?.aborted || (deadline !== undefined && now() - started >= deadline)))
+            throw error.error;
+          throw again instanceof RefusedStream ? again.error : again;
+        },
+      );
     }
   }
 
   async #attempt(
     target: string,
     base: string | undefined,
-    options: ResolvedClientOptions,
-    run: (transport: ClientTransportLike) => Promise<unknown>,
+    options: ResolvedClient,
+    run: (transport: ClientTransportLike, reached?: () => void) => Promise<unknown>,
+    signal: AbortSignal | undefined,
+    setup?: <T>(pending: Promise<T>) => Promise<T>,
   ): Promise<unknown> {
     const { runtime } = this.#deps;
-    if (this.#closed) throw runtime.unavailable('the gRPC client is closed');
+    // `close()` is final — the sessions are gone — so the refusal carries its
+    // `retryable: false` FROM BIRTH. It cannot be recognised later: a real
+    // `ConnectError` prefixes its message with the code, so no message made
+    // after the fact matches the plain text.
+    if (this.#closed)
+      throw withRetryHint(runtime.unavailable(CLOSED_CLIENT_REFUSAL), { retryable: false });
     let origin = base;
     let instance: ServiceInstance | undefined;
     let discovery: IServiceDiscovery | undefined;
@@ -497,37 +802,62 @@ export class GrpcClients {
       }
       // A backend that fails (and has nothing cached) is an unreachable
       // dependency, reported the way every other one is: Unavailable.
-      instance =
-        (await discovery.pick(target).catch((cause: unknown) => {
-          throw runtime.unavailable(`could not resolve "${target}"`, cause);
-        })) ?? undefined;
+      const picked = discovery.pick(target).catch((cause: unknown) => {
+        throw runtime.unavailable(`could not resolve "${target}"`, cause);
+      });
+      instance = (await (setup === undefined ? picked : setup(picked))) ?? undefined;
       if (instance === undefined) {
         throw runtime.unavailable(`no instance of "${target}" is available`);
       }
       origin = instanceOrigin(instance);
     }
     const pending = this.#transport(`${origin}${options.basePath}`, options);
-    const transport = pending instanceof Promise ? await pending : pending;
+    const transport =
+      setup !== undefined
+        ? await setup(Promise.resolve(pending))
+        : pending instanceof Promise
+          ? await pending
+          : pending;
+    let reached = options.interceptors.length === 0;
+    const mark = reached
+      ? undefined
+      : (): void => {
+          reached = true;
+        };
     try {
-      const result = await run(transport);
-      this.#report(discovery, instance, 'success');
+      const result = await run(transport, mark);
+      if (reached && !(result instanceof RefusedStream))
+        this.#report(discovery, instance, 'success');
       return result;
     } catch (error) {
-      if (isRefusedStream(error)) {
+      if (!reached) throw error;
+      const outcome = callOutcome(error, signal, runtime.isWireError);
+      if (outcome !== undefined) this.#report(discovery, instance, outcome);
+      if (!signal?.aborted && !runtime.isWireError(error) && isExcessiveLoadReset(error)) {
+        // This client's behaviour looked excessive (to the server, or to its own
+        // session's memory cap): the caller's to change, so neither counted against the instance nor sent again.
+        const calm = new GrpcExcessiveLoadError(error);
+        throw runtime.resourceExhausted(calm.message, calm);
+      }
+      if (
+        !signal?.aborted &&
+        (isRefusedStream(error) ||
+          (runtime.isUnavailable(error) &&
+            runtime.errorMetadata(error)?.get(UNPROCESSED_HEADER) === UNPROCESSED_SHUTDOWN))
+      ) {
         // The server never processed it: the instance's fault, and safe to send again.
-        this.#report(discovery, instance, 'failure');
         throw new RefusedStream(
           runtime.isUnavailable(error)
             ? (error as Error)
             : // A URL target is named by its origin only: its path is the
               // application's, never echoed (a service name is not secret).
               runtime.unavailable(
-                `"${base === undefined ? target : new URL(base).origin}" refused the call before processing it`,
+                findPeerHeaderListLimitError(error)?.message ??
+                  `"${base === undefined ? target : new URL(base).origin}" refused the call before processing it`,
                 error,
               ),
         );
       }
-      this.#report(discovery, instance, runtime.isUnavailable(error) ? 'failure' : 'success');
       throw error;
     }
   }
@@ -549,7 +879,7 @@ export class GrpcClients {
   /** The transport for an origin: synchronous once connect-node has loaded. */
   #transport(
     url: string,
-    options: ResolvedClientOptions,
+    options: ResolvedClient,
   ): ClientTransportLike | Promise<ClientTransportLike> {
     if (this.#node !== undefined) return this.#transportFrom(this.#node, url, options);
     return (this.#loading ??= this.#deps.loadNode()).then((node) => {
@@ -561,26 +891,87 @@ export class GrpcClients {
   #transportFrom(
     node: ConnectNodeModuleLike,
     url: string,
-    options: ResolvedClientOptions,
+    options: ResolvedClient,
   ): ClientTransportLike {
     // Closed while discovery picked: open no session the close cannot reach.
-    if (this.#closed) throw this.#deps.runtime.unavailable('the gRPC client is closed');
+    // The refusal is branded where it is thrown, for the same reason as
+    // `#attempt`'s: a real `ConnectError` message carries the code prefix.
+    if (this.#closed)
+      throw withRetryHint(this.#deps.runtime.unavailable(CLOSED_CLIENT_REFUSAL), {
+        retryable: false,
+      });
     const key = `${options.protocol}|${options.httpVersion}|${options.timeoutMs}|${url}`;
     const hit = this.#origins.get(key);
     if (hit !== undefined) {
       // Least recently used last out: move a hit to the end.
       this.#origins.delete(key);
       this.#origins.set(key, hit);
-      return hit.transport;
     }
     const session =
-      options.httpVersion === '2'
+      hit?.session ??
+      (options.httpVersion === '2'
         ? new node.Http2SessionManager(
             url,
             { idleConnectionTimeoutMs: CLIENT_IDLE_TIMEOUT_MS },
             { maxSessionMemory: CLIENT_MAX_SESSION_MEMORY_MB },
           )
-        : undefined;
+        : undefined);
+    // The shared transport: what a client with no interceptors rides, so the
+    // origin keeps one transport and one session however many clients it has.
+    let shared = hit?.transport;
+    if (shared === undefined) {
+      if (session !== undefined) guardHeaderList(session);
+      shared = this.#transportOf(node, url, options, undefined, session);
+      this.#origins.set(key, { transport: shared, session });
+      if (this.#origins.size > MAX_CLIENT_ORIGINS) {
+        const [oldestKey, oldest] = this.#origins.entries().next().value as [string, OriginEntry];
+        this.#origins.delete(oldestKey);
+        if (oldest.session !== undefined) this.#evict(oldest.session);
+        // The EVICTED origin's per-client transports ride its evicted
+        // session; drop them so no new client lands on it. The origin being
+        // inserted keeps its own entries.
+        for (const intercepted of this.#intercepted.keys()) {
+          if (intercepted.startsWith(`${oldestKey}\u0000`)) this.#intercepted.delete(intercepted);
+        }
+        this.#deps.observe?.onOriginEvicted?.(this.#intercepted.size);
+      }
+    }
+    const { interceptors, interceptorFragment } = options;
+    if (interceptors.length === 0) return shared;
+    // This client's own transport, over the origin's one session: connect-node
+    // takes the session back as `sessionManager`, so the origin keeps one
+    // HTTP/2 session while no client ever runs another's interceptors. The
+    // fragment arrived from `client()`: no per-attempt recomputation.
+    const perClientKey = `${key}\u0000${interceptorFragment}`;
+    const cached = this.#intercepted.get(perClientKey);
+    if (cached !== undefined) {
+      // Least recently used last out: move a hit to the end.
+      this.#intercepted.delete(perClientKey);
+      this.#intercepted.set(perClientKey, cached);
+      return cached;
+    }
+    const transport = this.#transportOf(node, url, options, interceptors, session);
+    this.#intercepted.set(perClientKey, transport);
+    if (this.#intercepted.size > MAX_CLIENT_ORIGINS) {
+      const [oldest] = this.#intercepted.keys();
+      this.#intercepted.delete(oldest);
+    }
+    return transport;
+  }
+
+  /**
+   * Builds one connect-node transport for `url`: with `interceptors` for a
+   * client that has them, without for the origin's shared one. Both pass the
+   * origin's session as `sessionManager`, so one HTTP/2 session serves every
+   * transport of the origin.
+   */
+  #transportOf(
+    node: ConnectNodeModuleLike,
+    url: string,
+    options: ResolvedClientOptions,
+    interceptors: readonly unknown[] | undefined,
+    session: Http2SessionLike | undefined,
+  ): ClientTransportLike {
     const transportOptions: Record<string, unknown> = {
       baseUrl: url,
       httpVersion: options.httpVersion,
@@ -589,20 +980,38 @@ export class GrpcClients {
       // connect-node's own default is 4 GiB; bound replies as requests are.
       readMaxBytes: this.#deps.readMaxBytes ?? DEFAULT_READ_MAX_BYTES,
       ...(session === undefined ? {} : { sessionManager: session }),
+      ...(interceptors === undefined || interceptors.length === 0
+        ? {}
+        : { interceptors: [...interceptors, markTransport] }),
     };
-    const transport =
-      options.protocol === 'grpc'
-        ? node.createGrpcTransport(transportOptions)
-        : options.protocol === 'grpc-web'
-          ? node.createGrpcWebTransport(transportOptions)
-          : node.createConnectTransport(transportOptions);
-    this.#origins.set(key, { transport, session });
-    if (this.#origins.size > MAX_CLIENT_ORIGINS) {
-      const [oldestKey, oldest] = this.#origins.entries().next().value as [string, OriginEntry];
-      this.#origins.delete(oldestKey);
-      if (oldest.session !== undefined) this.#evict(oldest.session);
-    }
-    return transport;
+    return options.protocol === 'grpc'
+      ? node.createGrpcTransport(transportOptions)
+      : options.protocol === 'grpc-web'
+        ? node.createGrpcWebTransport(transportOptions)
+        : node.createConnectTransport(transportOptions);
+  }
+
+  /**
+   * The cache-key fragment for an interceptor list: one serial number per
+   * function, in list order. Identity is the FUNCTIONS by reference — two
+   * arrays holding the same functions in the same order share the fragment,
+   * and a different function anywhere changes it.
+   */
+  #interceptorFragment(interceptors: readonly unknown[]): string {
+    if (interceptors.length === 0) return '';
+    this.#deps.observe?.onFragmentComputed?.();
+    const parts = interceptors.map((interceptor) => {
+      // `validateInterceptors` ran on this list, so every element is a
+      // function — a valid WeakMap key.
+      const fn = interceptor as object;
+      let id = this.#interceptorIds.get(fn);
+      if (id === undefined) {
+        id = ++this.#interceptorSerial;
+        this.#interceptorIds.set(fn, id);
+      }
+      return String(id);
+    });
+    return `\u0000${parts.join('\u0002')}`;
   }
 
   /**
@@ -631,22 +1040,43 @@ export class GrpcClients {
   }
 
   /**
-   * The call's headers with the active span's `traceparent` added, unless it
-   * already carries one. Unchanged — no copy — when there is no span.
+   * The call's headers with the active span's `traceparent` — and the active
+   * telemetry context's allowlisted `baggage` — added, unless they
+   * already carry one. Headers given in any form other than a `Headers`
+   * instance are built here, so an invalid name or value throws before the
+   * call picks an instance (Connect would otherwise throw it inside the call,
+   * where it would be reported against the instance). A `Headers` instance
+   * with nothing to add is passed through unchanged.
+   *
+   * @throws {TypeError} When a header name or value is invalid
    */
   #withTraceparent(header: HeadersInit | undefined): HeadersInit | undefined {
-    const value = this.#traceparent();
-    if (value === null) return header;
+    const propagation = this.#traceHeaders();
+    if (propagation === null) {
+      return header === undefined || header instanceof Headers ? header : new Headers(header);
+    }
     const headers = new Headers(header);
-    if (!headers.has('traceparent')) headers.set('traceparent', value);
+    for (const [name, value] of Object.entries(propagation)) {
+      if (!headers.has(name)) headers.set(name, value);
+    }
     return headers;
   }
 
-  /** The active span as a `traceparent`, or `null` when there is none. */
-  #traceparent(): string | null {
+  /**
+   * The propagation headers for the active span — `traceparent` (and
+   * `tracestate`) beside the allowlisted `baggage`, through `common`'s
+   * `traceHeaders` — or `null` when there is nothing to propagate.
+   */
+  #traceHeaders(): Record<string, string> | null {
     try {
-      const context = this.#deps.telemetry()?.activeSpanContext?.();
-      return context === undefined ? null : contextToTraceparent(context);
+      const telemetry = this.#deps.telemetry();
+      const active = telemetry?.activeSpanContext?.();
+      if (active === undefined) return null;
+      const baggage = telemetry?.activeBaggage?.();
+      return traceHeaders(
+        active,
+        baggage !== undefined && Object.keys(baggage).length > 0 ? baggage : undefined,
+      );
     } catch {
       // Telemetry must not fail a call it only annotates.
       return null;

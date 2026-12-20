@@ -7,6 +7,7 @@ import {
   type ServerBuild,
 } from 'react-router';
 import { CAPABILITIES, describeError, type ILogger, type IRuntimeServices } from '@setu-ts/common';
+import { StartCancelledError } from '@setu-ts/kernel';
 import { viteDevExternals } from '@setu-ts/react-router-plugin';
 import { createRuntimeServices } from '@setu-ts/runtime';
 import type { IDatabaseService } from '@setu-ts/database-plugin';
@@ -108,32 +109,42 @@ async function boot() {
     return upstream.body === null ? ctx.response.text('') : ctx.response.stream(upstream.body);
   });
 
-  await app.start({ port });
+  // Installed before start(), so a stop signal can cancel a start that never
+  // finishes. The logger is resolved at signal time: it exists only after
+  // createApp(), and a project without LoggerPlugin has none.
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {
+    runtime.onSignal?.(signal, () => {
+      const logger = app.services.has(CAPABILITIES.LOGGER)
+        ? app.services.get<ILogger>(CAPABILITIES.LOGGER)
+        : undefined;
+      // Both are stopped even when one fails; any failure exits 1, like main.ts.
+      void Promise.allSettled([app.stop(), viteServer.close()]).then(async (results) => {
+        // Let the startup catch report cancellation before exiting.
+        await startup;
+        const failures = results.filter((result) => result.status === 'rejected');
+        for (const failure of failures) {
+          logger?.error('Graceful shutdown failed', { error: failure.reason });
+        }
+        runtime.exit(failures.length === 0 ? 0 : 1);
+      });
+    });
+  }
+
+  await app.start({ port, drainTimeoutMs: 10_000 });
   // The same seed as main.ts, after start() connects the database.
   await seedProducts(app.services.get<IDatabaseService>(CAPABILITIES.DATABASE));
   console.log(`Listening on http://localhost:${port}/`);
   return app;
 }
 
-const app = await boot().catch(async (error: unknown) => {
+const startup = boot().catch(async (error: unknown) => {
+  if (error instanceof StartCancelledError) {
+    // A stop signal ended startup on purpose; the shutdown listener exits 0.
+    console.info('Startup cancelled by a stop signal.');
+    return;
+  }
   console.error(`Startup failed: ${describeError(error)}`);
   await viteServer.close();
   return runtime.exit(1);
 });
-
-const logger = app.services.has(CAPABILITIES.LOGGER)
-  ? app.services.get<ILogger>(CAPABILITIES.LOGGER)
-  : undefined;
-
-for (const signal of ['SIGTERM', 'SIGINT'] as const) {
-  runtime.onSignal?.(signal, () => {
-    // Both are stopped even when one fails; any failure exits 1, like main.ts.
-    void Promise.allSettled([app.stop(), viteServer.close()]).then((results) => {
-      const failures = results.filter((result) => result.status === 'rejected');
-      for (const failure of failures) {
-        logger?.error('Graceful shutdown failed', { error: failure.reason });
-      }
-      runtime.exit(failures.length === 0 ? 0 : 1);
-    });
-  });
-}
+await startup;

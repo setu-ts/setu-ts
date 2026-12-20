@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { readFile } from 'node:fs/promises';
 
 import {
   prepareDeployManifest,
@@ -18,16 +19,17 @@ const MANIFEST = `metadata:
 spec:
   containers:
     - name: orders
-      # docker build ... -t orders:dev .
-      image: orders:dev
+      # docker build ... -t shop-orders:dev .
+      image: shop-orders:dev
     - name: orders-api
-      image: orders-api:dev
+      image: shop-orders-api:dev
 `;
 
 it('fills ConfigMap placeholders and still reads and stamps the member Secret', () => {
   const text = workspaceK8sFiles(
     {
       version: WORKSPACE_VERSION,
+      name: 'shop',
       runtime: 'node',
       basePort: 3000,
       broker: 'redis',
@@ -38,6 +40,7 @@ it('fills ConfigMap placeholders and still reads and stamps the member Secret', 
   const result = prepareDeployManifest(text, {
     namespace: 'shop',
     workspace: 'shop',
+    name: 'shop',
     images: new Map([['api', 'api:commit']]),
   });
   expect(result.ok).toBe(true);
@@ -55,12 +58,13 @@ it('X87-5 inserts pull Secrets once per member before filling images and refuses
   const text = ['api', 'api-gateway']
     .map(
       (name) =>
-        `spec:\n  template:\n    spec:\n      containers:\n        - name: ${name}\n          image: ${name}:dev\n`,
+        `spec:\n  template:\n    spec:\n      containers:\n        - name: ${name}\n          image: shop-${name}:dev\n`,
     )
     .join('---\n');
   const inputs = {
     namespace: 'shop',
     workspace: 'shop',
+    name: 'shop',
     images: new Map([
       ['api', 'r.io/api:v'],
       ['api-gateway', 'r.io/api-gateway:v'],
@@ -94,6 +98,7 @@ describe('prepareDeployManifest', () => {
     const result = prepareDeployManifest(MANIFEST, {
       namespace: 'shop',
       workspace: 'acme',
+      name: 'shop',
       images: new Map([
         ['orders', 'r.io/orders:abc'],
         ['orders-api', 'r.io/orders-api:abc'],
@@ -103,8 +108,8 @@ describe('prepareDeployManifest', () => {
       ok: true,
       text: MANIFEST.replace('${NAMESPACE}', 'shop')
         .replace('${WORKSPACE}', 'acme')
-        .replace('image: orders:dev', 'image: r.io/orders:abc')
-        .replace('image: orders-api:dev', 'image: r.io/orders-api:abc'),
+        .replace('image: shop-orders:dev', 'image: r.io/orders:abc')
+        .replace('image: shop-orders-api:dev', 'image: r.io/orders-api:abc'),
     });
   });
 
@@ -112,28 +117,47 @@ describe('prepareDeployManifest', () => {
     const none = prepareDeployManifest(MANIFEST, {
       namespace: 'shop',
       workspace: 'acme',
+      name: 'shop',
       images: new Map([['billing', 'billing:abc']]),
     });
     expect(none).toEqual({
       ok: false,
-      message: expect.stringContaining('has no `image: billing:dev` line'),
+      message: expect.stringContaining('has no `image: shop-billing:dev` line'),
     });
 
-    const twice = prepareDeployManifest(`${MANIFEST}      image: orders:dev\n`, {
+    const twice = prepareDeployManifest(`${MANIFEST}      image: shop-orders:dev\n`, {
       namespace: 'shop',
       workspace: 'acme',
+      name: 'shop',
       images: new Map([['orders', 'orders:abc']]),
     });
     expect(twice).toEqual({
       ok: false,
-      message: expect.stringContaining('has 2 `image: orders:dev` lines'),
+      message: expect.stringContaining('has 2 `image: shop-orders:dev` lines'),
     });
+  });
+
+  // The regex is keyed on the RECORDed name, not on the directory the workspace
+  // happens to live in: a renamed directory must not change which line deploy
+  // cannot find.
+  it('builds the line it needs from the recorded name, not the part-of label', () => {
+    const result = prepareDeployManifest(MANIFEST, {
+      namespace: 'shop',
+      workspace: 'renamed-label',
+      name: 'shop',
+      images: new Map([
+        ['orders', 'r.io/orders:abc'],
+        ['orders-api', 'r.io/orders-api:abc'],
+      ]),
+    });
+    expect(result.ok).toBe(true);
   });
 
   it('refuses a placeholder it does not fill', () => {
     const result = prepareDeployManifest(`${MANIFEST}# \${REGION}\n`, {
       namespace: 'shop',
       workspace: 'acme',
+      name: 'shop',
       images: new Map(),
     });
     expect(result).toEqual({
@@ -151,7 +175,7 @@ describe('readsMemberSecret', () => {
     ).toBe(true);
     expect(readsMemberSecret(envFromBlock('portal'), 'orders')).toBe(false);
     expect(readsMemberSecret(envFromBlock('portal-env-extra'), 'portal')).toBe(false);
-    expect(readsMemberSecret('image: portal:dev\n', 'portal')).toBe(false);
+    expect(readsMemberSecret('image: shop-portal:dev\n', 'portal')).toBe(false);
   });
 });
 
@@ -159,6 +183,7 @@ describe('stampSecretVersion (re-audit N2)', () => {
   const yaml = workspaceK8sFiles(
     {
       version: WORKSPACE_VERSION,
+      name: 'shop',
       runtime: 'node',
       basePort: 3000,
       broker: 'memory',
@@ -285,6 +310,19 @@ describe('stampSecretVersion (re-audit N2)', () => {
   });
 });
 
+describe('module header', () => {
+  it('says the applied file is the render of setu.workspace.json, with drift refused', async () => {
+    const source = (
+      await readFile(new URL('../../../src/workspace/deploy-manifest.ts', import.meta.url), 'utf8')
+    ).replace(/\s+\*\s+/g, ' ');
+    expect(source).toContain('The file on disk is applied, and it is the render');
+    expect(source).toContain(
+      'the render of `setu.workspace.json` (whose `deploy` blocks carry probe paths',
+    );
+    expect(source).toContain('refuses on a difference');
+  });
+});
+
 describe('newline-safe matching (re-audit N3)', () => {
   it('stays linear on a members.yaml of blank lines', () => {
     const hostile = `${'\n'.repeat(200_000)}image: x\n`;
@@ -292,6 +330,7 @@ describe('newline-safe matching (re-audit N3)', () => {
     prepareDeployManifest(hostile, {
       namespace: 'n',
       workspace: 'w',
+      name: 'w',
       images: new Map([['orders', 'o:1']]),
     });
     readsMemberSecret(`secretRef:${'\n'.repeat(200_000)}`, 'orders');

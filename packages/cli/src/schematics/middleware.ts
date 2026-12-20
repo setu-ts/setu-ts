@@ -44,6 +44,7 @@ export interface FrameworkMiddlewareBand {
  */
 export const FRAMEWORK_MIDDLEWARE_BANDS: readonly FrameworkMiddlewareBand[] = [
   { from: 0, to: 0, owner: 'error handler' },
+  { from: 10, to: 10, owner: 'security headers' },
   { from: 20, to: 20, owner: 'metrics' },
   { from: 30, to: 30, owner: 'telemetry' },
   { from: 40, to: 40, owner: 'tenant resolution' },
@@ -141,8 +142,8 @@ export const ${priorityConst} = ${DEFAULT_PRIORITY};
  *
  * Added for you through the \`${GENERATED_MIDDLEWARE_EXPORT}\` barrel in
  * \`src/middleware/index.ts\`, which \`setu.config.ts\` walks — so this module needs no
- * further wiring. Call \`${names.camel}Middleware()\` directly to add it to one route's
- * \`middleware\` list, or from a plugin's \`ctx.middleware.add(...)\`.
+ * further wiring. It runs on every request; for a middleware that guards only some
+ * routes or pages (\`pagePolicies\`), run \`setu generate policy <name>\` instead.
  *${options.plugins.has('react-router-plugin') ? `\n${REACT_ROUTER_NOTE}\n *` : ''}
  * @returns The middleware function
  */

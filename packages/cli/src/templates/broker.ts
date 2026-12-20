@@ -18,8 +18,11 @@ import {
   getBroker,
   listBrokers,
   listQueues,
+  optionCarryingEmulatorEntry,
+  renderConfigConditionalSpread,
   renderConfigConnection,
   renderConnection,
+  type ArmArgsBuilder,
   type RedisClient,
   type BrokerSpec,
 } from '../workspace/transport.ts';
@@ -85,7 +88,7 @@ function withTransportNote(host: ResolvedHost, spec: BrokerSpec): ResolvedHost {
  * @returns The option literal, indented for an eight-space property
  */
 export function starterOptionLiteral(
-  builder: (connection: string) => string,
+  builder: ArmArgsBuilder,
   spec: BrokerSpec,
   override?: string,
 ): string {
@@ -93,8 +96,15 @@ export function starterOptionLiteral(
   // The read's first column once shifted: the property sits at 10 and the one long
   // value (the Service Bus emulator string) is the `connectionString:` property.
   const column = spec.name === 'service-bus' ? 28 : 15;
+  // The option-carrying emulator entry reads through the starter's config, like
+  // the connection value it sits beside; arms without one render the bare shape.
+  const adminEntry = optionCarryingEmulatorEntry(connection);
+  const admin =
+    adminEntry === undefined
+      ? undefined
+      : renderConfigConditionalSpread(adminEntry.variable, adminEntry.option);
   return reindentLiteral(
-    wrapPluginArgs(builder(renderConfigConnection(connection, override, column, 8))),
+    wrapPluginArgs(builder(renderConfigConnection(connection, override, column, 8), admin)),
     6,
     8,
   );
@@ -137,6 +147,13 @@ export function withBrokerArgs(
     );
   }
   if (!host.plugins.some((wiring) => wiring.pkg === MESSAGING_PACKAGE)) return host;
+  // The plugin-list host reads the option from the process environment through
+  // the profile, not through a config: the same conditional spread, profile-shaped.
+  const adminEntry = optionCarryingEmulatorEntry(spec.connection);
+  const admin =
+    adminEntry === undefined
+      ? undefined
+      : profile.envConditionalSpread(adminEntry.variable, adminEntry.option);
   return withTransportNote(
     withClientDependencies(
       rewritePluginArgs(
@@ -144,6 +161,7 @@ export function withBrokerArgs(
         MESSAGING_PACKAGE,
         spec.messagingArgs,
         renderConnection(spec.connection, profile, override),
+        admin,
       ),
       spec.messagingClients ?? [],
     ),
@@ -216,14 +234,16 @@ export function withQueueArgs(
 }
 
 /**
- * The dotenv row for a transport's connection variable.
+ * The dotenv rows for a transport's connection.
  *
  * `EnvVariable` wants exactly what `TransportConnection` carries: the variable
- * name and the local development value. The tracked `.env.example` writes the
- * name with an EMPTY value automatically, so one row serves both files.
+ * name and the local development value. The tracked `.env.example` writes each
+ * name with an EMPTY value automatically, so each row serves both files. Every
+ * emulator entry gets its own row with its own description, which the entry
+ * declares so the transport stays the single source of the row text.
  *
  * @param spec - The selected transport
- * @returns The variable row, empty when the transport has no connection
+ * @returns The connection row and one row per emulator entry, empty without a connection
  */
 export function brokerEnvVariables(spec: BrokerSpec): readonly EnvVariable[] {
   const connection = spec.connection;
@@ -236,6 +256,11 @@ export function brokerEnvVariables(spec: BrokerSpec): readonly EnvVariable[] {
         `read this value; a deployment sets it in its own environment.`,
       develop: connection.localDefault,
     },
+    ...(connection.emulator ?? []).map((entry) => ({
+      name: entry.variable,
+      description: entry.description,
+      develop: entry.localDefault,
+    })),
   ];
 }
 
@@ -285,6 +310,26 @@ export function missingComposeServices(
 }
 
 /**
+ * The `name:` line a developer-owned Compose file lacks, if it lacks one.
+ *
+ * `setu add` never rewrites a developer's `docker/compose.yaml`; when the file exists
+ * without a top-level `name:`, the caller prints this line so the stack starts under the
+ * project's own name rather than the directory Compose would otherwise use. A file that
+ * already names its project — even a different name — is the developer's, and is left
+ * as it is without a word.
+ *
+ * @param existing - The current Compose file
+ * @param projectName - The project's Compose name
+ * @returns The one line to add near the top of the file, or undefined when the file names its project
+ */
+export function missingComposeName(existing: string, projectName: string): string | undefined {
+  const text = existing.replace(/\r\n?/g, '\n');
+  // A top-level key, plain or quoted, with optional spaces before the colon.
+  if (/^(?:name|"name"|'name')[ \t]*:/m.test(text)) return undefined;
+  return `name: ${projectName}`;
+}
+
+/**
  * Emits the per-project Compose file starting the selected transports' backing
  * services.
  *
@@ -292,14 +337,17 @@ export function missingComposeServices(
  * fresh scaffold cannot complete `app.start()` with nothing listening — the
  * file exists so the flag's promise ("this project talks to redis") is true the
  * first time it boots. Local backing services only (brokers, and the Mailpit,
- * Qdrant and pgvector services `setu add` writes): the deployable image and the
- * full orchestration story are M39's, and the header says so in its own words.
+ * Qdrant, pgvector and PostgreSQL services `setu add` writes): the deployable
+ * image and the full orchestration story are M39's, and the header says so in
+ * its own words.
  *
  * @param specs - The selected transports, in flag order
+ * @param projectName - The project's Compose name, rendered as the file's `name:`
  * @returns The compose file plus any backing-service config files
  */
 export function brokerComposeFiles(
   specs: readonly { readonly name: string; readonly compose?: BrokerSpec['compose'] }[],
+  projectName: string,
 ): readonly GeneratedFile[] {
   // One arm can serve both flags (`--broker redis --queue redis`); its service
   // block must appear once, not twice.
@@ -318,10 +366,12 @@ export function brokerComposeFiles(
 #
 #   docker compose -f ${BROKER_COMPOSE_FILE} up -d
 #
-# Local backing services only (brokers, Mailpit, Qdrant, pgvector): they exist so
+# Local backing services only (brokers, Mailpit, Qdrant, pgvector, PostgreSQL): they exist so
 # the backends this project selected are listening at app.start(). The deployable
 # image and the orchestration objects (Kubernetes, the full stack) are separate
 # concerns this file does not own.
+name: ${projectName}
+
 services:
 ${backing.map((spec) => (spec.compose?.services ?? '').replace(/\n$/, '')).join('\n')}
 `,
@@ -527,6 +577,12 @@ export function readArmFlag(
 }
 
 /**
+ * The Redis clients `--redis-client` accepts — the one list, in the order the
+ * refusal names them.
+ */
+export const REDIS_CLIENTS = ['ioredis', 'node-redis'] as const;
+
+/**
  * Validates an explicit Redis client choice before rendering any files.
  *
  * `redisSelected` names whether a Redis arm was chosen. For `setu add` it is
@@ -543,8 +599,8 @@ export function redisClientRefusal(
 ): string | undefined {
   const raw = args.flags['redis-client'];
   if (raw === undefined) return undefined;
-  if (raw !== 'ioredis' && raw !== 'node-redis')
-    return `Unknown --redis-client "${escapeName(String(raw))}". Expected ioredis | node-redis.`;
+  if (!REDIS_CLIENTS.some((client) => client === raw))
+    return `Unknown --redis-client "${escapeName(String(raw))}". Expected ${REDIS_CLIENTS.join(' | ')}.`;
   if (runtime === 'cloudflare-workers')
     return '--redis-client cannot apply on Cloudflare Workers; select deno, node or bun.';
   const selected =

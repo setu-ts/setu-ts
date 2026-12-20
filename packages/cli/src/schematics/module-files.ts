@@ -1,5 +1,6 @@
 /** Feature-module source bodies, shared with the REST showcase. @module */
 import type { DerivedNames } from './registry.ts';
+import type { Field } from '../utils/fields.ts';
 import { routeRegistrarSymbol } from '../seams/http.ts';
 import { renderImport, renderSeamImports } from '../seams/seam-spec.ts';
 import { renderMethodSignature } from '../utils/render-declaration.ts';
@@ -15,13 +16,26 @@ function cleanSource(source: string): string {
     .trimStart();
 }
 
+/** The Zod rule one `--fields` entry renders to; optional appends `.optional()`. */
+function zodField(field: Field): string {
+  const base =
+    field.type === 'string'
+      ? 'z.string().min(1).max(200)'
+      : field.type === 'number'
+        ? 'z.number()'
+        : 'z.boolean()';
+  return `${field.name}: ${base}${field.optional ? '.optional()' : ''}`;
+}
+
 /** Request and response shapes emitted only with validation installed. */
-export function moduleSchemas(names: DerivedNames): string {
+export function moduleSchemas(names: DerivedNames, fields?: readonly Field[]): string {
   const p = names.pascal;
+  const createFields =
+    fields === undefined ? 'name: z.string().min(1).max(200)' : fields.map(zodField).join(', ');
   return cleanSource(`import { z } from 'zod';
 
 /** Input for a new ${names.kebab} record. */
-export const Create${p}Body = z.object({ name: z.string().min(1).max(200) });
+export const Create${p}Body = z.object({ ${createFields} });
 export type Create${p}Body = z.infer<typeof Create${p}Body>;
 export const Update${p}Body = Create${p}Body.partial();
 export type Update${p}Body = z.infer<typeof Update${p}Body>;
@@ -93,7 +107,7 @@ ${pad}/** Updates an existing record. */
 ${signature('update', ['id: string', `body: ${update}`], `${record} | undefined`)}
 ${pad}  const current = ${records}.get(id);
 ${pad}  if (current === undefined) return undefined;
-${pad}  const record = { ...current, ${validation ? 'name: body.name ?? current.name' : '...body'}, id };
+${pad}  const record = ${validation ? 'Object.assign({}, current, body, { id })' : '{ ...current, ...body, id }'};
 ${pad}  ${records}.set(id, record);
 ${pad}  return record;
 ${pad}}

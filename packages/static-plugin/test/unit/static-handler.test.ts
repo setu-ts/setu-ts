@@ -96,6 +96,11 @@ describe('createStaticHandler', () => {
           this._headers.set(name, value);
           return this;
         },
+        appendHeader(name: string, value: string) {
+          const existing = this._headers.get(name);
+          this._headers.set(name, existing === undefined ? value : `${existing}, ${value}`);
+          return this;
+        },
         send(body?: Uint8Array | ReadableStream<Uint8Array>) {
           this._body = body ?? new Uint8Array();
           return this;
@@ -103,6 +108,9 @@ describe('createStaticHandler', () => {
         stream(body: ReadableStream<Uint8Array>) {
           this._body = body;
           return this;
+        },
+        snapshot() {
+          return { headers: new Headers([...this._headers]) };
         },
         getSnapshot() {
           return {
@@ -249,7 +257,7 @@ describe('createStaticHandler', () => {
     expect(ctx.response._headers.get('Content-Length')).toBe('11');
   });
 
-  it('should return 304 when ETag matches', async () => {
+  it('should send no ETag and not honour a size-only tag when the stat has no mtime', async () => {
     const content = new TextEncoder().encode('hello world');
     await fs.writeFile('/root/test.txt', content);
 
@@ -261,12 +269,14 @@ describe('createStaticHandler', () => {
     }) as RouteHandler;
 
     ctx.request.path = '/test.txt';
-    // The fake fs does not set mtime, so ETag is W/"11" (size only).
+    // The fake fs sets no mtime: a size-only tag could match a different
+    // same-size version, so none is sent and a guessed one is not honoured.
     ctx.request.headers.set('If-None-Match', 'W/"11"');
     const result = await handler(ctx as never);
 
     expect(result).toBeDefined();
-    expect(ctx.response._status).toBe(304);
+    expect(ctx.response._status).toBe(200);
+    expect(ctx.response._headers.has('ETag')).toBe(false);
   });
 
   it('should return 200 when range header is multi-range (comma)', async () => {
@@ -309,6 +319,40 @@ describe('createStaticHandler', () => {
     expect(ctx.response._headers.get('Accept-Ranges')).toBe('bytes');
   });
 
+  it.each([
+    ['200', {}, 200],
+    ['206', { Range: 'bytes=0-4' }, 206],
+    ['416', { Range: 'bytes=1000-2000' }, 416],
+    ['304', { 'If-None-Match': 'W/"11-0"' }, 304],
+  ] as const)(
+    'keeps a Vary: Origin set earlier in the chain beside Accept-Encoding on the %s path',
+    async (_label, headers, status) => {
+      await fs.writeFile('/root/test.txt', new TextEncoder().encode('hello world'));
+      // Validators need an mtime; this one makes the ETag "11-0".
+      fs.stats.set('/root/test.txt', {
+        isFile: true,
+        isDirectory: false,
+        size: 11,
+        mtime: new Date(0),
+      });
+      const handler = createStaticHandler({
+        fs,
+        root: '/root',
+        urlPrefix: '/',
+        index: 'index.html',
+      }) as RouteHandler;
+
+      ctx.request.path = '/test.txt';
+      for (const [name, value] of Object.entries(headers)) ctx.request.headers.set(name, value);
+      // What CORS (priority 125) leaves on the response before the handler runs.
+      ctx.response._headers.set('Vary', 'Origin');
+      await handler(ctx as never);
+
+      expect(ctx.response._status).toBe(status);
+      expect(ctx.response._headers.get('Vary')).toBe('Origin, Accept-Encoding');
+    },
+  );
+
   it('should return 400 for an invalid URI encoding', async () => {
     const handler = createStaticHandler({
       fs,
@@ -337,6 +381,7 @@ describe('createStaticHandler', () => {
       fallback: 'index.html',
     }) as RouteHandler;
 
+    ctx.response._headers.set('Vary', 'Origin');
     ctx.request.path = '/missing.html';
     ctx.request.headers.set('Accept', 'text/html');
     const result = await handler(ctx as never);
@@ -344,6 +389,7 @@ describe('createStaticHandler', () => {
     expect(result).toBeDefined();
     expect(ctx.response._status).toBe(200);
     expect(ctx.response._headers.get('Content-Type')).toBe('text/html');
+    expect(ctx.response._headers.get('Vary')).toBe('Origin, Accept, Accept-Encoding');
   });
 
   it('should not serve fallback for missing file without text/html Accept', async () => {
@@ -355,8 +401,32 @@ describe('createStaticHandler', () => {
       fallback: 'index.html',
     }) as RouteHandler;
 
+    ctx.response._headers.set('Vary', 'Origin');
     ctx.request.path = '/missing.html';
     ctx.request.headers.set('Accept', 'application/json');
+    const result = await handler(ctx as never);
+
+    expect(result).toBeDefined();
+    expect(ctx.response._status).toBe(404);
+    expect(ctx.response._headers.get('Vary')).toBe('Origin, Accept');
+  });
+
+  it.each([
+    ['q=0', 'text/html;q=0'],
+    ['an invalid q', 'text/html;q=invalid'],
+    ['q above 1', 'text/html;q=1.5'],
+  ])('should not serve fallback for missing file with %s', async (_name, accept) => {
+    await fs.writeFile('/root/index.html', new TextEncoder().encode('<html>fallback</html>'));
+    const handler = createStaticHandler({
+      fs,
+      root: '/root',
+      urlPrefix: '/',
+      index: 'index.html',
+      fallback: 'index.html',
+    }) as RouteHandler;
+
+    ctx.request.path = '/missing.html';
+    ctx.request.headers.set('Accept', accept);
     const result = await handler(ctx as never);
 
     expect(result).toBeDefined();
@@ -501,8 +571,18 @@ describe('createStaticHandler', () => {
     await fs.writeFile('/root/test.txt.br', sidecarContent);
 
     // Set stats for both files
-    fs.stats.set('/root/test.txt', { isFile: true, isDirectory: false, size: 11 });
-    fs.stats.set('/root/test.txt.br', { isFile: true, isDirectory: false, size: 10 });
+    fs.stats.set('/root/test.txt', {
+      isFile: true,
+      isDirectory: false,
+      size: 11,
+      mtime: new Date(0),
+    });
+    fs.stats.set('/root/test.txt.br', {
+      isFile: true,
+      isDirectory: false,
+      size: 10,
+      mtime: new Date(0),
+    });
 
     const handler = createStaticHandler({
       fs,
@@ -513,7 +593,7 @@ describe('createStaticHandler', () => {
 
     ctx.request.path = '/test.txt';
     ctx.request.headers.set('Accept-Encoding', 'br');
-    ctx.request.headers.set('If-None-Match', 'W/"10"');
+    ctx.request.headers.set('If-None-Match', 'W/"10-0"');
     const result = await handler(ctx as never);
 
     expect(result).toBeDefined();
@@ -525,8 +605,18 @@ describe('createStaticHandler', () => {
   it('should use the selected gzip sidecar validator and content-coding token', async () => {
     await fs.writeFile('/root/test.txt', new TextEncoder().encode('hello world'));
     await fs.writeFile('/root/test.txt.gz', new TextEncoder().encode('compressed'));
-    fs.stats.set('/root/test.txt', { isFile: true, isDirectory: false, size: 11 });
-    fs.stats.set('/root/test.txt.gz', { isFile: true, isDirectory: false, size: 10 });
+    fs.stats.set('/root/test.txt', {
+      isFile: true,
+      isDirectory: false,
+      size: 11,
+      mtime: new Date(0),
+    });
+    fs.stats.set('/root/test.txt.gz', {
+      isFile: true,
+      isDirectory: false,
+      size: 10,
+      mtime: new Date(0),
+    });
 
     const handler = createStaticHandler({
       fs,
@@ -537,7 +627,7 @@ describe('createStaticHandler', () => {
 
     ctx.request.path = '/test.txt';
     ctx.request.headers.set('Accept-Encoding', 'gzip');
-    ctx.request.headers.set('If-None-Match', 'W/"11"');
+    ctx.request.headers.set('If-None-Match', 'W/"11-0"');
     await handler(ctx as never);
 
     expect(ctx.response._status).toBe(200);
@@ -547,8 +637,18 @@ describe('createStaticHandler', () => {
   it('should match weak and comma-separated sidecar validators', async () => {
     await fs.writeFile('/root/test.txt', new TextEncoder().encode('hello world'));
     await fs.writeFile('/root/test.txt.gz', new TextEncoder().encode('compressed'));
-    fs.stats.set('/root/test.txt', { isFile: true, isDirectory: false, size: 11 });
-    fs.stats.set('/root/test.txt.gz', { isFile: true, isDirectory: false, size: 10 });
+    fs.stats.set('/root/test.txt', {
+      isFile: true,
+      isDirectory: false,
+      size: 11,
+      mtime: new Date(0),
+    });
+    fs.stats.set('/root/test.txt.gz', {
+      isFile: true,
+      isDirectory: false,
+      size: 10,
+      mtime: new Date(0),
+    });
 
     const handler = createStaticHandler({
       fs,
@@ -559,7 +659,7 @@ describe('createStaticHandler', () => {
 
     ctx.request.path = '/test.txt';
     ctx.request.headers.set('Accept-Encoding', 'gzip');
-    ctx.request.headers.set('If-None-Match', '"stale", W/"10"');
+    ctx.request.headers.set('If-None-Match', '"stale", W/"10-0"');
     await handler(ctx as never);
 
     expect(ctx.response._status).toBe(304);
@@ -569,6 +669,12 @@ describe('createStaticHandler', () => {
   it('should serve full file when If-Range does not match ETag', async () => {
     const content = new TextEncoder().encode('hello world');
     await fs.writeFile('/root/test.txt', content);
+    fs.stats.set('/root/test.txt', {
+      isFile: true,
+      isDirectory: false,
+      size: 11,
+      mtime: new Date(0),
+    });
 
     const handler = createStaticHandler({
       fs,
@@ -579,12 +685,42 @@ describe('createStaticHandler', () => {
 
     ctx.request.path = '/test.txt';
     ctx.request.headers.set('Range', 'bytes=0-4');
-    ctx.request.headers.set('If-Range', 'W/"different"');
+    ctx.request.headers.set('If-Range', '"different"');
     const result = await handler(ctx as never);
 
     expect(result).toBeDefined();
     expect(ctx.response._status).toBe(200);
     expect(ctx.response._headers.get('Content-Range')).toBeUndefined();
+  });
+
+  it.each([
+    ['the current strong ETag', '"11-0"', 206],
+    ['the current Last-Modified with etag and compression off', new Date(0).toUTCString(), 200],
+    ['the current Last-Modified with compression on', new Date(0).toUTCString(), 200],
+    ['the current Last-Modified with etag on', new Date(0).toUTCString(), 200],
+    ['an older date with etag and compression off', 'Wed, 31 Dec 1969 00:00:00 GMT', 200],
+  ] as const)('should answer a range with If-Range holding %s', async (label, ifRange, status) => {
+    await fs.writeFile('/root/test.txt', new TextEncoder().encode('hello world'));
+    fs.stats.set('/root/test.txt', {
+      isFile: true,
+      isDirectory: false,
+      size: 11,
+      mtime: new Date(0),
+    });
+    const handler = createStaticHandler({
+      fs,
+      root: '/root',
+      urlPrefix: '/',
+      index: 'index.html',
+      ...(label.includes('etag and compression off') ? { etag: false, compressed: false } : {}),
+      ...(label.includes('compression on') ? { etag: false } : {}),
+      ...(label.includes('etag on') ? { compressed: false } : {}),
+    }) as RouteHandler;
+    ctx.request.path = '/test.txt';
+    ctx.request.headers.set('Range', 'bytes=0-4');
+    ctx.request.headers.set('If-Range', ifRange);
+    await handler(ctx as never);
+    expect(ctx.response._status).toBe(status);
   });
 
   it('should serve file with contentEncoding and Vary header', async () => {
@@ -593,8 +729,18 @@ describe('createStaticHandler', () => {
     await fs.writeFile('/root/test.txt', content);
     await fs.writeFile('/root/test.txt.br', sidecarContent);
 
-    fs.stats.set('/root/test.txt', { isFile: true, isDirectory: false, size: 11 });
-    fs.stats.set('/root/test.txt.br', { isFile: true, isDirectory: false, size: 10 });
+    fs.stats.set('/root/test.txt', {
+      isFile: true,
+      isDirectory: false,
+      size: 11,
+      mtime: new Date(0),
+    });
+    fs.stats.set('/root/test.txt.br', {
+      isFile: true,
+      isDirectory: false,
+      size: 10,
+      mtime: new Date(0),
+    });
 
     const handler = createStaticHandler({
       fs,
@@ -614,7 +760,7 @@ describe('createStaticHandler', () => {
     expect(ctx.response._headers.get('Content-Type')).toBe('text/plain');
   });
 
-  it('should stream HEAD response for large file with range', async () => {
+  it('should ignore a Range on HEAD for a large file and send the full headers', async () => {
     const largeContent = new Uint8Array(Array.from({ length: 2_000_000 }, (_, i) => i % 256));
     await fs.writeFile('/root/large.bin', largeContent);
 
@@ -647,9 +793,10 @@ describe('createStaticHandler', () => {
     const result = await handler(ctx as never);
 
     expect(result).toBeDefined();
-    expect(ctx.response._status).toBe(206);
-    expect(ctx.response._body).toEqual(new Uint8Array());
-    expect(ctx.response._headers.get('Content-Length')).toBe('100');
+    // RFC 9110 §14.2: Range is defined for GET only.
+    expect(ctx.response._status).toBe(200);
+    expect(ctx.response._headers.get('Content-Length')).toBe('2000000');
+    expect(ctx.response._headers.get('Content-Range')).toBeUndefined();
   });
 
   it('should reject prefix-adjacent paths for non-default prefix', async () => {
@@ -812,6 +959,12 @@ describe('createStaticHandler', () => {
   it('should include Vary: Accept-Encoding on 304 responses', async () => {
     const content = new TextEncoder().encode('hello world');
     await fs.writeFile('/root/test.txt', content);
+    fs.stats.set('/root/test.txt', {
+      isFile: true,
+      isDirectory: false,
+      size: 11,
+      mtime: new Date(0),
+    });
 
     const handler = createStaticHandler({
       fs,
@@ -821,7 +974,7 @@ describe('createStaticHandler', () => {
     }) as RouteHandler;
 
     ctx.request.path = '/test.txt';
-    ctx.request.headers.set('If-None-Match', 'W/"11"');
+    ctx.request.headers.set('If-None-Match', 'W/"11-0"');
     const result = await handler(ctx as never);
 
     expect(result).toBeDefined();

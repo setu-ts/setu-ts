@@ -42,14 +42,16 @@ import { IssuerKeySet } from '../issuers/key-set-cache.ts';
 import { createStateChangeReporter } from '../issuers/failure-reporter.ts';
 import { createDefaultAuthHttp } from '../issuers/auth-http.ts';
 import { IssuerStrategy } from '../strategies/issuer-strategy.ts';
+import { bearerTokenOf } from '../strategies/bearer-token.ts';
 import { compileSignIn } from '../sign-in/config.ts';
 import type { CompiledSignIn } from '../sign-in/config.ts';
-import { compileResourceServer } from '../resource-server/config.ts';
+import { compileResourceServer, createResourceHosts } from '../resource-server/config.ts';
 import type { CompiledResourceServer } from '../resource-server/config.ts';
 import { bearerChallenge } from '../resource-server/challenge.ts';
 import { registerMetadataRoute } from '../resource-server/metadata-route.ts';
 import { registerSignInRoutes } from '../sign-in/routes.ts';
 import { AuthSessionService } from '../sign-in/auth-session-service.ts';
+import { AuthEventSource } from '../events/auth-events.ts';
 import { AuthSessionStrategy } from '../strategies/auth-session-strategy.ts';
 import { compilePasskeys } from '../passkeys/ceremonies.ts';
 import type { CompiledPasskeys } from '../passkeys/ceremonies.ts';
@@ -68,6 +70,11 @@ import { GrantResolutionError } from '../scoped/errors.ts';
 import type { LoadedSamlProvider } from '../saml/routes.ts';
 import { jwtAlgorithm, resolveJwtSecret } from '../secret/jwt-secret.ts';
 import { VERSION } from '../version.ts';
+import { SignedValuesService } from '../signing/signed-values.ts';
+import { resolveSigningSecrets } from '../signing/signing-secret.ts';
+import { resolveAccountFlows } from '../accounts/config.ts';
+import { AccountFlowsService } from '../accounts/account-flows.ts';
+import { PasswordHasher } from '../services/password-hasher.ts';
 
 const AUTH_MIDDLEWARE_PRIORITY = 300;
 
@@ -76,10 +83,13 @@ const AUTH_MIDDLEWARE_PRIORITY = 300;
  *
  * Creates a plugin that registers:
  * - IJwtService under CAPABILITIES.JWT when `jwt` is configured
- * - IAuthService under CAPABILITIES.AUTH
+ * - IAuthService under CAPABILITIES.AUTH, always
+ * - IAuthorizationDiagnosticsSource under CAPABILITIES.AUTHORIZATION_DIAGNOSTICS, always
  * - IAuthorizationService under CAPABILITIES.AUTHORIZATION when `rbac` is configured
  * - IAuthorizationPolicyService under CAPABILITIES.AUTHORIZATION_POLICIES, always
  *   (holding the `policies` option's definitions; sealed once the app starts)
+ * - IAuthSessionService under CAPABILITIES.AUTH_SESSION when `signIn` is configured
+ * - IAuthEventSource under CAPABILITIES.AUTH_EVENTS when `signIn` is configured
  *
  * @param options - Plugin configuration options
  * @returns A configured IPlugin instance
@@ -171,6 +181,49 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
           compiledSignIn !== null,
           confineScopedTokens,
         );
+  // Account flows (M147): validated at construction, like sign-in.
+  if (
+    options.signedValues !== undefined &&
+    (typeof options.signedValues !== 'object' || options.signedValues === null)
+  ) {
+    throw new AuthPluginConfigurationError('auth-plugin: signedValues must be an object.');
+  }
+  const accountFlows = resolveAccountFlows(options);
+  const sendsMail =
+    accountFlows !== undefined &&
+    (accountFlows.passwordReset !== undefined || accountFlows.emailVerification !== undefined);
+
+  /** Registers the signed-value service and, when configured, the account flows. */
+  function registerSigning(
+    ctx: IPluginContext,
+    runtime: IRuntimeServices,
+    secrets: readonly string[],
+  ): void {
+    const signer = new SignedValuesService(runtime, secrets, () =>
+      ctx.services.get(CAPABILITIES.ROUTE_URLS),
+    );
+    ctx.services.register(CAPABILITIES.SIGNED_VALUES, signer);
+    if (accountFlows === undefined || options.accounts === undefined) return;
+    const flows = new AccountFlowsService({
+      flows: accountFlows,
+      directory: options.accounts.directory,
+      signer,
+      hasher: new PasswordHasher(runtime),
+      services: ctx.services,
+      runtime,
+    });
+    ctx.services.register(CAPABILITIES.ACCOUNT_FLOWS, flows);
+    // Detached reset deliveries get a bounded chance to finish TWICE: once
+    // in `onStopping` while traffic still flows, and again in `onShutdown` —
+    // the kernel runs `onStopping` BEFORE it drains in-flight requests
+    // (application.ts: runStopping, then the request drain, then
+    // runShutdown), so a flow a request started after `onStopping` ran and
+    // that was still pending at `onShutdown` is waited for AFTER the request
+    // drain and BEFORE any plugin's onClose closes storage.
+    ctx.lifecycle.onStopping(() => flows.drain());
+    ctx.lifecycle.onShutdown(() => flows.drain());
+  }
+
   if (options.http !== undefined && compiledIssuers.length === 0 && compiledSignIn === null) {
     throw new AuthPluginConfigurationError(
       'auth-plugin: http is only read for issuers and signIn; configure one or drop http',
@@ -209,6 +262,15 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
         // Swallowed deliberately.
       }
     };
+    // Per-host resource surface (M143l §3.7): the predicate runs before the
+    // per-origin cache on every challenge and metadata request for a non-base
+    // host, and on every bearer request to one when `issuers` is configured
+    // (D21); the cache holds only the built document in a bounded LRU. Unset `resourceHosts` keeps the fixed value for every
+    // request.
+    const resourceHosts =
+      compiledResourceServer === null
+        ? null
+        : createResourceHosts(compiledResourceServer, options.resourceServer?.resourceHosts, warn);
 
     // Build strategies list
     const strategies: IAuthStrategy[] = [];
@@ -292,6 +354,10 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
             debug(`auth-plugin: issuer '${name}' token refused (${reason})`),
           ...(options.jwt?.header !== undefined ? { header: options.jwt.header } : {}),
           ...(options.jwt?.scheme !== undefined ? { scheme: options.jwt.scheme } : {}),
+          // The per-host resource (M143l §3.7, revised): the request's accepted
+          // extra audience is recorded by the auth middleware from the
+          // proxy-aware origin, and the strategy reads it from the request.
+          ...(resourceHosts === null ? {} : { perHostAudience: true }),
         }),
       );
       // Abort key-set fetches at the START of stop(): the kernel drains
@@ -354,6 +420,11 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     // Set only when a saml provider is configured; awaited as register()'s
     // last step, so every other configuration still registers synchronously.
     let loadSamlRoutes: (() => Promise<void>) | null = null;
+    // The authentication event source: built when `signIn` is
+    // configured — before the auth service below, which takes it as the
+    // optional sink that reports a refused password — and registered under
+    // CAPABILITIES.AUTH_EVENTS for every other consumer.
+    let authEvents: AuthEventSource | undefined;
     if (compiledSignIn !== null) {
       // The session is what holds the signed-in record and the pending state,
       // so this arm cannot work without it. Named as a startup error rather than
@@ -386,14 +457,36 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
 
       const mfa = compiledSignIn.mfa;
       // One check object serves the service (records) and the strategy
-      // (compares), so both digest the stamp the same way.
+      // (compares), so both digest the stamp the same way. Cookie sessions use
+      // the one effective stamp: signIn's, else the accounts one, so a password
+      // reset that changes it always ends them (resolveAccountFlows refuses two
+      // different readers).
+      const stampReader = compiledSignIn.sessionStamp ?? accountFlows?.sessionStamp ?? null;
       const sessionStamp =
-        compiledSignIn.sessionStamp === null
-          ? null
-          : { read: compiledSignIn.sessionStamp, subtle: runtime.subtle };
+        stampReader === null ? null : { read: stampReader, subtle: runtime.subtle };
+      // The authentication event source — registered under
+      // CAPABILITIES.AUTH_EVENTS and handed to the sign-in owner, which
+      // reports every completed sign-in, promotion and sign-out through it
+      // after the outcome is decided. The sign-in routes, the SAML ACS and
+      // the ceremonies report their own outcomes through the same service,
+      // and the auth service below reports a refused password through it.
+      authEvents = new AuthEventSource(warn, runtime);
+      ctx.services.register(CAPABILITIES.AUTH_EVENTS, authEvents);
+      // Detached deliveries get a bounded chance to finish TWICE:
+      // once in `onStopping` while traffic still flows, and again in
+      // `onShutdown` — the kernel runs `onStopping` BEFORE it drains
+      // in-flight requests (application.ts: runStopping, then the request
+      // drain, then runShutdown), so an event a request emitted while it was
+      // still in flight at stop is waited for AFTER the request drain and
+      // BEFORE any plugin's onClose closes storage. `authEvents` is assigned
+      // here, never unset.
+      const events = authEvents;
+      ctx.lifecycle.onStopping(() => events.drain());
+      ctx.lifecycle.onShutdown(() => events.drain());
       const authSessionService = new AuthSessionService({
         sessionService,
         now: () => runtime.now(),
+        events: authEvents,
         ...(sessionStamp === null ? {} : { sessionStamp }),
         ...(compiledSignIn.refreshPrincipal === null
           ? {}
@@ -529,13 +622,41 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     }
 
     // Local strategy (optional, defaults to always-null). When no `local`
-    // callback is configured, verifyCredentials resolves to null.
+    // callback is configured, verifyCredentials resolves to null — and, the
+    // app having configured no password check, that refusal reports no failed
+    // sign-in: the strategy is marked unconfigured.
     const localStrategy = options.local
-      ? new LocalStrategy(options.local.verify)
+      ? new LocalStrategy(options.local.verify, true)
       : new LocalStrategy(() => Promise.resolve(null));
 
-    // Create auth service
-    const authService = new AuthService(strategies, localStrategy);
+    // Create auth service. When a per-host resource surface exists and an
+    // issuer strategy consumes it, the service records the accepted extra
+    // audience before the strategies run, so every entry point that reaches
+    // `authMiddleware()` — the global middleware, a route-level `authMiddleware()`,
+    // and an excluded path — records it (review-2 G7). A service with no issuer
+    // strategy never runs the predicate.
+    const authService = new AuthService(
+      strategies,
+      localStrategy,
+      resourceHosts !== null && compiledIssuers.length > 0
+        ? (ctx) => {
+            // Only record when the request carries a bearer credential: the
+            // issuer strategy reads the extra audience only for a bearer-carrying
+            // request, and an anonymous or headerless request has nothing to read.
+            // The token is read by the same helper the issuer strategy uses.
+            const header = options.jwt?.header ?? 'authorization';
+            const scheme = options.jwt?.scheme ?? 'bearer';
+            const token = bearerTokenOf(ctx.request.headers.get(header), scheme);
+            if (token === undefined) {
+              return;
+            }
+            resourceHosts.recordExtraAudienceFor(ctx);
+          }
+        : undefined,
+      // The event source when `signIn` is configured, else undefined: a
+      // refused password is reported through it.
+      authEvents,
+    );
 
     // Register services
     if (jwtService !== null) {
@@ -543,8 +664,8 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     }
     ctx.services.register(CAPABILITIES.AUTH, authService);
 
-    if (compiledResourceServer !== null) {
-      registerMetadataRoute(ctx.router, compiledResourceServer);
+    if (compiledResourceServer !== null && resourceHosts !== null) {
+      registerMetadataRoute(ctx.router, compiledResourceServer, resourceHosts);
     }
 
     // One challenge writer for every 401/scope-403 producer (M132 §3.3),
@@ -562,9 +683,22 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
           // custom `jwt.header`/`jwt.scheme` still reports `invalid_token`.
           ...(options.jwt?.header !== undefined ? { header: options.jwt.header } : {}),
           ...(options.jwt?.scheme !== undefined ? { scheme: options.jwt.scheme } : {}),
+          // The API-key header name, so a 401 to a request that presented it
+          // with no bearer credential gets no Bearer challenge (M143l §3.5,
+          // rule 1); set only when an API-key strategy is configured.
+          ...(options.apiKey === undefined
+            ? {}
+            : { apiKeyHeader: options.apiKey.header ?? 'X-API-Key' }),
           ...(compiledResourceServer === null
             ? {}
-            : { resourceMetadata: compiledResourceServer.metadataUrl }),
+            : {
+                resourceMetadata: compiledResourceServer.metadataUrl,
+                // The per-host `resource_metadata` (M143l §3.7): names the
+                // request's host when the predicate accepts it.
+                ...(resourceHosts === null
+                  ? {}
+                  : { resourceMetadataFor: resourceHosts.metadataUrlFor }),
+              }),
         }),
         { name: 'bearer-challenge', priority: AUTH_MIDDLEWARE_PRIORITY },
       );
@@ -580,6 +714,9 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
             await next();
             return;
           }
+          // The accepted extra audience is recorded inside `authMiddleware()`
+          // itself, before the strategies run, so it is recorded on every
+          // entry point that reaches it — not only here (review-2 G7).
           await authenticate(requestContext, next);
         },
         {
@@ -681,21 +818,46 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       CAPABILITIES.AUTHORIZATION_POLICIES,
       // M100c: one owner of "who is signed in", resolved by applications'
       // password logins and by every later federation milestone.
-      ...(compiledSignIn === null ? [] : [CAPABILITIES.AUTH_SESSION]),
+      // The authentication event source is registered with the
+      // sign-in owner, so it is provided on the same condition.
+      ...(compiledSignIn === null ? [] : [CAPABILITIES.AUTH_SESSION, CAPABILITIES.AUTH_EVENTS]),
+      // M147: present only when configured, so existing applications provide nothing new.
+      ...(options.signedValues === undefined ? [] : [CAPABILITIES.SIGNED_VALUES]),
+      ...(accountFlows === undefined ? [] : [CAPABILITIES.ACCOUNT_FLOWS]),
     ],
+    ...(sendsMail ? { dependencies: [CAPABILITIES.MAIL] } : {}),
     // The session strategy reads the session service, but only when
     // `options.session` is configured — the edge orders SessionPlugin before
-    // AuthPlugin within the shared NORMAL priority band.
-    optionalDependencies: [CAPABILITIES.SESSION, CAPABILITIES.SECRETS, CAPABILITIES.CONFIG],
+    // AuthPlugin within the shared NORMAL priority band. `route-urls` is read
+    // lazily by `signRoute`, after the kernel has started.
+    optionalDependencies: [
+      CAPABILITIES.SESSION,
+      CAPABILITIES.SECRETS,
+      CAPABILITIES.CONFIG,
+      CAPABILITIES.ROUTE_URLS,
+    ],
     priority: PLUGIN_PRIORITY.NORMAL,
 
     register(ctx: IPluginContext): void | Promise<void> {
-      if (options.jwt === undefined) return registerServices(ctx);
+      if (options.jwt === undefined && options.signedValues === undefined) {
+        return registerServices(ctx);
+      }
       const runtime = ctx.services.get(CAPABILITIES.RUNTIME);
-      const secret = resolveJwtSecret(options.jwt, ctx.services, runtime.env);
-      return secret instanceof Promise
-        ? secret.then((resolved) => registerServices(ctx, resolved))
-        : registerServices(ctx, secret);
+      const secret =
+        options.jwt === undefined
+          ? undefined
+          : resolveJwtSecret(options.jwt, ctx.services, runtime.env);
+      const withJwt = (resolved: string | Uint8Array | undefined): void | Promise<void> => {
+        const signedValues = options.signedValues;
+        if (signedValues === undefined) return registerServices(ctx, resolved);
+        const signing = resolveSigningSecrets(signedValues, ctx.services, runtime.env, resolved);
+        const withSigning = (secrets: readonly string[]): void | Promise<void> => {
+          registerSigning(ctx, runtime, secrets);
+          return registerServices(ctx, resolved);
+        };
+        return signing instanceof Promise ? signing.then(withSigning) : withSigning(signing);
+      };
+      return secret instanceof Promise ? secret.then(withJwt) : withJwt(secret);
     },
   };
 }

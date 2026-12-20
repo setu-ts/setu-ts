@@ -112,16 +112,20 @@ describe('@Redirect status validation', () => {
     }
   });
 
-  it('refuses a target the runtime will not carry as a Location header', () => {
-    // `@Redirect` writes a header exactly as `@ResponseHeader` does, so it needs
-    // the same check. Without it the route BOOTS and answers 500 on every
-    // request — measured, before this was added.
-    const url = `/ok${String.fromCharCode(10)}X-Injected: yes`;
-    const message = refusal({ redirect: { url, status: 302 } });
+  it('refuses a target carrying a control character, naming it', () => {
+    // A control character in a literal target is the header-injection shape.
+    // It is refused at register() rather than encoded into a path nobody meant.
+    for (const [url, code] of [
+      [`/ok${String.fromCharCode(10)}X-Injected: yes`, 'U+000A'],
+      [`/ok${String.fromCharCode(13)}`, 'U+000D'],
+      [`/a${String.fromCharCode(0)}b`, 'U+0000'],
+      [`/a${String.fromCharCode(0x7f)}`, 'U+007F'],
+    ] as const) {
+      const message = refusal({ redirect: { url, status: 302 } });
 
-    expect(message).toContain(headerError('Location', url));
-    expect(message).toContain('would answer 500');
-    expect(message).toContain(WHERE);
+      expect(message).toContain(`control character ${code}`);
+      expect(message).toContain(WHERE);
+    }
   });
 
   it('refuses a blank target, which the runtime accepts and no client follows', () => {
@@ -146,6 +150,46 @@ describe('@Redirect status validation', () => {
       location: '/v2',
       headers: [],
     });
+  });
+
+  it('percent-encodes a target the Location header could not carry as written', () => {
+    for (const [url, location] of [
+      ['/中', '/%E4%B8%AD'],
+      ['/a b', '/a%20b'],
+      [' /orders ', '/orders'],
+      ['/é?q=%E4%B8%AD', '/%C3%A9?q=%E4%B8%AD'],
+    ] as const) {
+      expect(refusal({ redirect: { url, status: 302 } })).toBeNull();
+      expect(validateResponseShaping({ redirect: { url, status: 302 } }, WHERE)?.location).toBe(
+        location,
+      );
+    }
+  });
+
+  it('serves an encoded non-ASCII target from a REAL application', async () => {
+    @Controller('/moved')
+    class UnicodeRedirectController {
+      @Redirect('/中')
+      @Get('/')
+      handle(): number {
+        return 1;
+      }
+    }
+
+    const app = await createTestApp({
+      plugins: [
+        RuntimePlugin(),
+        DecoratorPlugin({ controllers: [UnicodeRedirectController as Constructor] }),
+      ],
+    });
+    try {
+      const response = await app.fetch(new Request('http://local/moved'));
+
+      expect(response.status).toBe(302);
+      expect(response.headers.get('location')).toBe('/%E4%B8%AD');
+    } finally {
+      await app.stop();
+    }
   });
 
   it('refuses from a REAL application register()', async () => {
@@ -185,7 +229,7 @@ describe('@Redirect status validation', () => {
           DecoratorPlugin({ controllers: [InjectedRedirectController as Constructor] }),
         ],
       }),
-    ).rejects.toThrow(headerError('Location', `/ok${String.fromCharCode(10)}X-Injected: yes`));
+    ).rejects.toThrow('control character U+000A');
   });
 });
 

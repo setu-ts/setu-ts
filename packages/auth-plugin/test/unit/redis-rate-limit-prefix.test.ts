@@ -18,6 +18,8 @@ import {
 } from '../../src/stores/redis-rate-limit-store.ts';
 import { FakeIoredisClient } from '../fixtures/fake-ioredis-client.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
+import { createContext } from '../fixtures/rate-limit-context.ts';
+import { rateLimitMiddleware } from '../../src/middleware/rate-limit-middleware.ts';
 
 /** Every key the fake client was addressed with, in call order. */
 function keysTouched(client: FakeIoredisClient): string[] {
@@ -110,5 +112,19 @@ describe('RedisRateLimitStore key prefix (X32-5)', () => {
 
     const pexpire = client.calls.find((call) => call.method === 'pexpire');
     expect(pexpire?.args).toEqual(['setu:ratelimit:k', 45_000]);
+  });
+});
+
+describe('rateLimitMiddleware over RedisRateLimitStore (V13-298)', () => {
+  it('addresses Redis with the store prefix, then the policy name and window, then the caller', async () => {
+    const runtime = createFakeRuntime();
+    const client = new FakeIoredisClient();
+    const store = new RedisRateLimitStore({ runtime, client });
+    const search = rateLimitMiddleware({ windowMs: 60_000, max: 5, store, policyName: 'search' });
+    const { ctx } = createContext(runtime, { ip: '203.0.113.7' });
+    await search(ctx, () => Promise.resolve());
+    expect(new Set(keysTouched(client))).toEqual(
+      new Set(['setu:ratelimit:p:6:search|w:60000|ip:203.0.113.7']),
+    );
   });
 });

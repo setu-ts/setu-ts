@@ -6,6 +6,7 @@
  */
 import {
   CAPABILITIES,
+  respondWithError,
   respondWithAuthorizationFailure,
   withSecurityMetadata,
 } from '@setu-ts/common';
@@ -17,6 +18,7 @@ import type {
   PolicyTarget,
 } from '@setu-ts/common';
 import { AuthPluginConfigurationError } from '../errors.ts';
+import { clearGrantOutage, GRANT_OUTAGE_STATE_KEY } from '../scoped/scoped-policy.ts';
 import { isAnonymousAbility } from './define-policy.ts';
 
 /**
@@ -112,6 +114,14 @@ export function policyGuardOf(middleware: MiddlewareFunction): PolicyGuardBrand 
  * request, `403` when it denies a signed-in principal; otherwise calls
  * `next()`. On every refusal the handler and later middleware do not run.
  *
+ * A denial the scoped evaluator marked as a grant outage (M143l §3.8, D8)
+ * answers `503` instead: a grant source that cannot answer is an outage, and
+ * a `403` would tell the client and its retry logic the user lacks the
+ * grant. The guard reads the mark on the request after the denial, as the
+ * scoped guards do — but only when the target carries `context` (the request
+ * context the evaluator marks); a target that omits `context` answers `403`,
+ * because the evaluator has no request state to mark.
+ *
  * The policy is evaluated BY NAME through the registered
  * `IAuthorizationPolicyService`, so a replacement provider serves the guard.
  * AuthPlugin refuses to start when a route's guard names a policy or ability
@@ -179,6 +189,7 @@ export function requirePolicy<A extends string, T>(
     // replacement provider that answers instead is still refused (fail closed).
     const registered = service.describe(name, ability);
     if (registered === undefined) {
+      clearGrantOutage(ctx);
       await service.can(user, name, ability, undefined);
       respondWithAuthorizationFailure(
         ctx,
@@ -201,7 +212,25 @@ export function requirePolicy<A extends string, T>(
       typeof target === 'function'
         ? await (target as (ctx: IRequestContext) => T | undefined | Promise<T | undefined>)(ctx)
         : target;
-    if (!(await service.can(user, name, ability, resolved))) {
+    // Clear any grant-outage mark a prior evaluation left on this request
+    // (M143l §3.8, D8): the mark is scoped to the evaluation that sets it, so
+    // this guard answers from its own evaluation only — a stale mark from
+    // earlier middleware or a prior guard would otherwise turn an unrelated
+    // `403` into a `503`.
+    clearGrantOutage(ctx);
+    const granted = await service.can(user, name, ability, resolved);
+    if (!granted) {
+      // A `scoped-rbac` check that could not resolve its grants answers `503`
+      // instead of `403`: a `403` would tell the client and its retry logic
+      // the user lacks the grant.
+      if (ctx.state.get(GRANT_OUTAGE_STATE_KEY) === true) {
+        respondWithError(ctx, {
+          status: 503,
+          title: 'Service Unavailable',
+          detail: 'Authorization grants could not be resolved.',
+        });
+        return;
+      }
       respondWithAuthorizationFailure(
         ctx,
         user === null ? 'authentication-required' : 'insufficient-privileges',

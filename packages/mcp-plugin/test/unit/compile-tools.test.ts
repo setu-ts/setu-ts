@@ -282,4 +282,19 @@ describe('tool compiler', () => {
       tool({ schema: { response: { 200: z.object({ created: z.date() }) } } }).outputSchema,
     ).toBeUndefined();
   });
+  it('derives outputSchema from a content application/json schema', () => {
+    // A response that names its body through a `content` arm (M143l §3.1)
+    // rather than a top-level `schema` still supplies the tool's output.
+    const c = tool({
+      schema: {
+        response: {
+          200: {
+            content: { 'application/json': { schema: z.object({ ok: z.boolean() }) } },
+          },
+        },
+      },
+    });
+    expect(c.outputSchema?.type).toBe('object');
+    expect(c.outputValidator?.safeParse({ ok: true }).success).toBe(true);
+  });
 });

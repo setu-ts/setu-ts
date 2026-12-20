@@ -79,6 +79,31 @@ describe('WsRouteTable', () => {
     expect(() => table.add('/ws/chat', {})).toThrow('already registered');
   });
 
+  it('rejects a route that declares an empty event name, naming the route', () => {
+    const table = new WsRouteTable();
+
+    // A plain record cannot spell the key, so the computed form is how a
+    // caller would reach it — and what this refusal is for.
+    expect(() => table.add('/ws/empty-event', { events: { ['']: () => undefined } })).toThrow(
+      'WebSocket route "/ws/empty-event" declares an event with an empty name',
+    );
+  });
+
+  it('copies declared events into the route map, including inherited-looking names', () => {
+    const table = new WsRouteTable();
+    table.add('/ws/events', {
+      events: { known: () => undefined, ['__proto__']: () => undefined },
+    });
+
+    const match = table.match(upgradeRequest('http://localhost/ws/events'));
+
+    expect(match?.matched).toBe(true);
+    expect(match?.matched === true && [...match.route.events.keys()]).toEqual([
+      'known',
+      '__proto__',
+    ]);
+  });
+
   it('echoes a negotiated subprotocol when the client requests an accepted one', () => {
     const table = new WsRouteTable();
     table.add('/ws', {}, { protocols: ['chat', 'json'] });

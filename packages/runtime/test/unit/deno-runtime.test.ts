@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { createDenoRuntimeServices } from '../../src/adapters/deno/deno-runtime.ts';
 import type { DenoHost } from '../../src/adapters/deno/deno-runtime.ts';
-import type { RuntimeSignal } from '@setu-ts/common';
+import type { GuardedFetch, GuardedFetchOptions, RuntimeSignal } from '@setu-ts/common';
 
 function createFakeDenoHost(overrides: Partial<DenoHost> = {}): DenoHost {
   const files = new Map<string, Uint8Array>();
@@ -367,4 +367,90 @@ describe('createDenoRuntimeServices | onSignal', () => {
     expect(services.onSignal).toBeUndefined();
     expect('onSignal' in services).toBe(false);
   });
+});
+
+/** Records fatal-error reports. */
+function recorder(): {
+  handler: (error: unknown, origin: string) => void;
+  seen: [unknown, string][];
+} {
+  const seen: [unknown, string][] = [];
+  return { seen, handler: (error, origin) => seen.push([error, origin]) };
+}
+
+describe('Deno onFatalError (V13-11)', () => {
+  it('wires Deno to the global events it is given, and omits it without them', () => {
+    const fakeDeno = {
+      build: { os: 'linux' },
+      addSignalListener: () => {},
+      env: { toObject: () => ({}) },
+      version: { deno: '2' },
+      hostname: () => 'h',
+    } as unknown as Parameters<typeof createDenoRuntimeServices>[0];
+    const target = new EventTarget();
+    const services = createDenoRuntimeServices(fakeDeno, undefined, undefined, target);
+    const seen = recorder();
+    services.onFatalError!(seen.handler);
+    target.dispatchEvent(Object.assign(new Event('error'), { error: 'boom' }));
+    expect(seen.seen).toEqual([['boom', 'uncaughtException']]);
+    expect(
+      createDenoRuntimeServices(fakeDeno, undefined, undefined, null).onFatalError,
+    ).toBeUndefined();
+  });
+});
+
+it('exposes createDnsResolver and forwards options to the injected creator', () => {
+  const options = { servers: ['127.0.0.1:5353'], timeoutMs: 100 };
+  const resolver = {
+    resolveHost: () => Promise.resolve(['10.0.0.1']),
+    resolveSrv: () => Promise.resolve([]),
+  };
+  const seen: unknown[] = [];
+  const runtime = createDenoRuntimeServices(
+    createFakeDenoHost(),
+    undefined,
+    undefined,
+    null,
+    (value) => {
+      seen.push(value);
+      return resolver;
+    },
+  );
+  expect(typeof runtime.createDnsResolver).toBe('function');
+  expect(runtime.createDnsResolver!(options)).toBe(resolver);
+  expect(seen).toEqual([options]);
+});
+
+it('uses the default Deno creator and validates at creation', async () => {
+  const runtime = createDenoRuntimeServices(createFakeDenoHost(), undefined, undefined, null);
+  expect(() => runtime.createDnsResolver!({ servers: [], timeoutMs: 0 })).toThrow(RangeError);
+  expect(
+    await runtime.createDnsResolver!({ servers: ['::1'], timeoutMs: 0 }).resolveHost('ok'),
+  ).toEqual([]);
+});
+
+it('exposes createGuardedFetch and uses the injected creator', () => {
+  const guard: GuardedFetch = () => Promise.resolve(new Response(null, { status: 200 }));
+  const seen: unknown[] = [];
+  const runtime = createDenoRuntimeServices(
+    createFakeDenoHost(),
+    undefined,
+    undefined,
+    null,
+    undefined,
+    (options?: GuardedFetchOptions) => {
+      seen.push(options);
+      return guard;
+    },
+  );
+  expect(typeof runtime.createGuardedFetch).toBe('function');
+  expect(runtime.createGuardedFetch?.()).toBe(guard);
+  expect(runtime.createGuardedFetch?.({ timeoutMs: 5_000 })).toBe(guard);
+  expect(seen).toEqual([undefined, { timeoutMs: 5_000 }]);
+});
+
+it('builds an independent guarded fetch per call with the default creator', () => {
+  const runtime = createDenoRuntimeServices(createFakeDenoHost(), undefined, undefined, null);
+  expect(typeof runtime.createGuardedFetch).toBe('function');
+  expect(runtime.createGuardedFetch?.()).not.toBe(runtime.createGuardedFetch?.());
 });

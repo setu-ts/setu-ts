@@ -1,9 +1,9 @@
-# @setu-ts/messaging-plugin — publish and consume broker messages
+# @setu-ts/messaging-plugin — broker messages
 
-**Add it:** `setu add messaging` adds it and wires `MessagingPlugin()` in a recognized functional
-config. It provides `CAPABILITIES.MESSAGING` (`IMessageBroker`).
+**Add it:** `setu add messaging` wires `MessagingPlugin()`; provides `CAPABILITIES.MESSAGING`
+(`IMessageBroker`).
 
-## Publish an order from a route
+## Publish
 
 ```ts
 import { CAPABILITIES } from '@setu-ts/common';
@@ -20,7 +20,9 @@ export function registerOrderRoutes(router: IRouterApi): void {
 }
 ```
 
-## Subscribe in setu.config.ts
+## Subscribe
+
+Needs LoggerPlugin.
 
 ```ts
 import { MessagingPlugin } from '@setu-ts/messaging-plugin';
@@ -38,24 +40,27 @@ export const messaging = MessagingPlugin({
 });
 ```
 
-## Behaviour the types do not show
+## Behaviour
 
-- Memory is the default broker: messages and subscriptions do not survive a restart.
-- In memory, subscribers without a queue all receive a copy; subscribers sharing a queue receive one
-  copy per group, selected round-robin.
-- Memory `publish` resolves on dispatch hand-off, before handlers finish. Handler failures go to the
-  logger when available and never reject that publish. Make consumers idempotent.
-- Subscription factories resolve at `onInit`, after capabilities are registered. The example's
-  `CAPABILITIES.LOGGER` needs `LoggerPlugin` (every template registers it).
-- `name` registers a named capability such as `messaging.orders`, replacing the bare token for that
-  instance.
+- Tracing forwards allowlisted baggage. SQL outboxes need nullable text `baggage` in the table and
+  entity.
+- Memory is process-local. Shared queues compete; other subscribers get copies. `publish` resolves
+  before handlers finish; make consumers idempotent.
+- `name` provides only `messaging.<name>`.
+- Pub/Sub and Service Bus retry by default; `consumerRetry: false` disables.
+- `{ fanOut: true }`: one copy per instance; verify `subscription.fanOut`.
+- `delayMs` schedules on memory, Service Bus, NATS JetStream 2.12+ and Workers Queues. Unsupported
+  brokers and outbox reject positive delays with `ScheduledDeliveryUnsupportedError` from
+  @setu-ts/common. Publishing `x-opt-*` headers rejects with RangeError.
+- With `errorHandler`, RPC timeout is 504 and remote failure is 502 without remote text.
+- After commit, `outbox.dispatch()` skips the relay wait.
 
 ## Other options
 
-- `broker` also selects `'redis-streams'`, `'rabbitmq'`, `'nats'`, `'kafka'`, `'pubsub'`,
-  `'service-bus'` or `'custom'` with `instance`.
-- `request` and `respond` provide request/reply; `behaviors` wraps incoming handlers.
-- `defineIntegrationEvent`, `publishIntegrationEvent` and `onIntegrationEvent` add versioned
-  contracts; `outbox` and `inbox` configure durable publication and consumer deduplication.
-
-<!-- card-allow: LoggerPlugin -->
+- `broker`: memory, redis-streams, rabbitmq, nats, kafka, pubsub, service-bus or custom.
+- Check `broker.subscribeBatch` before use. Set maxSize and maxWaitMs. The handler settles the batch
+  as a unit.
+- Use `defineIntegrationEvent` with a `.v<version>` topic, `publishIntegrationEvent` to publish,
+  `onIntegrationEvent` to consume, and `causedBy` to link events. Invalid envelopes can throw
+  `IntegrationEventRejectedError`.
+- RPC: `request`/`respond`; consumer `behaviors`; durable `outbox`/`inbox`.

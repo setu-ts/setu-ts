@@ -1,6 +1,6 @@
 import type { Finding } from '../../src/diagnostics/diagnose.ts';
 
-/** One representative per stable diagnostic identity, including both wiring outcomes. */
+/** Representative findings covering every stable diagnostic identity and payload shape. */
 export const CHECK_FINDINGS: readonly Finding[] = [
   {
     kind: 'artifact-skipped',
@@ -70,4 +70,44 @@ export const CHECK_FINDINGS: readonly Finding[] = [
   { kind: 'page-unreadable', path: 'app/routes/broken.tsx' },
   { kind: 'artifact-unlisted', path: 'src/services/plain.service.ts', missing: ['describePlain'] },
   { kind: 'plugin-unregistered', pkg: 'mcp-plugin', symbol: 'McpPlugin' },
+  {
+    kind: 'page-fetches-own-api',
+    path: 'app/routes/_app/products._index.tsx',
+    line: 12,
+    target: '/api/products',
+  },
+  {
+    kind: 'plugin-registered-twice',
+    pkg: 'cache-plugin',
+    symbol: 'CachePlugin',
+    line: 4,
+    starter: 'createFullStackAppFromConfig',
+    arm: 'cache',
+  },
+  {
+    kind: 'barrel-drift',
+    barrel: 'src/modules/orders/index.ts',
+    unlisted: [],
+    stale: [],
+    uncalled: [],
+    edited: [
+      { side: 'disk', line: 'extra();' },
+      { side: 'render', line: 'registerOrdersRoutes(router, services);' },
+    ],
+  },
+  {
+    kind: 'artifact-unlisted',
+    path: 'src/controllers/legacy.ts',
+    missing: [],
+    reason: 'unlisted-registrar',
+    registrars: ['registerLegacyRoutes'],
+  },
+  {
+    kind: 'module-declaration-missing',
+    path: 'src/modules/orders/x.service.ts',
+    className: 'XService',
+    property: 'providers',
+    moduleFile: 'src/modules/orders/orders.module.ts',
+  },
+  { kind: 'agent-brief-stale', path: 'AGENTS.md' },
 ];

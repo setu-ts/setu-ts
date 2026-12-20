@@ -43,6 +43,7 @@
 import { readFile, readdir, writeFile, mkdir } from 'node:fs/promises';
 import { type Dirent } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
+import { MINIMUM_RELEASE_AGE_DAYS } from '../packages/cli/src/templates/root-settings.ts';
 import { workspaceApps, workspaceMembers } from './lib/workspace.ts';
 
 import { DENO_LANE_TESTS, DENO_ONLY_SOURCES, denoLaneGroup } from './test-lanes.ts';
@@ -129,6 +130,16 @@ const LINT_DEV_DEPENDENCIES: Readonly<Record<string, string>> = {
 const DENO_TYPES_MEMBERS: readonly string[] = ['packages/runtime', 'packages/cli'];
 
 /**
+ * Command-line tools a member's CI steps run with `pnpm exec`, pinned so the lockfile resolves
+ * their whole graph. No import names them, so the scan cannot find them. `prisma` generates the
+ * MySQL Prisma test client (`.github/workflows/ci.yml`); bump it with the `@prisma/client` version `pnpm-lock.yaml`
+ * resolves, which no gate compares.
+ */
+const TOOL_DEV_DEPENDENCIES: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  'packages/database-plugin': { prisma: '7.10.1' },
+};
+
+/**
  * The supported Node range, written into every member manifest and the root. The floor on each
  * line is its first release carrying the 2026-10-21 security fixes (Node 22.23.4, 24.22.1 and 26.12.1);
  * Node 22 stays supported because five packages need only `Promise.withResolvers`.
@@ -168,13 +179,18 @@ function workspaceName(specifier: string): string {
   return specifier.startsWith('jsr:') ? specifier.slice(4) : specifier;
 }
 
-/** True when a specifier is a relative path or a runtime builtin — never a dependency. */
+/**
+ * True when a specifier is a relative path or a runtime builtin — never a
+ * dependency. `cloudflare:` modules are workerd's builtins, imported by the
+ * Workers test fixtures.
+ */
 function isRelativeOrBuiltin(specifier: string): boolean {
   return (
     specifier.startsWith('./') ||
     specifier.startsWith('../') ||
     specifier.startsWith('/') ||
-    specifier.startsWith('node:')
+    specifier.startsWith('node:') ||
+    specifier.startsWith('cloudflare:')
   );
 }
 
@@ -361,6 +377,9 @@ export function classifyMember(
   if (DENO_TYPES_MEMBERS.includes(member.dir)) {
     devDependencies.set('@types/deno', '2.7.0');
   }
+  for (const [tool, version] of Object.entries(TOOL_DEV_DEPENDENCIES[member.dir] ?? {})) {
+    devDependencies.set(tool, version);
+  }
 
   return {
     classified: { dependencies, peerDependencies, devDependencies, references: [...references] },
@@ -428,6 +447,22 @@ export const BIN_ENTRIES: Readonly<Record<string, Readonly<Record<string, string
   'packages/create': { create: './dist/bin.js' },
 };
 
+/**
+ * Per-member manifest extras the renderer merges into `package.json`:
+ * extra `files` entries and npm `keywords`. A member absent here
+ * renders exactly as before; `--check` compares the rendered fields like every
+ * other one.
+ *
+ * @since 0.14.0
+ */
+export const MEMBER_MANIFEST_EXTRAS: Readonly<
+  Record<string, { readonly extraFiles?: readonly string[]; readonly keywords?: readonly string[] }>
+> = {
+  // The repair skill the finding pointer lines name: `skills/setu-check/` ships
+  // in the tarball, and the keyword feeds the TanStack Intent registry.
+  'packages/cli': { extraFiles: ['skills'], keywords: ['tanstack-intent'] },
+};
+
 /** A dependency map as an object with its keys in code-unit order, independent of insertion order. */
 function sortedRecord(map: ReadonlyMap<string, string>): Record<string, string> {
   return Object.fromEntries([...map].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
@@ -446,6 +481,7 @@ export function renderPackageJson(member: MemberInput, classified: ClassifiedMem
       default: distPath(entry.source, '.js'),
     };
   }
+  const extras = MEMBER_MANIFEST_EXTRAS[member.dir];
   const pkg: Record<string, unknown> = {
     name: member.name,
     version: member.version,
@@ -458,7 +494,8 @@ export function renderPackageJson(member: MemberInput, classified: ClassifiedMem
     type: 'module',
     license: 'MIT',
     engines: { node: NODE_ENGINES_RANGE },
-    files: ['dist', 'src', 'README.md', 'LICENSE', 'AGENT_CARD.md'],
+    files: ['dist', 'src', 'README.md', 'LICENSE', 'AGENT_CARD.md', ...(extras?.extraFiles ?? [])],
+    ...(extras?.keywords === undefined ? {} : { keywords: extras.keywords }),
     exports,
     ...(BIN_ENTRIES[member.dir] === undefined ? {} : { bin: BIN_ENTRIES[member.dir] }),
     scripts: { build: 'tsc -b' },
@@ -544,9 +581,10 @@ export function renderRootPackageJson(): string {
         'check:apps': 'node scripts/check-apps.ts',
         'check:browser': 'node apps/full-stack/browser/harness.ts',
         'check:docs':
-          'node scripts/check-docs.ts && node scripts/check-prose-assertions.ts && node scripts/check-example-behaviour.ts && node scripts/check-since-tags.ts && node scripts/check-changelog-coverage.ts && node scripts/generate-api-docs.ts --check',
+          'node scripts/check-docs.ts && node scripts/check-prose-assertions.ts && node scripts/check-example-behaviour.ts && node scripts/check-since-tags.ts && node scripts/check-changelog-coverage.ts && node scripts/generate-api-docs.ts --check && node scripts/generate-finding-catalog.ts --check',
         'check:since-tags': 'node scripts/check-since-tags.ts',
         'check:changelog-coverage': 'node scripts/check-changelog-coverage.ts',
+        'check:third-party': 'node scripts/check-third-party-code.ts',
         'check:api-docs': 'node scripts/generate-api-docs.ts --check',
         'check:compat':
           'SETU_TEST_MEMBER=packages/validation-plugin pnpm exec vitest run packages/validation-plugin/test/unit/validation-service.test.ts && SETU_TEST_MEMBER=packages/openapi-plugin pnpm exec vitest run packages/openapi-plugin/test/unit/zod-to-openapi.test.ts packages/openapi-plugin/test/unit/zod4-to-openapi.test.ts packages/openapi-plugin/test/unit/zod4-dedup.test.ts packages/openapi-plugin/test/integration/openapi-zod4-integration.test.ts && SETU_TEST_MEMBER=packages/database-plugin pnpm exec vitest run packages/database-plugin/test/integration/real-import.test.ts packages/database-plugin/test/integration/real-drizzle-adapter.test.ts',
@@ -575,16 +613,21 @@ export function renderRootPackageJson(): string {
         'release:archive-old-scope': 'node scripts/archive-old-scope.ts',
         'release:set-metadata': 'node scripts/set-jsr-metadata.ts',
         lint: 'eslint .',
-        fmt: 'pnpm exec prettier --write . && deno fmt --no-config --line-width=100 --single-quote packages/sdk/test/fixtures/generated-client.ts packages/sdk/test/fixtures/inline-shapes-client.ts packages/sdk/test/fixtures/name-collision-client.ts packages/sdk/test/fixtures/params-client.ts packages/sdk/test/fixtures/redirect-client.ts',
+        // `'!**/.tmp'` keeps Prettier out of every `.tmp`, the root's and any nested one (a
+        // worktree's under `.claude/worktrees/`). Its CLI lists every file under `.` before it
+        // applies .gitignore or .prettierignore, and only a negated CLI pattern prunes a directory
+        // from that listing; a large `.tmp/local-ci` once exhausted its heap.
+        fmt: "pnpm exec prettier --write . '!**/.tmp' && deno fmt --no-config --line-width=100 --single-quote packages/sdk/test/fixtures/generated-client.ts packages/sdk/test/fixtures/inline-shapes-client.ts packages/sdk/test/fixtures/name-collision-client.ts packages/sdk/test/fixtures/params-client.ts packages/sdk/test/fixtures/redirect-client.ts",
         'fmt:check':
-          'pnpm exec prettier --check . && deno fmt --no-config --line-width=100 --single-quote --check packages/sdk/test/fixtures/generated-client.ts packages/sdk/test/fixtures/inline-shapes-client.ts packages/sdk/test/fixtures/name-collision-client.ts packages/sdk/test/fixtures/params-client.ts packages/sdk/test/fixtures/redirect-client.ts',
+          "pnpm exec prettier --check . '!**/.tmp' && deno fmt --no-config --line-width=100 --single-quote --check packages/sdk/test/fixtures/generated-client.ts packages/sdk/test/fixtures/inline-shapes-client.ts packages/sdk/test/fixtures/name-collision-client.ts packages/sdk/test/fixtures/params-client.ts packages/sdk/test/fixtures/redirect-client.ts",
         'docs:exports': 'node scripts/generate-package-exports.ts',
+        'generate:finding-catalog': 'node scripts/generate-finding-catalog.ts',
         'examples:manifest': 'node scripts/generate-example-manifest.ts',
         'test:deno-lane': 'node scripts/test-deno-lane.ts',
         'test:tooling': 'SETU_TEST_MEMBER=tooling vitest run',
         'test:tooling:coverage': 'SETU_TEST_MEMBER=tooling vitest run --coverage',
-        format: 'prettier --write .',
-        'format:check': 'prettier --check .',
+        format: "prettier --write . '!**/.tmp'",
+        'format:check': "prettier --check . '!**/.tmp'",
       },
       devDependencies: {
         ...BUILD_DEV_DEPENDENCIES,
@@ -849,6 +892,11 @@ export function renderLaneConfig(members: readonly MemberInput[], laneJson: stri
           lib: ['deno.ns', 'deno.window', 'dom', 'dom.iterable', 'esnext'],
         },
         nodeModulesDir: 'auto',
+        // The same one-day dependency-age cooldown the scaffolds emit, derived
+        // from the one definition — the lane resolves npm and jsr dependencies
+        // from the registry, and a publish from the last minutes must not reach
+        // it either.
+        minimumDependencyAge: `P${MINIMUM_RELEASE_AGE_DAYS}D`,
         permissions,
         imports,
         scopes: lane.scopes,
@@ -871,7 +919,14 @@ async function* walkSources(root: string, dir: string): AsyncGenerator<string> {
   for (const entry of entries) {
     const path = `${dir}/${entry.name}`;
     if (entry.isDirectory()) {
-      if (entry.name === 'node_modules' || entry.name === 'dist') continue;
+      // Generated Prisma clients are git-ignored test fixtures (the packages shard writes them
+      // before its tests); their imports are not the member's, so the manifest skips them.
+      if (
+        entry.name === 'node_modules' ||
+        entry.name === 'dist' ||
+        entry.name.startsWith('prisma-client-generated')
+      )
+        continue;
       yield* walkSources(root, path);
     } else if (entry.isFile() && /\.(ts|tsx|mts)$/.test(entry.name)) {
       yield path;
@@ -1064,8 +1119,12 @@ export function sourcePaths(prefix = './'): Record<string, string[]> {
     '@setu-ts/microservice-starter': ['./packages/starters/microservice-starter/src/index.ts'],
     '@setu-ts/full-stack-starter': ['./packages/starters/full-stack-starter/src/index.ts'],
     '@setu-ts/*': ['./packages/*/src/index.ts'],
+    '@setu-ts/common/breaker-window': ['./packages/common/src/services/breaker-window.ts'],
+    '@setu-ts/common/retry-delay': ['./packages/common/src/services/retry-delay.ts'],
+    '@setu-ts/common/trace-headers': ['./packages/common/src/trace-headers.ts'],
     '@setu-ts/runtime/worker': ['./packages/runtime/src/worker/define-worker-task.ts'],
     '@setu-ts/cli/main': ['./packages/cli/src/main.ts'],
+    '@setu-ts/cli/node-version': ['./packages/cli/src/utils/node-version.ts'],
     '@setu-ts/localization-plugin/format': ['./packages/localization-plugin/src/format/index.ts'],
     '@setu-ts/validation-plugin/zod': ['./packages/validation-plugin/src/zod/index.ts'],
   };

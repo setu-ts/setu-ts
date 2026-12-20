@@ -27,8 +27,17 @@ export const TELEMETRY_PRELOAD_PATH: string = 'instrumentation.mjs';
 /** The `node` flag that runs the preload before the application. */
 export const TELEMETRY_PRELOAD_FLAG: string = `--import ./${TELEMETRY_PRELOAD_PATH}`;
 
-/** Modules patched by the supported loader-based instrumentations; fetch uses diagnostics_channel. */
-export const TELEMETRY_HOOK_MODULES: readonly string[] = [
+/**
+ * The database arm whose driver the preload also hooks: the
+ * `setu add database` arm the project runs, when a hook-based driver
+ * instrumentation exists for it.
+ *
+ * @since 0.14.0
+ */
+export type TelemetryDriverArm = 'pg' | 'mysql2' | 'mongodb';
+
+/** The modules the ESM hook wraps for every project (fetch uses diagnostics_channel). */
+const BASE_TELEMETRY_HOOK_MODULES: readonly string[] = [
   'http',
   'https',
   'ioredis',
@@ -39,8 +48,72 @@ export const TELEMETRY_HOOK_MODULES: readonly string[] = [
   'kafkajs',
 ];
 
-/** The preload's contents. */
-export const TELEMETRY_PRELOAD_CONTENTS: string = `// Registers OpenTelemetry's ESM loader hook before the application loads, so
+/** The driver modules each database arm adds. */
+const DRIVER_HOOK_MODULES: Readonly<Record<TelemetryDriverArm, readonly string[]>> = {
+  pg: ['pg', 'pg-pool'],
+  mysql2: ['mysql2', 'mysql2/promise'],
+  mongodb: ['mongodb'],
+};
+
+/** The driver dependency that names each arm. */
+const DRIVER_DEPENDENCIES: Readonly<Record<TelemetryDriverArm, readonly string[]>> = {
+  pg: ['pg'],
+  mysql2: ['mysql2'],
+  mongodb: ['mongodb'],
+};
+
+/**
+ * The modules the preload's loader hook wraps: the base set, plus the project's
+ * database driver when an arm is given (the `pg` arm hooks `pg` and
+ * `pg-pool`).
+ *
+ * @param arm - The project's database arm, when it has one
+ * @returns The hook module list
+ * @since 0.14.0
+ */
+export function telemetryHookModules(arm?: TelemetryDriverArm): readonly string[] {
+  return arm === undefined
+    ? BASE_TELEMETRY_HOOK_MODULES
+    : [...BASE_TELEMETRY_HOOK_MODULES, ...DRIVER_HOOK_MODULES[arm]];
+}
+
+/** The hook modules the arm-less preload wraps (fixed set). @since 0.14.0 */
+export const TELEMETRY_HOOK_MODULES: readonly string[] = telemetryHookModules();
+
+/**
+ * Reads a project's database arm from its dependency names: the first driver
+ * the manifests declare. Prisma names no driver here on purpose — Prisma on
+ * MySQL runs through the mariadb adapter, which has no OpenTelemetry
+ * instrumentation, so the project stays uninstrumented and the CLI says so.
+ *
+ * @param dependencies - The dependency names the project's manifests declare
+ * @returns The database arm, or `undefined` when none matches
+ * @since 0.14.0
+ */
+export function telemetryArmOfDependencies(
+  dependencies: Iterable<string>,
+): TelemetryDriverArm | undefined {
+  const names = new Set(dependencies);
+  for (const [arm, markers] of Object.entries(DRIVER_DEPENDENCIES) as [
+    TelemetryDriverArm,
+    readonly string[],
+  ][]) {
+    if (markers.some((marker) => names.has(marker))) return arm;
+  }
+  return undefined;
+}
+
+/**
+ * Builds the preload's contents, hooking the project's database driver when an
+ * arm is given.
+ *
+ * @param arm - The project's database arm, when it has one
+ * @returns The preload file contents
+ * @since 0.14.0
+ */
+export function telemetryPreloadContents(arm?: TelemetryDriverArm): string {
+  const modules = telemetryHookModules(arm);
+  return `// Registers OpenTelemetry's ESM loader hook before the application loads, so
 // the Redis, AMQP and Kafka drivers the plugins import lazily can be traced.
 // The start scripts and the image run this with \`node --import\`.
 //
@@ -52,7 +125,7 @@ try {
   register('@opentelemetry/instrumentation/hook.mjs', import.meta.url, {
     data: {
       include: [
-${TELEMETRY_HOOK_MODULES.map((name) => `        '${name}',`).join('\n')}
+${modules.map((name) => `        '${name}',`).join('\n')}
       ],
     },
   });
@@ -60,3 +133,7 @@ ${TELEMETRY_HOOK_MODULES.map((name) => `        '${name}',`).join('\n')}
   // No instrumentation package: start without the hook.
 }
 `;
+}
+
+/** The preload's contents without a database driver (fixed set). @since 0.14.0 */
+export const TELEMETRY_PRELOAD_CONTENTS: string = telemetryPreloadContents();

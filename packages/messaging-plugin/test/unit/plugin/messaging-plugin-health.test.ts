@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import type { HealthCheckResult, IPluginContext, IRuntimeServices } from '@setu-ts/common';
 import { MessagingPlugin } from '../../../src/plugin/messaging-plugin.ts';
 import type { IRedisStreamsClient } from '../../../src/interfaces/index.ts';
@@ -102,6 +103,9 @@ function makeContext(runtime?: IRuntimeServices): {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     environment: { validate: () => {} },
@@ -110,7 +114,6 @@ function makeContext(runtime?: IRuntimeServices): {
     decorators: { register: () => {} },
     cli: { register: () => {} },
     runtime: runtime ?? makeRuntime(),
-    options: {},
     app: null as unknown as IPluginContext['app'],
   };
   return { ctx, indicators };
@@ -266,11 +269,11 @@ describe('MessagingPlugin health indicator four arms (M70c)', () => {
         subscribeWithHeaders: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
         requestWithHeaders: () => Promise.resolve(null as never),
         isReady: () => true,
-        reachability: () => {
+        reachability: () => Promise.resolve(undefined),
+        isHealthy: () => {
           calls.count++;
           return Promise.resolve(true);
         },
-        isHealthy: () => Promise.resolve(true),
       };
       const { ctx, indicators } = makeContext(manual.runtime);
       await MessagingPlugin({ broker: 'custom', instance }).register(ctx);

@@ -27,6 +27,7 @@ import {
   deriveNames,
   escapeName,
   IDENTIFIER_NAME_RULE,
+  asciiNameHint,
   isIdentifierSafe,
   overlongComponent,
 } from '../utils/names.ts';
@@ -47,7 +48,7 @@ import {
   planBunWorkspaceLinker,
 } from '../workspace/library.ts';
 import {
-  manifestProblemDetail,
+  reportUnusableWorkspace,
   readWorkspaceManifest,
   WORKSPACE_MANIFEST,
 } from '../workspace/manifest.ts';
@@ -137,7 +138,9 @@ export async function runLibraryCommand(
   if (!isIdentifierSafe(names)) {
     // Quoting the name back as typed, so through `escapeName`: a control
     // character here would forge a standalone line in the rendered message.
-    deps.error(`Invalid name "${escapeName(rawName)}": ${IDENTIFIER_NAME_RULE}`);
+    deps.error(
+      `Invalid name "${escapeName(rawName)}": ${IDENTIFIER_NAME_RULE}${asciiNameHint(rawName, isIdentifierSafe)}`,
+    );
     return EXIT_USAGE;
   }
 
@@ -145,17 +148,20 @@ export async function runLibraryCommand(
   // refused outside one rather than producing a directory nothing can reach.
   const read = await readWorkspaceManifest(deps.fs, deps.dir);
   if (!read.ok) {
-    deps.error(
-      `No usable ${WORKSPACE_MANIFEST} in ${escapeName(
-        deps.dir,
-      )}, so this is not a Setu workspace.`,
-    );
-    const detail = manifestProblemDetail(read.problem);
-    if (detail !== undefined) deps.error(detail);
-    deps.error(
-      `A library is resolved by the workspace, so it needs one: create it with ` +
-        `\`${PROGRAM_NAME} new <name> --workspace\`.`,
-    );
+    reportUnusableWorkspace(deps.dir, read.problem, deps.error);
+    // Only an ABSENT manifest is fixed by creating a workspace; for a malformed
+    // one `setu new --workspace` would create a different workspace instead of
+    // repairing this one, so the caller is pointed at the manifest instead.
+    if (read.problem.kind === 'absent')
+      deps.error(
+        `A library is resolved by the workspace, so it needs one: create it with ` +
+          `\`${PROGRAM_NAME} new <name> --workspace\`.`,
+      );
+    else if (read.problem.kind === 'malformed')
+      deps.error(
+        `The manifest exists but this CLI cannot use it: fix ${WORKSPACE_MANIFEST}, then run ` +
+          `this again.`,
+      );
     return EXIT_ERROR;
   }
 
@@ -234,7 +240,7 @@ export async function runLibraryCommand(
   const planned = files.map((file) => ({ ...file, path: joinPath(deps.dir, file.path) }));
 
   if (args.flags['dry-run'] === true) {
-    const code = await reportDryRunPlan(deps, planned);
+    const code = await reportDryRunPlan(deps, planned, deps.dir);
     return code;
   }
 

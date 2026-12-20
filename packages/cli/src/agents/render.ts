@@ -7,6 +7,7 @@ import { STARTER_ARMS } from '../utils/starter-arms.ts';
 import { notInstalledAddables } from './not-installed.ts';
 import { PACKAGE_DATA, TOOLING_PACKAGES } from './package-data.ts';
 import { RULE_BLOCKS, verificationCommands } from './rules.ts';
+import { CORRECTIONS } from './corrections.ts';
 import { BRIEF_BEGIN, BRIEF_END, briefSection } from './brief-file.ts';
 import { isAgentPackageName } from './package-name.ts';
 import { hasControlCharacter } from '../utils/names.ts';
@@ -23,8 +24,13 @@ function checkedSection(section: string): string {
   return section;
 }
 
-function introduction(version: string, modules = 'node_modules'): string {
-  return `${BRIEF_BEGIN}\n\n\`setu agents\` reads manifests and overwrites these markers' contents.\n\n# Setu-TS ${version} — agent brief\n\nDo not guess Setu-TS APIs from other frameworks or Hono.\n\n**Rule 0:** For symbols, options or patterns absent here and in project code, read \`${modules}/@setu-ts/<package>/AGENT_CARD.md\` and that package's \`dist/**/*.d.ts\`. What neither documents does not exist.\n`;
+function introduction(version: string, modules = 'node_modules', withIndex = false): string {
+  // The index sentence belongs to project briefs only: a workspace root has no
+  // Not installed list, and its rendered text is pinned unchanged.
+  const index = withIndex
+    ? ` For packages that are not installed, read https://setu-ts.dev/llms.txt. For \`setu check --json\` findings, see \`${modules}/@setu-ts/cli/skills/setu-check/SKILL.md\`.`
+    : '';
+  return `${BRIEF_BEGIN}\n\n\`setu agents\` reads manifests and overwrites these markers' contents.\n\n# Setu-TS ${version} — agent brief\n\nDo not guess Setu-TS APIs from other frameworks or Hono.\n\n**Rule 0:** For symbols, options or patterns absent here and in project code, read \`${modules}/@setu-ts/<package>/AGENT_CARD.md\` and that package's \`dist/**/*.d.ts\`. What neither documents does not exist.${index}\n`;
 }
 
 /** A member always directs agents to the workspace-wide layout first. */
@@ -53,7 +59,7 @@ function commandGloss(name: string, facts: ProjectFacts): string {
     case 'db:deploy':
       return 'schema migrations; data migrations use setu g migration and src/migrations/run.ts';
     case 'client':
-      return 'generate src/clientsdk/api.ts; boots the app unless --input is supplied';
+      return 'generate src/clientsdk/api.ts. Use --document for a named spec or --input to skip boot';
     case 'client:check':
       return 'read-only client drift gate';
     case 'dev': {
@@ -83,7 +89,7 @@ export function renderBrief(facts: ProjectFacts, member = false): string {
   const modules = member ? '../../node_modules' : 'node_modules';
   const cli = cliInvocation(facts.runtime);
   const profile = workspaceProfile(facts.runtime);
-  const sections = [introduction(facts.version, modules)];
+  const sections = [introduction(facts.version, modules, true)];
   if (member) sections.push(renderMemberPointer());
   sections.push(
     '## Commands\n',
@@ -106,6 +112,15 @@ export function renderBrief(facts: ProjectFacts, member = false): string {
       (rule, index) =>
         `${index + 1}. ${rule.text.replace('{{verify}}', joinCommands(verificationCommands(facts)))}`,
     ),
+  );
+  const corrections = CORRECTIONS.filter((entry) => entry.applies(facts));
+  if (corrections.length > 0) {
+    sections.push(
+      '\n## Corrections\n',
+      ...corrections.map((entry) => `- Wrong: ${entry.wrong}. Right: \`${entry.right}\``),
+    );
+  }
+  sections.push(
     '\n## Project map\n',
     '- `setu.config.ts` — Composition root; creates the app',
     `- \`${facts.runtime === 'cloudflare-workers' ? 'src/index.ts' : 'main.ts'}\` — Runtime entry`,

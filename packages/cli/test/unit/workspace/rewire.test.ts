@@ -3,7 +3,7 @@ import { createFakeFs, type FakeFs } from '../../fixtures/fake-fs.ts';
 import { runCli } from '../../../src/cli.ts';
 import { readWorkspaceManifest } from '../../../src/workspace/manifest.ts';
 import { planTransportChange } from '../../../src/workspace/rewire.ts';
-import { TRANSPORT_README_MARKERS } from '../../../src/workspace/root-files.ts';
+import { TELEMETRY_PRELOAD_CONTENTS } from '../../../src/templates/telemetry-preload.ts';
 
 const ROOT = '/w/ws';
 
@@ -85,7 +85,7 @@ describe('setu workspace broker', () => {
         'apps/orders/setu.config.ts',
         ws.read('apps/orders/setu.config.ts').replace(/runtimeOptions\(\)/g, '{}'),
       );
-      const before = ws.fs.writes.length;
+      const before = ws.fs.projectWrites.length;
       const result = await ws.run(['workspace', 'broker', 'nats']);
       expect(result.code).toBe(1);
       expect(result.err).toContain(
@@ -93,7 +93,7 @@ describe('setu workspace broker', () => {
           ? 'runtime: runtimeOptions(),'
           : 'RuntimePlugin({ ...runtimeOptions(), <its existing options> }),',
       );
-      expect(ws.fs.writes).toHaveLength(before);
+      expect(ws.fs.projectWrites).toHaveLength(before);
     },
   );
   it('rewrites every CLI-owned file and merges the clients the broker needs', async () => {
@@ -147,18 +147,20 @@ describe('setu workspace broker', () => {
     const result = await ws.run(['workspace', 'broker', 'redis']);
     expect(result.code).toBe(0);
     expect(ws.read('README.md')).toBe('# My own README\n');
-    expect(result.out).toContain(`README.md has no ${TRANSPORT_README_MARKERS.start} section`);
+    expect(result.out).toContain(
+      'README.md has no `<!-- setu:transport -->` … `<!-- /setu:transport -->` markers around a transport section, so it was left as it is.',
+    );
     expect(result.out).toContain('share the **redis** broker');
   });
 
   // A no-op on each field the change compares.
   it('changes nothing when the broker, endpoint and client are already recorded', async () => {
     const ws = await workspace({ broker: 'redis' });
-    const before = ws.fs.writes.length;
+    const before = ws.fs.projectWrites.length;
     const result = await ws.run(['workspace', 'broker', 'redis']);
     expect(result.code).toBe(0);
     expect(result.out).toContain('already uses the redis broker; nothing changed');
-    expect(ws.fs.writes.length).toBe(before);
+    expect(ws.fs.projectWrites.length).toBe(before);
     // A different endpoint or client IS a change.
     expect(
       (await ws.run(['workspace', 'broker', 'redis', '--broker-url', 'redis://shared:6379'])).code,
@@ -232,12 +234,27 @@ describe('setu workspace broker', () => {
 
   it('prints the plan and writes nothing under --dry-run', async () => {
     const ws = await workspace();
-    const before = ws.fs.writes.length;
+    const before = ws.fs.projectWrites.length;
     const result = await ws.run(['workspace', 'broker', 'redis', '--dry-run']);
     expect(result.code).toBe(0);
-    expect(result.out).toContain(`would write ${ROOT}/apps/orders/src/transport/index.ts`);
-    expect(result.out).toContain(`would write ${ROOT}/setu.workspace.json`);
-    expect(ws.fs.writes.length).toBe(before);
+    expect(result.out).toContain(`would update ${ROOT}/apps/orders/src/transport/index.ts`);
+    expect(result.out).toContain(`would update ${ROOT}/setu.workspace.json`);
+    expect(ws.fs.projectWrites.length).toBe(before);
+  });
+
+  // The classifier decides every dry-run line from the bytes the real run
+  // writes, so a byte-identical file is `unchanged`, never a promised update.
+  // A change to the same broker exits earlier with "nothing changed"; the
+  // byte-identical plan is covered by `ports --reallocate` in
+  // workspace-command.test.ts.
+  it('classifies each planned file from the bytes the real run writes', async () => {
+    const ws = await workspace({ broker: 'redis' });
+    const result = await ws.run(['workspace', 'broker', 'nats', '--dry-run']);
+    expect(result.code).toBe(0);
+    expect(result.out).toContain(`would update ${ROOT}/apps/orders/src/transport/index.ts`);
+    expect(result.out).toContain(`would update ${ROOT}/setu.workspace.json`);
+    // Container files the transport does not touch are reported as the no-ops they are.
+    expect(result.out).toContain(`unchanged ${ROOT}/docker/Dockerfile`);
   });
 
   for (const [label, args, expected] of [
@@ -295,9 +312,13 @@ describe('setu workspace rpc', () => {
     });
     expect((await ws.run(['workspace', 'rpc', 'orders', 'grpc'])).code).toBe(0);
     expect(ws.read('apps/orders/src/transport/index.ts')).toContain(
-      "GrpcPlugin({ basePath: '/grpc' })",
+      'GrpcPlugin({ ...options.grpc })',
     );
-    expect(ws.read('apps/billing/src/transport/index.ts')).not.toContain('GrpcPlugin');
+    // billing neither serves nor calls gRPC: no plugin import, and no rendered
+    // call — the module mentions `GrpcPlugin` only in the refusal JSDoc.
+    const billingModule = ws.read('apps/billing/src/transport/index.ts');
+    expect(billingModule).not.toContain("from '@setu-ts/grpc-plugin'");
+    expect(billingModule).not.toContain('GrpcPlugin(');
     expect(JSON.parse(ws.read('apps/orders/deno.json'))).toMatchObject({
       imports: {
         '@setu-ts/grpc-plugin': expect.any(String),
@@ -326,7 +347,15 @@ describe('setu workspace rpc', () => {
     ]);
     expect(orders.code, orders.err).toBe(0);
     expect(ws.read('apps/orders/src/transport/index.ts')).toContain(
-      "return [GrpcPlugin({ serve: false, clients: { billing: { basePath: '/grpc' } } })];",
+      [
+        '  return [',
+        '    GrpcPlugin({',
+        '      ...options.grpc,',
+        '      serve: false,',
+        '      clients: { billing: {}, ...options.grpc?.clients },',
+        '    }),',
+        '  ];',
+      ].join('\n'),
     );
     expect(JSON.parse(ws.read('apps/orders/deno.json'))).toMatchObject({
       imports: {
@@ -343,8 +372,9 @@ describe('setu workspace rpc', () => {
     expect((await ws.run(['workspace', 'rpc', 'billing', 'http'])).code).toBe(0);
     expect(ws.read('apps/orders/src/transport/index.ts')).toContain('  return [];');
     expect((await ws.run(['workspace', 'rpc', 'billing', 'grpc'])).code).toBe(0);
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain('      serve: false,');
     expect(ws.read('apps/orders/src/transport/index.ts')).toContain(
-      "GrpcPlugin({ serve: false, clients: { billing: { basePath: '/grpc' } } })",
+      '      clients: { billing: {}, ...options.grpc?.clients },',
     );
   });
 
@@ -369,7 +399,9 @@ describe('setu workspace rpc', () => {
     expect(refused.err).toContain('apps/orders/src/clients/billing.client.ts');
     expect(refused.err).toContain('once billing stops serving gRPC');
     // Nothing was written: orders still registers the client.
-    expect(ws.read('apps/orders/src/transport/index.ts')).toContain('GrpcPlugin({ serve: false');
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain(
+      '      clients: { billing: {}, ...options.grpc?.clients },',
+    );
 
     const forced = await ws.run(['workspace', 'rpc', 'billing', 'http', '--force']);
     expect(forced.code, forced.err).toBe(0);
@@ -409,6 +441,92 @@ describe('setu workspace rpc', () => {
     const changed = await ws.run(['workspace', 'rpc', 'billing', 'http']);
     expect(changed.code, changed.err).toBe(0);
     expect(ws.read('apps/orders/src/transport/index.ts')).toContain('GrpcPlugin(');
+  });
+
+  it('switches a member off gRPC while its config passes grpc options, no --force needed (D15)', async () => {
+    const ws = await workspace({ members: [['orders', 'microservice', 'grpc']] });
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config.replace(
+        '...transportPlugins()',
+        '...transportPlugins({ grpc: { clientInterceptors: [log] } })',
+      ),
+    );
+    const before = ws.fs.projectWrites.length;
+    // The stale options are answered at the member's START now, so the switch
+    // succeeds without --force and re-renders the module with the throwing
+    // branch that names `setu.config.ts`.
+    const changed = await ws.run(['workspace', 'rpc', 'orders', 'http']);
+    expect(changed.code, changed.err).toBe(0);
+    expect(ws.fs.projectWrites.length).toBeGreaterThan(before);
+    const module = ws.read('apps/orders/src/transport/index.ts');
+    expect(module).not.toContain('GrpcPlugin(');
+    expect(module).toContain('if (options.grpc !== undefined)');
+    expect(module).toContain('Remove the `grpc` option from transportPlugins() in setu.config.ts');
+    expect(module).toContain('does not use gRPC');
+  });
+
+  it('switches a caller off its last gRPC target while its config passes grpc options (D15)', async () => {
+    const ws = await workspace({ members: [['billing', 'microservice', 'grpc']] });
+    const added = await ws.run([
+      'g',
+      'app',
+      'orders',
+      '--template',
+      'microservice',
+      '--depends-on',
+      'billing',
+    ]);
+    expect(added.code, added.err).toBe(0);
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config.replace(
+        '...transportPlugins()',
+        '...transportPlugins({ grpc: { clients: { billing: { interceptors: [log] } } } })',
+      ),
+    );
+    const changed = await ws.run(['workspace', 'rpc', 'billing', 'http']);
+    expect(changed.code, changed.err).toBe(0);
+    // The caller's module renders to no plugin at all, still taking the config
+    // parameter — whose `grpc` option now throws at start.
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain('  return [];');
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain(
+      'if (options.grpc !== undefined)',
+    );
+  });
+
+  it('does not refuse a caller that still serves gRPC when its config passes grpc options (M139b review)', async () => {
+    const ws = await workspace({ members: [['billing', 'microservice', 'grpc']] });
+    const added = await ws.run([
+      'g',
+      'app',
+      'orders',
+      '--template',
+      'microservice',
+      '--depends-on',
+      'billing',
+      '--rpc',
+      'grpc',
+    ]);
+    expect(added.code, added.err).toBe(0);
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config.replace(
+        '...transportPlugins()',
+        '...transportPlugins({ grpc: { clients: { billing: { interceptors: [log] } } } })',
+      ),
+    );
+    // orders keeps serving gRPC: its module keeps the `GrpcPlugin` call and
+    // the parameter, so the config's options still reach the plugin it renders.
+    const changed = await ws.run(['workspace', 'rpc', 'billing', 'http']);
+    expect(changed.code, changed.err).toBe(0);
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain('GrpcPlugin(');
+    expect(ws.read('apps/orders/src/transport/index.ts')).toContain(
+      'options: TransportOptions = {}',
+    );
   });
 
   it('changes nothing when the member already has the style', async () => {
@@ -482,10 +600,12 @@ describe('setu workspace rpc', () => {
     expect(switched.out).not.toContain('start its queue option with processors');
   });
 
-  it('exempts the gRPC mount from form CSRF on a full-stack member', async () => {
+  it('exempts the served gRPC packages from form CSRF on a full-stack member', async () => {
     const ws = await workspace({ members: [['web', 'full-stack']] });
     expect((await ws.run(['workspace', 'rpc', 'web', 'grpc'])).code).toBe(0);
-    expect(ws.read('apps/web/src/transport/index.ts')).toContain("new RegExp('^/grpc(?:/|$)')");
+    const csrf = ws.read('apps/web/src/transport/index.ts');
+    expect(csrf).toContain("new RegExp('^/web\\\\.v1\\\\.[A-Za-z_]\\\\w*/[A-Za-z_]\\\\w*$')");
+    expect(csrf).not.toContain("new RegExp('^/grpc(?:/|$)')");
   });
 
   for (const [label, args, expected] of [
@@ -523,7 +643,7 @@ describe('refusing a member that does not read the module', () => {
         'apps/svc/setu.config.ts',
         config.replace('messagingOptions(config)', '{}').replace('messagingOptions()', ''),
       );
-      const before = ws.fs.writes.length;
+      const before = ws.fs.projectWrites.length;
       const result = await ws.run(['workspace', 'broker', 'redis']);
       expect(result.code).toBe(1);
       expect(result.err).toContain(
@@ -531,7 +651,7 @@ describe('refusing a member that does not read the module', () => {
       );
       expect(result.err).toContain(line);
       expect(result.err).toContain('Nothing was written.');
-      expect(ws.fs.writes.length).toBe(before);
+      expect(ws.fs.projectWrites.length).toBe(before);
       expect(JSON.parse(ws.read('setu.workspace.json')).broker).toBe('memory');
     });
   }
@@ -550,11 +670,11 @@ describe('refusing a member that does not read the module', () => {
     // that past the template literal, and an automatic edit must not rely on it.
     const config = ws.read('apps/orders/setu.config.ts');
     await ws.write('apps/orders/setu.config.ts', `${config}\nconst label = \`orders\`;\n`);
-    const before = ws.fs.writes.length;
+    const before = ws.fs.projectWrites.length;
     const result = await ws.run(['workspace', 'broker', 'redis']);
     expect(result.code).toBe(1);
     expect(result.err).toContain('Nothing was written.');
-    expect(ws.fs.writes.length).toBe(before);
+    expect(ws.fs.projectWrites.length).toBe(before);
   });
 
   it('refuses a member manifest that is not plain JSON, writing nothing', async () => {
@@ -777,10 +897,10 @@ describe('every entry point renders the same module', () => {
   ]) {
     it(`refuses setu add grpc ${extra.join(' ')} in a member, writing nothing`, async () => {
       const ws = await workspace();
-      const before = ws.fs.writes.length;
+      const before = ws.fs.projectWrites.length;
       const result = await ws.run(['add', 'grpc', ...extra], `${ROOT}/apps/orders`);
       expect(result.code).toBe(2);
-      expect(ws.fs.writes.length).toBe(before);
+      expect(ws.fs.projectWrites.length).toBe(before);
       expect(JSON.parse(ws.read('setu.workspace.json')).members[0].rpc).toBeUndefined();
     });
   }
@@ -818,6 +938,66 @@ describe('every entry point renders the same module', () => {
     expect(plan.ok && plan.files.map((file) => file.path)).toContain(
       'apps/orders/src/transport/index.ts',
     );
+  });
+
+  // V13-121: the preload is createOnly, never managed — the managed map must
+  // leave it as it is, or an existing file would be overwritten.
+  it('leaves a member preload createOnly, not managed', async () => {
+    const ws = await workspace({ runtime: 'node' });
+    const read = await readWorkspaceManifest(ws.fs, ROOT);
+    if (!read.ok) throw new Error('expected a manifest');
+    const plan = await planTransportChange(ws.fs, ROOT, read.manifest, {
+      kind: 'broker',
+      broker: 'nats',
+    });
+    expect(plan.ok).toBe(true);
+    if (!plan.ok) return;
+    const preload = plan.files.find((file) => file.path === 'apps/orders/instrumentation.mjs');
+    expect(preload).toBeDefined();
+    expect(preload?.createOnly).toBe(true);
+    expect(preload?.managed).toBeUndefined();
+  });
+
+  // An existing preload with different contents is left byte for byte.
+  it('leaves an existing preload byte for byte', async () => {
+    const ws = await workspace({ runtime: 'node' });
+    await ws.write('apps/orders/instrumentation.mjs', '// mine\n');
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    expect(result.code).toBe(0);
+    expect(ws.read('apps/orders/instrumentation.mjs')).toBe('// mine\n');
+    expect(result.out).not.toContain('the Dockerfile starts Node with it');
+  });
+
+  // The one line appears when the preload is created — the switch can regenerate it.
+  it('prints the one line when the preload is created', async () => {
+    const ws = await workspace({ runtime: 'node' });
+    await ws.fs.rm(`${ROOT}/apps/orders/instrumentation.mjs`);
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    expect(result.code, result.err).toBe(0);
+    expect(ws.read('apps/orders/instrumentation.mjs')).toBe(TELEMETRY_PRELOAD_CONTENTS);
+    expect(result.out).toContain(
+      'Wrote apps/orders/instrumentation.mjs: the Dockerfile starts Node with it.',
+    );
+  });
+
+  // A dry run lists the absent preload under "would create".
+  it('lists the preload under "would create" on a dry run', async () => {
+    const ws = await workspace({ runtime: 'node' });
+    await ws.fs.rm(`${ROOT}/apps/orders/instrumentation.mjs`);
+    const result = await ws.run(['workspace', 'broker', 'nats', '--dry-run']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.out).toContain('would create');
+    expect(result.out).toContain('apps/orders/instrumentation.mjs');
+    // Listed, not written.
+    expect(ws.fs.has(`${ROOT}/apps/orders/instrumentation.mjs`)).toBe(false);
+  });
+
+  // An RPC switch never writes the preload, so an existing one is untouched.
+  it('leaves an existing preload byte for byte through an RPC switch', async () => {
+    const ws = await workspace({ runtime: 'node' });
+    await ws.write('apps/orders/instrumentation.mjs', '// mine\n');
+    expect((await ws.run(['workspace', 'rpc', 'orders', 'grpc'])).code).toBe(0);
+    expect(ws.read('apps/orders/instrumentation.mjs')).toBe('// mine\n');
   });
 });
 
@@ -885,4 +1065,1186 @@ describe('a workspace made by 0.11.0', () => {
     expect(switched.code, switched.err).toBe(0);
     expect(ws.read('apps/orders/src/transport/index.ts')).toContain("broker: 'nats'");
   });
+});
+
+it.each([
+  ['broker', ['workspace', 'broker', 'redis', '--dry-run']],
+  ['rpc', ['workspace', 'rpc', 'orders', 'grpc', '--dry-run']],
+] as const)('prints unknown deploy warnings once for workspace %s', async (_name, args) => {
+  const ws = await workspace();
+  const manifest = JSON.parse(ws.read('setu.workspace.json')) as {
+    members: { deploy?: Record<string, unknown> }[];
+  };
+  manifest.members[0]!.deploy = { replias: 3 };
+  await ws.write('setu.workspace.json', JSON.stringify(manifest));
+  const result = await ws.run(args);
+  expect(result.code, result.err).toBe(0);
+  const warning = 'warning: member "orders" has unknown deploy key "replias"';
+  expect(result.err.split(warning)).toHaveLength(2);
+});
+
+// §3.14: `workspace broker nats` warns about topics the NATS stream will
+// refuse. A warning, never a refusal: a text scan cannot type its receiver.
+describe('the NATS warning (§3.14)', () => {
+  it('warns about a literal topic outside app. in a messaging file, and the switch goes ahead', async () => {
+    const ws = await workspace();
+    await ws.write(
+      'apps/orders/src/topics.ts',
+      "import { MessagingPlugin } from '@setu-ts/messaging-plugin';\n" +
+        'export function publishOrders(broker: { publish(topic: string): Promise<unknown> }) {\n' +
+        "  return broker.publish('orders.created');\n" +
+        '}\n',
+    );
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).toContain(
+      'warning: apps/orders/src/topics.ts:3 publishes "orders.created", which the NATS stream (subjects app.>) refuses; rename it under app.',
+    );
+    // The switch goes ahead past the warning.
+    expect(JSON.parse(ws.read('setu.workspace.json')).broker).toBe('nats');
+  });
+
+  it('does not warn about a literal topic inside app.', async () => {
+    const ws = await workspace();
+    await ws.write(
+      'apps/orders/src/topics.ts',
+      "import { MessagingPlugin } from '@setu-ts/messaging-plugin';\n" +
+        'export function publishOrders(broker: { publish(topic: string): Promise<unknown> }) {\n' +
+        "  return broker.publish('app.orders.created');\n" +
+        '}\n',
+    );
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).not.toContain('publishes');
+  });
+
+  it('does not scan a file that imports neither the plugin nor CAPABILITIES.MESSAGING', async () => {
+    const ws = await workspace();
+    await ws.write(
+      'apps/orders/src/topics.ts',
+      "import type { IEventBus } from '@setu-ts/common';\n" +
+        'export function subscribe(events: IEventBus) {\n' +
+        "  events.subscribe('orders.created', () => {});\n" +
+        '}\n',
+    );
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    expect(result.code, result.err).toBe(0);
+    // No diagnostic for this file and topic, whatever its verb would be.
+    expect(result.err).not.toContain('src/topics.ts');
+    expect(result.err).not.toContain('orders.created');
+  });
+
+  it('does not read a topic held in a constant or built at run time', async () => {
+    const ws = await workspace();
+    await ws.write(
+      'apps/orders/src/topics.ts',
+      "import { MessagingPlugin } from '@setu-ts/messaging-plugin';\n" +
+        "const TOPIC = 'orders.created';\n" +
+        'export function publishOrders(\n' +
+        '  broker: { publish(topic: string): Promise<unknown> },\n' +
+        '  topic: string,\n' +
+        ') {\n' +
+        '  void broker.publish(TOPIC);\n' +
+        '  return broker.publish(topic);\n' +
+        '}\n',
+    );
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).not.toContain('publishes');
+    expect(result.err).not.toContain('orders.created');
+  });
+
+  it('reads a template literal without substitutions, and skips one with them', async () => {
+    const ws = await workspace();
+    await ws.write(
+      'apps/orders/src/topics.ts',
+      "import { MessagingPlugin } from '@setu-ts/messaging-plugin';\n" +
+        'export function publishOrders(\n' +
+        '  broker: { publish(topic: string): Promise<unknown> },\n' +
+        '  id: string,\n' +
+        ') {\n' +
+        '  void broker.publish(`orders.static`);\n' +
+        '  return broker.publish(`orders.${id}`);\n' +
+        '}\n',
+    );
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).toContain('publishes "orders.static"');
+    expect(result.err).not.toContain('orders.${id}');
+  });
+
+  it('does not scan a topic in a comment', async () => {
+    const ws = await workspace();
+    await ws.write(
+      'apps/orders/src/topics.ts',
+      "import { MessagingPlugin } from '@setu-ts/messaging-plugin';\n" +
+        "// broker.publish('orders.created') — the old topic, commented out\n" +
+        'export function publishOrders() {\n' +
+        '  return;\n' +
+        '}\n',
+    );
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).not.toContain('publishes');
+  });
+
+  it('scans a file that references CAPABILITIES.MESSAGING', async () => {
+    const ws = await workspace();
+    await ws.write(
+      'apps/orders/src/topics.ts',
+      "import { CAPABILITIES } from '@setu-ts/common';\n" +
+        'export const capability = CAPABILITIES.MESSAGING;\n' +
+        'export function publishOrders(broker: { publish(topic: string): Promise<unknown> }) {\n' +
+        "  return broker.publish('orders.created');\n" +
+        '}\n',
+    );
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).toContain(
+      'warning: apps/orders/src/topics.ts:4 publishes "orders.created", which the NATS stream (subjects app.>) refuses; rename it under app.',
+    );
+  });
+
+  it.each([
+    ['publish', 'publishes'],
+    ['request', 'requests'],
+    ['respond', 'responds on'],
+    ['subscribe', 'subscribes to'],
+  ] as const)('names the .%s call with "%s"', async (method, verb) => {
+    const ws = await workspace();
+    await ws.write(
+      'apps/orders/src/topics.ts',
+      "import { MessagingPlugin } from '@setu-ts/messaging-plugin';\n" +
+        `export function calls(broker: { ${method}(topic: string): Promise<unknown> }) {\n` +
+        `  return broker.${method}('orders.created');\n` +
+        '}\n',
+    );
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).toContain(
+      `apps/orders/src/topics.ts:3 ${verb} "orders.created", which the NATS stream`,
+    );
+  });
+
+  it('reads the topic: property of a defineIntegrationEvent options object', async () => {
+    const ws = await workspace();
+    await ws.write(
+      'apps/orders/src/topics.ts',
+      "import { defineIntegrationEvent } from '@setu-ts/messaging-plugin';\n" +
+        'export const orderPlaced = defineIntegrationEvent<{ orderId: string }>({\n' +
+        "  type: 'orders.placed',\n" +
+        '  version: 1,\n' +
+        "  topic: 'orders.created',\n" +
+        '  parse: (value) => value as { orderId: string },\n' +
+        '});\n',
+    );
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).toContain(
+      'warning: apps/orders/src/topics.ts:5 declares for "orders.created", which the NATS stream (subjects app.>) refuses; rename it under app.',
+    );
+  });
+
+  it('does not warn about a literal topic outside app. when the target is not NATS', async () => {
+    const ws = await workspace();
+    await ws.write(
+      'apps/orders/src/topics.ts',
+      "import { MessagingPlugin } from '@setu-ts/messaging-plugin';\n" +
+        'export function publishOrders(broker: { publish(topic: string): Promise<unknown> }) {\n' +
+        "  return broker.publish('orders.created');\n" +
+        '}\n',
+    );
+    const result = await ws.run(['workspace', 'broker', 'redis']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).not.toContain('publishes');
+  });
+
+  it('prints the NATS note after every switch to NATS, once', async () => {
+    const ws = await workspace({
+      members: [
+        ['orders', 'microservice'],
+        ['billing', 'microservice'],
+      ],
+    });
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    expect(result.code, result.err).toBe(0);
+    const note = result.out.split('Every topic published through NATS must start with `app.`');
+    expect(note.length - 1).toBe(1);
+  });
+
+  it('does not print the NATS note on a switch to another broker', async () => {
+    const ws = await workspace();
+    const result = await ws.run(['workspace', 'broker', 'redis']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.out).not.toContain('Every topic published through NATS must start with `app.`');
+  });
+});
+
+// §3.6: a member whose gRPC targets need a discovery nothing registers is told
+// the lines to add — and after they are added, the switch goes ahead.
+describe('a gRPC caller member — the discovery it needs', () => {
+  async function callerWithDiscovery(importLines: string, discoveryCall: string) {
+    const ws = await workspace({ members: [['billing', 'microservice']] });
+    const added = await ws.run([
+      'g',
+      'app',
+      'orders',
+      '--template',
+      'rest',
+      '--depends-on',
+      'billing',
+    ]);
+    expect(added.code, added.err).toBe(0);
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config
+        .replace(
+          "import { OpenApiPlugin } from '@setu-ts/openapi-plugin';",
+          `import { OpenApiPlugin } from '@setu-ts/openapi-plugin';\n${importLines}\nimport { discoveryOptions } from './src/discovery/services.ts';`,
+        )
+        .replace(
+          '      ...transportPlugins(),',
+          `      ${discoveryCall}\n      ...transportPlugins(),`,
+        ),
+    );
+    return ws;
+  }
+
+  it('gives a generated rest member the discovery wiring, the import and the package', async () => {
+    const ws = await workspace({ members: [['billing', 'microservice', 'grpc']] });
+    const added = await ws.run([
+      'g',
+      'app',
+      'orders',
+      '--template',
+      'rest',
+      '--depends-on',
+      'billing',
+    ]);
+    expect(added.code, added.err).toBe(0);
+    const config = ws.read('apps/orders/setu.config.ts');
+    expect(config).toContain(
+      "import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';",
+    );
+    expect(config).toContain("import { discoveryOptions } from './src/discovery/services.ts';");
+    expect(config).toContain('ServiceDiscoveryPlugin(discoveryOptions()),');
+    expect(JSON.parse(ws.read('apps/orders/deno.json')).imports).toMatchObject({
+      '@setu-ts/service-discovery-plugin': expect.any(String),
+    });
+  });
+
+  it('refuses a rest member whose config does not register the discovery, naming the lines to add', async () => {
+    const ws = await workspace({ members: [['billing', 'microservice']] });
+    const added = await ws.run([
+      'g',
+      'app',
+      'orders',
+      '--template',
+      'rest',
+      '--depends-on',
+      'billing',
+    ]);
+    expect(added.code, added.err).toBe(0);
+    expect(ws.read('apps/orders/setu.config.ts')).not.toContain('ServiceDiscoveryPlugin');
+    const before = ws.fs.projectWrites.length;
+    const refused = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain('apps/orders/setu.config.ts');
+    expect(refused.err).toContain('does not register the discovery');
+    expect(refused.err).toContain(
+      "import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';",
+    );
+    expect(refused.err).toContain(
+      "import { discoveryOptions } from './src/discovery/services.ts';",
+    );
+    expect(refused.err).toContain('ServiceDiscoveryPlugin(discoveryOptions()),');
+    expect(refused.err).toContain('Nothing was written.');
+    // Nothing at all is written, and billing stays http.
+    expect(ws.fs.projectWrites).toHaveLength(before);
+    expect(
+      JSON.parse(ws.read('setu.workspace.json')).members.find(
+        (m: { name: string }) => m.name === 'billing',
+      ).rpc,
+    ).toBeUndefined();
+  });
+
+  // The same signal, for a harmless reason: a rest member with no gRPC targets
+  // has nothing to register, and the switch is not held up over it.
+  it('does not refuse a member with no gRPC targets', async () => {
+    const ws = await workspace({ members: [['orders', 'rest']] });
+    const before = ws.fs.projectWrites.length;
+    const result = await ws.run(['workspace', 'broker', 'redis']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).not.toContain('does not register the discovery');
+    expect(ws.fs.projectWrites.length).toBeGreaterThan(before);
+  });
+
+  it('lets the same rest member through once it hand-wires the discovery', async () => {
+    const ws = await workspace({ members: [['billing', 'microservice']] });
+    const added = await ws.run([
+      'g',
+      'app',
+      'orders',
+      '--template',
+      'rest',
+      '--depends-on',
+      'billing',
+    ]);
+    expect(added.code, added.err).toBe(0);
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config
+        .replace(
+          "import { OpenApiPlugin } from '@setu-ts/openapi-plugin';",
+          "import { OpenApiPlugin } from '@setu-ts/openapi-plugin';\nimport { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';\nimport { discoveryOptions } from './src/discovery/services.ts';",
+        )
+        .replace(
+          '      ...transportPlugins(),',
+          '      ServiceDiscoveryPlugin(discoveryOptions()),\n      ...transportPlugins(),',
+        ),
+    );
+    const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+    expect(result.code, result.err).toBe(0);
+    expect(
+      JSON.parse(ws.read('setu.workspace.json')).members.find(
+        (m: { name: string }) => m.name === 'billing',
+      ).rpc,
+    ).toBe('grpc');
+    // The class-2 merge gives the caller the discovery package its config imports.
+    expect(JSON.parse(ws.read('apps/orders/deno.json')).imports).toMatchObject({
+      '@setu-ts/service-discovery-plugin': expect.any(String),
+    });
+  });
+
+  it('accepts an aliased ServiceDiscoveryPlugin registration', async () => {
+    const ws = await workspace({ members: [['billing', 'microservice']] });
+    const added = await ws.run([
+      'g',
+      'app',
+      'orders',
+      '--template',
+      'rest',
+      '--depends-on',
+      'billing',
+    ]);
+    expect(added.code, added.err).toBe(0);
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config
+        .replace(
+          "import { OpenApiPlugin } from '@setu-ts/openapi-plugin';",
+          "import { OpenApiPlugin } from '@setu-ts/openapi-plugin';\nimport { ServiceDiscoveryPlugin as Discovery } from '@setu-ts/service-discovery-plugin';\nimport { discoveryOptions } from './src/discovery/services.ts';",
+        )
+        .replace(
+          '      ...transportPlugins(),',
+          '      Discovery(discoveryOptions()),\n      ...transportPlugins(),',
+        ),
+    );
+    const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).not.toContain('does not register the discovery');
+  });
+
+  it.each([
+    [
+      'a plain registration after another package import',
+      "import { DiscoveryUnavailableError } from '@setu-ts/service-discovery-plugin';\nimport { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';",
+      'ServiceDiscoveryPlugin(discoveryOptions()),',
+    ],
+    [
+      'a dollar-prefixed alias',
+      "import { ServiceDiscoveryPlugin as $Discovery } from '@setu-ts/service-discovery-plugin';",
+      '$Discovery(discoveryOptions()),',
+    ],
+    [
+      'a namespace import',
+      "import * as sd from '@setu-ts/service-discovery-plugin';",
+      'sd.ServiceDiscoveryPlugin(discoveryOptions()),',
+    ],
+    [
+      'a plain named import',
+      "import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';",
+      'ServiceDiscoveryPlugin(discoveryOptions()),',
+    ],
+  ] as const)('accepts discovery registered through %s', async (_label, importLine, call) => {
+    const ws = await callerWithDiscovery(importLine, call);
+    const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).not.toContain('does not register the discovery');
+  });
+
+  it.each([
+    [
+      'only createDefaultDiscoveryHttp is called',
+      "import { ServiceDiscoveryPlugin, createDefaultDiscoveryHttp } from '@setu-ts/service-discovery-plugin';",
+      'SomePlugin({ http: createDefaultDiscoveryHttp() }),',
+      false,
+    ],
+    [
+      'only a StaticProvider is constructed',
+      "import { StaticProvider } from '@setu-ts/service-discovery-plugin';",
+      'SomePlugin({ p: new StaticProvider(x) }),',
+      true,
+    ],
+    [
+      'only a DiscoveryUnavailableError is constructed',
+      "import { DiscoveryUnavailableError } from '@setu-ts/service-discovery-plugin';",
+      'SomePlugin({ error: new DiscoveryUnavailableError() }),',
+      true,
+    ],
+    [
+      'the same symbol comes from another package',
+      "import { ServiceDiscoveryPlugin } from '@setu-ts/common';",
+      'ServiceDiscoveryPlugin(discoveryOptions()),',
+      // The name is already bound, so a second import would not compile: the refusal says
+      // to import it from the plugin package in its place (asserted below).
+      false,
+    ],
+    [
+      'a same-named local function is called without the package import',
+      '',
+      'ServiceDiscoveryPlugin(discoveryOptions()),',
+      true,
+    ],
+    [
+      'a namespace lookalike is called',
+      "import * as sd from '@setu-ts/service-discovery-plugin';",
+      'sdXServiceDiscoveryPlugin(discoveryOptions()),',
+      // The namespace import is the plugin's import: the suggested call goes through it.
+      false,
+    ],
+    [
+      'the registration appears only in a comment',
+      "import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';",
+      '// ServiceDiscoveryPlugin(discoveryOptions()),',
+      false,
+    ],
+  ] as const)('refuses discovery when %s', async (_label, importLine, call, suggestsImport) => {
+    const ws = await callerWithDiscovery(importLine, call);
+    const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain('does not register the discovery');
+    const importSuggestion =
+      "import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';";
+    expect(result.err.includes(importSuggestion)).toBe(suggestsImport);
+    if (importLine.includes("'@setu-ts/common'")) {
+      expect(result.err).toContain(
+        "ServiceDiscoveryPlugin is already imported from '@setu-ts/common'; import it from '@setu-ts/service-discovery-plugin' in its place",
+      );
+    }
+  });
+
+  it.each([
+    ['an unterminated comment', '\n/* never closed\n', 'an unterminated literal or comment'],
+    [
+      'an import() of a variable',
+      "\nconst name = './x.ts';\nexport const loaded = import(name);\n",
+      'an import() whose argument is not a string',
+    ],
+    // The scanner names the construct it stopped at, and its line.
+    ['a template literal', '\nexport const label = `orders`;\n', /template literal at line \d+/],
+    [
+      'a computed member access',
+      '\nexport const arg = process.argv[2];\n',
+      /computed member access at line \d+/,
+    ],
+  ] as const)(
+    'refuses a discovery config it cannot read (%s) with the reason, not lines',
+    async (_label, tail, reason) => {
+      const ws = await callerWithDiscovery(
+        "import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';",
+        'ServiceDiscoveryPlugin(discoveryOptions()),',
+      );
+      const path = 'apps/orders/setu.config.ts';
+      await ws.write(path, `${ws.read(path)}${tail}`);
+      const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+      expect(result.code).toBe(1);
+      expect(result.err).toContain(
+        'apps/orders/setu.config.ts cannot be read to check its transport and discovery wiring (',
+      );
+      if (typeof reason === 'string') expect(result.err).toContain(`(${reason})`);
+      else expect(result.err).toMatch(reason);
+      expect(result.err).toContain(
+        'Make sure it registers discovery exactly once, through `ServiceDiscoveryPlugin(…)` (with `discoveryOptions()` or a provider of its own)',
+      );
+      // It no longer promises that a re-run will pass, and offers no line that would register
+      // the plugin a second time.
+      expect(result.err).not.toContain('then run this again');
+      expect(result.err).not.toContain('  ServiceDiscoveryPlugin(discoveryOptions()),');
+    },
+  );
+
+  it.each([
+    ['LF', '\n', 'line 3'],
+    ['CR only', '\r', 'line 3'],
+    ['a U+2028 line separator', '\u2028', 'line 3'],
+  ] as const)(
+    'reports the exact line of the construct with %s line endings',
+    async (_label, eol, line) => {
+      const ws = await callerWithDiscovery(
+        "import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';",
+        'ServiceDiscoveryPlugin(discoveryOptions()),',
+      );
+      const path = 'apps/orders/setu.config.ts';
+      // The construct sits on the third line, after two comment lines, whatever terminates them.
+      await ws.write(
+        path,
+        ['// one', '// two', 'export const arg = process.argv[2];', ws.read(path)].join(eol),
+      );
+      const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+      expect(result.code).toBe(1);
+      // The scanner stops at the first construct it cannot read on line 3 (U+2028 is itself
+      // one); the line, counted over every terminator, is what this pins.
+      expect(result.err).toMatch(new RegExp(`\\([^)]* at ${line}\\)`));
+    },
+  );
+
+  it('accepts the plugin imported by name from a project module that re-exports it', async () => {
+    const ws = await callerWithDiscovery(
+      "import { ServiceDiscoveryPlugin } from './src/plugins/discovery.ts';",
+      'ServiceDiscoveryPlugin(discoveryOptions()),',
+    );
+    await ws.write(
+      'apps/orders/src/plugins/discovery.ts',
+      "export { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';\n",
+    );
+    const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).not.toContain('does not register the discovery');
+  });
+
+  // The discovery check follows the config's import graph (esbuild, as `setu build` reads a member).
+  describe('the config import graph', () => {
+    it('accepts a registration in a project module the config spreads in', async () => {
+      const ws = await callerWithDiscovery(
+        "import { platformPlugins } from './src/platform.ts';",
+        '...platformPlugins,',
+      );
+      await ws.write(
+        'apps/orders/src/platform.ts',
+        "import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';\n" +
+          "import { discoveryOptions } from './discovery/services.ts';\n" +
+          'export const platformPlugins = [ServiceDiscoveryPlugin(discoveryOptions())];\n',
+      );
+      const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+      expect(result.code, result.err).toBe(0);
+      expect(result.err).not.toContain('does not register the discovery');
+    });
+
+    it('accepts a registration reached through a namespace import, two modules deep', async () => {
+      const ws = await callerWithDiscovery(
+        "import * as platform from './src/platform/index.ts';",
+        '...platform.plugins,',
+      );
+      await ws.write(
+        'apps/orders/src/platform/index.ts',
+        "export { platformPlugins as plugins } from './discovery.ts';\n",
+      );
+      await ws.write(
+        'apps/orders/src/platform/discovery.ts',
+        "import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';\n" +
+          "import { discoveryOptions } from '../discovery/services.ts';\n" +
+          'export const platformPlugins = [ServiceDiscoveryPlugin(discoveryOptions())];\n',
+      );
+      const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+      expect(result.code, result.err).toBe(0);
+    });
+
+    it('refuses with no lines to paste when an import cannot be resolved', async () => {
+      const ws = await callerWithDiscovery(
+        "import { platformPlugins } from './src/missing.ts';",
+        '...platformPlugins,',
+      );
+      const before = ws.fs.projectWrites.length;
+      const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+      expect(result.code).toBe(1);
+      expect(result.err).toContain(
+        'apps/orders/setu.config.ts registers no ServiceDiscoveryPlugin that this check can see',
+      );
+      expect(result.err).toContain('./src/missing.ts (imported by');
+      expect(result.err).toContain(
+        'do not add a second one: the app throws at startup on a duplicate plugin',
+      );
+      expect(result.err).not.toContain('ServiceDiscoveryPlugin(discoveryOptions()),');
+      expect(ws.fs.projectWrites).toHaveLength(before);
+    });
+
+    it('accepts a direct registration even beside an import it cannot resolve', async () => {
+      const ws = await callerWithDiscovery(
+        "import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';\n" +
+          "import { extras } from './src/missing.ts';",
+        'ServiceDiscoveryPlugin(discoveryOptions()),\n      ...extras,',
+      );
+      const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+      expect(result.code, result.err).toBe(0);
+    });
+
+    it('accepts a registration in a module a hand-written scanner gives up on', async () => {
+      const ws = await callerWithDiscovery(
+        "import { platformPlugins } from './src/platform.ts';",
+        '...platformPlugins,',
+      );
+      await ws.write(
+        'apps/orders/src/platform.ts',
+        "import { z } from 'zod';\n" +
+          "import { ServiceDiscoveryPlugin as Discovery } from '@setu-ts/service-discovery-plugin';\n" +
+          "import { discoveryOptions } from './discovery/services.ts';\n" +
+          'const tag = `orders-${z.string().parse("a")}`;\n' +
+          'export const platformPlugins = [Discovery(discoveryOptions()), tag];\n',
+      );
+      const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+      expect(result.code, result.err).toBe(0);
+    });
+
+    it('accepts an aliased re-export called in the config', async () => {
+      const ws = await callerWithDiscovery(
+        "import { Discovery } from './src/platform.ts';",
+        'Discovery(discoveryOptions()),',
+      );
+      await ws.write(
+        'apps/orders/src/platform.ts',
+        "export { ServiceDiscoveryPlugin as Discovery } from '@setu-ts/service-discovery-plugin';\n",
+      );
+      const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+      expect(result.code, result.err).toBe(0);
+    });
+
+    it('does not count a registration only an unused helper holds', async () => {
+      const ws = await callerWithDiscovery(
+        "import { legacy } from './src/legacy.ts';\nvoid legacy;",
+        '',
+      );
+      await ws.write(
+        'apps/orders/src/legacy.ts',
+        "import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';\n" +
+          'export function legacy() { return ServiceDiscoveryPlugin(); }\n',
+      );
+      const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+      expect(result.code).toBe(1);
+      expect(result.err).toContain('does not register the discovery');
+    });
+
+    it('refuses with no lines to paste when a workspace library may hold the registration', async () => {
+      const ws = await callerWithDiscovery(
+        "import { platformPlugins } from './src/platform.ts';",
+        '...platformPlugins,',
+      );
+      await ws.write(
+        'apps/orders/src/platform.ts',
+        "export { platformPlugins } from '@acme/platform';\n",
+      );
+      await ws.write('libs/platform/package.json', '{"name":"@acme/platform"}');
+      const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+      expect(result.code).toBe(1);
+      expect(result.err).toContain('@acme/platform (a package or alias, not read)');
+      expect(result.err).not.toContain('ServiceDiscoveryPlugin(discoveryOptions()),');
+    });
+
+    it('refuses with no lines to paste when an undeclared alias may hold the registration', async () => {
+      const ws = await callerWithDiscovery(
+        "import { platformPlugins } from './src/platform.ts';",
+        '...platformPlugins,',
+      );
+      await ws.write(
+        'apps/orders/src/platform.ts',
+        "export { platformPlugins } from '@app/platform';\n",
+      );
+      const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+      expect(result.code).toBe(1);
+      expect(result.err).toContain('@app/platform (a package or alias, not read)');
+      expect(result.err).toContain('If none of them registers it, register discovery once');
+      expect(result.err).not.toContain('ServiceDiscoveryPlugin(discoveryOptions()),');
+    });
+
+    it('refuses with no lines to paste when an import-map alias for project code may hold it', async () => {
+      const ws = await callerWithDiscovery(
+        "import { platformPlugins } from './src/platform.ts';",
+        '...platformPlugins,',
+      );
+      await ws.write(
+        'apps/orders/src/platform.ts',
+        "export { platformPlugins } from 'app/registry.ts';\n",
+      );
+      const manifest = JSON.parse(ws.read('apps/orders/deno.json')) as {
+        imports?: Record<string, string>;
+      };
+      await ws.write(
+        'apps/orders/deno.json',
+        JSON.stringify({ ...manifest, imports: { ...manifest.imports, 'app/': './src/' } }),
+      );
+      const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+      expect(result.code).toBe(1);
+      expect(result.err).toContain('app/registry.ts (a package or alias, not read)');
+      expect(result.err).not.toContain('ServiceDiscoveryPlugin(discoveryOptions()),');
+    });
+
+    it('never suggests the bare import for a plugin the config imports through npm:', async () => {
+      const ws = await callerWithDiscovery(
+        "import { ServiceDiscoveryPlugin } from 'npm:@setu-ts/service-discovery-plugin@0.13.0';\nvoid ServiceDiscoveryPlugin;",
+        '',
+      );
+      const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+      expect(result.code).toBe(1);
+      // The config reader refuses the `npm:` import itself: no lines to paste.
+      expect(result.err).toContain('cannot be read to check its transport and discovery wiring');
+      expect(result.err).not.toContain('ServiceDiscoveryPlugin(discoveryOptions()),');
+      expect(result.err).not.toContain(
+        "import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';",
+      );
+    });
+
+    it('refuses with no lines to paste when a starter that can register it is imported', async () => {
+      const ws = await callerWithDiscovery(
+        "import { platformPlugins } from './src/platform.ts';",
+        '...platformPlugins,',
+      );
+      await ws.write(
+        'apps/orders/src/platform.ts',
+        "import { buildRestPlugins } from '@setu-ts/rest-starter';\n" +
+          "import { discoveryOptions } from './discovery/services.ts';\n" +
+          'export const platformPlugins = buildRestPlugins({ serviceDiscovery: discoveryOptions() });\n',
+      );
+      const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+      expect(result.code).toBe(1);
+      expect(result.err).toContain(
+        '@setu-ts/rest-starter (a package that can register it, not read)',
+      );
+      expect(result.err).not.toContain('ServiceDiscoveryPlugin(discoveryOptions()),');
+      // The way out: the registration moved where the check can see it.
+      expect(result.err).toContain(
+        "for a starter's `serviceDiscovery` option, drop the option and register ServiceDiscoveryPlugin(discoveryOptions()) in the plugin list",
+      );
+    });
+
+    it('still names the lines to add when no module in the graph registers it', async () => {
+      const ws = await callerWithDiscovery(
+        "import { platformPlugins } from './src/platform.ts';",
+        '...platformPlugins,',
+      );
+      await ws.write('apps/orders/src/platform.ts', 'export const platformPlugins = [];\n');
+      const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+      expect(result.code).toBe(1);
+      expect(result.err).toContain('does not register the discovery');
+      expect(result.err).toContain('ServiceDiscoveryPlugin(discoveryOptions()),');
+    });
+  });
+
+  it('accepts the plugin called through a namespace import of a project module', async () => {
+    const ws = await callerWithDiscovery(
+      "import * as plugins from './src/plugins/discovery.ts';",
+      'plugins.ServiceDiscoveryPlugin(discoveryOptions()),',
+    );
+    await ws.write(
+      'apps/orders/src/plugins/discovery.ts',
+      "export { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';\n",
+    );
+    const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).not.toContain('does not register the discovery');
+  });
+
+  it('names the import to change when discoveryOptions comes from another path', async () => {
+    const ws = await callerWithDiscovery(
+      "import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';",
+      '',
+    );
+    const path = 'apps/orders/setu.config.ts';
+    await ws.write(
+      path,
+      ws
+        .read(path)
+        .replace(
+          "import { discoveryOptions } from './src/discovery/services.ts';",
+          "import { discoveryOptions } from './src/discovery/services.js';",
+        ),
+    );
+    const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain(
+      "discoveryOptions is already imported from './src/discovery/services.js'; import it from './src/discovery/services.ts' in its place",
+    );
+    expect(result.err).not.toContain(
+      "import { discoveryOptions } from './src/discovery/services.ts';",
+    );
+  });
+
+  it('names the type-only import to change rather than suggesting a second import', async () => {
+    const ws = await callerWithDiscovery(
+      "import type { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';",
+      '',
+    );
+    const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain(
+      "drop `type` from the existing import of ServiceDiscoveryPlugin from '@setu-ts/service-discovery-plugin'",
+    );
+    expect(result.err).not.toContain(
+      "import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';",
+    );
+  });
+
+  it('suggests the call under the names the config already imports them by', async () => {
+    const ws = await callerWithDiscovery(
+      "import { ServiceDiscoveryPlugin as Discovery } from '@setu-ts/service-discovery-plugin';",
+      '',
+    );
+    const path = 'apps/orders/setu.config.ts';
+    await ws.write(
+      path,
+      ws
+        .read(path)
+        .replace(
+          "import { discoveryOptions } from './src/discovery/services.ts';",
+          "import { discoveryOptions as opts } from './src/discovery/services.ts';",
+        ),
+    );
+    const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain('  Discovery(opts()),');
+    // Both are imported already, under their aliases: no import line is suggested.
+    expect(result.err).not.toContain('import { ServiceDiscoveryPlugin } from');
+    expect(result.err).not.toContain('import { discoveryOptions } from');
+  });
+
+  it.each([
+    [
+      'a default plus named alias import',
+      "import Def, { ServiceDiscoveryPlugin as Discovery } from '@setu-ts/service-discovery-plugin';",
+      'Discovery(discoveryOptions()),',
+    ],
+  ])('accepts discovery registered through %s', async (_label, importLine, call) => {
+    const ws = await workspace({ members: [['billing', 'microservice']] });
+    const added = await ws.run([
+      'g',
+      'app',
+      'orders',
+      '--template',
+      'rest',
+      '--depends-on',
+      'billing',
+    ]);
+    expect(added.code, added.err).toBe(0);
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config
+        .replace(
+          "import { OpenApiPlugin } from '@setu-ts/openapi-plugin';",
+          `import { OpenApiPlugin } from '@setu-ts/openapi-plugin';\n${importLine}\nimport { discoveryOptions } from './src/discovery/services.ts';`,
+        )
+        .replace('      ...transportPlugins(),', `      ${call}\n      ...transportPlugins(),`),
+    );
+    const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).not.toContain('does not register the discovery');
+  });
+
+  it('does not mistake an unused namespace import for a discovery registration', async () => {
+    const ws = await workspace({ members: [['billing', 'microservice']] });
+    const added = await ws.run([
+      'g',
+      'app',
+      'orders',
+      '--template',
+      'rest',
+      '--depends-on',
+      'billing',
+    ]);
+    expect(added.code, added.err).toBe(0);
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config.replace(
+        "import { OpenApiPlugin } from '@setu-ts/openapi-plugin';",
+        "import { OpenApiPlugin } from '@setu-ts/openapi-plugin';\nimport * as sd from '@setu-ts/service-discovery-plugin';",
+      ),
+    );
+    const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain('does not register the discovery');
+    // The namespace already imports the plugin, so the call is suggested through it and
+    // no second import line is.
+    expect(result.err).toContain('  sd.ServiceDiscoveryPlugin(discoveryOptions()),');
+    expect(result.err).not.toContain(
+      "import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';",
+    );
+  });
+
+  it.each([
+    'import { type ServiceDiscoveryPlugin }',
+    'import type { ServiceDiscoveryPlugin }',
+    'import { type ServiceDiscoveryPlugin as Discovery }',
+    'import type { ServiceDiscoveryPlugin as Discovery }',
+  ])('does not count %s as a value import', async (importClause) => {
+    const ws = await workspace({ members: [['billing', 'microservice']] });
+    const added = await ws.run([
+      'g',
+      'app',
+      'orders',
+      '--template',
+      'rest',
+      '--depends-on',
+      'billing',
+    ]);
+    expect(added.code, added.err).toBe(0);
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config.replace(
+        "import { OpenApiPlugin } from '@setu-ts/openapi-plugin';",
+        `import { OpenApiPlugin } from '@setu-ts/openapi-plugin';\n${importClause} from '@setu-ts/service-discovery-plugin';`,
+      ),
+    );
+    const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain('does not register the discovery');
+    // Under its own name a type import blocks a second import of it ("Duplicate identifier"),
+    // so the refusal says to drop `type`; under an alias the plain import line compiles.
+    expect(result.err).toContain(
+      importClause.includes(' as ')
+        ? "import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';"
+        : "drop `type` from the existing import of ServiceDiscoveryPlugin from '@setu-ts/service-discovery-plugin'",
+    );
+  });
+
+  it('accepts a member that registers its own consul discovery without discoveryOptions', async () => {
+    const ws = await workspace({ members: [['billing', 'microservice']] });
+    const added = await ws.run([
+      'g',
+      'app',
+      'orders',
+      '--template',
+      'rest',
+      '--depends-on',
+      'billing',
+    ]);
+    expect(added.code, added.err).toBe(0);
+    const config = ws.read('apps/orders/setu.config.ts');
+    await ws.write(
+      'apps/orders/setu.config.ts',
+      config
+        .replace(
+          "import { OpenApiPlugin } from '@setu-ts/openapi-plugin';",
+          "import { OpenApiPlugin } from '@setu-ts/openapi-plugin';\nimport { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';",
+        )
+        .replace(
+          '      ...transportPlugins(),',
+          "      ServiceDiscoveryPlugin({ provider: 'consul' }),\n      ...transportPlugins(),",
+        ),
+    );
+    const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+    expect(result.code, result.err).toBe(0);
+    expect(result.err).not.toContain('does not register the discovery');
+    expect(result.err).not.toContain('import { discoveryOptions }');
+  });
+
+  it('refuses a full-stack member whose config lacks the starter discovery option, and accepts the restored one', async () => {
+    const ws = await workspace({ members: [['billing', 'microservice']] });
+    const added = await ws.run([
+      'g',
+      'app',
+      'web',
+      '--template',
+      'full-stack',
+      '--depends-on',
+      'billing',
+    ]);
+    expect(added.code, added.err).toBe(0);
+    const config = ws.read('apps/web/setu.config.ts');
+    expect(config).toContain('serviceDiscovery: discoveryOptions(),');
+    await ws.write(
+      'apps/web/setu.config.ts',
+      config.replace('        serviceDiscovery: discoveryOptions(),\n', ''),
+    );
+    const before = ws.fs.projectWrites.length;
+    const refused = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain('apps/web/setu.config.ts');
+    expect(refused.err).toContain('does not register the discovery');
+    expect(refused.err).toContain('serviceDiscovery: discoveryOptions(),');
+    // The full-stack form: the starter owns the plugin, so no import line names it.
+    expect(refused.err).not.toContain('import { ServiceDiscoveryPlugin }');
+    // The map import is already in the config, so it is not reprinted.
+    expect(refused.err).not.toContain('import { discoveryOptions }');
+    expect(ws.fs.projectWrites).toHaveLength(before);
+    // Hand-wire it back: the switch proceeds and the manifest gains the package.
+    const restored = ws
+      .read('apps/web/setu.config.ts')
+      .replace(
+        '        queue: { ...queueOptions(config) },',
+        '        queue: { ...queueOptions(config) },\n        serviceDiscovery: discoveryOptions(),',
+      );
+    await ws.write('apps/web/setu.config.ts', restored);
+    const result = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+    expect(result.code, result.err).toBe(0);
+    expect(JSON.parse(ws.read('apps/web/deno.json')).imports).toMatchObject({
+      '@setu-ts/service-discovery-plugin': expect.any(String),
+    });
+  });
+
+  it('names the starter option, not the plugin, when a full-stack config cannot be read', async () => {
+    const ws = await workspace({ members: [['billing', 'microservice']] });
+    const added = await ws.run([
+      'g',
+      'app',
+      'web',
+      '--template',
+      'full-stack',
+      '--depends-on',
+      'billing',
+    ]);
+    expect(added.code, added.err).toBe(0);
+    const path = 'apps/web/setu.config.ts';
+    await ws.write(path, `${ws.read(path)}\nexport const label = \`web\`;\n`);
+    const refused = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+    expect(refused.code).toBe(1);
+    // The starter turns the option into the plugin; registering the plugin as well would
+    // register it twice.
+    expect(refused.err).toContain(
+      'Make sure it registers discovery exactly once, through the `serviceDiscovery` option (`discoveryOptions()` or a provider of its own)',
+    );
+    expect(refused.err).not.toContain('ServiceDiscoveryPlugin(discoveryOptions())');
+  });
+});
+
+describe('an adopted member is told what to add, not that setu sync must write it', () => {
+  const ADOPTED_PROJECT: Readonly<Record<string, string>> = {
+    '/work/svc/deno.json': '{ "tasks": { "start": "deno run main.ts" } }\n',
+    '/work/svc/setu.config.ts': 'export function createApp() {}\n',
+    '/work/svc/main.ts':
+      "import { createApp } from './setu.config.ts';\n" +
+      '\nconst app = await createApp();\n\n' +
+      'await app.start({ port: 3000 });\n',
+    '/work/svc/README.md': '# svc\n',
+  };
+
+  /** Adopts the project and returns a runner for the workspace at /work/svc. */
+  async function adoptedWorkspace() {
+    const fs = createFakeFs(ADOPTED_PROJECT);
+    const run = async (args: readonly string[]) => {
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await runCli(args, {
+        fs,
+        cwd: '/work/svc',
+        now: () => 0,
+        log: (line) => out.push(line),
+        error: (line) => err.push(line),
+      });
+      return { code, out: out.join('\n'), err: err.join('\n') };
+    };
+    const adopted = await run(['adopt', '--name', 'web']);
+    expect(adopted.code, adopted.err).toBe(0);
+    return { fs, run };
+  }
+
+  it('refuses without mentioning setu sync, and the module is already there', async () => {
+    const { fs, run } = await adoptedWorkspace();
+    expect(fs.has('/work/svc/apps/web/src/transport/index.ts')).toBe(true);
+    const before = fs.projectWrites.length;
+    const result = await run(['workspace', 'broker', 'redis']);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain(
+      'apps/web/setu.config.ts does not read its CLI-owned transport module',
+    );
+    expect(result.err).not.toContain('setu sync');
+    expect(result.err).toContain(
+      "import { runtimeOptions, transportPlugins } from './src/transport/index.ts';",
+    );
+    expect(fs.projectWrites.length).toBe(before);
+  });
+
+  it('keeps the setu sync clause for a member with no module', async () => {
+    const ws = await workspace();
+    await ws.write('apps/orders/setu.config.ts', 'const text = `${x}`;\n');
+    await ws.fs.rm(`${ROOT}/apps/orders/src/transport/index.ts`);
+    const result = await ws.run(['workspace', 'broker', 'redis']);
+    expect(result.code).toBe(1);
+    expect(result.err).toContain('setu sync');
+  });
+
+  it('works after the printed lines are added, and rpc follows', async () => {
+    const { fs, run } = await adoptedWorkspace();
+    const config = fs.read('/work/svc/apps/web/setu.config.ts');
+    expect(config).toBe('export function createApp() {}\n');
+    await fs.writeFile(
+      '/work/svc/apps/web/setu.config.ts',
+      new TextEncoder().encode(
+        "import { runtimeOptions, transportPlugins } from './src/transport/index.ts';\n" +
+          '\n' +
+          'export function createApp() {\n' +
+          "  return { plugins: [...transportPlugins(), { name: 'runtime', args: runtimeOptions() }] };\n" +
+          '}\n',
+      ),
+    );
+
+    const brokered = await run(['workspace', 'broker', 'redis']);
+    expect(brokered.code, brokered.err).toBe(0);
+    expect(JSON.parse(fs.read('/work/svc/setu.workspace.json')).broker).toBe('redis');
+
+    const rpced = await run(['workspace', 'rpc', 'web', 'grpc']);
+    expect(rpced.code, rpced.err).toBe(0);
+    expect(JSON.parse(fs.read('/work/svc/setu.workspace.json')).members[0].rpc).toBe('grpc');
+    expect(fs.read('/work/svc/apps/web/src/transport/index.ts')).toContain('GrpcPlugin');
+  });
+});
+
+describe('a switch over a large member', () => {
+  it('refuses on ~130,000 orphaned lines without overflowing the stack', async () => {
+    // A spread push of this many hits throws RangeError: Maximum call stack size exceeded.
+    const ws = await workspace({ broker: 'redis' });
+    await ws.write(
+      'apps/orders/src/cache.ts',
+      "export const url = Deno.env.get('REDIS_URL');\n".repeat(130_000),
+    );
+    const refused = await ws.run(['workspace', 'broker', 'nats']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain('apps/orders/src/cache.ts:130000 — reads REDIS_URL');
+  }, 60_000);
+
+  it('warns about ~130,000 NATS topics without overflowing the stack', async () => {
+    // A spread push of this many warnings throws RangeError: Maximum call stack size exceeded.
+    const ws = await workspace();
+    await ws.write(
+      'apps/orders/src/topics.ts',
+      "import '@setu-ts/messaging-plugin';\n" + "b.publish('x');\n".repeat(130_000),
+    );
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    expect(result.code, result.err.slice(0, 500)).toBe(0);
+    expect(result.err).toContain('apps/orders/src/topics.ts:130001 publishes "x"');
+  }, 60_000);
+
+  it('numbers NATS warnings in linear time', async () => {
+    // Slicing and splitting the file per match took ~11 s on 40,000 matches and
+    // grows with the square: ~45 s on 80,000. The bound leaves a wide margin
+    // either side, so a busy machine does not fail the linear code.
+    const ws = await workspace();
+    await ws.write(
+      'apps/orders/src/topics.ts',
+      "import '@setu-ts/messaging-plugin';\n" + "b.publish('x');\n".repeat(80_000),
+    );
+    const started = performance.now();
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    expect(performance.now() - started).toBeLessThan(10_000);
+    expect(result.err).toContain('apps/orders/src/topics.ts:2 publishes "x"');
+    expect(result.err).toContain('apps/orders/src/topics.ts:80001 publishes "x"');
+  }, 120_000);
+
+  it('numbers NATS warnings in linear time across files with the same text', async () => {
+    // Line starts kept from one file and compared by value made every match in
+    // an identical later file compare the whole text again: ~10 s for four files
+    // of 100,000 lines, and ~4 times that at 200,000.
+    const ws = await workspace();
+    const text = "import '@setu-ts/messaging-plugin';\n" + "b.publish('x');\n".repeat(200_000);
+    for (const name of ['a', 'b', 'c', 'd']) await ws.write(`apps/orders/src/${name}.ts`, text);
+    const started = performance.now();
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    const elapsed = performance.now() - started;
+    expect(elapsed).toBeLessThan(10_000);
+    for (const name of ['a', 'b', 'c', 'd'])
+      expect(result.err).toContain(`apps/orders/src/${name}.ts:200001 publishes "x"`);
+  }, 120_000);
 });

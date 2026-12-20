@@ -4,14 +4,12 @@
  *
  * Tests cover:
  * - getRepository returns a repository built from scoped factory
- * - commit calls transaction.commit
- * - rollback calls transaction.rollback
- * - double commit/rollback throws
+ * - no commit/rollback members (the service finalizes)
  *
  * @module
  */
 import { describe, expect, it } from 'vitest';
-import { UnitOfWork } from '../../src/unitOfWork/unit-of-work.ts';
+import { UnitOfWork, markUnitOfWorkEnded } from '../../src/unitOfWork/unit-of-work.ts';
 import type { IAdapterTransaction } from '@setu-ts/common';
 import type { IRepository } from '../../src/interfaces/index.ts';
 import type { DataSource } from '../../src/repositories/base-repository.ts';
@@ -135,39 +133,7 @@ describe('UnitOfWork', () => {
     expect(repo).toBeDefined();
   });
 
-  it('commit calls transaction.commit', async () => {
-    let committed = false;
-    const txn: IAdapterTransaction = {
-      async commit() {
-        committed = true;
-      },
-      async rollback() {},
-      createDataSource(): DataSource {
-        return mockDataSource();
-      },
-    };
-    const uow = new UnitOfWork(txn, mockRepoFactory());
-    await uow.commit();
-    expect(committed).toBe(true);
-  });
-
-  it('rollback calls transaction.rollback', async () => {
-    let rolledBack = false;
-    const txn: IAdapterTransaction = {
-      async commit() {},
-      async rollback() {
-        rolledBack = true;
-      },
-      createDataSource(): DataSource {
-        return mockDataSource();
-      },
-    };
-    const uow = new UnitOfWork(txn, mockRepoFactory());
-    await uow.rollback();
-    expect(rolledBack).toBe(true);
-  });
-
-  it('throws when committing twice', async () => {
+  it('has no commit or rollback of its own — transaction() owns finalization', () => {
     const txn: IAdapterTransaction = {
       async commit() {},
       async rollback() {},
@@ -175,34 +141,24 @@ describe('UnitOfWork', () => {
         return mockDataSource();
       },
     };
-    const uow = new UnitOfWork(txn, mockRepoFactory());
-    await uow.commit();
-    await expect(uow.commit()).rejects.toThrow();
+    const uow = new UnitOfWork(txn, mockRepoFactory()) as unknown as Record<string, unknown>;
+    expect(uow['commit']).toBeUndefined();
+    expect(uow['rollback']).toBeUndefined();
   });
 
-  it('throws when rolling back after commit', async () => {
+  it('refuses repository access once its transaction has ended', () => {
     const txn: IAdapterTransaction = {
       async commit() {},
       async rollback() {},
-      createDataSource(): DataSource {
-        return mockDataSource();
-      },
+      createDataSource: mockDataSource,
     };
     const uow = new UnitOfWork(txn, mockRepoFactory());
-    await uow.commit();
-    await expect(uow.rollback()).rejects.toThrow();
-  });
-
-  it('throws when committing after rollback', async () => {
-    const txn: IAdapterTransaction = {
-      async commit() {},
-      async rollback() {},
-      createDataSource(): DataSource {
-        return mockDataSource();
-      },
-    };
-    const uow = new UnitOfWork(txn, mockRepoFactory());
-    await uow.rollback();
-    await expect(uow.commit()).rejects.toThrow();
+    // While the transaction is live, repositories come from the factory.
+    expect(uow.getRepository('User')).toBeDefined();
+    markUnitOfWorkEnded(uow);
+    // Once ended, the refusal precedes the factory: the adapter is untouched.
+    expect(() => uow.getRepository('User')).toThrow(
+      'The unit of work has ended: its transaction was committed or rolled back',
+    );
   });
 });

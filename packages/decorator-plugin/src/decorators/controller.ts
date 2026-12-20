@@ -32,11 +32,20 @@ export function Controller(path: string): SetuClassDecorator {
 }
 
 /**
- * Assigns an API version prefix to a controller. Combined with `@Controller`,
- * the effective path is `version + basePath + routePath`
- * (e.g. `'/v1/users'`).
+ * Assigns an API version to every route of a controller.
  *
- * @param version - Version prefix (e.g. `'v1'`, `'api/v1'`)
+ * The version is a route property, and the application's `versioning`
+ * strategy decides how it is used:
+ *
+ * - `'uri'` (the default): the kernel registers each route at
+ *   `/<version><path>`, so `@Version('v1')` on `/users` answers `/v1/users`.
+ *   Any text works, as it always has (`'api/v1'` → `/api/v1/users`).
+ * - `'header'` or `'media-type'`: the path is unchanged and the version is a
+ *   dimension of the route; the kernel reads it from the configured header or
+ *   `Accept` parameter. The id must be one token of letters, digits, `.`, `_`
+ *   and `-`.
+ *
+ * @param version - Version id (e.g. `'v1'`, `'2'`, `'api/v1'`)
  * @returns A class decorator
  * @example
  * ```typescript

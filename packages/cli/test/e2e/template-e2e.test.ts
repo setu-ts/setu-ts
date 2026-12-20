@@ -299,7 +299,11 @@ describe('template scaffolding — end to end', () => {
       expect(config).not.toContain('QueuePlugin');
       expect(config).toContain("import { CloudflarePlugin } from '@setu-ts/cloudflare-plugin';");
       expect(config).toContain("messaging: { binding: 'MESSAGES'");
-      expect(config).toContain("queue: { binding: 'JOBS' }");
+      // D8: the job queue dead-letters after three attempts, as the plugin's
+      // queue README stanza does.
+      expect(config).toContain(
+        "queue: { binding: 'JOBS', maxRetries: 3, deadLetterQueue: 'JOBS_DLQ' }",
+      );
 
       // The consumer half is a module export, which no plugin option can declare.
       const entry = await nodeFs.readFile(`${project}/src/index.ts`, 'utf8');

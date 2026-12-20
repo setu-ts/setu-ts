@@ -6,7 +6,8 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
-import type { IPluginContext, MiddlewareFunction } from '@setu-ts/common';
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IPluginContext, IResponseSchemaService, MiddlewareFunction } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { errorHandler, HttpError } from '@setu-ts/exceptions';
@@ -38,6 +39,55 @@ async function buildApp(options?: Parameters<typeof idempotent>[0]) {
 }
 
 describe('idempotent() on a real kernel (M109a §3.6, §3.8, §3.10)', () => {
+  it('releases the idempotency key when the response schema rejects the body', async () => {
+    const schema = { safeParse: () => undefined };
+    let calls = 0;
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        IdempotencyPlugin(),
+        {
+          name: 'payment-routes',
+          version: '1.0.0',
+          provides: [CAPABILITIES.RESPONSE_SCHEMA],
+          register(ctx) {
+            ctx.services.register<IResponseSchemaService>(CAPABILITIES.RESPONSE_SCHEMA, {
+              compile: () => ({
+                shape: (body) =>
+                  typeof body === 'number'
+                    ? { success: true, value: body }
+                    : {
+                        success: false,
+                        error: [{ path: 'payment', message: 'Expected a number' }],
+                      },
+              }),
+            });
+            ctx.router.post('/payments', {
+              middleware: [idempotent({ principal: 'optional' })],
+              schema: { response: { 200: schema } },
+              handler: (request) => request.response.json(++calls === 1 ? 'invalid' : 7),
+            });
+          },
+        },
+      ],
+    });
+    await app.start();
+    try {
+      const request = {
+        method: 'POST',
+        url: '/payments',
+        headers: { 'Idempotency-Key': 'shape' },
+      } as const;
+      const first = await app.inject(request);
+      const retry = await app.inject(request);
+      expect([first.statusCode, retry.statusCode]).toEqual([500, 200]);
+      expect(retry.json()).toBe(7);
+      expect(calls).toBe(2);
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('replays a completed response and runs the handler once', async () => {
     const { app, state } = await buildApp();
     try {

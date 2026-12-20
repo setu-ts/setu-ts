@@ -32,7 +32,7 @@ describe('loadConsoleExporter', () => {
 describe('loadConsoleExporter — the guarded import (M113d §3.1)', () => {
   it('rejects with OptionalDependencyUnavailableError when the package is absent', async () => {
     const { loadConsoleExporter } = await import('../../src/exporters/console-exporter.ts');
-    vi.doMock('@opentelemetry/sdk-trace-base', () => {
+    vi.doMock('@opentelemetry/sdk-trace', () => {
       throw new Error('Cannot find package');
     });
     try {
@@ -44,10 +44,10 @@ describe('loadConsoleExporter — the guarded import (M113d §3.1)', () => {
       }
       const loadError = caught as Error & { dependency: string; cause: unknown };
       expect(loadError.name).toBe('OptionalDependencyUnavailableError');
-      expect(loadError.dependency).toBe('@opentelemetry/sdk-trace-base');
+      expect(loadError.dependency).toBe('@opentelemetry/sdk-trace');
       expect(loadError.cause).toBeInstanceOf(Error);
     } finally {
-      vi.doUnmock('@opentelemetry/sdk-trace-base');
+      vi.doUnmock('@opentelemetry/sdk-trace');
     }
   });
 });

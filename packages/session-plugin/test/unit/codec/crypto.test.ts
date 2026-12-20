@@ -12,6 +12,7 @@ import { describe, expect, it } from 'vitest';
 import { deriveKeyRing, open, seal } from '../../../src/codec/crypto.ts';
 import type { SessionMode } from '../../../src/codec/crypto.ts';
 import { toBase64Url } from '../../../src/codec/envelope.ts';
+import { lenientDecode, spareBitVariants } from '../../fixtures/base64url-variants.ts';
 
 const SECRET_A = 'a'.repeat(32);
 const SECRET_B = 'b'.repeat(32);
@@ -86,6 +87,29 @@ for (const mode of MODES) {
         mutated[index] = (segment[0] === 'A' ? 'B' : 'A') + segment.slice(1);
         expect(await open(subtle, ring, mutated.join('.'))).toBe(null);
       }
+    });
+
+    it('rejects a spare-bit variant of the MAC/tag segment', async () => {
+      const ring = await deriveKeyRing(subtle, [SECRET_A], mode);
+      const cookie = await seal(subtle, ring, PAYLOAD, randomBytes);
+      const parts = cookie.split('.');
+      const mac = parts[3];
+      const variants = spareBitVariants(mac);
+      // The sealed segment must carry spare bits ('sign': the 32-byte HMAC;
+      // 'encrypt': ciphertext‖tag of the fixed PAYLOAD), or the loop is
+      // vacuous.
+      expect(variants.length).toBeGreaterThan(0);
+      for (const variant of variants) {
+        // The variant decodes to the same MAC/tag bytes, so without the
+        // canonicality check in fromBase64Url it opens exactly like the
+        // sealed cookie: the HMAC compares equal and the tag verifies.
+        expect(lenientDecode(variant), variant).toEqual(lenientDecode(mac));
+        expect(
+          await open(subtle, ring, [parts[0], parts[1], parts[2], variant].join('.')),
+          variant,
+        ).toBe(null);
+      }
+      expect(await open(subtle, ring, cookie)).toBe(PAYLOAD);
     });
 
     it('rejects an unknown key id rather than trying every key', async () => {

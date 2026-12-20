@@ -8,17 +8,20 @@
  * its `ServiceDiscoveryPlugin` wiring reads `src/discovery/services.ts`, and its
  * broker options and RPC plugins come from `src/transport/index.ts` (M138), so
  * a later change to either regenerates a module and leaves the config alone.
+ * The discovery half is added to a member that has gRPC targets and no
+ * discovery wiring of its own — the same wiring a microservice member has.
  *
  * @module
  */
 
 import { JOBS_SEAM } from '../seams/jobs.ts';
 import type { ResolvedHost } from '../templates/project-files.ts';
-import { DISCOVERY_SPECIFIER, SERVICE_ENDPOINTS_EXPORT } from './discovery-module.ts';
+import { DISCOVERY_OPTIONS_EXPORT, DISCOVERY_SPECIFIER } from './discovery-module.ts';
 import { workspaceProfile, type WorkspaceRuntimeProfile } from './runtime-profile.ts';
 import type { BrokerSpec } from './transport.ts';
 import { GRPC_CALLER_CLIENTS, GRPC_PLUGIN, type RpcSpec } from './rpc.ts';
 import { withClientDependencies } from '../templates/client-dependencies.ts';
+import { brokerEnvVariables } from '../templates/broker.ts';
 import { NODE_REDIS_MODULE_PATH, nodeRedisModuleFile } from '../templates/node-redis.ts';
 import {
   renderTransportModule,
@@ -39,12 +42,15 @@ const QUEUE_PACKAGE = 'queue-plugin';
 /**
  * Points a member at its generated discovery map and transport module.
  *
- * The discovery half applies ONLY when the member's plugin set contains the
- * service discovery plugin. A member without it — a `rest` member, or one
- * scaffolded with no template — keeps its wiring, because adding the import would
- * put an identifier in its `setu.config.ts` that no wiring reads. Being REACHABLE
- * by siblings and CONSUMING their map are separate properties: every member
- * appears in every other member's map regardless of what it installs.
+ * The discovery half rewrites the wiring a member already has. A member that
+ * has gRPC targets and registers no `ServiceDiscoveryPlugin` of its own (a
+ * `rest` or `class-based` member) gains one, wired to the generated map — the
+ * same wiring a microservice member has, and the package the manifest gains
+ * alongside it. A targetless member without the wiring keeps its config,
+ * because adding the import would put an identifier in its `setu.config.ts`
+ * that no wiring reads. Being REACHABLE by siblings and CONSUMING their map are
+ * separate properties: every member appears in every other member's map
+ * regardless of what it installs.
  *
  * @param host - The member's resolved host
  * @param broker - The workspace's broker
@@ -65,10 +71,11 @@ export function withWorkspaceMember(
   targets: readonly string[] = [],
 ): ResolvedHost {
   return withTransportModule(
-    withDiscoveryMap(host),
+    withDiscoveryMap(host, targets),
     {
       broker,
       rpc,
+      member,
       grpcTargets: targets,
       host: host.appFactory === undefined ? 'plugin-list' : 'app-factory',
       profile,
@@ -84,34 +91,41 @@ export function withWorkspaceMember(
  * Points a member's discovery wiring at its generated map.
  *
  * @param host - The member's resolved host
+ * @param targets - The gRPC members this member calls (M139b §3.12)
  * @returns The host with the discovery wiring and import, or the input unchanged
  */
-function withDiscoveryMap(host: ResolvedHost): ResolvedHost {
+function withDiscoveryMap(host: ResolvedHost, targets: readonly string[] = []): ResolvedHost {
   if (host.appFactory !== undefined) {
     return {
       ...host,
-      appFactoryContext: { ...host.appFactoryContext, serviceEndpoints: SERVICE_ENDPOINTS_EXPORT },
+      appFactoryContext: { ...host.appFactoryContext, discoveryOptions: DISCOVERY_OPTIONS_EXPORT },
       localImports: [
         ...host.localImports,
-        { symbols: [SERVICE_ENDPOINTS_EXPORT], from: DISCOVERY_SPECIFIER },
+        { symbols: [DISCOVERY_OPTIONS_EXPORT], from: DISCOVERY_SPECIFIER },
       ],
     };
   }
-  if (!host.plugins.some((wiring) => wiring.pkg === DISCOVERY_PACKAGE)) return host;
+  // A member whose gRPC targets need the discovery map but whose host registers
+  // no `ServiceDiscoveryPlugin` (a rest or class-based member) gains one, wired
+  // to the generated options — the same wiring a microservice member has.
+  const hasDiscovery = host.plugins.some((wiring) => wiring.pkg === DISCOVERY_PACKAGE);
+  if (!hasDiscovery && targets.length === 0) return host;
 
+  const discovery = {
+    pkg: DISCOVERY_PACKAGE,
+    symbol: 'ServiceDiscoveryPlugin',
+    args: `${DISCOVERY_OPTIONS_EXPORT}()`,
+  };
   return {
     ...host,
-    plugins: host.plugins.map((wiring) =>
-      wiring.pkg === DISCOVERY_PACKAGE
-        ? {
-            ...wiring,
-            args: `{ provider: 'static', services: ${SERVICE_ENDPOINTS_EXPORT} }`,
-          }
-        : wiring,
-    ),
+    plugins: hasDiscovery
+      ? host.plugins.map((wiring) =>
+          wiring.pkg === DISCOVERY_PACKAGE ? { ...wiring, args: discovery.args } : wiring,
+        )
+      : [...host.plugins, discovery],
     localImports: [
       ...host.localImports,
-      { symbols: [SERVICE_ENDPOINTS_EXPORT], from: DISCOVERY_SPECIFIER },
+      { symbols: [DISCOVERY_OPTIONS_EXPORT], from: DISCOVERY_SPECIFIER },
     ],
   };
 }
@@ -157,8 +171,28 @@ function withTransportModule(
       ? [nodeRedisModuleFile()]
       : [];
   const note = broker.connection?.note;
+  const emulatorNames = new Set((broker.connection?.emulator ?? []).map((entry) => entry.variable));
   const wired: ResolvedHost = {
     ...host,
+    ...(emulatorNames.size === 0 || (!shape.messaging && !shape.queue)
+      ? {}
+      : {
+          manifest: {
+            ...host.manifest,
+            envVariables: [
+              ...(host.manifest?.envVariables ?? []),
+              // The emulator rows, and the data connection beside them: an emulator arm's
+              // connection is Compose-only, so a cluster takes it from the member's Secret,
+              // and `workspace deploy` refuses only a name `.env.example` declares. Without
+              // the row a deployed member would fall back to the emulator string in source.
+              ...brokerEnvVariables(broker).filter(
+                (row) =>
+                  (emulatorNames.has(row.name) || row.name === broker.connection?.variable) &&
+                  !host.manifest?.envVariables?.some((existing) => existing.name === row.name),
+              ),
+            ],
+          },
+        }),
     ...(factory
       ? {
           appFactoryContext: {

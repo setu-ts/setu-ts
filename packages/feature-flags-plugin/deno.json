@@ -1,10 +1,11 @@
 {
   "name": "@setu-ts/feature-flags-plugin",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "license": "MIT",
   "exports": "./src/index.ts",
   "imports": {
     "@launchdarkly/node-server-sdk": "npm:@launchdarkly/node-server-sdk@^9",
+    "@launchdarkly/node-server-sdk/integrations": "npm:@launchdarkly/node-server-sdk@^9/integrations",
     "vitest": "npm:vitest@5.0.3"
   }
 }

@@ -57,19 +57,31 @@ const SCRATCH_DIR = '.tmp/package-readme-fences';
  * the same protection the guide gate's inventory table gives.
  */
 const READMES: Readonly<Record<string, number>> = {
-  'packages/storage-plugin/README.md': 3,
+  // M149: +2 for the signed-upload and image-variant recipe fences (the
+  // browser multipart fence is a ```js fence the engine skips).
+  'packages/storage-plugin/README.md': 5,
   // M93b: +4 for the integration-event producer/consumer, correlation,
   // dual-publish and domain-mapping examples.
   // M107: +3 for the outbox usage, the backend mappings and the Workers wiring.
   // M108: +2 for the inbox usage and the operator release loop.
-  'packages/messaging-plugin/README.md': 17,
+  // M149: +3 for the delayed-publish recipe, the batch consumption example and
+  // the process-manager recipe.
+  // M143n: topic sections move to docs/messaging-*.md, gated as guides.
+  'packages/messaging-plugin/README.md': 3,
   // M89c: the tenant-in-a-behaviour recipe (`getRepositoryFor`) is the one new
   // fence — gated so it cannot ship uncompilable.
-  'packages/multi-tenancy-plugin/README.md': 7,
-  'packages/scheduler-plugin/README.md': 3,
+  // M148: +2 for the schema-arm and database-arm examples of the tenant
+  // data-store bridge's three isolation arms; +1 for the Drizzle `databases` +
+  // `onClose` pair that ends a per-tenant pg `Pool`.
+  'packages/multi-tenancy-plugin/README.md': 10,
+  // Scheduler time zones: +3 for the decorators, time-zones and presets examples.
+  'packages/scheduler-plugin/README.md': 6,
   // M90i: +1 for the trace-propagation example.
-  'packages/queue-plugin/README.md': 10,
-  'packages/worker-pool-plugin/README.md': 4,
+  // M149: +5 for the job-timeout, progress/results, rate-limit, chain-recipe
+  // and batch-recipe examples.
+  'packages/queue-plugin/README.md': 16,
+  // M149: +3 for the transfer-run, assertTransferList and task-module examples.
+  'packages/worker-pool-plugin/README.md': 7,
   // M98b: +1 for the development-only composition example, which must
   // really compile — it is the answer to "how do I keep this out of
   // production" and a broken one would be worse than none.
@@ -91,46 +103,69 @@ const READMES: Readonly<Record<string, number>> = {
   // M131d: +4 for the full-stack password sign-in recipe (the arm, the account module's
   // request-bound service, the login action, and the requireUser guard).
   // M140e: +1 for the sign-out route action.
-  'packages/auth-plugin/README.md': 33,
+  // M147: +5 for signed values, signed links, the accounts option, the reset routes and remember-me.
+  // Authentication events: +1 for the CAPABILITIES.AUTH_EVENTS subscribe example.
+  // M143n: topic sections move to docs/auth-*.md, gated as guides.
+  'packages/auth-plugin/README.md': 9,
   'packages/static-plugin/README.md': 3,
   // M94c: +1 for the escaping Hono-template `raw(csrfTokenField(ctx))` example.
   // M101c: +1 for the Tenant binding opt-out example.
-  'packages/session-plugin/README.md': 12,
-  'packages/audit-plugin/README.md': 4,
+  // M147: +1 for the remember-me example.
+  'packages/session-plugin/README.md': 13,
+  // M148: +1 for the verifyAuditEntries example in the tamper-evidence section.
+  // Recording authentication events: +1 for the AuditPlugin registration example.
+  // Attribution: +1 for the record.dataChanges.attribute example.
+  // Integrity secret names: +1 for the SecretsPlugin credentials-file registration example.
+  'packages/audit-plugin/README.md': 9,
   // M101h: +1 for the Redaction policy-shape example.
   // M117: +1 for the node-redis example; `redis` resolves through the snippet tsconfig to the
   // devDependency `common` already carries, so the fence checks against node-redis's own types.
-  'packages/common/README.md': 4,
+  // Circuit breaker follow-up: +1 for the createBreakerWindow example (imports the subpath).
+  // Scheduler time zones: +1 for the CRON_PRESETS example; M146: +1 for the cspNonceOf example.
+  'packages/common/README.md': 7,
   // M92: +1 for the @Render example.
   // M99d: +1 for the Non-HTTP ingress example (the `ingress` option the README
   // previously documented nowhere).
   // M110a: +1 for the Authorization policies (@Policy/@RequirePolicy) example.
   // M110b: +1 for the Scoped roles (@ScopedRoles/@ScopedPermissions) example.
-  'packages/decorator-plugin/README.md': 9,
+  // Data decorators: +1 for the @Transactional/@Cacheable/@CacheEvict example.
+  // M149: +1 for the @OnJobEvent job-event handler example.
+  // Ingress messaging: +3 for the @Respond, @SubscribeBatch and @Subscription examples.
+  // +1 for the @UseIngressBehaviors behaviour-factory (idempotentIngress) example.
+  // +2 for the @UseMiddleware band/position example and the capability-token
+  // middleware example.
+  'packages/decorator-plugin/README.md': 17,
   // M92: the new package's README is born gated — usage, functional renderView,
   // the @Render decorator and the raw() opt-out.
   'packages/view-plugin/README.md': 6,
   // M103: the new package's README is born gated — usage, a catalogue source,
   // the view-rendering path, the React Router loader recipe, and both halves
   // of the browser recipe (the exposing plugin and the `/format` client).
-  'packages/localization-plugin/README.md': 7,
+  // M143v: +1 for the decorated-handler locale recipe (the `locale` and
+  // `localizer` resolvers and the `@Params` controller in one fence).
+  'packages/localization-plugin/README.md': 8,
   // M137c: +1 for the formFile() upload example (imports the `/zod` subpath).
-  'packages/validation-plugin/README.md': 4,
+  // M143l: +1 for the formJson() JSON-part example (the real `formJson`, not a stand-in).
+  'packages/validation-plugin/README.md': 5,
   'packages/sse-plugin/README.md': 6,
   'packages/websocket-plugin/README.md': 11,
   'packages/realtime-backplane-plugin/README.md': 3,
-  'packages/resilience-plugin/README.md': 2,
-  'packages/react-router-plugin/README.md': 6,
+  // Resilience policies for per-request arguments: +1 for the policy()/execute
+  // example in Usage.
+  'packages/resilience-plugin/README.md': 3,
+  'packages/react-router-plugin/README.md': 9,
   'packages/starters/rest-starter/README.md': 8,
   'packages/starters/microservice-starter/README.md': 6,
-  'packages/starters/full-stack-starter/README.md': 9,
+  // M143l: +1 for the localization example (the `localization` option and `REQUEST_LOCALIZER`).
+  'packages/starters/full-stack-starter/README.md': 10,
   // v0.6.0 follow-up: half of the package READMEs had never had a single fence
   // compiled — the list only ever grew when a milestone happened to touch a
   // README, so `kernel`, `runtime`, `sdk`, `exceptions` and `testing` sat
   // unchecked. These are the ones that compiled clean once the harness stopped
   // producing false failures of its own. M119i gated the last eight and
   // deleted the ungated list, so this record is now every package README.
-  'packages/cache-plugin/README.md': 2,
+  // M148: +1 for the BentoCache adapter example of the 'custom' store arm.
+  'packages/cache-plugin/README.md': 4,
   // M101h: the events README is born gated — installation, usage, the
   // aggregate-local recorder and the new dispatch-diagnostics example.
   'packages/events-plugin/README.md': 4,
@@ -140,10 +175,12 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/feature-flags-plugin/README.md': 2,
   // M98d: +1 for the opt-in health-observations example.
   'packages/health-plugin/README.md': 3,
-  'packages/http-security-plugin/README.md': 2,
+  // M147: +1 for the edge-of-network client address check.
+  'packages/http-security-plugin/README.md': 5,
   // M109a: the new package's README is born gated — the usage example and the
   // derived-key forwarding example.
-  'packages/idempotency-plugin/README.md': 3,
+  // +1 for the @UseIngressBehaviors decorator-form example of idempotentIngress.
+  'packages/idempotency-plugin/README.md': 4,
   'packages/mcp-plugin/README.md': 2,
   'packages/vector-store-plugin/README.md': 8,
   'packages/agent-runs-plugin/README.md': 1,
@@ -151,28 +188,57 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/kernel/README.md': 3,
   'packages/logger-plugin/README.md': 4,
   // M102: +1 for the component-template example rendered through the view engine.
-  // M140e: the Installation bash fence is skipped, so the compilable count stays 4.
-  'packages/mail-plugin/README.md': 4,
+  // M140e: the Installation bash fence is skipped, so it adds no compilable
+  // fence. M149: +2 for the interceptors and the mail-events examples.
+  'packages/mail-plugin/README.md': 6,
   'packages/metrics-plugin/README.md': 2,
-  'packages/runtime/README.md': 4,
+  // +1 for the chosen-name-server resolver example.
+  // M149: +1 for the transferable() task-module example.
+  'packages/runtime/README.md': 6,
   // M98n: +1 for the devtool-gated observed-fetch composition.
-  'packages/sdk/README.md': 15,
+  // Circuit breaker follow-up: +1 for the rate-arm circuitBreaker example.
+  'packages/sdk/README.md': 16,
   'packages/telemetry-plugin/README.md': 2,
-  'packages/testing/README.md': 10,
+  // Recording fakes: +1 for the capability override example.
+  'packages/testing/README.md': 11,
   // M111d: the npm create entry. Shell lines only, so it is gated at zero —
   // a TypeScript fence added later is then visible here rather than unchecked.
   'packages/create/README.md': 0,
   // M119i: the last eight ungated READMEs move into the gated set with their
   // pinned counts; the UNGATED exemption is deleted, so this record is now
   // every package README on disk.
-  'packages/cli/README.md': 4,
-  'packages/cloudflare-plugin/README.md': 10,
+  // M143n: the CLI README is trimmed to install, commands and `runCli`; its other
+  // examples move to the CLI guide pages.
+  'packages/cli/README.md': 1,
+  'packages/cloudflare-plugin/README.md': 11,
   'packages/cqrs-plugin/README.md': 2,
-  'packages/database-plugin/README.md': 19,
-  'packages/notification-plugin/README.md': 3,
-  'packages/openapi-plugin/README.md': 7,
-  'packages/secrets-plugin/README.md': 6,
+  // M148: +1 for the data-change-hooks subscription example.
+  // M149: +1 for the createDatabaseNotificationStore example (the SQL table
+  // fence beside it is not compilable and does not count).
+  // Write stamps: +1 for the DatabasePlugin({ stamps }) example.
+  // M143n: +1 for the DynamoDB backend example (V13-250 moved the arm section
+  // into the README; the fence keeps the PUBLIC_API wording).
+  // M143n: topic sections move to docs/database-*.md, gated as guides.
+  'packages/database-plugin/README.md': 10,
+  // M149: +1 for the store-channel and inbox example.
+  'packages/notification-plugin/README.md': 4,
+  // M143l: +1 for the `documents` + `swagger` (urls/primaryName/persistAuthorization) example.
+  'packages/openapi-plugin/README.md': 8,
+  // M147: +2 for the credentials-file option and the editing script.
+  'packages/secrets-plugin/README.md': 9,
   'packages/service-discovery-plugin/README.md': 6,
+};
+
+/**
+ * Example READMEs whose fences are compiled too. Kept apart from `READMES`,
+ * whose keys must equal exactly the package READMEs on disk. The examples'
+ * READMEs are the website's example pages; this one carries a walkthrough
+ * whose code is otherwise checked by nothing.
+ */
+const APP_READMES: Readonly<Record<string, number>> = {
+  // Config section, job, jobs factory, Drizzle isolation bridge, lock, batch
+  // loop, tenants, outbox, test.
+  'apps/data-retention/README.md': 9,
 };
 
 /** Reads every fence the engine would compile from one README. */
@@ -229,6 +295,12 @@ describe('package README fences compile (X8-8, X6-2/X7-1)', () => {
       counts[readme] = (await compilableFences(readme)).length;
     }
     expect(counts).toEqual(READMES);
+
+    const appCounts: Record<string, number> = {};
+    for (const readme of Object.keys(APP_READMES)) {
+      appCounts[readme] = (await compilableFences(readme)).length;
+    }
+    expect(appCounts).toEqual(APP_READMES);
   });
 
   it('carries no fence inside a blockquote, which the scanner cannot see', async () => {
@@ -238,7 +310,7 @@ describe('package README fences compile (X8-8, X6-2/X7-1)', () => {
     // `createTestApp` example was checked by nothing. Cheaper to keep code out
     // of callouts than to teach every consumer of the scanner about them.
     const offenders: string[] = [];
-    for (const readme of Object.keys(READMES)) {
+    for (const readme of [...Object.keys(READMES), ...Object.keys(APP_READMES)]) {
       const source = await readFile(readme, 'utf8');
       if (/^>\s*```/m.test(source)) offenders.push(readme);
     }
@@ -257,7 +329,7 @@ describe('package README fences compile (X8-8, X6-2/X7-1)', () => {
       const failures: string[] = [];
       const compiler = {};
 
-      for (const readme of Object.keys(READMES)) {
+      for (const readme of [...Object.keys(READMES), ...Object.keys(APP_READMES)]) {
         for (const { fence, classified } of await compilableFences(readme)) {
           const file =
             `${SCRATCH_DIR}/${readme.replaceAll('/', '_')}-${fence.index}` +

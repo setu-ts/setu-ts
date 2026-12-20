@@ -132,3 +132,25 @@ describe('createCommandRunner (spawn faults)', () => {
     expect((await createCommandRunner(killed)('x', [], { cwd: '/' })).code).toBe(1);
   });
 });
+
+describe('createCommandRunner (kill signal)', () => {
+  it('sends SIGINT to the child on abort, not the default SIGTERM', async () => {
+    let capturedOptions: { killSignal?: string } | undefined;
+    const capturing = (
+      _command: string,
+      _args: readonly string[],
+      options: { killSignal?: string },
+    ) => {
+      capturedOptions = options;
+      const child = new EventEmitter();
+      queueMicrotask(() => child.emit('close', 0));
+      return child;
+    };
+    const result = await createCommandRunner(capturing as unknown as typeof spawn)('x', [], {
+      cwd: '/',
+      signal: new AbortController().signal,
+    });
+    expect(capturedOptions?.killSignal).toBe('SIGINT');
+    expect(result).toEqual({ code: 0, stdout: '', stderr: '' });
+  });
+});

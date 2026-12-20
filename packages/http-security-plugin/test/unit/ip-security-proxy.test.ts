@@ -428,6 +428,9 @@ describe('ipSecurityMiddleware proxy resolution (X32-3)', () => {
         '10.0.0.0/+8',
         '10.0.0.0/0x20',
         '10.0.0.0/8e0',
+        '2001:db8::/',
+        '2001:db8::/0x20',
+        '2001:db8::/8e0',
       ]) {
         expect(() => ipSecurityMiddleware({ trustProxy: true, trustedProxies: [bad] })).toThrow(
           /malformed\s+CIDR width/,
@@ -436,8 +439,9 @@ describe('ipSecurityMiddleware proxy resolution (X32-3)', () => {
     });
 
     it('still accepts every legitimate entry form', async () => {
-      // The guard checks digits only and NOT the 0–32 range, so an IPv6 CIDR
-      // keeps its documented literal-comparison path rather than being refused.
+      // The guard checks digits only; the RANGE is checked per family after
+      // the network parses, so an entry whose width is outside its family's
+      // range keeps the literal-comparison path rather than being refused.
       for (const good of [
         '10.0.0.1',
         '10.0.0.0/8',
@@ -445,6 +449,8 @@ describe('ipSecurityMiddleware proxy resolution (X32-3)', () => {
         '10.0.0.0/32',
         '2001:db8::1',
         '2001:db8::/64',
+        '2001:db8::1/128',
+        '::ffff:10.0.0.0/104',
       ]) {
         expect(() =>
           ipSecurityMiddleware({ trustProxy: true, trustedProxies: [good] }),
@@ -477,6 +483,96 @@ describe('ipSecurityMiddleware proxy resolution (X32-3)', () => {
       expect(await resolve('1.2.3.4, 2001:DB8::1', { trustedProxies: ['2001:db8::1'] })).toBe(
         '1.2.3.4',
       );
+    });
+
+    // M147: an IPv6 CIDR used to fall to the literal comparison and match
+    // nothing, so an operator who listed a range trusted no proxy inside it.
+    it('matches an IPv6 CIDR range', async () => {
+      expect(
+        await resolve('7.7.7.7, 2001:db8:ffff::1', { trustedProxies: ['2001:db8::/32'] }),
+      ).toBe('7.7.7.7');
+      expect(await resolve('7.7.7.7, 2001:db9::1', { trustedProxies: ['2001:db8::/32'] })).toBe(
+        '2001:db9::1',
+      );
+      // Upper case behaves as lower case: the entry normalizes before the
+      // expansion, and so does every candidate.
+      expect(
+        await resolve('7.7.7.7, 2001:DB8:FFFF::1', { trustedProxies: ['2001:DB8::/32'] }),
+      ).toBe('7.7.7.7');
+    });
+
+    it('an IPv6 /128 matches exactly that address', async () => {
+      expect(await resolve('7.7.7.7, 2001:db8::1', { trustedProxies: ['2001:db8::1/128'] })).toBe(
+        '7.7.7.7',
+      );
+      expect(await resolve('7.7.7.7, 2001:db8::2', { trustedProxies: ['2001:db8::1/128'] })).toBe(
+        '2001:db8::2',
+      );
+    });
+
+    it('::/0 trusts every IPv6 address and no IPv4 address', async () => {
+      expect(await resolve('7.7.7.7, 2001:db8::1', { trustedProxies: ['::/0'] })).toBe('7.7.7.7');
+      // Every entry IPv6: the client was never recorded.
+      expect(
+        await resolve('2001:db8::1, 2001:db8::2', { trustedProxies: ['::/0'] }),
+      ).toBeUndefined();
+      // IPv4 candidates never match an IPv6 CIDR, ::/0 included.
+      expect(await resolve('1.2.3.4, 5.6.7.8', { trustedProxies: ['::/0'] })).toBe('5.6.7.8');
+    });
+
+    it('the two families never cross a CIDR entry', async () => {
+      // An IPv6 candidate never matches an IPv4 CIDR…
+      expect(await resolve('7.7.7.7, 2001:db8::1', { trustedProxies: ['10.0.0.0/8'] })).toBe(
+        '2001:db8::1',
+      );
+      // …and an IPv4 candidate never matches a native IPv6 CIDR.
+      expect(await resolve('7.7.7.7, 10.0.0.1', { trustedProxies: ['2001:db8::/32'] })).toBe(
+        '10.0.0.1',
+      );
+    });
+
+    it('matches an IPv4-mapped IPv6 CIDR against IPv4 candidates', async () => {
+      // `parseIpLiteral` normalizes the mapped network to dotted IPv4, so the
+      // entry trusts the IPv4 range of `width − 96` bits: /104 is 10.0.0.0/8.
+      expect(await resolve('7.7.7.7, 10.1.2.3', { trustedProxies: ['::ffff:10.0.0.0/104'] })).toBe(
+        '7.7.7.7',
+      );
+      expect(await resolve('7.7.7.7, 11.0.0.1', { trustedProxies: ['::ffff:10.0.0.0/104'] })).toBe(
+        '11.0.0.1',
+      );
+      // The hexadecimal spelling of the same network behaves identically.
+      expect(await resolve('7.7.7.7, 10.1.2.3', { trustedProxies: ['::ffff:a00:0/104'] })).toBe(
+        '7.7.7.7',
+      );
+      // /96 is the whole mapped space: every IPv4 address is trusted, so the
+      // all-IPv4 chain records no client.
+      expect(
+        await resolve('7.7.7.7, 1.2.3.4', { trustedProxies: ['::ffff:0.0.0.0/96'] }),
+      ).toBeUndefined();
+    });
+
+    it('a mapped network below /96 keeps the literal path and trusts nothing', async () => {
+      // Below the mapped prefix the entry names no IPv4 range, so it compares
+      // literally — and a literal never equals a candidate.
+      expect(await resolve('7.7.7.7, 10.1.2.3', { trustedProxies: ['::ffff:10.0.0.0/64'] })).toBe(
+        '10.1.2.3',
+      );
+    });
+
+    it('an unparseable IPv6 CIDR keeps the literal path and trusts nothing', async () => {
+      // A width above 128, a network that is not a valid address, and a zone
+      // id all fall to the literal comparison, which trusts nothing.
+      for (const entry of ['2001:db8::/129', '2001:zz8::/32', 'fe80::1%eth0/64']) {
+        expect(await resolve('7.7.7.7, 2001:db8::1', { trustedProxies: [entry] }), entry).toBe(
+          '2001:db8::1',
+        );
+      }
+      // An absurdly long run of digits is no width at all: literal again.
+      expect(
+        await resolve('7.7.7.7, 2001:db8::1', {
+          trustedProxies: [`2001:db8::/${'9'.repeat(25)}`],
+        }),
+      ).toBe('2001:db8::1');
     });
 
     it('a high-bit CIDR network matches (int32 sign-extension hazard)', async () => {

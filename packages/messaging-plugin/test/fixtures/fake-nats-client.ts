@@ -4,6 +4,17 @@
  * Records all method calls and simulates NATS JetStream behavior.
  */
 export interface FakeNatsOptions {
+  /**
+   * Existing streams WITH their configs (M149 D7 R7): `streams.info` resolves
+   * to `{ name, config }`, which is how the broker reads an existing stream's
+   * schedule support once. Absent names default to the plain `{ name }` shape
+   * a minimal fake answers with.
+   */
+  existingStreamConfigs?: ReadonlyArray<{
+    name: string;
+    subjects: string[];
+    allow_msg_schedules?: boolean;
+  }>;
   /** Whether to reject on connect. */
   rejectConnect?: boolean;
   /** Pre-seeded messages for consume callbacks. */
@@ -36,6 +47,15 @@ export interface FakeNatsOptions {
   publishFailure?: 'no-stream' | 'timeout';
   /** Whether `streams.add` rejects (a restrictive stream policy, X28-3). */
   rejectStreamAdd?: boolean;
+  /**
+   * When set, `streams.add` RESOLVES with a StreamInfo carrying THIS config
+   * (M149 D7 defect 2): it simulates a server that created a stream whose
+   * config differs from the request — e.g. one that ignored
+   * `allow_msg_schedules`. The broker must derive schedule support from what
+   * the server actually created, never from what it asked for. Absent, `add`
+   * resolves the bare `{ name }` shape so the broker falls back to `info`.
+   */
+  streamAddResult?: { subjects: string[]; allow_msg_schedules?: boolean };
   /**
    * How `close()` fails, if at all.
    *
@@ -168,9 +188,27 @@ export class FakeNatsMessage {
 }
 
 /**
+ * One `fetch` page of a fake pull consumer (M149 D8): an async-iterable of
+ * deliveries the test drained, released by `close`.
+ */
+export interface FakeNatsFetchHandle {
+  [Symbol.asyncIterator](): AsyncIterator<FakeNatsMessage>;
+  close(): Promise<void>;
+}
+
+/**
  * Fake NATS JetStream consumer.
  */
 export class FakeNatsConsumer {
+  #callback: ((message: FakeNatsMessage) => void) | undefined;
+  /** Parked fetch waiters, released by `queueFetch` or a handle `close`. */
+  #fetchWaiters = new Set<() => void>();
+  /** `fetch` calls this consumer received, for call assertions. */
+  #fetchCalls: Array<{ method: string; args: unknown[] }> = [];
+  /** Delivers a new frame to this running consumer, as the server would. */
+  push(message: FakeNatsMessage): void {
+    if (!this.#stopped) this.#callback?.(message);
+  }
   #messages: FakeNatsMessage[];
   #filterSubject: string | undefined;
   #stopped = false;
@@ -198,6 +236,7 @@ export class FakeNatsConsumer {
   consume(options: {
     callback: (msg: FakeNatsMessage) => void;
   }): Promise<{ stop(): void; status(): Promise<AsyncIterable<{ type: string }>> }> {
+    this.#callback = options.callback;
     // Deliver messages using the callback from options, filtered by subject if filterSubject is set
     for (const msg of this.#messages) {
       if (!this.#stopped) {
@@ -243,6 +282,130 @@ export class FakeNatsConsumer {
   failNextStop(): void {
     this.#failStop = true;
   }
+
+  /** All `fetch` calls this consumer received, in order (M149 D8). */
+  get fetchCalls(): ReadonlyArray<{ method: string; args: unknown[] }> {
+    return [...this.#fetchCalls];
+  }
+
+  /**
+   * The pull-consumer `fetch` (M149 D8): hands back one page of up to
+   * `max_messages` deliveries as an async-iterable handle, DRAINING them from
+   * this consumer's queue — a second fetch gets what is left, exactly as the
+   * real server keeps pending deliveries for the next fetch.
+   *
+   * The real handle WAITS up to `expires` for the FIRST delivery, then yields
+   * whatever is available and ends the page when the queue drains (or
+   * `max_messages` is reached). This fake models that two-phase wait with
+   * parked waiters instead of a timer:
+   *
+   * - a COLD fetch (nothing yielded yet) that finds the queue empty parks
+   *   until {@linkcode queueFetch} delivers a message or {@linkcode close}
+   *   releases the handle — so an empty stream neither spins in microtasks
+   *   nor needs real time;
+   * - a WARM fetch (already yielded this page's messages) that finds the
+   *   queue empty ENDS the page — the `expires` wait elapsed after the last
+   *   delivery — so a partial page settles instead of parking forever.
+   *
+   * `expires` is recorded for call assertions, and one below 1000 is refused
+   * the way nats 2.29.3 refuses it: `PullConsumerMessagesImpl`'s constructor
+   * throws SYNCHRONOUSLY ("expires should be at least 1000ms"), since the
+   * real `fetch()` is not async.
+   */
+  fetch(options: { max_messages: number; expires: number }): Promise<FakeNatsFetchHandle> {
+    this.#fetchCalls.push({ method: 'fetch', args: [options] });
+    if (options.expires < 1000) {
+      throw new Error('expires should be at least 1000ms');
+    }
+    const queue = this.#messages;
+    const waiters = this.#fetchWaiters;
+    let closed = false;
+    const handle: FakeNatsFetchHandle = {
+      [Symbol.asyncIterator](): AsyncIterator<FakeNatsMessage> {
+        let page: FakeNatsMessage[] = [];
+        let index = 0;
+        // Whether this handle has yielded anything yet: a COLD handle parks on
+        // an empty queue (the first-delivery wait), a WARM one ends (the
+        // `expires` wait elapsed after its last delivery).
+        let yielded = false;
+        // Deliveries this page handed out: like the real fetch, a page ends
+        // once `max_messages` were delivered, even with more queued (measured
+        // against nats-server 2.14: a full page ends without waiting).
+        let count = 0;
+        return {
+          next(): Promise<IteratorResult<FakeNatsMessage>> {
+            if (closed) return Promise.resolve({ done: true, value: undefined });
+            if (index < page.length) {
+              yielded = true;
+              count++;
+              return Promise.resolve({ done: false, value: page[index++]! });
+            }
+            if (count >= options.max_messages) {
+              return Promise.resolve({ done: true, value: undefined });
+            }
+            const batch = queue.splice(0, options.max_messages - count);
+            if (batch.length > 0) {
+              page = batch;
+              index = 0;
+              yielded = true;
+              count++;
+              return Promise.resolve({ done: false, value: page[index++]! });
+            }
+            if (closed) return Promise.resolve({ done: true, value: undefined });
+            if (yielded) {
+              // Warm and drained: the page is over, exactly as the real handle
+              // ends once its `expires` wait elapses after the last message.
+              return Promise.resolve({ done: true, value: undefined });
+            }
+            // Cold and empty: park until a message is queued or the handle
+            // closes. The waiter re-splices (never carries the message
+            // itself), so a queued message is delivered exactly once.
+            return new Promise<IteratorResult<FakeNatsMessage>>((resolve) => {
+              const waiter = (): void => {
+                waiters.delete(waiter);
+                if (closed) {
+                  resolve({ done: true, value: undefined });
+                  return;
+                }
+                const waited = queue.splice(0, options.max_messages - count);
+                if (waited.length === 0) {
+                  resolve({ done: true, value: undefined });
+                  return;
+                }
+                page = waited;
+                index = 0;
+                yielded = true;
+                count++;
+                resolve({ done: false, value: page[index++]! });
+              };
+              waiters.add(waiter);
+            });
+          },
+          return(): Promise<IteratorResult<FakeNatsMessage>> {
+            closed = true;
+            for (const waiter of [...waiters]) waiter();
+            return Promise.resolve({ done: true, value: undefined });
+          },
+        };
+      },
+      close(): Promise<void> {
+        closed = true;
+        for (const waiter of [...waiters]) waiter();
+        return Promise.resolve();
+      },
+    };
+    return Promise.resolve(handle);
+  }
+
+  /**
+   * Queues one message for the next `fetch` page (M149 D8), waking a parked
+   * fetch waiter when one exists — the test driving the server's delivery.
+   */
+  queueFetch(message: FakeNatsMessage): void {
+    this.#messages.push(message);
+    const waiter = this.#fetchWaiters.values().next().value;
+    if (waiter !== undefined) waiter();
+  }
 }
 
 /**
@@ -250,23 +413,45 @@ export class FakeNatsConsumer {
  */
 export class FakeNatsJetStreamManager {
   #streams: Set<string>;
+  /**
+   * Stream configs the fake knows (M149 D7 R7): seeded from
+   * `existingStreamConfigs` and recorded by `streams.add`, so `streams.info`
+   * resolves the `{ name, config }` shape the broker reads schedule support
+   * from. A stream the fake does not know a config for answers the plain
+   * `{ name }` shape.
+   */
+  #streamConfigs = new Map<string, { subjects: string[]; allow_msg_schedules?: boolean }>();
   #consumers: Map<string, Set<string>>; // stream -> consumer names
   /** `stream/name` → stored config, for "already exists" and `info` (M101b). */
   #configs = new Map<string, FakeConsumerConfig>();
   #calls: Array<{ method: string; args: unknown[] }>;
   #rejectStreamInfo: boolean;
   #rejectStreamAdd: boolean;
+  /** Config `streams.add` resolves with, overriding the bare `{ name }` (M149 D7 defect 2). */
+  #streamAddResult: { subjects: string[]; allow_msg_schedules?: boolean } | undefined;
 
   constructor(
     options: {
       rejectStreamInfo?: boolean;
       rejectStreamAdd?: boolean;
+      streamAddResult?: { subjects: string[]; allow_msg_schedules?: boolean };
       existingStreams?: readonly string[];
+      existingStreamConfigs?: ReadonlyArray<{
+        name: string;
+        subjects: string[];
+        allow_msg_schedules?: boolean;
+      }>;
       existingConsumers?: ReadonlyArray<{ stream: string; config: FakeConsumerConfig }>;
     } = {},
   ) {
     for (const { stream, config } of options.existingConsumers ?? []) {
       this.#configs.set(`${stream}/${config.name}`, config);
+    }
+    for (const { name, subjects, allow_msg_schedules } of options.existingStreamConfigs ?? []) {
+      this.#streamConfigs.set(name, {
+        subjects: [...subjects],
+        ...(allow_msg_schedules === undefined ? {} : { allow_msg_schedules }),
+      });
     }
     // Default `MESSAGING`: the working-server shape X28-2 records — every
     // working NATS installation declares its stream out of band.
@@ -275,6 +460,7 @@ export class FakeNatsJetStreamManager {
     this.#calls = [];
     this.#rejectStreamInfo = options.rejectStreamInfo ?? false;
     this.#rejectStreamAdd = options.rejectStreamAdd ?? false;
+    this.#streamAddResult = options.streamAddResult;
   }
 
   #record(method: string, args: unknown[]): void {
@@ -287,7 +473,12 @@ export class FakeNatsJetStreamManager {
   }
 
   streams = {
-    info: (name: string): Promise<{ name: string }> => {
+    info: (
+      name: string,
+    ): Promise<{
+      name: string;
+      config?: { subjects: string[]; allow_msg_schedules?: boolean };
+    }> => {
       this.#record('streams.info', [name]);
       if (this.#rejectStreamInfo) {
         const err = new Error(`generic error: ${name}`) as Error & { code?: string };
@@ -295,13 +486,19 @@ export class FakeNatsJetStreamManager {
         return Promise.reject(err);
       }
       if (this.#streams.has(name)) {
-        return Promise.resolve({ name });
+        const config = this.#streamConfigs.get(name);
+        // exactOptionalPropertyTypes: omit `config` rather than assign undefined.
+        return Promise.resolve(config === undefined ? { name } : { name, config: { ...config } });
       }
       const err = new Error(`stream not found: ${name}`) as Error & { code?: string };
       err.code = 'stream_not_found';
       return Promise.reject(err);
     },
-    add: (config: { name: string; subjects: string[] }): Promise<{ name: string }> => {
+    add: (config: {
+      name: string;
+      subjects: string[];
+      allow_msg_schedules?: boolean;
+    }): Promise<{ name: string }> => {
       this.#record('streams.add', [config]);
       // Corrected (X28-2): reject what the REAL server refuses. The broker
       // used to send `subjects: ['>']` — a catch-all that NATS answers with
@@ -314,8 +511,21 @@ export class FakeNatsJetStreamManager {
         return Promise.reject(new Error('stream create refused by server policy'));
       }
       this.#streams.add(config.name);
+      this.#streamConfigs.set(config.name, {
+        subjects: [...config.subjects],
+        ...(config.allow_msg_schedules === undefined
+          ? {}
+          : { allow_msg_schedules: config.allow_msg_schedules }),
+      });
       this.#consumers.set(config.name, new Set());
-      return Promise.resolve({ name: config.name });
+      // Default: the bare `{ name }` shape, so the broker falls back to
+      // `streams.info`. A test override makes the server resolve with a created
+      // config (M149 D7 defect 2) to drive the add-result path directly.
+      return Promise.resolve(
+        this.#streamAddResult === undefined
+          ? { name: config.name }
+          : { name: config.name, config: { ...this.#streamAddResult } },
+      );
     },
   };
 
@@ -566,8 +776,14 @@ export class FakeNatsConnection {
         ...(this.#options.rejectStreamAdd !== undefined
           ? { rejectStreamAdd: this.#options.rejectStreamAdd }
           : {}),
+        ...(this.#options.streamAddResult !== undefined
+          ? { streamAddResult: this.#options.streamAddResult }
+          : {}),
         ...(this.#options.existingStreams !== undefined
           ? { existingStreams: this.#options.existingStreams }
+          : {}),
+        ...(this.#options.existingStreamConfigs !== undefined
+          ? { existingStreamConfigs: this.#options.existingStreamConfigs }
           : {}),
         ...(this.#options.existingConsumers !== undefined
           ? { existingConsumers: this.#options.existingConsumers }

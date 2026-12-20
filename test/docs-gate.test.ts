@@ -23,6 +23,7 @@ import {
   buildGeneratedApiPages,
   checkAppsReadmeCoverage,
   checkDocument,
+  findSectionsAboveInstallation,
   checkExamplesCoverage,
   checkInstallVersions,
   checkLocalLinks,
@@ -31,12 +32,17 @@ import {
   checkRequiredGuides,
   checkVersionClaims,
   collectMarkdown,
+  findLongChangelogEntries,
+  findLongUpgradeSteps,
   findMalformedTableRows,
   findSwallowedHeadings,
   POST_ALPHA_MINOR_LINES,
   postAlphaLineArm,
   publicApiAnchors,
+  readCodeSpan,
+  countCells,
   scanFences,
+  splitTableCells,
 } from '../scripts/check-docs.ts';
 import type { MalformedRowReason } from '../scripts/check-docs.ts';
 import { collectApiEntrypoints } from '../scripts/generate-api-docs.ts';
@@ -50,6 +56,54 @@ import {
   symbolsForFile,
 } from '../scripts/package-exports.ts';
 import { PACKAGE_METADATA } from '../scripts/jsr-metadata.ts';
+
+describe('documentation gate — code span and table cell readers', () => {
+  it('closes a span with a run of exactly its opening length', () => {
+    expect(readCodeSpan('a `b` c', 2)).toEqual({ inner: 'b', next: 5 });
+    // A double-backtick span holds a single backtick without closing.
+    expect(readCodeSpan('a ``b`c`` d', 2)).toEqual({ inner: 'b`c', next: 9 });
+    expect(readCodeSpan('a `open b', 2)).toBeNull();
+  });
+
+  it('counts cells the way a row is meant to read', () => {
+    expect(countCells('| a | b | c |')).toBe(3);
+    // A code span is opaque, and an escaped pipe is the cell's own pipe.
+    expect(countCells('| a `b | c` | d |')).toBe(2);
+    expect(countCells('| a \\| b | c |')).toBe(2);
+    // An unterminated span runs to the end of the row.
+    expect(countCells('| unterminated `span | x')).toBe(1);
+    expect(countCells('no pipes')).toBe(1);
+  });
+
+  it('splits cells on the same escapes it counts', () => {
+    // Escapes: `\``, `\\|`, `\|`, a span holding `\|`, an unterminated span.
+    const rows = [
+      '| a \\`b | c | d |',
+      '| a \\\\| b | c |',
+      '| escaped \\| pipe only | y | z |',
+      '| one `span \\| with pipe` two | three |',
+      '| unterminated `span | x |',
+    ];
+    // countCells is splitTableCells' length; pin the counts so a change to
+    // either reader shows here.
+    expect(rows.map((row) => countCells(row))).toEqual([3, 3, 3, 2, 1]);
+    // An escaped backtick is literal and opens no span; an escaped backslash
+    // escapes itself and the pipe after it splits; an escaped pipe is the
+    // cell's own pipe, unescaped in the cell.
+    expect(splitTableCells('| a \\`b | c | d |')).toEqual(['a \\`b', 'c', 'd']);
+    expect(splitTableCells('| a \\\\| b | c |')).toEqual(['a \\\\', 'b', 'c']);
+    expect(splitTableCells('| escaped \\| pipe only | y | z |')).toEqual([
+      'escaped | pipe only',
+      'y',
+      'z',
+    ]);
+    expect(splitTableCells('| one `span \\| with pipe` two | three |')).toEqual([
+      'one `span | with pipe` two',
+      'three',
+    ]);
+    expect(splitTableCells('| unterminated `span | x |')).toEqual(['unterminated `span | x']);
+  });
+});
 
 describe('documentation gate — fence scanning', () => {
   it('does not treat a longer fence as closed by a shorter one', () => {
@@ -1119,6 +1173,185 @@ describe('documentation gate — release-breaking links (M119i)', () => {
   });
 });
 
+describe('documentation gate — changelog entry and upgrade step length', () => {
+  /**
+   * Builds `count` whitespace-separated words, numbered, so a reported count
+   * can be traced back to the exact text that produced it.
+   */
+  function words(count: number): string {
+    return Array.from({ length: count }, (_, index) => `w${index + 1}`).join(' ');
+  }
+
+  function fencesOf(lines: readonly string[]): readonly boolean[] {
+    return scanFences(lines).fenced;
+  }
+
+  it('passes an entry of exactly 60 words and reports 61 with its line and count', () => {
+    // The counter counts every whitespace-separated token, the entry's `- `
+    // marker included: the marker plus 59 words is exactly 60.
+    const atLimit = [`- ${words(59)}`];
+    expect(findLongChangelogEntries(atLimit, fencesOf(atLimit))).toEqual([]);
+
+    // One token more is over the limit, reported at the entry's first line.
+    const overLimit = [`- ${words(60)}`];
+    expect(findLongChangelogEntries(overLimit, fencesOf(overLimit))).toEqual([
+      { line: 1, words: 61 },
+    ]);
+  });
+
+  it('counts a two-space continuation line with its entry', () => {
+    // 30 tokens on the entry line (marker + 29 words) and 31 on the
+    // continuation: one entry of 61 words, reported at its first line.
+    const lines = [`- ${words(29)}`, `  ${words(31)}`];
+    expect(findLongChangelogEntries(lines, fencesOf(lines))).toEqual([{ line: 1, words: 61 }]);
+
+    // One word fewer on the continuation is exactly 60 and passes.
+    const under = [`- ${words(29)}`, `  ${words(30)}`];
+    expect(findLongChangelogEntries(under, fencesOf(under))).toEqual([]);
+  });
+
+  it('counts a link target as no words', () => {
+    // `[upgrade step](docs/upgrading.md#a-very-long-anchor)` collapses to its
+    // label: the marker, 58 words and the two label tokens are the entry's 61
+    // words, and the target adds nothing.
+    const withTarget = [`- ${words(58)} [upgrade step](docs/upgrading.md#a-very-long-anchor)`];
+    expect(findLongChangelogEntries(withTarget, fencesOf(withTarget))).toEqual([
+      { line: 1, words: 61 },
+    ]);
+
+    // The collapse is what a target carrying spaces needs: the title's words
+    // vanish with the target instead of pushing the entry over the limit.
+    const withTitle = [
+      `- ${words(58)} [upgrade step](docs/upgrading.md#a "a title of many words")`,
+    ];
+    expect(findLongChangelogEntries(withTitle, fencesOf(withTitle))).toEqual([
+      { line: 1, words: 61 },
+    ]);
+  });
+
+  it('skips entries and steps in a 0.1.0-alpha section, and checks the release after it', () => {
+    // A long entry under an alpha heading is exempt; the same entry under the
+    // next release's heading is reported, so the exemption ends at that `##`.
+    const changelog = [
+      '## [0.1.0-alpha.3] — 2026-07-30',
+      '',
+      `- ${words(60)}`,
+      '',
+      '## [0.1.0-alpha.2] — 2026-07-28',
+      '',
+      `- ${words(60)}`,
+      '',
+    ];
+    expect(findLongChangelogEntries(changelog, fencesOf(changelog))).toEqual([]);
+    const after = [
+      '## [0.1.0-alpha.3] — 2026-07-30',
+      `- ${words(60)}`,
+      '## [0.2.0] — 2026-09-02',
+      `- ${words(60)}`,
+    ];
+    expect(findLongChangelogEntries(after, fencesOf(after))).toEqual([{ line: 4, words: 61 }]);
+
+    // The guide's bare `## 0.1.0-alpha.N` form is exempt too, and a fenced
+    // `## 0.2.0` inside the alpha section does not end it.
+    const guide = [
+      '## 0.1.0-alpha.10',
+      '### old step',
+      words(121),
+      '```markdown',
+      '## 0.2.0',
+      '```',
+      '### another old step',
+      words(121),
+      '## 0.2.0',
+      '### new step',
+      words(121),
+    ];
+    expect(findLongUpgradeSteps(guide, fencesOf(guide))).toEqual([{ line: 10, words: 121 }]);
+  });
+
+  it('ignores a "- " line inside a fenced block', () => {
+    // 61 tokens of entry-shaped text inside a fence: an example, not an entry.
+    const lines = ['```markdown', `- ${words(60)}`, '```'];
+    expect(findLongChangelogEntries(lines, fencesOf(lines))).toEqual([]);
+
+    // A two-space-indented fence ends an entry too: its lines are fenced, so
+    // they are not continuation prose.
+    const indentedFence = [`- ${words(30)}`, '  ```markdown', '  const x = 1;', '  ```'];
+    expect(findLongChangelogEntries(indentedFence, fencesOf(indentedFence))).toEqual([]);
+  });
+
+  it('ends an entry at a blank line, a heading, and the next "- " line', () => {
+    // The heading ends the first entry, so its words do not join it; the next
+    // "- " starts a fresh entry, whose continuation stays under the limit.
+    const afterHeading = [`- ${words(61)}`, `## ${words(5)}`, `- ${words(10)}`, `  ${words(10)}`];
+    expect(findLongChangelogEntries(afterHeading, fencesOf(afterHeading))).toEqual([
+      { line: 1, words: 62 },
+    ]);
+
+    // A blank line ends the entry too — including one holding only spaces —
+    // and the indented line below starts no entry of its own.
+    const afterBlank = [`- ${words(30)}`, '   ', `  ${words(40)}`];
+    expect(findLongChangelogEntries(afterBlank, fencesOf(afterBlank))).toEqual([]);
+  });
+
+  it('passes a step of exactly 120 prose words and reports 121', () => {
+    // The heading is not counted: 120 prose words across two lines pass.
+    const atLimit = ['### `ctx.options` is removed', words(60), words(60)];
+    expect(findLongUpgradeSteps(atLimit, fencesOf(atLimit))).toEqual([]);
+
+    // One word more is reported at the heading's line with its count.
+    const overLimit = ['### `ctx.options` is removed', words(60), words(61)];
+    expect(findLongUpgradeSteps(overLimit, fencesOf(overLimit))).toEqual([{ line: 1, words: 121 }]);
+  });
+
+  it('excludes fenced code, the fence lines and HTML comments from a step', () => {
+    // 21 prose words. The fenced block (a heading-shaped line plus 99 words),
+    // its two delimiter lines and the comment line (100 words) are excluded:
+    // counting any of them would push the step past 120 and report it.
+    const lines = [
+      '### A step',
+      `  ${words(10)}`,
+      '```markdown',
+      '## Not a heading — fenced lines never end a step',
+      words(99),
+      '```',
+      `<!-- ${words(100)} -->`,
+      words(11),
+    ];
+    expect(findLongUpgradeSteps(lines, fencesOf(lines))).toEqual([]);
+  });
+
+  it('ends a step at a "## " heading', () => {
+    // The step's own prose is 60 words — at the limit. The `## ` heading ends
+    // the step, and the 90 words below it belong to the next section, not to
+    // this step: did the heading not end it, the step would report 152.
+    const lines = ['### A step', words(60), '## Next section', words(90)];
+    expect(findLongUpgradeSteps(lines, fencesOf(lines))).toEqual([]);
+  });
+
+  it('reports a long entry or step only in CHANGELOG.md and docs/upgrading.md', () => {
+    const entrySource = ['# T', '', `- ${words(61)}`, ''].join('\n');
+    const changelogFindings = checkDocument('CHANGELOG.md', entrySource);
+    expect(changelogFindings).toHaveLength(1);
+    expect(changelogFindings[0]?.line).toBe(3);
+    expect(changelogFindings[0]?.message).toContain('CHANGELOG entry has 62 words');
+    expect(changelogFindings[0]?.message).toContain('the limit is 60');
+    expect(changelogFindings[0]?.message).toContain('docs/releasing.md');
+
+    const stepSource = ['# T', '', '### A step', words(121), ''].join('\n');
+    const stepFindings = checkDocument('docs/upgrading.md', stepSource);
+    expect(stepFindings).toHaveLength(1);
+    expect(stepFindings[0]?.line).toBe(3);
+    expect(stepFindings[0]?.message).toContain('Upgrade step has 121 words of prose');
+    expect(stepFindings[0]?.message).toContain('the limit is 120');
+    expect(stepFindings[0]?.message).toContain('docs/releasing.md');
+
+    // The same text in any other file reports neither.
+    expect(checkDocument('README.md', entrySource)).toEqual([]);
+    expect(checkDocument('README.md', stepSource)).toEqual([]);
+  });
+});
+
 describe('documentation gate — script subprocess integration', () => {
   it('check-docs.ts main() exits 0 on a single good file', async () => {
     const cmd = runProcess(process.execPath, [
@@ -1347,6 +1580,52 @@ describe('package exports table', () => {
     expect(diffExportsTable(fabricated, groups)[0]).toContain('do not exist: Ghost (class)');
 
     expect(diffExportsTable('# x\n\nNo table.\n', groups)).toEqual(['has no `## Exports` section']);
+  });
+
+  it('does not count a table the README keeps after the generated note', () => {
+    // The section ends after the generated note's
+    // paragraph — the shared `exportsSectionEnd`. The old reader sliced up to
+    // the next `## ` heading, so the developer's table below a `###`
+    // subsection was counted as a claimed export.
+    const groups = [
+      { specifier: '@setu-ts/cache-plugin', symbols: [{ name: 'CachePlugin', kind: 'function' }] },
+    ];
+    const readme = [
+      '# x',
+      '',
+      renderExportsTable(groups),
+      '',
+      '### Deploying',
+      '',
+      'Run the migration before the first deploy.',
+      '',
+      '| Command | Purpose |',
+      '| --- | --- |',
+      '| `deploy` | script |',
+      '',
+      '## Full API',
+      '',
+    ].join('\n');
+
+    expect(parseExportsTable(readme)).toEqual(new Set(['CachePlugin function']));
+  });
+
+  it('reads a multi-specifier section whose ### sub-headings are the renderer own', () => {
+    // The rendered section carries `###` specifier sub-headings of its own
+    // before the note; the shared scan consumes them as section lines. The
+    // note is the last line here, so the scan also ends at end of file.
+    const groups = [
+      { specifier: '@setu-ts/runtime', symbols: [{ name: 'RuntimePlugin', kind: 'function' }] },
+      {
+        specifier: '@setu-ts/runtime/worker',
+        symbols: [{ name: 'defineWorkerTask', kind: 'function' }],
+      },
+    ];
+    const readme = `# x\n\n${renderExportsTable(groups)}`;
+
+    expect(parseExportsTable(readme)).toEqual(
+      new Set(['RuntimePlugin function', 'defineWorkerTask function']),
+    );
   });
 });
 
@@ -1686,6 +1965,29 @@ describe('documentation gate — install-snippet versions', () => {
     expect(fenceExtension('jsx')).toBe('tsx');
     expect(fenceExtension('tsx')).toBe('tsx');
     expect(fenceExtension('typescript')).toBe('ts');
+  });
+
+  it('reads the post-alpha 0.14.x line, and still reads 0.13.x as stale beside it', () => {
+    // Stale WITHIN 0.14 — the only case that discriminates.
+    const withinLine = checkInstallVersions(
+      doc('README.md', 'npm install @setu-ts/kernel@^0.14.0\n'),
+      '0.14.1',
+    );
+    expect(withinLine).toHaveLength(1);
+    expect(withinLine[0]?.message).toContain('0.14.0');
+    expect(withinLine[0]?.message).toContain('0.14.1');
+
+    expect(
+      checkInstallVersions(doc('README.md', 'npm install @setu-ts/kernel@^0.14.0\n'), '0.14.0'),
+    ).toEqual([]);
+
+    const outgoing = checkInstallVersions(
+      doc('README.md', 'npm install @setu-ts/kernel@^0.13.0\n'),
+      '0.14.0',
+    );
+    expect(outgoing).toHaveLength(1);
+    expect(outgoing[0]?.message).toContain('0.13.0');
+    expect(outgoing[0]?.message).toContain('0.14.0');
   });
 
   it('reads the post-alpha 0.13.x line, and still reads 0.12.x as stale beside it', () => {
@@ -2122,6 +2424,18 @@ describe('documentation gate — bare version claims', () => {
 
   // The bare-claim checker reads its own copy of the alternation, so the 0.6
   // line is unproven here until asserted here.
+  it('reads the post-alpha 0.14.x line in a bare claim', () => {
+    const withinLine = checkVersionClaims(doc('README.md', 'ships `v0.14.0`\n'), '0.14.1');
+    expect(withinLine).toHaveLength(1);
+    expect(withinLine[0]?.message).toContain('0.14.0');
+
+    expect(checkVersionClaims(doc('README.md', 'ships `v0.14.0`\n'), '0.14.0')).toEqual([]);
+
+    const outgoing = checkVersionClaims(doc('README.md', 'ships `v0.13.0`\n'), '0.14.0');
+    expect(outgoing).toHaveLength(1);
+    expect(outgoing[0]?.message).toContain('0.13.0');
+  });
+
   it('reads the post-alpha 0.13.x line in a bare claim', () => {
     const withinLine = checkVersionClaims(doc('README.md', 'ships `v0.13.0`\n'), '0.13.1');
     expect(withinLine).toHaveLength(1);
@@ -2333,7 +2647,7 @@ describe('documentation gate — which runtimes host a workspace', () => {
   // changed and the prose has to be checked by hand.
   const DOCUMENTS_STATING_THE_SET: readonly string[] = [
     'PUBLIC_API.md — "Monorepo workspaces" opener, the refusals table, "Node and Bun workspaces"',
-    'docs/cli.md — "Monorepos" opener and "Refusals"',
+    'docs/cli-workspaces.md — "Monorepos" opener and "Refusals"',
     'ARCHITECTURE.md — the CLI "Rules" row',
   ];
 
@@ -2516,7 +2830,7 @@ describe('docs/upgrading.md release attribution', () => {
 
 describe('documentation gate — diagnostics field tables match their fences (M101h)', () => {
   const DIAGNOSTIC_READMES: readonly string[] = [
-    'packages/auth-plugin/README.md',
+    'docs/auth-limits-events.md',
     'packages/events-plugin/README.md',
   ];
 
@@ -2620,5 +2934,68 @@ describe('documentation walker', () => {
     } finally {
       await rm(base, { recursive: true });
     }
+  });
+});
+
+describe('documentation gate — package README section order', () => {
+  const readme = (body: string): string => `# @setu-ts/x\n\nWhat it is.\n\n${body}`;
+
+  it('refuses a feature section above Installation, naming it and its line', () => {
+    const source = readme('## Baggage on hops\n\nText.\n\n## Installation\n\nnpm i\n');
+    const findings = checkDocument('packages/x/README.md', source).filter((finding) =>
+      finding.message.includes('above Installation'),
+    );
+    expect(findings).toEqual([
+      {
+        file: 'packages/x/README.md',
+        line: 5,
+        message: expect.stringContaining('Section "Baggage on hops" sits above Installation'),
+      },
+    ]);
+  });
+
+  it.each([
+    'Overview',
+    'Why',
+    'When to use it',
+    'Features',
+    'Runtime support',
+    'Trust model — read this first',
+    'ORM compatibility',
+    'Zod version support',
+  ])('accepts "%s" above Installation', (heading) => {
+    const source = readme(`## ${heading}\n\nText.\n\n## Installation\n\nnpm i\n`);
+    expect(
+      checkDocument('packages/x/README.md', source).filter((finding) =>
+        finding.message.includes('above Installation'),
+      ),
+    ).toEqual([]);
+  });
+
+  it('accepts any section below Installation, and a README without one', () => {
+    expect(
+      findSectionsAboveInstallation([
+        { level: 2, text: 'Installation', line: 3 },
+        { level: 2, text: 'Baggage on hops', line: 9 },
+      ]),
+    ).toEqual([]);
+    expect(findSectionsAboveInstallation([{ level: 2, text: 'Baggage on hops', line: 3 }])).toEqual(
+      [],
+    );
+  });
+
+  it('ignores a level-3 heading and a guide outside packages/', () => {
+    expect(
+      findSectionsAboveInstallation([
+        { level: 3, text: 'Baggage on hops', line: 3 },
+        { level: 2, text: 'Installation', line: 9 },
+      ]),
+    ).toEqual([]);
+    const source = readme('## Baggage on hops\n\nText.\n\n## Installation\n\nnpm i\n');
+    expect(
+      checkDocument('docs/guide.md', source).filter((finding) =>
+        finding.message.includes('above Installation'),
+      ),
+    ).toEqual([]);
   });
 });

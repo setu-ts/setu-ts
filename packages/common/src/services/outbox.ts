@@ -73,6 +73,14 @@ export interface OutboxRecord {
   /** The W3C `traceparent` active at write time. Absent when none. */
   readonly traceparent?: string;
   /**
+   * The W3C `baggage` header value the writer accepted against its allowlist,
+   * serialized by `common`'s codec. Absent when none was accepted. Restored
+   * onto the relay span's context so the publish propagates it onward.
+   *
+   * @since 0.14.0
+   */
+  readonly baggage?: string;
+  /**
    * The one ordering column: 15 decimal digits of clamped milliseconds
    * followed by the envelope id's 32 lowercase hex characters, with no
    * separators.

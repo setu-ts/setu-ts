@@ -50,12 +50,18 @@ export { cacheMiddleware } from './middleware/cache-middleware.ts';
 // ── Public types ────────────────────────────────────────────────────────────
 
 /**
- * Supported cache store backend types (`'memory' | 'redis' | 'noop'`).
+ * Supported cache store backend types (`'memory' | 'redis' | 'noop' | 'custom'`).
  */
 export type { CacheStoreType } from './interfaces/index.ts';
 
 /** Options for creating a cache store backend. */
 export type { CacheStoreOptions } from './interfaces/index.ts';
+
+/**
+ * Options for `CacheService.getOrSet`'s TTL and stale window. Re-exported
+ * from `@setu-ts/common`.
+ */
+export type { GetOrSetOptions } from '@setu-ts/common';
 
 /** Options for the CachePlugin factory. */
 export type { CachePluginOptions } from './interfaces/index.ts';

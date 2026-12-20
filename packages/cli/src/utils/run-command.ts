@@ -90,6 +90,9 @@ export function createCommandRunner(spawnImpl: typeof spawn = spawn): CommandRun
       const child = spawnImpl(command, [...args], {
         cwd: options.cwd,
         ...(options.signal === undefined ? {} : { signal: options.signal }),
+        // An abort sends SIGINT, not the default SIGTERM: the workspace runs
+        // docker and kubectl, and their clean shutdown is the one we want (M143d §3.13).
+        killSignal: 'SIGINT',
         ...(env === undefined ? {} : { env }),
         stdio: [
           options.input === undefined ? 'ignore' : 'pipe',

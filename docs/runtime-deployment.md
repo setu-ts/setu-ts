@@ -155,9 +155,9 @@ console.log('Server running on http://localhost:3000');
     "dev": "tsx watch main.ts"
   },
   "dependencies": {
-    "@setu-ts/common": "^0.13.0",
-    "@setu-ts/kernel": "^0.13.0",
-    "@setu-ts/runtime": "^0.13.0"
+    "@setu-ts/common": "^0.14.0",
+    "@setu-ts/kernel": "^0.14.0",
+    "@setu-ts/runtime": "^0.14.0"
   },
   "devDependencies": {
     "tsx": "^4.20.0"
@@ -222,7 +222,8 @@ entry file rather than an adapter package: see
 
 ### Prerequisites
 
-- Deno 2.x
+- Deno 2.x; 2.8 or newer for a project the `setu` CLI scaffolds or extends, which reads its
+  environment through Node's `process` global
 
 ### Setup
 
@@ -267,9 +268,9 @@ console.log('Server running on http://localhost:3000');
     "dev": "deno run --watch --allow-net --allow-env main.ts"
   },
   "imports": {
-    "@setu-ts/kernel": "npm:@setu-ts/kernel@^0.13.0",
-    "@setu-ts/runtime": "npm:@setu-ts/runtime@^0.13.0",
-    "@setu-ts/common": "npm:@setu-ts/common@^0.13.0"
+    "@setu-ts/kernel": "npm:@setu-ts/kernel@^0.14.0",
+    "@setu-ts/runtime": "npm:@setu-ts/runtime@^0.14.0",
+    "@setu-ts/common": "npm:@setu-ts/common@^0.14.0"
   }
 }
 ```
@@ -557,9 +558,9 @@ wrangler open
 | TCP sockets               | ❌     | Use HTTP-based services                                                       |
 | File system               | ❌     | Use R2 or KV for storage                                                      |
 | Worker threads            | ❌     | worker-pool-plugin registers, but `run()` throws `WorkerPoolUnavailableError` |
-| Raw sockets (WebSocket)   | ✅     | Via WebSocket upgrade                                                         |
+| Raw sockets (WebSocket)   | ✅     | Via WebSocket upgrade; rooms need the Durable Object arm                      |
 | Cron                      | ✅     | Via Wrangler triggers                                                         |
-| Queues                    | ✅     | Via Workers Queues                                                            |
+| Queues                    | ✅     | Via Workers Queues; a consumer needs a dead-letter target or `false`          |
 | Messaging (pub/sub)       | ✅     | Via Workers Queues                                                            |
 | Messaging (request/reply) | ✅     | Via a Durable Object reply inbox                                              |
 | KV                        | ✅     | Via KV bindings                                                               |
@@ -597,7 +598,7 @@ time out. A queue also has exactly one active consumer, so cross-service fan-out
 not available.
 
 `setu new --template microservice --runtime cloudflare-workers` scaffolds this wiring, including the
-`wrangler.toml` stanzas — see the [CLI Guide](./cli.md#runtime-targets).
+`wrangler.toml` stanzas — see the [CLI Guide](./cli-scaffolding.md#runtime-targets).
 
 ### Runtime Environment
 

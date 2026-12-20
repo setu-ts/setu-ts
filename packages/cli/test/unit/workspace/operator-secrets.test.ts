@@ -5,6 +5,8 @@ import { resolve } from 'node:path';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
 import { operatorSecretFiles } from '../../../src/workspace/operator-secrets.ts';
 import { writeFiles } from '../../../src/utils/file-writer.ts';
+import type { EnvVariable } from '../../../src/templates/registry.ts';
+import { FULL_STACK_TEMPLATE } from '../../../src/templates/full-stack.ts';
 
 describe('operator secrets', () => {
   it.each(['', '# keep\nJWT_SECRET_OLD=old', '# keep\nJWT_SECRET_OLD=old\n'])(
@@ -74,4 +76,123 @@ describe('operator secrets', () => {
       }
     },
   );
+});
+
+describe('operator secrets: template-declared empty keys', () => {
+  const DECLARED: readonly EnvVariable[] = [
+    {
+      name: 'TRUSTED_PROXIES',
+      description: 'Your proxies, comma-separated; never 0.0.0.0/0.',
+      develop: '',
+    },
+    {
+      name: 'TRUST_FORWARDED_HOST',
+      description: 'Set true only when TRUSTED_PROXIES overwrite X-Forwarded-Host.',
+      develop: '',
+    },
+    {
+      name: 'SESSION_SECRET',
+      description: 'Signs and encrypts session cookies.',
+      generated: 'secret',
+    },
+  ];
+
+  it('writes the declared empty keys with a comment line above each, after secrets', async () => {
+    const path = '/ws/k8s/secrets/api/.env';
+    const fs = createFakeFs({ '/ws/package.json': '{}' });
+    const { files, appended } = await operatorSecretFiles(
+      fs,
+      '/ws',
+      'api',
+      ['SESSION_SECRET'],
+      () => 'operator-value',
+      DECLARED,
+    );
+    expect(appended).toEqual(['SESSION_SECRET', 'TRUSTED_PROXIES', 'TRUST_FORWARDED_HOST']);
+    expect(files[0]?.secret).toBe(true);
+    await writeFiles(fs, files, { root: '/ws' });
+    expect(fs.read(path)).toBe(
+      'SESSION_SECRET=operator-value\n' +
+        '# Your proxies, comma-separated; never 0.0.0.0/0.\n' +
+        'TRUSTED_PROXIES=\n' +
+        '# Set true only when TRUSTED_PROXIES overwrite X-Forwarded-Host.\n' +
+        'TRUST_FORWARDED_HOST=\n',
+    );
+  });
+
+  it('names exactly the full-stack template two empty values and no other variable', () => {
+    // The plan named the full-stack pair as the example: the full-stack template declares two empty
+    // development values, and only those. A localhost URL in the .env.example
+    // never reaches a cluster Secret.
+    const declared = (FULL_STACK_TEMPLATE.manifest?.envVariables ?? []) as readonly EnvVariable[];
+    const empties = declared.filter(
+      (variable) => variable.generated !== 'secret' && variable.develop === '',
+    );
+    expect(empties.map((variable) => variable.name)).toEqual([
+      'TRUSTED_PROXIES',
+      'TRUST_FORWARDED_HOST',
+    ]);
+    expect(declared.map((variable) => variable.name)).toEqual([
+      'TRUSTED_PROXIES',
+      'TRUST_FORWARDED_HOST',
+      'SESSION_SECRET',
+    ]);
+  });
+
+  it('never writes a declared variable whose develop value is not empty', async () => {
+    const path = '/ws/k8s/secrets/api/.env';
+    const fs = createFakeFs({ '/ws/package.json': '{}' });
+    const { files, appended } = await operatorSecretFiles(
+      fs,
+      '/ws',
+      'api',
+      [],
+      () => 'operator-value',
+      [
+        {
+          name: 'REDIS_URL',
+          description: 'The broker URL.',
+          develop: 'redis://localhost:6379',
+        },
+      ],
+    );
+    expect(appended).toEqual([]);
+    expect(files).toEqual([]);
+    expect(fs.has(path)).toBe(false);
+  });
+
+  it('never changes an existing entry and appends only the absent declared keys', async () => {
+    const path = '/ws/k8s/secrets/api/.env';
+    const before = '# comment\nTRUSTED_PROXIES=10.0.0.0/8\n';
+    const fs = createFakeFs({ [path]: before });
+    const { files, appended } = await operatorSecretFiles(
+      fs,
+      '/ws',
+      'api',
+      [],
+      () => 'operator-value',
+      DECLARED,
+    );
+    expect(appended).toEqual(['TRUST_FORWARDED_HOST']);
+    await writeFiles(fs, files, { root: '/ws' });
+    expect(fs.read(path)).toBe(
+      `${before}# Set true only when TRUSTED_PROXIES overwrite X-Forwarded-Host.\nTRUST_FORWARDED_HOST=\n`,
+    );
+
+    // Nothing is appended when every declared key is already present, even when
+    // one of them is empty.
+    const kept = createFakeFs({
+      [path]: 'TRUSTED_PROXIES=\nTRUST_FORWARDED_HOST=\n',
+    });
+    const { files: keptFiles, appended: keptAppended } = await operatorSecretFiles(
+      kept,
+      '/ws',
+      'api',
+      [],
+      () => 'operator-value',
+      DECLARED,
+    );
+    expect(keptAppended).toEqual([]);
+    expect(keptFiles).toEqual([]);
+  });
 });

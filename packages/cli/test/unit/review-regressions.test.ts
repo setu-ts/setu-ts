@@ -86,6 +86,7 @@ describe('M113i review regressions', () => {
     const out = createRecorder();
     const error = createRecorder();
     const deps = {
+      warnAboutAncestorManifest: () => {},
       secret: generateSecret,
       fs,
       cwd: '/work',
@@ -132,6 +133,7 @@ describe('M113i review regressions', () => {
     const error = createRecorder();
     expect(
       await runNewCommand(parseArgs(['app', '--dry-run']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         fs: createNodeRuntimeServices().fs!,
         cwd,
@@ -139,7 +141,7 @@ describe('M113i review regressions', () => {
         error: error.sink,
       }),
     ).toBe(1);
-    expect(error.text()).toContain(`WOULD REFUSE: ${cwd}/app/main.ts already exists`);
+    expect(error.text()).toContain(`WOULD REFUSE: ${cwd}/app already exists and is not empty`);
   });
 
   it('classifies formatted managed custom output identically in dry and real runs', async () => {
@@ -162,6 +164,7 @@ describe('M113i review regressions', () => {
       const error = createRecorder();
       expect(
         await runGenerateCommand(parseArgs(['custom', 'example', 'widget', ...flags]), {
+          warnAboutAncestorManifest: () => {},
           fs,
           cwd: '/app',
           now: () => 0,
@@ -194,14 +197,17 @@ describe('M113i review regressions', () => {
       const error = createRecorder();
       expect(
         await runAddCommand(parseArgs(['diagnostics']), {
+          warnAboutAncestorManifest: () => {},
           fs,
           cwd: '/app',
           log: () => {},
           error: error.sink,
         }),
-      ).toBe(2);
+      ).toBe(runtime === 'deno' || runtime === 'node' ? 2 : 1);
       // The devtool runs on Deno and Node (M126), so those get their own runner;
       // Bun and Workers get the devtool's refusal instead of a command that refuses.
+      // The redirect is a usage error (2); the runtime's refusal is the project
+      // refusing the package (1).
       expect(error.text()).toContain(
         runtime === 'deno' || runtime === 'node'
           ? `\`${invocation} devtool enable\``

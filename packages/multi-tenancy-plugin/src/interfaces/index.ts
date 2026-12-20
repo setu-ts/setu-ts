@@ -62,7 +62,11 @@ export interface JwtResolverOptions {
 export interface TenantCacheOptions {
   /** When `true`, write the resolved prefix into `ctx.state`. */
   prefix?: boolean;
-  /** Separator between tenant id and key (default `':'`). */
+  /**
+   * Separator between tenant id and key (default `':'`). Keep it non-empty and
+   * not starting with a digit: the length-prefixed key is unambiguous only
+   * then, and the plugin does not check it.
+   */
   separator?: string;
 }
 

@@ -77,10 +77,32 @@ export interface RuntimeOptions {
    */
   env?: Readonly<Record<string, unknown>>;
   /**
+   * The platform's `waitUntil` on Cloudflare Workers: pass the module import
+   * (`import { waitUntil } from 'cloudflare:workers'`), never one request's
+   * `ctx.waitUntil`, since the application serves every request. It becomes
+   * `IRuntimeServices.waitUntil`, which keeps the kernel's `ctx.defer` cleanups
+   * alive after a client leaves (up to the platform's 30 seconds), and which
+   * `CloudflarePlugin` uses when its own `waitUntil` is omitted. Ignored on
+   * Deno, Node and Bun.
+   *
+   * @example
+   * ```typescript
+   * import { env, waitUntil } from 'cloudflare:workers';
+   *
+   * const app = createApplication({ plugins: [RuntimePlugin({ env, waitUntil })] });
+   * ```
+   * @since 0.14.0
+   */
+  waitUntil?: (promise: Promise<unknown>) => void;
+  /**
    * Maximum request-body size, in bytes, enforced where the body is read.
    * Omitted, the read is unbounded — the released behaviour, byte for byte.
    *
-   * This is the layer no request header can switch off.
+   * This is the layer no request header can switch off for the framework's own
+   * body readers (`bytes()`, `text()`, `json()`, `formData()`).
+   * `ctx.request.raw.body`, the undisturbed web `Request` stream, is not bounded
+   * by it, so a handler that streams `raw.body` must bound that read itself
+   * (on Bun, the server's own `maxRequestBodySize` still applies to it).
    * `HttpSecurityPlugin({ requestSize: { maxBodySize } })` refuses on a
    * DECLARED `Content-Length` before anything is read, which is cheaper and
    * reports earlier — but a chunked request declares no length, and since M87
@@ -184,6 +206,7 @@ export function RuntimePlugin(options?: RuntimeOptions): IPlugin {
   const runtimeAdapters = options?.adapters;
   const httpAdapters = options?.httpAdapters ?? defaultHttpAdapters;
   const workerEnv = options?.env;
+  const workerWaitUntil = options?.waitUntil;
   const maxBodyBytes = options?.maxBodyBytes;
   const http2 = options?.http2;
 
@@ -244,6 +267,7 @@ export function RuntimePlugin(options?: RuntimeOptions): IPlugin {
         // undefined, so the factory's own defaults apply.
         ...(runtimeAdapters === undefined ? {} : { adapters: runtimeAdapters }),
         ...(workerEnv === undefined ? {} : { env: workerEnv }),
+        ...(workerWaitUntil === undefined ? {} : { waitUntil: workerWaitUntil }),
       });
       ctx.services.register(CAPABILITIES.RUNTIME, services);
 
@@ -262,7 +286,11 @@ export function RuntimePlugin(options?: RuntimeOptions): IPlugin {
             const metadata = Object.fromEntries(
               Object.entries(record).filter(([key]) => key !== 'msg' && key !== 'level'),
             );
-            ctx.services.get<ILogger>(CAPABILITIES.LOGGER).error(String(record['msg']), metadata);
+            const logger = ctx.services.get<ILogger>(CAPABILITIES.LOGGER);
+            // A statement (a ceiling the runtime cannot honour, no GOAWAY) is a
+            // warning; anything else the adapter reports is a fault.
+            if (record['level'] === 'warn') logger.warn(String(record['msg']), metadata);
+            else logger.error(String(record['msg']), metadata);
             return;
           }
           services.reportError?.(record);

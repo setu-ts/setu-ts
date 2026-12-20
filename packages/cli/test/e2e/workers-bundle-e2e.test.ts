@@ -13,21 +13,25 @@
  * workerd, and no fake can show them:
  *
  * - `rest`, with `setu add database` and `setu add cloudflare` applied and a
- *   route behind `cacheApiMiddleware`, booted TWICE from one install: as
- *   `setu add cloudflare` wired it (the call threading `waitUntil`, and the
- *   factory's parameter renamed to match), then as the bare
- *   `CloudflarePlugin({ env })` with no host — the V9-23
- *   reproduction, which only the hostless await (§3.6) makes cache a body. In
- *   both, `/` and `/health` answer 200 and the cached route answers its full
- *   body on a second request with `X-Cache-Api: HIT`.
+ *   route behind `cacheApiMiddleware`, booted TWICE from one install: WIRED —
+ *   the runtime plugin threads `waitUntil` and the plugin reads its sink, and
+ *   the test wraps that sink so the boot's output proves the cache MISS's
+ *   background write reached the platform — then HOSTLESS, after the
+ *   `.wrangler` cache is removed: the runtime plugin carries no sink and the
+ *   factory parameter is underscored. The second boot is the only real-workerd
+ *   proof of the plugin's hostless await (V9-23: an empty body under 200 +
+ *   HIT). In both, `/` and `/health` answer 200 and the cached route answers
+ *   its full body on a second request with `X-Cache-Api: HIT`.
  * - `full-stack`, pristine: `/` answers SSR HTML, `/health` reports `up`,
  *   and the client entry chunk under `/assets/` answers 200
  *   `text/javascript` (§3.10).
  *
- * The `rest` case keeps the `CloudflarePlugin` call and the parameter rename
- * `setu add cloudflare` writes, and pastes only the `DatabasePlugin` line it
- * prints, so the bundle proves that both the edit and the printed line compile
- * and boot in the project they are made for.
+ * The `rest` case keeps the `CloudflarePlugin` call `setu add cloudflare`
+ * writes and pastes only the `DatabasePlugin` line it prints; each boot then
+ * rewrites the runtime call — the wired one wraps the threaded sink in a
+ * logging wrapper, the hostless one drops it — each rewrite asserted to have
+ * changed the file, so the bundle proves that the edits and the printed line
+ * compile and boot in the project they are made for.
  *
  * Guarded like `workers-install-e2e`: skips without `npm` off CI, fails on
  * CI.
@@ -66,6 +70,18 @@ const skip = !hasNpm && !onCi;
  * the suite's 30 s default by far.
  */
 const CASE_TIMEOUT_MS = 900_000;
+
+/**
+ * The fixed line the wired boot's sink wrapper logs: the marker the cache
+ * MISS's background write leaves in `wrangler dev`'s output when the write
+ * was handed to the platform sink threaded through `RuntimePlugin`. The
+ * string names no request and carries no value — it only proves the sink ran.
+ * The wrapper in the generated config builds it at runtime from its parts
+ * (`['SETU', 'WAITUNTIL', 'SINK', 'CALLED'].join('_')`), so a source echo —
+ * an esbuild code frame over the wrapper line — cannot contain the joined
+ * literal and satisfy the output check.
+ */
+const WAITUNTIL_MARKER = 'SETU_WAITUNTIL_SINK_CALLED';
 
 const runtime = createNodeRuntimeServices();
 
@@ -231,48 +247,71 @@ async function withWranglerDev<T>(
   return { result: result!, output: server.output() };
 }
 
-/** How the `rest` case registers `CloudflarePlugin`. */
-type CloudflareWiring = 'wired' | 'hostless';
-
 /**
  * Finishes the generated `rest` configuration `setu add` left: registers the
  * printed `DatabasePlugin` line and puts one route behind `cacheApiMiddleware`.
  *
- * `wired` keeps what `setu add cloudflare` wrote, which this asserts first: the
- * `CloudflarePlugin` call threading `waitUntil`, and the factory's `_waitUntil`
- * parameter renamed to the `waitUntil` it reads. `hostless` swaps that call for
- * `CloudflarePlugin({ env })`, the line 0.9.0 printed (V9-23), and restores the
- * underscore on the parameter nothing then reads.
+ * `setu add cloudflare` writes the bare `CloudflarePlugin({ env })`, which
+ * reads the sink the scaffold's `RuntimePlugin` threads. The two boots differ
+ * in that call: `wired` wraps the threaded sink so the boot's output proves
+ * the platform sink was actually handed the cache write, and `hostless` drops
+ * the threading and underscores the factory parameter (V9-23's reproduction).
  *
  * @param project - The scaffolded project directory
  * @param source - The configuration as `setu add` left it
- * @param wiring - Which registration to boot
  */
 async function wireRestConfig(
   project: string,
   source: string,
-  wiring: CloudflareWiring,
+  wiring: 'wired' | 'hostless',
 ): Promise<void> {
   let out = source;
 
-  const registration = 'CloudflarePlugin({ env, ...(waitUntil ? { waitUntil } : {}) })';
+  const registration = 'CloudflarePlugin({ env })';
   const parameter = 'waitUntil?: (promise: Promise<unknown>) => void,';
   const cloudflareImport = "import { CloudflarePlugin } from '@setu-ts/cloudflare-plugin';";
   expect(out, 'setu add cloudflare did not register CloudflarePlugin').toContain(registration);
   expect(out, 'setu add cloudflare did not import CloudflarePlugin').toContain(cloudflareImport);
-  expect(out, "setu add cloudflare did not rename the factory's _waitUntil").toContain(
-    `  ${parameter}`,
-  );
+  // The scaffold already declares the parameter the call falls back through,
+  // so there is no `_waitUntil` rename left to do.
+  expect(out).toContain(`  ${parameter}`);
   expect(out).not.toContain('_waitUntil?:');
+  // The runtime call both rewrites below anchor on, asserted present so a
+  // rewrite that matched nothing fails here rather than proving nothing.
+  const threadedRuntime =
+    'RuntimePlugin({ env, ...(waitUntil ? { waitUntil } : {}), maxBodyBytes: 1_048_576 })';
+  expect(out, 'the generated config lost its runtime sink threading').toContain(threadedRuntime);
+  if (wiring === 'wired') {
+    // The sink is the one thing this boot must PROVE was used: wrap the
+    // platform sink so every hand-off logs a marker before delegating. The
+    // marker is built at runtime from its parts, so the literal the wrapper
+    // logs exists in no source the bundle could echo back. The cache MISS is
+    // the only caller of the sink in this application (no plugin defers
+    // per-request cleanup), so the marker in the boot's output — exactly
+    // once — is the MISS write having been handed to the platform, not
+    // awaited inline. The rewrite must change the file, or the boot repeats
+    // the scaffold's own wiring and proves nothing.
+    out = out.replace(
+      threadedRuntime,
+      `RuntimePlugin({ env, ...(waitUntil ? { waitUntil: (promise: Promise<unknown>) => { console.log(['SETU', 'WAITUNTIL', 'SINK', 'CALLED'].join('_')); waitUntil(promise); } } : {}), maxBodyBytes: 1_048_576 })`,
+    );
+    expect(out, 'the sink instrumentation did not change the config').toContain(
+      "['SETU', 'WAITUNTIL', 'SINK', 'CALLED'].join('_')",
+    );
+  } else {
+    // V9-23's reproduction, on real workerd: NO sink anywhere. The runtime
+    // plugin drops the platform sink and the factory parameter goes back to the
+    // underscore form nothing reads, so only the cloudflare plugin's hostless
+    // await is left.
+    out = out
+      .replace(threadedRuntime, 'RuntimePlugin({ env, maxBodyBytes: 1_048_576 })')
+      .replace(`  ${parameter}`, `  _${parameter}`);
+    expect(out, 'the hostless rewrite did not change the config').not.toContain(threadedRuntime);
+  }
   out = out.replace(
     cloudflareImport,
     "import { CloudflarePlugin, cacheApiMiddleware } from '@setu-ts/cloudflare-plugin';\nimport { DatabasePlugin } from '@setu-ts/database-plugin';",
   );
-  if (wiring === 'hostless') {
-    out = out
-      .replace(registration, 'CloudflarePlugin({ env })')
-      .replace(`  ${parameter}`, `  _${parameter}`);
-  }
 
   const pluginAnchor = '...GENERATED_PLUGINS,';
   const anchorIndex = out.indexOf(pluginAnchor);
@@ -307,8 +346,9 @@ async function wireRestConfig(
  * HIT whose body is byte-identical to the MISS that stored it.
  *
  * @param project - The installed, wired project directory
+ * @returns Everything the boot wrote, for the caller's sink assertion
  */
-async function assertRestServesAndCaches(project: string): Promise<void> {
+async function assertRestServesAndCaches(project: string): Promise<string> {
   const { result, output } = await withWranglerDev(project, async (origin) => {
     const home = await fetch(`${origin}/`);
     const homeBody = await home.text();
@@ -345,6 +385,7 @@ async function assertRestServesAndCaches(project: string): Promise<void> {
   // The full body, replayed from the edge cache: byte-identical. V9-23 was an
   // empty body here, under a 200 and a HIT.
   expect(result.secondBody, output).toBe(result.firstBody);
+  return output;
 }
 
 describe("the CLI's Workers templates build and boot on workerd", () => {
@@ -406,13 +447,59 @@ describe("the CLI's Workers templates build and boot on workerd", () => {
 
       await wireRestConfig(project, generated, 'wired');
       await wranglerDryRun(project);
-      await assertRestServesAndCaches(project);
+      // The wired boot proves the SINK was used, not merely that a write
+      // landed: the wrapper on the platform sink logs WAITUNTIL_MARKER when
+      // the MISS's background write is handed over — and the MISS is this
+      // application's only caller of the sink. Exactly once, not merely at
+      // least once: a second marker would mean a per-request caller appeared,
+      // and the wrapper builds the marker at runtime, so the one occurrence
+      // cannot be a source echo. The hostless boot has no wrapper; its
+      // full-body HIT check is what still catches V9-23.
+      const wiredOutput = await assertRestServesAndCaches(project);
+      expect(wiredOutput.split(WAITUNTIL_MARKER)).toHaveLength(2);
 
       // A fresh cache: wrangler dev persists `caches.default` under .wrangler,
-      // and a HIT left by the first boot would satisfy the second.
+      // and a HIT left by the first boot would satisfy the second. The second
+      // boot is HOSTLESS — the runtime plugin carries no sink and the factory
+      // parameter is underscored — which is the only real-workerd proof that
+      // the plugin's hostless await caches a full body (V9-23). The cold boot
+      // must serve and cache exactly the same.
       await nodeFs.rm(`${project}/.wrangler`, { recursive: true, force: true });
       await wireRestConfig(project, generated, 'hostless');
       await assertRestServesAndCaches(project);
+    },
+  );
+
+  it(
+    'rest: setu add telemetry, websocket, mail ses and auth; the bundle boots and /health answers 200',
+    { timeout: CASE_TIMEOUT_MS, skip },
+    async () => {
+      const project = await scaffold('rest');
+      expect(await run(['add', 'telemetry'], project)).toBe(0);
+      expect(await run(['add', 'websocket'], project)).toBe(0);
+      // The SES arm prints on Workers — its reachability probe cannot answer
+      // without AWS credentials — so this installs the package with no
+      // registration; the bundle and /health below do not depend on it.
+      expect(await run(['add', 'mail', '--provider', 'ses'], project)).toBe(0);
+      // The signing secret the auth registration reads: on Workers the file is
+      // `.dev.vars`, the one `wrangler dev` loads into the Worker env, and
+      // `add auth` writes AuthPlugin only for a value 32 bytes or longer.
+      await nodeFs.writeFile(`${project}/.dev.vars`, `JWT_SECRET=${'a'.repeat(32)}\n`);
+      expect(await run(['add', 'auth'], project)).toBe(0);
+      // `setu add` pins the packages and reports the install command rather than
+      // spawning it, so the pins need their own install before the bundle.
+      const reinstall = await npmInstall(project, overlay);
+      expect(reinstall.code, reinstall.output).toBe(0);
+      const checked = await runIn(project, 'npm', ['run', 'check'], overlay);
+      expect(checked.code, checked.output).toBe(0);
+      await wranglerDryRun(project);
+      const { result, output } = await withWranglerDev(project, async (origin) => {
+        const health = await fetch(`${origin}/health`);
+        const healthBody = await health.text();
+        return { healthStatus: health.status, healthBody };
+      });
+      expect(result.healthStatus, output).toBe(200);
+      expect(result.healthBody, output).toContain('"status"');
     },
   );
 

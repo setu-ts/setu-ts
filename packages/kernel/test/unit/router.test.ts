@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { IRouterApi } from '@setu-ts/common';
 import { Router } from '../../src/router/router.ts';
 
 describe('Router', () => {
@@ -40,7 +41,7 @@ describe('Router', () => {
     expect(() => router.get('/users', () => ({ __handlerResult: true }) as never)).toThrow(
       "Route 'GET /users' is already registered by the application.",
     );
-    expect(router.match('GET', '/users')?.definition.handler).toBe(first);
+    expect(router.match('GET', '/users')?.definition?.handler).toBe(first);
   });
 
   it('refuses a duplicate route registered through a group', () => {
@@ -52,7 +53,27 @@ describe('Router', () => {
       "Route 'GET /api/status' is already registered by the application.",
     );
     expect(router.listRoutes()).toHaveLength(1);
-    expect(router.match('GET', '/api/status')?.definition.handler).toBe(first);
+    expect(router.match('GET', '/api/status')?.definition?.handler).toBe(first);
+  });
+
+  it('rejects a third per-route middleware argument on root and nested groups', () => {
+    const router = new Router();
+    const configure = (group: IRouterApi): void => {
+      group.get('/status', () => ({ __handlerResult: true }) as never);
+    };
+
+    expect(() =>
+      Reflect.apply(router.group, router, ['/api', configure, { middleware: [] }]),
+    ).toThrow(/middleware/);
+
+    router.group('/api', (group) => {
+      expect(() =>
+        Reflect.apply(group.group, group, ['/v1', configure, { middleware: [] }]),
+      ).toThrow(/middleware/);
+    });
+
+    router.group('/api', configure);
+    expect(router.match('GET', '/api/status')).not.toBeNull();
   });
 
   it('allows the same path under different HTTP methods', () => {
@@ -143,7 +164,8 @@ describe('Router', () => {
     router.get('/bare', () => ({ __handlerResult: true }) as never);
     const result = router.match('GET', '/bare');
     expect(result).not.toBe(null);
-    expect(result?.definition.middleware).toBe(undefined);
+    expect(result?.definition).toBeDefined();
+    expect(result?.definition?.middleware).toBeUndefined();
   });
 
   it('should accept route definition with middleware', () => {
@@ -154,7 +176,7 @@ describe('Router', () => {
       middleware: mw,
     });
     const result = router.match('GET', '/with-mw');
-    expect(result?.definition.middleware).toBe(mw);
+    expect(result?.definition?.middleware).toBe(mw);
   });
 
   it('should expose getAll for introspection', () => {

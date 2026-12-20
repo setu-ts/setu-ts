@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import * as common from '@setu-ts/common';
 import * as database from '../../src/index.ts';
+
+it('exports the integrity errors while keeping classification internal', () => {
+  expect(new database.ForeignKeyViolationError('foreign key')).toBeInstanceOf(Error);
+  expect(new database.NotNullViolationError('not null')).toBeInstanceOf(Error);
+  expect('classifyDriverError' in database).toBe(false);
+  expect('isLockTimeout' in database).toBe(false);
+});
 import type {
   DatabaseReadinessOptions,
   IMigrationLedger,
@@ -551,6 +558,21 @@ describe('database-plugin barrel exports — M101c tenant store bridge', () => {
   });
 });
 
+describe('database-plugin barrel exports — tenant database arm', () => {
+  it('exports TenantIdRefusedError, the refused-tenant-id 404', () => {
+    // Pinned against the BARREL (the M56 defect class): an application
+    // `instanceof`s this refusal from `@setu-ts/database-plugin` to branch on
+    // a refused tenant id, and the 404 is the registry's unknown-tenant
+    // answer. Dropping the re-export leaves the unit tests green.
+    expect(typeof database.TenantIdRefusedError).toBe('function');
+    const error = new database.TenantIdRefusedError('^[A-Za-z0-9_-]{1,128}$');
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe('TenantIdRefusedError');
+    expect(error.message).toContain('^[A-Za-z0-9_-]{1,128}$');
+    expect(common.httpStatusHintOf(error)?.status).toBe(404);
+  });
+});
+
 describe('database-plugin barrel exports — M127 tenant registry', () => {
   it('exports createDatabaseTenantRegistry and its options type', () => {
     const options: database.DatabaseTenantRegistryOptions = { entity: 'Org', idField: 'slug' };
@@ -630,5 +652,31 @@ describe('scoped RBAC source exports (M110b)', () => {
     const roleSource: common.IScopedRoleSource = database.createDatabaseRoleSource(roles)(services);
     expect(typeof grantSource.grantsFor).toBe('function');
     expect(typeof roleSource.rolesFor).toBe('function');
+  });
+});
+
+describe('write-stamp options barrel exports', () => {
+  it('exports the WriteStampOptions type and keeps the stamp layer internal', () => {
+    // Type-only exports leave no runtime trace, so the pin is the annotation:
+    // these fail the type check if the barrel stops exporting the name (the
+    // M56 defect class). `DatabasePluginOptions.stamps` is typed by it.
+    const stamps: database.WriteStampOptions = {
+      entities: ['Post'],
+      fields: { createdAt: 'created_on', updatedAt: false, createdBy: false },
+      actor: (): string | undefined => 'user-1',
+      value: 'iso-string',
+    };
+    expect(stamps.entities).toEqual(['Post']);
+    expect(stamps.value).toBe('iso-string');
+    // The stamp layer itself is internal: the plugin is its one caller, and
+    // the option type above is the whole public surface the feature adds.
+    for (const internal of [
+      'compileWriteStamps',
+      'checkWriteStampOptions',
+      'stampWriteData',
+      'WriteStampConfigError',
+    ]) {
+      expect(Object.hasOwn(database, internal)).toBe(false);
+    }
   });
 });

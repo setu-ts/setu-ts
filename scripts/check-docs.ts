@@ -337,7 +337,7 @@ export interface MalformedRow {
  * @returns The span's inner text and the index just past its closing run, or
  * `null` when the run never closes
  */
-function readCodeSpan(
+export function readCodeSpan(
   row: string,
   start: number,
 ): { readonly inner: string; readonly next: number } | null {
@@ -385,6 +385,73 @@ function hasUnescapedPipe(text: string): boolean {
 }
 
 /**
+ * Splits a trimmed table row into its cells the way its author meant them,
+ * with the escape and code-span rules in one place:
+ *
+ * - a cell ends at every unescaped `|`;
+ * - a backslash escapes the next character — a pipe, a backtick, another
+ *   backslash — so the pair is one literal unit and no boundary or span run
+ *   can open inside it;
+ * - a code span of any backtick-run length is opaque, and an escaped pipe
+ *   inside one is unescaped in the cell, which is how a table renderer shows
+ *   it;
+ * - an unterminated span runs to the end of the row, so nothing after it can
+ *   open a cell.
+ *
+ * The caller trims whitespace; the leading and trailing pipes are dropped
+ * here, exactly as {@linkcode countCells} always read them.
+ *
+ * @param text - The trimmed row, with or without its outer pipes
+ * @returns The trimmed cells, at least one
+ * @since 0.14.0
+ */
+export function splitTableCells(text: string): readonly string[] {
+  let body = text;
+  if (body.startsWith('|')) {
+    body = body.slice(1);
+  }
+  // A trailing pipe is dropped whether or not it is escaped: an escaped one is
+  // the last cell's own content, and either reading leaves the count the same.
+  if (body.endsWith('|')) {
+    body = body.slice(0, -1);
+  }
+
+  const cells: string[] = [];
+  let current = '';
+  let index = 0;
+  while (index < body.length) {
+    const ch = body[index] as string;
+    if (ch === '\\') {
+      const next = body[index + 1];
+      current += next === '|' ? '|' : body.slice(index, index + 2);
+      index += 2;
+      continue;
+    }
+    if (ch === '`') {
+      const span = readCodeSpan(body, index);
+      if (span === null) {
+        current += body.slice(index);
+        break;
+      }
+      current += body.slice(index, span.next).replaceAll('\\|', '|');
+      index = span.next;
+      continue;
+    }
+    if (ch === '|') {
+      cells.push(current.trim());
+      current = '';
+      index += 1;
+      continue;
+    }
+    current += ch;
+    index += 1;
+  }
+
+  cells.push(current.trim());
+  return cells;
+}
+
+/**
  * Counts a row's cells the way its author intended them, treating each code
  * span as opaque.
  *
@@ -397,45 +464,13 @@ function hasUnescapedPipe(text: string): boolean {
  * question {@linkcode findMalformedTableRows} needs to decide whether a block
  * was meant to be a table at all.
  *
- * An unterminated span runs to the end of the line, so nothing after it can
- * open a cell.
+ * The rules live in {@linkcode splitTableCells}; this is its length.
  *
  * @param text - The trimmed row
  * @returns The cell count, at least 1
  */
-function countCells(text: string): number {
-  let body = text;
-  if (body.startsWith('|')) {
-    body = body.slice(1);
-  }
-  // A trailing pipe is dropped whether or not it is escaped: an escaped one is
-  // the last cell's own content, and either reading leaves the count the same.
-  if (body.endsWith('|')) {
-    body = body.slice(0, -1);
-  }
-
-  let cells = 1;
-  let index = 0;
-  while (index < body.length) {
-    if (body[index] === '\\') {
-      index += 2;
-      continue;
-    }
-    if (body[index] === '`') {
-      const span = readCodeSpan(body, index);
-      if (span === null) {
-        return cells;
-      }
-      index = span.next;
-      continue;
-    }
-    if (body[index] === '|') {
-      cells++;
-    }
-    index++;
-  }
-
-  return cells;
+export function countCells(text: string): number {
+  return splitTableCells(text).length;
 }
 
 /**
@@ -596,6 +631,199 @@ export function findMalformedTableRows(
 }
 
 /**
+ * The word limit for one `CHANGELOG.md` entry, as `docs/releasing.md` sets it:
+ * an entry is one or two sentences, about 40 words, and `check:docs` refuses
+ * one over this. What is counted: every whitespace-separated token of the
+ * entry — its `- ` marker included — after each Markdown link target, the
+ * `](…)` after its label, has been collapsed away, so a long anchor or URL
+ * adds no words of its own.
+ */
+export const CHANGELOG_ENTRY_WORD_LIMIT = 60;
+
+/**
+ * The word limit for one `docs/upgrading.md` step's prose, as
+ * `docs/releasing.md` sets it: `check:docs` refuses a step with more than this
+ * many words of prose, code blocks excluded. What is counted: every
+ * whitespace-separated token of every line of the step that is neither fenced
+ * nor an HTML comment line, with Markdown link targets collapsed as for
+ * {@linkcode CHANGELOG_ENTRY_WORD_LIMIT}. The step's `### ` heading is not
+ * counted.
+ */
+export const UPGRADE_STEP_WORD_LIMIT = 120;
+
+/**
+ * A `##` heading that opens a `0.1.0-alpha.N` release section, in either file's
+ * form (`## [0.1.0-alpha.3] — …` in the CHANGELOG, `## 0.1.0-alpha.3` in the
+ * upgrade guide). The alpha sections predate the length rules and are kept as
+ * they were written, so both length checks skip them.
+ */
+const ALPHA_SECTION_HEADING = /^## \[?0\.1\.0-alpha\./;
+
+/**
+ * Marks the lines that sit inside a `0.1.0-alpha.N` release section: from an
+ * unfenced {@linkcode ALPHA_SECTION_HEADING} up to the next unfenced `## `
+ * heading, the alpha heading itself included.
+ *
+ * @param lines - The document's lines
+ * @param fenced - Per-line fenced flags from {@linkcode scanFences}
+ * @returns One flag per line, true inside an alpha section
+ */
+function alphaSectionLines(lines: readonly string[], fenced: readonly boolean[]): boolean[] {
+  let inAlpha = false;
+  return lines.map((line, index) => {
+    if (fenced[index] !== true && line.startsWith('## ')) {
+      inAlpha = ALPHA_SECTION_HEADING.test(line);
+    }
+    return inAlpha;
+  });
+}
+
+/** A line that is nothing but an HTML comment: `<!-- … -->`. */
+const HTML_COMMENT_LINE = /^\s*<!--.*-->\s*$/;
+
+/**
+ * Counts the words in one or more lines of Markdown prose.
+ *
+ * Every whitespace-separated token counts, with one removal: each Markdown
+ * link's target — the `](…)` following its label — is collapsed to `]` first,
+ * so a long anchor or URL, and any title carried beside it, contribute no
+ * words. Without the collapse a target holding spaces would be counted as the
+ * prose it is not.
+ *
+ * @param lines - The prose lines, in document order
+ * @returns The number of words, as both length rules count them
+ */
+function countWords(lines: readonly string[]): number {
+  return lines
+    .join('\n')
+    .replace(/\]\([^)]*\)/g, ']')
+    .split(/\s+/)
+    .filter((word) => word !== '').length;
+}
+
+/**
+ * Finds the `CHANGELOG.md` entries over {@linkcode CHANGELOG_ENTRY_WORD_LIMIT}.
+ *
+ * An entry starts at an unfenced line that begins with `- ` at column 0 and
+ * continues over the following lines that begin with two spaces. A blank line
+ * — including one holding only spaces — a heading, a fenced line, or the next
+ * `- ` line ends it, so what follows belongs to no entry and is counted
+ * nowhere. The words counted are the entry's own lines' — see
+ * {@linkcode countWords}. An entry in a `0.1.0-alpha.N` section is not checked
+ * (see {@linkcode ALPHA_SECTION_HEADING}).
+ *
+ * @param lines - The document's lines
+ * @param fenced - Per-line fenced flags from {@linkcode scanFences}
+ * @returns One entry per long entry, in document order, with the 1-based line
+ * of the entry's first line
+ */
+export function findLongChangelogEntries(
+  lines: readonly string[],
+  fenced: readonly boolean[],
+): readonly { line: number; words: number }[] {
+  const long: { line: number; words: number }[] = [];
+  const alpha = alphaSectionLines(lines, fenced);
+  for (let index = 0; index < lines.length; index++) {
+    // A fenced `- ` line is an example, not an entry.
+    if (fenced[index] === true || alpha[index] === true) continue;
+    if (!(lines[index] as string).startsWith('- ')) continue;
+    const entry: string[] = [lines[index] as string];
+    let end = index + 1;
+    while (
+      end < lines.length &&
+      fenced[end] !== true &&
+      (lines[end] as string).startsWith('  ') &&
+      (lines[end] as string).trim() !== ''
+    ) {
+      entry.push(lines[end] as string);
+      end++;
+    }
+    const words = countWords(entry);
+    if (words > CHANGELOG_ENTRY_WORD_LIMIT) {
+      long.push({ line: index + 1, words });
+    }
+  }
+  return long;
+}
+
+/**
+ * Finds the `docs/upgrading.md` steps over {@linkcode UPGRADE_STEP_WORD_LIMIT}.
+ *
+ * A step starts at an unfenced line beginning with `### ` and runs until the
+ * next unfenced line beginning with `#`, so a `##` section boundary ends it
+ * and a heading-shaped line inside a fence does not. Its prose is every line
+ * in between that is neither fenced — a fence delimiter counts as fenced, so
+ * the delimiters themselves are excluded too — nor an HTML comment line, and
+ * the step's own heading is not counted. A step in a `0.1.0-alpha.N` section
+ * is not checked (see {@linkcode ALPHA_SECTION_HEADING}).
+ *
+ * @param lines - The document's lines
+ * @param fenced - Per-line fenced flags from {@linkcode scanFences}
+ * @returns One entry per long step, in document order, with the 1-based line
+ * of the step's heading
+ */
+export function findLongUpgradeSteps(
+  lines: readonly string[],
+  fenced: readonly boolean[],
+): readonly { line: number; words: number }[] {
+  const long: { line: number; words: number }[] = [];
+  const alpha = alphaSectionLines(lines, fenced);
+  for (let index = 0; index < lines.length; index++) {
+    // A fenced `### ` line is an example, not a step.
+    if (fenced[index] === true || alpha[index] === true) continue;
+    if (!(lines[index] as string).startsWith('### ')) continue;
+    const prose: string[] = [];
+    let end = index + 1;
+    while (end < lines.length) {
+      const line = lines[end] as string;
+      // The step ends at the next unfenced heading of any level; a `#` inside
+      // a fence is source, not a boundary.
+      if (fenced[end] !== true && line.startsWith('#')) break;
+      // `fenced` is true for a delimiter as well as for a line inside a fence,
+      // so this one test excludes both, and a whole-line HTML comment is not
+      // prose either.
+      if (fenced[end] !== true && !HTML_COMMENT_LINE.test(line)) {
+        prose.push(line);
+      }
+      end++;
+    }
+    const words = countWords(prose);
+    if (words > UPGRADE_STEP_WORD_LIMIT) {
+      long.push({ line: index + 1, words });
+    }
+  }
+  return long;
+}
+
+/**
+ * Headings a package README may place above its Installation section: what the
+ * package is for and what it supports, which a reader needs before installing.
+ */
+const README_LEAD_SECTION =
+  /^(?:overview|why|when to use it|features|runtime support|trust model\b.*|.*\bcompatibility|.*\bversion support)$/i;
+
+/**
+ * Finds the sections a package README places above Installation that a reader
+ * does not need before installing: a feature section added at the top pushes the
+ * install and the first example down the page.
+ *
+ * @param headings - The README's headings, from {@linkcode collectHeadings}
+ * @returns Each misplaced level-2 heading; empty when the README has no
+ *   Installation section
+ */
+export function findSectionsAboveInstallation(
+  headings: readonly { readonly level: number; readonly text: string; readonly line: number }[],
+): readonly { readonly line: number; readonly text: string }[] {
+  const sections = headings.filter((heading) => heading.level === 2);
+  const install = sections.findIndex((heading) => /^install/i.test(heading.text.trim()));
+  if (install === -1) return [];
+  return sections
+    .slice(0, install)
+    .filter((heading) => !README_LEAD_SECTION.test(heading.text.trim()))
+    .map((heading) => ({ line: heading.line, text: heading.text }));
+}
+
+/**
  * Runs every per-document check over one document.
  *
  * @param file - Path used in findings
@@ -690,6 +918,53 @@ export function checkDocument(file: string, source: string): readonly Finding[] 
             `renamed at each release, so a released entry cannot point at it.`,
         });
       }
+    }
+  }
+
+  // A CHANGELOG entry and an upgrade-guide step are both short by design —
+  // `docs/releasing.md`, "Writing the CHANGELOG and the upgrade guide": an
+  // entry is one or two sentences, a step is a Who line plus a code pair or a
+  // few bullets, and the reasoning belongs in the PR description.
+  // These two files are the only ones the length rules police; the same text
+  // in any other document is prose, not a release record.
+  if (file.endsWith('CHANGELOG.md')) {
+    for (const entry of findLongChangelogEntries(lines, fenced)) {
+      findings.push({
+        file,
+        line: entry.line,
+        message:
+          `CHANGELOG entry has ${entry.words} words; the limit is ${CHANGELOG_ENTRY_WORD_LIMIT}. ` +
+          'Keep it to one or two sentences and move the detail to the PR ' +
+          'description (docs/releasing.md, "Writing the CHANGELOG and the upgrade guide").',
+      });
+    }
+  }
+  if (file.endsWith('docs/upgrading.md')) {
+    for (const step of findLongUpgradeSteps(lines, fenced)) {
+      findings.push({
+        file,
+        line: step.line,
+        message:
+          `Upgrade step has ${step.words} words of prose; the limit is ${UPGRADE_STEP_WORD_LIMIT}. ` +
+          'Keep it to a Who line and a code pair or a few bullets, and move the detail to the PR ' +
+          'description (docs/releasing.md, "Writing the CHANGELOG and the upgrade guide").',
+      });
+    }
+  }
+
+  // A package README opens with what the package is and how to install it; a
+  // feature section above Installation (M150 put one at the top of 28 READMEs)
+  // buries the install and the first example.
+  if (/^packages\/.+\/README\.md$/.test(file.replace(/^\.\//, ''))) {
+    for (const section of findSectionsAboveInstallation(headings)) {
+      findings.push({
+        file,
+        line: section.line,
+        message:
+          `Section "${section.text}" sits above Installation. A package README opens with ` +
+          'what the package is for, then Installation and a first example; move this section ' +
+          'below them.',
+      });
     }
   }
 
@@ -1857,6 +2132,7 @@ export const POST_ALPHA_MINOR_LINES: readonly string[] = [
   '0.11',
   '0.12',
   '0.13',
+  '0.14',
 ];
 
 /**

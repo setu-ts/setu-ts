@@ -1,3 +1,4 @@
+import { runCli } from '../../src/cli.ts';
 import { describe, expect, it } from 'vitest';
 import { createFakeFs, createRecorder, type FakeFs } from '../fixtures/fake-fs.ts';
 import { parseArgs } from '../../src/args.ts';
@@ -7,7 +8,7 @@ import {
   WORKSPACE_MANIFEST,
   WORKSPACE_VERSION,
 } from '../../src/workspace/manifest.ts';
-import { LIBS_GLOB } from '../../src/workspace/library.ts';
+import { BUN_WORKSPACE_CONFIG, LIBS_GLOB } from '../../src/workspace/library.ts';
 import { ROOT_MANIFEST } from '../../src/workspace/root-manifest.ts';
 import { workspaceProfile } from '../../src/workspace/runtime-profile.ts';
 import type { TargetRuntime } from '../../src/constants.ts';
@@ -17,6 +18,7 @@ interface Harness {
   readonly out: ReturnType<typeof createRecorder>;
   readonly err: ReturnType<typeof createRecorder>;
   run(argv: readonly string[]): Promise<number>;
+  dispatch(argv: readonly string[]): Promise<number>;
 }
 
 /**
@@ -34,6 +36,7 @@ function harness(root?: string, workspace = true, runtime: TargetRuntime = 'deno
   if (workspace) {
     seed[`/acme/${WORKSPACE_MANIFEST}`] = renderWorkspaceManifest({
       version: WORKSPACE_VERSION,
+      name: 'acme',
       runtime,
       basePort: 3000,
       broker: 'memory',
@@ -55,6 +58,8 @@ function harness(root?: string, workspace = true, runtime: TargetRuntime = 'deno
     fs,
     out,
     err,
+    dispatch: (argv) =>
+      runCli(['g', ...argv], { fs, cwd: '/acme', now: () => 0, log: out.sink, error: err.sink }),
     run: (argv) =>
       runLibraryCommand(parseArgs(argv), { fs, dir: '/acme', log: out.sink, error: err.sink }),
   };
@@ -65,6 +70,9 @@ describe('runLibraryCommand', () => {
     for (const setting of [
       undefined,
       '[install]\nlinker = "hoisted"\n',
+      // The file this CLI writes today: hoisted layout AND the release-age
+      // cooldown — an existing root carrying both is already satisfied.
+      BUN_WORKSPACE_CONFIG,
       '[install]\nlinker = "isolated"\n',
       '[install]\ncache = true\n',
     ]) {
@@ -79,8 +87,12 @@ describe('runLibraryCommand', () => {
       if (refused) {
         expect(h.err.text()).toContain('linker = "hoisted"');
         expect(h.fs.writes).toEqual(before);
+      } else if (setting === undefined) {
+        // A missing file is created with the planner's own content, cooldown
+        // included — a member installing from the root inherits both.
+        expect(h.fs.read('/acme/bunfig.toml')).toBe(BUN_WORKSPACE_CONFIG);
       } else {
-        expect(h.fs.read('/acme/bunfig.toml')).toBe('[install]\nlinker = "hoisted"\n');
+        expect(h.fs.read('/acme/bunfig.toml')).toBe(setting);
       }
     }
   });
@@ -114,6 +126,13 @@ describe('runLibraryCommand', () => {
     expect(h.err.text()).toContain('generate library <name>');
   });
 
+  it('refuses a non-ASCII library name with the accent-free suggestion', async () => {
+    const h = harness();
+    expect(await h.run(['library', 'café'])).toBe(2);
+    expect(h.err.text()).toContain(' `é` is not ASCII; try `cafe`.');
+    expect(h.fs.writes).toEqual([]);
+  });
+
   it('refuses a name that cannot form an identifier', async () => {
     const h = harness();
     expect(await h.run(['library', '2fa'])).toBe(2);
@@ -136,8 +155,23 @@ describe('runLibraryCommand', () => {
     const h = harness(undefined, false);
     expect(await h.run(['library', 'shared'])).toBe(1);
     expect(h.err.text()).toContain(WORKSPACE_MANIFEST);
+    expect(h.err.text()).toContain('A library is resolved by the workspace, so it needs one');
     expect(h.err.text()).toContain('--workspace');
     expect(h.fs.writes).toEqual([]);
+  });
+
+  // A manifest that exists but cannot be used is not a missing workspace: `setu new
+  // --workspace` would create a different workspace instead of repairing this one, so
+  // the create hint is replaced by one pointing at the manifest.
+  it('refuses a malformed manifest with the diagnostic and no create-workspace hint', async () => {
+    const h = harness();
+    await h.fs.writeFile(`/acme/${WORKSPACE_MANIFEST}`, new TextEncoder().encode('{ not json'));
+    const before = [...h.fs.writes];
+    expect(await h.run(['library', 'shared'])).toBe(1);
+    expect(h.err.text()).toContain(`No usable ${WORKSPACE_MANIFEST} in /acme`);
+    expect(h.err.text()).not.toContain('--workspace');
+    expect(h.err.text()).toContain(`fix ${WORKSPACE_MANIFEST}, then run this again`);
+    expect(h.fs.writes).toEqual(before);
   });
 
   it('creates the library under libs/, with a barrel and a test', async () => {
@@ -174,9 +208,13 @@ describe('runLibraryCommand', () => {
 
   it('refuses --scope with no value', async () => {
     const h = harness();
-    expect(await h.run(['library', 'shared', '--scope'])).toBe(2);
-    expect(h.err.text()).toContain('--scope needs a value');
+    expect(await h.dispatch(['library', 'shared', '--scope'])).toBe(2);
+    expect(h.err.text()).toContain('Option --scope needs a value');
     expect(h.fs.writes).toEqual([]);
+    const direct = harness();
+    expect(await direct.run(['library', 'shared', '--scope'])).toBe(2);
+    expect(direct.err.text()).toContain('--scope needs a value:');
+    expect(direct.fs.writes).toEqual([]);
   });
 
   // A workspace this CLI created declares both globs already, so the common path

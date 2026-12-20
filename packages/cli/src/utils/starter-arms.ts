@@ -60,6 +60,7 @@ const FULL_STACK_ARMS: ReadonlyMap<string, string> = new Map([
   ['multi-tenancy-plugin', 'multiTenancy'],
   ['react-router-plugin', 'reactRouter'],
   ['static-plugin', 'static'],
+  ['localization-plugin', 'localization'],
 ]);
 
 /**
@@ -78,12 +79,60 @@ export const GATED_STARTER_ARMS: ReadonlyMap<string, string> = new Map([
   ['service-discovery-plugin', 'ServiceDiscoveryPlugin'],
   ['realtime-backplane-plugin', 'RealtimeBackplanePlugin'],
   ['websocket-plugin', 'WebSocketPlugin'],
+  ['localization-plugin', 'LocalizationPlugin'],
   ['sse-plugin', 'SsePlugin'],
   ['feature-flags-plugin', 'FeatureFlagsPlugin'],
   ['notification-plugin', 'NotificationPlugin'],
   ['multi-tenancy-plugin', 'MultiTenancyPlugin'],
   ['react-router-plugin', 'ReactRouterPlugin'],
   ['static-plugin', 'StaticPlugin'],
+]);
+
+/** The plugin factory every starter arm registers, keyed by package. */
+export const STARTER_ARM_FACTORIES: ReadonlyMap<string, string> = new Map([
+  ['config-plugin', 'ConfigPlugin'],
+  ['logger-plugin', 'LoggerPlugin'],
+  ['validation-plugin', 'ValidationPlugin'],
+  ['http-security-plugin', 'HttpSecurityPlugin'],
+  ['health-plugin', 'HealthPlugin'],
+  ['metrics-plugin', 'MetricsPlugin'],
+  ['openapi-plugin', 'OpenApiPlugin'],
+  ['decorator-plugin', 'DecoratorPlugin'],
+  ['database-plugin', 'DatabasePlugin'],
+  ['auth-plugin', 'AuthPlugin'],
+  ['websocket-plugin', 'WebSocketPlugin'],
+  ['sse-plugin', 'SsePlugin'],
+  ['realtime-backplane-plugin', 'RealtimeBackplanePlugin'],
+  ['session-plugin', 'SessionPlugin'],
+  ['di-plugin', 'DiPlugin'],
+  ['graphql-plugin', 'GraphqlPlugin'],
+  ['service-discovery-plugin', 'ServiceDiscoveryPlugin'],
+  ['messaging-plugin', 'MessagingPlugin'],
+  ['queue-plugin', 'QueuePlugin'],
+  ['resilience-plugin', 'ResiliencePlugin'],
+  ['telemetry-plugin', 'TelemetryPlugin'],
+  ['cache-plugin', 'CachePlugin'],
+  ['events-plugin', 'EventsPlugin'],
+  ['cqrs-plugin', 'CqrsPlugin'],
+  ['scheduler-plugin', 'SchedulerPlugin'],
+  ['audit-plugin', 'AuditPlugin'],
+  ['secrets-plugin', 'SecretsPlugin'],
+  ['storage-plugin', 'StoragePlugin'],
+  ['mail-plugin', 'MailPlugin'],
+  ['feature-flags-plugin', 'FeatureFlagsPlugin'],
+  ['notification-plugin', 'NotificationPlugin'],
+  ['multi-tenancy-plugin', 'MultiTenancyPlugin'],
+  ['react-router-plugin', 'ReactRouterPlugin'],
+  ['localization-plugin', 'LocalizationPlugin'],
+  ['static-plugin', 'StaticPlugin'],
+]);
+
+/** Plugin-name defaults for factories that support multiple named instances. */
+export const NAMED_INSTANCE_DEFAULTS: ReadonlyMap<string, string> = new Map([
+  ['cache-plugin', 'default'],
+  ['database-plugin', 'default'],
+  ['messaging-plugin', ''],
+  ['queue-plugin', ''],
 ]);
 
 /** The starter factories whose import marks a starter-composed configuration. */

@@ -105,6 +105,10 @@ export interface IRequest {
    * framework mapping. Optional because injected or test requests may not
    * carry one.
    *
+   * Its `body` is the undisturbed request stream and is NOT bounded by the
+   * runtime's `maxBodyBytes`. For a bounded read use `bytes()`, `text()`,
+   * `json()` or `formData()`.
+   *
    * @since 0.3.0
    */
   readonly raw?: Request;
@@ -202,7 +206,9 @@ export function parseJsonBody(text: string): unknown {
 /**
  * Runtime-agnostic response builder. Configuration methods (`status`,
  * `header`) chain; terminal methods (`json`, `text`, `send`, `redirect`)
- * produce the {@linkcode HandlerResult} a route handler returns.
+ * produce the {@linkcode HandlerResult} a route handler returns. The last
+ * terminal call decides the response body; when it replaces a stream, that
+ * stream is cancelled without delaying the replacement.
  *
  * @example
  * ```typescript
@@ -301,6 +307,13 @@ export interface IResponse {
   /**
    * Sends a redirect response.
    *
+   * The target is percent-encoded before it becomes the `Location` header.
+   * Tabs, line breaks and spaces at either end are dropped first, as `Headers`
+   * drops them; then valid `%XX` escapes and URL punctuation are kept, and spaces, control
+   * characters, non-ASCII text and a `%` that starts no escape are UTF-8
+   * percent-encoded. An already-encoded URL is unchanged. Where the target
+   * points is not checked; validate a request-supplied one first.
+   *
    * @param url - Redirect target
    * @param status - Redirect status code (defaults to 302)
    * @returns The handler result
@@ -384,7 +397,24 @@ export interface IRequestContext {
    * is sent immediately and cleanup waits for the running handler — even past
    * shutdown: a handler still running when `stop()`'s drain bound expires has
    * its cleanup run when it settles, after `stop()` returned. Streaming
-   * responses also wait for end, error, or cancellation.
+   * responses also wait for end, error, or cancellation, or for the request's
+   * own `AbortSignal` aborting, whichever comes first: a client that leaves a
+   * stream the runtime never cancels still runs them once (on Cloudflare
+   * Workers the signal needs the `enable_request_signal` compatibility flag
+   * before the 2026-11-17 compatibility date). On that abort the body is
+   * cancelled first and the cleanups run once its `cancel()` settles, with no
+   * time limit, so a `cancel()` that never settles keeps the request's
+   * resources. The kernel waits for the source's `cancel()`, not for its
+   * `pull` or any pump it started, which no reader can see: a source that
+   * does work of its own (in `pull`, or a pump it started) must make its
+   * `cancel()` wait for that work, and a source with no `cancel()` gets no
+   * wait, so a limit released through `defer` does not cover work in its
+   * `pull`. With a logger registered, a wait still pending after 30 s logs
+   * one `warn` line (`Request cleanup still waiting for the response stream
+   * to stop; its resources are still held`, with `requestId`, `method`,
+   * `path` and `waitedMs`); it releases nothing.
+   * An abort never runs cleanups under a running handler: they wait for it to
+   * settle, so a handler that never settles keeps what it holds.
    * Calls after completion run immediately. Failures are reported at warn.
    * Each asynchronous cleanup is bounded at 5000 ms; expiry warns once and
    * continues with the next cleanup. Later settlement is ignored. Synchronous
@@ -397,7 +427,7 @@ export interface IRequestContext {
    * @since 0.11.0
    */
   defer?(cleanup: () => void | Promise<void>): void;
-  /** Unique request ID (generated or propagated by middleware). */
+  /** Unique request ID, a fresh UUID per request; an inbound `x-request-id` is not read. */
   readonly id: string;
   /** The incoming request. */
   readonly request: IRequest;
@@ -407,6 +437,11 @@ export interface IRequestContext {
   readonly services: IServiceRegistry;
   /** Path parameters extracted by the router (e.g. `:id`). */
   readonly params: Readonly<Record<string, string>>;
+  /**
+   * The matched route template, including any group prefix; undefined before routing or on a 404.
+   * @since 0.14.0
+   */
+  readonly route?: string | undefined;
   /** Query string parameters. */
   readonly query: Readonly<Record<string, string>>;
   /** Request-scoped state for passing data between middleware and handlers. */
@@ -432,6 +467,10 @@ export interface IRequestContext {
    * Threaded from {@linkcode IRequest.raw} by the kernel's request-context
    * factory. Absent when the adapter did not provide one (injected or test
    * requests).
+   *
+   * Its `body` is the undisturbed request stream and is NOT bounded by the
+   * runtime's `maxBodyBytes`. For a bounded read use `bytes()`, `text()`,
+   * `json()` or `formData()`.
    *
    * @since 0.3.0
    */
@@ -544,7 +583,17 @@ export interface RouteSchema {
   readonly params?: unknown;
   /** Header schema. */
   readonly headers?: unknown;
-  /** Response schemas keyed by status code. */
+  /**
+   * Response declarations keyed by status code. Parseable schemas require a
+   * response schema provider. `json()` shapes at the current status, and changing
+   * `status()` afterward to a status with an enforced schema re-checks the
+   * original JSON body against it; any other status leaves the body, and any
+   * failed re-check, as they were.
+   * A failed re-check surfaces when the handler, middleware, or `onResponse`
+   * hook returns with the rejected body still in place. A new body replaces it.
+   * Branded JSON Schema and metadata-only declarations document the response.
+   * Framework error writers, raw responses, and streams bypass shaping.
+   */
   readonly response?: Readonly<Record<number, unknown>>;
   /** OpenAPI tags. */
   readonly tags?: readonly string[];
@@ -1151,6 +1200,33 @@ export interface RouteDefinition {
   readonly middlewareGroups?: RouteMiddlewareGroups;
   /** Validation and OpenAPI schemas. */
   readonly schema?: RouteSchema;
+  /**
+   * Stable name for URL generation through {@linkcode IRouterApi.urlFor}. Two
+   * routes under one kernel may not share a name; a duplicate is refused at
+   * registration, naming both owners.
+   *
+   * @since 0.14.0
+   */
+  readonly name?: string;
+  /**
+   * The route's API version.
+   *
+   * Under the default `'uri'` strategy the kernel registers the route at
+   * `/<version><path>` (the same join `@Version` used: `'v1'` → `/v1/...`,
+   * `'api/v1'` → `/api/v1/...`) and `urlFor` builds that prefixed path; the
+   * value is not token-checked there. Inside a route group the version goes
+   * after the group prefix: `/api` group + `/users` + `v1` → `/api/v1/users`
+   * (nested groups likewise). Under `'header'` and `'media-type'` it is a
+   * route dimension instead: the path stays as written and one method and
+   * path may answer several versions.
+   *
+   * Under `'header'` and `'media-type'`, letters, digits, `.`, `_` and `-`
+   * only; anything else is refused at registration with
+   * `RouteRegistrationError` reason `'invalid-version'`.
+   *
+   * @since 0.14.0
+   */
+  readonly version?: string;
 }
 
 /**
@@ -1400,7 +1476,22 @@ export interface RouteResponseHeader {
 }
 
 /**
- * A documented response, the value a route may put under a status in
+ * One documented media type of a response, an entry of
+ * {@linkcode RouteResponseDocumentation.content}. An entry with no `schema` is the
+ * OpenAPI 3.1 form for raw bytes (e.g. `application/pdf`).
+ * @example
+ * ```typescript
+ * const file: RouteMediaTypeDocumentation = {}; // raw bytes, no schema
+ * ```
+ * @since 0.14.0
+ */
+export interface RouteMediaTypeDocumentation {
+  /** The media type's body schema. */
+  readonly schema?: unknown;
+}
+
+/**
+ * Response metadata that a route can declare for one status in
  * {@linkcode RouteSchema.response} instead of a bare schema.
  * @example
  * ```typescript
@@ -1408,6 +1499,7 @@ export interface RouteResponseHeader {
  *   schema: Item,
  *   description: 'Created',
  *   headers: { Location: { description: 'The new item URL', required: true } },
+ *   content: { 'application/pdf': {} },
  * };
  * app.router.post('/items', { schema: { response: { 201: created } }, handler });
  * ```
@@ -1420,6 +1512,8 @@ export interface RouteResponseDocumentation {
   readonly description?: string;
   /** Response headers keyed by header name. */
   readonly headers?: Readonly<Record<string, RouteResponseHeader>>;
+  /** The response's media types, keyed by media type. */
+  readonly content?: Readonly<Record<string, RouteMediaTypeDocumentation>>;
 }
 
 /** Route tool marker shared by functional and decorated routes.

@@ -36,7 +36,9 @@ export function views(view: IViewEngine) {
 
 ## Behaviour the types do not show
 
-- `renderView` resolves the engine per request and returns `text/html; charset=utf-8`.
+- `renderView` resolves the engine per request through `resolveViewEngine` (shared with the
+  decorator plugin's render decorator): the registry's `CAPABILITIES.VIEW`, else the DI container's
+  when it has the token. It returns `text/html; charset=utf-8`.
 - Rendering buffers the complete result; it does not stream.
 - Plain string components are returned unchanged. Escape dynamic text in the producer; the numeric
   conversion above is deliberate. JSX and the template runtime perform their own escaping.
@@ -46,6 +48,7 @@ export function views(view: IViewEngine) {
 
 ## Other options
 
+- `raw` inserts trusted HTML without escaping.
 - `engine: 'hono-html'` selects template authoring in plain TypeScript; both built-in modes use one
   engine.
 - `engine: 'hono-jsx'` selects JSX authoring; configure the application's JSX runtime accordingly.

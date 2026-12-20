@@ -9,13 +9,17 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { CAPABILITIES } from '@setu-ts/common';
 import type {
   ILogger,
+  IPluginContext,
   IRealtimeBackplane,
   ISseConnection,
+  ISseService,
   RealtimeFrame,
   SseMessage,
 } from '@setu-ts/common';
+import { SsePlugin } from '../../src/index.ts';
 import { SseService } from '../../src/services/sse-service.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 
@@ -219,6 +223,49 @@ describe('SSE channels across replicas', () => {
     service.channel('news').publish({ data: 'local only' });
 
     expect(member.sent).toEqual([{ data: 'local only' }]);
+  });
+
+  it.each([
+    ['event', { event: 'chat\n\nevent: admin', data: 'x' }],
+    ['event (CR)', { event: 'chat\revent: admin', data: 'x' }],
+    ['id (CR LF)', { id: '1\r\nevent: admin', data: 'x' }],
+    ['id (CR)', { id: '1\revent: admin', data: 'x' }],
+    ['id (NUL)', { id: '1\u0000', data: 'x' }],
+    ['retry (text with a line break)', { retry: '5\nevent: admin', data: 'x' }],
+    ['retry (fractional)', { retry: 1.5, data: 'x' }],
+  ])('refuses an arriving frame with an injected %s field', async (field, message) => {
+    const [aPlane, bPlane] = createBackplanePair();
+
+    // A minimal plugin context registering a real SseService, exactly as the
+    // plugin does — the frame is delivered through the backplane subscription the
+    // plugin creates, not by calling deliverRemoteFrame directly.
+    let bService: ISseService | undefined;
+    const bCtx = {
+      runtime: createFakeRuntime(),
+      services: {
+        has: (token: string): boolean => token === CAPABILITIES.REALTIME_BACKPLANE,
+        get: <T>(): T => bPlane as T,
+        register: <T>(token: string, value: T): void => {
+          if (token === CAPABILITIES.SSE) bService = value as ISseService;
+        },
+      },
+      health: { register: (): void => {} },
+      lifecycle: { onClose: (): void => {} },
+    } as unknown as IPluginContext;
+    await SsePlugin().register(bCtx);
+    if (bService === undefined) throw new Error('SsePlugin did not register an SSE service');
+
+    const member = fakeConnection('remote');
+    bService.channel('news').add(member);
+
+    await aPlane.publish({
+      kind: 'sse-channel',
+      origin: aPlane.origin,
+      name: 'news',
+      data: JSON.stringify(message),
+    });
+
+    expect(member.sent, field).toEqual([]);
   });
 });
 

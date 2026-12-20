@@ -125,6 +125,27 @@
         "signature": "clearTimeout(handle:TimerHandle):void"
       },
       {
+        "kind": "method",
+        "name": "createAsyncContext",
+        "optional": true,
+        "readonly": false,
+        "signature": "createAsyncContext?<T>():IAsyncContext<T>"
+      },
+      {
+        "kind": "method",
+        "name": "createDnsResolver",
+        "readonly": false,
+        "optional": true,
+        "signature": "createDnsResolver?(options:DnsResolverOptions):IDnsResolver"
+      },
+      {
+        "kind": "method",
+        "name": "createGuardedFetch",
+        "optional": true,
+        "readonly": false,
+        "signature": "createGuardedFetch?(options?:GuardedFetchOptions):GuardedFetch"
+      },
+      {
         "kind": "property",
         "name": "dns",
         "readonly": true,
@@ -172,6 +193,13 @@
         "readonly": false,
         "optional": false,
         "signature": "now():number"
+      },
+      {
+        "kind": "method",
+        "name": "onFatalError",
+        "optional": true,
+        "readonly": false,
+        "signature": "onFatalError?(handler:(error:unknown,origin:FatalErrorOrigin)=>void):()=>void"
       },
       {
         "kind": "method",
@@ -224,6 +252,13 @@
       },
       {
         "kind": "method",
+        "name": "unrefTimer",
+        "readonly": false,
+        "optional": true,
+        "signature": "unrefTimer?(handle:TimerHandle):void"
+      },
+      {
+        "kind": "method",
         "name": "uuid",
         "readonly": false,
         "optional": false,
@@ -235,6 +270,13 @@
         "readonly": false,
         "optional": false,
         "signature": "version():string"
+      },
+      {
+        "kind": "method",
+        "name": "waitUntil",
+        "readonly": false,
+        "optional": true,
+        "signature": "waitUntil?(promise:Promise<unknown>):void"
       },
       {
         "kind": "property",

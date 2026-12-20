@@ -84,8 +84,8 @@ describe('multi-tenancy — real kernel app', () => {
     expect(read.users.length).toEqual(1);
     expect(read.users[0].name).toEqual('Ada');
     // Non-default separator, and both entry points agree on it.
-    expect(read.cachePrefix).toEqual('acme::');
-    expect(read.prefixed).toEqual('acme::users:list');
+    expect(read.cachePrefix).toEqual('4::acme::');
+    expect(read.prefixed).toEqual('4::acme::users:list');
 
     // A second tenant must not see the first tenant's rows.
     const otherRes = await app.inject({
@@ -255,5 +255,49 @@ describe('multi-tenancy — real kernel app', () => {
     expect(closed).toBe(false);
     await app.stop();
     expect(closed).toBe(true);
+  });
+
+  it('a tenant whose id holds the separator cannot read another tenant through the cache prefix', async () => {
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MultiTenancyPlugin({ resolver: 'header', cache: { prefix: true } }),
+      ],
+    });
+    // The documented pattern: the application keys its own cache with the
+    // middleware's prefix plus its key.
+    const cache = new Map<string, string>();
+    app.router.put('/notes/:key', async (ctx) => {
+      cache.set(`${getTenantCachePrefix(ctx) ?? ''}${ctx.params['key']}`, await ctx.request.text());
+      return ctx.response.json({ ok: true });
+    });
+    app.router.get('/notes/:key', (ctx) =>
+      ctx.response.json({
+        value: cache.get(`${getTenantCachePrefix(ctx) ?? ''}${ctx.params['key']}`) ?? null,
+      }),
+    );
+    await app.start();
+
+    const put = await app.inject({
+      method: 'PUT',
+      url: 'http://localhost/notes/b:secret',
+      headers: { 'x-tenant-id': 'a' },
+      body: 'tenant-a-private',
+    });
+    expect(put.statusCode).toBe(200);
+    const own = await app.inject({
+      method: 'GET',
+      url: 'http://localhost/notes/b:secret',
+      headers: { 'x-tenant-id': 'a' },
+    });
+    expect(JSON.parse(own.body ?? '{}').value).toBe('tenant-a-private');
+    const forged = await app.inject({
+      method: 'GET',
+      url: 'http://localhost/notes/secret',
+      headers: { 'x-tenant-id': 'a:b' },
+    });
+    expect(forged.statusCode).toBe(200);
+    expect(JSON.parse(forged.body ?? '{}').value).toBeNull();
+    await app.stop();
   });
 });

@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { createFakeFs, createRecorder, type FakeFs } from '../fixtures/fake-fs.ts';
 import { parseArgs } from '../../src/args.ts';
 import { runGenerateCommand } from '../../src/commands/generate.ts';
+import { runCli } from '../../src/cli.ts';
 import { VERSION } from '../../src/version.ts';
+import { deriveNames } from '../../src/utils/names.ts';
 import type { GeneratedFile } from '../../src/utils/file-writer.ts';
 
 const DENO_MANIFEST = (...packages: readonly string[]) =>
@@ -21,13 +23,35 @@ it('X93-10 reports a listing-only service in the pre-write warning', async () =>
   expect(h.err.text()).not.toContain('nothing registers it');
 });
 
-it('dry-run collision refuses without writing', async () => {
+it('prints the refused-link finding a barrel rewrite would otherwise drop silently', async () => {
+  const h = harness({
+    '/app/src/controllers/linked/orders.controller.ts': 'export function registerOrdersRoutes() {}',
+  });
+  // The fake always installs realPath (it resolves a path to itself when it
+  // exists), so the bind below cannot see undefined.
+  const base = h.fs.realPath!.bind(h.fs);
+  h.fs.realPath = (path: string) =>
+    path === '/app/src/controllers/linked' ? Promise.resolve('/outside/linked') : base(path);
+  const code = await h.run(['controller', 'extra']);
+  // The same line `setu check` prints for the refused link: the rewrite that
+  // leaves the linked artifact out of the barrel is never silent.
+  expect(h.err.text()).toContain(
+    'Skipped src/controllers/linked: it is a link, so it is not read.',
+  );
+  expect(code).toBe(0);
+  expect(h.fs.read('/app/src/controllers/extra.controller.ts')).toContain('registerExtraRoutes');
+});
+
+it('dry-run collision refuses without writing, promising no write it would not perform', async () => {
   const h = harness({ '/app/src/services/widget.service.ts': 'mine' });
   expect(await h.run(['service', 'widget', '--dry-run'])).toBe(1);
   expect(h.err.text()).toContain(
     'WOULD REFUSE: /app/src/services/widget.service.ts already exists',
   );
-  expect(h.fs.writes).toEqual([]);
+  // A refused run writes nothing, so the plan prints only the refusal lines.
+  expect(h.out.text()).not.toContain('would create');
+  expect(h.out.text()).not.toContain('would update');
+  expect(h.fs.projectWrites).toEqual([]);
   expect(h.fs.read('/app/src/services/widget.service.ts')).toBe('mine');
 });
 
@@ -51,6 +75,7 @@ function harness(seed: Readonly<Record<string, string>> = {}): Harness {
     err,
     run: (argv, load) =>
       runGenerateCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/app',
         // Fixed clock: the migration schematic's filename must be deterministic.
@@ -72,6 +97,7 @@ function bareHarness(seed: Readonly<Record<string, string>> = {}): Harness {
     err,
     run: (argv, load) =>
       runGenerateCommand(parseArgs(argv), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/app',
         now: () => 0,
@@ -87,40 +113,65 @@ describe('runGenerateCommand', () => {
     const h = harness({ '/app/deno.json': DENO_MANIFEST('decorator-plugin') });
     expect(await h.run(['job', 'nightly'])).toBe(1);
     expect(h.err.text()).toContain(`deno run -A --no-lock npm:@setu-ts/cli@${VERSION} add queue`);
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
     expect(await h.run(['--help'])).toBe(0);
     expect(h.out.text()).toContain('job  (unavailable — run `setu add queue`)');
+  });
+
+  it('tells the global middleware schematic from the per-route policy one in its listing', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST() });
+    expect(await h.run(['--help'])).toBe(0);
+    expect(h.out.text()).toContain(
+      'middleware runs on every request; policy is for one route or page (pagePolicies).',
+    );
+    expect(h.out.text()).toContain('\n  middleware\n');
+    expect(h.out.text()).toContain('\n  policy\n');
+  });
+
+  it('writes an ungated policy and says g middleware is global', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST() });
+    expect(await h.run(['policy', 'rate-limit'])).toBe(0);
+    expect(h.fs.read('/app/src/policies/rate-limit.policy.ts')).toContain(
+      'export function rateLimitPolicy(): MiddlewareFunction',
+    );
+    expect(h.out.text()).not.toContain('adds this middleware to every request');
+    const m = harness({ '/app/deno.json': DENO_MANIFEST() });
+    expect(await m.run(['middleware', 'request-id'])).toBe(0);
+    expect(m.out.text()).toContain(
+      'The middleware barrel (src/middleware/index.ts) adds this middleware to every request once setu.config.ts walks GENERATED_MIDDLEWARE. For one route or page (pagePolicies), run',
+    );
+    expect(m.out.text()).toContain('generate policy <name>.');
   });
 
   it('emits decorated ingress once the class-based project has queue', async () => {
     const h = harness({ '/app/deno.json': DENO_MANIFEST('decorator-plugin', 'queue-plugin') });
     expect(await h.run(['job', 'nightly'])).toBe(0);
-    expect(h.fs.writes.some((path) => path.includes('/ingress/'))).toBe(true);
+    expect(h.fs.projectWrites.some((path) => path.includes('/ingress/'))).toBe(true);
   });
   it('writes nothing when a JSONC comment splits a manifest token', async () => {
     const h = bareHarness({ '/app/deno.jsonc': '{"compilerOptions":{"strict":tru/*note*/e}}' });
     expect(await h.run(['service', 'billing'])).toBe(1);
     expect(h.err.text()).toContain('Cannot read /app/deno.jsonc:');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
   it('refuses to write outside a project', async () => {
     const h = bareHarness({ '/app/notes.txt': 'mine' });
     expect(await h.run(['service', 'billing'])).toBe(1);
     expect(h.err.text()).toContain('holds no deno.json, deno.jsonc or package.json');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a workspace root and points at a member', async () => {
     const h = bareHarness({ '/app/setu.workspace.json': '{}' });
     expect(await h.run(['service', 'billing'])).toBe(2);
     expect(h.err.text()).toContain('--dir apps/<member>');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('generates an ungated schematic and reads the write back', async () => {
     const h = harness();
     expect(await h.run(['service', 'user-profile'])).toBe(0);
-    expect(h.fs.writes).toEqual([
+    expect(h.fs.projectWrites).toEqual([
       '/app/src/services/user-profile.service.ts',
       '/app/src/services/index.ts',
     ]);
@@ -133,7 +184,7 @@ describe('runGenerateCommand', () => {
   it('roots generated paths at --dir', async () => {
     const h = harness({ '/elsewhere/deno.json': '{}' });
     expect(await h.run(['service', 'billing', '--dir', '/elsewhere'])).toBe(0);
-    expect(h.fs.writes).toEqual([
+    expect(h.fs.projectWrites).toEqual([
       '/elsewhere/src/services/billing.service.ts',
       '/elsewhere/src/services/index.ts',
     ]);
@@ -142,15 +193,15 @@ describe('runGenerateCommand', () => {
   it('creates the parent directory before writing', async () => {
     const h = harness();
     await h.run(['service', 'billing']);
-    expect(h.fs.mkdirs).toEqual(['/app/src', '/app/src/services']);
+    expect(h.fs.projectMkdirs).toEqual(['/app/src', '/app/src/services']);
   });
 
   describe('--dry-run', () => {
     it('performs zero writes and zero mkdirs', async () => {
       const h = harness();
       expect(await h.run(['service', 'billing', '--dry-run'])).toBe(0);
-      expect(h.fs.writes).toEqual([]);
-      expect(h.fs.mkdirs).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
+      expect(h.fs.projectMkdirs).toEqual([]);
     });
 
     it('reports every path it would create', async () => {
@@ -169,8 +220,8 @@ describe('runGenerateCommand', () => {
     it('aborts with a non-zero code and writes nothing when a target exists', async () => {
       const h = harness({ '/app/src/services/billing.service.ts': 'MINE' });
       expect(await h.run(['service', 'billing'])).toBe(1);
-      expect(h.fs.writes).toEqual([]);
-      expect(h.fs.mkdirs).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
+      expect(h.fs.projectMkdirs).toEqual([]);
       expect(h.err.text()).toContain('Refusing to overwrite');
       expect(h.err.text()).toContain('/app/src/services/billing.service.ts');
     });
@@ -193,7 +244,7 @@ describe('runGenerateCommand', () => {
         });
       const h = harness({ '/app/b.ts': 'EXISTING' });
       expect(await h.run(['custom', 'triple', 'thing'], load)).toBe(1);
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
       expect(h.fs.has('/app/a.ts')).toBe(false);
       expect(h.fs.has('/app/c.ts')).toBe(false);
     });
@@ -203,7 +254,7 @@ describe('runGenerateCommand', () => {
     it('refuses a gated schematic when its plugin is absent', async () => {
       const h = harness();
       expect(await h.run(['guard', 'admin'])).toBe(1);
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
       expect(h.err.text()).toContain('@setu-ts/auth-plugin');
     });
 
@@ -316,13 +367,17 @@ describe('runGenerateCommand', () => {
   });
 
   describe('usage errors', () => {
-    it('lists the schematics on the log sink and exits 0 when none is named', async () => {
-      // Bare `generate` is informational by decision: it prints exactly the
-      // text `--help` prints, so the error exit contradicted its own output.
-      // A missing name, an unknown schematic, and over-arity still exit 2.
+    it('prints bare generate usage and the schematic list on stderr with exit 2', async () => {
       const h = harness();
-      expect(await h.run([]), h.err.text()).toBe(0);
-      expect(h.out.text()).toContain('Usage: setu generate <schematic> <name>');
+      expect(await h.run([])).toBe(2);
+      expect(h.err.text()).toContain('Usage: setu generate <schematic> <name>');
+      expect(h.err.text()).toContain('Schematics:');
+      expect(h.out.text()).toBe('');
+    });
+
+    it.each(['--help', '-h'])('prints generate %s on stdout with exit 0', async (flag) => {
+      const h = harness();
+      expect(await h.run([flag])).toBe(0);
       expect(h.out.text()).toContain('Schematics:');
       expect(h.err.text()).toBe('');
     });
@@ -345,10 +400,11 @@ describe('runGenerateCommand', () => {
       });
     }
 
-    it('still lists on the bare arm when --runtime is a valid target', async () => {
+    it('prints bare usage on stderr when --runtime is a valid target', async () => {
       const h = harness();
-      expect(await h.run(['--runtime', 'bun'])).toBe(0);
-      expect(h.out.text()).toContain('Schematics:');
+      expect(await h.run(['--runtime', 'bun'])).toBe(2);
+      expect(h.err.text()).toContain('Schematics:');
+      expect(h.out.text()).toBe('');
     });
 
     it('returns 0 for --help', async () => {
@@ -365,7 +421,7 @@ describe('runGenerateCommand', () => {
     it('returns 0 for --help even when a schematic is named', async () => {
       const h = harness();
       expect(await h.run(['service', 'billing', '--help'])).toBe(0);
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     });
 
     it('marks a gated schematic unavailable in --help, naming the command that fixes it', async () => {
@@ -388,6 +444,10 @@ describe('runGenerateCommand', () => {
       const h = harness();
       expect(await h.run(['nonsense', 'thing'])).toBe(2);
       expect(h.err.text()).toContain('Unknown schematic: nonsense');
+      // The listing follows the bare form's stderr path: a usage error prints
+      // its guidance where the exit code sends it.
+      expect(h.err.text()).toContain('Schematics:');
+      expect(h.out.text()).toBe('');
     });
 
     it('returns 2 for an inherited property name rather than crashing', async () => {
@@ -450,7 +510,7 @@ describe('runGenerateCommand', () => {
       const h = harness();
       expect(await h.run(['custom', 'broken', 'thing'], load)).toBe(1);
       expect(h.err.text()).toContain('template blew up');
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     });
 
     it('reports a schematic that throws a non-Error value', async () => {
@@ -521,7 +581,14 @@ describe('runGenerateCommand', () => {
     const fs = createFakeFs({ '/app/deno.json': '{}' });
     const err = createRecorder();
     const code = await runGenerateCommand(parseArgs(['service', 'billing']), {
-      fs: { ...fs, writeFile: () => Promise.reject(new Error('read-only fs')) },
+      warnAboutAncestorManifest: () => {},
+      fs: {
+        ...fs,
+        writeFile: (path, bytes) =>
+          path.endsWith('/write.lock/owner.json')
+            ? fs.writeFile(path, bytes)
+            : Promise.reject(new Error('read-only fs')),
+      },
       cwd: '/app',
       now: () => 0,
       log: () => {},
@@ -535,6 +602,7 @@ describe('runGenerateCommand', () => {
     const fs = createFakeFs({ '/app/package.json': '{}', '/app/bun.lock': '' });
     const err = createRecorder();
     const code = await runGenerateCommand(parseArgs(['service', 'billing']), {
+      warnAboutAncestorManifest: () => {},
       fs: {
         ...fs,
         stat: (path: string) =>
@@ -547,7 +615,7 @@ describe('runGenerateCommand', () => {
     });
     expect(code).toBe(1);
     expect(err.text()).toContain('Cannot read /app/bun.lock: EIO');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 
   describe('--runtime validation', () => {
@@ -555,7 +623,7 @@ describe('runGenerateCommand', () => {
       const h = harness();
       expect(await h.run(['service', 'billing', '--runtime', 'solaris'])).toBe(2);
       expect(h.err.text()).toContain('Unknown runtime "solaris"');
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     });
 
     for (const flag of ['--runtime', '--runtime=']) {
@@ -563,7 +631,7 @@ describe('runGenerateCommand', () => {
         const h = harness();
         expect(await h.run(['service', 'billing', flag])).toBe(2);
         expect(h.err.text()).toContain('Option --runtime requires a value.');
-        expect(h.fs.writes).toEqual([]);
+        expect(h.fs.projectWrites).toEqual([]);
       });
     }
 
@@ -581,7 +649,15 @@ describe('runGenerateCommand', () => {
       const h = harness();
       expect(await h.run(['service', '___'])).toBe(2);
       expect(h.err.text()).toContain('Invalid name "___"');
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
+    });
+
+    it('rejects a non-ASCII name with the accent-free suggestion, writing nothing', async () => {
+      const h = harness();
+      expect(await h.run(['service', 'crème'])).toBe(2);
+      expect(h.err.text()).toContain('Invalid name "crème"');
+      expect(h.err.text()).toContain(' `è` is not ASCII; try `creme`.');
+      expect(h.fs.projectWrites).toEqual([]);
     });
 
     it('rejects a digit-leading name, writing nothing', async () => {
@@ -589,7 +665,7 @@ describe('runGenerateCommand', () => {
       const h = harness();
       expect(await h.run(['service', '2fa'])).toBe(2);
       expect(h.err.text()).toContain('Invalid name "2fa"');
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     });
 
     // The name guard bounds the KEBAB at 255 bytes, but a schematic appends a
@@ -607,7 +683,7 @@ describe('runGenerateCommand', () => {
         expect(h.err.text()).toContain('255 bytes');
         expect(h.err.text()).toContain(`${name}.controller.ts`);
         expect(h.out.text()).toBe('');
-        expect(h.fs.writes).toEqual([]);
+        expect(h.fs.projectWrites).toEqual([]);
       });
     }
 
@@ -620,7 +696,7 @@ describe('runGenerateCommand', () => {
       const h = harness();
       expect(await h.run(['service', 'a\\..\\evil'])).toBe(2);
       expect(h.err.text()).toContain('path separator');
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     });
 
     // `a:b` emitted `class A:bService`; `x'y` closed the `@Injectable` token
@@ -630,7 +706,7 @@ describe('runGenerateCommand', () => {
         const h = harness();
         expect(await h.run(['service', name])).toBe(2);
         expect(h.err.text()).toContain('Invalid name');
-        expect(h.fs.writes).toEqual([]);
+        expect(h.fs.projectWrites).toEqual([]);
       });
     }
 
@@ -647,7 +723,14 @@ describe('runGenerateCommand', () => {
     const fs = createFakeFs({ '/app/deno.json': '{}' });
     const err = createRecorder();
     const code = await runGenerateCommand(parseArgs(['service', 'billing']), {
-      fs: { ...fs, writeFile: () => Promise.reject('EROFS') },
+      warnAboutAncestorManifest: () => {},
+      fs: {
+        ...fs,
+        writeFile: (path, bytes) =>
+          path.endsWith('/write.lock/owner.json')
+            ? fs.writeFile(path, bytes)
+            : Promise.reject('EROFS'),
+      },
       cwd: '/app',
       now: () => 0,
       log: () => {},
@@ -679,7 +762,7 @@ describe('runGenerateCommand', () => {
     expect(reported).toContain('unreachable');
     // It reports and does not refuse: the developer needs the generator to work
     // inside the project they are migrating.
-    expect(h.fs.writes).toContain('/app/src/controllers/billing.controller.ts');
+    expect(h.fs.projectWrites).toContain('/app/src/controllers/billing.controller.ts');
   });
 
   it('stays silent in a project that has no legacy directory', async () => {
@@ -694,7 +777,36 @@ describe('runGenerateCommand', () => {
     const h = harness({ '/app/deno.json': DENO_MANIFEST('database-plugin') });
     expect(await h.run(['migration', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('common');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it('refuses a migration on a cloudflare-workers project, naming wrangler', async () => {
+    const h = harness({
+      '/app/wrangler.toml': 'name = "app"',
+      '/app/package.json': JSON.stringify({
+        scripts: { start: 'wrangler dev' },
+        dependencies: { '@setu-ts/database-plugin': '^1', '@setu-ts/common': '^1' },
+      }),
+    });
+    expect(await h.run(['migration', 'add-users'])).toBe(1);
+    expect(h.err.text()).toContain(
+      'setu g migration is not available on a cloudflare-workers project: D1 tables are managed by wrangler. Run wrangler d1 migrations create <database> <name>, then wrangler d1 migrations apply <database>.',
+    );
+    expect(h.fs.projectWrites).toEqual([]);
+    expect(h.fs.has('/app/src/migrations/index.ts')).toBe(false);
+  });
+
+  it('writes the migration unchanged on Node, readiness note included', async () => {
+    const h = bareHarness({
+      '/app/package.json': JSON.stringify({
+        scripts: { start: 'node main.ts' },
+        dependencies: { '@setu-ts/database-plugin': '^1', '@setu-ts/common': '^1' },
+      }),
+    });
+    expect(await h.run(['migration', 'add-users'])).toBe(0);
+    expect(h.out.text()).toContain('readiness: { migrations: MIGRATION_NAMES }');
+    expect(h.out.text()).toContain('./src/migrations/index.ts');
+    expect(h.fs.projectWrites.some((path) => path.endsWith('/src/migrations/run.ts'))).toBe(true);
   });
 
   it('uses the injected clock for the migration filename', async () => {
@@ -702,7 +814,7 @@ describe('runGenerateCommand', () => {
     expect(await h.run(['migration', 'add-orders'])).toBe(0);
     // The runner and its barrel ride along since D5 — the migration used to be
     // an orphan that nothing imported and nothing could run.
-    expect(h.fs.writes).toEqual([
+    expect(h.fs.projectWrites).toEqual([
       '/app/src/migrations/20260728123045-add-orders.ts',
       '/app/src/migrations/index.ts',
       '/app/src/migrations/run.ts',
@@ -710,7 +822,7 @@ describe('runGenerateCommand', () => {
     expect(h.out.text()).toContain('readiness: { migrations: MIGRATION_NAMES }');
     expect(h.out.text()).toContain('./src/migrations/index.ts');
     expect(h.out.text()).toContain(
-      `setu_migrations table: https://github.com/setu-ts/setu-ts/blob/v${VERSION}/packages/database-plugin/README.md#migrations-and-readiness`,
+      'setu_migrations table: https://setu-ts.dev/docs/database-errors-health/#migrations-and-readiness',
     );
     expect(h.out.text()).not.toContain('/tree/develop/');
   });
@@ -720,6 +832,37 @@ describe('runGenerateCommand', () => {
     expect(await h.run(['service', 'billing'])).toBe(0);
     expect(await h.run(['migration', 'orders', '--dry-run'])).toBe(0);
     expect(h.out.text()).not.toContain('readiness:');
+  });
+
+  // The Zod line is an install line like every other: it names the manager the
+  // project's own files pick, not one guessed from the runtime alone.
+  const validationProject = JSON.stringify({
+    scripts: { start: 'node main.ts' },
+    dependencies: { '@setu-ts/validation-plugin': '^0.9' },
+  });
+
+  it('names pnpm on the Zod install line for a project with pnpm-lock.yaml', async () => {
+    const h = bareHarness({
+      '/app/package.json': validationProject,
+      '/app/pnpm-lock.yaml': '',
+    });
+    expect(await h.run(['module', 'invoice'])).toBe(0);
+    expect(h.out.text()).toContain('Install Zod: pnpm add zod@^4.6.6');
+  });
+
+  it('names npm on the Zod install line for a project with package-lock.json', async () => {
+    const h = bareHarness({
+      '/app/package.json': validationProject,
+      '/app/package-lock.json': '',
+    });
+    expect(await h.run(['module', 'invoice'])).toBe(0);
+    expect(h.out.text()).toContain('Install Zod: npm install zod@^4.6.6');
+  });
+
+  it('keeps deno add on the Zod install line for a Deno project', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST('validation-plugin') });
+    expect(await h.run(['module', 'invoice'])).toBe(0);
+    expect(h.out.text()).toContain('Install Zod: deno add npm:zod@^4.6.6');
   });
 });
 
@@ -758,6 +901,7 @@ describe('the app verb', () => {
     });
     expect(await h.run(['app', 'orders', '--dir', '/elsewhere'])).toBe(0);
     expect(h.fs.has('/elsewhere/apps/orders/main.ts')).toBe(true);
+    expect(h.out.text()).toContain('cd ../elsewhere/apps/orders');
   });
 
   it('prints its own usage under --help, not the schematic list', async () => {
@@ -782,7 +926,7 @@ describe('runGenerateCommand — collisions with installed plugins (M70g, A1)', 
     expect(code).not.toBe(0);
     // Refused BEFORE writing: the whole point is that the project never reaches the
     // state where `app.start()` throws `Duplicate health indicator name: "database"`.
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
     const report = h.err.lines.join('\n');
     expect(report).toContain('@setu-ts/database-plugin');
     expect(report).toContain('app.start()');
@@ -794,7 +938,7 @@ describe('runGenerateCommand — collisions with installed plugins (M70g, A1)', 
     const code = await h.run(['health-indicator', 'database']);
 
     expect(code).toBe(0);
-    expect(h.fs.writes.some((path) => path.includes('database'))).toBe(true);
+    expect(h.fs.projectWrites.some((path) => path.includes('database'))).toBe(true);
   });
 });
 
@@ -903,6 +1047,37 @@ describe('runGenerateCommand — adopted and hand-wired artifacts (M70g, X4-4/F2
   });
 });
 
+it('generates without classification or wiring notices for computed keys and re-exported createApp', async () => {
+  // A class-based project, where generate does report wiring: the positive
+  // control below proves the notice prints when the config really is unwired.
+  const manifest = DENO_MANIFEST('decorator-plugin', 'di-plugin');
+  const configs = [
+    "import { APP_SERVICES } from './src/services/index.ts';\n" +
+      'const ROUTE_ID = "root";\n' +
+      'const pagePolicies = { [ROUTE_ID]: policy };\n' +
+      'export const plugins = [{ services: [...APP_SERVICES] }, pagePolicies];\n',
+    "export { createApp } from './app.ts';\n",
+  ];
+  for (const config of configs) {
+    const h = harness({ '/app/deno.json': manifest, '/app/setu.config.ts': config });
+    expect(await h.run(['service', 'billing']), config).toBe(0);
+    expect(h.err.text()).not.toContain('could not classify');
+    expect(h.err.text()).not.toContain('does not reference');
+  }
+  const unwired = harness({
+    '/app/deno.json': manifest,
+    '/app/setu.config.ts': 'export const plugins = [];\n',
+  });
+  expect(await unwired.run(['service', 'billing'])).toBe(0);
+  expect(unwired.err.text()).toContain('setu.config.ts does not reference APP_SERVICES;');
+  const undecidable = harness({
+    '/app/deno.json': manifest,
+    '/app/setu.config.ts': 'export const plugins = [globalThis];\n',
+  });
+  expect(await undecidable.run(['service', 'billing'])).toBe(0);
+  expect(undecidable.err.text()).toContain('could not classify');
+});
+
 // L1 audit: a CLI-owned managed file (a schematic's regenerated barrel) that is
 // a committed link or special file used to be read without bound — a link to
 // `/dev/zero` hung `setu g job x --dry-run` and `setu g job x` forever. The
@@ -936,6 +1111,7 @@ describe('bounded read of a managed file (L1 audit)', () => {
       err,
       run: (argv, load) =>
         runGenerateCommand(parseArgs(argv), {
+          warnAboutAncestorManifest: () => {},
           fs: {
             ...fs,
             stat: (path) =>
@@ -964,7 +1140,7 @@ describe('bounded read of a managed file (L1 audit)', () => {
     expect(h.err.text()).toContain(
       `${barrel} is not a regular file; the CLI will not read or replace it.`,
     );
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a write with exit 1, leaving no partial files, when a managed file is not a regular file', async () => {
@@ -973,7 +1149,7 @@ describe('bounded read of a managed file (L1 audit)', () => {
     expect(h.err.text()).toContain(
       `${barrel} is not a regular file; the CLI will not read or replace it.`,
     );
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
     expect(h.fs.has('/app/src/jobs/nightly.ts')).toBe(false);
     expect(h.fs.read(barrel)).toBe('old');
   });
@@ -982,12 +1158,12 @@ describe('bounded read of a managed file (L1 audit)', () => {
     const dry = plantedHarness({ isFile: true, size: 2 * 1024 * 1024 });
     expect(await dry.run(['custom', 'jobs', 'nightly', '--dry-run'], load)).toBe(1);
     expect(dry.err.text()).toContain('is 2097152 bytes, larger than the 1 MiB');
-    expect(dry.fs.writes).toEqual([]);
+    expect(dry.fs.projectWrites).toEqual([]);
 
     const real = plantedHarness({ isFile: true, size: 2 * 1024 * 1024 });
     expect(await real.run(['custom', 'jobs', 'nightly'], load)).toBe(1);
     expect(real.err.text()).toContain('is 2097152 bytes, larger than the 1 MiB');
-    expect(real.fs.writes).toEqual([]);
+    expect(real.fs.projectWrites).toEqual([]);
     expect(real.fs.has('/app/src/jobs/nightly.ts')).toBe(false);
     expect(real.fs.read(barrel)).toBe('old');
   });
@@ -997,5 +1173,226 @@ describe('bounded read of a managed file (L1 audit)', () => {
     expect(await h.run(['custom', 'jobs', 'nightly'], load)).toBe(0);
     expect(h.fs.read(barrel)).toBe('export const JOB_NAMES = ["nightly"];\n');
     expect(h.fs.has('/app/src/jobs/nightly.ts')).toBe(true);
+  });
+});
+
+describe('generate output', () => {
+  const workersProject = {
+    '/app/wrangler.toml': 'name = "app"',
+    '/app/package.json': JSON.stringify({
+      scripts: { start: 'wrangler dev' },
+      dependencies: { '@setu-ts/common': '^1' },
+    }),
+  };
+
+  it('V13-17 names the queue restriction on Workers instead of a dead add command', async () => {
+    for (const seed of [
+      workersProject,
+      {
+        ...workersProject,
+        '/app/package.json': JSON.stringify({
+          scripts: { start: 'wrangler dev' },
+          dependencies: {
+            '@setu-ts/common': '^1',
+            '@setu-ts/config-plugin': '^1',
+            '@setu-ts/validation-plugin': '^1',
+          },
+        }),
+      },
+    ]) {
+      const h = harness(seed);
+      expect(await h.run(['job', 'nightly']), h.err.text()).toBe(0);
+      expect(h.out.text()).not.toContain('add queue');
+      expect(h.out.text()).toContain(
+        '@setu-ts/queue-plugin is not available on a cloudflare-workers project:',
+      );
+      expect(h.out.text()).toContain("its default queue lives in one isolate's memory");
+    }
+  });
+
+  it('V13-17 keeps the add queue hint on a Node project without queue-plugin (negative)', async () => {
+    const h = bareHarness({
+      '/app/package.json': JSON.stringify({
+        scripts: { start: 'node main.ts' },
+        dependencies: { '@setu-ts/common': '^1' },
+      }),
+    });
+    expect(await h.run(['job', 'nightly']), h.err.text()).toBe(0);
+    expect(h.out.text()).toContain('add queue');
+    expect(h.out.text()).not.toContain('not available on a node project');
+  });
+
+  it('V13-159 refuses a duplicate migration name, writing nothing', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST('database-plugin', 'common') });
+    expect(await h.run(['migration', 'add-users'])).toBe(0);
+    const writes = [...h.fs.projectWrites];
+    expect(await h.run(['migration', 'add-users'])).toBe(1);
+    expect(h.err.text()).toContain(
+      'Another migration is already named add-users: src/migrations/20260728123045-add-users.ts. Choose another name.',
+    );
+    expect(h.fs.projectWrites).toEqual(writes);
+  });
+
+  it('V13-159 allows a longer name sharing the prefix (negative)', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST('database-plugin', 'common') });
+    expect(await h.run(['migration', 'add-users'])).toBe(0);
+    expect(await h.run(['migration', 'add-users-index']), h.err.text()).toBe(0);
+    expect(h.fs.has('/app/src/migrations/20260728123045-add-users-index.ts')).toBe(true);
+  });
+
+  it('V13-159 refuses the duplicate on a dry run too', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST('database-plugin', 'common') });
+    expect(await h.run(['migration', 'add-users'])).toBe(0);
+    const writes = [...h.fs.projectWrites];
+    expect(await h.run(['migration', 'add-users', '--dry-run'])).toBe(1);
+    expect(h.err.text()).toContain('Another migration is already named add-users:');
+    expect(h.fs.projectWrites).toEqual(writes);
+  });
+
+  it('V13-165 suggests the nearest schematic for a typo', async () => {
+    const h = harness();
+    expect(await h.run(['contoller', 'thing'])).toBe(2);
+    expect(h.err.text()).toContain('Unknown schematic: contoller.');
+    expect(h.err.text()).toContain('Did you mean `controller`?');
+  });
+
+  it('V13-165 gives no suggestion for a name far from every schematic (negative)', async () => {
+    const h = harness();
+    expect(await h.run(['xyzzyq', 'thing'])).toBe(2);
+    expect(h.err.text()).toContain('Unknown schematic: xyzzyq.');
+    expect(h.err.text()).not.toContain('Did you mean');
+  });
+
+  const schemaModule = (module: string) =>
+    harness({
+      '/app/deno.json': DENO_MANIFEST('validation-plugin', 'common'),
+      [`/app/src/modules/${module}/index.ts`]: `export function register${deriveNames(module).pascal}Module() {}\n`,
+    });
+
+  it.each([
+    ['order', 'orders'],
+    ['orders', 'orders'],
+    ['box', 'boxes'],
+    ['category', 'categories'],
+    // The reverse direction: schema plural beside module singular drives the
+    // `plurals(schema)` clause, which no case exercised before.
+    ['orders', 'order'],
+    ['categories', 'category'],
+  ])('V12-65 refuses schema %s beside module %s, writing nothing', async (schema, module) => {
+    const h = schemaModule(module);
+    expect(await h.run(['schema', schema, '--module', module])).toBe(1);
+    expect(h.err.text()).toContain(
+      `${module}'s shapes live in src/modules/${module}/${module}.schemas.ts; add `,
+    );
+    expect(h.err.text()).toContain(
+      `or choose a name that is not ${module} or its singular or plural.`,
+    );
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it('V12-65 writes a schema whose name is not the module or its singular (negative)', async () => {
+    const h = schemaModule('orders');
+    expect(await h.run(['schema', 'order-line', '--module', 'orders']), h.err.text()).toBe(0);
+    expect(h.fs.has('/app/src/modules/orders/order-line.schemas.ts')).toBe(true);
+  });
+
+  it('V12-65 leaves an app-wide schema unchanged without --module (negative)', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST('validation-plugin') });
+    expect(await h.run(['schema', 'order']), h.err.text()).toBe(0);
+    expect(h.fs.has('/app/src/shared/schemas/order.schemas.ts')).toBe(true);
+  });
+
+  it('V13-18 reports E020 after generating a service into a non-plain providers array', async () => {
+    const h = harness({
+      '/app/deno.json': DENO_MANIFEST('decorator-plugin', 'di-plugin'),
+      '/app/src/modules/orders/orders.module.ts':
+        "import { Module } from '@setu-ts/decorator-plugin';\n@Module({ providers: [...SHARED] })\nexport class OrdersModule {}\n",
+      '/app/src/modules/index.ts':
+        "import { OrdersModule } from './orders/orders.module.ts';\nexport const MODULES = [OrdersModule];\n",
+    });
+    expect(await h.run(['service', 'x', '--module', 'orders']), h.err.text()).toBe(0);
+    expect(h.out.text()).toContain(
+      'Add XService to @Module({ providers }) in src/modules/orders/orders.module.ts; the CLI edits only a plain array literal there.',
+    );
+    const generated = h.fs.read('/app/src/modules/orders/x.service.ts');
+    expect(generated).not.toContain('Registered in');
+    expect(generated).toContain('List it in orders.module.ts');
+    // The spread decides nothing statically, so the scanner proves nothing and
+    // reports no E020 here (the run's other findings are unchanged); a PLAIN
+    // array that does not list the class is what E020 reports.
+    const undecided = createRecorder();
+    await runCli(['check'], {
+      fs: h.fs,
+      cwd: '/app',
+      now: () => 0,
+      log: () => {},
+      error: undecided.sink,
+    });
+    expect(undecided.text()).not.toContain('setu.E020');
+    await h.fs.writeFile(
+      '/app/src/modules/orders/orders.module.ts',
+      new TextEncoder().encode(
+        "import { Module } from '@setu-ts/decorator-plugin';\n@Module({ providers: [] })\nexport class OrdersModule {}\n",
+      ),
+    );
+    const err = createRecorder();
+    expect(
+      await runCli(['check'], {
+        fs: h.fs,
+        cwd: '/app',
+        now: () => 0,
+        log: () => {},
+        error: err.sink,
+      }),
+    ).toBe(1);
+    expect(err.text()).toContain('setu.E020');
+    expect(err.text()).toContain(
+      'src/modules/orders/x.service.ts: XService is not listed in @Module({ providers }) in src/modules/orders/orders.module.ts; add it there.',
+    );
+  });
+});
+
+describe('--fields', () => {
+  it('is refused on a schematic that does not take it', async () => {
+    const h = harness();
+    expect(await h.run(['controller', 'x', '--fields', 'title:string'])).toBe(2);
+    expect(h.err.text()).toContain(
+      '--fields applies only to `g module`, `g job` and `g event-handler`',
+    );
+    expect(h.fs.projectWrites).toEqual([]);
+  });
+
+  it('refuses a bad list before writing, on a dry run too', async () => {
+    for (const dryRun of [false, true]) {
+      const h = harness({ '/app/deno.json': DENO_MANIFEST('common', 'validation-plugin') });
+      const argv = [
+        'module',
+        'products',
+        '--fields',
+        'Title:string',
+        ...(dryRun ? ['--dry-run'] : []),
+      ];
+      expect(await h.run(argv)).toBe(2);
+      expect(h.err.text()).toContain('Invalid --fields');
+      expect(h.fs.projectWrites).toEqual([]);
+      expect(h.fs.has('/app/src/modules/products/products.schemas.ts')).toBe(false);
+    }
+  });
+
+  it('escapes the offending entry in the refusal', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST('common', 'validation-plugin') });
+    expect(await h.run(['module', 'products', '--fields', 'title:string\tprice:number'])).toBe(2);
+    expect(h.err.text()).toContain('\\u0009');
+  });
+
+  it('writes the fields into the module schemas', async () => {
+    const h = harness({ '/app/deno.json': DENO_MANIFEST('common', 'validation-plugin') });
+    expect(
+      await h.run(['module', 'products', '--fields', 'title:string,price:number']),
+      h.err.text(),
+    ).toBe(0);
+    const schemas = h.fs.read('/app/src/modules/products/products.schemas.ts');
+    expect(schemas).toContain('title: z.string().min(1).max(200)');
+    expect(schemas).toContain('price: z.number()');
   });
 });

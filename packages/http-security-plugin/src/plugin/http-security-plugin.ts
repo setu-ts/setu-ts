@@ -21,12 +21,19 @@ import type { IpSecurityOptions } from '../middleware/ip-security-middleware.ts'
 import { ipSecurityMiddleware } from '../middleware/ip-security-middleware.ts';
 import { VERSION } from '../version.ts';
 
-/** Middleware execution priorities for each concern. */
+/**
+ * Middleware execution priorities for each concern.
+ *
+ * Security headers (10) and CORS (125) set their headers before `next()` and run before every
+ * refusal downstream, so a request-size 400 or 413 carries them like any other response. CORS stays
+ * after IP resolution (120), because an origin matcher may read the resolved client address or
+ * public origin.
+ */
 const MIDDLEWARE_PRIORITY = {
+  SECURITY_HEADERS: 10,
   IP_SECURITY: 120,
+  CORS: 125,
   REQUEST_SIZE: 180,
-  CORS: 200,
-  SECURITY_HEADERS: 250,
   CSRF: 270,
 } as const;
 
@@ -59,6 +66,9 @@ export interface HttpSecurityPluginOptions {
  *
  * @param options - Plugin configuration options
  * @returns A configured IPlugin instance
+ * @throws {RangeError} Unless `headers.enabled` is `false`: when `headers.contentSecurityPolicy`
+ *   sets `nonce` without `scriptSrc`, or `styleNonce` without `nonce` or `styleSrc`, or a header
+ *   option contains a control character other than TAB or a character above U+00FF
  *
  * @example
  * ```typescript
@@ -69,15 +79,18 @@ export interface HttpSecurityPluginOptions {
  * ```
  */
 export function HttpSecurityPlugin(options: HttpSecurityPluginOptions = {}): IPlugin {
+  // Security headers: ON by default (even when `headers` is omitted). Built
+  // here, not in register(), so a misconfigured CSP (a nonce without
+  // scriptSrc) fails when the plugin is constructed.
+  const headersOptions: SecurityHeadersOptions = options.headers ?? {};
+  const securityHeaders = securityHeadersMiddleware(headersOptions);
   return {
     name: 'http-security-plugin',
     version: VERSION,
     priority: PLUGIN_PRIORITY.NORMAL,
 
     register(ctx: IPluginContext): void {
-      // Security headers: ON by default (even when `headers` is omitted)
-      const headersOptions: SecurityHeadersOptions = options.headers ?? {};
-      ctx.middleware.add(securityHeadersMiddleware(headersOptions), {
+      ctx.middleware.add(securityHeaders, {
         priority: MIDDLEWARE_PRIORITY.SECURITY_HEADERS,
         name: 'SecurityHeadersMiddleware',
       });

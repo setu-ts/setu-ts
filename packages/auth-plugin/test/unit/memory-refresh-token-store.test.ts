@@ -16,6 +16,7 @@ function makeRecord(
     principalId: 'user-1',
     principal: { id: 'user-1', roles: ['user'] },
     expiresAt: runtime.now() + 7 * 24 * 60 * 60 * 1000,
+    familyExpiresAt: runtime.now() + 30 * 24 * 60 * 60 * 1000,
     revoked: false,
   };
 }

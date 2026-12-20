@@ -14,6 +14,7 @@ describe('full-stack-starter / barrel exports', () => {
         'createFullStackAppFromConfig',
         'fullStackConfigOf',
         'FullStackConfigUnavailableError',
+        'REQUEST_LOCALIZER',
       ]),
     );
   });
@@ -33,5 +34,10 @@ describe('full-stack-starter / barrel exports', () => {
   it('FullStackStarterOptions is a type (undefined at runtime)', () => {
     const fullStackStarterAny = fullStackStarter as Record<string, unknown>;
     expect(fullStackStarterAny['FullStackStarterOptions']).toBeUndefined();
+  });
+
+  it('StarterComposition is a type (undefined at runtime)', () => {
+    const fullStackStarterAny = fullStackStarter as Record<string, unknown>;
+    expect(fullStackStarterAny['StarterComposition']).toBeUndefined();
   });
 });

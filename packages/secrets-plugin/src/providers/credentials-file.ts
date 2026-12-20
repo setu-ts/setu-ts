@@ -1,0 +1,170 @@
+/**
+ * CredentialsFileProvider — reads secrets from an encrypted credentials file,
+ * decrypted once at `connect()` with a key from the environment. Read-only.
+ *
+ * @module
+ */
+import type { IFileSystem } from '@setu-ts/common';
+import { CredentialsFileError, ReadOnlySecretProviderError } from '../errors.ts';
+import type { CredentialsFileOptions, SecretProvider } from '../interfaces/index.ts';
+import { openCredentials } from '../services/credentials-envelope.ts';
+
+/** The default environment variable holding the key. */
+export const DEFAULT_CREDENTIALS_KEY_NAME = 'SETU_CREDENTIALS_KEY';
+
+/** What the provider reads from the runtime. */
+export interface CredentialsFileDeps {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly fs: IFileSystem | undefined;
+  readonly subtle: SubtleCrypto;
+}
+
+/**
+ * Validates the `credentialsFile` option.
+ *
+ * @param options - The option
+ * @throws {TypeError} Unless exactly one of `path` and `contents` is given, as a
+ *   non-empty string (an empty one is refused, not skipped), and `keyName`, when
+ *   given, is a non-empty string
+ */
+export function validateCredentialsFileOptions(
+  options: CredentialsFileOptions | undefined,
+): asserts options is CredentialsFileOptions {
+  const has = (value: unknown): boolean => typeof value === 'string' && value !== '';
+  if (typeof options !== 'object' || options === null) {
+    throw new TypeError(
+      "SecretsPlugin: provider 'credentials-file' needs options.credentialsFile with a path or contents.",
+    );
+  }
+  if (
+    has(options.path) === has(options.contents) ||
+    (options.path !== undefined && !has(options.path)) ||
+    (options.contents !== undefined && !has(options.contents))
+  ) {
+    throw new TypeError(
+      'SecretsPlugin: options.credentialsFile takes exactly one of path and contents.',
+    );
+  }
+  if (options.keyName !== undefined && !has(options.keyName)) {
+    throw new TypeError(
+      'SecretsPlugin: options.credentialsFile.keyName must be a non-empty string.',
+    );
+  }
+}
+
+/**
+ * Serves the credentials an encrypted file holds.
+ *
+ * @since 0.14.0
+ */
+export class CredentialsFileProvider implements SecretProvider {
+  readonly #options: CredentialsFileOptions;
+  readonly #deps: CredentialsFileDeps;
+  #values: Readonly<Record<string, string>> | undefined;
+  /** Bumped by `disconnect()`, so a `connect()` that settles after it stores nothing. */
+  #generation = 0;
+
+  /**
+   * @param options - Where the file is and which variable holds the key
+   * @param deps - The environment, file system and Web Crypto
+   */
+  constructor(options: CredentialsFileOptions, deps: CredentialsFileDeps) {
+    validateCredentialsFileOptions(options);
+    this.#options = options;
+    this.#deps = deps;
+  }
+
+  /**
+   * Reads and decrypts the file once.
+   *
+   * @throws {CredentialsFileError} When the key is missing or wrong, or the file cannot be read or opened
+   */
+  async connect(): Promise<void> {
+    const where = this.#options.path === undefined ? 'contents' : `'${this.#options.path}'`;
+    const keyName = this.#options.keyName ?? DEFAULT_CREDENTIALS_KEY_NAME;
+    const key = this.#deps.env[keyName];
+    if (key === undefined || key === '') {
+      throw new CredentialsFileError(
+        'key',
+        `credentials file ${where}: ${keyName} is not set; it holds the key that opens the file.`,
+      );
+    }
+    const generation = this.#generation;
+    const text = this.#options.contents ?? (await this.#read(this.#options.path!, where));
+    try {
+      const values = await openCredentials(this.#deps.subtle, key, text);
+      // A disconnect while the read or the decryption was pending wins: the
+      // values it forgot are not restored after teardown.
+      if (generation === this.#generation) this.#values = values;
+    } catch (error) {
+      if (error instanceof CredentialsFileError) {
+        throw new CredentialsFileError(
+          error.reason,
+          // A function, so a `$&` or `$'` in the file name is inserted literally.
+          error.message.replace('credentials file:', () => `credentials file ${where}:`),
+        );
+      }
+      throw error;
+    }
+  }
+
+  /** Forgets the decrypted values. */
+  disconnect(): Promise<void> {
+    this.#generation++;
+    this.#values = undefined;
+    return Promise.resolve();
+  }
+
+  /** @returns Whether the file was decrypted */
+  isReady(): boolean {
+    return this.#values !== undefined;
+  }
+
+  /**
+   * The file is read once, so reachability is readiness.
+   *
+   * @returns Whether the file was decrypted
+   */
+  isHealthy(): Promise<boolean> {
+    return Promise.resolve(this.isReady());
+  }
+
+  /**
+   * @param name - The credential's name
+   * @returns Its value, or `null` when the file holds none (or before `connect`)
+   */
+  get(name: string): Promise<string | null> {
+    const values = this.#values;
+    return Promise.resolve(
+      values !== undefined && Object.hasOwn(values, name) ? (values[name] as string) : null,
+    );
+  }
+
+  /**
+   * Always refuses: the file is edited offline and re-encrypted.
+   *
+   * @returns A rejection with {@linkcode ReadOnlySecretProviderError}
+   */
+  set(): Promise<void> {
+    return Promise.reject(new ReadOnlySecretProviderError('CredentialsFileProvider'));
+  }
+
+  /** Reads the file through the runtime's file system. */
+  async #read(path: string, where: string): Promise<string> {
+    const fs = this.#deps.fs;
+    if (fs === undefined) {
+      throw new CredentialsFileError(
+        'file',
+        `credentials file ${where}: this runtime has no file system; pass the file's contents instead of a path.`,
+      );
+    }
+    try {
+      return new TextDecoder().decode(await fs.readFile(path));
+    } catch (error) {
+      throw new CredentialsFileError(
+        'file',
+        `credentials file ${where}: it cannot be read (${error instanceof Error ? error.name : 'unknown error'}).`,
+      );
+    }
+  }
+}

@@ -12,14 +12,19 @@ import type {
   IResponse,
   RouteHandler,
 } from '@setu-ts/common';
+import { cspNonceOf } from '@setu-ts/common';
 import type { ApqResolver, ApqResolveResult } from '../apq/apq-resolver.ts';
 import type { GraphqlService } from '../services/graphql-service.ts';
 import { bodyRefusalOf } from './body-refusal.ts';
 import { isJsonContentType } from './json-content-type.ts';
-import { CONTENT_TYPE_GRAPHQL, CONTENT_TYPE_JSON, negotiateMediaType } from './media-type.ts';
+import {
+  CONTENT_TYPE_GRAPHQL,
+  CONTENT_TYPE_JSON,
+  negotiateGraphqlMediaType,
+} from './media-type.ts';
 import type { ParseError } from './request-parser.ts';
 import { parseGetQuery } from './request-parser.ts';
-import { graphiqlHtml } from '../ui/graphiql.ts';
+import { graphiqlPageParts, nonceAttribute } from '../ui/graphiql.ts';
 
 /** Handler options shared by both verbs. */
 interface HandlerOptions {
@@ -72,8 +77,12 @@ export function createGraphqlHandler(
     return await handleGraphqlPost(ctx, ctx.response, graphqlService, options);
   };
 
+  // The GraphiQL page is built once; a request only joins its CSP nonce in.
+  const graphiqlParts = options.graphiql
+    ? graphiqlPageParts({ endpoint: path, title: 'GraphiQL' })
+    : undefined;
   const getHandler: RouteHandler = async (ctx: IRequestContext) => {
-    return await handleGraphqlGet(ctx, ctx.response, graphqlService, path, options);
+    return await handleGraphqlGet(ctx, ctx.response, graphqlService, graphiqlParts, options);
   };
 
   return { post: postHandler, get: getHandler };
@@ -92,7 +101,7 @@ async function handleGraphqlPost(
 
   // Negotiated once, up front: every response this handler can produce answers
   // in the media type the client asked for, transport failures included.
-  const mediaType = negotiateMediaType(ctx.request.headers.get('accept'));
+  const mediaType = negotiateGraphqlMediaType(ctx.request.headers.get('accept'));
 
   // Check content-type for POST. The media type must EQUAL application/json:
   // a substring test accepted `text/plain; x=application/json`, a CORS simple
@@ -351,20 +360,20 @@ async function handleGraphqlGet(
   ctx: IRequestContext,
   response: IResponse,
   graphqlService: GraphqlService,
-  path: string,
+  graphiqlParts: readonly string[] | undefined,
   options: HandlerOptions,
 ): Promise<HandlerResult> {
-  const { logger, graphiql, apqResolver } = options;
+  const { logger, apqResolver } = options;
 
-  const mediaType = negotiateMediaType(ctx.request.headers.get('accept'));
+  const mediaType = negotiateGraphqlMediaType(ctx.request.headers.get('accept'));
   const queryParam = ctx.query.query;
 
   // Check for GraphiQL request
   if (!queryParam) {
     const accept = ctx.request.headers.get('accept') ?? '';
-    if (graphiql && accept.includes('text/html')) {
-      // Serve GraphiQL page
-      const html = graphiqlHtml({ endpoint: path, title: 'GraphiQL' });
+    if (graphiqlParts !== undefined && accept.includes('text/html')) {
+      // Serve GraphiQL page, its scripts and styles carrying the CSP nonce
+      const html = graphiqlParts.join(nonceAttribute(cspNonceOf(ctx)));
       response.status(200).header('Content-Type', 'text/html; charset=utf-8');
       return response.send(new TextEncoder().encode(html));
     }

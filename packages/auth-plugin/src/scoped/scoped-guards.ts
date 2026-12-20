@@ -12,6 +12,7 @@
  */
 import {
   CAPABILITIES,
+  respondWithError,
   respondWithAuthorizationFailure,
   SCOPED_RBAC_POLICY,
   scopedPermissionAbility,
@@ -30,6 +31,7 @@ import type {
 import { AuthPluginConfigurationError } from '../errors.ts';
 import { brandPolicyGuard } from '../policies/policy-guard.ts';
 import { readName, readScopeRef } from './model.ts';
+import { clearGrantOutage, GRANT_OUTAGE_STATE_KEY } from './scoped-policy.ts';
 
 /**
  * Options of a scoped guard.
@@ -93,6 +95,20 @@ async function resolveScope(
   return typeof source === 'function' ? await source(ctx) : source;
 }
 
+/**
+ * Answers the grant-outage `503` (M143l §3.8, D8): the guard reads the
+ * side channel the evaluator sets on the evaluated request after a denial,
+ * and answers directly — as it already does for `403` — because the
+ * kernel's fallback serves only 4xx hints.
+ */
+export function respondWithGrantOutage(ctx: IRequestContext): void {
+  respondWithError(ctx, {
+    status: 503,
+    title: 'Service Unavailable',
+    detail: 'Authorization grants could not be resolved.',
+  });
+}
+
 function scopedGuard(
   abilities: readonly string[],
   combine: Combine,
@@ -114,6 +130,7 @@ function scopedGuard(
     for (const ability of abilities) {
       const registered = service.describe(SCOPED_RBAC_POLICY, ability);
       if (registered === undefined) {
+        clearGrantOutage(ctx);
         await service.can(user, SCOPED_RBAC_POLICY, ability, undefined);
         respondWithAuthorizationFailure(
           ctx,
@@ -131,9 +148,15 @@ function scopedGuard(
     }
     const scope = await resolveScope(source, ctx);
     const target = { scope, context: ctx } as ScopedRbacTarget;
+    // Clear any grant-outage mark a prior evaluation left on this request
+    // (M143l §3.8, D8): the mark is scoped to the evaluation that sets it, so
+    // this guard answers from its own evaluation only.
+    clearGrantOutage(ctx);
     let allowed = combine === 'all';
+    let grantOutage = false;
     for (const ability of abilities) {
       const granted = await service.can(user, SCOPED_RBAC_POLICY, ability, target);
+      grantOutage ||= ctx.state.get(GRANT_OUTAGE_STATE_KEY) === true;
       if (combine === 'any' && granted) {
         allowed = true;
         break;
@@ -144,6 +167,12 @@ function scopedGuard(
       }
     }
     if (!allowed) {
+      // A grant outage answers `503` instead of `403` — a `403` would tell
+      // the client and its retry logic the user lacks the grant.
+      if (grantOutage) {
+        respondWithGrantOutage(ctx);
+        return;
+      }
       respondWithAuthorizationFailure(
         ctx,
         user === null ? 'authentication-required' : 'insufficient-privileges',

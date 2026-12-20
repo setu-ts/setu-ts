@@ -95,6 +95,16 @@ export type PagePolicy = {
   readonly middleware: readonly MiddlewareFunction[];
   /** 'action' covers POST, PUT, PATCH and DELETE; 'all' (the default) covers every request. */
   readonly on?: 'action' | 'all';
+  /**
+   * The action intents this policy guards. When set, the policy runs only on
+   * action requests whose body names one of these intents — fail safe on a
+   * missing, garbled, or unreadable field, and on a `Content-Type` that lists
+   * several media types — and `on` must be `'action'` or
+   * unset. An `on: 'all'` policy with an `intent` list, or an empty `intent`
+   * list, refuses registration.
+   * @since 0.14.0
+   */
+  readonly intent?: string | readonly string[];
 };
 
 /**
@@ -128,6 +138,21 @@ export type PageRouteSource = {
 export type PopulateLoadContext = (ctx: IRequestContext, context: RouterLoadContext) => void;
 
 /**
+ * Policy for files served from the client-build root (`publicFiles`).
+ *
+ * @since 0.14.0
+ */
+export interface ReactRouterPublicFilesOptions {
+  /**
+   * `Cache-Control` for a public file: a fixed value, or a callback given the
+   * request path (`/models/ocr-v3.onnx`). A long `max-age` suits files whose
+   * names change with their content. Default `public, max-age=0,
+   * must-revalidate`.
+   */
+  readonly cacheControl?: string | ((requestPath: string) => string);
+}
+
+/**
  * The options shared by both arms of {@linkcode ReactRouterPluginOptions}.
  *
  * @since 0.10.0
@@ -135,8 +160,10 @@ export type PopulateLoadContext = (ctx: IRequestContext, context: RouterLoadCont
 export interface ReactRouterCommonOptions {
   /**
    * Kernel middleware keyed by React Router route id. Unknown ids, empty
-   * middleware arrays and invalid on values refuse registration. Omitted or empty installs
-   * no selector; a custom loader must supply pageRoutes when policies are set.
+   * middleware arrays, invalid on values, an `on: 'all'` policy carrying an
+   * `intent` list, and an empty `intent` list refuse registration. Omitted or
+   * empty installs no selector; a custom loader must supply pageRoutes when
+   * policies are set.
    * @since 0.13.0
    */
   readonly pagePolicies?: Readonly<Record<string, PagePolicy>>;
@@ -179,9 +206,12 @@ export interface ReactRouterCommonOptions {
   /**
    * Also serves files from the client-build ROOT — where Vite copies `public/`
    * (`robots.txt`, `favicon.ico`, …) — in addition to
-   * {@linkcode ReactRouterCommonOptions.assetUrlPrefix}, with
-   * `Cache-Control: public, max-age=0, must-revalidate`: root files are not
-   * content-hashed, so they must be revalidated rather than cached immutably.
+   * {@linkcode ReactRouterCommonOptions.assetUrlPrefix}. Each file answers
+   * with `ETag`/`Last-Modified` and 304, a single `Range`, a `.br`/`.gz`
+   * sidecar beside it when the client accepts one, and a stream above 1 MiB.
+   * `Cache-Control` defaults to `public, max-age=0, must-revalidate`: root
+   * files are not content-hashed, so they are revalidated (a 304) rather than
+   * cached immutably. Pass {@linkcode ReactRouterPublicFilesOptions} to set it.
    * A request matching neither the root nor the prefix still falls through to
    * the SSR catch-all.
    *
@@ -189,7 +219,7 @@ export interface ReactRouterCommonOptions {
    *
    * @since 0.2.0
    */
-  readonly publicFiles?: boolean;
+  readonly publicFiles?: boolean | ReactRouterPublicFilesOptions;
 
   /**
    * Mount prefix for the SSR catch-all route. Default `/`.

@@ -19,6 +19,13 @@
 import { runtimeEnvRead, withNullishEnvReads } from '../templates/env-fallback.ts';
 import { DISCOVERY_SPECIFIER, SERVICE_PORT_EXPORT } from '../workspace/discovery-module.ts';
 import { isUsablePort } from '../workspace/manifest.ts';
+import {
+  formatForTarget,
+  formatsWithPrettier,
+  loadPrettier,
+  type PrettierLoader,
+} from '../utils/prettier-format.ts';
+import type { GeneratedFile } from '../utils/file-writer.ts';
 import type { EntryPort } from '../templates/project-files.ts';
 import { cliInvocation, DEVTOOL_ENTRY_MODULE, shutdownBlock } from '../templates/project-files.ts';
 import { VERSION } from '../version.ts';
@@ -57,22 +64,53 @@ export interface DevEntryInput {
  * Renders `main.dev.ts` for a devtool-enabled project.
  *
  * Everything below the credentials is the production composition: the same
- * factory, the same startup, the same graceful-shutdown block `main.ts`
- * renders. The only additions are the credential reads (refusing to start
- * when either is absent or malformed, never printing a value), the plugin,
- * and the kernel diagnostics option the constructor requires.
+ * factory, the same startup, and the same stop loop installed before `start()`
+ * that `main.ts` renders — a closing terminal sends SIGHUP, and the entry dies
+ * from the signal itself without the listener, so `app.stop()` never runs. The
+ * only additions are the credential reads (refusing to start when either is
+ * absent or malformed, never printing a value), the plugin, the kernel
+ * diagnostics option the constructor requires, and the probe check.
+ *
+ * On a runtime whose project is formatted with Prettier
+ * ({@linkcode formatsWithPrettier}), the rendering is emitted as the fixed
+ * point of that formatting, with the options the scaffold writes into the
+ * project's `.prettierrc.json`: formatting at write time is then a
+ * byte-level no-op, so the byte-exact ownership check in {@linkcode isDevEntry}
+ * accepts the file this CLI wrote. A Deno project formats nothing at write
+ * time and keeps the `deno fmt` layout. The layout is Prettier 3.9.10's output
+ * (the version the repository pins). The CLI's dependency is `prettier
+ * ^3.9.10`, so a later 3.x in a user's install could lay the file out
+ * differently; the unit test under the scaffold formatter catches drift only
+ * when the repository's Prettier is bumped.
  *
  * @param input - The devtool port and, for a member, the application port
  * @param runtime - The target runtime, used for CLI guidance
  * @returns The file contents
  */
 export function renderDevEntry(input: DevEntryInput, runtime: TargetRuntime): string {
-  return renderEntry(input, true, runtime, false, true, true, true);
+  return renderEntry(
+    input,
+    true,
+    runtime,
+    false,
+    true,
+    true,
+    true,
+    formatsWithPrettier(runtime),
+    true,
+  );
 }
 
 /**
  * Renders the current portable entry or an exact historical Deno variant. The
  * historical mode preserves ownership recognition; it is never emitted anew.
+ * Pass `prettier` only for the current rendering of a runtime whose project is
+ * formatted with Prettier: the emitted bytes then equal the formatted bytes.
+ * Pass `signalsBeforeStart` for the entry the CLI writes today: the stop loop
+ * installed before `start()` (the same block `main.ts` renders), the drain
+ * bound, and the kernel's cancellation error answered with one info line.
+ * Without it the rendering is the pre-loop bytes, kept for ownership
+ * recognition of files written before the stop loop moved ahead of start.
  */
 function renderEntry(
   input: DevEntryInput,
@@ -82,12 +120,45 @@ function renderEntry(
   startupCatch = !legacy,
   currentWording = true,
   removeKey = false,
+  prettier = false,
+  signalsBeforeStart = false,
 ): string {
   const portImport =
     input.port === undefined ? '' : `import { ${input.port.symbol} } from '${input.port.from}';\n`;
   const appPort =
     input.port === undefined ? `Number(${runtimeEnvRead('PORT', '3000')})` : input.port.symbol;
   const startupIndent = startupCatch ? '  ' : '';
+  // The stop loop, indented into `boot()` exactly as `main.ts` carries it. It
+  // awaits `startup`, the named boot catch below. Leading newlines are trimmed:
+  // the segment below owns the blank line, once, for both shapes.
+  const startupSignals = signalsBeforeStart
+    ? shutdownBlock(runtime, true)
+        .trimStart()
+        .trimEnd()
+        .replaceAll(/^(?=.)/gm, '  ')
+    : '';
+  // From the factory call's closing brace to the start statement. The loop
+  // variant mirrors `main.ts`: one blank line, the loop, then start. The
+  // historical variants keep their exact released spacing — no loop, one blank
+  // line, start.
+  const startStatement = `${startupIndent}await app.start({ port: ${appPort}${
+    signalsBeforeStart ? ', drainTimeoutMs: 10_000' : ''
+  } });`;
+  // Workers has no signals to listen for (an isolate is evicted, not stopped),
+  // so the loop renders empty there and the segment is the blank line alone.
+  const afterFactory =
+    signalsBeforeStart && startupSignals !== ''
+      ? `\n\n${startupSignals}\n${startStatement}`
+      : `\n\n${startStatement}`;
+  // Prettier — the formatter an npm-target scaffold runs over this file —
+  // breaks the shared shutdown block's member chain after the receiver, so the
+  // prettier layout shifts `.stop()` onto its own continuation line. Emitting
+  // its layout keeps the written bytes a fixed point of that formatting; the
+  // Deno rendering keeps the `deno fmt` layout, which nothing reformats. The
+  // unit test over the real Prettier fails if the anchor ever stops matching.
+  const shutdownBlockSource = prettier
+    ? shutdownBlock(runtime).replace('void app.stop()\n', 'void app\n      .stop()\n')
+    : shutdownBlock(runtime);
 
   return `// Generated by \`setu\` — the development entry for the local diagnostics
 // connector. The production entry (main.ts) never imports this file, and
@@ -97,7 +168,7 @@ function renderEntry(
 
 import { createApp } from './setu.config.ts';
 import { createRuntimeServices } from '@setu-ts/runtime';
-import { CAPABILITIES${startupCatch ? ', describeError' : ''} } from '@setu-ts/common';
+${signalsBeforeStart ? "import { StartCancelledError } from '@setu-ts/kernel';\n" : ''}import { CAPABILITIES${startupCatch ? ', describeError' : ''} } from '@setu-ts/common';
 import type { ${[probe ? 'ILogger, IPlugin' : 'ILogger', ...(legacy ? [] : ['IRuntimeServices'])].join(', ')} } from '@setu-ts/common';
 import { DiagnosticsPlugin } from '@setu-ts/diagnostics-plugin';
 ${portImport}
@@ -141,24 +212,13 @@ const diagnostics = DiagnosticsPlugin({
 ${probe ? PROBE_DECLARATION : ''}${startupCatch ? 'async function boot() {\n' : ''}${startupIndent}const app = await createApp(undefined, {
 ${startupIndent}  plugins: [diagnostics${probe ? ', devtoolProbe' : ''}],
 ${startupIndent}  diagnostics: {},
-${startupIndent}});
-
-${startupIndent}await app.start({ port: ${appPort} });${currentWording && runtime !== 'deno' ? `\n${startupIndent}console.log(\`Listening on http://localhost:\${${appPort}}/\`);` : ''}${
-    !startupCatch
-      ? ''
-      : `
-  return app;
-}
-
-const app = await boot().catch((error: unknown) => {
-  console.error(
-    ${currentWording ? '`setu devtool: startup failed: ${\n      describeError(error)\n    }. The application did not start, and the connector is not running.`' : '`setu devtool: startup failed: ${describeError(error)}. The connector did not start.`'},
-  );
-  return runtime.exit(1);
-});
-`
-  }
-${probe ? probeCheck(runtime, legacy) : ''}${shutdownBlock(runtime)}`;
+${startupIndent}});${afterFactory}${currentWording && runtime !== 'deno' ? `\n${startupIndent}console.log(\`Listening on http://localhost:\${${appPort}}/\`);` : ''}${
+    signalsBeforeStart && probe
+      ? `\n${probeCheck(runtime, legacy)
+          .trimEnd()
+          .replaceAll(/^(?=.)/gm, '  ')}\n`
+      : ''
+  }${startupCatch ? `\n  return app;\n}` : ''}${!startupCatch ? '' : signalsBeforeStart ? `\n\nconst startup = boot().catch((error: unknown) => {\n  if (error instanceof StartCancelledError) {\n    console.info('Startup cancelled by a stop signal.');\n    return;\n  }\n  console.error(\n    ${currentWording ? (prettier ? '`setu devtool: startup failed: ${describeError(\n      error,\n    )}. The application did not start, and the connector is not running.`' : '`setu devtool: startup failed: ${\n      describeError(error)\n    }. The application did not start, and the connector is not running.`') : '`setu devtool: startup failed: ${describeError(error)}. The connector did not start.`'},\n  );\n  return runtime.exit(1);\n});\nawait startup;\n` : `\n\nconst app = await boot().catch((error: unknown) => {\n  console.error(\n    ${currentWording ? (prettier ? '`setu devtool: startup failed: ${describeError(\n      error,\n    )}. The application did not start, and the connector is not running.`' : '`setu devtool: startup failed: ${\n      describeError(error)\n    }. The application did not start, and the connector is not running.`') : '`setu devtool: startup failed: ${describeError(error)}. The connector did not start.`'},\n  );\n  return runtime.exit(1);\n});\n`}${signalsBeforeStart ? '' : '\n'}${!signalsBeforeStart && probe ? probeCheck(runtime, legacy) : ''}${!signalsBeforeStart ? shutdownBlockSource : ''}`;
 }
 
 /** Records the probe plugin's registration, so a dropped composition is observable. */
@@ -191,10 +251,26 @@ function probeCheck(runtime: TargetRuntime, legacy: boolean): string {
 export { DEVTOOL_ENTRY_MODULE };
 
 /**
- * CLI-owned renderings at this port: current Deno and Node entries, the previous
- * Deno entry, its unpinned-guidance predecessor, and the pre-probe 0.8.0 entry.
- * A standalone entry also appears with the nullish port read every release before
- * M140b wrote.
+ * CLI-owned renderings at this port, for ownership recognition:
+ *
+ * - the current Deno and Node entries;
+ * - the previous Deno entry (pre-guidance wording) and its unpinned-guidance
+ *   predecessor;
+ * - the pre-probe 0.8.0 Deno entry;
+ * - the Node entries 0.9.0–0.12.0 wrote, carried as the rendering without the
+ *   `boot().catch` wrapper, with the shorter startup-failure wording, or
+ *   before the launcher-key removal line, as that release rendered it;
+ * - the Deno renderings of the same eras (without the wrapper, with the
+ *   shorter wording, before the launcher-key removal line);
+ * - the unformatted Node entry v0.13.0's `devtool enable` wrote — that write
+ *   path runs no formatter;
+ * - the Deno entry v0.13.0's `devtool enable` wrote;
+ * - the Prettier-layout Node entry v0.13.0's `setu new --devtool` wrote — its
+ *   write path formatted every planned file.
+ *
+ * Every rendering also appears with the pre-M140d shutdown body; a standalone
+ * entry also appears with the nullish port read releases before M140b wrote;
+ * a Deno entry also appears with `--no-lock` stripped from its runner line.
  */
 export function devEntryVariants(devtoolPort: number, member = true): readonly string[] {
   const input: DevEntryInput = {
@@ -223,6 +299,21 @@ export function devEntryVariants(devtoolPort: number, member = true): readonly s
     renderEntry(input, true, 'node', false, true, false),
     renderEntry(input, true, 'deno'),
     renderEntry(input, true, 'node'),
+    // The unformatted current Node entry: what v0.13.0's `devtool enable` put
+    // on disk (its write path runs no formatter) before the rendering switched
+    // to Prettier's layout. Appended last, so the list positions other tests
+    // pin stay stable.
+    renderEntry(input, true, 'node', false, true, true, true),
+    // The Deno entry v0.13.0's `devtool enable` wrote, which was also the
+    // current rendering until the entry gained the stop loop installed before
+    // start (Deno has no Prettier pass). Recognising it keeps
+    // `devtool enable` and port reallocation working on every 0.13.0 Deno
+    // project after an upgrade.
+    renderEntry(input, true, 'deno', false, true, true, true),
+    // The Prettier-layout Node entry v0.13.0's `setu new --devtool` wrote —
+    // that write path formatted every planned file — before the entry gained
+    // the stop loop installed before start.
+    renderEntry(input, true, 'node', false, true, true, true, true),
   ];
   // V12-81 changes the shared shutdown body. Keep exact pre-M140d renderings
   // eligible for re-enabling; never normalize arbitrary source into a match.
@@ -257,10 +348,20 @@ export function devEntryVariants(devtoolPort: number, member = true): readonly s
 /**
  * Whether a source is a complete, unedited CLI-owned entry at this port.
  *
- * The current rendering names the pinned CLI (`npm:@setu-ts/cli@<VERSION>`), so an
- * entry written by an earlier release differs only in that version. It is normalized
- * to the running version before the comparison; otherwise every release would make
- * every existing entry read as hand-edited.
+ * The recognized set is exactly {@linkcode devEntryVariants} at the port: the
+ * current Deno and Node renderings; the previous Deno entry and its
+ * unpinned-guidance predecessor; the pre-probe 0.8.0 Deno entry; the Node
+ * entries 0.9.0–0.12.0 wrote and the Deno renderings of those eras; the Node
+ * entries v0.13.0 wrote — `devtool enable` unformatted, `setu new --devtool`
+ * in Prettier's layout — and the Deno entry v0.13.0's `devtool enable` wrote;
+ * each also in its pre-M140d shutdown form, with the nullish port read for
+ * standalone entries, and with `--no-lock` stripped from Deno runner lines.
+ *
+ * A source is normalized before the comparison: its pinned CLI version is
+ * replaced with the running one, and a `deno run -A` CLI runner line without
+ * `--no-lock` gains it. Otherwise every release would make every existing
+ * entry read as hand-edited. Arbitrary source is never normalized into a
+ * match.
  *
  * @param source - The entry file's text
  * @param devtoolPort - The connector port the entry must bind
@@ -286,4 +387,48 @@ export function devEntryPort(source: string, member = false): number | undefined
   const match = /\n {2}port: ([0-9]+), \/\/ IPv4 loopback only;/.exec(source);
   const port = Number(match?.[1]);
   return isUsablePort(port) && isDevEntry(source, port, member) ? port : undefined;
+}
+
+/** True when a planned file's path is the generated development entry. */
+function isDevEntryPath(path: string): boolean {
+  return path === DEVTOOL_ENTRY_MODULE || path.endsWith(`/${DEVTOOL_ENTRY_MODULE}`);
+}
+
+/**
+ * Formats a writer's planned files with the project's on-disk Prettier
+ * configuration, except the generated development entry: every writer must put
+ * the same bytes on disk for `main.dev.ts`, because `devtool enable` accepts
+ * only the CLI's rendering at the scaffold's Prettier options. The entry is
+ * already the fixed point of those options, so it passes through exactly as
+ * {@linkcode renderDevEntry} rendered it, and a project whose own
+ * `.prettierrc.json` differs keeps an entry the CLI still recognizes. Every
+ * other file is formatted by {@linkcode formatForTarget}, unchanged.
+ *
+ * @param files - The planned files, in write order
+ * @param runtime - The project's runtime target
+ * @param projectRoot - The project directory the other files format against, if any
+ * @param report - Receives one line per file Prettier could not format
+ * @param load - Loads Prettier; defaults to the real package
+ * @returns The files to write, in the planned order
+ * @since 0.14.0
+ */
+export async function formatForWriter(
+  files: readonly GeneratedFile[],
+  runtime: TargetRuntime,
+  projectRoot: string | undefined,
+  report: (message: string) => void,
+  load: PrettierLoader = loadPrettier,
+): Promise<readonly GeneratedFile[]> {
+  const formatted = await formatForTarget(
+    files.filter((file) => !isDevEntryPath(file.path)),
+    runtime,
+    projectRoot,
+    report,
+    load,
+  );
+  // formatForTarget maps its input one-to-one and in order, so `formatted`
+  // lines up with the non-entry planned files; the entry keeps its planned
+  // position and its rendered bytes.
+  let next = 0;
+  return files.map((file) => (isDevEntryPath(file.path) ? file : formatted[next++]));
 }

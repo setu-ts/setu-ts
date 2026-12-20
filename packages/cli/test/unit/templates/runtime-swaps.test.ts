@@ -21,9 +21,14 @@ function packagesOn(host: TemplateHost, runtime: TargetRuntime): readonly string
 }
 
 /** One file's contents from a rendered project, or undefined. */
-function fileAt(host: TemplateHost, runtime: TargetRuntime, path: string): string | undefined {
+function fileAt(
+  host: TemplateHost,
+  runtime: TargetRuntime,
+  path: string,
+  projectName = 'proj',
+): string | undefined {
   const resolved = resolveHost(host, runtime);
-  return projectFiles('proj', runtime, resolved).find((f) => f.path === path)?.contents;
+  return projectFiles(projectName, runtime, resolved).find((f) => f.path === path)?.contents;
 }
 
 describe('runtime swaps', () => {
@@ -79,6 +84,9 @@ describe('runtime swaps', () => {
     expect(wrangler).toContain('compatibility_date');
     expect(wrangler).toContain('[[queues.producers]]');
     expect(wrangler).toContain('max_batch_timeout = 0');
+    expect(wrangler).toContain('max_batch_size = 10');
+    expect(wrangler).toContain('answer ten requests concurrently');
+    expect(wrangler).toContain('max_retries = 3\ndead_letter_queue = "proj-jobs-dlq"');
   });
 
   // Cloudflare invokes ONE `queue` export for every queue a Worker consumes, so
@@ -89,9 +97,9 @@ describe('runtime swaps', () => {
     const entry = fileAt(MICROSERVICE_TEMPLATE, 'cloudflare-workers', 'src/index.ts') ?? '';
 
     expect(entry).toContain('switch (payload.queue)');
-    expect(entry).toContain("case 'messages':");
+    expect(entry).toContain("case 'proj-messages':");
     expect(entry).toContain('createMessagingHandler(app)(payload)');
-    expect(entry).toContain("case 'jobs':");
+    expect(entry).toContain("case 'proj-jobs':");
     expect(entry).toContain('createQueueHandler(app)(payload)');
     // One import line for the package, not one per symbol — two would not compile.
     expect(entry).toContain(
@@ -108,21 +116,92 @@ describe('runtime swaps', () => {
     expect(entry).toContain('No handler is registered for queue');
   });
 
-  it('consumes every queue it produces to', () => {
+  it('consumes every queue it produces to, dead-letter targets aside', () => {
     const wrangler = fileAt(MICROSERVICE_TEMPLATE, 'cloudflare-workers', 'wrangler.toml') ?? '';
 
     // A producer with no consumer accepts `IQueue.add()` and discards the job
     // once retention elapses — silently, which is the failure a queue exists to
-    // prevent.
+    // prevent. The general shape, not an enumerated list: a FOURTH producer
+    // without a consumer fails here too. A dead-letter target is the one
+    // producer the platform's retry machinery consumes instead of a
+    // `[[queues.consumers]]` stanza, so it is exempt by its `-dlq` name.
     const produced = [
       ...wrangler.matchAll(/\[\[queues\.producers\]\]\nbinding = "[^"]+"\nqueue = "([^"]+)"/g),
     ].map((match) => match[1]);
     const consumed = [...wrangler.matchAll(/\[\[queues\.consumers\]\]\nqueue = "([^"]+)"/g)].map(
       (match) => match[1],
     );
+    const undelivered = produced.filter((queue) => !queue.endsWith('-dlq'));
 
-    expect(produced.length).toBeGreaterThan(0);
-    expect([...produced].sort()).toEqual([...consumed].sort());
+    // The exemption is load-bearing: a DLQ really is produced here, and it
+    // really has no consumer stanza of its own.
+    expect(produced.some((queue) => queue.endsWith('-dlq'))).toBe(true);
+    expect(produced).not.toEqual(undelivered);
+    expect(undelivered.length).toBeGreaterThan(0);
+    expect([...undelivered].sort()).toEqual([...consumed].sort());
+  });
+
+  it.each(['checkout', 'catalog'])('scopes the queues and deploy commands to %s', (name) => {
+    const workerFile = (path: string) =>
+      fileAt(MICROSERVICE_TEMPLATE, 'cloudflare-workers', path, name) ?? '';
+    const wrangler = workerFile('wrangler.toml');
+    const entry = workerFile('src/index.ts');
+    const readme = workerFile('README.md').replaceAll(/\s+/g, ' ');
+    expect(wrangler).toContain(`name = "${name}"`);
+
+    for (const [binding, suffix] of [
+      ['MESSAGES', 'messages'],
+      ['JOBS', 'jobs'],
+      ['JOBS_DLQ', 'jobs-dlq'],
+    ]) {
+      const queue = `${name}-${suffix}`;
+      expect(wrangler).toContain(
+        `[[queues.producers]]\nbinding = "${binding}"\nqueue = "${queue}"`,
+      );
+      expect(readme).toContain(`npx wrangler queues create ${queue}`);
+      if (binding === 'JOBS_DLQ') {
+        expect(wrangler).toContain(`dead_letter_queue = "${queue}"`);
+        expect(wrangler).not.toContain(`[[queues.consumers]]\nqueue = "${queue}"`);
+        expect(entry).not.toContain(`case '${queue}':`);
+      } else {
+        expect(wrangler).toContain(`[[queues.consumers]]\nqueue = "${queue}"`);
+        expect(entry).toContain(`case '${queue}':`);
+      }
+    }
+
+    expect(readme).toContain('## Calling another Worker');
+    expect(readme).toContain("bindings.service('NAME').fetch(...)");
+    expect(readme).toContain('Declare it in `[[services]]`');
+    expect(readme).toContain('The static discovery map is for services outside Cloudflare.');
+    expect(readme).toContain(
+      "point this Worker's `MESSAGES` producer at the other Worker's `<other>-messages` queue",
+    );
+    expect(readme).toContain('set `script_name = "<caller>"` on the responder\'s `REPLY_INBOX`');
+    expect(readme).toContain('Deploy the bound Worker first.');
+    expect(readme).not.toContain('Populate the discovery');
+  });
+
+  it('keeps the queue names within Cloudflare’s 63-character limit', () => {
+    const wranglerFor = (name: string) =>
+      fileAt(MICROSERVICE_TEMPLATE, 'cloudflare-workers', 'wrangler.toml', name);
+    const name = 'a'.repeat(54);
+    expect(wranglerFor(name)).toContain(`queue = "${name}-messages"`);
+    expect(() => wranglerFor('a'.repeat(55))).toThrow('fit in 63 characters');
+    expect(() => wranglerFor('bad.name')).toThrow('must use lowercase letters');
+    expect(
+      fileAt(REST_TEMPLATE, 'cloudflare-workers', 'wrangler.toml', 'a'.repeat(63)),
+    ).toBeDefined();
+  });
+
+  it('registers the jobs dead-letter binding and gives waitUntil to the runtime', () => {
+    const config = fileAt(MICROSERVICE_TEMPLATE, 'cloudflare-workers', 'setu.config.ts') ?? '';
+    expect(config).toContain(
+      'RuntimePlugin({ env, ...(waitUntil ? { waitUntil } : {}), maxBodyBytes: 1_048_576 })',
+    );
+    expect(config.match(/\.\.\.\(waitUntil \? /g)).toHaveLength(1);
+    expect(config).toContain(
+      "queue: { binding: 'JOBS', maxRetries: 3, deadLetterQueue: 'JOBS_DLQ' }",
+    );
   });
 
   it('declares the queue export in the Workers entry, and nowhere else', () => {

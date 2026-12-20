@@ -8,13 +8,15 @@
  * @module
  */
 
-import { planNodeDevtool } from '../devtool/npm-manifest.ts';
+import { nodeDevtoolEnvFileFlag, planNodeDevtool } from '../devtool/npm-manifest.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import type { IFileSystem } from '@setu-ts/common';
 import type { ParsedArgs } from '../args.ts';
 import { stringFlag } from '../args.ts';
 import type { Prompter } from '../prompt.ts';
+import { scaffoldCdPath } from './app.ts';
 import { resolveNewChoices } from './new-interactive.ts';
+import type { ScaffoldLogger } from '../templates/logger.ts';
 import {
   readArmFlag,
   redisClientRefusal,
@@ -54,9 +56,10 @@ import {
   projectFiles,
   resolveHost,
   withEnvFile,
+  workersQueueProjectNameLimit,
 } from '../templates/project-files.ts';
 import { readEnvFilePath } from '../templates/env-file.ts';
-import { DEFAULT_BASE_PORT, readPortFlag } from '../workspace/manifest.ts';
+import { DEFAULT_BASE_PORT, readPortFlag, workspaceProjectSlug } from '../workspace/manifest.ts';
 import {
   BROKERS,
   brokerSpec,
@@ -80,6 +83,7 @@ import {
   isPathSegmentSafe,
   isWorkerNameSafe,
   PROJECT_NAME_RULE,
+  asciiNameHint,
   WORKER_NAME_RULE,
 } from '../utils/names.ts';
 import {
@@ -95,11 +99,15 @@ import {
 import { interruptionMessage } from '../utils/interruption.ts';
 import { runAgentsCommand } from './agents.ts';
 import { runExampleNew } from '../examples/new.ts';
+import { newTargetRefusal, type PlannedFile } from '../utils/new-target.ts';
+import type { AncestorManifestWarning } from '../utils/symlinked-member.ts';
 
 /**
  * Everything `runNewCommand` reaches the outside world through.
  */
 export interface NewDependencies {
+  /** Reports skipped ancestor manifests through the current command. */
+  readonly warnAboutAncestorManifest: AncestorManifestWarning;
   /** Creates a fresh secret for ignored local configuration. */
   readonly secret: () => string;
   /** The filesystem to write the project through. */
@@ -119,39 +127,26 @@ export interface NewDependencies {
    * when it is absent — every gate in this repository reaches the CLI through
    * an in-process `runCli` that passes none — no prompt is ever attempted and
    * each absent flag takes its documented default. The terminal implementation
-   * is supplied by `src/main.ts` only when stdin is a terminal.
+   * is supplied by `src/main.ts` when stdin is a terminal and CI allows prompting.
    */
-  readonly ask?: Prompter;
+  readonly ask?: Prompter & {
+    /** Reads the project name when the positional argument is absent. @since 0.14.0 */
+    readonly readName?: () => Promise<string | null>;
+  };
   /** Cooperative interruption signal checked at prompts and writes. */
   readonly interrupt?: AbortSignal;
   /** Downloads example files; defaults to globalThis.fetch. */
   readonly fetch?: typeof globalThis.fetch;
 }
 
-/**
- * Plans a workspace root, refusing the flags a root cannot honor.
- *
- * `--template` and a non-workspace `--runtime` are refused rather than ignored:
- * a root registers no plugins and starts no server, so a template applied to it
- * has nothing to configure, and a workspace targets three runtimes — Deno,
- * Node and Bun — not one. Silently swallowing a flag is how `setu generate`
- * once accepted an invalid `--runtime` that `new` rejected.
- *
- * @param name - The workspace directory name
- * @param runtimeFlag - The raw `--runtime` value, when given
- * @param args - The parsed arguments, read for `--template` and `--port`
- * @returns The planned files, or the refusal to print
- */
-function planWorkspace(
+/** Reads the workspace options the renderer consumes. */
+function readWorkspaceOptions(
   name: string,
   runtime: TargetRuntime,
   args: ParsedArgs,
 ):
-  | { readonly ok: true; readonly files: readonly GeneratedFile[] }
-  | {
-      readonly ok: false;
-      readonly message: string;
-    } {
+  | { readonly ok: true; readonly port: number; readonly spec: BrokerSpec; readonly url?: string }
+  | { readonly ok: false; readonly message: string } {
   // Deno, Node and Bun all host a workspace; Cloudflare Workers does not, and
   // that is a topology difference rather than a missing profile — each Worker is
   // its own deploy unit with its own `wrangler.toml`, so several in one repository
@@ -213,10 +208,10 @@ function planWorkspace(
     };
   }
 
-  if (args.flags['env-file'] !== undefined) {
+  if (args.flags['dotenv'] !== undefined) {
     return {
       ok: false,
-      message: '--env-file applies to a generated application, not a workspace root.',
+      message: '--dotenv applies to a generated application, not a workspace root.',
     };
   }
 
@@ -281,17 +276,7 @@ function planWorkspace(
   const transport = readWorkspaceBroker(args);
   if (!transport.ok) return { ok: false, message: transport.message };
 
-  return {
-    ok: true,
-    files: workspaceRootFiles(
-      name,
-      basePort.port ?? DEFAULT_BASE_PORT,
-      transport.spec,
-      workspaceProfile(runtime),
-      // Omitted rather than passed as `undefined`: exactOptionalPropertyTypes.
-      ...(transport.url === undefined ? [] : [transport.url]),
-    ),
-  };
+  return { ...transport, port: basePort.port ?? DEFAULT_BASE_PORT };
 }
 
 /**
@@ -397,12 +382,14 @@ function dependsOnRefusal(): string {
  * @param host - The resolved host, after its env-file adjustment
  * @param selection - The selected transports, each undefined when its flag is absent
  * @param profile - How the target runtime reads the environment
+ * @param name - The project directory name, which the Compose file's `name:` slugs
  * @returns The overlaid host
  */
 function applyBrokerOverlay(
   host: ResolvedHost,
   selection: { readonly broker?: BrokerSpec; readonly queue?: BrokerSpec },
   profile: ReturnType<typeof workspaceProfile>,
+  name: string,
 ): ResolvedHost {
   let next = host;
   const specs: BrokerSpec[] = [];
@@ -435,35 +422,44 @@ function applyBrokerOverlay(
       },
     };
   }
-  return { ...next, files: [...next.files, ...brokerComposeFiles(specs)] };
+  return {
+    ...next,
+    files: [...next.files, ...brokerComposeFiles(specs, workspaceProjectSlug(name))],
+  };
 }
 
 /**
- * Plans an ordinary project.
+ * Reads and validates the options a standalone project is planned from.
  *
- * @param name - The project directory name
+ * Refuses the flags a standalone project cannot honor (`--port`,
+ * `--depends-on`, `--transport`, `--transport-url`, `--broker-url`, `--rpc`),
+ * reads the broker and queue arms, the template — an absent `--template`
+ * resolves to the minimal host — the dotenv path, the logger and the devtool
+ * request, and resolves the host the renderer consumes, runtime swap included.
+ * It plans no files: {@linkcode planProject} renders these validated options.
+ *
+ * @param name - The normalized project name
  * @param runtime - The selected runtime target
- * @param args - The parsed arguments, read for `--template` and `--port`
- * @returns The planned files, or the refusal to print
+ * @param args - The parsed arguments
+ * @returns The resolved host, backend specs, logger, alias notice and devtool
+ *   settings, or the refusal to print
  */
-async function planProject(
+function readProjectOptions(
   name: string,
   runtime: TargetRuntime,
   args: ParsedArgs,
-  secret: () => string,
-  probe?: PortProbe,
-): Promise<
+):
   | {
       readonly ok: true;
-      readonly files: readonly GeneratedFile[];
-      readonly notice?: string;
-      readonly logger?: string;
+      readonly host: ResolvedHost;
+      readonly broker: BrokerSpec | undefined;
+      readonly queue: BrokerSpec | undefined;
+      readonly logger: ScaffoldLogger | undefined;
+      readonly notice: string | undefined;
+      readonly devtoolRequested: boolean;
+      readonly devtoolPort: number | undefined;
     }
-  | {
-      readonly ok: false;
-      readonly message: string;
-    }
-> {
+  | { readonly ok: false; readonly message: string } {
   // `--port` sets a workspace's base port and means nothing to a standalone
   // project, whose entry binds 3000. Accepting it silently would report success
   // for a project that ignores the number the user chose.
@@ -517,7 +513,7 @@ async function planProject(
   const choice = resolveTemplateChoice(args);
   if (!choice.ok) return { ok: false, message: choice.message };
 
-  const envFile = readEnvFilePath(args.flags);
+  const envFile = readEnvFilePath(args.flags['dotenv']);
   if (!envFile.ok) return { ok: false, message: envFile.message };
 
   // The no-template path is a HOST like any other — that is what gives a bare
@@ -529,6 +525,15 @@ async function planProject(
   // The HOST, not the template: `--style class-based` resolves to the
   // template's precomputed variant, and the alias resolves to itself.
   const resolved = resolveHost(choice.host ?? MINIMAL_HOST, runtime);
+  if (runtime === 'cloudflare-workers' && choice.template?.name === 'microservice') {
+    const limit = workersQueueProjectNameLimit(resolved);
+    if (name.length > limit) {
+      return {
+        ok: false,
+        message: `Workers microservice project names can have at most ${limit} characters to fit the generated queue suffixes.`,
+      };
+    }
+  }
   const loggerChoice = resolveLoggerChoice(args, runtime, resolved);
   if (!loggerChoice.ok) return loggerChoice;
   const host =
@@ -539,8 +544,8 @@ async function planProject(
       ok: false,
       message:
         runtime === 'cloudflare-workers'
-          ? '--env-file is unavailable on Cloudflare Workers; use Worker bindings for configuration.'
-          : '--env-file requires a template that registers ConfigPlugin (rest, microservice, class-based, or full-stack).',
+          ? '--dotenv is unavailable on Cloudflare Workers; use Worker bindings for configuration.'
+          : '--dotenv requires a template that registers ConfigPlugin (rest, microservice, class-based, or full-stack).',
     };
   }
 
@@ -573,27 +578,61 @@ async function planProject(
     if (starterRefusal !== undefined) return { ok: false, message: starterRefusal };
   }
 
+  return {
+    ok: true,
+    host: configured,
+    broker: broker.spec,
+    queue: queue.spec,
+    logger: loggerChoice.logger,
+    notice: choice.notice,
+    devtoolRequested,
+    devtoolPort: devtoolPortFlag.port,
+  };
+}
+
+/** Renders the validated standalone options and allocates the connector port when requested. */
+async function planProject(
+  name: string,
+  runtime: TargetRuntime,
+  args: ParsedArgs,
+  secret: () => string,
+  probe?: PortProbe,
+): Promise<
+  | {
+      readonly ok: true;
+      readonly files: readonly GeneratedFile[];
+      readonly notice?: string;
+      readonly logger?: string;
+    }
+  | {
+      readonly ok: false;
+      readonly message: string;
+    }
+> {
+  const options = readProjectOptions(name, runtime, args);
+  if (!options.ok) return options;
+  const { host, broker, queue, logger, notice, devtoolRequested } = options;
   const overlaid = applyBrokerOverlay(
-    configured,
+    host,
     {
-      ...(broker.spec === undefined ? {} : { broker: broker.spec }),
-      ...(queue.spec === undefined ? {} : { queue: queue.spec }),
+      ...(broker === undefined ? {} : { broker: broker }),
+      ...(queue === undefined ? {} : { queue: queue }),
     },
     workspaceProfile(runtime),
+    name,
   );
 
-  const notice = choice.notice;
   if (!devtoolRequested) {
     return {
       ok: true,
       files: projectFiles(name, runtime, overlaid, undefined, { secret }),
-      ...(loggerChoice.logger === undefined ? {} : { logger: loggerChoice.logger }),
+      ...(logger === undefined ? {} : { logger: logger }),
       ...(notice === undefined ? {} : { notice }),
     };
   }
   // Absent, the port is the documented standalone default, overridable with
   // --devtool-port and range-checked by the shared port-flag reader.
-  const devtoolPort = devtoolPortFlag.port ?? (await standaloneDevtoolPort(probe));
+  const devtoolPort = options.devtoolPort ?? (await standaloneDevtoolPort(probe));
   if (devtoolPort === undefined) {
     return {
       ok: false,
@@ -608,7 +647,7 @@ async function planProject(
     const plan = planNodeDevtool(
       manifest.contents,
       manifest.path,
-      `--env-file-if-exists=${devHost.manifest?.envFilePath ?? '.env'} `,
+      nodeDevtoolEnvFileFlag([devHost.manifest?.envFilePath ?? '.env']),
     );
     if (!plan.ok) return plan;
     if (plan.contents !== undefined) files[index] = { ...manifest, contents: plan.contents };
@@ -616,9 +655,218 @@ async function planProject(
   return {
     ok: true,
     files,
-    ...(loggerChoice.logger === undefined ? {} : { logger: loggerChoice.logger }),
+    ...(logger === undefined ? {} : { logger: logger }),
     ...(notice === undefined ? {} : { notice }),
   };
+}
+
+/**
+ * Plans the files one run writes — a workspace root or a standalone project —
+ * from the arguments it was given. The one planning path the write-time check
+ * and the early target check both go through, so each compares the target
+ * against the bytes a run with those arguments would write.
+ *
+ * @param name - The project or workspace directory name
+ * @param runtime - The selected runtime target
+ * @param args - The parsed arguments the run takes
+ * @param workspace - Whether the run creates a workspace root
+ * @param deps - The secret source and port probe the plan reads
+ * @returns The planned files with the alias notice and logger line, or the
+ *   refusal to print
+ */
+async function planRunFiles(
+  name: string,
+  runtime: TargetRuntime,
+  args: ParsedArgs,
+  workspace: boolean,
+  deps: NewDependencies,
+): Promise<
+  | {
+      readonly ok: true;
+      readonly files: readonly GeneratedFile[];
+      readonly notice?: string;
+      readonly logger?: string;
+    }
+  | {
+      readonly ok: false;
+      readonly message: string;
+    }
+> {
+  if (workspace) {
+    const options = readWorkspaceOptions(name, runtime, args);
+    if (!options.ok) return options;
+    return {
+      ok: true,
+      files: workspaceRootFiles(
+        name,
+        options.port,
+        options.spec,
+        workspaceProfile(runtime),
+        ...(options.url === undefined ? [] : [options.url]),
+      ),
+    };
+  }
+  return await planProject(name, runtime, args, deps.secret, deps.portAvailable);
+}
+
+/** Applies the same name rules to argv and to a terminal answer. */
+function readProjectName(
+  rawName: string,
+  runtime: TargetRuntime,
+): { readonly ok: true; readonly name: string } | { readonly ok: false; readonly message: string } {
+  // Checked on the name as TYPED: `deriveNames` folds whitespace, so a bare CR,
+  // LF or TAB would otherwise become `-` and scaffold silently, although the
+  // rule says no control character (M119h audit F3; create-cloudflare refuses
+  // such a name rather than converting it).
+  if (/\p{Cc}/u.test(rawName)) {
+    return {
+      ok: false,
+      message: `Invalid project name: "${escapeName(rawName)}". ${PROJECT_NAME_RULE}`,
+    };
+  }
+  const names = deriveNames(rawName);
+  // The project name becomes a filesystem path (`joinPath(dir, kebab)`) and never
+  // an identifier, so it passes the PATH rules every name-taking verb shares — a
+  // separator (`../sibling`), `.`/`..`, a control character or an over-long name
+  // would write outside the intended directory or fail mid-write — and not the
+  // identifier rules: `setu new 3d-shop` scaffolded before M99e and still does.
+  if (!isPathSegmentSafe(names)) {
+    // The name is quoted back as typed, so it goes through `escapeName`: a
+    // control character in the refusal would forge a standalone line in the
+    // rendered message.
+    return {
+      ok: false,
+      message: `Invalid project name: "${escapeName(rawName)}". ${PROJECT_NAME_RULE}${asciiNameHint(
+        rawName,
+        (suggestion) =>
+          isPathSegmentSafe(suggestion) &&
+          (runtime !== 'cloudflare-workers' || isWorkerNameSafe(suggestion.kebab)),
+      )}`,
+    };
+  }
+  // `wrangler.toml` carries the kebab as the Worker's `name`, and wrangler
+  // refuses a name outside `[a-z0-9-]` — a narrower rule than the portable path
+  // one above, which admits `.`. Checked after it so a
+  // Workers project gets the reason that actually applies.
+  if (runtime === 'cloudflare-workers' && !isWorkerNameSafe(names.kebab)) {
+    return {
+      ok: false,
+      message: `Invalid Workers project name: "${escapeName(rawName)}". ${WORKER_NAME_RULE}`,
+    };
+  }
+  return { ok: true, name: names.kebab };
+}
+
+/** Reads the target and refuses incompatible Redis client flags. */
+function readTarget(
+  args: ParsedArgs,
+):
+  | { readonly ok: true; readonly runtime: TargetRuntime }
+  | { readonly ok: false; readonly message: string } {
+  const runtimeFlag = stringFlag(args.flags, 'runtime');
+  if (runtimeFlag !== undefined && !isTargetRuntime(runtimeFlag)) {
+    return {
+      ok: false,
+      message: `Unknown runtime "${escapeName(runtimeFlag)}". Expected one of: ${TARGET_RUNTIMES.join(', ')}.`,
+    };
+  }
+  const runtime = runtimeFlag ?? 'node';
+  const refusal = redisClientRefusal(
+    args,
+    runtime,
+    ['broker', 'queue'].some((flag) => args.flags[flag] === 'redis'),
+  );
+  return refusal === undefined ? { ok: true, runtime } : { ok: false, message: refusal };
+}
+
+/**
+ * Checks the options against choices the user can still make. Node is the
+ * default and admits every template and backend; an explicit or answered
+ * runtime, including Workers, goes through its own restrictions.
+ */
+function newOptionsRefusal(
+  args: ParsedArgs,
+  name: string,
+  settled: ReadonlySet<string>,
+): string | undefined {
+  const workspace = args.flags['workspace'] === true;
+  const templates =
+    !workspace && args.flags['template'] === undefined && !settled.has('template')
+      ? [
+          undefined,
+          ...listTemplates()
+            .filter((template) => template.aliasOf === undefined)
+            .map((template) => template.name),
+        ]
+      : [undefined];
+  const pending = (flag: string): boolean => args.flags[flag] === undefined && !settled.has(flag);
+  const transports: Readonly<Record<string, string>>[] = [{}];
+  if (args.flags['redis-client'] !== undefined) {
+    if (pending('broker')) transports.push({ broker: 'redis' });
+    if (!workspace && pending('queue')) transports.push({ queue: 'redis' });
+  }
+  if (workspace && args.flags['broker-url'] !== undefined && pending('broker')) {
+    for (const broker of listBrokers()) transports.push({ broker });
+  }
+  let message: string | undefined;
+  for (const template of templates) {
+    for (const transport of transports) {
+      const candidate = {
+        positionals: args.positionals,
+        flags: { ...args.flags, ...transport, ...(template === undefined ? {} : { template }) },
+      };
+      const target = readTarget(candidate);
+      const options = target.ok
+        ? workspace
+          ? readWorkspaceOptions(name, target.runtime, candidate)
+          : readProjectOptions(name, target.runtime, candidate)
+        : target;
+      if (options.ok) return undefined;
+      message ??= options.message;
+    }
+  }
+  return message;
+}
+
+/** Inspects a target, printing the same refusal in a terminal run and in a script. */
+async function targetAvailable(
+  deps: NewDependencies,
+  root: string,
+  dry: boolean,
+  planned?: Parameters<typeof newTargetRefusal>[2],
+): Promise<boolean> {
+  try {
+    const refusal = await newTargetRefusal(deps.fs, root, planned);
+    for (const message of refusal) deps.error(`${dry ? 'WOULD REFUSE: ' : ''}${message}`);
+    return refusal.length === 0;
+  } catch (cause) {
+    deps.error(
+      `Cannot inspect ${escapeName(root)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
+    );
+    return false;
+  }
+}
+
+/**
+ * The files a `--yes` run with these flags would write, exactly as written:
+ * the plan {@linkcode planRunFiles} renders, formatted the way the write
+ * formats it. The early target check resolves this lazily and only for a
+ * non-empty target, so a healthy one never plans.
+ *
+ * A plan the run would refuse resolves to no files — the target check then
+ * withholds the interrupted-run hint instead of judging ownership against
+ * bytes no write would produce.
+ */
+async function yesRunPlannedFiles(
+  name: string,
+  runtime: TargetRuntime,
+  args: ParsedArgs,
+  workspace: boolean,
+  deps: NewDependencies,
+): Promise<readonly PlannedFile[]> {
+  const plan = await planRunFiles(name, runtime, args, workspace, deps);
+  if (!plan.ok) return [];
+  return formatForTarget(plan.files, runtime, undefined, () => {});
 }
 
 /**
@@ -630,12 +878,13 @@ async function planProject(
  *
  * @param args - Arguments after the `new` verb, already parsed
  * @param deps - Filesystem and output sinks
- * @returns `0` on success, `1` on a runtime error, `2` on a usage error
+ * @returns `0` on success, `1` on a runtime error, `2` on a usage error, or `130` on cancellation
+ * @since 0.14.0
  */
 export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Promise<number> {
   const usage =
     `Usage: ${PROGRAM_NAME} new <project-name> [--template <name>] ` +
-    `[--runtime <target>] [--env-file <path>] [--workspace] [--dir <path>]`;
+    `[--runtime <target>] [--dotenv <path>] [--workspace] [--dir <path>]`;
 
   // `--help` is never an error.
   if (args.flags['help'] === true || args.flags['h'] === true) {
@@ -654,7 +903,7 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
     deps.log(`  --template <name>   ${TEMPLATES.join(' | ')}`);
     deps.log('  --example <app>     Start a standalone Node project from a runnable example');
     deps.log('  --style <name>      Code style for a styleable template: functional | class-based');
-    deps.log('  --env-file <path>   Dotenv path for a ConfigPlugin-backed template (default .env)');
+    deps.log('  --dotenv <path>     Dotenv path for a ConfigPlugin-backed template (default .env)');
     deps.log(`  --runtime <target>  ${TARGET_RUNTIMES.join(' | ')} (default node)`);
     deps.log(
       `  --workspace         Create a monorepo root; add services with ` +
@@ -688,113 +937,103 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
     return EXIT_OK;
   }
 
-  const rawName = args.positionals[0];
-  if (rawName === undefined) {
+  let rawName = args.positionals[0];
+  const yes = args.flags['yes'] === true || args.flags['y'] === true;
+  const ask = yes ? undefined : deps.ask;
+  if (
+    rawName === undefined &&
+    (ask?.readName === undefined || args.flags['example'] !== undefined)
+  ) {
     deps.error(usage);
     return EXIT_USAGE;
   }
-
-  if (args.flags['example'] !== undefined) return runExampleNew(rawName, args, deps);
+  if (rawName !== undefined && args.flags['example'] !== undefined) {
+    return runExampleNew(rawName, args, deps);
+  }
 
   const workspace = args.flags['workspace'] === true;
+  const dry = args.flags['dry-run'] === true;
+  let chosen = args;
+  if (ask !== undefined) {
+    const runtimeFlag = stringFlag(args.flags, 'runtime');
+    const runtime =
+      runtimeFlag !== undefined && isTargetRuntime(runtimeFlag) ? runtimeFlag : 'node';
+    const validate = (current: ParsedArgs, settled: ReadonlySet<string>): boolean => {
+      const rawRuntime = stringFlag(current.flags, 'runtime');
+      const target = rawRuntime === undefined ? 'node' : rawRuntime;
+      const name =
+        rawName === undefined
+          ? undefined
+          : readProjectName(rawName, isTargetRuntime(target) ? target : 'node');
+      if (name?.ok === false) {
+        deps.error(name.message);
+        return false;
+      }
+      const refusal = newOptionsRefusal(current, name?.name ?? '<name>', settled);
+      if (refusal === undefined) return true;
+      deps.error(refusal);
+      return false;
+    };
+    if (!validate(args, new Set())) return EXIT_USAGE;
 
-  // `--yes` is the single escape hatch: take every default and ask nothing.
-  // It is a no-op when no prompter is present (nothing would be asked anyway),
-  // never an error.
-  const yes = args.flags['yes'] === true || args.flags['y'] === true;
-  const selection =
-    yes || deps.ask === undefined
-      ? { kind: 'resolved' as const, args }
-      : await resolveNewChoices(args, deps.ask, deps.log);
-  if (selection.kind === 'cancelled') {
-    deps.error('Cancelled; nothing was written.');
-    return EXIT_INTERRUPTED;
+    if (rawName === undefined) {
+      for (;;) {
+        const answer = await ask.readName!();
+        if (answer === null || deps.interrupt?.aborted === true) {
+          deps.error('Cancelled; nothing was written.');
+          return EXIT_INTERRUPTED;
+        }
+        const name = readProjectName(answer, runtime);
+        if (name.ok) {
+          rawName = answer;
+          break;
+        }
+        deps.error(name.message);
+      }
+    }
+    const name = deriveNames(rawName).kebab;
+    const directory = joinPath(resolveDir(deps.cwd, stringFlag(args.flags, 'dir')), name);
+    // The interrupted-run hint judges the target against the bytes a `--yes`
+    // run with the supplied flags would write; the answers can change those
+    // bytes, so the write-time check judges the target again.
+    if (
+      !(await targetAvailable(deps, directory, dry, () =>
+        yesRunPlannedFiles(name, runtime, args, workspace, deps),
+      ))
+    )
+      return EXIT_ERROR;
+    const selection = await resolveNewChoices(args, ask, deps.log, validate);
+    if (selection.kind === 'cancelled') {
+      deps.error('Cancelled; nothing was written.');
+      return EXIT_INTERRUPTED;
+    }
+    if (selection.kind === 'refused') return EXIT_USAGE;
+    chosen = selection.args;
   }
-  const chosen = selection.args;
 
-  const runtimeFlag = stringFlag(chosen.flags, 'runtime');
-  if (runtimeFlag !== undefined && !isTargetRuntime(runtimeFlag)) {
-    deps.error(
-      `Unknown runtime "${escapeName(runtimeFlag)}". Expected one of: ${TARGET_RUNTIMES.join(
-        ', ',
-      )}.`,
-    );
+  const target = readTarget(chosen);
+  if (!target.ok) {
+    deps.error(target.message);
     return EXIT_USAGE;
   }
-  const runtime: TargetRuntime = runtimeFlag ?? 'node';
-  const redisRefusal = redisClientRefusal(
-    chosen,
-    runtime,
-    ['broker', 'queue'].some((flag) => chosen.flags[flag] === 'redis'),
-  );
-  if (redisRefusal !== undefined) {
-    deps.error(redisRefusal);
+  const { runtime } = target;
+  const name = readProjectName(rawName!, runtime);
+  if (!name.ok) {
+    deps.error(name.message);
     return EXIT_USAGE;
   }
-
-  // Checked on the name as TYPED: `deriveNames` folds whitespace, so a bare CR,
-  // LF or TAB would otherwise become `-` and scaffold silently, although the
-  // rule says no control character (M119h audit F3; create-cloudflare refuses
-  // such a name rather than converting it).
-  if (/\p{Cc}/u.test(rawName)) {
-    deps.error(`Invalid project name: "${escapeName(rawName)}". ${PROJECT_NAME_RULE}`);
-    return EXIT_USAGE;
-  }
-  const names = deriveNames(rawName);
-  // The project name becomes a filesystem path (`joinPath(dir, kebab)`) and never
-  // an identifier, so it passes the PATH rules every name-taking verb shares — a
-  // separator (`../sibling`), `.`/`..`, a control character or an over-long name
-  // would write outside the intended directory or fail mid-write — and not the
-  // identifier rules: `setu new 3d-shop` scaffolded before M99e and still does.
-  if (!isPathSegmentSafe(names)) {
-    // The name is quoted back as typed, so it goes through `escapeName`: a
-    // control character in the refusal would forge a standalone line in the
-    // rendered message.
-    deps.error(`Invalid project name: "${escapeName(rawName)}". ${PROJECT_NAME_RULE}`);
-    return EXIT_USAGE;
-  }
-  // `wrangler.toml` carries the kebab as the Worker's `name`, and wrangler
-  // refuses a name outside `[a-z0-9-]` — a narrower rule than the portable path
-  // one above, which admits `.` and Unicode letters. Checked after it so a
-  // Workers project gets the reason that actually applies.
-  if (runtime === 'cloudflare-workers' && !isWorkerNameSafe(names.kebab)) {
-    deps.error(`Invalid Workers project name: "${escapeName(rawName)}". ${WORKER_NAME_RULE}`);
-    return EXIT_USAGE;
-  }
-  const projectName = names.kebab;
+  const projectName = name.name;
+  const root = joinPath(resolveDir(deps.cwd, stringFlag(chosen.flags, 'dir')), projectName);
 
   // The alias notice, logged once, before anything else — informational, never
   // an error: the alias is byte-identical and stays. Only the standalone plan
   // carries one: a workspace root refuses --template, so it can never be an alias.
-  let planNotice: string | undefined;
-  let planLogger: string | undefined;
-  let plan:
-    | { readonly ok: true; readonly files: readonly GeneratedFile[] }
-    | {
-        readonly ok: false;
-        readonly message: string;
-      };
-  if (workspace) {
-    plan = planWorkspace(projectName, runtime, chosen);
-  } else {
-    const projectPlan = await planProject(
-      projectName,
-      runtime,
-      chosen,
-      deps.secret,
-      deps.portAvailable,
-    );
-    if (projectPlan.ok) {
-      planNotice = projectPlan.notice;
-      planLogger = projectPlan.logger;
-    }
-    plan = projectPlan;
-  }
+  const plan = await planRunFiles(projectName, runtime, chosen, workspace, deps);
   if (!plan.ok) {
     deps.error(plan.message);
     return EXIT_USAGE;
   }
-  if (planNotice !== undefined) deps.log(planNotice);
+  if (plan.notice !== undefined) deps.log(plan.notice);
 
   if (workspace && deps.portAvailable !== undefined) {
     const requested = readPortFlag(args.flags);
@@ -810,8 +1049,6 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
     }
   }
 
-  const root = joinPath(resolveDir(deps.cwd, stringFlag(chosen.flags, 'dir')), projectName);
-
   // A template file whose path collides with the fixed set would otherwise be
   // written twice, last one winning, with nothing reported — the overwrite
   // check probes the filesystem and cannot see a duplicate inside one plan.
@@ -824,6 +1061,14 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
     return EXIT_ERROR;
   }
 
+  if (
+    !(await targetAvailable(deps, root, dry, () =>
+      // Ownership is judged against the formatted bytes the write produces.
+      formatForTarget(plan.files, runtime, undefined, () => {}),
+    ))
+  )
+    return EXIT_ERROR;
+
   const files = plan.files.map((file) => ({
     path: joinPath(root, file.path),
     contents: file.contents,
@@ -832,12 +1077,26 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
   }));
 
   if (args.flags['dry-run'] === true) {
-    if (planLogger !== undefined) deps.log(`Logger: ${planLogger}`);
-    const code = await reportDryRunPlan(deps, files);
-    return code;
+    if (plan.logger !== undefined) deps.log(`Logger: ${plan.logger}`);
+    try {
+      return await reportDryRunPlan(deps, files, root);
+    } catch (cause) {
+      deps.error(
+        `Cannot inspect ${escapeName(root)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
+      );
+      return EXIT_ERROR;
+    }
   }
 
-  const existing = await findExisting(deps.fs, files);
+  let existing: readonly string[];
+  try {
+    existing = await findExisting(deps.fs, files);
+  } catch (cause) {
+    deps.error(
+      `Cannot inspect ${escapeName(root)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
+    );
+    return EXIT_ERROR;
+  }
   if (existing.length > 0) {
     deps.error('Refusing to overwrite existing files:');
     for (const path of existing) deps.error(`  ${escapeName(path)}`);
@@ -876,13 +1135,13 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
 
   if (workspace) {
     deps.log(`Created workspace ${projectName}. Next:`);
-    deps.log(`  cd ${projectName}`);
+    deps.log(`  cd ${scaffoldCdPath(deps.cwd, root)}`);
     deps.log(`  ${cliInvocation(runtime)} generate ${APP_VERB} orders --template microservice`);
     return EXIT_OK;
   }
 
   deps.log(`Created ${projectName} (${runtime}). Next:`);
-  deps.log(`  cd ${projectName}`);
+  deps.log(`  cd ${scaffoldCdPath(deps.cwd, root)}`);
   deps.log(
     runtime === 'deno'
       ? '  deno task start:dev'

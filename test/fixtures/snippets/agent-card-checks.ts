@@ -15,6 +15,7 @@ import {
 const GLOBAL_IDENTIFIERS = new Set([
   'Array',
   'ArrayBuffer',
+  'Blob',
   'BigInt',
   'Boolean',
   'Date',
@@ -33,6 +34,7 @@ const GLOBAL_IDENTIFIERS = new Set([
   'String',
   'Symbol',
   'URL',
+  'URLSearchParams',
   'Uint8Array',
   'WeakMap',
   'WeakSet',

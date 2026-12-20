@@ -278,3 +278,29 @@ describe('response ordering (§3.9)', () => {
     expect(op.responses).toEqual({ '200': { description: 'Successful response' } });
   });
 });
+
+describe('the idempotency key extension (§3.13)', () => {
+  it('the derived Idempotency-Key parameter carries x-setu-idempotency-key: true with required unchanged', () => {
+    const op = operation(route('POST', '/r', [idempotent()]));
+    const key = op.parameters?.find((p) => p.name === 'Idempotency-Key');
+    expect(key).toBeDefined();
+    // The vendor extension names the parameter for the generated client.
+    expect(
+      (key as { 'x-setu-idempotency-key'?: boolean } | undefined)?.['x-setu-idempotency-key'],
+    ).toBe(true);
+    // `required` is unchanged: the server requires the key, so it stays true.
+    expect(key?.required).toBe(true);
+    // The rest of the parameter is unchanged.
+    expect(key).toMatchObject({
+      in: 'header',
+      description: 'A unique key per operation; send the same key when retrying it.',
+      schema: { type: 'string', minLength: 1, maxLength: 255, pattern: '^[!#-~]+$' },
+    });
+  });
+
+  it('does not derive the extension for a safe method', () => {
+    const op = operation(route('GET', '/r', [idempotent()]));
+    const key = op.parameters?.find((p) => p.name === 'Idempotency-Key');
+    expect(key).toBeUndefined();
+  });
+});

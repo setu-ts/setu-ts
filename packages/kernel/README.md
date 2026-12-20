@@ -20,17 +20,58 @@ deno add npm:@setu-ts/kernel
 
 ## What's Inside
 
-| Area              | Exports                                                                                                                                 |
-| ----------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| Application       | `createApplication()`, `ApplicationOptions`, `IKernelApplication`, `InjectRequest`, `InjectResponse`, `app.diagnostics` reader (opt-in) |
-| Plugin resolution | `resolvePluginOrder()` (internal), dependency topological sort, cycle detection                                                         |
-| Service registry  | `ServiceRegistry` (internal), single/multi/lazy-factory registrations, request-scoped children                                          |
-| Middleware        | `MiddlewarePipeline` (internal), priority-ordered execution, short-circuit, double-next guard                                           |
-| Router            | `Router` (internal), 7 verbs, route groups, static-over-param matching preference                                                       |
-| Lifecycle         | `LifecycleManager` (internal), init/bootstrap/shutdown (LIFO)/close + request/response/error                                            |
+| Area              | Exports                                                                                                                                                        |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Application       | `createApplication()`, `ApplicationOptions`, `IKernelApplication`, `InjectRequest`, `InjectResponse`, `StartCancelledError`, `app.diagnostics` reader (opt-in) |
+| Plugin resolution | `resolvePluginOrder()` (internal), dependency topological sort, cycle detection                                                                                |
+| Service registry  | `ServiceRegistry` (internal), single/multi/lazy-factory registrations, request-scoped children                                                                 |
+| Middleware        | `MiddlewarePipeline` (internal), priority-ordered execution, short-circuit, double-next guard                                                                  |
+| Router            | `Router` (internal), 7 verbs, route groups, static-over-param matching preference                                                                              |
+| Lifecycle         | `LifecycleManager` (internal), init/bootstrap/shutdown (LIFO)/close + request/response/error                                                                   |
 
-Only the seven public exports listed above are part of the public API; all concrete classes are
+Only the eight public exports listed above are part of the public API; all concrete classes are
 internal.
+
+## Stopping, crashes and HEAD (since 0.14.0)
+
+- `app.start({ port, drainTimeoutMs })` sets how long `stop()` waits for in-flight requests (default
+  10 000 ms). A streamed gRPC, Connect or gRPC-Web reply, and a streamed body whose request
+  registered `ctx.defer` cleanups, hold the drain until they end; other streams (SSE) do not.
+- With a logger registered, `stop()` logs `Server stopping`, `Shutdown drain finished` (with
+  `remaining` and `timedOut`) and `Server stopped`; an uncaught exception or unhandled rejection
+  while the application runs logs one `fatal` line, `Process failed`, and the process still ends as
+  it would have.
+- `stop()` during `start()` cancels the start: `ctx.signal` aborts, `start()` rejects with
+  `StartCancelledError`, the close hooks run and no later startup step runs (a `listen()` already
+  pending is closed when it resolves); once startup has passed its last step, a `stop()` waits for
+  `start()` to resolve and stops normally.
+- Every `GET` route answers `HEAD`, with an explicit `HEAD` route preferred at equal rank;
+  `inject()`, `dispatch()` and `app.fetch()` hand back a `HEAD` answer with no body.
+- A request that called `ctx.defer` and whose signal aborts before its response is logged as
+  `Request aborted before completion` at once; its `ctx.defer` cleanups wait for the handler to
+  settle (a streamed body's run when the signal aborts, once the body's `cancel()` settles, with no
+  time limit — a `cancel()` that never settles keeps the request's resources; a source that does
+  work of its own, in `pull` or a pump it started, must make `cancel()` wait for it; a source with
+  no `cancel()` gets no wait, so a limit released through `defer` does not cover work in its `pull`;
+  with a logger registered, a wait still pending after 30 s logs one `warn` line,
+  `Request cleanup still waiting for the response stream to stop; its resources are still held`; on
+  Cloudflare Workers, cleanup after the response, whether the body ends, is cancelled or its request
+  aborts, is kept alive through `runtime.waitUntil` when `RuntimePlugin({ waitUntil })` set it, and
+  the platform cuts it at 30 s), so a handler that never settles keeps what it holds; a failed
+  response stream is logged once as `Response stream failed`.
+
+## Reserved drain response (since 0.14.0)
+
+The response header `x-setu-unprocessed: shutdown` (`UNPROCESSED_HEADER` and `UNPROCESSED_SHUTDOWN`,
+since 0.14.0) is reserved for the kernel's pre-pipeline shutdown answer. No request lifecycle hook,
+middleware or handler ran; an error responder may format the answer. Its meaning is independent of
+status (503 by default), and covers the Setu server, not work done by a proxy. Compare the value
+exactly; other values are reserved. The kernel does not remove the header from other responses. An
+application that sets it claims the request was not processed, and a client that honours the marker
+may send that request again.
+
+The marker is present through `inject()`, `dispatch()` and `app.fetch()`, as well as on the wire.
+Requests admitted before the drain retain their application response without a kernel marker.
 
 <!-- version:history -->
 
@@ -138,17 +179,37 @@ for the full API contract and
 [`ARCHITECTURE.md`](https://github.com/setu-ts/setu-ts/blob/main/ARCHITECTURE.md) for how this
 package fits the plugin architecture.
 
+## Named routes, API versioning and JSON responses
+
+Give a route a unique `name` and call `app.router.urlFor(name, params, query)` to build a link.
+Plugins can also resolve the registered method through `CAPABILITIES.ROUTE_URLS` after startup.
+
+The default URI strategy mounts a versioned route beneath its declared version. A route group's
+prefix goes before the version. Set `versioning` to the `header` or `media-type` strategy to keep
+the route path and select a version from the request.
+
+Register a response schema provider when any route declares a parseable JSON response schema. The
+kernel compiles it at startup or when a route is registered after startup, then shapes JSON in
+`json()` at the current status. A later `status()` change to a status with an enforced schema
+re-checks the original body; a change to any other status leaves the body, and any failed re-check,
+as they were. If the handler, middleware, or `onResponse` hook keeps a body that failed this
+re-check, that stage fails. A replacement `json()` call checks the new body. Raw responses, streams,
+and framework error writers bypass shaping. Branded JSON Schema and documentation metadata remain
+documentation.
+
 ## Exports
 
 | Export                          | Kind      |
 | ------------------------------- | --------- |
 | `createApplication`             | function  |
+| `StartCancelledError`           | class     |
 | `ApplicationOptions`            | interface |
 | `IKernelApplication`            | interface |
 | `InjectRequest`                 | interface |
 | `InjectResponse`                | interface |
 | `KernelDiagnosticsLabelOptions` | interface |
 | `KernelDiagnosticsOptions`      | interface |
+| `VersioningStrategy`            | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.

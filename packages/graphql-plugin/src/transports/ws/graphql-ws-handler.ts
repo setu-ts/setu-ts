@@ -19,7 +19,9 @@ import type {
   WebSocketConnectionContext,
   WebSocketHandlers,
 } from '@setu-ts/common';
+import { createRedactionService, serializeError } from '@setu-ts/common';
 import type { IApqResolver } from '../../apq/apq-resolver.ts';
+import { callerErrorOf, statusHintOf } from '../../security/mask-errors.ts';
 import type { GraphqlWsTransportOptions } from '../../interfaces/options.ts';
 import {
   CLOSE_DUPLICATE_SUBSCRIBE,
@@ -70,6 +72,36 @@ interface ConnectionState {
 }
 
 /**
+ * Release a subscription source without letting the release escape.
+ *
+ * Called fire-and-forget from a client `complete` and from socket close. A
+ * `return()` that rejects — a cursor whose close fails — would otherwise be an
+ * unhandled rejection, which ends the process by default; one that throws
+ * synchronously would stop the caller before it freed the id or released the
+ * remaining subscriptions. The failure is reported, never rethrown. (The SSE
+ * transport also never lets a release escape, but has no logger to report it.)
+ *
+ * @param iterator - The subscription's source iterator
+ * @param onFailure - Receives a failed release, once
+ */
+function releaseIterator(
+  iterator: AsyncIterator<unknown>,
+  onFailure: (error: unknown) => void,
+): void {
+  try {
+    const released = iterator.return?.();
+    if (released !== undefined) {
+      Promise.resolve(released).catch(onFailure);
+    }
+  } catch (error) {
+    onFailure(error);
+  }
+}
+
+/** Masks URL userinfo in a record written to the runtime's last-resort sink. */
+const URL_USERINFO_MASK = createRedactionService({ fields: {} });
+
+/**
  * Create WebSocket handlers for graphql-transport-ws.
  *
  * @param graphqlService - The GraphQL service
@@ -77,6 +109,9 @@ interface ConnectionState {
  * @param runtime - Runtime services, for the init-timeout and heartbeat timers
  * @param apqResolver - APQ resolver, so a hash-only `subscribe` answers
  *   `PERSISTED_QUERY_NOT_FOUND` rather than a parse error; `null` when APQ is off
+ * @param logger - Where a server fault thrown in the subscribe phase is logged;
+ *   without one it goes to `runtime.reportError`, the sink the kernel uses for an
+ *   unhandled HTTP request error when no logger is registered
  * @returns WebSocket handlers
  */
 export function createWsHandlers(
@@ -84,8 +119,34 @@ export function createWsHandlers(
   wsOptions: GraphqlWsTransportOptions,
   runtime: IRuntimeServices,
   apqResolver: IApqResolver | null = null,
+  logger?: { error: (msg: string, err?: unknown) => void },
 ): WebSocketHandlers {
   const connectionInitWaitMs = wsOptions.connectionInitWaitMs ?? 3000;
+
+  // A server fault from the subscribe phase, or a failed source release, is
+  // reported once, to the plugin's logger or, when there is none, to the
+  // runtime's last-resort sink with URL userinfo masked (no LoggerPlugin
+  // redaction runs there).
+  const report = (msg: string, error: unknown): void => {
+    try {
+      if (logger !== undefined) {
+        logger.error(msg, error);
+        return;
+      }
+      runtime.reportError?.(
+        URL_USERINFO_MASK.redactRecord({ level: 'error', msg, ...serializeError(error) }),
+      );
+    } catch {
+      // Reporting must never replace the reply to the client.
+    }
+  };
+  const reportSubscribeFailure = (error: unknown): void => {
+    report('GraphQL WebSocket subscribe failed', error);
+  };
+  // A source whose release fails may be leaking a cursor or a watch: say so.
+  const reportReleaseFailure = (error: unknown): void => {
+    report('GraphQL WebSocket subscription release failed', error);
+  };
   const heartbeatMs = wsOptions.heartbeatMs ?? 0;
   const onConnect = wsOptions.onConnect;
 
@@ -247,48 +308,94 @@ export function createWsHandlers(
           };
           state.subscriptions.set(id, entry);
 
-          // Resolve APQ before subscribing so a hash-only request gets
-          // PERSISTED_QUERY_NOT_FOUND rather than a parse error.
-          if (apqResolver !== null) {
-            const apqResult = await apqResolver.resolve({
-              query: params.query,
-              ...(params.extensions ? { extensions: params.extensions } : {}),
-            });
-            if (!apqResult.ok) {
-              state.subscriptions.delete(id);
-              if (!entry.suppressed && conn.isOpen) {
-                conn.send(
-                  encodeFrame({
-                    type: GQL_ERROR,
-                    id,
-                    payload: [
-                      {
-                        message: apqResult.message,
-                        extensions: { code: apqResult.code },
-                      },
-                    ],
-                  }),
-                );
-              }
-              return;
-            }
-            params.query = apqResult.query;
-          }
-
-          // Build operation context (WS path supplies connection)
-          const context: GraphqlOperationContext = {
-            connection: state.connectionInfo,
+          // A late cleanup must never remove a later operation that reused
+          // this id after the client completed this one: delete only while the
+          // map still holds THIS operation's entry.
+          const release = (): void => {
+            if (state.subscriptions.get(id) === entry) state.subscriptions.delete(id);
+          };
+          // The WS path supplies the connection as the operation context.
+          const subscribeWithContext = (): ReturnType<IGraphqlService['subscribe']> => {
+            const context: GraphqlOperationContext = { connection: state.connectionInfo };
+            return graphqlService.subscribe(params, context);
           };
 
-          const outcome = await graphqlService.subscribe(params, context);
+          // A throw from APQ resolution or from the service (an application
+          // validation rule that throws, `buildContext` refusing the caller, a
+          // cache store that is down) must not reach `onError`, where it would
+          // hang the operation silently and keep the id claimed until close.
+          // Only the awaited calls sit inside the `try`: a failed `send` of a
+          // reply is not a subscribe failure and must not earn a second frame.
+          let resolved:
+            | { readonly kind: 'refused'; readonly message: string; readonly code: string }
+            | {
+                readonly kind: 'outcome';
+                readonly outcome: Awaited<ReturnType<IGraphqlService['subscribe']>>;
+              };
+          try {
+            // Resolve APQ before subscribing so a hash-only request gets
+            // PERSISTED_QUERY_NOT_FOUND rather than a parse error.
+            if (apqResolver !== null) {
+              const apqResult = await apqResolver.resolve({
+                query: params.query,
+                ...(params.extensions ? { extensions: params.extensions } : {}),
+              });
+              if (apqResult.ok) {
+                params.query = apqResult.query;
+              }
+              resolved = apqResult.ok
+                ? { kind: 'outcome', outcome: await subscribeWithContext() }
+                : { kind: 'refused', message: apqResult.message, code: apqResult.code };
+            } else {
+              resolved = { kind: 'outcome', outcome: await subscribeWithContext() };
+            }
+          } catch (error) {
+            release();
+            // A caller error (a 4xx status hint) keeps its code and safe
+            // detail, as on HTTP and SSE; anything else is a server fault:
+            // reported, and answered with the masked internal error.
+            const callerError = callerErrorOf(error, statusHintOf(error));
+            if (callerError === undefined) {
+              reportSubscribeFailure(error);
+            }
+            if (!entry.suppressed && conn.isOpen) {
+              conn.send(
+                encodeFrame({
+                  type: GQL_ERROR,
+                  id,
+                  payload: [
+                    callerError ?? {
+                      message: 'Internal server error',
+                      extensions: { code: 'INTERNAL_SERVER_ERROR' },
+                    },
+                  ],
+                }),
+              );
+            }
+            return;
+          }
+
+          if (resolved.kind === 'refused') {
+            release();
+            if (!entry.suppressed && conn.isOpen) {
+              conn.send(
+                encodeFrame({
+                  type: GQL_ERROR,
+                  id,
+                  payload: [{ message: resolved.message, extensions: { code: resolved.code } }],
+                }),
+              );
+            }
+            return;
+          }
+          const { outcome } = resolved;
 
           // The client completed (or the socket closed) while we were
           // resolving: send nothing.
           if (entry.suppressed || !conn.isOpen) {
-            state.subscriptions.delete(id);
+            release();
             if (outcome.kind === 'stream') {
-              const it = outcome.stream[Symbol.asyncIterator]();
-              await it.return?.();
+              releaseIterator(outcome.stream[Symbol.asyncIterator](), reportReleaseFailure);
             }
             return;
           }
@@ -296,7 +403,7 @@ export function createWsHandlers(
           if (outcome.kind === 'error') {
             // Request error: emit `error` and NO `complete` — the protocol
             // states the error message terminates the operation on its own.
-            state.subscriptions.delete(id);
+            release();
             conn.send(
               encodeFrame({
                 type: GQL_ERROR,
@@ -309,7 +416,7 @@ export function createWsHandlers(
 
           if (outcome.kind === 'single') {
             // Query/mutation: one next, then complete
-            state.subscriptions.delete(id);
+            release();
             conn.send(encodeFrame({ type: GQL_NEXT, id, payload: outcome.result }));
             conn.send(encodeFrame({ type: GQL_COMPLETE, id }));
             return;
@@ -317,7 +424,7 @@ export function createWsHandlers(
 
           // Stream: start pumping
           entry.iterator = outcome.stream[Symbol.asyncIterator]();
-          void pumpWsSubscription(conn, id, entry.iterator, state);
+          void pumpWsSubscription(conn, id, entry.iterator, state, entry, reportReleaseFailure);
           break;
         }
 
@@ -328,9 +435,7 @@ export function createWsHandlers(
               sub.suppressed = true;
               // Release the iterator when one already exists; when the
               // operation is still resolving, `suppressed` is what stops it.
-              if (sub.iterator && typeof sub.iterator.return === 'function') {
-                void sub.iterator.return();
-              }
+              if (sub.iterator) releaseIterator(sub.iterator, reportReleaseFailure);
               state.subscriptions.delete(frame.id);
             }
           }
@@ -367,9 +472,7 @@ export function createWsHandlers(
         // C1: release every active subscription iterator
         for (const sub of state.subscriptions.values()) {
           sub.suppressed = true;
-          if (sub.iterator && typeof sub.iterator.return === 'function') {
-            void sub.iterator.return();
-          }
+          if (sub.iterator) releaseIterator(sub.iterator, reportReleaseFailure);
         }
         state.subscriptions.clear();
       }
@@ -389,16 +492,26 @@ async function pumpWsSubscription(
   id: string,
   iterator: AsyncIterator<unknown>,
   state: ConnectionState,
+  entry: { readonly suppressed: boolean },
+  onReleaseFailure: (error: unknown) => void,
 ): Promise<void> {
   // E2: terminal .catch() so a conn.send throw in the catch block does not
   // become an unhandled rejection.
+  //
+  // Suppression is read from THIS operation's own entry, before each `next()`
+  // and again once it settles: after a client `complete` the id may already
+  // belong to a later operation, and a source that fires late must send
+  // nothing — neither a `next` nor a `complete` — under that id.
   try {
     while (true) {
-      if (state.subscriptions.get(id)?.suppressed) {
+      if (entry.suppressed) {
         break;
       }
 
       const { done, value } = await iterator.next();
+      if (entry.suppressed) {
+        break;
+      }
       if (done) {
         if (conn.isOpen) {
           conn.send(encodeFrame({ type: GQL_COMPLETE, id }));
@@ -417,11 +530,18 @@ async function pumpWsSubscription(
       }
     }
   } catch {
+    // The iterator misbehaved, so the stream ends here: release the source,
+    // or it leaks once the entry below is gone (close can no longer reach it).
+    // A client `complete` already released it: a pull that rejects because of
+    // that close must not close it a second time.
+    if (!entry.suppressed) releaseIterator(iterator, onReleaseFailure);
     // The service already converts a source failure into a final MASKED
     // payload, so reaching here means the iterator itself misbehaved. The
     // message is deliberately generic: a raw `err.message` here is how the
     // subscription path came to publish internals the HTTP path masks.
-    if (conn.isOpen) {
+    // Once the client completed this operation, nothing more goes out under
+    // its id — not even this error (the id may belong to a later operation).
+    if (!entry.suppressed && conn.isOpen) {
       try {
         conn.send(
           encodeFrame({
@@ -441,6 +561,8 @@ async function pumpWsSubscription(
       }
     }
   } finally {
-    state.subscriptions.delete(id);
+    // Only this operation's own entry: the id may already belong to a later
+    // operation the client started after completing this one.
+    if (state.subscriptions.get(id) === entry) state.subscriptions.delete(id);
   }
 }

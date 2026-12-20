@@ -7,7 +7,13 @@
  *
  * @module
  */
-import type { ILogger, IRedactionService, RedactionPolicy } from '@setu-ts/common';
+import type {
+  ILogger,
+  IOutboxWriteScope,
+  IRequestContext,
+  IRedactionService,
+  RedactionPolicy,
+} from '@setu-ts/common';
 
 /**
  * A stored audit record extends {@linkcode AuditEntry} with an internally
@@ -39,6 +45,14 @@ export interface StoredAuditEntry {
   readonly after?: Readonly<Record<string, unknown>> | undefined;
   /** Free-form structured context attached by the caller. */
   readonly metadata?: Readonly<Record<string, unknown>> | undefined;
+  /**
+   * Keyed integrity stamp: the id of the key that signed this
+   * entry and the HMAC-SHA-256 of its canonical JSON, lowercase hex. Absent
+   * when the plugin runs without `integrity` configured.
+   *
+   * @since 0.14.0
+   */
+  readonly integrity?: { readonly keyId: string; readonly mac: string } | undefined;
 }
 
 /**
@@ -72,6 +86,8 @@ export interface IAuditStorage {
    * Appends a fully stamped and frozen entry to the trail.
    */
   append(entry: StoredAuditEntry): Promise<void>;
+  /** Appends through a caller's transaction; absent on non-transactional sinks. */
+  appendIn?(scope: IOutboxWriteScope, entry: StoredAuditEntry): Promise<void>;
   /**
    * Returns matching entries ordered ascending by `timestamp`. When `limit`
    * is set, returns the newest `limit` records still in ascending order.
@@ -148,4 +164,219 @@ export interface AuditPluginOptions {
   options?: AuditStorageOptions;
   /** Optional policy or service applied to entry bodies before storage. */
   redaction?: RedactionPolicy | IRedactionService;
+  /**
+   * Keyed integrity: every stored entry is signed with an
+   * HMAC-SHA-256 over its canonical JSON, and `verifyAuditEntries` checks the
+   * trail against the keys. An entry is either literal bytes or an
+   * {@linkcode AuditSecretKey} naming a secret read at start — the secrets
+   * manager, then configuration, then the runtime environment. Refused with a
+   * `RangeError` when the factory is called if `keys` is empty, an entry has
+   * a malformed form, a literal key is shorter than 32 bytes, or `current`
+   * names no key. A named key that is not set, or resolves shorter than 32
+   * bytes, refuses the START with a `RangeError` — before any entry is
+   * written. A named value is read once, at start: rotating it needs a
+   * restart.
+   *
+   * @since 0.14.0
+   */
+  integrity?: AuditPluginIntegrityOptions;
+  /**
+   * Automatic recording, opt-in per family: repository writes
+   * to the listed entities are recorded inside the write's own transaction,
+   * through the database plugin's `CAPABILITIES.DATA_CHANGES` source
+   * (`record.dataChanges`), and sign-in events are recorded as they happen,
+   * through the auth plugin's `CAPABILITIES.AUTH_EVENTS` source
+   * (`record.authentication`). A configured family whose source is absent
+   * refuses to start with `AuditRecordingUnavailableError`; a malformed
+   * `dataChanges.entities` refuses with a `TypeError` when the factory is
+   * called.
+   *
+   * @since 0.14.0
+   */
+  record?: AuditRecordOptions;
 }
+
+/**
+ * Keyed integrity configuration. Every secret is at least 32 bytes
+ * — a string counts as its UTF-8 bytes — and no message, log line or error
+ * ever contains key bytes.
+ *
+ * @since 0.14.0
+ */
+export interface AuditIntegrityOptions {
+  /** Secret keys by key id; each at least 32 bytes (a string counts as its UTF-8 bytes). */
+  readonly keys: Readonly<Record<string, string | Uint8Array>>;
+  /** The key id new entries are signed with; must be a key of `keys`. */
+  readonly current: string;
+}
+
+/**
+ * A key entry that NAMES a secret instead of carrying its bytes: the value
+ * behind the name is read once at start, in this order — the secrets manager
+ * (`CAPABILITIES.SECRETS`), then configuration (`CAPABILITIES.CONFIG`), then
+ * the runtime environment — and must be a string of at least 32 UTF-8 bytes.
+ * The name itself is an identifier the operator chose, never a secret: no
+ * message, log line or error ever contains the value it names, nor a
+ * provider's own error text.
+ *
+ * The value is read once, at start; rotating a named secret needs a restart.
+ *
+ * @since 0.14.0
+ */
+export interface AuditSecretKey {
+  /**
+   * The name the key is read from: the secrets manager first, then
+   * configuration, then the runtime environment. A non-empty string.
+   */
+  readonly secretName: string;
+}
+
+/**
+ * Keyed integrity configuration for the {@linkcode AuditPlugin} factory:
+ * every entry is either a literal key — a `string`, counted as its UTF-8
+ * bytes, or a `Uint8Array` — or an {@linkcode AuditSecretKey} naming a
+ * secret. Literal entries are measured when the factory is called; named
+ * entries are resolved at start, before any entry is written, and the
+ * resolved set passes the SAME validation. Every secret is at least 32 bytes
+ * — a string counts as its UTF-8 bytes — and no message, log line or error
+ * ever contains key bytes.
+ *
+ * This is what the factory takes; the exported `AuditService` constructor
+ * and `verifyAuditEntries` take {@linkcode AuditIntegrityOptions}, whose
+ * entries are literal bytes only.
+ *
+ * @since 0.14.0
+ */
+export interface AuditPluginIntegrityOptions {
+  /**
+   * Secret keys by key id: literal bytes, or a name of a secret holding
+   * them. Each at least 32 bytes once resolved (a string counts as its UTF-8
+   * bytes).
+   */
+  readonly keys: Readonly<Record<string, string | Uint8Array | AuditSecretKey>>;
+  /** The key id new entries are signed with; must be a key of `keys`. */
+  readonly current: string;
+}
+
+/**
+ * Automatic recording configuration. Recording is opt-in per
+ * family: `dataChanges` lists the entities whose repository writes become
+ * audit entries, and `authentication` turns on the sign-in trail.
+ *
+ * @since 0.14.0
+ */
+export interface AuditRecordOptions {
+  /** Record repository writes to these entities, inside the write's own transaction. */
+  readonly dataChanges?: {
+    readonly entities: readonly string[];
+    readonly before?: boolean;
+    /**
+     * The name of a NAMED `DatabasePlugin` instance whose writes this
+     * subscription records: the source is resolved from the derived
+     * `data-changes.<connection>` token — exactly the way `DatabasePlugin`
+     * derives the source its own instance registers, the bare capability for
+     * the default instance. A connection no plugin registered refuses with
+     * `AuditRecordingUnavailableError` at start; a name outside the token
+     * grammar refuses with a `TypeError` when the factory is called.
+     *
+     * @since 0.14.0
+     */
+    readonly connection?: string;
+    /**
+     * Attributes each recorded row to an actor the application decides.
+     * The framework itself records no actor: no `userId`, no IP, no user
+     * agent, no principal — the hook decides every attributed field, so
+     * whether personal data enters the trail is the application's choice.
+     * It is called synchronously ONCE per recorded row, with the request
+     * context object while the write happens inside a request (a principal
+     * that authentication middleware sets later is still visible: the hook
+     * receives the context object, not a snapshot). The request context
+     * travels on the runtime's async context, so work a request schedules —
+     * a timer, a `scheduler.delay()` job, an un-awaited promise — still sees
+     * that request (and keeps it in memory until it runs) and is attributed
+     * to its actor. `undefined` arrives for work not started from a request
+     * (a job armed at startup, a script, a lifecycle-hook write) AND for
+     * writes outside the middleware onion the priority-15 context encloses —
+     * global middleware outside it (the application's error handler at
+     * priority 0, both halves) and `onRequest`/`onResponse`/`onError` hooks. A
+     * request dispatched in-process from inside another request's handler
+     * installs its own context, so its handler's writes are attributed to the
+     * inner request; writes outside the inner priority-15 onion — its
+     * middleware below 15 and its request hooks — still see the outer request
+     * and are attributed to its actor. The hook result's `userId` (when a
+     * string) and `metadata` (when a plain object) are merged into the entry;
+     * it cannot set or override `action`, `resource`,
+     * `resourceId`, `before`, `after` or `result`, which the framework
+     * derives from the write itself. A hook that throws — or returns a
+     * non-object, a thenable (an `async` hook), a non-string `userId`, or a
+     * non-plain-object `metadata` — fails the write exactly like a storage
+     * failure: the rejection propagates and the data change rolls back with
+     * its audit row.
+     * Configuring it adds one global middleware (`audit-attribution`,
+     * priority 15) that installs the request context into an async context
+     * for the middleware onion it encloses (inner middleware and route
+     * handler), and refuses to start with
+     * `AuditAttributionUnavailableError` when the runtime exposes no
+     * `createAsyncContext`. Without it nothing changes: no middleware, no
+     * async context, and recorded entries carry no `userId` or `metadata`.
+     *
+     * @since 0.14.0
+     */
+    readonly attribute?: AuditAttribution;
+  };
+  /**
+   * Record sign-in events: every event the auth plugin's
+   * `CAPABILITIES.AUTH_EVENTS` source delivers becomes one audit entry
+   * through `log()` — not a transaction scope, because a sign-in is not a
+   * data write and an audit sink that is down must not turn a good password
+   * into a failed login; a storage failure is logged at `warn` and never
+   * changes the sign-in. Refused with `AuditRecordingUnavailableError` at
+   * start when no auth plugin registered the source, and with a `TypeError`
+   * when the factory is called if the value is present and not `true`.
+   *
+   * @since 0.14.0
+   */
+  readonly authentication?: true;
+}
+
+/**
+ * What an {@linkcode AuditAttribution} hook may contribute to one recorded
+ * data-change entry: an acting principal and free-form context. Every other
+ * field of the entry — `action`, `resource`, `resourceId`, `before`,
+ * `after`, `result` — is derived by the framework from the write itself;
+ * keys a hook returns beside `userId` and `metadata` are ignored.
+ *
+ * @since 0.14.0
+ */
+export interface AuditAttributionResult {
+  /** The acting principal's identifier, when the hook knows one. */
+  readonly userId?: string;
+  /** Free-form structured context attached to the recorded entry. */
+  readonly metadata?: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * The synchronous attribution hook `record.dataChanges.attribute`
+ * configures. It is called once per recorded row — with the request context
+ * object while the write happens inside a request, and with `undefined` for
+ * work not started from a request (a job armed at startup, a script). Work a
+ * request schedules — a timer, a `scheduler.delay()` job, an un-awaited
+ * promise — still carries that request's context and is attributed to its
+ * actor.
+ *
+ * Synchronous only: it runs inside the write's own transaction, so a hook
+ * that throws fails the write exactly like a storage failure — the rejection
+ * propagates and the data change rolls back with its audit row.
+ *
+ * @param request - The framework request context the write happened in, or
+ *   `undefined` outside a request. The authenticated principal, when one was
+ *   set, is at `request.request.user`.
+ * @returns What the recorded entry carries: `userId` when the result has a
+ *   string one and `metadata` when it has a plain object. A result that is
+ *   not an object, a thenable (an `async` hook), a `userId` that is not a
+ *   string, or a `metadata` that is not a plain object fails the write with
+ *   a `TypeError` whose message
+ *   names the hook and the bad field, never the value
+ * @since 0.14.0
+ */
+export type AuditAttribution = (request: IRequestContext | undefined) => AuditAttributionResult;

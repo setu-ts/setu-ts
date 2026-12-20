@@ -16,6 +16,7 @@ import type {
   GraphqlSchemaLike,
 } from '../interfaces/graphql-runtime.ts';
 import type { DocumentCache } from './document-cache.ts';
+import { exceedsNesting, variablesExceedNesting } from '../security/nesting-limit.ts';
 
 /**
  * The outcome of one execution pass.
@@ -44,6 +45,17 @@ export interface ExecuteOptions {
   documentCache: DocumentCache;
   /** The rule list assembled once at construction time. */
   validationRules: unknown[];
+  /**
+   * Lexical-token budget passed to the parser; `0` or omitted disables it.
+   * Checked before validation, so an oversized document never reaches a rule.
+   */
+  maxTokens?: number;
+  /**
+   * Maximum nesting of `{` and `[`, checked on the source before `parse`;
+   * `0` or omitted disables it. A deeper document gets a parse-error outcome
+   * without ever reaching the parser.
+   */
+  maxNestingDepth?: number;
 }
 
 /**
@@ -78,6 +90,42 @@ export function toParseError(thrown: unknown): GraphqlGraphQLErrorLike {
     ...(locations && { locations }),
     toJSON() {
       return { message, ...(locations && { locations }) };
+    },
+  };
+}
+
+/**
+ * The fixed client error a document that exhausts the engine's call stack is
+ * answered with. The engine's own message (`Maximum call stack size exceeded`)
+ * names an implementation detail and is never shown.
+ */
+const TOO_COMPLEX_MESSAGE = 'Document is too complex to process';
+
+/**
+ * Whether a thrown value is the engine running out of call stack. V8 (Node,
+ * Deno, Workers) and JavaScriptCore (Bun) both throw a `RangeError` whose
+ * message starts `Maximum call stack size exceeded`. Any other `RangeError` —
+ * an application validation rule calling `'x'.repeat(-1)`, say — is a bug to
+ * surface and log, not a document to refuse.
+ */
+function isStackOverflow(thrown: unknown): boolean {
+  if (!(thrown instanceof RangeError)) return false;
+  // An injected parser may throw a RangeError whose `message` is not a string.
+  const message: unknown = thrown.message;
+  return typeof message === 'string' && message.startsWith('Maximum call stack size exceeded');
+}
+
+/**
+ * The parse-error-shaped outcome both the nesting check and a stack overflow
+ * short-circuit with.
+ */
+function fixedParseFailure(message: string): PreparedDocument {
+  return {
+    ok: false,
+    outcome: {
+      status: 400,
+      executed: false,
+      result: { errors: [toParseError(new Error(message))] },
     },
   };
 }
@@ -199,10 +247,23 @@ export function prepareDocument(
   options: ExecuteOptions & {
     operationName?: string;
     method?: 'GET' | 'POST';
+    variableValues?: Record<string, unknown>;
     transport: 'http' | 'stream';
   },
 ): PreparedDocument {
   const { runtime, schema, documentCache, validationRules } = options;
+
+  // Variables are request data the source scan cannot see, and graphql coerces
+  // a value for a recursive input type recursively. Bound them with the same
+  // limit, on every request: unlike the document, they are never cached.
+  if (
+    options.maxNestingDepth !== undefined &&
+    options.maxNestingDepth > 0 &&
+    options.variableValues !== undefined &&
+    variablesExceedNesting(options.variableValues, options.maxNestingDepth)
+  ) {
+    return fixedParseFailure(`Variables nesting exceeds ${options.maxNestingDepth} levels`);
+  }
 
   // Parse (a cache hit reuses both the document and its validation result).
   const cached = documentCache.get(query);
@@ -213,9 +274,31 @@ export function prepareDocument(
     document = cached.document;
     validationErrors = cached.validationErrors;
   } else {
+    // Bound the source's nesting before the recursive parser sees it. A
+    // document over the limit is answered exactly like a parse error, for the
+    // cost of one linear scan and no parse.
+    if (
+      options.maxNestingDepth !== undefined &&
+      options.maxNestingDepth > 0 &&
+      exceedsNesting(query, options.maxNestingDepth)
+    ) {
+      return fixedParseFailure(`Document nesting exceeds ${options.maxNestingDepth} levels`);
+    }
     try {
-      document = runtime.parse(query);
+      document =
+        options.maxTokens !== undefined && options.maxTokens > 0
+          ? runtime.parse(query, {
+              maxLexicalTokens: options.maxTokens,
+              maxTokens: options.maxTokens,
+            })
+          : runtime.parse(query);
     } catch (e) {
+      // graphql's parser is recursive: a deeply nested document that slipped
+      // past the nesting bound can still exhaust the call stack. The engine's
+      // message is never exposed.
+      if (isStackOverflow(e)) {
+        return fixedParseFailure(TOO_COMPLEX_MESSAGE);
+      }
       return {
         ok: false,
         outcome: { status: 400, executed: false, result: { errors: [toParseError(e)] } },
@@ -236,7 +319,22 @@ export function prepareDocument(
   }
 
   if (!cached) {
-    validationErrors = runtime.validate(schema, document, validationRules);
+    // A validation rule can itself recurse (graphql's
+    // `OverlappingFieldsCanBeMerged` walks the selection tree). A stack
+    // overflow that escapes validation is answered with the fixed client error
+    // and is deliberately NOT cached: the query was never actually validated.
+    // Any other thrown value, other RangeErrors included, propagates: over HTTP
+    // and SSE the kernel logs it and answers 500 (or the error's 4xx status);
+    // the WebSocket handler reports it and answers that operation with the
+    // masked internal error (or the caller error's code).
+    try {
+      validationErrors = runtime.validate(schema, document, validationRules);
+    } catch (e) {
+      if (isStackOverflow(e)) {
+        return fixedParseFailure(TOO_COMPLEX_MESSAGE);
+      }
+      throw e;
+    }
     documentCache.set(query, { document, validationErrors });
   }
 

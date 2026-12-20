@@ -4,7 +4,14 @@
  * @module
  */
 
-import type { IAuthService, IAuthStrategy, IPrincipal, IRequest } from '@setu-ts/common';
+import type {
+  IAuthService,
+  IAuthStrategy,
+  IPrincipal,
+  IRequest,
+  IRequestContext,
+} from '@setu-ts/common';
+import type { AuthEventSource } from '../events/auth-events.ts';
 
 /**
  * Authentication service implementing IAuthService.
@@ -14,10 +21,31 @@ import type { IAuthService, IAuthStrategy, IPrincipal, IRequest } from '@setu-ts
 export class AuthService implements IAuthService {
   private readonly strategies: readonly IAuthStrategy[];
   private readonly localStrategy: LocalStrategy;
+  private readonly recordExtraAudience: ((ctx: IRequestContext) => void) | undefined;
+  /**
+   * The authentication event source, when `signIn` is configured:
+   * `verifyCredentials` reports a refused password through it. Absent
+   * otherwise — there is then no source to report to.
+   * @since 0.14.0
+   */
+  private readonly events: AuthEventSource | undefined;
 
-  constructor(strategies: readonly IAuthStrategy[], localStrategy: LocalStrategy) {
+  constructor(
+    strategies: readonly IAuthStrategy[],
+    localStrategy: LocalStrategy,
+    recordExtraAudience?: (ctx: IRequestContext) => void,
+    /**
+     * The event source a refused password is reported through, when `signIn`
+     * configured one. The plugin passes the source it registers
+     * under `CAPABILITIES.AUTH_EVENTS`; never resolve one from the registry.
+     * @since 0.14.0
+     */
+    events?: AuthEventSource,
+  ) {
     this.strategies = strategies;
     this.localStrategy = localStrategy;
+    this.recordExtraAudience = recordExtraAudience;
+    this.events = events;
   }
 
   /**
@@ -35,17 +63,38 @@ export class AuthService implements IAuthService {
    * must declare it to satisfy a `requireAuth` credential restriction. Internal to the
    * plugin: `authMiddleware` records a declared source under
    * `CREDENTIAL_SOURCE_STATE_KEY` so form CSRF can exempt only header-credential
-   * authentication; a replaced `IAuthService` without this method simply records no
-   * source and every request stays verified.
+   * authentication, and the matching strategy's `name` together with the principal it
+   * authenticated under `AUTHENTICATED_STRATEGY_STATE_KEY` so `requireAuth({ strategies })`
+   * can refuse a principal from a strategy the route does not accept. A replaced
+   * `IAuthService` without this method simply records no source and every request stays
+   * verified.
+   * When the plugin installs a per-host resource surface, the accepted extra
+   * audience is recorded before the strategies run (the issuer strategy reads
+   * it from the request), so every entry point that reaches this method — the
+   * global middleware, a route-level `authMiddleware()`, and an excluded path —
+   * records it. The recorder is skipped when no context is passed, which is the
+   * case for a replaced `IAuthService` and for direct `authenticate` callers.
    * @throws {AuthenticationUnavailableError} When an API-key validator throws
    */
   async authenticateWithSource(
     request: IRequest,
-  ): Promise<{ principal: IPrincipal; credential: 'header' | 'cookie' | undefined } | null> {
+    ctx?: IRequestContext,
+  ): Promise<{
+    principal: IPrincipal;
+    credential: 'header' | 'cookie' | undefined;
+    name: string;
+  } | null> {
+    // Record the accepted extra audience before the strategies run: the issuer
+    // strategy reads it from the request during verification. The recorder is
+    // only installed when a per-host resource surface exists and an issuer
+    // strategy consumes it, so a non-issuer service never runs the predicate.
+    if (ctx !== undefined && this.recordExtraAudience !== undefined) {
+      this.recordExtraAudience(ctx);
+    }
     for (const strategy of this.strategies) {
       const principal = await strategy.authenticate(request);
       if (principal !== null) {
-        return { principal, credential: strategy.credential };
+        return { principal, credential: strategy.credential, name: strategy.name };
       }
     }
     return null;
@@ -53,16 +102,48 @@ export class AuthService implements IAuthService {
 
   /**
    * Verify credentials for login flow (delegates to LocalStrategy).
+   *
+   * A refused password is reported through the authentication event source
+   * once the refusal is decided — the most common failed sign-in an
+   * audit trail records — and the event never carries the submitted identifier
+   * or secret. A COMPLETED sign-in is not reported here: the login handler
+   * calls `signIn` next, and that reports `signed-in/password`; reporting it
+   * here as well would double every password sign-in.
    * @param request - Optional request for application tenant-scoped lookup
    */
-  verifyCredentials(
+  async verifyCredentials(
     credentials: {
       readonly identifier: string;
       readonly secret: string;
     },
     /** Request for application tenant-scoped lookup. @since 0.13.0 */ request?: IRequest,
   ): Promise<IPrincipal | null> {
-    return this.localStrategy.verify(credentials.identifier, credentials.secret, request);
+    const principal = await this.localStrategy.verify(
+      credentials.identifier,
+      credentials.secret,
+      request,
+    );
+    // Success reports nothing here (see above): `signIn` reports it.
+    if (principal !== null) return principal;
+    // The refusal reports through the source — never the submission.
+    // The tenant is carried only when the request already resolved one, the
+    // same resolution the sign-in owner uses (`ctx.request?.tenant`); the
+    // `request` here IS the IRequest the middleware resolved it onto. No
+    // `userId`: the server knows no identity independently of the submission.
+    // An unconfigured `local` always refuses, and a configuration is not a
+    // failed attempt, so that case reports nothing. A callback that threw
+    // never reaches here: its error propagates unchanged from the `await`.
+    // The emission is detached (the source owns the delivery), so the route
+    // answers at once however slow the listeners are.
+    if (this.localStrategy.configured && this.events !== undefined) {
+      this.events.emit({
+        type: 'sign-in-failed',
+        method: 'password',
+        reason: 'invalid-credentials',
+        ...(request?.tenant === undefined ? {} : { tenantId: request.tenant.id }),
+      });
+    }
+    return principal;
   }
 }
 
@@ -76,6 +157,14 @@ export class LocalStrategy {
     secret: string,
     /** Request for application tenant-scoped lookup. @since 0.13.0 */ request?: IRequest,
   ) => Promise<IPrincipal | null>;
+  /**
+   * Whether the application supplied `verifyCallback`. The default
+   * strategy always refuses, and a refusal of an unconfigured password
+   * sign-in is a configuration, not a failed attempt, so `verifyCredentials`
+   * reports nothing for it.
+   * @since 0.14.0
+   */
+  readonly configured: boolean;
 
   constructor(
     verifyCallback: (
@@ -83,8 +172,15 @@ export class LocalStrategy {
       secret: string,
       /** Request for application tenant-scoped lookup. @since 0.13.0 */ request?: IRequest,
     ) => Promise<IPrincipal | null>,
+    /**
+     * Whether the callback is the application's: `false` marks the always-
+     * refusing default, whose refusal reports no failed sign-in.
+     * @since 0.14.0
+     */
+    configured = false,
   ) {
     this.verifyCallback = verifyCallback;
+    this.configured = configured;
   }
 
   /**

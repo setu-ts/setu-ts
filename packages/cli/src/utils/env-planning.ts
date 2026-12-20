@@ -1,0 +1,482 @@
+/**
+ * The dotenv planning `setu add` and `setu credentials init` share (M147).
+ *
+ * Both commands write a generated secret into the project's dotenv file, and
+ * they must agree on WHICH file that is: the one the configuration declares,
+ * `.dev.vars` on Cloudflare Workers, `.env` everywhere else that loads one, and
+ * no file at all for a Deno project whose configuration declares none. They
+ * also agree on the rules for appending to it — never touch an assignment the
+ * file already holds, write the committed example beside the local file, and
+ * list the local file in `.gitignore` — and on what "already assigned" means,
+ * so a commented-out line counts as an assignment and is never overwritten.
+ *
+ * One module rather than a copy per command: the two commands answer to the
+ * same developer question ("where did my key go?"), and a second resolution
+ * that drifts would put one command's secret somewhere the other never reads.
+ *
+ * NOT exported from `src/index.ts`: this is internal command machinery, read by
+ * [`commands/add.ts`](../commands/add.ts) and
+ * [`commands/credentials.ts`](../commands/credentials.ts).
+ *
+ * @module
+ */
+
+import type { IFileSystem } from '@setu-ts/common';
+
+import type { TargetRuntime } from '../constants.ts';
+import { envFileDeclaration } from '../templates/env-file.ts';
+import type { EnvVariable } from '../templates/registry.ts';
+import { COMPOSE_FILE, DOCKERIGNORE, workspaceContainerFiles } from '../workspace/compose.ts';
+import {
+  renderWorkspaceManifest,
+  WORKSPACE_MANIFEST,
+  type WorkspaceManifest,
+  type WorkspaceMember,
+} from '../workspace/manifest.ts';
+import { workspaceProfile } from '../workspace/runtime-profile.ts';
+import { brokerSpec } from '../workspace/transport.ts';
+import { type GeneratedFile, joinPath, readExistingText } from './file-writer.ts';
+import { escapeName } from './names.ts';
+
+/** The effects the dotenv planners read and write through. */
+export interface IEnvPlanningDependencies {
+  /** The filesystem every read goes through. */
+  readonly fs: IFileSystem;
+  /** Writes a line of normal output. */
+  readonly log: (message: string) => void;
+  /** Writes a line of error output. */
+  readonly error: (message: string) => void;
+}
+
+/**
+ * An existing project file's text, `undefined` when it is absent, or `null` after
+ * reporting why it cannot be used (unreadable, not UTF-8, over 1 MiB), so the
+ * command fails with its error code before anything is written.
+ *
+ * @param deps - The filesystem and error sink
+ * @param path - The absolute path to read
+ * @param name - The file's name as a message should spell it
+ * @returns The text, absence, or `null` after reporting
+ */
+export async function readProjectText(
+  deps: IEnvPlanningDependencies,
+  path: string,
+  name: string,
+): Promise<string | undefined | null> {
+  try {
+    return await readExistingText(deps.fs, path);
+  } catch (cause) {
+    deps.error(`Cannot read ${escapeName(name)}: ${escapeName(String(cause))}`);
+    return null;
+  }
+}
+
+/**
+ * The value a dotenv file assigns to a variable, or `undefined` when it does
+ * not assign it.
+ *
+ * A line scan, not a regular expression built from the name: nothing here can
+ * backtrack, whatever a developer's file holds. A leading BOM is ignored, a
+ * commented-out assignment is read past, an `export` prefix is stripped, and
+ * the first assignment wins. An assignment with no value answers the empty
+ * string.
+ *
+ * @param text - The current file contents
+ * @param name - The variable to look for
+ * @returns The assigned value, or `undefined` when unassigned
+ */
+export function assignedEnvValue(text: string, name: string): string | undefined {
+  for (const line of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    let rest = line.trimStart();
+    if (rest.startsWith('#')) rest = rest.slice(1).trimStart();
+    if (/^export[ \t]/.test(rest)) rest = rest.slice('export'.length).trimStart();
+    if (rest.startsWith(name) && rest.slice(name.length).trimStart().startsWith('=')) {
+      return rest.slice(rest.indexOf('=') + 1).trim();
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Appends a connection variable's dotenv row to an existing file, unless the file
+ * already assigns it.
+ *
+ * Mirrors what `setu new --broker` writes (the description comment, then
+ * `NAME=value`) and never touches an existing assignment, commented or not — so a
+ * value the developer changed survives and a re-add writes nothing.
+ *
+ * @param text - The current file contents
+ * @param variables - The connection variable row (empty for an arm without one)
+ * @param value - The value to write: the local default, or empty for the example
+ * @returns The new contents, or undefined when there is nothing to add
+ */
+export function withEnvVariable(
+  text: string,
+  variables: readonly EnvVariable[],
+  value: string,
+): string | undefined {
+  const variable = variables[0];
+  if (variable === undefined) return undefined;
+  if (assignedEnvValue(text, variable.name) !== undefined) return undefined;
+  const newline = text.includes('\r\n') ? '\r\n' : '\n';
+  const separator = text === '' || text.endsWith('\n') ? '' : newline;
+  return `${text}${separator}${newline}# ${variable.description}${newline}${variable.name}=${value}${newline}`;
+}
+
+/**
+ * The dotenv file a project's secrets belong in, or `undefined` when the project
+ * loads none.
+ *
+ * The same resolution every secret-writing command follows: Cloudflare Workers
+ * keep theirs in `.dev.vars`; a configuration that declares `envFilePath` names
+ * the file (its LAST entry, because ConfigPlugin lets an earlier file override a
+ * later one, so a value written there never shadows one the developer set); a
+ * project with no configuration at all keeps the `.env` convention; and a Deno
+ * project whose configuration declares no dotenv file loads none, so it gets no
+ * guess.
+ *
+ * @param runtime - The project's target runtime
+ * @param config - The project's `setu.config.ts` text, when it has one
+ * @returns The dotenv file relative to the project directory, or `undefined`
+ */
+export function resolveEnvFile(
+  runtime: TargetRuntime,
+  config: string | undefined,
+): string | undefined {
+  const declaration = config === undefined ? undefined : envFileDeclaration(config);
+  return runtime === 'cloudflare-workers'
+    ? '.dev.vars'
+    : declaration?.kind === 'paths'
+      ? declaration.paths.at(-1)
+      : declaration === undefined || (declaration.kind === 'absent' && runtime !== 'deno')
+        ? '.env'
+        : undefined;
+}
+
+/**
+ * Plans the local/example pair through the same dotenv resolution for every add arm.
+ *
+ * @param deps - The filesystem and error sink
+ * @param dir - The project directory
+ * @param runtime - The project's target runtime
+ * @param config - The project's `setu.config.ts` text, when it has one
+ * @param edits - The planned files, extended in place so a second variable in the
+ *   same run extends the first one's text instead of replacing it
+ * @param variable - The variable to write
+ * @param value - Its local value, or the generator that makes one
+ * @returns `ok` with the file the value landed in (`undefined` when the project
+ *   loads no dotenv file) and whether the local file gained the row, or `false`
+ *   after reporting an unreadable file
+ */
+export async function planAddEnvVariable(
+  deps: IEnvPlanningDependencies,
+  dir: string,
+  runtime: TargetRuntime,
+  config: string | undefined,
+  edits: GeneratedFile[],
+  variable: EnvVariable,
+  value: string | (() => string),
+): Promise<
+  { readonly ok: true; readonly envFile?: string; readonly added: boolean } | { readonly ok: false }
+> {
+  const envFile = resolveEnvFile(runtime, config);
+  if (envFile === undefined) return { ok: true, added: false };
+  const local = typeof value === 'function' ? value() : value;
+  let added = false;
+  for (const [file, localValue] of [
+    [envFile, local],
+    [`${envFile}.example`, ''],
+  ] as const) {
+    const path = joinPath(dir, file);
+    const text = await readProjectText(deps, path, file);
+    if (text === null) return { ok: false };
+    // An edit this run already planned for the file is the text to extend, so a
+    // second variable (SMTP_PORT after SMTP_HOST) does not replace the first.
+    const pending = edits.findIndex((edit) => edit.path === path);
+    const base = pending >= 0 ? edits[pending]!.contents : (text ?? '');
+    const contents = withEnvVariable(base, [variable], localValue);
+    // The local file holds the value, so it is created owner-only (M140c); the
+    // committed example is not.
+    if (contents !== undefined) {
+      const edit = { path, contents, ...(file === envFile ? { secret: true } : {}) };
+      if (pending >= 0) edits.splice(pending, 1, edit);
+      else edits.push(edit);
+      if (file === envFile) added = true;
+    }
+  }
+  return { ok: true, envFile, added };
+}
+
+/**
+ * Whether an ignore file (`.gitignore` or `.dockerignore`) already lists a file
+ * so that it wins. Both apply the LAST matching rule, so the file is listed
+ * when one of its exact entries appears after the last negation that could
+ * match it. No pattern is evaluated: any `!` line counts as possibly matching,
+ * except one ending in the literal `.example`, which can only match a
+ * `.example` file and so never the env file (`readEnvFilePath` refuses an env
+ * path ending in `.example`). When this is false, an exact entry
+ * appended at the end ignores the file whatever precedes it.
+ *
+ * @param text - The ignore file's current contents
+ * @param entries - The exact entries that would list the file
+ * @returns Whether one of them wins
+ */
+function listedLast(text: string, entries: readonly string[]): boolean {
+  const lines = text.split('\n').map((line) => line.trim());
+  let entry = -1;
+  let negation = -1;
+  lines.forEach((line, index) => {
+    if (entries.includes(line)) entry = index;
+    else if (line.startsWith('!') && !/\.example$/i.test(line)) negation = index;
+  });
+  return entry > negation;
+}
+
+/**
+ * Appends entries to one of the project's ignore files, unless each is already listed.
+ *
+ * Exact entries only, as for the signing-secret file above: no pattern is
+ * evaluated. A file the project does not have is left absent rather than
+ * created, except `.gitignore`. An edit already planned for the file this run
+ * is the text extended.
+ *
+ * @param deps - The filesystem, error sink and log sink
+ * @param dir - The project directory
+ * @param edits - The planned files, extended in place
+ * @param file - The ignore file to list the entries in
+ * @param entries - Every entry the run wants listed
+ * @param reason - Why the file is listed, for the line printed
+ * @param dryRun - Whether this is a plan only, so nothing may say it "Added" anything
+ * @returns `false` after reporting an unreadable file, otherwise `true`
+ */
+export async function planIgnoreEntries(
+  deps: IEnvPlanningDependencies,
+  dir: string,
+  edits: GeneratedFile[],
+  file: '.gitignore' | '.dockerignore' | '.prettierignore',
+  entries: readonly string[],
+  reason: string,
+  dryRun = false,
+): Promise<boolean> {
+  const path = joinPath(dir, file);
+  const read = await readProjectText(deps, path, file);
+  if (read === null) return false;
+  const pending = edits.find((edit) => edit.path === path);
+  const current = pending?.contents ?? read;
+  if (current === undefined && file !== '.gitignore') return true;
+  const missing = entries.filter((entry) => !listedLast(current ?? '', [entry, `/${entry}`]));
+  if (missing.length === 0) return true;
+  const base =
+    current === undefined || current === '' || current.endsWith('\n')
+      ? (current ?? '')
+      : `${current}\n`;
+  const contents = `${base}${missing.join('\n')}\n`;
+  if (pending === undefined) edits.push({ path, contents });
+  else edits.splice(edits.indexOf(pending), 1, { path, contents });
+  if (!dryRun) deps.log(`Added ${missing.join(', ')} to ${file}: ${reason}.`);
+  return true;
+}
+
+/** What planning a secret dotenv file's safeguards produced. */
+export interface ISecretEnvFileGuards {
+  /** `false` after reporting an unreadable ignore file, so the run must stop. */
+  readonly ok: boolean;
+  /**
+   * The lines saying what the planned edits do, in order. The caller prints
+   * them when it chooses: `setu add` at once, `setu credentials init` only after
+   * its write succeeded.
+   */
+  readonly notices: readonly string[];
+}
+
+/**
+ * Lists the project's dotenv file in `.gitignore`, the one entry both secret
+ * writers need and no pattern can stand in for.
+ *
+ * The dotenv file is where the generated secrets live, so it is listed exactly
+ * as `config/master.key` is for an encrypted-credentials setup: an exact entry,
+ * appended when absent. No pattern is evaluated; next to an existing `.env*`
+ * rule the entry is merely redundant. Whether Git already TRACKS the file is not
+ * something a CLI that does not run Git can know, so the caller says so when the
+ * file was already there.
+ *
+ * Nothing is printed here: the caller turns the result into its own line.
+ *
+ * @param deps - The filesystem and error sink
+ * @param dir - The project directory
+ * @param edits - The planned files, extended in place
+ * @param envFile - The dotenv file to list, relative to the project directory
+ * @returns Whether the plan landed and whether it appended an entry
+ */
+async function planDotenvIgnore(
+  deps: IEnvPlanningDependencies,
+  dir: string,
+  edits: GeneratedFile[],
+  envFile: string,
+): Promise<{ readonly ok: boolean; readonly added: boolean }> {
+  const ignorePath = joinPath(dir, '.gitignore');
+  const read = await readProjectText(deps, ignorePath, '.gitignore');
+  if (read === null) return { ok: false, added: false };
+  const pending = edits.find((edit) => edit.path === ignorePath);
+  const current = pending?.contents ?? read;
+  if (listedLast(current ?? '', [envFile, `/${envFile}`])) return { ok: true, added: false };
+  const base =
+    current === undefined || current === '' || current.endsWith('\n')
+      ? (current ?? '')
+      : `${current}\n`;
+  const contents = `${base}${envFile}\n`;
+  if (pending === undefined) edits.push({ path: ignorePath, contents });
+  else edits.splice(edits.indexOf(pending), 1, { path: ignorePath, contents });
+  return { ok: true, added: true };
+}
+
+/**
+ * The safeguards `setu add` and `setu credentials init` owe a dotenv file they
+ * write a secret into: the `.gitignore` entry, the line saying it was added
+ * (with the untrack hint when Git may already track the file), and the
+ * `.dockerignore` row keeping an image from copying it. Recording a custom
+ * dotenv path in a workspace manifest is {@linkcode planMemberEnvFileRecord}'s
+ * job, which both commands also call.
+ *
+ * One implementation for both commands, because the safeguards are one rule —
+ * a file holding a generated secret is never committed and never copied into
+ * an image — and a second copy would drift from the first.
+ *
+ * @param deps - The filesystem and error sink
+ * @param dir - The project directory
+ * @param edits - The planned files, extended in place
+ * @param envFile - The dotenv file holding the secret, relative to the project
+ * @param variableName - The variable the logged lines name
+ * @param existed - Whether the dotenv file was already there, so Git may track it
+ * @returns Whether every plan landed, and the lines describing the planned edits
+ */
+export async function planSecretEnvFileGuards(
+  deps: IEnvPlanningDependencies,
+  dir: string,
+  edits: GeneratedFile[],
+  envFile: string,
+  variableName: string,
+  existed: boolean,
+): Promise<ISecretEnvFileGuards> {
+  const notices: string[] = [];
+  const ignore = await planDotenvIgnore(deps, dir, edits, envFile);
+  if (!ignore.ok) return { ok: false, notices };
+  if (ignore.added) {
+    notices.push(`Added ${escapeName(envFile)} to .gitignore: it holds ${variableName}.`);
+    if (existed)
+      notices.push(
+        `If Git already tracks ${escapeName(envFile)}, run \`git rm --cached ${escapeName(envFile)}\`: an ignore ` +
+          'rule does not untrack a file.',
+      );
+  }
+  // A Bun or Deno image copies the source tree, so the project's own
+  // .dockerignore (when it has one) must list the file too. The generated
+  // one already excludes `.env` and `.env.*` through its `**/` rules.
+  const dockerPath = joinPath(dir, '.dockerignore');
+  const docker = await readProjectText(deps, dockerPath, '.dockerignore');
+  if (docker === null) return { ok: false, notices };
+  const covering =
+    envFile === '.env' ? ['**/.env'] : envFile.startsWith('.env.') ? ['**/.env.*'] : [];
+  if (docker !== undefined && !listedLast(docker, [envFile, `/${envFile}`, ...covering])) {
+    const base = docker === '' || docker.endsWith('\n') ? docker : `${docker}\n`;
+    edits.push({ path: dockerPath, contents: `${base}${envFile}\n` });
+    notices.push(`Added ${escapeName(envFile)} to .dockerignore: images must not copy it.`);
+  }
+  return { ok: true, notices };
+}
+
+/** The workspace member a command is recording a custom dotenv path on. */
+export interface IWorkspaceEnvFileMember {
+  /** The workspace root. */
+  readonly root: string;
+  /** The manifest as it was read, for the caller that has not built a newer one. */
+  readonly manifest: WorkspaceManifest;
+  /** The member whose dotenv path is being recorded. */
+  readonly member: WorkspaceMember;
+}
+
+/** What recording a custom dotenv path on a workspace member produced. */
+export interface IWorkspaceEnvFilePlan {
+  /** `false` after reporting an unreadable container file, so the run must stop. */
+  readonly ok: boolean;
+  /** The manifest with the path recorded; the caller's own object when it already was. */
+  readonly manifest: WorkspaceManifest;
+  /** Whether `envFilePaths` actually gained the path. */
+  readonly recorded: boolean;
+  /**
+   * One edit for `setu.workspace.json`, present only when the path was recorded.
+   * A caller that also changed the manifest (an `add` recording generated
+   * secrets) passes that manifest in, so this edit carries both changes and the
+   * file is never written twice.
+   */
+  readonly manifestEdit?: GeneratedFile;
+  /** The root Compose and `.dockerignore` edits that differ from what is on disk. */
+  readonly files: readonly GeneratedFile[];
+}
+
+/**
+ * Records a custom dotenv path on a workspace member and regenerates the root
+ * container artifacts that read it.
+ *
+ * The generated `.env`/`.env.*` rules and the member's own `.gitignore` cannot
+ * keep a custom name out of an image: the root `.dockerignore` lists the exact
+ * member path, and that file is rendered from the manifest. A project whose
+ * `envFilePath` is `secrets.env` would otherwise have the key copied into the
+ * image beside `config/credentials.json`.
+ *
+ * `add` passes a manifest it has already extended (generated secrets included),
+ * so the returned edit is the one write both changes share. Only files whose
+ * contents differ from disk are returned, mirroring what `add` wrote before
+ * this planner existed.
+ *
+ * @param deps - The filesystem and error sink
+ * @param workspace - The workspace root, its manifest and the member
+ * @param envFile - The custom dotenv path relative to the member, or `undefined`
+ *   when the generated rules already cover the file (the container files are
+ *   still regenerated)
+ * @param manifest - The manifest to record into; defaults to the one in `workspace`
+ * @returns The plan, or `ok: false` after reporting an unreadable container file
+ */
+export async function planMemberEnvFileRecord(
+  deps: IEnvPlanningDependencies,
+  workspace: IWorkspaceEnvFileMember,
+  envFile: string | undefined,
+  manifest: WorkspaceManifest = workspace.manifest,
+): Promise<IWorkspaceEnvFilePlan> {
+  const member = manifest.members.find((entry) => entry.name === workspace.member.name);
+  const recorded =
+    envFile !== undefined && member !== undefined && !(member.envFilePaths ?? []).includes(envFile);
+  const next: WorkspaceManifest = recorded
+    ? {
+        ...manifest,
+        members: manifest.members.map((entry) =>
+          entry.name === workspace.member.name
+            ? { ...entry, envFilePaths: [...new Set([...(entry.envFilePaths ?? []), envFile])] }
+            : entry,
+        ),
+      }
+    : manifest;
+  const manifestEdit = recorded
+    ? {
+        path: joinPath(workspace.root, WORKSPACE_MANIFEST),
+        contents: renderWorkspaceManifest(next),
+      }
+    : undefined;
+  const files: GeneratedFile[] = [];
+  const broker = brokerSpec(next.broker, next.redisClient);
+  const profile = workspaceProfile(next.runtime);
+  for (const file of workspaceContainerFiles(next, broker, profile)) {
+    if (file.path !== COMPOSE_FILE && file.path !== DOCKERIGNORE) continue;
+    const path = joinPath(workspace.root, file.path);
+    const previous = await readProjectText(deps, path, file.path);
+    if (previous === null) return { ok: false, manifest: next, recorded, files: [] };
+    if (previous !== file.contents) files.push({ path, contents: file.contents });
+  }
+  return {
+    ok: true,
+    manifest: next,
+    recorded,
+    ...(manifestEdit === undefined ? {} : { manifestEdit }),
+    files,
+  };
+}

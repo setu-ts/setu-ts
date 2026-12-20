@@ -7,7 +7,7 @@
 import type { IFileSystem, StatResult } from '@setu-ts/common';
 import { EXIT_ERROR, EXIT_OK } from '../constants.ts';
 import { isMissingPath } from './filesystem-errors.ts';
-import { InterruptedError, throwIfInterrupted } from './interruption.ts';
+import { InterruptedError, throwIfInterrupted, withWritePhaseClaim } from './interruption.ts';
 import { escapeName } from './names.ts';
 
 /** Optional CLI-only handle-based I/O, supplied by the executable's process boundary. */
@@ -26,6 +26,20 @@ export interface ICliFileSystem extends IFileSystem {
     maxExistingBytes: number,
     options?: { readonly secret?: boolean },
   ): Promise<{ before: Uint8Array | undefined }>;
+  /**
+   * Creates `path` with `bytes` only if nothing exists there, atomically: a temp file beside it is
+   * written and closed, then hard-linked into place, which fails rather than replace anything
+   * (POSIX link(2) EEXIST). Without hard links it falls back to an O_EXCL create in place, which
+   * still never replaces anything but is not atomic: a reader may see the file before its last
+   * byte, and a failed write removes it. Returns false,
+   * leaving the existing entry untouched, when the path exists (a file, a directory or a link).
+   * `secret` creates it owner-only (0600).
+   */
+  createNewFile?(
+    path: string,
+    bytes: Uint8Array,
+    options?: { readonly secret?: boolean },
+  ): Promise<boolean>;
   /** POSIX identity; absent on platforms without getuid and on legacy test filesystems. */
   readonly invokingUid?: number;
   /**
@@ -41,6 +55,27 @@ export interface ICliFileSystem extends IFileSystem {
     readonly isSymbolicLink: boolean;
     readonly isDirectory: boolean;
   }>;
+  /**
+   * Moves a regular file by rename. Metadata only, nothing is opened: `lstat`
+   * refuses anything that is not a regular file at `from`, so a link there is
+   * never followed and a FIFO is never opened, and `lstat` refuses with EEXIST
+   * when anything — file, directory or link — already sits at `to`, so an
+   * existing entry is never replaced. The checks are metadata reads, not a lock:
+   * between them and the rename another process can still create `to`, which
+   * POSIX rename then replaces, remove the source, which the rename then
+   * reports, or replace the source, whose replacement the rename then moves. A
+   * move across devices surfaces the filesystem's EXDEV for the caller's copy
+   * fallback. Absent on fakes and other filesystems without the
+   * capability, which keep the copy path.
+   */
+  renameFile?(from: string, to: string): Promise<void>;
+  /**
+   * Refuses anything whose own metadata is not a regular file's, read from the
+   * leaf without following a link at `path` and without opening it; a missing
+   * path refuses with its ENOENT. Installed exactly where {@linkcode renameFile}
+   * is: it is that rule, for checks that must run before the first move.
+   */
+  lstatRegularFile?(path: string): Promise<void>;
 }
 
 /** Carries undo bytes when a handle-based write or close fails after the snapshot. */
@@ -88,6 +123,20 @@ export interface GeneratedFile {
    * Omitted or `false` → current behavior, byte-identical.
    */
   readonly managed?: boolean;
+  /**
+   * Writes this file only when it does not exist. An existing file belongs to
+   * the developer and is left byte-for-byte untouched, without refusal or overwrite.
+   * Mutually exclusive with `managed` in meaning; do not combine them.
+   */
+  readonly createOnly?: boolean;
+  /**
+   * With {@linkcode managed}: the first line the CLI writes into this file.
+   * The file is rewritten only while it is absent or its contents on disk still
+   * start with this line; a file at the path without it is the developer's, so
+   * {@linkcode findExisting} reports it as a collision and the write is refused.
+   * A file that cannot be read as UTF-8 text is treated as the developer's.
+   */
+  readonly ownedMarker?: string;
   /**
    * The file holds, or is a local env file that will hold, a generated secret, so a file this
    * write CREATES is owner-only (`0600`).
@@ -196,12 +245,18 @@ export function dirName(path: string): string {
 
 /** Raised when a path the CLI would touch resolves outside the project through a link. */
 export class PathEscapesProjectError extends Error {
+  /** The refused path itself, absolute — never the link target the message names. */
+  readonly path: string;
   /**
    * @param message - The single-line, escaped explanation
+   * @param path - The path the refusal is about, absolute
+   * @param options - Standard error options; a wrapped filesystem failure
+   *   rides as `cause`, so a caller can rethrow the environment's errno error
    */
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, path: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'PathEscapesProjectError';
+    this.path = path;
   }
 }
 
@@ -221,12 +276,21 @@ function normalizeAbsolute(path: string): string {
  * ancestor, with the not-yet-existing remainder appended. A missing component
  * that its parent nevertheless LISTS is a dangling link — writing through it
  * would create its target — so it is reported, never treated as absent.
+ *
+ * Exported for the shared symlinked-member refusal (`utils/symlinked-member.ts`),
+ * which checks a member's real path the same way this function does.
+ *
+ * @param fs - The filesystem to resolve through
+ * @param path - The path to resolve (absolute)
+ * @returns The path as the filesystem would resolve it
+ * @throws {PathEscapesProjectError} When the path cannot be verified
  */
-async function canonicalPath(fs: IFileSystem, path: string): Promise<string> {
+export async function canonicalPath(fs: IFileSystem, path: string): Promise<string> {
   if (fs.realPath === undefined) {
     throw new PathEscapesProjectError(
       `Cannot verify that ${escapeName(path)} stays inside the project: this filesystem ` +
         'cannot resolve links, so nothing is written.',
+      path,
     );
   }
   const suffix: string[] = [];
@@ -237,8 +301,14 @@ async function canonicalPath(fs: IFileSystem, path: string): Promise<string> {
       return suffix.length === 0 ? real : normalizeAbsolute(`${real}/${suffix.join('/')}`);
     } catch (cause) {
       if (!isMissingPath(cause)) {
+        // The errno failure rides as `cause`: the refusal itself names only
+        // the path, while a caller that must propagate the environment's
+        // failure (an unreadable directory, EACCES for one) reads it there —
+        // matched by code, never by message text.
         throw new PathEscapesProjectError(
           `Cannot resolve ${escapeName(probe)}: ${escapeName(failureMessage(cause))}.`,
+          probe,
+          { cause },
         );
       }
       const parent = dirName(probe);
@@ -251,6 +321,7 @@ async function canonicalPath(fs: IFileSystem, path: string): Promise<string> {
           throw new PathEscapesProjectError(
             `${escapeName(probe)} is a link to something that does not exist; Setu will not ` +
               'write through it. Remove the link, then run this again.',
+            probe,
           );
         }
       } catch (listing) {
@@ -287,6 +358,7 @@ export async function assertInsideProject(
     throw new PathEscapesProjectError(
       `${escapeName(target)} contains a backslash below ${escapeName(root)}; Setu refuses ` +
         'such paths because they name a different file on each platform.',
+      target,
     );
   }
   const lexicalRoot = normalizeAbsolute(root);
@@ -295,6 +367,7 @@ export async function assertInsideProject(
   if (!lexicalTarget.startsWith(prefix)) {
     throw new PathEscapesProjectError(
       `${escapeName(target)} is outside ${escapeName(root)}; nothing is written.`,
+      target,
     );
   }
   const relative = lexicalTarget.slice(prefix.length);
@@ -305,8 +378,56 @@ export async function assertInsideProject(
       `${escapeName(target)} resolves to ${escapeName(realTarget)} through a symbolic link; ` +
         'Setu will not read or write through links inside a project. Replace the link with ' +
         'the files it points at, or remove it, then run this again.',
+      target,
     );
   }
+}
+
+/**
+ * Resolves `target` and refuses when its real path leaves `root`, without
+ * requiring the path to be reached by its own name. A read through a link to
+ * another file INSIDE the project stays inside the project, so — unlike
+ * {@linkcode assertInsideProject}, whose identity check ends the directory
+ * cycles a traversal would follow — a read, which enters nothing, needs only
+ * containment. A link whose target cannot be resolved is a refusal, not an
+ * absence: the caller answers as for an unreadable path.
+ *
+ * @param fs - The filesystem to resolve through
+ * @param root - The project root the read must stay inside (absolute)
+ * @param target - The path about to be read (absolute)
+ * @returns The target's real path, inside `root`
+ * @throws {PathEscapesProjectError} When the real path leaves `root`, or when
+ *   either path cannot be resolved (a dangling link included)
+ */
+export async function assertRealPathInside(
+  fs: IFileSystem,
+  root: string,
+  target: string,
+): Promise<string> {
+  // `\\` is an ordinary filename character on POSIX, so rewriting it into a
+  // separator would read a different path from the one named — the same name
+  // rule {@linkcode assertInsideProject} applies before it writes. The CLI
+  // never reads one below a root, so any there is project-supplied: refused
+  // before any path is resolved, so what it would resolve to cannot matter.
+  const below = target.startsWith(root) ? target.slice(root.length) : target;
+  if (below.includes('\\')) {
+    throw new PathEscapesProjectError(
+      `${escapeName(target)} contains a backslash below ${escapeName(root)}; Setu refuses ` +
+        'such paths because they name a different file on each platform.',
+      target,
+    );
+  }
+  const realRoot = await canonicalPath(fs, root);
+  const realTarget = await canonicalPath(fs, target);
+  const prefix = realRoot === '/' ? '/' : `${realRoot}/`;
+  if (realTarget !== realRoot && !realTarget.startsWith(prefix)) {
+    throw new PathEscapesProjectError(
+      `${escapeName(target)} resolves to ${escapeName(realTarget)} outside ${escapeName(root)}; ` +
+        'Setu does not read files outside the project. Replace the link with the file it points at.',
+      target,
+    );
+  }
+  return realTarget;
 }
 
 /**
@@ -336,6 +457,9 @@ export function firstDuplicatePath(files: readonly GeneratedFile[]): string | un
  *
  * A file marked {@linkcode GeneratedFile.managed} is skipped: the CLI generated
  * it and regenerates it, so rewriting it destroys nothing the developer authored.
+ * One that also names an {@linkcode GeneratedFile.ownedMarker} is reported when
+ * the file on disk does not start with that marker.
+ * A create-only file is never a collision: an existing path is kept untouched.
  *
  * @param fs - The filesystem to probe
  * @param files - The planned files
@@ -347,10 +471,14 @@ export async function findExisting(
 ): Promise<readonly string[]> {
   const existing: string[] = [];
   for (const file of files) {
-    if (file.managed === true) continue;
+    if (file.managed === true) {
+      if (file.ownedMarker !== undefined && !(await stillOwned(fs, file.path, file.ownedMarker)))
+        existing.push(file.path);
+      continue;
+    }
     try {
       await fs.stat(file.path);
-      existing.push(file.path);
+      if (file.createOnly !== true) existing.push(file.path);
     } catch (cause) {
       // Only a positive missing-path response is safe to treat as absent. An
       // access or I/O error must stop before the writer can touch this path.
@@ -358,6 +486,24 @@ export async function findExisting(
     }
   }
   return existing;
+}
+
+/**
+ * Reports whether a managed path is absent or still starts with the CLI's marker.
+ *
+ * @param fs - The filesystem to read through
+ * @param path - The managed path
+ * @param marker - The first line the CLI writes into it
+ * @returns `false` when a file there was written by someone else, or cannot be read as text
+ */
+async function stillOwned(fs: IFileSystem, path: string, marker: string): Promise<boolean> {
+  let text: string | undefined;
+  try {
+    text = await readExistingText(fs, path);
+  } catch {
+    return false;
+  }
+  return text === undefined || text.startsWith(marker);
 }
 
 /**
@@ -386,10 +532,31 @@ interface FileUndo {
   readonly before: Uint8Array | undefined;
 }
 
+/**
+ * One journaled mutation, in the order it happened: a snapshotted write or
+ * remove, or a rename whose undo is the reverse rename.
+ */
+type JournalUndo =
+  | ({ readonly kind: 'bytes' } & FileUndo)
+  | { readonly kind: 'rename'; readonly from: string; readonly to: string };
+
 /** The observable result of one planned file write. */
 export interface WriteOutcome {
   readonly path: string;
   readonly outcome: 'created' | 'updated' | 'unchanged';
+}
+
+/**
+ * The one dry-run line for a classified outcome: a write in the plan's future
+ * tense, a byte-identical file as the no-op it is.
+ *
+ * @param outcome - The classification of one planned file
+ * @returns The line to print
+ */
+export function formatDryRunOutcome(outcome: WriteOutcome): string {
+  return outcome.outcome === 'unchanged'
+    ? `unchanged ${escapeName(outcome.path)}`
+    : `would ${outcome.outcome === 'created' ? 'create' : 'update'} ${escapeName(outcome.path)}`;
 }
 
 function outcomeFor(path: string, before: Uint8Array | undefined, after: Uint8Array): WriteOutcome {
@@ -472,6 +639,44 @@ async function previousBytes(fs: IFileSystem, path: string): Promise<Uint8Array 
 }
 
 /**
+ * Refuses a file a conversion could not move, before anything moves.
+ *
+ * The rule is the move's own. Where the filesystem renames
+ * ({@linkcode ICliFileSystem.renameFile}), the move and the journal's undo never
+ * read the source, so a source only has to be an existing regular file:
+ * {@linkcode ICliFileSystem.lstatRegularFile} checks that from the leaf's own
+ * metadata, without following a link at the path and without opening it — a
+ * FIFO, whose open blocks until a writer appears, is never opened — and size no
+ * longer matters. Without the capability the move is a copy inside the journaled
+ * transaction, whose `rm` snapshots the source through {@linkcode previousBytes}:
+ * an existing regular file of at most {@linkcode MAX_EXISTING_FILE_BYTES},
+ * readable. Either way, applying the rule up front turns a failure that would
+ * otherwise surface only after earlier files have moved — and be rolled back —
+ * into a refusal before the first move.
+ *
+ * @param fs - The filesystem the move will run through
+ * @param path - The file about to be moved
+ * @throws {Error} When the path is missing, is not a regular file, or — where
+ *   the move is a copy — is larger than {@linkcode MAX_EXISTING_FILE_BYTES} or
+ *   cannot be read
+ */
+export async function assertMovableSource(fs: ICliFileSystem, path: string): Promise<void> {
+  const leaf = fs.renameFile === undefined ? undefined : fs.lstatRegularFile;
+  try {
+    if (leaf !== undefined) {
+      // `.call` because an adapter may implement the capability on a prototype
+      // and rely on `this`.
+      await leaf.call(fs, path);
+      return;
+    }
+    if ((await previousBytes(fs, path)) !== undefined) return;
+  } catch (cause) {
+    if (!isMissingPath(cause)) throw cause;
+  }
+  throw new Error(`${escapeName(path)} is no longer there; run setu adopt again.`);
+}
+
+/**
  * Reads a developer-owned text file the CLI only inspects. The executable checks
  * the opened handle and bounds the read; filesystems without that optional CLI
  * capability retain the stat-then-read fallback.
@@ -523,6 +728,10 @@ export async function classifyFiles(
   const encoder = new TextEncoder();
   const outcomes: WriteOutcome[] = [];
   for (const file of files) {
+    if (await keepCreateOnly(fs, file)) {
+      outcomes.push({ path: file.path, outcome: 'unchanged' });
+      continue;
+    }
     outcomes.push(
       outcomeFor(
         file.path,
@@ -534,12 +743,58 @@ export async function classifyFiles(
   return outcomes;
 }
 
+/** Probes existence without reading or normalizing an application-owned file. */
+async function keepCreateOnly(fs: IFileSystem, file: GeneratedFile): Promise<boolean> {
+  if (file.createOnly !== true) return false;
+  try {
+    await fs.stat(file.path);
+    return true;
+  } catch (cause) {
+    if (!isMissingPath(cause)) throw cause;
+    return false;
+  }
+}
+
 /**
- * Reports the same collisions and managed-file outcomes as a real write, without writing.
+ * Runs the writer's containment check for a dry run, printing the real run's
+ * refusal as a `WOULD REFUSE:` line: a target a link takes out of the project is
+ * refused by the plan exactly as by the write.
+ *
+ * @param deps - The filesystem and the error sink
+ * @param files - The planned files
+ * @param root - The root the real run writes under
+ * @returns Whether the plan is refused
+ */
+export async function refusedDryRunContainment(
+  deps: { readonly fs: IFileSystem; readonly error: (line: string) => void },
+  files: readonly GeneratedFile[],
+  root: string,
+): Promise<boolean> {
+  try {
+    await preflightWrites(deps.fs, files, root);
+    return false;
+  } catch (cause) {
+    if (!(cause instanceof PathEscapesProjectError)) throw cause;
+    deps.error(`WOULD REFUSE: ${cause.message}`);
+    return true;
+  }
+}
+
+/**
+ * Reports the same refusals and file outcomes as a real write, without writing.
+ *
+ * A plan with any collision refuses the WHOLE batch before its first write, so
+ * the dry run prints only the refusal lines — no `would create` for a file a
+ * refused run never writes — and exits with the error code. Given the write
+ * root, it runs the writer's own containment check first, so a target the real
+ * run refuses (one beneath a link) is refused here too. Otherwise every file is
+ * classified from the bytes the real run would write.
  *
  * @param deps - The filesystem and output sinks
  * @param files - The planned files
- * @returns The error exit code for collisions, otherwise the success exit code
+ * @param root - The root the real run writes under; omitted only by a caller
+ *   that runs {@linkcode preflightWrites} itself
+ * @returns The error exit code for a refusal, otherwise the success exit code
  */
 export async function reportDryRunPlan(
   deps: {
@@ -548,22 +803,20 @@ export async function reportDryRunPlan(
     readonly error: (line: string) => void;
   },
   files: readonly GeneratedFile[],
+  root?: string,
 ): Promise<number> {
+  if (root !== undefined && (await refusedDryRunContainment(deps, files, root))) return EXIT_ERROR;
   const existing = await findExisting(deps.fs, files);
-  const collisions = new Set(existing);
-  const outcomes = await classifyFiles(
-    deps.fs,
-    files.filter((file) => !collisions.has(file.path)),
-  );
-  for (const outcome of outcomes) {
-    deps.log(
-      outcome.outcome === 'unchanged'
-        ? `unchanged ${escapeName(outcome.path)}`
-        : `would ${outcome.outcome === 'created' ? 'create' : 'update'} ${escapeName(outcome.path)}`,
-    );
+  if (existing.length > 0) {
+    // A refused run writes nothing at all, so the plan prints only the refusal
+    // lines — no `would create` for a file it would never write.
+    for (const path of existing) deps.error(`WOULD REFUSE: ${escapeName(path)} already exists`);
+    return EXIT_ERROR;
   }
-  for (const path of existing) deps.error(`WOULD REFUSE: ${escapeName(path)} already exists`);
-  return existing.length > 0 ? EXIT_ERROR : EXIT_OK;
+  for (const outcome of await classifyFiles(deps.fs, files)) {
+    deps.log(formatDryRunOutcome(outcome));
+  }
+  return EXIT_OK;
 }
 
 /** Restores even a write that rejected after truncating its target. */
@@ -577,21 +830,44 @@ async function restoreFile(fs: ICliFileSystem, undo: FileUndo): Promise<void> {
     }
     return;
   }
+  // A write refused before any mutation leaves the target exactly as it was.
+  // Rewriting it would fail on a read-only file and report a rollback failure
+  // for a rollback with nothing left to do — the "rollback incomplete: …/.dockerignore:
+  // not writable" a refused credentials run used to print.
+  const current = await previousBytes(fs, undo.path);
+  if (current?.length === before.length && current.every((byte, index) => byte === before[index]))
+    return;
   if (fs.writeRegularFile !== undefined) {
     await fs.writeRegularFile(undo.path, before, MAX_EXISTING_FILE_BYTES);
     return;
   }
-  const current = await previousBytes(fs, undo.path);
-  // A read-only file can reject without changing anything. Do not turn that
-  // into a spurious rollback failure by trying to rewrite the intact bytes.
-  if (current?.length === before.length && current.every((byte, index) => byte === before[index]))
-    return;
   await fs.writeFile(undo.path, before);
 }
 
 /** Describes both the original error and each path whose recovery failed. */
 function failureMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
+}
+
+/**
+ * The containment check {@link writeFiles} runs on a batch before its first
+ * write, for a dry run that must refuse exactly what the real run refuses: every
+ * target except an existing create-only file (kept, link or not) must resolve
+ * inside `root`.
+ *
+ * @param fs - The filesystem to resolve through
+ * @param files - The batch the real run would write
+ * @param root - The project root every target must stay inside
+ * @throws {PathEscapesProjectError} When a target resolves outside the root or through a link
+ */
+export async function preflightWrites(
+  fs: IFileSystem,
+  files: readonly GeneratedFile[],
+  root: string,
+): Promise<void> {
+  for (const file of files) {
+    if (!(await keepCreateOnly(fs, file))) await assertInsideProject(fs, root, file.path);
+  }
 }
 
 /**
@@ -608,79 +884,127 @@ function failureMessage(cause: unknown): string {
  * @param options - Cooperative interruption signal checked between writes
  * @throws The original failure, or an AggregateError naming incomplete recovery
  */
-export async function writeFiles(
+export function writeFiles(
   fs: ICliFileSystem,
   files: readonly GeneratedFile[],
   options: { readonly root: string; readonly signal?: AbortSignal },
 ): Promise<readonly WriteOutcome[]> {
-  // Every target is checked BEFORE the first write, so a link anywhere in the
-  // plan refuses the whole batch with nothing written.
+  // No command-level claim here: the dispatched command holds the interrupt for
+  // its whole run (src/cli.ts), and the batch below takes the write-phase claim
+  // itself — a second signal during a write or the rollback does nothing, so
+  // the tree ends restored.
+  return writeBatch(fs, files, options);
+}
+
+async function writeBatch(
+  fs: ICliFileSystem,
+  files: readonly GeneratedFile[],
+  options: { readonly root: string; readonly signal?: AbortSignal },
+): Promise<readonly WriteOutcome[]> {
+  // Every target we may write is checked BEFORE the first write, so a link at
+  // a write target refuses the whole batch. Existing create-only paths are kept
+  // without opening them, including when the application uses a link there.
   // assertInsideProject checks the parents; the Node writer replaces the leaf
   // via rename. Agents workspace writes also check directory ownership:
   // a chain owned by the invoking user cannot be rearranged by another user.
   // Other writes still resolve parents by name.
-  for (const file of files) await assertInsideProject(fs, options.root, file.path);
-  const encoder = new TextEncoder();
-  const directories: string[] = [];
-  const known = new Set<string>();
-  const attempted: FileUndo[] = [];
-  const outcomes: WriteOutcome[] = [];
-  try {
-    for (const file of files) {
-      throwIfInterrupted(options.signal);
-      await ensureDirectory(fs, dirName(file.path), directories, known, options.signal);
-      const bytes = file.bytes ?? encoder.encode(file.contents);
-      let before: Uint8Array | undefined;
-      if (fs.writeRegularFile !== undefined) {
-        try {
-          ({ before } =
-            file.secret === true
-              ? await fs.writeRegularFile(file.path, bytes, MAX_EXISTING_FILE_BYTES, {
-                  secret: true,
-                })
-              : await fs.writeRegularFile(file.path, bytes, MAX_EXISTING_FILE_BYTES));
-        } catch (cause) {
-          // A failure before the rename left the target untouched: undoing it would only
-          // risk reporting a spurious incomplete rollback, or removing a file another
-          // process created at an absent target meanwhile.
-          if (cause instanceof RegularFileWriteError && cause.mayHaveChanged)
-            attempted.push({ path: file.path, before: cause.before });
-          throw cause;
+  await preflightWrites(fs, files, options.root);
+  // The whole journaled phase — every write below and the rollback a failure
+  // triggers — runs under the write-phase claim: one Ctrl-C can arrive twice
+  // (npm forwards it and the terminal sends it, milliseconds apart), and the
+  // second copy must do nothing while a write is in flight, so the rollback the
+  // first one starts completes with the tree restored.
+  return await withWritePhaseClaim(options.signal, async (): Promise<readonly WriteOutcome[]> => {
+    const encoder = new TextEncoder();
+    const directories: string[] = [];
+    const known = new Set<string>();
+    const attempted: FileUndo[] = [];
+    const outcomes: WriteOutcome[] = [];
+    try {
+      for (const file of files) {
+        throwIfInterrupted(options.signal);
+        if (await keepCreateOnly(fs, file)) {
+          outcomes.push({ path: file.path, outcome: 'unchanged' });
+          continue;
         }
-        attempted.push({ path: file.path, before });
-      } else {
-        before = await previousBytes(fs, file.path);
-        attempted.push({ path: file.path, before });
-        await fs.writeFile(file.path, bytes);
+        // A create-only target kept during preflight may have disappeared since.
+        if (file.createOnly === true) await assertInsideProject(fs, options.root, file.path);
+        await ensureDirectory(fs, dirName(file.path), directories, known, options.signal);
+        const bytes = file.bytes ?? encoder.encode(file.contents);
+        let before: Uint8Array | undefined;
+        if (file.createOnly === true && fs.createNewFile !== undefined) {
+          // An exclusive create, not a check-then-write: the kernel publishes the
+          // bytes only where nothing exists, so a file that appeared since the
+          // keepCreateOnly check above is kept, never replaced. `false` leaves
+          // nothing of ours to roll back.
+          const created = await fs.createNewFile(
+            file.path,
+            bytes,
+            file.secret === true ? { secret: true } : undefined,
+          );
+          if (!created) {
+            outcomes.push({ path: file.path, outcome: 'unchanged' });
+            continue;
+          }
+          // A later failure in the batch removes this file: its undo bytes are absent.
+          attempted.push({ path: file.path, before: undefined });
+        } else if (fs.writeRegularFile !== undefined) {
+          try {
+            ({ before } =
+              file.secret === true
+                ? await fs.writeRegularFile(file.path, bytes, MAX_EXISTING_FILE_BYTES, {
+                    secret: true,
+                  })
+                : await fs.writeRegularFile(file.path, bytes, MAX_EXISTING_FILE_BYTES));
+          } catch (cause) {
+            // A failure before the rename left the target untouched: undoing it would only
+            // risk reporting a spurious incomplete rollback, or removing a file another
+            // process created at an absent target meanwhile.
+            if (cause instanceof RegularFileWriteError && cause.mayHaveChanged)
+              attempted.push({ path: file.path, before: cause.before });
+            throw cause;
+          }
+          attempted.push({ path: file.path, before });
+        } else {
+          before = await previousBytes(fs, file.path);
+          attempted.push({ path: file.path, before });
+          await fs.writeFile(file.path, bytes);
+        }
+        throwIfInterrupted(options.signal);
+        outcomes.push(outcomeFor(file.path, before, bytes));
       }
+      // A kept create-only file skips the per-file check above, so a signal
+      // that arrived during its last check still rolls the batch back here.
       throwIfInterrupted(options.signal);
-      outcomes.push(outcomeFor(file.path, before, bytes));
-    }
-    return outcomes;
-  } catch (cause) {
-    const failures: Error[] = [];
-    const recover = async (path: string, action: () => Promise<void>): Promise<void> => {
-      try {
-        await action();
-      } catch (error) {
-        failures.push(new Error(`${path}: ${failureMessage(error)}`, { cause: error }));
+      return outcomes;
+    } catch (cause) {
+      // Already under the phase claim taken above: a signal during the
+      // rollback does nothing, so it completes and the tree is back before
+      // the run ends.
+      const failures: Error[] = [];
+      const recover = async (path: string, action: () => Promise<void>): Promise<void> => {
+        try {
+          await action();
+        } catch (error) {
+          failures.push(new Error(`${path}: ${failureMessage(error)}`, { cause: error }));
+        }
+      };
+      for (const undo of attempted.reverse()) {
+        await recover(undo.path, () => restoreFile(fs, undo));
       }
-    };
-    for (const undo of attempted.reverse()) {
-      await recover(undo.path, () => restoreFile(fs, undo));
+      for (const path of directories.reverse()) {
+        await recover(path, () => fs.rm(path));
+      }
+      if (failures.length > 0) {
+        throw new AggregateError(
+          [cause, ...failures],
+          `${failureMessage(cause)}; rollback incomplete: ${failures.map(failureMessage).join('; ')}`,
+          { cause },
+        );
+      }
+      throw cause;
     }
-    for (const path of directories.reverse()) {
-      await recover(path, () => fs.rm(path));
-    }
-    if (failures.length > 0) {
-      throw new AggregateError(
-        [cause, ...failures],
-        `${failureMessage(cause)}; rollback incomplete: ${failures.map(failureMessage).join('; ')}`,
-        { cause },
-      );
-    }
-    throw cause;
-  }
+  });
 }
 
 /**
@@ -696,18 +1020,26 @@ export async function writeFiles(
  * @returns The operation's result after its final interruption check
  */
 export async function withFileTransaction<T>(
-  fs: IFileSystem,
-  operation: (journaled: IFileSystem) => Promise<T>,
+  fs: ICliFileSystem,
+  operation: (journaled: ICliFileSystem) => Promise<T>,
   signal?: AbortSignal,
 ): Promise<T> {
-  const files = new Map<string, FileUndo>();
+  const undos: JournalUndo[] = [];
+  const recordedBytes = new Set<string>();
   const created: string[] = [];
   const removed: string[] = [];
   const known = new Set<string>();
+  // Bound once: the journaled method closes over it, and an adapter may
+  // implement the capability on a prototype and rely on `this`.
+  const createNewFile = fs.createNewFile?.bind(fs);
+  const writeRegularFile = fs.writeRegularFile?.bind(fs);
+  const renameFile = fs.renameFile?.bind(fs);
   const remember = async (path: string): Promise<void> => {
-    if (!files.has(path)) files.set(path, { path, before: await previousBytes(fs, path) });
+    if (recordedBytes.has(path)) return;
+    recordedBytes.add(path);
+    undos.push({ kind: 'bytes', path, before: await previousBytes(fs, path) });
   };
-  const journaled: IFileSystem = {
+  const journaled: ICliFileSystem = {
     // Adapters may implement their methods on a prototype and rely on `this`.
     readFile: fs.readFile.bind(fs),
     stat: fs.stat.bind(fs),
@@ -720,6 +1052,47 @@ export async function withFileTransaction<T>(
       await fs.writeFile(path, data);
       throwIfInterrupted(signal);
     },
+    // Without this the writer's batch would fall back to plain `writeFile`
+    // inside the transaction and drop the `secret` option: the dotenv file a
+    // transaction writes would keep the process umask instead of 0600. The
+    // undo is journalled exactly as `writeFile`'s is.
+    ...(writeRegularFile === undefined
+      ? {}
+      : {
+          async writeRegularFile(
+            path: string,
+            bytes: Uint8Array,
+            maxExistingBytes: number,
+            options?: { readonly secret?: boolean },
+          ): Promise<{ before: Uint8Array | undefined }> {
+            throwIfInterrupted(signal);
+            await remember(path);
+            const written = await writeRegularFile(path, bytes, maxExistingBytes, options);
+            throwIfInterrupted(signal);
+            return written;
+          },
+        }),
+    ...(createNewFile === undefined
+      ? {}
+      : {
+          async createNewFile(
+            path: string,
+            bytes: Uint8Array,
+            options?: { readonly secret?: boolean },
+          ): Promise<boolean> {
+            throwIfInterrupted(signal);
+            const made = await createNewFile(path, bytes, options);
+            // A file this call created rolls back by removal: its undo bytes
+            // are absent, exactly as `remember` records a brand-new file. On
+            // `false` the entry at the path is someone else's: record nothing.
+            if (made && !recordedBytes.has(path)) {
+              recordedBytes.add(path);
+              undos.push({ kind: 'bytes', path, before: undefined });
+            }
+            throwIfInterrupted(signal);
+            return made;
+          },
+        }),
     async mkdir(path, options) {
       throwIfInterrupted(signal);
       if (options?.recursive === true) {
@@ -730,6 +1103,26 @@ export async function withFileTransaction<T>(
       }
       throwIfInterrupted(signal);
     },
+    ...(renameFile === undefined
+      ? {}
+      : {
+          // Defined only where the underlying filesystem renames, so a caller
+          // checking the journaled capability sees the same answer as it would
+          // on the underlying one. The undo is the reverse rename: the moved
+          // bytes are never read.
+          async renameFile(from: string, to: string): Promise<void> {
+            throwIfInterrupted(signal);
+            await renameFile(from, to);
+            // Both paths can be written again after the rename, and such a
+            // write must record a fresh undo: a byte undo recorded before the
+            // rename ran describes bytes that have since moved or been
+            // replaced, and the rename-back would collide with it.
+            recordedBytes.delete(from);
+            recordedBytes.delete(to);
+            undos.push({ kind: 'rename', from, to });
+            throwIfInterrupted(signal);
+          },
+        }),
     async rm(path, options) {
       throwIfInterrupted(signal);
       const stat = await fs.stat(path);
@@ -748,7 +1141,8 @@ export async function withFileTransaction<T>(
         };
         await collect(path);
         await fs.rm(path, options);
-        removed.push(...directories);
+        // One push per directory: a spread of more than ~125,000 overflows the stack.
+        for (const directory of directories) removed.push(directory);
         known.delete(path);
       } else {
         await remember(path);
@@ -757,49 +1151,68 @@ export async function withFileTransaction<T>(
       throwIfInterrupted(signal);
     },
   };
-  try {
-    throwIfInterrupted(signal);
-    const result = await operation(journaled);
-    throwIfInterrupted(signal);
-    return result;
-  } catch (cause) {
-    const failures: Error[] = [];
-    const recover = async (path: string, action: () => Promise<void>): Promise<void> => {
-      try {
-        await action();
-      } catch (error) {
-        failures.push(new Error(`${path}: ${failureMessage(error)}`, { cause: error }));
-      }
-    };
-    for (const path of [...removed].reverse()) {
-      await recover(path, () => fs.mkdir(path, { recursive: true }));
-    }
-    for (const undo of [...files.values()].reverse()) {
-      await recover(undo.path, () => restoreFile(fs, undo));
-    }
-    for (const path of [...created].reverse()) {
-      await recover(path, async () => {
+  // The whole journaled phase — the operation (moves, writes, formatter loads)
+  // and the rollback a failure triggers — runs under the write-phase claim: one
+  // Ctrl-C can arrive twice (npm forwards it and the terminal sends it,
+  // milliseconds apart), and the second copy must do nothing while a write or a
+  // move is in flight, so the rollback the first one starts completes with the
+  // tree restored.
+  return await withWritePhaseClaim(signal, async (): Promise<T> => {
+    try {
+      throwIfInterrupted(signal);
+      const result = await operation(journaled);
+      throwIfInterrupted(signal);
+      return result;
+    } catch (cause) {
+      // Already under the phase claim taken above: a signal during the restore
+      // does nothing, so it completes and the tree is back before the run ends.
+      const failures: Error[] = [];
+      const recover = async (path: string, action: () => Promise<void>): Promise<void> => {
         try {
-          await fs.rm(path);
+          await action();
         } catch (error) {
-          if (!isMissingPath(error)) throw error;
+          failures.push(new Error(`${path}: ${failureMessage(error)}`, { cause: error }));
         }
-      });
+      };
+      for (const path of [...removed].reverse()) {
+        await recover(path, () => fs.mkdir(path, { recursive: true }));
+      }
+      // Exactly reverse chronological order: a write onto a renamed-away source
+      // path (the root manifest moves, then the root's own is written) undoes
+      // before the rename-back that would otherwise be deleted by it.
+      for (const undo of [...undos].reverse()) {
+        await recover(undo.kind === 'rename' ? undo.to : undo.path, () =>
+          undo.kind === 'rename'
+            ? // A rename undo exists only where the rename succeeded, so the
+              // bound capability is present.
+              renameFile!(undo.to, undo.from)
+            : restoreFile(fs, undo),
+        );
+      }
+      for (const path of [...created].reverse()) {
+        await recover(path, async () => {
+          try {
+            await fs.rm(path);
+          } catch (error) {
+            if (!isMissingPath(error)) throw error;
+          }
+        });
+      }
+      // A nested write batch rolls back through this abort-aware journal, so its
+      // aggregate can wrap the interruption even when outer recovery also fails.
+      const originalCause =
+        cause instanceof AggregateError && cause.cause instanceof InterruptedError
+          ? cause.cause
+          : cause;
+      if (failures.length > 0) {
+        throw new AggregateError(
+          [cause, ...failures],
+          `${failureMessage(cause)}; rollback incomplete: ${failures.map(failureMessage).join('; ')}`,
+          // eslint-disable-next-line preserve-caught-error -- the interruption, unwrapped, is the cause
+          { cause: originalCause },
+        );
+      }
+      throw originalCause;
     }
-    // A nested write batch rolls back through this abort-aware journal, so its
-    // aggregate can wrap the interruption even when outer recovery also fails.
-    const originalCause =
-      cause instanceof AggregateError && cause.cause instanceof InterruptedError
-        ? cause.cause
-        : cause;
-    if (failures.length > 0) {
-      throw new AggregateError(
-        [cause, ...failures],
-        `${failureMessage(cause)}; rollback incomplete: ${failures.map(failureMessage).join('; ')}`,
-        // eslint-disable-next-line preserve-caught-error -- the interruption, unwrapped, is the cause
-        { cause: originalCause },
-      );
-    }
-    throw originalCause;
-  }
+  });
 }

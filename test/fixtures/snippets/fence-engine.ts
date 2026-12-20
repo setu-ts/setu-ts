@@ -84,7 +84,9 @@ export const GUIDES = [
   'docs/getting-started.md',
   'docs/programmatic-api.md',
   'docs/custom-plugins.md',
-  'docs/cli.md',
+  'docs/cli-scaffolding.md',
+  'docs/cli-workspaces.md',
+  'docs/cli-build.md',
   'docs/plugin-architecture.md',
   'docs/how-it-fits-together.md',
   'docs/examples.md',
@@ -95,10 +97,22 @@ export const GUIDES = [
   'docs/runtime-deployment.md',
   'docs/authorization.md',
   'docs/webhooks.md',
+  'docs/outbound-requests.md',
   'docs/durable-runs.md',
+  'docs/database-transactions.md',
+  'docs/database-backends.md',
+  'docs/database-stores.md',
+  'docs/messaging-brokers.md',
+  'docs/messaging-reliability.md',
+  'docs/auth-sign-in.md',
+  'docs/auth-tokens.md',
+  'docs/auth-limits-events.md',
+  // The team-management recipe; every TypeScript fence compiles.
+  'docs/team-management.md',
   'docs/ai.md',
   'docs/mcp.md',
   'docs/retrieval.md',
+  'docs/pages.md',
 ] as const;
 
 /** The committed snippet compiler configuration used for all fence compilation. */
@@ -190,7 +204,6 @@ export const FRAGMENT_GLOBALS = new Set([
   'db',
   'database',
   'discovery',
-  'fakeMailer',
   'env',
   'logger',
   'resilience',
@@ -470,6 +483,7 @@ const VALUE_EXPORTS: Readonly<Record<string, string>> = {
   createTestApp: '@setu-ts/testing',
   inject: '@setu-ts/testing',
   createMockPlugin: '@setu-ts/testing',
+  fakeMailer: '@setu-ts/testing',
 };
 
 /**
@@ -497,7 +511,6 @@ const APP_DECLARATIONS: Readonly<Record<string, string>> = {
   db: 'declare const db: IDatabaseService',
   database: 'declare const database: IDatabaseService',
   discovery: 'declare const discovery: IServiceDiscovery',
-  fakeMailer: 'declare const fakeMailer: IMailer',
   env: 'declare const env: Record<string, unknown>',
   logger: 'declare const logger: ILogger',
   resilience: 'declare const resilience: IResilienceService',
@@ -890,9 +903,24 @@ export function appTypeFor(code: string): 'IApplication' | 'IKernelApplication' 
  *
  * @param scratchDir - The directory the caller writes its fences into
  */
-export async function writeProjectStubs(scratchDir: string): Promise<void> {
+export async function writeProjectStubs(scratchDir: string, aiMarkdown?: string): Promise<void> {
   const parent = scratchDir.replace(/\/[^/]+$/, '');
   await mkdir(scratchDir, { recursive: true });
+  // These application modules are the guide's real code, not API-shaped stubs.
+  const aiFences = extractFences(
+    'docs/ai.md',
+    aiMarkdown ?? (await readFile('docs/ai.md', 'utf8')),
+  );
+  for (const [name, heading] of [
+    ['chat.budget.ts', 'Budget middleware'],
+    ['usage.ts', 'Usage delivery'],
+  ] as const) {
+    const fence = aiFences.find(
+      (candidate) => candidate.heading === `## ${heading}` && TS_ALIASES.has(candidate.lang),
+    );
+    if (fence === undefined) throw new Error(`Missing AI guide fence: ${heading}`);
+    await writeFile(`${scratchDir}/${name}`, assembleSource(fence, classify(fence)));
+  }
   const source =
     "import { createApplication, type IKernelApplication } from '@setu-ts/kernel';\n" +
     'export function createApp(): IKernelApplication {\n' +
@@ -938,6 +966,38 @@ export async function writeProjectStubs(scratchDir: string): Promise<void> {
   await mkdir(`${parent}/fence-aliases/app/server`, { recursive: true });
   await writeFile(`${parent}/fence-aliases/kernel/modules/account/account.token.ts`, accountToken);
   await writeFile(`${parent}/fence-aliases/app/server/context-keys.server.ts`, contextKeys);
+  // docs/pages.md: an orders module's token and a chat module's token, as
+  // `setu g module` writes them, plus the template's session accessors.
+  const ordersToken =
+    "import { requestServiceToken } from '@setu-ts/common';\n" +
+    'export interface Order {\n' +
+    '  readonly id: string;\n' +
+    '  readonly name: string;\n' +
+    '}\n' +
+    'export interface OrdersService {\n' +
+    '  parse(value: { readonly name?: unknown }): { readonly name: string } | string;\n' +
+    '  list(): Promise<readonly Order[]>;\n' +
+    '  create(input: { readonly name: string }): Promise<Order>;\n' +
+    '  attach(id: string, file: File): Promise<void>;\n' +
+    '  invoice(id: string): Promise<Uint8Array>;\n' +
+    '}\n' +
+    "export const ORDERS = requestServiceToken<OrdersService>('module.orders');\n";
+  const chatToken =
+    "import { requestServiceToken } from '@setu-ts/common';\n" +
+    'export interface ChatService {\n' +
+    '  answer(body: unknown): Promise<Response>;\n' +
+    '}\n' +
+    "export const CHAT = requestServiceToken<ChatService>('module.chat');\n";
+  const sessionAccess =
+    "import type { ISession } from '@setu-ts/common';\n" +
+    "import type { RouterLoadContext } from '@setu-ts/react-router-plugin';\n" +
+    'export declare function getSession(context: RouterLoadContext): ISession;\n' +
+    'export declare function getCsrfToken(context: RouterLoadContext): string;\n';
+  await mkdir(`${parent}/fence-aliases/kernel/modules/orders`, { recursive: true });
+  await mkdir(`${parent}/fence-aliases/kernel/modules/chat`, { recursive: true });
+  await writeFile(`${parent}/fence-aliases/kernel/modules/orders/orders.token.ts`, ordersToken);
+  await writeFile(`${parent}/fence-aliases/kernel/modules/chat/chat.token.ts`, chatToken);
+  await writeFile(`${parent}/fence-aliases/app/server/session.server.ts`, sessionAccess);
 }
 
 /**

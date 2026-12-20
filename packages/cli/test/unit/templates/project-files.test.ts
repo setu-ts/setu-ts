@@ -1,7 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
 import { parseEnvRead } from '../../fixtures/env-read-shape.ts';
 import {
   BROKER_COMPOSE_FILE,
+  WORKERS_COMPATIBILITY_DATE,
+  WRANGLER_PIN,
   exposureParagraph,
   projectFiles,
   resolveHost,
@@ -13,9 +17,21 @@ import { MINIMAL_HOST } from '../../../src/templates/minimal.ts';
 import { VERSION } from '../../../src/version.ts';
 import { withQueueArgs } from '../../../src/templates/broker.ts';
 import { getBroker } from '../../../src/workspace/transport.ts';
+import { rpcSpec } from '../../../src/workspace/rpc.ts';
+import { withDevtool } from '../../../src/devtool/planner.ts';
+import { withWorkspaceMember } from '../../../src/workspace/member-host.ts';
+import {
+  DISCOVERY_SPECIFIER,
+  SERVICE_PORT_EXPORT,
+} from '../../../src/workspace/discovery-module.ts';
 import { workspaceProfile } from '../../../src/workspace/runtime-profile.ts';
 import { withPluginOptionSeams } from '../../../src/templates/seam.ts';
 import { JOBS_SEAM } from '../../../src/seams/jobs.ts';
+import {
+  renderReleaseAgeBunInstall,
+  renderReleaseAgeNpmrc,
+} from '../../../src/templates/root-settings.ts';
+import { BUNFIG_FILE } from '../../../src/workspace/library.ts';
 
 it.each(['node', 'bun', 'deno'] as const)(
   'sets NODE_ENV only for the %s production start',
@@ -89,14 +105,18 @@ describe('functional hosts and generated test tasks', () => {
       const source = contentsOf(files, file);
       expect(source).toContain('TRUSTED_PROXIES');
       expect(source).toContain('0.0.0.0/0');
-      expect(source).toMatch(/single IPv6 addresses|IPv6 proxies as single addresses/);
+      expect(source).toMatch(/IPv4 or IPv6 addresses or CIDRs/);
       expect(source).toContain('forwarded');
       expect(source).toContain('400');
     }
     expect(contentsOf(files, 'README.md')).toContain('## Behind a TLS proxy');
-    // Audit L1: `::/0` is compared literally and trusts nothing, so no file may claim it trusts all.
+    // M147: an IPv6 CIDR now matches its range, so `::/0` trusts every IPv6
+    // client exactly as `0.0.0.0/0` trusts every IPv4 one, and the IPv4-mapped
+    // `::ffff:0:0/96` normalizes to `0.0.0.0/0`: every file warns about all
+    // three.
     for (const file of ['.env', '.env.example', 'README.md']) {
-      expect(contentsOf(files, file)).not.toContain('::/0');
+      expect(contentsOf(files, file)).toContain('::/0');
+      expect(contentsOf(files, file)).toContain('::ffff:0:0/96');
     }
   });
   for (const target of ['node', 'deno', 'bun', 'cloudflare-workers'] as const) {
@@ -142,18 +162,24 @@ describe('functional hosts and generated test tasks', () => {
             target === 'deno' ? 'npm:zod@^4.6.6' : '^4.6.6',
           );
         }
+        const env =
+          target === 'node'
+            ? '--env-file-if-exists=.env '
+            : target === 'deno' && files.some(({ path }) => path === '.env')
+              ? '--env-file=.env '
+              : '';
         const unit =
           target === 'deno'
-            ? "deno test -A --ignore='**/*.e2e.test.ts'"
+            ? `deno test -A ${env}--ignore='**/*.e2e.test.ts'`
             : target === 'bun'
               ? "bun test --path-ignore-patterns='**/*.e2e.test.ts'"
-              : "tsx --test --test-force-exit '**/!(*.e2e).test.ts'";
+              : `tsx ${env}--test --test-force-exit '**/!(*.e2e).test.ts'`;
         const e2e =
           target === 'deno'
-            ? "deno test -A '**/*.e2e.test.ts'"
+            ? `deno test -A ${env}'**/*.e2e.test.ts'`
             : target === 'bun'
               ? 'bun test .e2e.test'
-              : "tsx --test --test-force-exit '**/*.e2e.test.ts'";
+              : `tsx ${env}--test --test-force-exit '**/*.e2e.test.ts'`;
         const prefix =
           name !== 'full-stack'
             ? ''
@@ -229,6 +255,41 @@ describe('guidance and queue seam composition', () => {
   });
 });
 
+// A workspace member generated with --devtool wraps each plugin's options in a
+// spread; the queue call's wrapped form overflows the width the project formats
+// at, and the call is laid out by the one renderer the devtool splice uses, at
+// the list's own indentation — the way `deno fmt` breaks it (the e2e checks the
+// member against the real `deno fmt`). Every broker's member reads the same
+// shape, and a call whose wrapped form fits stays on one line, byte-identical
+// to the form the raw interpolation wrote.
+it("lays a devtool member's wrapped plugin calls out the way deno fmt breaks them", () => {
+  for (const broker of ['nats', 'redis', 'rabbitmq'] as const) {
+    const member = withDevtool(
+      withWorkspaceMember(
+        resolveHost(getTemplate('microservice')!, 'deno'),
+        getBroker(broker)!,
+        rpcSpec(undefined),
+        'billing',
+        workspaceProfile('deno'),
+      ),
+      9229,
+      'deno',
+      { symbol: SERVICE_PORT_EXPORT, from: DISCOVERY_SPECIFIER },
+    );
+    const config = contentsOf([...projectFiles('billing', 'deno', member)], 'setu.config.ts');
+    expect(config, broker).toContain(
+      '      QueuePlugin({\n' +
+        '        ...{ processors: [...QUEUE_PROCESSORS], ...queueOptions() },\n' +
+        '        ...sources.queue,\n' +
+        '      }),',
+    );
+    expect(config, broker).toContain('      MessagingPlugin(messagingOptions()),');
+    expect(config, broker).toContain(
+      '      HealthPlugin({ ...{ indicators: [...HEALTH_INDICATORS] }, ...sources.health }),',
+    );
+  }
+});
+
 /**
  * Reads one planned file's contents.
  *
@@ -280,7 +341,9 @@ describe('the entry port', () => {
   // reads PORT, defaulting to 3000 so a project with no `.env` is unchanged.
   it('reads PORT from the environment, defaulting to 3000', () => {
     const main = contentsOf([...projectFiles('svc', 'deno', host)], 'main.ts');
-    expect(main).toContain("await app.start({ port: Number(runtime.env.PORT || '3000') });");
+    expect(main).toContain(
+      "await app.start({ port: Number(runtime.env.PORT || '3000'), drainTimeoutMs: 10_000 });",
+    );
   });
 
   // The read goes through IRuntimeServices, never `Deno.env`/`process.env`:
@@ -309,7 +372,7 @@ describe('the entry port', () => {
       'main.ts',
     );
     expect(main).toContain(`import { SERVICE_PORT } from './src/discovery/services.ts';`);
-    expect(main).toContain('await app.start({ port: SERVICE_PORT });');
+    expect(main).toContain('await app.start({ port: SERVICE_PORT, drainTimeoutMs: 10_000 });');
     // A member binds the port the CLI allocated it, so it must NOT fall back to
     // the environment: the map and the binding have to stay one datum (M62).
     expect(main).not.toContain('runtime.env.PORT');
@@ -350,26 +413,34 @@ describe('the entry shutdown handler', () => {
     );
   }
 
-  // B1: the entry used to render THREE different bodies fixed at `setu new`
-  // time, so moving a project between runtimes meant rewriting the file by
-  // hand. All three socket targets now emit the same body, through capabilities
-  // that already existed.
-  it('emits portable entries with a banner only where the runtime needs it', () => {
+  it('omits the banner on Deno, where the runtime prints its own', () => {
     const deno = entryFor('deno');
     const node = entryFor('node');
     const bun = entryFor('bun');
 
     expect(node).toBe(bun);
+    expect(node).toContain('Listening on http://localhost:');
+    expect(deno).not.toContain('Listening on http://localhost:');
     expect(node.replace(/^.*console.log\(`Listening on.*\n/m, '')).toBe(deno);
   });
 
   for (const runtime of ['deno', 'node', 'bun'] as const) {
-    it(`catches both signals through IRuntimeServices.onSignal on ${runtime}`, () => {
+    it(`catches all three signals through IRuntimeServices.onSignal on ${runtime}`, () => {
       const main = entryFor(runtime);
-      expect(main).toContain(`for (const signal of ['SIGTERM', 'SIGINT'] as const) {`);
+      expect(main).toContain(`for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP'] as const) {`);
       expect(main).toContain('runtime.onSignal?.(signal, () => {');
-      expect(main).toContain('void app.stop()');
-      expect(main).toContain('runtime.exit(0)');
+      expect(main).toContain('const stopping = app.stop();');
+      // Present before the ordering claims below: a renamed factory call would
+      // otherwise make every indexOf -1 and pass them vacuously (L9).
+      expect(main).toContain('await createApp(');
+      expect(main.indexOf('await createApp(')).toBeLessThan(main.indexOf('runtime.onSignal'));
+      expect(main.indexOf('runtime.onSignal')).toBeLessThan(main.indexOf('const logger ='));
+      expect(main.indexOf('runtime.onSignal')).toBeLessThan(main.indexOf('await app.start'));
+      expect(main).toContain("import { StartCancelledError } from '@setu-ts/kernel';");
+      expect(main).toContain(
+        "if (error instanceof StartCancelledError) {\n    console.info('Startup cancelled by a stop signal.');\n    return;\n  }",
+      );
+      expect(main).toMatch(/await startup;\s+runtime\.exit\(0\);/);
       // A rejecting onShutdown hook makes stop() reject; without the catch the
       // process reports an unhandled rejection instead of the reason.
       expect(main).toContain('Graceful shutdown failed');
@@ -596,7 +667,7 @@ describe('a template with a frontend build, on a Deno target', () => {
     expect(manifest.tasks['install']).toBeUndefined();
     // But it DOES get a `test` task: `setu generate module` emits a
     // `*.service.test.ts` into every host, and no template ran it (A3).
-    expect(manifest.tasks['test']).toBe("deno test -A --ignore='**/*.e2e.test.ts'");
+    expect(manifest.tasks['test']).toBe("deno test -A --env-file=.env --ignore='**/*.e2e.test.ts'");
     // Every Deno project links node_modules since 0.9, so the Node-hosted CLI
     // can import its config; that is the only one of the three it gains.
     expect(manifest.nodeModulesDir).toBe('auto');
@@ -633,15 +704,14 @@ describe('the Cloudflare Workers target', () => {
     expect(config).toContain('...(waitUntil ? { waitUntil } : {})');
   });
 
-  it('declares the waitUntil parameter underscore-prefixed for a host that consumes none (M113d §3.8)', () => {
-    // The entry always passes the platform sink positionally, so the parameter
-    // is declared on every Workers project — but underscore-prefixed where
-    // nothing reads it, so the generated project passes its own lint.
+  it('threads waitUntil through the REST runtime as well as the Workers entry', () => {
     const config = contentsOf(filesOf(rest), 'setu.config.ts');
     const entry = contentsOf(filesOf(rest), 'src/index.ts');
 
-    expect(config).toContain('_waitUntil?: (promise: Promise<unknown>) => void');
-    expect(config).not.toContain('...(_waitUntil');
+    expect(config).toContain('  waitUntil?: (promise: Promise<unknown>) => void');
+    expect(config).toContain(
+      'RuntimePlugin({ env, ...(waitUntil ? { waitUntil } : {}), maxBodyBytes: 1_048_576 })',
+    );
     expect(entry).toContain("import { waitUntil } from 'cloudflare:workers';");
     expect(entry).toContain('createApp(env, waitUntil)');
   });
@@ -701,14 +771,33 @@ describe('the Cloudflare Workers target', () => {
       devDependencies: Record<string, string>;
     };
 
-    // Measured: wrangler 4.148.0 declares peerOptional
-    // `@cloudflare/workers-types@^5.20261006.1`, and the `^4.0.0` wrangler range
+    // Measured: wrangler 4.153.0 declares peerOptional
+    // `@cloudflare/workers-types@^5.20261023.1` (4.148.0 declared
+    // `^5.20261006.1`), and the `^4.0.0` wrangler range
     // beside a `^4.x` types pin made `npm install` fail with ERESOLVE on every
     // new Workers project. A floating `^4` is refused because wrangler moved
     // that peer's MAJOR inside its own 4.x line; the guarded npm install in
     // `workers-install-e2e.test.ts` is what proves the set resolves.
-    expect(pkg.devDependencies['wrangler']).toBe('~4.148.0');
-    expect(pkg.devDependencies['@cloudflare/workers-types']).toBe('^5.20261006.1');
+    const resolve = createRequire(
+      new URL('../../../../cloudflare-plugin/package.json', import.meta.url),
+    );
+    const wrangler = JSON.parse(readFileSync(resolve.resolve('wrangler/package.json'), 'utf8')) as {
+      version: string;
+      dependencies: { workerd: string };
+    };
+    const match = /^1\.(\d{4})(\d{2})(\d{2})\.\d+$/.exec(wrangler.dependencies.workerd);
+    expect(match).not.toBeNull();
+    expect(WORKERS_COMPATIBILITY_DATE).toBe(match?.slice(1).join('-'));
+    expect(WRANGLER_PIN).toBe(`~${wrangler.version}`);
+    expect(pkg.devDependencies['wrangler']).toBe(WRANGLER_PIN);
+    const example = readFileSync(
+      new URL('../../../../../apps/cloudflare/wrangler.toml', import.meta.url),
+      'utf8',
+    );
+    expect(example).toContain(`compatibility_date = "${WORKERS_COMPATIBILITY_DATE}"`);
+    expect(example).toContain('compatibility_flags = ["nodejs_compat", "enable_request_signal"]');
+    expect(example).toContain('max_batch_size = 10');
+    expect(pkg.devDependencies['@cloudflare/workers-types']).toBe('^5.20261023.1');
   });
 
   it('emits a tsconfig the generated check script can pass (X9-4)', () => {
@@ -813,7 +902,7 @@ describe('the Cloudflare Workers target', () => {
     const entry = contentsOf([...projectFiles('edge', 'cloudflare-workers', host)], 'src/index.ts');
 
     expect(entry).toContain(`await ${route.symbol}(app)(payload);`);
-    expect(entry).not.toContain(`case '${route.queueName}':`);
+    expect(entry).not.toContain('switch (payload.queue)');
   });
 
   it('leaves the tsconfig of every other npm target unchanged', () => {
@@ -846,7 +935,7 @@ describe('the Cloudflare Workers target', () => {
     }
     // The two facts a reader cannot infer from the stanza alone.
     expect(toml).toContain('max_batch_timeout = 0');
-    expect(toml).toContain('EXPORTED from your own src/index.ts');
+    expect(toml).toContain('Export the class from the Worker that owns it.');
   });
 });
 
@@ -909,6 +998,7 @@ describe('the routes a generated README lists', () => {
     expect(pathsOf('full-stack')).toEqual([
       '/',
       '/products',
+      '/logout',
       '/login',
       '/api/products',
       ...PLUGIN_PATHS,
@@ -1010,6 +1100,21 @@ describe('M140b runtime output', () => {
       expect(readme.includes('Cloudflare does not probe a Worker')).toBe(name !== 'minimal');
       expect(readme.includes('only the isolate that answers')).toBe(name !== 'minimal');
       const wrangler = contentsOf(files, 'wrangler.toml');
+      expect(wrangler).toContain(`compatibility_date = "${WORKERS_COMPATIBILITY_DATE}"`);
+      expect(wrangler).toContain(
+        'compatibility_flags = ["nodejs_compat", "enable_request_signal"]',
+      );
+      expect(wrangler).toContain(
+        '# [[services]]\n# binding = "BILLING"\n# service = "billing-worker"',
+      );
+      expect(wrangler).toContain('# script_name = "<worker-that-owns-the-class>"');
+      expect(wrangler).toContain('# max_batch_size = 10');
+      expect(wrangler).toContain('app.services.get<ILogger>(CAPABILITIES.LOGGER)');
+      expect(wrangler).toContain('new WorkersCron({ logger })');
+      expect(wrangler).toContain('type ILogger from @setu-ts/common');
+      expect(contentsOf(files, 'test/support/server.ts')).toContain(
+        'List any bound Worker in `createTestHarness({ workers })`.',
+      );
       expect(wrangler.includes('CONSUMER — drives the `queue` export')).toBe(
         name === 'microservice',
       );
@@ -1024,7 +1129,7 @@ describe('M140b runtime output', () => {
       expect(wrangler).toContain('name = "REALTIME"');
       expect(wrangler).toContain("durableObject: { binding: 'REALTIME', topic: '…' }");
       if (name === 'microservice') {
-        for (const queue of ['messages', 'jobs'])
+        for (const queue of ['worker-messages', 'worker-jobs', 'worker-jobs-dlq'])
           expect(readme).toContain(`npx wrangler queues create ${queue}`);
       }
       if (name === 'full-stack') {
@@ -1101,4 +1206,51 @@ describe('exposureParagraph', () => {
         'reach it.',
     );
   });
+});
+
+describe('the dependency-age cooldown files a scaffold emits', () => {
+  // A workspace member is the call that passes a port (`generate app`), and it
+  // inherits the cooldown from its workspace root instead of carrying its own
+  // file: npm and Bun both read the root file when installing from a member.
+  const memberPort = { symbol: 'SERVICE_PORT', from: './src/discovery/services.ts' };
+
+  it.each(['node', 'cloudflare-workers'] as const)(
+    'emits an .npmrc with the cooldown on a standalone %s project',
+    (runtime) => {
+      const files = projectFiles('shop', runtime, resolveHost(getTemplate('rest')!, runtime));
+      expect(contentsOf(files, '.npmrc')).toBe(renderReleaseAgeNpmrc());
+      expect(files.find((file) => file.path === 'bunfig.toml')).toBeUndefined();
+    },
+  );
+
+  it('emits a bunfig.toml with the cooldown inside on a standalone Bun project', () => {
+    const files = projectFiles('shop', 'bun', resolveHost(getTemplate('rest')!, 'bun'));
+    expect(contentsOf(files, BUNFIG_FILE)).toBe(`[install]\n${renderReleaseAgeBunInstall()}`);
+    expect(files.find((file) => file.path === '.npmrc')).toBeUndefined();
+  });
+
+  it('emits neither cooldown file on a standalone Deno project, rest or full-stack', () => {
+    // Deno's own `minimumDependencyAge` already covers a Deno project, including
+    // the full-stack template's `package.json` — a second file would state the
+    // same policy twice.
+    for (const template of ['rest', 'full-stack'] as const) {
+      const files = projectFiles('shop', 'deno', resolveHost(getTemplate(template)!, 'deno'));
+      expect(files.find((file) => file.path === '.npmrc')).toBeUndefined();
+      expect(files.find((file) => file.path === 'bunfig.toml')).toBeUndefined();
+    }
+  });
+
+  it.each(['node', 'bun', 'cloudflare-workers'] as const)(
+    'emits neither cooldown file for a workspace member on %s',
+    (runtime) => {
+      const files = projectFiles(
+        'shop',
+        runtime,
+        resolveHost(getTemplate('rest')!, runtime),
+        memberPort,
+      );
+      expect(files.find((file) => file.path === '.npmrc')).toBeUndefined();
+      expect(files.find((file) => file.path === 'bunfig.toml')).toBeUndefined();
+    },
+  );
 });

@@ -4,6 +4,9 @@
  * @module
  */
 import { expect } from 'vitest';
+import ts from 'typescript';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import type { GeneratedFile, SchematicOptions } from '../../../src/schematics/registry.ts';
 import { getSchematic } from '../../../src/schematics/registry.ts';
@@ -139,4 +142,62 @@ export function assertSeamContract(
   // Byte-identical across reordered input: the barrel sorts before rendering.
   const reversed = factory(names, options(plugins, [], artifacts([...existing].reverse())));
   expect(barrelOf(reversed, schematic).contents).toBe(barrelOf(files, schematic).contents);
+}
+
+/** The repository root, from this file rather than the working directory. */
+const ROOT = fileURLToPath(new URL('../../../../../', import.meta.url));
+
+/**
+ * Type-checks virtual generated files under the repo's `strict` and
+ * `exactOptionalPropertyTypes` settings, resolving framework packages and
+ * node_modules the way the project does. Returns the flattened diagnostics.
+ *
+ * @param virtual - Absolute virtual path → generated source
+ * @returns The pre-emit diagnostic messages, each prefixed with its file's path when it has one (empty when the files compile)
+ */
+export function typeCheckVirtual(virtual: ReadonlyMap<string, string>): readonly string[] {
+  const configured = ts.readConfigFile(resolve(ROOT, 'tsconfig.check.json'), ts.sys.readFile);
+  const parsed = ts.parseJsonConfigFileContent(configured.config, ts.sys, ROOT);
+  const compilerOptions: ts.CompilerOptions = {
+    ...parsed.options,
+    composite: false,
+    isolatedDeclarations: false,
+    declaration: false,
+    declarationMap: false,
+    noEmit: true,
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
+    paths: {
+      ...Object.fromEntries(
+        Object.entries(parsed.options.paths ?? {}).map(([key, paths]) => [
+          key,
+          paths.map((path) => resolve(ROOT, path)),
+        ]),
+      ),
+      '*': [resolve(ROOT, 'node_modules/*')],
+    },
+    typeRoots: [
+      resolve(ROOT, 'node_modules/@types'),
+      resolve(ROOT, 'packages/runtime/node_modules/@types'),
+    ],
+    types: ['node', 'deno'],
+  };
+  const host = ts.createCompilerHost(compilerOptions);
+  const readFile = host.readFile.bind(host);
+  const fileExists = host.fileExists.bind(host);
+  host.readFile = (path) => virtual.get(path) ?? readFile(path);
+  host.fileExists = (path) => virtual.has(path) || fileExists(path);
+  host.directoryExists = (path) =>
+    path === '/app' || path.startsWith('/app/') || ts.sys.directoryExists(path);
+  host.getSourceFile = (path, languageVersion) => {
+    const source = host.readFile(path);
+    return source === undefined
+      ? undefined
+      : ts.createSourceFile(path, source, languageVersion, true);
+  };
+  const program = ts.createProgram([...virtual.keys()], compilerOptions, host);
+  return ts.getPreEmitDiagnostics(program).map((diagnostic) => {
+    const message = ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n');
+    return diagnostic.file === undefined ? message : `${diagnostic.file.fileName}: ${message}`;
+  });
 }

@@ -12,6 +12,7 @@ import {
   NodeHttpServerHandle,
 } from '../../src/adapters/node/node-http-adapter.ts';
 import { UPGRADE_INTENT } from '@setu-ts/common';
+import type { ServerHandle } from '@setu-ts/common';
 import { describe, expect, it, vi } from 'vitest';
 import { createTestContext } from '@setu-ts/testing';
 
@@ -292,8 +293,9 @@ describe('node-http-adapter | close', () => {
 
     // Override the server to track close
     (handle as NodeHttpServerHandle).server = {
-      close() {
+      close(callback?: (error?: Error) => void) {
         closeCalled = true;
+        callback?.();
       },
     } as unknown as NodeServer;
 
@@ -324,7 +326,7 @@ describe('node-http-adapter | close', () => {
 // ---------------------------------------------------------------------------
 
 describe('node-http-adapter | close with invalid handle', () => {
-  it('throws when handle is not a NodeHttpServerHandle', () => {
+  it('rejects when handle is not a NodeHttpServerHandle', async () => {
     const { host } = createFakeHost();
     const adapter = new NodeHttpAdapter(host);
 
@@ -335,7 +337,9 @@ describe('node-http-adapter | close with invalid handle', () => {
       } as any;
     });
 
-    expect(() => adapter.close({} as any)).toThrow('Invalid server handle for NodeHttpAdapter');
+    await expect(adapter.close({} as ServerHandle)).rejects.toThrow(
+      'Invalid server handle for NodeHttpAdapter',
+    );
   });
 });
 
@@ -466,3 +470,66 @@ for (const fails of [false, true]) {
     }
   });
 }
+
+// ---------------------------------------------------------------------------
+// Close bound
+// ---------------------------------------------------------------------------
+
+describe('NodeHttpAdapter.close bound', () => {
+  it('reports the warning when the server never closes', async () => {
+    const records: Array<Readonly<Record<string, unknown>>> = [];
+    const { host } = createFakeHost();
+
+    const adapter = new NodeHttpAdapter(host, undefined, {
+      reportError: (record) => records.push(record),
+    });
+    adapter.setHandler(() => createTestContext().response);
+
+    const handle = await adapter.listen(8080);
+    (handle as NodeHttpServerHandle).server = {
+      close: () => {
+        // Never calls the callback, so the bounded waits must fire the warning.
+      },
+    } as unknown as NodeServer;
+
+    vi.useFakeTimers();
+    try {
+      const done = adapter.close(handle);
+      await vi.advanceTimersByTimeAsync(2100);
+      await done;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(records).toEqual([
+      { level: 'warn', msg: 'Node server close exceeded its 2000 ms bound' },
+    ]);
+  });
+
+  it('a throwing reporter does not make close reject', async () => {
+    const { host } = createFakeHost();
+
+    const adapter = new NodeHttpAdapter(host, undefined, {
+      reportError: () => {
+        throw new Error('sink down');
+      },
+    });
+    adapter.setHandler(() => createTestContext().response);
+
+    const handle = await adapter.listen(8080);
+    (handle as NodeHttpServerHandle).server = {
+      close: () => {
+        // Never calls the callback, so the bounded waits fire the warning.
+      },
+    } as unknown as NodeServer;
+
+    vi.useFakeTimers();
+    try {
+      const done = adapter.close(handle);
+      await vi.advanceTimersByTimeAsync(2100);
+      await expect(done).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

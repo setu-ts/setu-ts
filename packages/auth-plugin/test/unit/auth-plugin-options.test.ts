@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { AuthPlugin } from '../../src/plugin/auth-plugin.ts';
 import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import type {
   IAuthorizationDiagnosticsSource,
   IAuthService,
@@ -18,6 +19,7 @@ import type {
   MiddlewareOptions,
   SessionView,
 } from '@setu-ts/common';
+import type { AuthPluginOptions } from '../../src/interfaces/index.ts';
 import { AuthPluginConfigurationError } from '../../src/errors.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 import manifest from '../../deno.json' with { type: 'json' };
@@ -69,6 +71,9 @@ function createFakeContext(): {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     },
     environment: {
@@ -105,7 +110,6 @@ function createFakeContext(): {
       onShutdown: () => {},
     },
     runtime,
-    options: {},
     app: null as unknown as IPluginContext['app'],
   };
 
@@ -113,6 +117,49 @@ function createFakeContext(): {
 }
 
 describe('AuthPlugin', () => {
+  // V13-316: the capabilities the JSDoc, README and PUBLIC_API list, as data.
+  const PROVIDES: ReadonlyArray<readonly [string, AuthPluginOptions, readonly string[]]> = [
+    [
+      'jwt',
+      { jwt: { secret: 'x'.repeat(40) } },
+      [
+        CAPABILITIES.JWT,
+        CAPABILITIES.AUTH,
+        CAPABILITIES.AUTHORIZATION_DIAGNOSTICS,
+        CAPABILITIES.AUTHORIZATION_POLICIES,
+      ],
+    ],
+    [
+      'jwt + rbac',
+      { jwt: { secret: 'x'.repeat(40) }, rbac: { roles: {} } },
+      [
+        CAPABILITIES.JWT,
+        CAPABILITIES.AUTH,
+        CAPABILITIES.AUTHORIZATION_DIAGNOSTICS,
+        CAPABILITIES.AUTHORIZATION,
+        CAPABILITIES.AUTHORIZATION_POLICIES,
+      ],
+    ],
+    [
+      'jwt + rbac + signIn',
+      { jwt: { secret: 'x'.repeat(40) }, rbac: { roles: {} }, signIn: { providers: [] } },
+      [
+        CAPABILITIES.JWT,
+        CAPABILITIES.AUTH,
+        CAPABILITIES.AUTHORIZATION_DIAGNOSTICS,
+        CAPABILITIES.AUTHORIZATION,
+        CAPABILITIES.AUTHORIZATION_POLICIES,
+        CAPABILITIES.AUTH_SESSION,
+        CAPABILITIES.AUTH_EVENTS,
+      ],
+    ],
+  ];
+  for (const [name, options, expected] of PROVIDES) {
+    it(`provides exactly the documented capabilities (${name})`, () => {
+      expect([...AuthPlugin(options).provides!].sort()).toEqual([...expected].sort());
+    });
+  }
+
   it('supports API-key authentication without JWT', async () => {
     const plugin = AuthPlugin({ apiKey: { validate: () => Promise.resolve(null) } });
     const { ctx, registered } = createFakeContext();
@@ -141,32 +188,41 @@ describe('AuthPlugin', () => {
     expect(() => plugin.register!(ctx)).toThrow(AuthPluginConfigurationError);
   });
 
-  it('registers global authentication middleware at priority 300 by default', async () => {
-    const plugin = AuthPlugin({ apiKey: { validate: () => Promise.resolve(null) } });
+  it('registers the challenge writer and the global authentication middleware at priority 300 by default', async () => {
+    const plugin = AuthPlugin({ jwt: { secret: 'x'.repeat(40) } });
     const { ctx, middlewareAdded } = createFakeContext();
 
     await plugin.register!(ctx);
 
-    expect(middlewareAdded).toHaveLength(1);
-    expect(middlewareAdded[0]?.options).toEqual({ name: 'auth', priority: 300 });
+    // M143l §3.5: a bearer-capable registration (jwt here) registers the
+    // challenge writer before the global authentication middleware, both at
+    // priority 300 by default.
+    expect(middlewareAdded).toHaveLength(2);
+    expect(middlewareAdded[0]?.options).toEqual({ name: 'bearer-challenge', priority: 300 });
+    expect(middlewareAdded[1]?.options).toEqual({ name: 'auth', priority: 300 });
   });
 
   it('moves or disables global authentication middleware when configured', async () => {
     const moved = AuthPlugin({
-      apiKey: { validate: () => Promise.resolve(null) },
+      jwt: { secret: 'x'.repeat(40) },
       middleware: { priority: 425 },
     });
     const movedContext = createFakeContext();
     await moved.register!(movedContext.ctx);
-    expect(movedContext.middlewareAdded[0]?.options?.priority).toBe(425);
+    expect(movedContext.middlewareAdded).toHaveLength(2);
+    expect(movedContext.middlewareAdded[0]?.options?.name).toBe('bearer-challenge');
+    expect(movedContext.middlewareAdded[1]?.options?.priority).toBe(425);
 
     const disabled = AuthPlugin({
-      apiKey: { validate: () => Promise.resolve(null) },
+      jwt: { secret: 'x'.repeat(40) },
       middleware: false,
     });
     const disabledContext = createFakeContext();
     await disabled.register!(disabledContext.ctx);
-    expect(disabledContext.middlewareAdded).toHaveLength(0);
+    // Only the challenge writer remains: it reads the request and the response,
+    // so a per-route authentication still needs it.
+    expect(disabledContext.middlewareAdded).toHaveLength(1);
+    expect(disabledContext.middlewareAdded[0]?.options?.name).toBe('bearer-challenge');
   });
 
   it('refuses non-integer middleware priorities at construction', () => {

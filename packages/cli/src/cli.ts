@@ -6,9 +6,9 @@
 
 import type { IFileSystem } from '@setu-ts/common';
 import { DuplicateArtifactNameError } from './utils/artifact-scanner.ts';
-import { parseArgs } from './args.ts';
+import { parseArgs, stringFlag, type ParsedArgs } from './args.ts';
 import { escapeName, escapeTerminalControls, hasControlCharacter } from './utils/names.ts';
-import { builtInFlagRefusal, builtInPositionalRefusal } from './flags.ts';
+import { BUILT_IN_COMMANDS, builtInFlagRefusal, builtInPositionalRefusal } from './flags.ts';
 import {
   APP_VERB,
   CONFIG_MODULE,
@@ -19,10 +19,12 @@ import {
   PROGRAM_NAME,
   TARGET_RUNTIMES,
   VERSION,
+  VALUE_FLAGS,
 } from './constants.ts';
 import { runBuildCommand } from './commands/build.ts';
 import { runCheckCommand } from './commands/check.ts';
 import { runClientCommand } from './commands/client.ts';
+import { runCredentialsCommand } from './commands/credentials.ts';
 import { runSyncCommand } from './commands/sync.ts';
 import { runGenerateCommand } from './commands/generate.ts';
 import { runAddCommand } from './commands/add.ts';
@@ -38,12 +40,17 @@ import type { ModuleLoader } from './schematics/custom.ts';
 import type { AppLoader } from './app-loader.ts';
 import type { PortProbe } from './workspace/port-probe.ts';
 import type { CommandRunner } from './utils/run-command.ts';
+import { WorkspaceManifestReadError } from './workspace/manifest.ts';
+import { resolveDir } from './utils/file-writer.ts';
+import { projectDirectoryRefusal } from './utils/project-detector.ts';
+import { memberPath } from './utils/member-path.ts';
+import type { AncestorManifestWarning } from './utils/symlinked-member.ts';
 import {
   dispatchPluginCommand,
   type PluginCommandDependencies,
   runCommandsListing,
 } from './commands/plugin-commands.ts';
-import { InterruptedError } from './utils/interruption.ts';
+import { InterruptedError, withInterruptClaim } from './utils/interruption.ts';
 
 /**
  * Everything the CLI reaches the outside world through.
@@ -55,11 +62,23 @@ import { InterruptedError } from './utils/interruption.ts';
  */
 export interface CliDependencies {
   /**
+   * Whether a process is still running, read only to choose between the two
+   * refusal messages for a held `.setu-ts/write.lock`; unset, its owner is
+   * treated as running. The pid recorded for this run's own lock is
+   * `fs.invokingPid` when the filesystem supplies one.
+   * @since 0.14.0
+   */
+  readonly isProcessAlive?: (pid: number) => boolean;
+  /**
    * Creates secrets written only to ignored local configuration.
    * @since 0.13.0
    */
   readonly secret?: () => string;
-  /** The filesystem all reads and writes go through. */
+  /**
+   * The filesystem all reads and writes go through. `setu credentials init` also needs
+   * `createNewFile` (an exclusive create, which the `setu` command's own file system has) and
+   * refuses without it.
+   */
   readonly fs: IFileSystem;
   /** The working directory commands resolve relative paths against (absolute). */
   readonly cwd: string;
@@ -97,13 +116,75 @@ export interface CliDependencies {
    * OPTIONAL by construction: when absent — as in every gate, which reaches the
    * CLI through an in-process `runCli` — no prompt is ever attempted and each
    * absent flag takes its documented default. `src/main.ts` supplies the
-   * terminal implementation only when stdin is a terminal.
+   * terminal implementation only when stdin is a terminal and `CI` is unset,
+   * empty, or `0`/`false` in any letter case.
    */
   readonly ask?: Prompter;
   /** Cooperative interruption signal supplied by the process boundary. */
   readonly interrupt?: AbortSignal;
   /** Downloads version-tagged example files; defaults to globalThis.fetch. */
   readonly fetch?: typeof globalThis.fetch;
+}
+
+/**
+ * The dispatcher's own name for the one route no built-in command covers: any
+ * other first positional is a command the application's plugins registered.
+ *
+ * @internal Beside the dispatch, for the claim table's coverage test; not part
+ * of the package's public surface.
+ */
+export const PLUGIN_COMMAND_ROUTE = 'plugin';
+
+/**
+ * Whether each command the dispatcher routes holds the run's interrupt for its
+ * WHOLE run, from start to return.
+ *
+ * A command that reads the interrupt — directly, or through `writeFiles`, the
+ * file transaction, the prompts or the plugin handler wait — rolls back and
+ * reports its interrupted status when a signal aborts it, so the dispatcher
+ * keeps the signal on the cooperative path for the entire run. A command whose
+ * code never reads the interrupt has nothing to roll back: it takes no claim,
+ * so the process boundary ends the process at once with 128 + the signal
+ * number instead of letting it run to completion after `kill`.
+ *
+ * The set is decided from the code: `build` never reads `interrupt`, `check`
+ * declares the dependency but never reads it, and `help` only prints. Every
+ * other built-in passes the signal into its work, and a plugin command's
+ * handler is awaited through `awaitInterruptibly`, so all claim.
+ *
+ * @internal Beside the dispatch; not exported from the package barrel.
+ */
+export const COMMAND_INTERRUPT_CLAIMS: Readonly<Record<string, boolean>> = {
+  new: true,
+  n: true,
+  generate: true,
+  g: true,
+  add: true,
+  build: false,
+  check: false,
+  client: true,
+  credentials: true,
+  sync: true,
+  agents: true,
+  devtool: true,
+  adopt: true,
+  workspace: true,
+  commands: true,
+  help: false,
+  [PLUGIN_COMMAND_ROUTE]: true,
+};
+
+/**
+ * Whether `command` holds the interrupt for its whole run.
+ *
+ * @param command - The dispatched command name
+ * @returns Whether the dispatcher claims the interrupt around it
+ */
+function claimsInterrupt(command: string): boolean {
+  const entry = Object.hasOwn(COMMAND_INTERRUPT_CLAIMS, command)
+    ? COMMAND_INTERRUPT_CLAIMS[command]
+    : COMMAND_INTERRUPT_CLAIMS[PLUGIN_COMMAND_ROUTE];
+  return entry === true;
 }
 
 /**
@@ -128,7 +209,8 @@ function printHelp(log: (message: string) => void): void {
   log(`  build                          Bundle a Node service for production`);
   log(`  check                          Check CLI-owned wiring (read-only)`);
   log(`  client                         Generate or check the typed API client`);
-  log(`  sync                           Rewrite CLI-managed barrels`);
+  log(`  credentials init               Create an encrypted credentials file and its key`);
+  log(`  sync                           Regenerate CLI-managed project and workspace files`);
   log(`  agents                         Write or check this project's AGENTS.md brief`);
   log(`  adopt                          Convert this project into a workspace`);
   log(`  devtool enable [member]        Enable the local diagnostics connector`);
@@ -146,7 +228,7 @@ function printHelp(log: (message: string) => void): void {
   log('  --dir <path>        Operate on this directory instead of the CWD');
   log(`  --config <path>     Load the app from this module instead of ./${CONFIG_MODULE}`);
   log(`  --runtime <target>  ${TARGET_RUNTIMES.join(' | ')} (new; default node)`);
-  log('  --yes, -y           Take every `new` default and ask nothing');
+  log('  --yes, -y           Take every `new` and `add` default and ask nothing');
   log('');
   log('Schematics:');
   log(
@@ -223,6 +305,25 @@ export async function runCli(argv: readonly string[], rawDeps: CliDependencies):
     return EXIT_USAGE;
   }
 
+  if (Object.hasOwn(args.flags, 'env-file')) {
+    deps.error(
+      "--env-file is Node's own option and never reaches setu under Node; use --dotenv <path>.",
+    );
+    return EXIT_USAGE;
+  }
+  if (BUILT_IN_COMMANDS.has(command)) {
+    const missing = Object.entries(args.flags).find(
+      ([flag, value]) => VALUE_FLAGS.has(flag) && value === true,
+    );
+    if (missing !== undefined) {
+      const flag = escapeName(missing[0]);
+      deps.error(
+        `Option --${flag} needs a value (write --${flag}=<value> when the value begins with "-").`,
+      );
+      return EXIT_USAGE;
+    }
+  }
+
   const flagRefusal = builtInFlagRefusal(command, args.positionals[1], args.flags, deps.error);
   if (flagRefusal !== undefined) return flagRefusal;
 
@@ -244,108 +345,35 @@ export async function runCli(argv: readonly string[], rawDeps: CliDependencies):
     return EXIT_OK;
   }
 
+  const warnedManifests = new Set<string>();
+  const warnAboutAncestorManifest: AncestorManifestWarning = (path, message) => {
+    const key = memberPath(path);
+    if (warnedManifests.has(key)) return;
+    warnedManifests.add(key);
+    deps.error(message);
+  };
   const rest = {
     positionals: args.positionals.slice(1),
     flags: args.flags,
   };
 
   try {
-    switch (command) {
-      case 'new':
-      case 'n':
-        return await runNewCommand(rest, {
-          secret: deps.secret ?? generateSecret,
-          fs: deps.fs,
-          cwd: deps.cwd,
-          log: deps.log,
-          error: deps.error,
-          ...(deps.portAvailable === undefined ? {} : { portAvailable: deps.portAvailable }),
-          ...(deps.ask === undefined ? {} : { ask: deps.ask }),
-          ...(deps.interrupt === undefined ? {} : { interrupt: deps.interrupt }),
-          ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
-        });
-
-      case 'generate':
-      case 'g':
-        return await runGenerateCommand(rest, {
-          ...(deps.secret === undefined ? {} : { secret: deps.secret }),
-          fs: deps.fs,
-          ...(deps.runCommand === undefined ? {} : { runCommand: deps.runCommand }),
-          cwd: deps.cwd,
-          now: deps.now,
-          log: deps.log,
-          error: deps.error,
-          ...(deps.interrupt === undefined ? {} : { interrupt: deps.interrupt }),
-          ...(deps.load === undefined ? {} : { load: deps.load }),
-          ...(deps.portAvailable === undefined ? {} : { portAvailable: deps.portAvailable }),
-        });
-
-      case 'add':
-        return await runAddCommand(rest, deps);
-
-      case 'build':
-        return await runBuildCommand(rest, deps);
-
-      case 'check':
-        return await runCheckCommand(rest, deps);
-
-      case 'client':
-        return await runClientCommand(rest, deps);
-
-      case 'sync':
-        return await runSyncCommand(rest, deps);
-
-      case 'agents':
-        return await runAgentsCommand(rest, deps);
-
-      case 'devtool':
-        return await runDevtoolCommand(rest, {
-          fs: deps.fs,
-          cwd: deps.cwd,
-          log: deps.log,
-          error: deps.error,
-          ...(deps.portAvailable === undefined ? {} : { portAvailable: deps.portAvailable }),
-          ...(deps.interrupt === undefined ? {} : { interrupt: deps.interrupt }),
-        });
-
-      case 'adopt':
-        return await runAdoptCommand(rest, {
-          fs: deps.fs,
-          cwd: deps.cwd,
-          log: deps.log,
-          error: deps.error,
-          ...(deps.portAvailable === undefined ? {} : { portAvailable: deps.portAvailable }),
-          ...(deps.interrupt === undefined ? {} : { interrupt: deps.interrupt }),
-        });
-
-      case 'workspace':
-        return await runWorkspaceCommand(rest, {
-          fs: deps.fs,
-          cwd: deps.cwd,
-          log: deps.log,
-          error: deps.error,
-          ...(deps.portAvailable === undefined ? {} : { portAvailable: deps.portAvailable }),
-          ...(deps.interrupt === undefined ? {} : { interrupt: deps.interrupt }),
-          ...(deps.runCommand === undefined ? {} : { runCommand: deps.runCommand }),
-          now: deps.now,
-        });
-
-      case 'commands':
-        return await runCommandsListing(rest, pluginCommandDeps(deps));
-
-      case 'help':
-        printHelp(deps.log);
-        return EXIT_OK;
-
-      default:
-        // Not a built-in: the only remaining possibility is a command one of the
-        // application's plugins registered. Built-ins are matched first and
-        // always win, so a plugin can never shadow `new` or `generate`, and the
-        // common path never boots the user's application.
-        return await dispatchPluginCommand(command, rest, pluginCommandDeps(deps));
-    }
+    // The claim is taken HERE, for the whole run: every command that reads the
+    // interrupt rolls back and reports 130/143/129 from inside it. A second
+    // signal ends the run at once with the first signal's status, except while
+    // files are being written or restored (the journaled phases hold the
+    // write-phase claim), where it does nothing so the rollback completes — and
+    // a repeat of the same signal within 100 ms counts as one delivery. A
+    // command that never reads the interrupt takes no claim; the process
+    // boundary ends the process at once for those.
+    const run = (): Promise<number> =>
+      dispatchCommand(command, rest, { ...deps, warnAboutAncestorManifest });
+    return claimsInterrupt(command) ? await withInterruptClaim(deps.interrupt, run) : await run();
   } catch (cause) {
-    if (cause instanceof DuplicateArtifactNameError) {
+    if (
+      cause instanceof DuplicateArtifactNameError ||
+      cause instanceof WorkspaceManifestReadError
+    ) {
       deps.error(cause.message);
       return EXIT_ERROR;
     }
@@ -354,6 +382,145 @@ export async function runCli(argv: readonly string[], rawDeps: CliDependencies):
       return EXIT_INTERRUPTED;
     }
     throw cause;
+  }
+}
+
+/**
+ * Routes one parsed command to the runner that implements it.
+ *
+ * @param command - The first positional: a built-in command name, or any other
+ * name, which is a command one of the application's plugins registered
+ * @param rest - The arguments after the command name
+ * @param deps - The dependency bundle
+ * @returns The command's exit code
+ */
+async function dispatchCommand(
+  command: string,
+  rest: ParsedArgs,
+  deps: CliDependencies & { readonly warnAboutAncestorManifest: AncestorManifestWarning },
+): Promise<number> {
+  // Directory validation touches the filesystem, so it runs inside the same
+  // interrupt claim as the command it precedes.
+  const dir = stringFlag(rest.flags, 'dir');
+  if (
+    dir !== undefined &&
+    rest.flags['help'] !== true &&
+    rest.flags['h'] !== true &&
+    BUILT_IN_COMMANDS.has(command)
+  ) {
+    const refusal = await projectDirectoryRefusal(deps.fs, resolveDir(deps.cwd, dir));
+    if (deps.interrupt?.aborted === true) {
+      deps.error('Interrupted; nothing was written.');
+      return EXIT_INTERRUPTED;
+    }
+    if (refusal !== undefined) {
+      deps.error(refusal);
+      return EXIT_ERROR;
+    }
+  }
+
+  switch (command) {
+    case 'new':
+    case 'n':
+      return await runNewCommand(rest, {
+        warnAboutAncestorManifest: deps.warnAboutAncestorManifest,
+        secret: deps.secret ?? generateSecret,
+        fs: deps.fs,
+        cwd: deps.cwd,
+        log: deps.log,
+        error: deps.error,
+        ...(deps.portAvailable === undefined ? {} : { portAvailable: deps.portAvailable }),
+        ...(deps.ask === undefined ? {} : { ask: deps.ask }),
+        ...(deps.interrupt === undefined ? {} : { interrupt: deps.interrupt }),
+        ...(deps.fetch === undefined ? {} : { fetch: deps.fetch }),
+      });
+
+    case 'generate':
+    case 'g':
+      return await runGenerateCommand(rest, {
+        warnAboutAncestorManifest: deps.warnAboutAncestorManifest,
+        ...(deps.isProcessAlive === undefined ? {} : { isProcessAlive: deps.isProcessAlive }),
+        ...(deps.secret === undefined ? {} : { secret: deps.secret }),
+        fs: deps.fs,
+        ...(deps.runCommand === undefined ? {} : { runCommand: deps.runCommand }),
+        cwd: deps.cwd,
+        ...(deps.logicalCwd === undefined ? {} : { logicalCwd: deps.logicalCwd }),
+        now: deps.now,
+        log: deps.log,
+        error: deps.error,
+        ...(deps.interrupt === undefined ? {} : { interrupt: deps.interrupt }),
+        ...(deps.load === undefined ? {} : { load: deps.load }),
+        ...(deps.portAvailable === undefined ? {} : { portAvailable: deps.portAvailable }),
+      });
+
+    case 'add':
+      return await runAddCommand(rest, deps);
+
+    case 'build':
+      return await runBuildCommand(rest, deps);
+
+    case 'check':
+      return await runCheckCommand(rest, deps);
+
+    case 'client':
+      return await runClientCommand(rest, deps);
+
+    case 'credentials':
+      return await runCredentialsCommand(rest, deps);
+
+    case 'sync':
+      return await runSyncCommand(rest, deps);
+
+    case 'agents':
+      return await runAgentsCommand(rest, deps);
+
+    case 'devtool':
+      return await runDevtoolCommand(rest, {
+        warnAboutAncestorManifest: deps.warnAboutAncestorManifest,
+        fs: deps.fs,
+        cwd: deps.cwd,
+        ...(deps.logicalCwd === undefined ? {} : { logicalCwd: deps.logicalCwd }),
+        log: deps.log,
+        error: deps.error,
+        ...(deps.portAvailable === undefined ? {} : { portAvailable: deps.portAvailable }),
+        ...(deps.interrupt === undefined ? {} : { interrupt: deps.interrupt }),
+      });
+
+    case 'adopt':
+      return await runAdoptCommand(rest, {
+        fs: deps.fs,
+        cwd: deps.cwd,
+        log: deps.log,
+        error: deps.error,
+        ...(deps.portAvailable === undefined ? {} : { portAvailable: deps.portAvailable }),
+        ...(deps.interrupt === undefined ? {} : { interrupt: deps.interrupt }),
+      });
+
+    case 'workspace':
+      return await runWorkspaceCommand(rest, {
+        fs: deps.fs,
+        cwd: deps.cwd,
+        log: deps.log,
+        error: deps.error,
+        ...(deps.portAvailable === undefined ? {} : { portAvailable: deps.portAvailable }),
+        ...(deps.interrupt === undefined ? {} : { interrupt: deps.interrupt }),
+        ...(deps.runCommand === undefined ? {} : { runCommand: deps.runCommand }),
+        now: deps.now,
+      });
+
+    case 'commands':
+      return await runCommandsListing(rest, pluginCommandDeps(deps));
+
+    case 'help':
+      printHelp(deps.log);
+      return EXIT_OK;
+
+    default:
+      // Not a built-in: the only remaining possibility is a command one of the
+      // application's plugins registered. Built-ins are matched first and
+      // always win, so a plugin can never shadow `new` or `generate`, and the
+      // common path never boots the user's application.
+      return await dispatchPluginCommand(command, rest, pluginCommandDeps(deps));
   }
 }
 

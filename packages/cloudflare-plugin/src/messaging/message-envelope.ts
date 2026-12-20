@@ -19,6 +19,7 @@
  */
 
 import {
+  BAGGAGE_MAX_BYTES,
   DEDUPLICATION_ID_HEADER,
   isValidPublishId,
   MAX_PUBLISH_HEADERS,
@@ -51,6 +52,20 @@ export interface PublishEnvelope {
    * header channel, so they ride the envelope and are surfaced on delivery.
    */
   readonly headers?: Readonly<Record<string, string>>;
+  /**
+   * The producer span's W3C `traceparent`, written by the framework when a
+   * telemetry service is registered (V13-210). Framework-owned and never
+   * merged with `headers`, so the caller's reserved-name rule is unchanged.
+   * @since 0.14.0
+   */
+  readonly trace?: string;
+  /**
+   * The W3C `baggage` header value the producer's telemetry accepted against
+   * its allowlist, serialized by `common`'s codec. Framework-owned,
+   * like {@linkcode PublishEnvelope.trace}.
+   * @since 0.14.0
+   */
+  readonly baggage?: string;
 }
 
 /** An RPC request awaiting a correlated reply. */
@@ -69,6 +84,17 @@ export interface RequestEnvelope {
   readonly replyTo: string;
   /** The caller's request payload. */
   readonly payload: unknown;
+  /**
+   * The producer span's W3C `traceparent`, as on {@linkcode PublishEnvelope}.
+   * @since 0.14.0
+   */
+  readonly trace?: string;
+  /**
+   * The producer's serialized allowlisted `baggage`, as on
+   * {@linkcode PublishEnvelope}.
+   * @since 0.14.0
+   */
+  readonly baggage?: string;
 }
 
 /**
@@ -133,6 +159,8 @@ export function encodePublishEnvelope(
     orderingKey?: string;
     deduplicationId?: string;
     headers?: Readonly<Record<string, string>>;
+    trace?: string;
+    baggage?: string;
   },
 ): PublishEnvelope {
   return {
@@ -144,6 +172,8 @@ export function encodePublishEnvelope(
     ...(fields?.orderingKey !== undefined ? { orderingKey: fields.orderingKey } : {}),
     ...(fields?.deduplicationId !== undefined ? { deduplicationId: fields.deduplicationId } : {}),
     ...(fields?.headers !== undefined ? { headers: fields.headers } : {}),
+    ...(fields?.trace !== undefined ? { trace: fields.trace } : {}),
+    ...(fields?.baggage !== undefined ? { baggage: fields.baggage } : {}),
   };
 }
 
@@ -212,8 +242,52 @@ export function encodeRequestEnvelope(
   correlationId: string,
   replyTo: string,
   payload: unknown,
+  trace?: string,
+  baggage?: string,
 ): RequestEnvelope {
-  return { v: ENVELOPE_VERSION, kind: 'rpc-req', topic, id, correlationId, replyTo, payload };
+  return {
+    v: ENVELOPE_VERSION,
+    kind: 'rpc-req',
+    topic,
+    id,
+    correlationId,
+    replyTo,
+    payload,
+    ...(trace !== undefined ? { trace } : {}),
+    ...(baggage !== undefined ? { baggage } : {}),
+  };
+}
+
+/**
+ * The `traceparent` a delivered envelope carries, or `null` when it carries
+ * none (a string is required; the value itself is validated by the parser).
+ *
+ * @param envelope - The delivered envelope
+ * @returns The carried value, or `null`
+ * @since 0.14.0
+ */
+export function envelopeTrace(envelope: QueueEnvelope): string | null {
+  const trace: unknown = (envelope as { trace?: unknown }).trace;
+  return typeof trace === 'string' ? trace : null;
+}
+
+/**
+ * The serialized allowlisted `baggage` a delivered envelope carries, or `null`
+ * when it carries none or one over the W3C header bound. Raw non-ASCII
+ * members are dropped before parsing. The producer percent-encodes them.
+ *
+ * @param envelope - The delivered envelope
+ * @returns The carried value, or `null`
+ * @since 0.14.0
+ */
+export function envelopeBaggage(envelope: QueueEnvelope): string | null {
+  const baggage: unknown = (envelope as { baggage?: unknown }).baggage;
+  if (typeof baggage !== 'string' || baggage.length > BAGGAGE_MAX_BYTES) return null;
+  const accepted = baggage
+    .split(',')
+    .filter((member) => !/[^ -~]/.test(member))
+    .join(',');
+  return accepted === '' ? null : accepted;
 }
 
 /**

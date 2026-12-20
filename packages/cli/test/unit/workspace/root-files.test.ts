@@ -1,5 +1,7 @@
 import { VERSION } from '../../../src/constants.ts';
 import { describe, expect, it } from 'vitest';
+import { createFakeFs } from '../../fixtures/fake-fs.ts';
+import { runCli } from '../../../src/cli.ts';
 import { firstDuplicatePath } from '../../../src/utils/file-writer.ts';
 import {
   workspaceRootFiles,
@@ -8,9 +10,11 @@ import {
   TRANSPORT_README_MARKERS,
 } from '../../../src/workspace/root-files.ts';
 import { frameworkSpecifier } from '../../../src/templates/framework-specifier.ts';
+import { renderReleaseAgeNpmrc } from '../../../src/templates/root-settings.ts';
 import { WORKSPACE_MANIFEST, WORKSPACE_VERSION } from '../../../src/workspace/manifest.ts';
 import { brokerSpec } from '../../../src/workspace/transport.ts';
 import { workspaceProfile } from '../../../src/workspace/runtime-profile.ts';
+import { BUN_WORKSPACE_CONFIG } from '../../../src/workspace/library.ts';
 
 /** The default transport every existing assertion was written against. */
 const HTTP = brokerSpec('memory');
@@ -52,16 +56,16 @@ describe('workspaceRootFiles', () => {
     }
     const section = renderTransportSection(HTTP, DENO);
     const before = `user intro\n${section}\nuser footer`;
-    expect(replaceTransportSection(before, 'replacement')).toBe(
-      'user intro\nreplacement\nuser footer',
-    );
+    expect(replaceTransportSection(before, 'replacement')).toEqual({
+      contents: 'user intro\nreplacement\nuser footer',
+    });
     for (const source of [
       undefined,
       '',
       TRANSPORT_README_MARKERS.start,
       TRANSPORT_README_MARKERS.end + TRANSPORT_README_MARKERS.start,
     ])
-      expect(replaceTransportSection(source, section)).toBeUndefined();
+      expect('notice' in replaceTransportSection(source, section)).toBe(true);
   });
   it('ignores production outputs and selects the hoisted linker only on Bun', () => {
     for (const runtime of ['deno', 'node', 'bun'] as const) {
@@ -70,8 +74,29 @@ describe('workspaceRootFiles', () => {
       expect(ignored).toContain('apps/*/build/');
       expect(ignored.includes('apps/*/dist/')).toBe(runtime !== 'deno');
       expect(files.find((file) => file.path === 'bunfig.toml')?.contents).toBe(
-        runtime === 'bun' ? '[install]\nlinker = "hoisted"\n' : undefined,
+        runtime === 'bun' ? BUN_WORKSPACE_CONFIG : undefined,
       );
+    }
+  });
+  it('carries the dependency-age cooldown at a Node root, and neither file at a Bun or Deno root', () => {
+    // npm reads the ROOT .npmrc when installing from a member directory, so a
+    // Node workspace root carries the cooldown once for every member; a Bun
+    // root's cooldown lives inside its bunfig.toml, and a Deno root's inside its
+    // deno.json — no root needs the other toolchain's file.
+    for (const runtime of ['node', 'bun', 'deno'] as const) {
+      const files = workspaceRootFiles('acme', 3000, HTTP, workspaceProfile(runtime));
+      const npmrc = files.find((file) => file.path === '.npmrc');
+      const bunfig = files.find((file) => file.path === 'bunfig.toml');
+      if (runtime === 'node') {
+        expect(npmrc?.contents).toBe(renderReleaseAgeNpmrc());
+        expect(bunfig).toBeUndefined();
+      } else if (runtime === 'bun') {
+        expect(bunfig?.contents).toBe(BUN_WORKSPACE_CONFIG);
+        expect(npmrc).toBeUndefined();
+      } else {
+        expect(npmrc).toBeUndefined();
+        expect(bunfig).toBeUndefined();
+      }
     }
   });
   // M122: the root's test, build and deploy, measured per toolchain; the root manifest is
@@ -88,14 +113,14 @@ describe('workspaceRootFiles', () => {
       node: {
         file: 'package.json',
         key: 'scripts',
-        test: 'npm run test --workspaces --if-present',
+        test: 'node scripts/test.mjs',
         build: 'setu workspace build',
         deploy: 'setu workspace deploy',
       },
       bun: {
         file: 'package.json',
         key: 'scripts',
-        test: "bun run --filter '*' test",
+        test: 'bun scripts/test.mjs',
         build: 'setu workspace build',
         deploy: 'setu workspace deploy',
       },
@@ -189,6 +214,28 @@ describe('workspaceRootFiles', () => {
     );
   });
 
+  // A member's gRPC output is neither formattable nor lintable, and a member's
+  // own deno.json cannot carry the excludes, so the ROOT names every member's
+  // generated directory (the glob form measured against a real `deno fmt
+  // --check` and `deno lint`: a badly formatted file under it is not reported).
+  it('excludes the members generated directories from fmt and lint', () => {
+    const manifest = JSON.parse(contentsOf('deno.json')) as {
+      fmt?: { exclude?: string[] };
+      lint?: { exclude?: string[] };
+    };
+    expect(manifest.fmt?.exclude).toEqual(['apps/*/src/gen']);
+    expect(manifest.lint?.exclude).toEqual(['apps/*/src/gen']);
+    // The npm workspace root carries neither: Prettier formats an npm
+    // workspace, and its tooling names its own ignores.
+    const npmRoot = JSON.parse(
+      workspaceRootFiles('acme', 3000, HTTP, workspaceProfile('node')).find(
+        (file) => file.path === 'package.json',
+      )!.contents,
+    ) as Record<string, unknown>;
+    expect(npmRoot).not.toHaveProperty('fmt');
+    expect(npmRoot).not.toHaveProperty('lint');
+  });
+
   // Framework pins belong to members: `setu generate` detects installed plugins
   // by reading ONE directory's manifest and never walks up, so pins living only
   // here would make every gated schematic refuse inside a member.
@@ -202,11 +249,13 @@ describe('workspaceRootFiles', () => {
   it('starts the workspace manifest empty, at the supported version', () => {
     const manifest = JSON.parse(contentsOf(WORKSPACE_MANIFEST)) as {
       version: number;
+      name: string;
       basePort: number;
       members: unknown[];
     };
     expect(manifest).toEqual({
       version: WORKSPACE_VERSION,
+      name: 'acme',
       runtime: 'deno',
       basePort: 3000,
       broker: 'memory',
@@ -300,11 +349,119 @@ describe('the workspace README transport section', () => {
   // Both cloud arms carry an operational fact a developer cannot guess, and the
   // generated README is where they would look for it.
   it('carries the transport operational note when it has one', () => {
-    expect(readmeFor('pubsub')).toContain('Topics are NOT');
-    expect(readmeFor('service-bus')).toContain('NO entities');
+    expect(readmeFor('pubsub').replace(/\s+/g, ' ')).toContain('Topics are NOT');
+    // The note now names the administration endpoint on 5300 and the failure a
+    // developer meets without the admin variable.
+    expect(readmeFor('service-bus')).toContain('administration endpoint on 5300');
+    expect(readmeFor('service-bus')).toContain('ReplyInboxUnavailableError');
     // V9-17: the subject scope every member must use, stated where a workspace
     // developer will look before publishing.
     expect(readmeFor('nats')).toContain('must start with `app.`');
     expect(readmeFor('nats')).toContain("topic: 'app.realtime'");
+  });
+});
+
+describe('the transport section notice', () => {
+  const section = renderTransportSection(HTTP, DENO);
+
+  function noticeOf(source: string | undefined): string {
+    const result = replaceTransportSection(source, section);
+    expect('notice' in result, 'the notice must be returned').toBe(true);
+    return 'notice' in result ? result.notice : '';
+  }
+
+  it('names both markers when the README has none', () => {
+    const notice = noticeOf('# My own README\n');
+    expect(notice).toContain(
+      'README.md has no `<!-- setu:transport -->` … `<!-- /setu:transport -->` markers around a transport section, so it was left as it is.',
+    );
+    expect(notice).toContain(
+      'Paste the section below where it belongs; it carries both markers, so later changes keep it current:',
+    );
+    // The section is still printed below the notice, with both markers, so the
+    // instruction never asks for a second pair around it.
+    expect(notice).toContain(section);
+    expect(section).toContain(TRANSPORT_README_MARKERS.start);
+    expect(section).toContain(TRANSPORT_README_MARKERS.end);
+    expect(notice).not.toContain('between those two lines');
+  });
+
+  it('names only the missing marker when only the start marker is present', () => {
+    const notice = noticeOf(`# Mine\n${TRANSPORT_README_MARKERS.start}\n`);
+    expect(notice).toContain(
+      'README.md has no `<!-- /setu:transport -->` marker after its `<!-- setu:transport -->` line, so it was left as it is.',
+    );
+    expect(notice).not.toContain('markers around');
+    expect(notice).toContain(
+      'Replace that `<!-- setu:transport -->` line and the old section text after it with the section below, which carries both markers:',
+    );
+    expect(notice).toContain(section);
+  });
+
+  it('treats a `## Transport` heading without markers the same as no markers at all', () => {
+    const withHeading = noticeOf('# Mine\n\n## Transport\n\nSome prose, no markers.\n');
+    const withoutHeading = noticeOf('# Mine\n');
+    expect(withHeading).toBe(withoutHeading);
+  });
+
+  it('finds the closing marker after the opening one, not a stray one above it', () => {
+    const readme = `intro\n${TRANSPORT_README_MARKERS.end}\n${TRANSPORT_README_MARKERS.start}\nold\n${TRANSPORT_README_MARKERS.end}\nfooter`;
+    const result = replaceTransportSection(readme, 'replacement');
+    expect('contents' in result ? result.contents : '').toBe(
+      `intro\n${TRANSPORT_README_MARKERS.end}\nreplacement\nfooter`,
+    );
+  });
+
+  it('replaces the section when both markers are present', () => {
+    const before = `user intro\n${section}\nuser footer`;
+    const result = replaceTransportSection(before, 'replacement');
+    expect('contents' in result).toBe(true);
+    expect('contents' in result ? result.contents : '').toBe(
+      'user intro\nreplacement\nuser footer',
+    );
+  });
+});
+
+describe('the one notice through every command that replaces the section', () => {
+  it('drives generate app, add and a broker switch on the same README and asserts the same notice', async () => {
+    const fs = createFakeFs();
+    const out: string[] = [];
+    const err: string[] = [];
+    const run = (args: readonly string[], cwd: string) =>
+      runCli(args, {
+        fs,
+        cwd,
+        now: () => 0,
+        log: (line) => out.push(line),
+        error: (line) => err.push(line),
+        secret: () => 's'.repeat(64),
+      });
+    expect(await run(['new', 'ws', '--workspace', '--runtime', 'deno'], '/w'), err.join('\n')).toBe(
+      0,
+    );
+    expect(await run(['g', 'app', 'orders', '--template', 'rest'], '/w/ws'), err.join('\n')).toBe(
+      0,
+    );
+    // A developer-owned README, with no markers, on the one path every command reads.
+    await fs.writeFile('/w/ws/README.md', new TextEncoder().encode('# Mine\n'));
+    out.length = 0;
+    expect(await run(['g', 'app', 'billing', '--template', 'rest'], '/w/ws'), err.join('\n')).toBe(
+      0,
+    );
+    const fromGenerate = out.join('\n');
+    out.length = 0;
+    expect(await run(['add', 'auth'], '/w/ws/apps/orders'), err.join('\n')).toBe(0);
+    const fromAdd = out.join('\n');
+    out.length = 0;
+    expect(await run(['workspace', 'broker', 'redis'], '/w/ws'), err.join('\n')).toBe(0);
+    const fromSwitch = out.join('\n');
+    // One capability, one implementation: all three commands print the same notice.
+    const fixed =
+      'README.md has no `<!-- setu:transport -->` … `<!-- /setu:transport -->` markers around a transport section, so it was left as it is. Paste the section below where it belongs;';
+    expect(fromGenerate).toContain(fixed);
+    expect(fromAdd).toContain(fixed);
+    expect(fromSwitch).toContain(fixed);
+    // And the file the developer owns is left byte for byte, in all three arms.
+    expect(fs.read('/w/ws/README.md')).toBe('# Mine\n');
   });
 });

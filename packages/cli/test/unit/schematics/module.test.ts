@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
+import ts from 'typescript';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { generateModule } from '../../../src/schematics/module.ts';
+import { moduleService, moduleSchemas } from '../../../src/schematics/module-files.ts';
 import { deriveNames } from '../../../src/utils/names.ts';
-import { options, gateOf } from './_shared.ts';
+import { parseFields } from '../../../src/utils/fields.ts';
+import { options, gateOf, typeCheckVirtual } from './_shared.ts';
+import defaults from '../../fixtures/fields-default-output.json' with { type: 'json' };
+
+/** The repository root, from this file rather than the working directory. */
+const ROOT = fileURLToPath(new URL('../../../../../', import.meta.url));
 
 describe('generateModule', () => {
   const names = deriveNames('invoices');
@@ -89,9 +98,17 @@ describe('generateModule', () => {
         expect(service).toContain('new Map');
         expect(service).toContain('repository');
         const test = source('invoices.test.ts');
-        expect(test).toContain('createTestApp({ app: await createApp() })');
+        expect(test).toContain(
+          "import { createTestApplication } from '../../../test/support/app.ts';",
+        );
+        expect(test).toContain('const app = await createTestApplication();');
         expect(test).toContain('Array.isArray');
         expect(test).not.toContain('toEqual([])');
+        // Every non-Workers generated test builds the app through the one
+        // app-owned helper (V12-70); a Workers project takes no such file.
+        const helper = files.find((file) => file.path === 'test/support/app.ts');
+        expect(helper?.createOnly).toBe(true);
+        expect(helper?.contents).toContain('createTestApplication');
         const barrel = files.find((file) => file.path === 'src/modules/index.ts')!.contents;
         if (style === 'functional') {
           expect(source('index.ts')).toContain('registerInvoicesModule');
@@ -124,6 +141,8 @@ describe('generateModule', () => {
       expect(test).toContain("await fetch(server.baseUrl + '/invoices')");
       expect(test).not.toContain('createTestApp');
       expect(test).toContain("from 'node:test'");
+      // Workers output is unchanged by the offline-test helper (V12-70).
+      expect(files.some((file) => file.path === 'test/support/app.ts')).toBe(false);
       const server = files.find((file) => file.path === 'test/support/server.ts')!;
       expect(server.managed).toBe(true);
       expect(server.contents).toContain('createTestHarness');
@@ -145,6 +164,99 @@ describe('generateModule', () => {
         duplicate.find((file) => file.path === 'src/modules/index.ts')?.contents,
       );
     }
+  });
+});
+
+describe('module update applies every field', () => {
+  const names = deriveNames('invoices');
+  for (const style of ['functional', 'class-based'] as const) {
+    it(`${style} validation service merges the whole body, not just name`, () => {
+      const source = moduleService(names, true, style === 'class-based');
+      expect(source).toContain('Object.assign({}, current, body, { id })');
+      expect(source).not.toContain('?? current.name');
+    });
+  }
+
+  it('keeps the spread merge when validation is absent', () => {
+    for (const classBased of [false, true]) {
+      const source = moduleService(names, false, classBased);
+      expect(source).toContain('{ ...current, ...body, id }');
+      expect(source).not.toContain('Object.assign');
+    }
+  });
+
+  it('type-checks a validation service whose schema gained a second field', () => {
+    for (const style of ['functional', 'class-based'] as const) {
+      const classBased = style === 'class-based';
+      const service = moduleService(names, true, classBased);
+      const schemas = moduleSchemas(names).replace(
+        'z.object({ name: z.string().min(1).max(200) })',
+        'z.object({ name: z.string().min(1).max(200), price: z.number() })',
+      );
+      const virtual = new Map<string, string>([
+        ['/app/src/modules/invoices/invoices.service.ts', service],
+        ['/app/src/modules/invoices/invoices.schemas.ts', schemas],
+      ]);
+      const configured = ts.readConfigFile(resolve(ROOT, 'tsconfig.check.json'), ts.sys.readFile);
+      const parsed = ts.parseJsonConfigFileContent(configured.config, ts.sys, ROOT);
+      const compilerOptions: ts.CompilerOptions = {
+        ...parsed.options,
+        composite: false,
+        isolatedDeclarations: false,
+        declaration: false,
+        declarationMap: false,
+        noEmit: true,
+        module: ts.ModuleKind.ESNext,
+        moduleResolution: ts.ModuleResolutionKind.Bundler,
+        paths: {
+          ...Object.fromEntries(
+            Object.entries(parsed.options.paths ?? {}).map(([key, paths]) => [
+              key,
+              paths.map((path) => resolve(ROOT, path)),
+            ]),
+          ),
+          '*': [resolve(ROOT, 'node_modules/*')],
+        },
+        typeRoots: [
+          resolve(ROOT, 'node_modules/@types'),
+          resolve(ROOT, 'packages/runtime/node_modules/@types'),
+        ],
+        types: ['node', 'deno'],
+      };
+      const host = ts.createCompilerHost(compilerOptions);
+      const readFile = host.readFile.bind(host);
+      const fileExists = host.fileExists.bind(host);
+      host.readFile = (path) => virtual.get(path) ?? readFile(path);
+      host.fileExists = (path) => virtual.has(path) || fileExists(path);
+      host.directoryExists = (path) =>
+        path === '/app' || path.startsWith('/app/') || ts.sys.directoryExists(path);
+      host.getSourceFile = (path, languageVersion) => {
+        const source = host.readFile(path);
+        return source === undefined
+          ? undefined
+          : ts.createSourceFile(path, source, languageVersion, true);
+      };
+      const program = ts.createProgram([...virtual.keys()], compilerOptions, host);
+      const errors = ts
+        .getPreEmitDiagnostics(program)
+        .map((diagnostic) => ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
+      expect(errors, style).toEqual([]);
+    }
+  });
+
+  it('runtime: updating price keeps name and applies price', async () => {
+    const source = moduleService(names, true, false);
+    const js = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    }).outputText;
+    const mod: {
+      createInvoices: (body: Record<string, unknown>) => { id: string };
+      updateInvoices: (id: string, body: Record<string, unknown>) => Record<string, unknown>;
+    } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
+    const created = mod.createInvoices({ name: 'a', price: 1 });
+    const updated = mod.updateInvoices(created.id, { price: 2 });
+    expect(updated['price']).toBe(2);
+    expect(updated['name']).toBe('a');
   });
 });
 
@@ -175,5 +287,105 @@ describe('moduleService signature width', () => {
         }
       }
     }
+  });
+});
+
+describe('module --fields', () => {
+  const names = deriveNames('products');
+  const parsed = parseFields('title:string,price:number,active:boolean?');
+  if ('message' in parsed) throw new Error(parsed.message);
+  const fields = parsed.fields;
+  const nodeOptions = (plugins: readonly string[]) => ({
+    runtime: 'node' as const,
+    plugins: new Set(plugins),
+    now: () => 0,
+    modules: [],
+    artifacts: {},
+  });
+
+  for (const style of ['functional', 'class-based'] as const) {
+    it(`${style} validation schemas list the fields, Update and Response unchanged`, () => {
+      const plugins = [
+        'common',
+        'validation-plugin',
+        ...(style === 'class-based' ? ['decorator-plugin', 'di-plugin'] : []),
+      ];
+      const files = generateModule(names, { ...options(plugins), fields });
+      const schemas = files.find((f) => f.path.endsWith('products.schemas.ts'))!.contents;
+      expect(schemas).toContain(
+        'z.object({ title: z.string().min(1).max(200), price: z.number(), active: z.boolean().optional() })',
+      );
+      expect(schemas).toContain('UpdateProductsBody = CreateProductsBody.partial()');
+      expect(schemas).toContain('ProductsResponse = CreateProductsBody.extend({ id: z.string() })');
+      expect(schemas).not.toContain('name: z.string()');
+    });
+  }
+
+  it.each(['note:string?,count:number?', 'count:number?', 'flag:boolean?'])(
+    'with every field optional (%s) the e2e posts a body the schema refuses',
+    async (value) => {
+      const all = parseFields(value);
+      if ('message' in all) throw new Error(all.message);
+      const files = generateModule(names, {
+        ...nodeOptions(['common', 'validation-plugin']),
+        fields: all.fields,
+      });
+      const e2e = files.find((f) => f.path.endsWith('products.e2e.test.ts'))!.contents;
+      const body = /const invalid = await fetch\([^]*?body: ([^\n]*),\n/.exec(e2e)?.[1];
+      expect(body).toBeDefined();
+      expect(body).not.toBe("'{}'");
+      const schemas = files.find((f) => f.path.endsWith('products.schemas.ts'))!.contents;
+      const source = ts.transpileModule(schemas.replace("import { z } from 'zod';", ''), {
+        compilerOptions: { module: ts.ModuleKind.ESNext },
+      }).outputText;
+      const loaded: Record<string, { safeParse: (input: unknown) => { success: boolean } }> =
+        await import(
+          `data:text/javascript,${encodeURIComponent("import { z } from '" + import.meta.resolve('zod') + "';\n" + source + '\nexport const invalidBody = ' + body + ';')}`
+        );
+      const create = loaded['CreateProductsBody']!;
+      // `{}` would pass; the posted body is refused, so the generated 400 holds.
+      expect(create.safeParse({}).success).toBe(true);
+      expect(create.safeParse(JSON.parse(String(loaded['invalidBody'] as unknown))).success).toBe(
+        false,
+      );
+    },
+  );
+
+  it('without validation the service keeps Record<string, unknown> and the test posts the required fields', () => {
+    const files = generateModule(names, { ...options(['common']), fields });
+    const service = files.find((f) => f.path.endsWith('products.service.ts'))!.contents;
+    expect(service).toContain('Record<string, unknown>');
+    const test = files.find((f) => f.path.endsWith('products.test.ts'))!.contents;
+    expect(test).toContain("{ title: 'Example', price: 1 }");
+    expect(test).not.toContain("{ name: 'Example' }");
+    expect(test).toContain('record.title');
+  });
+
+  it('type-checks a validation module with fields under strict + exactOptionalPropertyTypes', () => {
+    for (const classBased of [false, true]) {
+      const virtual = new Map<string, string>([
+        ['/app/src/modules/products/products.service.ts', moduleService(names, true, classBased)],
+        ['/app/src/modules/products/products.schemas.ts', moduleSchemas(names, fields)],
+      ]);
+      expect(typeCheckVirtual(virtual), `classBased=${classBased}`).toEqual([]);
+    }
+  });
+
+  it('is byte-identical to the default without --fields (functional, class-based, no-validation)', () => {
+    expect(
+      generateModule(
+        names,
+        nodeOptions(['common', 'validation-plugin', 'exceptions', 'openapi-plugin']),
+      ),
+    ).toEqual(defaults['module-rest-functional']);
+    expect(
+      generateModule(
+        names,
+        nodeOptions(['common', 'decorator-plugin', 'di-plugin', 'validation-plugin', 'exceptions']),
+      ),
+    ).toEqual(defaults['module-class-based']);
+    expect(generateModule(names, nodeOptions(['common', 'exceptions']))).toEqual(
+      defaults['module-rest-no-validation'],
+    );
   });
 });

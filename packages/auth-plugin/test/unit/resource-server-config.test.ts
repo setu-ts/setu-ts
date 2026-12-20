@@ -5,12 +5,17 @@
  * @module
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { IRequest, IRequestContext, RequestOrigin } from '@setu-ts/common';
 import { AuthPluginConfigurationError } from '../../src/errors.ts';
-import { compileResourceServer } from '../../src/resource-server/config.ts';
+import { compileResourceServer, createResourceHosts } from '../../src/resource-server/config.ts';
+import { extraAudienceOf } from '../../src/resource-server/extra-audience.ts';
 import { compileIssuers } from '../../src/issuers/trusted-issuer.ts';
 import type { CompiledIssuer } from '../../src/issuers/trusted-issuer.ts';
 import type { TrustedIssuer } from '../../src/interfaces/index.ts';
+
+/** Warn lines recorded by the `createResourceHosts` calls below. */
+const messages: string[] = [];
 
 /** A compiled issuer whose only relevant member here is its `issuer`. */
 function compiledIssuer(issuer: string, name = issuer): CompiledIssuer {
@@ -184,5 +189,350 @@ describe('M139a resource name URLs', () => {
       authorization_servers: ['http://idp.localhost:4000'],
     });
     expect(() => compileResourceServer({ resource: 'http://acme.example' }, [])).toThrow();
+  });
+});
+
+describe('M143l resourceHosts (per-host resource and audience)', () => {
+  const FIXED = 'https://base.test/mcp';
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * Counts document builds without counting predicate calls: the builder is
+   * the only place that re-parses the compiled fixed body, so a spy on
+   * `JSON.parse` filtered by that exact string counts builds (D21).
+   */
+  function buildCounter(compiledBody: string): { count: () => number } {
+    const parse = vi.spyOn(JSON, 'parse');
+    return {
+      count: () => parse.mock.calls.filter(([text]) => text === compiledBody).length,
+    };
+  }
+
+  /** A minimal request context carrying a `requestOriginOf`-shaped state entry. */
+  function ctxWith(origin: RequestOrigin | undefined, url: string): IRequestContext {
+    const state = new Map<string, unknown>();
+    if (origin !== undefined) {
+      state.set('http-security-plugin:request-origin', {
+        protocol: origin.protocol,
+        host: origin.host,
+      });
+    }
+    const request = {
+      method: 'GET',
+      url,
+      path: new URL(url).pathname,
+      headers: new Headers(),
+    } as unknown as IRequest;
+    return {
+      id: 'test',
+      request,
+      response: {} as IRequestContext['response'],
+      services: {} as IRequestContext['services'],
+      params: {},
+      query: {},
+      state,
+      startTime: 0,
+      signal: new AbortController().signal,
+    };
+  }
+
+  const origin = (protocol: 'http' | 'https', host: string): RequestOrigin => ({
+    protocol,
+    host,
+    origin: `${protocol}://${host}`,
+  });
+
+  // The substituted resource is read through the member the code actually uses
+  // (`documentFor`): the document's `resource` field.
+  const resourceOf = (
+    hosts: ReturnType<typeof createResourceHosts>,
+    ctx: IRequestContext,
+  ): string => (JSON.parse(hosts.documentFor(ctx)) as { resource: string }).resource;
+
+  it('resourceHosts unset keeps the fixed value for every request', () => {
+    const hosts = createResourceHosts(
+      compileResourceServer({ resource: FIXED }, []),
+      undefined,
+      (message) => messages.push(message),
+    );
+    const ctx = ctxWith(undefined, 'https://acme.test/mcp');
+    // The unset surface answers every accessor with the fixed value.
+    expect(hosts.documentFor(ctx)).toBe(compileResourceServer({ resource: FIXED }, []).body);
+    expect(resourceOf(hosts, ctx)).toBe(FIXED);
+    hosts.recordExtraAudienceFor(ctx);
+    expect(extraAudienceOf(ctx.request)).toBeUndefined();
+    expect(hosts.metadataUrlFor(ctx)).toBe(
+      'https://base.test/.well-known/oauth-protected-resource/mcp',
+    );
+  });
+
+  it('records the extra audience from the proxy-aware origin, not the request URL', () => {
+    // The request URL is plain http on the tenant host, but http-security
+    // published an https origin (a TLS-terminating proxy). The audience must
+    // follow the published origin, so the token `aud` the challenge and
+    // metadata name is the one accepted (review H2).
+    const hosts = createResourceHosts(
+      compileResourceServer({ resource: FIXED }, []),
+      (o) => o.origin === 'https://acme.test',
+      (message) => messages.push(message),
+    );
+    const ctx = ctxWith(origin('https', 'acme.test'), 'http://acme.test/mcp');
+    hosts.recordExtraAudienceFor(ctx);
+    expect(extraAudienceOf(ctx.request)).toBe('https://acme.test/mcp');
+
+    // A host the predicate does not accept records no extra audience.
+    const rejected = ctxWith(origin('https', 'other.test'), 'http://other.test/mcp');
+    hosts.recordExtraAudienceFor(rejected);
+    expect(extraAudienceOf(rejected.request)).toBeUndefined();
+  });
+
+  it('set + predicate true + a different origin substitutes the origin, path unchanged', () => {
+    const hosts = createResourceHosts(
+      compileResourceServer({ resource: FIXED }, []),
+      (o) => o.origin === 'https://acme.test',
+      (message) => messages.push(message),
+    );
+    expect(resourceOf(hosts, ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp'))).toBe(
+      'https://acme.test/mcp',
+    );
+  });
+
+  it('runs the predicate on every request and reuses only the built document', () => {
+    const compiled = compileResourceServer({ resource: FIXED }, []);
+    const builds = buildCounter(compiled.body);
+    let calls = 0;
+    const hosts = createResourceHosts(
+      compiled,
+      () => {
+        calls += 1;
+        return true;
+      },
+      (message) => messages.push(message),
+    );
+    const ctx = ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp');
+    const first = hosts.documentFor(ctx);
+    const second = hosts.documentFor(ctx);
+    const third = hosts.documentFor(ctx);
+    // D21: the predicate runs before the cache on every request.
+    expect(calls).toBe(3);
+    expect(first).toBe(second);
+    expect(second).toBe(third);
+    // The cache holds the document, not the predicate's answer.
+    expect(builds.count()).toBe(1);
+  });
+
+  it('revokes a host on its next request: removing it from the set falls back to the fixed value', () => {
+    const accepted = new Set(['https://acme.test']);
+    const hosts = createResourceHosts(
+      compileResourceServer({ resource: FIXED }, []),
+      (o) => accepted.has(o.origin),
+      (message) => messages.push(message),
+    );
+    const ctx = ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp');
+    expect(resourceOf(hosts, ctx)).toBe('https://acme.test/mcp');
+    accepted.delete('https://acme.test');
+    expect(resourceOf(hosts, ctx)).toBe(FIXED);
+  });
+
+  it('treats a predicate result other than true (a Promise) as false and warns once (D23)', () => {
+    messages.length = 0;
+    const hosts = createResourceHosts(
+      compileResourceServer({ resource: FIXED }, []),
+      // An async lookup cast past the type: a Promise is truthy, never `true`.
+      (() => Promise.resolve(true)) as unknown as (o: RequestOrigin) => boolean,
+      (message) => messages.push(message),
+    );
+    const ctx = ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp');
+    expect(resourceOf(hosts, ctx)).toBe(FIXED);
+    expect(resourceOf(hosts, ctx)).toBe(FIXED);
+    expect(resourceOf(hosts, ctx)).toBe(FIXED);
+    const nonBoolean = messages.filter((m) => m.includes('must return a boolean'));
+    expect(nonBoolean).toHaveLength(1);
+  });
+
+  it('swallows a rejecting Promise from the predicate: no unhandled rejection, fixed value (D23)', async () => {
+    messages.length = 0;
+    const hosts = createResourceHosts(
+      compileResourceServer({ resource: FIXED }, []),
+      // An async lookup whose backend is down: the Promise rejects.
+      (() => Promise.reject(new Error('db down'))) as unknown as (o: RequestOrigin) => boolean,
+      (message) => messages.push(message),
+    );
+    const ctx = ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp');
+    expect(resourceOf(hosts, ctx)).toBe(FIXED);
+    // Let the rejection settle: an unhandled one fails this test run.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(messages.filter((m) => m.includes('must return a boolean'))).toHaveLength(1);
+  });
+
+  it('never calls the predicate for the base host', () => {
+    let calls = 0;
+    const hosts = createResourceHosts(
+      compileResourceServer({ resource: FIXED }, []),
+      () => {
+        calls += 1;
+        return true;
+      },
+      (message) => messages.push(message),
+    );
+    const ctx = ctxWith(origin('https', 'base.test'), 'https://base.test/mcp');
+    expect(hosts.documentFor(ctx)).toBe(compileResourceServer({ resource: FIXED }, []).body);
+    hosts.metadataUrlFor(ctx);
+    hosts.recordExtraAudienceFor(ctx);
+    expect(calls).toBe(0);
+  });
+
+  it('predicate false keeps the fixed value without warning', () => {
+    messages.length = 0;
+    const hosts = createResourceHosts(
+      compileResourceServer({ resource: FIXED }, []),
+      () => false,
+      (message) => messages.push(message),
+    );
+    expect(resourceOf(hosts, ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp'))).toBe(
+      FIXED,
+    );
+    expect(messages).toHaveLength(0);
+  });
+
+  it('a predicate that throws is treated as false and warns once', () => {
+    messages.length = 0;
+    const hosts = createResourceHosts(
+      compileResourceServer({ resource: FIXED }, []),
+      () => {
+        throw new Error('boom');
+      },
+      (message) => messages.push(message),
+    );
+    const ctx = ctxWith(origin('https', 'acme.test'), 'https://acme.test/mcp');
+    expect(resourceOf(hosts, ctx)).toBe(FIXED);
+    expect(resourceOf(hosts, ctx)).toBe(FIXED);
+    const warns = messages.filter((m) => m.includes('resourceHosts'));
+    expect(warns).toHaveLength(1);
+  });
+
+  it('a substituted URL failing isAcceptableUrl uses the fixed value and warns once per origin', () => {
+    // `http://acme.test` is not a localhost name, so the substituted resource is
+    // refused; the request falls back to the fixed value.
+    messages.length = 0;
+    const hosts = createResourceHosts(
+      compileResourceServer({ resource: FIXED }, []),
+      (o) => o.origin === 'http://acme.test',
+      (message) => messages.push(message),
+    );
+    const ctx = ctxWith(origin('http', 'acme.test'), 'http://acme.test/mcp');
+    expect(resourceOf(hosts, ctx)).toBe(FIXED);
+    expect(resourceOf(hosts, ctx)).toBe(FIXED);
+    const warns = messages.filter((m) => m.includes('resourceHosts'));
+    expect(warns).toHaveLength(1);
+  });
+
+  it('the per-origin document cache is bounded (LRU, 1,000), proved by document builds', () => {
+    const compiled = compileResourceServer({ resource: FIXED }, []);
+    const builds = buildCounter(compiled.body);
+    const hosts = createResourceHosts(
+      compiled,
+      () => true,
+      (message) => messages.push(message),
+    );
+    // Fill the cache with 1,000 distinct origins.
+    for (let i = 0; i < 1000; i += 1) {
+      const o = origin('https', `h${i}.test`);
+      hosts.documentFor(ctxWith(o, `${o.origin}/mcp`));
+    }
+    expect(builds.count()).toBe(1000);
+    // A 1,001st origin evicts the least-recently-used one (h0.test).
+    const fresh = origin('https', 'h1000.test');
+    expect(resourceOf(hosts, ctxWith(fresh, `${fresh.origin}/mcp`))).toBe('https://h1000.test/mcp');
+    expect(builds.count()).toBe(1001);
+    // Re-requesting the evicted origin rebuilds its document: an unbounded map
+    // would keep h0.test cached and never build it again.
+    hosts.documentFor(ctxWith(origin('https', 'h0.test'), 'https://h0.test/mcp'));
+    expect(builds.count()).toBe(1002);
+    // An origin still cached is NOT built again.
+    hosts.documentFor(ctxWith(origin('https', 'h500.test'), 'https://h500.test/mcp'));
+    expect(builds.count()).toBe(1002);
+  });
+
+  it('warns once per origin, evicting like the document cache (review M1)', () => {
+    messages.length = 0;
+    const hosts = createResourceHosts(
+      compileResourceServer({ resource: FIXED }, []),
+      // Accept every `http://tN.test` host: the substituted resource is not
+      // acceptable (not https, not a localhost name), so each one warns.
+      (o) => o.protocol === 'http' && o.host.endsWith('.test'),
+      (message) => messages.push(message),
+    );
+    // Warn on 1,001 distinct bad origins.
+    for (let i = 0; i < 1001; i += 1) {
+      const o = origin('http', `t${i}.test`);
+      hosts.documentFor(ctxWith(o, `${o.origin}/mcp`));
+    }
+    const warns = messages.filter((m) => m.includes('resourceHosts'));
+    expect(warns).toHaveLength(1001);
+    // A fresh origin warns too: the cap evicts the least-recently-used origin
+    // rather than dropping the new one.
+    const fresh = origin('http', 'tfresh.test');
+    hosts.documentFor(ctxWith(fresh, `${fresh.origin}/mcp`));
+    const after = messages.filter((m) => m.includes('resourceHosts'));
+    expect(after.some((m) => m.includes('tfresh.test'))).toBe(true);
+    // The bound is real: `t0.test` was evicted, so it warns again, while a
+    // retained origin does not. An unbounded set would fail the first check.
+    const count = () => messages.filter((m) => m.includes('resourceHosts')).length;
+    const before = count();
+    const evicted = origin('http', 't0.test');
+    hosts.documentFor(ctxWith(evicted, `${evicted.origin}/mcp`));
+    expect(count()).toBe(before + 1);
+    const retained = origin('http', 't1000.test');
+    hosts.documentFor(ctxWith(retained, `${retained.origin}/mcp`));
+    expect(count()).toBe(before + 1);
+  });
+
+  it('refuses a resource whose prefix is not its authority (review)', () => {
+    expect(() => compileResourceServer({ resource: 'https:///base.test/mcp' }, [])).toThrow(
+      /must start with its scheme and host/,
+    );
+    // A single slash is refused too (by this check or the URL check before it).
+    expect(() => compileResourceServer({ resource: 'https:/base.test/mcp' }, [])).toThrow(
+      /auth-plugin: resourceServer/,
+    );
+    expect(() =>
+      compileResourceServer({ resource: 'https://BASE.test:443/mcp' }, []),
+    ).not.toThrow();
+  });
+
+  it('substitutes a host carrying `$` replacement patterns literally (audit R1)', () => {
+    // `$&`, `` $` `` and `$'` are legal in a URL host. Expanded as a string
+    // replacement they turned `` acme$`.test `` into `acme.test`, so a token
+    // for one tenant host was accepted on another.
+    for (const host of ['acme$`.test', "x$'.test", 'x$&.test', 'x$$.test']) {
+      const hosts = createResourceHosts(
+        compileResourceServer({ resource: 'https://base.test/mcp' }, []),
+        () => true,
+        (message) => messages.push(message),
+      );
+      const ctx = ctxWith(origin('https', host), `https://acme.test/mcp`);
+      expect(resourceOf(hosts, ctx), host).toBe(`https://${host}/mcp`);
+    }
+  });
+
+  it('replaces only the origin of the configured resource (review: no invented path)', () => {
+    for (const [resource, expected] of [
+      ['https://base.test', 'https://acme.test'],
+      ['https://base.test/', 'https://acme.test/'],
+      ['https://base.test/mcp', 'https://acme.test/mcp'],
+      ['https://base.test:8443/a/b', 'https://acme.test/a/b'],
+    ] as const) {
+      const hosts = createResourceHosts(
+        compileResourceServer({ resource }, []),
+        () => true,
+        (message) => messages.push(message),
+      );
+      const ctx = ctxWith(origin('https', 'acme.test'), 'https://acme.test/x');
+      expect(resourceOf(hosts, ctx), resource).toBe(expected);
+    }
   });
 });

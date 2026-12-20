@@ -14,6 +14,7 @@ import type { HttpMethod } from '@setu-ts/common';
 import type { IPrincipal } from '@setu-ts/common';
 import type { ITenant } from '@setu-ts/common';
 import {
+  encodeRedirectLocation,
   installRequestIdentityGuard,
   parseFormBody,
   parseJsonBody,
@@ -23,7 +24,7 @@ import {
 import { MockServiceRegistry } from './mock-registry.ts';
 
 // ---------------------------------------------------------------------------
-// Internal default fake runtime (monotonic, never Date.now())
+// Internal default fake runtime (monotonic, never wall-clock time)
 // ---------------------------------------------------------------------------
 
 /** Opaque handle returned by the inert default timers. */
@@ -35,7 +36,7 @@ const INERT_TIMER_HANDLE: TimerHandle = Symbol('inert-timer');
  *
  * Provides monotonic defaults (`hrtime: () => 0`) so that duration
  * calculations are never contaminated by wall-clock epoch values
- * (`Date.now()`). Tests that need a controllable clock inject their own
+ * (the system clock). Tests that need a controllable clock inject their own
  * `IRuntimeServices` (the established per-package fake-runtime.ts pattern).
  *
  * @internal NOT exported — see decision 3.9
@@ -130,7 +131,7 @@ export interface TestContextOptions {
   /**
    * Direct `startTime` override — highest precedence:
    * `options.startTime ?? options.runtime?.hrtime() ?? 0`.
-   * Must be a monotonic reading, never `Date.now()`.
+   * Must be a monotonic reading, never wall-clock time.
    */
   startTime?: number;
 }
@@ -325,14 +326,18 @@ export class MockResponse implements IResponse {
     return this;
   }
 
+  /** Replaces the response body with JSON, cancelling any prior stream. */
   json<T>(_body: T): HandlerResult {
+    this.#replaceStream();
     this.#body = JSON.stringify(_body);
     this.#headers.set('content-type', 'application/json; charset=utf-8');
     this.#ended = true;
     return { __handlerResult: true };
   }
 
+  /** Replaces the response body with text, cancelling any prior stream. */
   text(_body: string): HandlerResult {
+    this.#replaceStream();
     this.#body = _body;
     this.#headers.set('content-type', 'text/plain; charset=utf-8');
     this.#ended = true;
@@ -347,13 +352,16 @@ export class MockResponse implements IResponse {
    * @returns The handler result brand
    */
   html(_body: string): HandlerResult {
+    this.#replaceStream();
     this.#body = _body;
     this.#headers.set('content-type', 'text/html; charset=utf-8');
     this.#ended = true;
     return { __handlerResult: true };
   }
 
+  /** Replaces the response body with bytes, cancelling any prior stream. */
   send(_body?: Uint8Array): HandlerResult {
+    this.#replaceStream();
     this.#body = _body ?? null;
     if (_body !== undefined && !this.#headers.has('content-type')) {
       this.#headers.set('content-type', 'application/octet-stream');
@@ -362,9 +370,12 @@ export class MockResponse implements IResponse {
     return { __handlerResult: true };
   }
 
+  /** Replaces the response body with a redirect, cancelling any prior stream. */
   redirect(url: string, _status?: number): HandlerResult {
+    const location = encodeRedirectLocation(url);
+    this.#replaceStream();
     this.#status = _status ?? 302;
-    this.header('Location', url);
+    this.header('Location', location);
     this.#body = null;
     this.#ended = true;
     return { __handlerResult: true };
@@ -399,6 +410,20 @@ export class MockResponse implements IResponse {
       body: this.#body,
     };
   }
+
+  /** Cancels a stream replaced by a buffered terminal call without waiting. */
+  #replaceStream(): void {
+    if (this.#streaming && this.#streamBody !== null) {
+      try {
+        void this.#streamBody.cancel().catch(() => undefined);
+      } catch {
+        // A replacement must complete even when a custom stream throws.
+      }
+    }
+    this.#streaming = false;
+    this.#streamBody = null;
+    this.#trailers = undefined;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -420,7 +445,7 @@ export class MockResponse implements IResponse {
  *
  * const ctx = createTestContext();
  * expect(ctx.id).toBe('test-ctx');
- * expect(ctx.startTime).toBe(0); // monotonic, never Date.now()
+ * expect(ctx.startTime).toBe(0); // monotonic, never wall-clock time
  * expect(ctx.signal).toBeInstanceOf(AbortSignal);
  * ```
  *

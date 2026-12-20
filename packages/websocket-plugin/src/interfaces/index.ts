@@ -54,7 +54,9 @@ export interface WebSocketPluginOptions {
   /**
    * Interval in milliseconds at which {@linkcode WebSocketPluginOptions.heartbeatPayload}
    * is sent to every open connection. `0` (the default) disables the heartbeat
-   * entirely and creates no timer.
+   * entirely and creates no timer. A negative, infinite or `NaN` value, or one
+   * above 2147483647 (the largest timer delay), makes `WebSocketPlugin()` throw. A
+   * fractional value is accepted.
    *
    * The heartbeat is an application-level message, not an RFC 6455 ping frame:
    * the web `WebSocket` API exposed by Deno and Cloudflare Workers has no
@@ -65,15 +67,22 @@ export interface WebSocketPluginOptions {
   /**
    * The text frame sent on each heartbeat tick. Defaults to `'ping'`. Read only
    * when {@linkcode WebSocketPluginOptions.heartbeatMs} is above `0`.
+   *
+   * An inbound text frame exactly equal to it, on a route that takes part in
+   * the heartbeat, is treated as the client's heartbeat reply: it counts as
+   * activity and is not passed to `onMessage` or ingress behaviours. An empty
+   * payload turns this off.
    */
   readonly heartbeatPayload?: string;
   /**
    * Milliseconds of inbound silence after which a connection is closed with
-   * code `1001`. `0` (the default) disables idle closing.
+   * code `1001`. `0` (the default) disables idle closing. A negative, infinite
+   * or `NaN` value makes `WebSocketPlugin()` throw; a fractional one is
+   * accepted.
    *
    * Requires {@linkcode WebSocketPluginOptions.heartbeatMs} above `0`, since the
    * heartbeat tick is what performs the sweep. Configuring an idle timeout
-   * without a heartbeat throws at registration rather than silently doing
+   * without a heartbeat makes `WebSocketPlugin()` throw rather than silently doing
    * nothing.
    */
   readonly idleTimeoutMs?: number;

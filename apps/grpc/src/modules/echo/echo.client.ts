@@ -6,6 +6,7 @@ import { ECHO_SERVICE } from './echo.service.ts';
 /** The client view of `example.EchoService` this example calls. */
 export interface EchoClient {
   echo(request: { readonly message: string }): Promise<{ readonly response: string }>;
+  ping(): Promise<{ readonly pong: boolean }>;
 }
 
 /** Creates a Connect client for `example.EchoService` at the given origin. */

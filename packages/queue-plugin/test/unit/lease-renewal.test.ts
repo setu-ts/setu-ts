@@ -77,7 +77,7 @@ describe('QueueService lease renewal', () => {
     vi.spyOn(s.adapter, 'reserve').mockImplementationOnce(() => reserved.promise);
     s.processor.mockImplementation(() => work.promise);
     await s.runtime.advanceMs(100);
-    await s.service.disconnect();
+    const stopped = s.service.disconnect();
     reserved.resolve([
       {
         id: 'late',
@@ -89,8 +89,9 @@ describe('QueueService lease renewal', () => {
         claimToken: 'delivery',
       },
     ]);
+    await stopped;
     await s.runtime.advanceMs(500);
-    expect(s.processor).toHaveBeenCalledTimes(1);
+    expect(s.processor).not.toHaveBeenCalled();
     expect(s.extend).not.toHaveBeenCalled();
     work.resolve();
     await s.runtime.advanceMs(100);
@@ -177,7 +178,7 @@ describe('QueueService lease renewal', () => {
         await s.runtime.advanceMs(200);
         expect(s.processor).not.toHaveBeenCalled();
         expect(s.extend).not.toHaveBeenCalled();
-        expect(s.dead).toHaveBeenCalledWith('email', 'j', 100, 'delivery');
+        expect(s.dead).toHaveBeenCalledWith('email', 'j', 100, 'delivery', 'abandoned', 'Error');
         expect(s.log.mock.calls.map(([message]) => message)).toContain(
           'queue job abandoned by a dead worker — dead-lettered',
         );
@@ -280,7 +281,7 @@ describe('QueueService lease renewal', () => {
         availableAtMs: 0,
       });
       await runtime.advanceMs(100);
-      expect(dead).toHaveBeenCalledWith('email', 'j', 100, 'j');
+      expect(dead).toHaveBeenCalledWith('email', 'j', 100, 'j', 'abandoned', 'Error');
     } finally {
       await service.disconnect();
     }

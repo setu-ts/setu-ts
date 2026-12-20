@@ -16,7 +16,12 @@
  * @module
  */
 
+import { createNodeServerDnsResolver } from '../shared/node-server-dns-resolver.ts';
+import { createGuardedFetch as createSharedGuardedFetch } from '../shared/guarded-fetch.ts';
 import type {
+  DnsResolverOptions,
+  GuardedFetch,
+  GuardedFetchOptions,
   IDnsResolver,
   IFileSystem,
   IRuntimeServices,
@@ -29,6 +34,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -36,6 +42,9 @@ import {
 import { hostname as osHostname } from 'node:os';
 import process from 'node:process';
 import { mergeRuntimeServices } from '../../services/cross-runtime.ts';
+import { createAsyncContext } from '../../services/async-context.ts';
+import { createBunFatalErrorObserver, processFatalErrors } from '../shared/fatal-error-observer.ts';
+import type { FatalErrorHandler } from '../shared/fatal-error-observer.ts';
 import { createWebWorkerHost, readWebWorkerGlobals } from '../shared/web-worker-host.ts';
 import { createNodeDnsResolver } from '../shared/node-dns-resolver.ts';
 
@@ -59,12 +68,25 @@ export interface BunHost {
    * header for why the global cannot be trusted to carry these members.
    */
   onSignal: (signal: RuntimeSignal, handler: () => void) => void;
-  /** Read file as bytes. */
+  /**
+   * Observes an error about to end the process (see
+   * `IRuntimeServices.onFatalError`). Absent when the process object cannot
+   * remove a listener or count them.
+   */
+  onFatalError?: (handler: FatalErrorHandler) => () => void;
+  /**
+   * Read file as bytes. The default host throws the filesystem's own error; an
+   * injected host may still answer `null` for a missing file.
+   */
   readFile: (path: string) => Uint8Array | null;
-  /** Resolve a path to its canonical absolute form (null when it cannot be resolved). */
+  /** Resolve a canonical path; an injected host may answer `null` for a missing one. */
   realPath: (path: string) => string | null;
   /** Write bytes to a file. */
   writeFile: (path: string, data: Uint8Array) => void;
+  /** Streams to a file. @since 0.14.0 */
+  writeStream?: NonNullable<IFileSystem['writeStream']>;
+  /** Renames a file. @since 0.14.0 */
+  rename?: NonNullable<IFileSystem['rename']>;
   /** Get file/directory info. */
   stat: (path: string) => BunFileInfo | null;
   /** List directory entries. */
@@ -74,8 +96,8 @@ export interface BunHost {
   /** Remove a file or directory. */
   rm: (path: string, options?: { recursive?: boolean }) => boolean;
   /**
-   * Create a read stream for a file.
-   * Returns null if the file cannot be opened.
+   * Create a read stream for a file. The default host throws the filesystem's
+   * own error; an injected host may answer `null`.
    */
   createReadStream?: (
     path: string,
@@ -99,6 +121,8 @@ export interface BunFileInfo {
  * @param workers - Injected worker host (defaults to the web `Worker` host)
  * @param dns - Injected DNS resolver (defaults to the shared `node:dns/promises`
  * resolver, which Bun implements)
+ * @param createDnsResolver - Injected creator for resolvers with chosen name servers
+ * @param createGuardedFetch - Injected creator for guarded outbound fetches
  * @returns Complete runtime services for Bun
  */
 export function createBunRuntimeServices(
@@ -108,67 +132,54 @@ export function createBunRuntimeServices(
   // depends on a task timeout to notice one.
   workers: IWorkerHost = createWebWorkerHost(readWebWorkerGlobals(), { exitEventName: 'close' }),
   dns: IDnsResolver = createNodeDnsResolver(),
+  createDnsResolver: (options: DnsResolverOptions) => IDnsResolver = createNodeServerDnsResolver,
+  createGuardedFetch: (options?: GuardedFetchOptions) => GuardedFetch = createSharedGuardedFetch,
 ): IRuntimeServices {
+  // Every method rejects with the host's own error, so its `code` (`ENOENT`,
+  // `EACCES`) survives; a `null`/`false` from an injected host becomes an
+  // error with a code too. A synchronous throw becomes a rejection.
   const fs: IFileSystem = {
-    readFile: (path: string) => {
-      const data = host.readFile(path);
-      if (data === null) {
-        return Promise.reject(new Error(`ENOENT: no such file or directory, read '${path}'`));
-      }
-      return Promise.resolve(data);
-    },
-    realPath: (path: string) => {
-      const resolved = host.realPath(path);
-      if (resolved === null) {
-        return Promise.reject(new Error(`ENOENT: no such file or directory, realpath '${path}'`));
-      }
-      return Promise.resolve(resolved);
-    },
-    writeFile: (path: string, data: Uint8Array) => {
-      // `BunHost.writeFile` has no `null` channel to report failure, so a
-      // failed write surfaces as a throw. Convert it to a rejection: this
-      // method returns a promise, and a synchronous throw would bypass the
-      // caller's `.catch` / `try { await … }`.
-      try {
-        host.writeFile(path, data);
-      } catch (error) {
-        return Promise.reject(error);
-      }
-      return Promise.resolve();
-    },
-    stat: (path: string) => {
-      const info = host.stat(path);
-      if (info === null) {
-        return Promise.reject(new Error(`ENOENT: no such file or directory, stat '${path}'`));
-      }
-      return Promise.resolve({
-        isFile: info.isFile,
-        isDirectory: info.isDirectory,
-        size: info.size,
-        mtime: info.mtime,
-      });
-    },
-    readdir: (path: string) => {
-      const entries = host.readdir(path);
-      if (entries === null) {
-        return Promise.reject(new Error(`ENOENT: no such file or directory, readdir '${path}'`));
-      }
-      return Promise.resolve(entries);
-    },
-    mkdir: (path: string, options?: { readonly recursive?: boolean }) => {
-      const ok = host.mkdir(path, options);
-      if (!ok) {
-        return Promise.reject(new Error(`mkdir failed for '${path}'`));
-      }
-      return Promise.resolve();
-    },
-    rm: (path: string, options?: { readonly recursive?: boolean }) => {
-      const ok = host.rm(path, options);
-      if (!ok) {
-        return Promise.reject(new Error(`rm failed for '${path}'`));
-      }
-      return Promise.resolve();
-    },
+    readFile: (path: string) =>
+      Promise.resolve().then(() => {
+        const data = host.readFile(path);
+        if (data === null) throw missingPath('read', path);
+        return data;
+      }),
+    realPath: (path: string) =>
+      Promise.resolve().then(() => {
+        const resolved = host.realPath(path);
+        if (resolved === null) throw missingPath('realpath', path);
+        return resolved;
+      }),
+    writeFile: (path: string, data: Uint8Array) =>
+      Promise.resolve().then(() => host.writeFile(path, data)),
+    ...(host.writeStream && { writeStream: host.writeStream.bind(host) }),
+    ...(host.rename && { rename: host.rename.bind(host) }),
+    stat: (path: string) =>
+      Promise.resolve().then(() => {
+        const info = host.stat(path);
+        if (info === null) throw missingPath('stat', path);
+        return {
+          isFile: info.isFile,
+          isDirectory: info.isDirectory,
+          size: info.size,
+          mtime: info.mtime,
+        };
+      }),
+    readdir: (path: string) =>
+      Promise.resolve().then(() => {
+        const entries = host.readdir(path);
+        if (entries === null) throw missingPath('readdir', path);
+        return entries;
+      }),
+    mkdir: (path: string, options?: { readonly recursive?: boolean }) =>
+      Promise.resolve().then(() => {
+        if (!host.mkdir(path, options)) throw new Error(`mkdir failed for '${path}'`);
+      }),
+    rm: (path: string, options?: { readonly recursive?: boolean }) =>
+      Promise.resolve().then(() => {
+        if (!host.rm(path, options)) throw new Error(`rm failed for '${path}'`);
+      }),
     readStream: async (
       path: string,
       options?: { readonly start?: number; readonly end?: number },
@@ -200,9 +211,13 @@ export function createBunRuntimeServices(
     env: host.env as Readonly<Record<string, string | undefined>>,
     exit: (code?: number) => host.exit(code),
     onSignal: (signal: RuntimeSignal, handler: () => void) => host.onSignal(signal, handler),
+    ...(host.onFatalError === undefined ? {} : { onFatalError: host.onFatalError }),
     fs,
     workers,
     dns,
+    createDnsResolver,
+    createGuardedFetch,
+    createAsyncContext,
   });
 }
 
@@ -217,6 +232,8 @@ export interface BunModules {
     readFileSync(path: string): Uint8Array;
     realpathSync(path: string): string;
     writeFileSync(path: string, data: Uint8Array): void;
+    /** Renames a file. @since 0.14.0 */
+    renameSync?(from: string, to: string): void;
     statSync(path: string): {
       isFile(): boolean;
       isDirectory(): boolean;
@@ -242,21 +259,26 @@ export interface BunModules {
   /** Hostname function (from `node:os`). */
   hostname: () => string;
   /**
-   * The `Bun` global when running on Bun, `undefined` elsewhere — read only for
-   * its version string. Required (rather than optional) so callers and tests
+   * The `Bun` global when running on Bun, `undefined` elsewhere — supplies
+   * the version and native incremental writer. Required so callers and tests
    * state it explicitly and every version-resolution arm stays reachable.
    */
-  bunGlobal: { version?: string } | undefined;
+  bunGlobal: { version?: string; file?(path: string): { writer(): IBunWriteSink } } | undefined;
+}
+
+interface IBunWriteSink {
+  write(chunk: Uint8Array): number | Promise<number>;
+  flush(): number | Promise<number>;
+  end(): number | Promise<number>;
 }
 
 /**
  * Builds the default {@linkcode BunHost} from `node:` built-ins, which Bun
  * implements.
  *
- * Failures are reported through the host's documented channels — `null` for the
- * read/stat/resolve operations, `false` for `mkdir`/`rm` — so
- * {@linkcode createBunRuntimeServices} can turn them into rejected promises
- * with a consistent message.
+ * Filesystem errors propagate unchanged, `code` included, so
+ * {@linkcode createBunRuntimeServices} rejects with the same error and a caller
+ * can tell a missing file (`ENOENT`) from a refused one (`EACCES`).
  *
  * @param mods - Injectable built-ins (defaults to the real `node:` modules)
  * @returns A fully-wired BunHost
@@ -266,6 +288,7 @@ export function buildBunHost(
     fs: {
       readFileSync,
       realpathSync,
+      renameSync,
       writeFileSync,
       statSync,
       readdirSync,
@@ -275,76 +298,86 @@ export function buildBunHost(
     },
     proc: process,
     hostname: osHostname,
-    bunGlobal: (globalThis as { Bun?: { version?: string } }).Bun,
+    bunGlobal: (globalThis as { Bun?: BunModules['bunGlobal'] }).Bun,
   },
 ): BunHost {
+  const openFile = mods.bunGlobal?.file?.bind(mods.bunGlobal);
+  const move = mods.fs.renameSync?.bind(mods.fs);
   return {
     version: mods.bunGlobal?.version ?? mods.proc.versions.bun ?? mods.proc.version,
     hostname: mods.hostname(),
     env: mods.proc.env,
     exit: (code?: number) => mods.proc.exit(code),
     onSignal: (signal: RuntimeSignal, handler: () => void) => mods.proc.on(signal, handler),
-    readFile: (path: string) => {
-      try {
-        return mods.fs.readFileSync(path);
-      } catch {
-        return null;
-      }
-    },
-    realPath: (path: string) => {
-      try {
-        return mods.fs.realpathSync(path);
-      } catch {
-        return null;
-      }
-    },
+    ...processFatalErrors(mods.proc, createBunFatalErrorObserver),
+    readFile: (path: string) => mods.fs.readFileSync(path),
+    realPath: (path: string) => mods.fs.realpathSync(path),
     writeFile: (path: string, data: Uint8Array) => {
       mods.fs.writeFileSync(path, data);
     },
+    ...(openFile && {
+      writeStream: async (path: string, body: ReadableStream<Uint8Array>): Promise<void> => {
+        let sink: IBunWriteSink;
+        try {
+          // `writer()` opens without truncating: empty an existing file first,
+          // as Node's `'w'` and Deno's `truncate` do. Both throw synchronously.
+          mods.fs.writeFileSync(path, new Uint8Array(0));
+          sink = openFile(path).writer();
+        } catch (error) {
+          // Never opened, so nothing reads the body: release it here.
+          // Not awaited: an application's cancel hook need not settle.
+          void body.cancel(error).catch(() => {});
+          throw error;
+        }
+        await writeBunStream(sink, body);
+      },
+    }),
+    ...(move && {
+      rename: async (from: string, to: string): Promise<void> => {
+        await Promise.resolve().then(() => move(from, to));
+      },
+    }),
     stat: (path: string) => {
-      try {
-        const st = mods.fs.statSync(path);
-        return {
-          isFile: st.isFile(),
-          isDirectory: st.isDirectory(),
-          size: st.size,
-          mtime: st.mtime,
-        };
-      } catch {
-        return null;
-      }
+      const st = mods.fs.statSync(path);
+      return { isFile: st.isFile(), isDirectory: st.isDirectory(), size: st.size, mtime: st.mtime };
     },
-    readdir: (path: string) => {
-      try {
-        return mods.fs.readdirSync(path);
-      } catch {
-        return null;
-      }
-    },
+    readdir: (path: string) => mods.fs.readdirSync(path),
     mkdir: (path: string, options?: { recursive?: boolean }) => {
-      try {
-        mods.fs.mkdirSync(path, options);
-        return true;
-      } catch {
-        return false;
-      }
+      mods.fs.mkdirSync(path, options);
+      return true;
     },
     rm: (path: string, options?: { recursive?: boolean }) => {
-      try {
-        mods.fs.rmSync(path, options);
-        return true;
-      } catch {
-        return false;
-      }
+      mods.fs.rmSync(path, options);
+      return true;
     },
     // Returned through the host seam rather than imported inside `readStream`,
     // so the adapter's stream branches are unit-testable with a fake host.
-    createReadStream: (path: string, options?: { start?: number; end?: number }) => {
-      try {
-        return mods.fs.createReadStream?.(path, options) ?? null;
-      } catch {
-        return null;
-      }
-    },
+    createReadStream: (path: string, options?: { start?: number; end?: number }) =>
+      mods.fs.createReadStream?.(path, options) ?? null,
   };
+}
+
+async function writeBunStream(
+  sink: IBunWriteSink,
+  body: ReadableStream<Uint8Array>,
+): Promise<void> {
+  try {
+    for await (const chunk of body) {
+      await sink.write(chunk);
+      await sink.flush();
+    }
+  } catch (error) {
+    await Promise.resolve()
+      .then(() => sink.end())
+      .catch(() => {});
+    throw error;
+  }
+  await sink.end();
+}
+
+/** The error for a `null` from an injected host: a missing path, with `code: 'ENOENT'`. */
+function missingPath(operation: string, path: string): Error {
+  return Object.assign(new Error(`ENOENT: no such file or directory, ${operation} '${path}'`), {
+    code: 'ENOENT',
+  });
 }

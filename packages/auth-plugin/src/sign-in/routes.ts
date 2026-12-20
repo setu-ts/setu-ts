@@ -5,7 +5,7 @@
  * Two routes per provider (`GET <basePath>/<name>/login`,
  * `GET <basePath>/<name>/callback`) and ONE logout for the whole plugin
  * (`POST <basePath>/logout`). Logout is `POST` so the session plugin's form CSRF
- * check applies when configured; the README's logout form therefore carries the
+ * check applies when configured; the logout form in `docs/auth-sign-in.md` carries the
  * CSRF token field, because without it a composition with `csrf` configured
  * answers 403 on every logout.
  *
@@ -20,7 +20,7 @@
  */
 
 import type {
-  IAuthSessionService,
+  AuthenticationEventReason,
   IRequestContext,
   IRouterApi,
   IRuntimeServices,
@@ -34,7 +34,13 @@ import type { IssuerKeySet } from '../issuers/key-set-cache.ts';
 import { JwtVerifier } from '../issuers/jwt-verifier.ts';
 import { isAcceptableUrl, isAcceptableFetchUrl } from '../issuers/trusted-issuer.ts';
 import { encodeBase64Url } from '../utils/base64url.ts';
-import { ID_TOKEN_SESSION_KEY, RP_PROVIDER_SESSION_KEY } from './auth-session-service.ts';
+import {
+  ID_TOKEN_SESSION_KEY,
+  RP_PROVIDER_SESSION_KEY,
+  reportSignInEvent,
+  tenantIdOf,
+} from './auth-session-service.ts';
+import type { IFederatedSignInOwner } from './auth-session-service.ts';
 import { addPending, takePending } from './pending-state.ts';
 import { createPkcePair } from './pkce.ts';
 import { RETURN_TO_QUERY_PARAM, safeReturnTo } from './return-to.ts';
@@ -74,7 +80,7 @@ export interface SignInRouteDeps {
   /** Opens the session for a request; the session middleware must have run. */
   readonly sessionService: ISessionService;
   /** Records the signed-in principal. */
-  readonly authSessionService: IAuthSessionService;
+  readonly authSessionService: IFederatedSignInOwner;
   /** The outbound HTTP seam shared with the issuer key-set cache. */
   readonly http: IAuthHttp;
   /** Runtime services (entropy, clock, timers). */
@@ -232,6 +238,42 @@ function fail(
 }
 
 /**
+ * Reports one failed OAuth 2.0 / OpenID Connect sign-in attempt:
+ * the fixed code and, when the request resolved one, the tenant. Never the
+ * provider's own wording, the submitted `state` or `code`, or anything the
+ * caller supplied — the event carries `method`, `reason`, and server-side
+ * knowledge only.
+ */
+function reportFailure(
+  deps: SignInRouteDeps,
+  ctx: IRequestContext,
+  reason: AuthenticationEventReason,
+): void {
+  reportSignInEvent(deps.authSessionService, {
+    type: 'sign-in-failed',
+    method: 'oauth',
+    reason,
+    ...tenantIdOf(ctx),
+  });
+}
+
+/**
+ * Answers a callback failure AND reports it: the refusal is written
+ * first, so the response is decided before any listener runs and a listener
+ * can never change it.
+ */
+function failWithEvent(
+  provider: CompiledProvider,
+  ctx: IRequestContext,
+  code: SignInErrorCode,
+  deps: SignInRouteDeps,
+): FlowOutcome {
+  const outcome = fail(provider, ctx, code);
+  reportFailure(deps, ctx, code);
+  return outcome;
+}
+
+/**
  * What a sign-in flow resolves to: the URL to redirect to, or `null` when it has
  * already written a refusal through the error responder.
  */
@@ -263,6 +305,9 @@ function flowRoute(flow: (ctx: IRequestContext) => Promise<FlowOutcome>): RouteD
       },
     ],
     handler: (ctx) => ctx.response.redirect(String(ctx.state.get(REDIRECT_STATE_KEY)), 302),
+    // Browser redirects and a form post carrying a session cookie, not API
+    // operations: none of these routes is listed in the OpenAPI document.
+    schema: { excludeFromDocument: true },
   };
 }
 
@@ -413,7 +458,7 @@ function registerCallback(
       // A provider that reports its own failure first — the user denied, or the
       // request was rejected. `error_description` is read by nobody.
       if (typeof ctx.query.error === 'string') {
-        return fail(provider, ctx, 'provider-denied');
+        return failWithEvent(provider, ctx, 'provider-denied', deps);
       }
       const taken = takePending(
         session,
@@ -426,7 +471,7 @@ function registerCallback(
         // to the caller: this callback does not belong to an attempt this server
         // started. All three are reported as `state-invalid`.
         deps.debug?.(`auth-plugin: signIn['${provider.name}'] callback refused (state-invalid)`);
-        return fail(provider, ctx, 'state-invalid');
+        return failWithEvent(provider, ctx, 'state-invalid', deps);
       }
       const entry = taken.entry;
       // RFC 9207: a provider that names itself in `iss` must name the issuer this
@@ -441,15 +486,15 @@ function registerCallback(
         reportedIssuer !== provider.issuer
       ) {
         deps.debug?.(`auth-plugin: signIn['${provider.name}'] callback refused (iss mismatch)`);
-        return fail(provider, ctx, 'state-invalid');
+        return failWithEvent(provider, ctx, 'state-invalid', deps);
       }
       const code = ctx.query.code;
       if (typeof code !== 'string' || code.length === 0) {
-        return fail(provider, ctx, 'exchange-failed');
+        return failWithEvent(provider, ctx, 'exchange-failed', deps);
       }
       const resolved = await resolveEndpoints(provider, deps.keySets);
       if (!resolved.ok) {
-        return fail(provider, ctx, 'exchange-failed');
+        return failWithEvent(provider, ctx, 'exchange-failed', deps);
       }
       const endpoints = resolved.endpoints;
 
@@ -466,7 +511,7 @@ function registerCallback(
         }),
       );
       if (exchanged === null || exchanged.ok === false) {
-        return fail(provider, ctx, 'exchange-failed');
+        return failWithEvent(provider, ctx, 'exchange-failed', deps);
       }
       const tokens = exchanged.tokens;
 
@@ -476,11 +521,11 @@ function registerCallback(
         if (typeof idToken !== 'string') {
           // An oidc provider that returns no ID token gave us no verifiable
           // assertion of who the user is, so there is nothing to map.
-          return fail(provider, ctx, 'exchange-failed');
+          return failWithEvent(provider, ctx, 'exchange-failed', deps);
         }
         const verified = await verifyIdToken(provider, idToken, entry.nonce, deps);
         if (verified === null) {
-          return fail(provider, ctx, 'exchange-failed');
+          return failWithEvent(provider, ctx, 'exchange-failed', deps);
         }
         claims = verified;
       } else {
@@ -492,7 +537,7 @@ function registerCallback(
           }),
         );
         if (profile === null || profile.ok === false) {
-          return fail(provider, ctx, 'profile-unavailable');
+          return failWithEvent(provider, ctx, 'profile-unavailable', deps);
         }
         claims = profile.claims;
       }
@@ -504,12 +549,14 @@ function registerCallback(
         // A throwing mapper is a refusal, not a 500: the exception text may quote
         // claims, and the outcome for the user is the same as returning `null`.
         refusePrincipal(ctx);
+        reportFailure(deps, ctx, 'principal-refused');
         return null;
       }
       if (principal === null) {
         // The application refused this identity (a deactivated account, say): 403,
         // not a redirect, because nothing about the attempt was malformed.
         refusePrincipal(ctx);
+        reportFailure(deps, ctx, 'principal-refused');
         return null;
       }
 
@@ -517,7 +564,20 @@ function registerCallback(
       // redirected page where no identity was recorded.
       const outcome = await deps.authSessionService.signIn(ctx, principal, {
         methods: ['fed'],
+        eventMethod: 'oauth',
       });
+      // The completed federated sign-in is reported HERE, not by
+      // `signIn`: the record's `'fed'` method cannot say which federation
+      // carried it, and this route is the only place that knows. A sign-in
+      // held back for a second factor is not a completion and reports nothing.
+      if (outcome.status === 'signed-in') {
+        reportSignInEvent(deps.authSessionService, {
+          type: 'signed-in',
+          method: 'oauth',
+          userId: principal.id,
+          ...tenantIdOf(ctx),
+        });
+      }
       // The ID token is stored only when RP-initiated logout opted in: a provider ID
       // token routinely runs to kilobytes, and past the session cookie's 4096-byte
       // budget the session plugin throws at commit — which would break the SIGN-IN,

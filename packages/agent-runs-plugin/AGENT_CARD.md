@@ -17,6 +17,8 @@ export function runs(model: LanguageModel) {
 }
 ```
 
+<!-- version:history -->
+
 Register a database and transactional idempotency store first; missing `transactional` throws
 TypeError. Handlers use `start`, `respond`, `decide`, `cancel`, `get`; Workers cron calls `sweep`.
 Jobs use `startAs({ tenantId, principalId }, definition, { messages })` (0.13.0): tenant is a

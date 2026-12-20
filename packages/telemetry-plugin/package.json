@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/telemetry-plugin",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "OpenTelemetry tracing with W3C propagation and optional auto-instrumentation",
   "repository": {
     "type": "git",
@@ -40,17 +40,20 @@
     "@setu-ts/common": "workspace:^"
   },
   "peerDependencies": {
-    "@opentelemetry/api": "^1.9.0",
-    "@opentelemetry/context-async-hooks": "^2.0.0",
-    "@opentelemetry/exporter-trace-otlp-http": "^0.220.0",
-    "@opentelemetry/instrumentation-amqplib": "^0.67.0",
-    "@opentelemetry/instrumentation-http": "^0.220.0",
-    "@opentelemetry/instrumentation-ioredis": "^0.68.0",
-    "@opentelemetry/instrumentation-kafkajs": "^0.29.0",
-    "@opentelemetry/instrumentation-redis": "^0.69.0",
-    "@opentelemetry/instrumentation-undici": "^0.30.0",
-    "@opentelemetry/resources": "^2.9.0",
-    "@opentelemetry/sdk-trace-base": "^2.9.0"
+    "@opentelemetry/api": "~1.10.0",
+    "@opentelemetry/context-async-hooks": "^3.1.2",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
+    "@opentelemetry/instrumentation-amqplib": "^0.73.1",
+    "@opentelemetry/instrumentation-http": "^0.302.0",
+    "@opentelemetry/instrumentation-ioredis": "^0.74.1",
+    "@opentelemetry/instrumentation-kafkajs": "^0.35.1",
+    "@opentelemetry/instrumentation-mongodb": "^0.79.1",
+    "@opentelemetry/instrumentation-mysql2": "^0.72.1",
+    "@opentelemetry/instrumentation-pg": "^0.79.1",
+    "@opentelemetry/instrumentation-redis": "^0.74.1",
+    "@opentelemetry/instrumentation-undici": "^0.36.1",
+    "@opentelemetry/resources": "^3.1.2",
+    "@opentelemetry/sdk-trace": "^3.1.2"
   },
   "peerDependenciesMeta": {
     "@opentelemetry/api": {
@@ -74,6 +77,15 @@
     "@opentelemetry/instrumentation-kafkajs": {
       "optional": true
     },
+    "@opentelemetry/instrumentation-mongodb": {
+      "optional": true
+    },
+    "@opentelemetry/instrumentation-mysql2": {
+      "optional": true
+    },
+    "@opentelemetry/instrumentation-pg": {
+      "optional": true
+    },
     "@opentelemetry/instrumentation-redis": {
       "optional": true
     },
@@ -83,26 +95,32 @@
     "@opentelemetry/resources": {
       "optional": true
     },
-    "@opentelemetry/sdk-trace-base": {
+    "@opentelemetry/sdk-trace": {
       "optional": true
     }
   },
   "devDependencies": {
-    "@opentelemetry/api": "^1.9.0",
-    "@opentelemetry/context-async-hooks": "^2.0.0",
-    "@opentelemetry/exporter-trace-otlp-http": "^0.220.0",
-    "@opentelemetry/instrumentation-amqplib": "^0.67.0",
-    "@opentelemetry/instrumentation-http": "^0.220.0",
-    "@opentelemetry/instrumentation-ioredis": "^0.68.0",
-    "@opentelemetry/instrumentation-kafkajs": "^0.29.0",
-    "@opentelemetry/instrumentation-redis": "^0.69.0",
-    "@opentelemetry/instrumentation-undici": "^0.30.0",
-    "@opentelemetry/resources": "^2.9.0",
-    "@opentelemetry/sdk-trace-base": "^2.9.0",
+    "@opentelemetry/api": "~1.10.0",
+    "@opentelemetry/context-async-hooks": "^3.1.2",
+    "@opentelemetry/core": "^3.1.2",
+    "@opentelemetry/exporter-trace-otlp-http": "^0.302.0",
+    "@opentelemetry/instrumentation-amqplib": "^0.73.1",
+    "@opentelemetry/instrumentation-http": "^0.302.0",
+    "@opentelemetry/instrumentation-ioredis": "^0.74.1",
+    "@opentelemetry/instrumentation-kafkajs": "^0.35.1",
+    "@opentelemetry/instrumentation-mongodb": "^0.79.1",
+    "@opentelemetry/instrumentation-mysql2": "^0.72.1",
+    "@opentelemetry/instrumentation-pg": "^0.79.1",
+    "@opentelemetry/instrumentation-redis": "^0.74.1",
+    "@opentelemetry/instrumentation-undici": "^0.36.1",
+    "@opentelemetry/resources": "^3.1.2",
+    "@opentelemetry/sdk-trace": "^3.1.2",
     "@setu-ts/kernel": "workspace:^",
     "@setu-ts/logger-plugin": "workspace:^",
     "@setu-ts/runtime": "workspace:^",
     "@types/node": "^24",
+    "mongodb": "^7.8.0",
+    "mysql2": "^3.24.4",
     "redis": "6.x",
     "typescript": "6.0.3",
     "vitest": "5.0.3"

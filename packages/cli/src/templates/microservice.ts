@@ -17,6 +17,7 @@ import { composeHost } from './style.ts';
 import { wrapProse } from '../utils/wrap-prose.ts';
 import type { TargetRuntime } from '../constants.ts';
 import type { ResolvedHost } from './project-files.ts';
+import { TELEMETRY_PEERS } from './client-dependencies.ts';
 
 /**
  * What `microservice` adds on top of the REST set.
@@ -98,6 +99,10 @@ export class ReplyInboxObject {
 }
 `;
 
+const MESSAGES_QUEUE = 'messages';
+const JOBS_QUEUE = 'jobs';
+const JOBS_DLQ = 'jobs-dlq';
+
 /**
  * What `microservice` becomes on Cloudflare Workers.
  *
@@ -129,23 +134,12 @@ const WORKERS_SWAP = {
     {
       pkg: 'cloudflare-plugin',
       symbol: 'CloudflarePlugin',
-      // `waitUntil` is spread conditionally because the parameter is optional:
-      // `setu commands` loads this module with no arguments, and passing
-      // `undefined` under `exactOptionalPropertyTypes` is a type error.
-      //
-      // Without it every post-response task is silently DROPPED (X9-1) —
-      // `resolveWaitUntil` calls `host?.(reported)`, so with no host the promise
-      // is never handed to the platform and the isolate is free to be torn down
-      // at response time. No error, no log, `/health` still reporting `up`.
-      // Pre-wrapped exactly as `deno fmt` would produce it: the single-line
-      // form is ~150 chars against the emitted `lineWidth: 100`, so a fresh
-      // scaffold failed its own `deno fmt --check` (X2-4's class).
+      // CloudflarePlugin uses the waitUntil supplied to RuntimePlugin.
       workersArgs:
         '{\n' +
         '        env,\n' +
-        '        ...(waitUntil ? { waitUntil } : {}),\n' +
         "        messaging: { binding: 'MESSAGES', rpc: { binding: 'REPLY_INBOX' } },\n" +
-        "        queue: { binding: 'JOBS' },\n" +
+        "        queue: { binding: 'JOBS', maxRetries: 3, deadLetterQueue: 'JOBS_DLQ' },\n" +
         '      }',
     },
   ],
@@ -159,36 +153,51 @@ const WORKERS_SWAP = {
       // so it would retry them until the queue dead-lettered them — and leaving
       // the job queue unconsumed would discard every `queue.add()` silently.
       routes: [
-        { queueName: 'messages', pkg: 'cloudflare-plugin', symbol: 'createMessagingHandler' },
-        { queueName: 'jobs', pkg: 'cloudflare-plugin', symbol: 'createQueueHandler' },
+        {
+          queueName: MESSAGES_QUEUE,
+          pkg: 'cloudflare-plugin',
+          symbol: 'createMessagingHandler',
+        },
+        {
+          queueName: JOBS_QUEUE,
+          deadLetterQueueName: JOBS_DLQ,
+          pkg: 'cloudflare-plugin',
+          symbol: 'createQueueHandler',
+        },
       ],
     },
   ],
   files: [{ path: 'src/reply-inbox-object.ts', contents: REPLY_INBOX_MODULE }],
   entryReExports: ["export { ReplyInboxObject } from './reply-inbox-object.ts';"],
-  wranglerToml: `
+  wranglerToml: (queueName) => `
 [[queues.producers]]
 binding = "MESSAGES"
-queue = "messages"
+queue = "${queueName(MESSAGES_QUEUE)}"
 
 [[queues.producers]]
 binding = "JOBS"
-queue = "jobs"
+queue = "${queueName(JOBS_QUEUE)}"
+
+[[queues.producers]]
+binding = "JOBS_DLQ"
+queue = "${queueName(JOBS_DLQ)}"
 
 # \`max_batch_timeout = 0\` is REQUIRED for request/reply: the platform default of
 # 5s alone exhausts the default reply budget, so every request() would time out.
-# It applies to this queue only, so background jobs below keep the platform's
-# batching.
+# A batch of 10 lets the broker answer ten requests concurrently. With one
+# message per batch, each request waits for the one before it.
 [[queues.consumers]]
-queue = "messages"
-max_batch_size = 1
+queue = "${queueName(MESSAGES_QUEUE)}"
+max_batch_size = 10
 max_batch_timeout = 0
 
 # Background jobs, consumed by the same \`queue\` export and told apart by this
 # name. Without this stanza nothing consumes the queue \`IQueue.add()\` writes to,
 # so every enqueued job is discarded once the platform's retention elapses.
 [[queues.consumers]]
-queue = "jobs"
+queue = "${queueName(JOBS_QUEUE)}"
+max_retries = 3
+dead_letter_queue = "${queueName(JOBS_DLQ)}"
 
 [[durable_objects.bindings]]
 name = "REPLY_INBOX"
@@ -200,9 +209,27 @@ new_classes = ["ReplyInboxObject"]
 `,
 } as const satisfies RuntimeSwap;
 
+const WORKER_CALL_GUIDANCE = `
+## Calling another Worker
+
+${wrapProse(
+  'For HTTP calls between Workers in the same account, use a service binding. Declare it in ' +
+    "`[[services]]` in `wrangler.toml` and call it through `bindings.service('NAME').fetch(...)`. " +
+    'The static discovery map is for services outside Cloudflare.',
+)}
+
+${wrapProse(
+  "To message another Worker, point this Worker's `MESSAGES` producer at the other Worker's " +
+    '`<other>-messages` queue. For request/reply, set `script_name = "<caller>"` on the ' +
+    "responder's `REPLY_INBOX` Durable Object binding. Deploy the bound Worker first.",
+)}
+
+`;
+
 /** Development-transport guidance shared by both microservice styles. */
 const MICROSERVICE_MANIFEST = {
   ...FUNCTIONAL_MODULE_MANIFEST,
+  npmDependencies: { ...FUNCTIONAL_MODULE_MANIFEST.npmDependencies, ...TELEMETRY_PEERS },
   readmeSection: (cli: string, runtime: TargetRuntime, member?: boolean, host?: ResolvedHost) => {
     // A workspace member's messaging and queue options come from its CLI-owned
     // transport module (the workspace broker), and its discovery map is generated,
@@ -229,19 +256,25 @@ const MICROSERVICE_MANIFEST = {
           ]
         : []),
       '- Telemetry has no exporter: spans are dropped. Set the `TelemetryPlugin` `exporter` option.',
-      '- Discovery is static and empty. Populate the discovery `services` map.',
+      ...(runtime === 'cloudflare-workers'
+        ? []
+        : ['- Discovery is static and empty. Populate the discovery `services` map.']),
     ]
       .map((line) => wrapProse(line, '  '))
-      .join('\n')}\n`;
+      .join('\n')}\n${runtime === 'cloudflare-workers' ? WORKER_CALL_GUIDANCE : ''}`;
   },
 } satisfies TemplateManifest;
 
-/** Keeps the class-based host's own manifest and adds only the transport README section. */
+/** Keeps the class-based manifest and adds the shared peers and transport README section. */
 function withReadmeSection(host: TemplateHost): TemplateHost {
   return {
     ...host,
     manifest: {
       ...host.manifest,
+      npmDependencies: {
+        ...host.manifest?.npmDependencies,
+        ...MICROSERVICE_MANIFEST.npmDependencies,
+      },
       readmeSection: MICROSERVICE_MANIFEST.readmeSection,
     },
   };

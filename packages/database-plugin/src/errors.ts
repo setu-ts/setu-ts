@@ -13,12 +13,16 @@
  * refusals AND by configuration refusals, so branding it unconditionally
  * turned a misconfigured deployment into a caller-facing `501`.
  *
- * Two more — {@linkcode SerializationConflictError} and
- * {@linkcode DatabaseUnavailableError} (M90f, X38-1/X35-2) — carry `409` and
- * `503` hints: TRANSIENT conditions the caller can act on by retrying, where
- * the `501` refusals above are permanent. Both wrap the original driver error
- * as `cause`, produced by `classifyDriverError` (`errors/classify.ts`) at
- * `DatabaseService`'s interception sites.
+ * The classified driver conditions carry hints too, each with a Problem
+ * Details type from `DATABASE_PROBLEM_TYPES` (see `docs/problem-types.md`):
+ * {@linkcode SerializationConflictError} (`409`), {@linkcode DatabaseUnavailableError}
+ * (`503`) and {@linkcode DatabaseTimeoutError} (`504`), which are transient,
+ * and {@linkcode ForeignKeyViolationError} (`409`) and
+ * {@linkcode NotNullViolationError} (`400`), which the caller fixes by changing
+ * the input. They wrap the original driver error as `cause`, produced by
+ * `classifyDriverError` (`errors/classify.ts`) at `DatabaseService`'s
+ * interception sites. {@linkcode VersionConflictError} (`409`) comes from a
+ * versioned write's own precondition.
  *
  * The pre-existing transaction/concurrency scope errors are deliberately NOT
  * branded: they may legitimately quote backend state, and they keep the
@@ -31,7 +35,7 @@
  *
  * @module
  */
-import { withHttpStatusHint } from '@setu-ts/common';
+import { withHttpStatusHint, DATABASE_PROBLEM_TYPES } from '@setu-ts/common';
 import { renderDiagnosticName } from './errors/diagnostic-name.ts';
 
 /** Portable refusal, shared with D1. @since 0.11.0 */
@@ -65,6 +69,190 @@ export class UnsupportedIsolationLevelError extends Error {
       ...NOT_IMPLEMENTED,
       detail: `Transaction isolation '${level}' is not supported by the '${adapter}' database adapter.`,
     });
+  }
+}
+
+/**
+ * Thrown by {@linkcode IDatabaseService.transaction} when the outer call's
+ * work catches a failed nested `transaction()` call and returns from it
+ * anyway: the outer transaction is rolled back — a nested failure marks the
+ * whole unit of work — and the caller learns why by name rather than through
+ * a committed half-written transaction.
+ *
+ * A programmer error like {@linkcode NestedTransactionOptionsError}, it
+ * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3),
+ * never a caller-facing status.
+ *
+ * @since 0.14.0
+ */
+export class TransactionRollbackOnlyError extends Error {
+  /** Discriminant for consumers that cannot use `instanceof` across realms. */
+  override readonly name = 'TransactionRollbackOnlyError';
+
+  /** Creates the error with its fixed diagnostic. */
+  constructor() {
+    super(
+      'The transaction was rolled back because a nested transaction() call failed; the outer work caught the error and returned.',
+    );
+  }
+}
+
+/**
+ * Thrown by {@linkcode IDatabaseService.transaction} when a nested call asks
+ * for an isolation level the outer transaction is not running at. A nested
+ * call JOINS the outer transaction — it never opens one of its own — so it
+ * cannot change the outer transaction's isolation; the request is refused
+ * before the nested work runs.
+ *
+ * A programmer error like {@linkcode TransactionRollbackOnlyError}, it
+ * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3),
+ * never a caller-facing status.
+ *
+ * @since 0.14.0
+ */
+export class NestedTransactionOptionsError extends Error {
+  /** Discriminant for consumers that cannot use `instanceof` across realms. */
+  override readonly name = 'NestedTransactionOptionsError';
+
+  /**
+   * Creates the error, naming both isolation levels (`'default'` for the
+   * outer transaction's absent level).
+   *
+   * @param outer - The outer transaction's isolation level, or `undefined`
+   *   for the adapter default
+   * @param inner - The nested call's requested isolation level
+   */
+  constructor(
+    readonly outer: string | undefined,
+    readonly inner: string,
+  ) {
+    super(
+      `A nested transaction() call asked for isolation '${inner}' inside an outer transaction running at '${outer ?? 'default'}'; a nested call joins the outer transaction and cannot change its isolation.`,
+    );
+  }
+}
+
+/**
+ * Thrown by the tenant data store when one unit of work is asked to
+ * serve a second tenant's schema: the transaction is already bound to the
+ * first tenant's schema through `SET LOCAL search_path`, and serving the
+ * second would read (or write) the wrong tenant's rows. The refused operation
+ * runs nothing.
+ *
+ * A programmer error like {@linkcode TransactionRollbackOnlyError}, it
+ * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3).
+ * Both schema names have passed the identifier grammar before they are bound,
+ * so the message may name them.
+ *
+ * @since 0.14.0
+ */
+export class TenantSchemaConflictError extends Error {
+  /** Discriminant for consumers that cannot use `instanceof` across realms. */
+  override readonly name = 'TenantSchemaConflictError';
+
+  /** The schema the unit of work is already bound to. */
+  readonly bound: string;
+
+  /** The schema the refused operation asked for. */
+  readonly requested: string;
+
+  /**
+   * Creates the error, naming both schemas.
+   *
+   * @param bound - The schema the unit of work was already bound to
+   * @param requested - The schema the refused operation resolved to
+   */
+  constructor(bound: string, requested: string) {
+    super(
+      `The unit of work is already bound to schema '${bound}'; it cannot also serve schema '${requested}'. One transaction serves one tenant's schema.`,
+    );
+    this.bound = bound;
+    this.requested = requested;
+  }
+}
+
+/**
+ * Thrown by `TenantDatabases` when a tenant id
+ * does not match the tenant-id grammar `^[A-Za-z0-9_-]{1,128}$`: the id is the
+ * key the application builds a database from, and one carrying a query
+ * fragment, a path separator or a space is an injection attempt, not a
+ * tenant. The refusal runs BEFORE `databases(tenantId)` — no build, no entry,
+ * no LRU slot, no `onClose` call — and the message names the grammar and NEVER
+ * contains the refused id.
+ *
+ * A caller-caused refusal like {@linkcode EntityNotFoundError}, it carries an
+ * `HttpStatusHint` of `404 Not Found` — the same status the registry answers
+ * `Unknown Tenant` with by default (`unknownTenantStatus` is configurable; this
+ * error is always `404`): an id outside the grammar can never name a tenant, so
+ * it is answered the way an unknown tenant is. Unlike {@linkcode EntityNotFoundError} it carries NO
+ * Problem Details type: `DATABASE_PROBLEM_TYPES` has no 404 row, and the one
+ * sibling 404 sets none either.
+ *
+ * @since 0.14.0
+ */
+export class TenantIdRefusedError extends Error {
+  /** Discriminant for consumers that cannot use `instanceof` across realms. */
+  override readonly name = 'TenantIdRefusedError';
+
+  /**
+   * Creates the error, naming the grammar the refused id failed and never the
+   * id itself.
+   *
+   * @param grammar - The tenant-id grammar the check tests against, as the
+   *   regular expression source the refusal names
+   */
+  constructor(grammar: string) {
+    super(
+      `TenantDatabases: the tenant id must be a string matching ${grammar}; an id is letters, digits, underscores and hyphens, 1 to 128 characters`,
+    );
+    withHttpStatusHint(this, {
+      status: 404,
+      title: 'Not Found',
+      detail: 'The tenant does not exist.',
+    });
+  }
+}
+
+/**
+ * Thrown by `wrapDataSource`'s outer write path when
+ * a write to a WATCHED entity through a `db.getRepository()` repository runs
+ * while the same `DatabaseService` has a joinable transaction open in the
+ * ambient context: the outer write would open a SECOND transaction that can
+ * wait on the first forever — the memory adapter's serializable slot hangs,
+ * PostgreSQL waits on a pool connection or a row lock — so it is refused
+ * BEFORE any transaction opens. Nothing touches the adapter, and the
+ * caller's transaction is untouched: the refused write never joined it, so
+ * catching the refusal does not make it rollback-only. Writes through
+ * `uow.getRepository()` and through a listener's `event.scope` are unaffected,
+ * as are unwatched entities.
+ *
+ * The refusal reads the service's ambient context, which exists only when the
+ * runtime provides `createAsyncContext`: on a runtime without the member
+ * nothing is refused, and the second transaction can still wait on the first.
+ *
+ * A programmer error like {@linkcode NestedTransactionOptionsError}, it
+ * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3),
+ * never a caller-facing status.
+ *
+ * @since 0.14.0
+ */
+export class OuterWriteInTransactionError extends Error {
+  /** Discriminant for consumers that cannot use `instanceof` across realms. */
+  override readonly name = 'OuterWriteInTransactionError';
+
+  /** The watched entity the refused write targeted. */
+  readonly entity: string;
+
+  /**
+   * Creates the error, naming the entity and pointing at the unit of work.
+   *
+   * @param entity - The watched entity the refused write targeted
+   */
+  constructor(entity: string) {
+    super(
+      `A write to the watched entity '${entity}' through db.getRepository() ran inside an open transaction; use uow.getRepository() inside the transaction, or write after it`,
+    );
+    this.entity = entity;
   }
 }
 
@@ -354,10 +542,13 @@ export class UnsupportedQueryFeatureError extends Error {
  * `startTransaction()` itself throws.
  *
  * The real `mongodb` driver does not throw there on a standalone `mongod`:
- * measured (M107), `startTransaction()` resolves and the refusal surfaces at
- * the first operation inside the transaction, as the driver's own unwrapped
- * `MongoServerError` (`code: 20`, `codeName: 'IllegalOperation'`). So on the
- * real driver a deployment without a replica set does NOT produce this error;
+ * measured on `mongodb@7.10.0`, `startTransaction()` resolves and the refusal
+ * surfaces at the first operation inside the transaction. On the write path
+ * the driver rewraps the server's refusal in a retryable-writes
+ * `MongoServerError`, with the server's `code: 20`,
+ * `codeName: 'IllegalOperation'` under `originalError`; a first read can still
+ * surface the server error directly. So on the real driver a deployment without a replica
+ * set does NOT produce this error;
  * it wraps only a throwing `startTransaction()`. Either way the refusal is
  * late — never at `connect()`, where probing would cost a round trip on every
  * boot and refuse a working configuration for an application that never opens
@@ -542,6 +733,9 @@ export class SerializationConflictError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */
   override readonly name = 'SerializationConflictError';
 
+  /** The server's refusal condition. See docs/problem-types.md. @since 0.14.0 */
+  readonly reason: 'write-conflict' | 'lock-timeout';
+
   /**
    * Creates the error. The `message` is the full diagnostic — safe to log,
    * never to serve.
@@ -549,10 +743,15 @@ export class SerializationConflictError extends Error {
    * @param message - The full diagnostic, safe to log
    * @param options - The original driver error, preserved as `cause`
    */
-  constructor(message: string, options?: { cause?: unknown }) {
+  constructor(
+    message: string,
+    options?: { cause?: unknown; reason?: 'write-conflict' | 'lock-timeout' },
+  ) {
     super(message, options);
+    this.reason = options?.reason ?? 'write-conflict';
     withHttpStatusHint(this, {
       ...CONFLICT,
+      problem: DATABASE_PROBLEM_TYPES[this.reason],
       detail:
         'The write conflicted with a concurrent transaction and was rolled back. It is safe to retry.',
     });
@@ -561,8 +760,11 @@ export class SerializationConflictError extends Error {
 
 /**
  * Thrown when the database, its connection pool, or its network is
- * temporarily unreachable (X35-2, M90f). The operation did **not** happen and
- * **may be retried**.
+ * temporarily unreachable (X35-2, M90f). In the usual case the operation did
+ * **not** happen and **may be retried**; a connection reset on a call that
+ * was already sent (a bare `ECONNRESET`, `EPIPE` or `MongoNetworkError`) can
+ * also read as unavailable, so retry a write only when it is idempotent (see
+ * `docs/problem-types.md`).
  *
  * The condition reaches the client as `503 Service Unavailable` — the
  * load-shedding status — instead of a masked `500`. **No `Retry-After` is
@@ -589,6 +791,9 @@ export class DatabaseUnavailableError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */
   override readonly name = 'DatabaseUnavailableError';
 
+  /** Whether acquisition was refused by saturation or unreachability. See docs/problem-types.md. @since 0.14.0 */
+  readonly reason: 'unreachable' | 'pool-saturated';
+
   /**
    * Creates the error. The `message` is the full diagnostic — safe to log,
    * never to serve.
@@ -596,11 +801,22 @@ export class DatabaseUnavailableError extends Error {
    * @param message - The full diagnostic, safe to log
    * @param options - The original driver error, preserved as `cause`
    */
-  constructor(message: string, options?: { cause?: unknown }) {
+  constructor(
+    message: string,
+    options?: { cause?: unknown; reason?: 'unreachable' | 'pool-saturated' },
+  ) {
     super(message, options);
+    this.reason = options?.reason ?? 'unreachable';
     withHttpStatusHint(this, {
       ...UNAVAILABLE,
-      detail: 'The database is temporarily unavailable. The request was not applied.',
+      problem:
+        DATABASE_PROBLEM_TYPES[
+          this.reason === 'pool-saturated' ? 'database-pool-saturated' : 'database-unavailable'
+        ],
+      detail:
+        this.reason === 'pool-saturated'
+          ? 'The database connection pool is busy. The request was not applied.'
+          : 'The database is temporarily unavailable. The request was not applied.',
     });
   }
 }
@@ -622,15 +838,26 @@ export class DatabaseTimeoutError extends Error {
   /** Stable error discriminant. */
   override readonly name = 'DatabaseTimeoutError';
 
+  /** The unanswered-call condition. See docs/problem-types.md. @since 0.14.0 */
+  readonly reason: 'bound' | 'connection-lost';
+
   /**
    * @param message - The diagnostic, never served
    * @param options - The scrubbed driver error as cause
    */
-  constructor(message: string, options?: { cause?: unknown }) {
+  constructor(
+    message: string,
+    options?: { cause?: unknown; reason?: 'bound' | 'connection-lost' },
+  ) {
     super(message, options);
+    this.reason = options?.reason ?? 'bound';
     withHttpStatusHint(this, {
       status: 504,
       title: 'Gateway Timeout',
+      problem:
+        DATABASE_PROBLEM_TYPES[
+          this.reason === 'connection-lost' ? 'database-connection-lost' : 'database-timeout'
+        ],
       detail: 'The database did not answer in time.',
     });
   }
@@ -645,6 +872,7 @@ export class DatabaseTimeoutError extends Error {
  * a fixed sentence; the entity, when the caller named it, is on
  * {@linkcode VersionConflictError.entity} and in the logged `message`, and no
  * id or version value appears in either.
+ * Problem identity and client action: docs/problem-types.md.
  *
  * @example
  * ```typescript
@@ -676,6 +904,58 @@ export class VersionConflictError extends Error {
     withHttpStatusHint(this, {
       ...CONFLICT,
       detail: 'The record was changed after it was read. Reload it and try again.',
+      problem: DATABASE_PROBLEM_TYPES['version-conflict'],
+    });
+  }
+}
+
+/**
+ * The write refers to a missing record or removes a referenced record.
+ * The server refused the write; changing the input is required.
+ * Problem identity and client action: docs/problem-types.md.
+ * @since 0.14.0
+ */
+export class ForeignKeyViolationError extends Error {
+  /** Stable error discriminant. */
+  override readonly name = 'ForeignKeyViolationError';
+  /** The addressed entity, when known. */
+  readonly entity: string | undefined;
+
+  /** @param message - Diagnostic, never served
+   * @param options - Addressed entity and scrubbed driver cause */
+  constructor(message: string, options?: { entity?: string; cause?: unknown }) {
+    super(message, options);
+    this.entity = options?.entity;
+    withHttpStatusHint(this, {
+      ...CONFLICT,
+      detail:
+        'The write refers to a record that does not exist, or would remove one that others refer to.',
+      problem: DATABASE_PROBLEM_TYPES['foreign-key-violation'],
+    });
+  }
+}
+
+/**
+ * A required field has no value and the server refused the write.
+ * Problem identity and client action: docs/problem-types.md.
+ * @since 0.14.0
+ */
+export class NotNullViolationError extends Error {
+  /** Stable error discriminant. */
+  override readonly name = 'NotNullViolationError';
+  /** The addressed entity, when known. */
+  readonly entity: string | undefined;
+
+  /** @param message - Diagnostic, never served
+   * @param options - Addressed entity and scrubbed driver cause */
+  constructor(message: string, options?: { entity?: string; cause?: unknown }) {
+    super(message, options);
+    this.entity = options?.entity;
+    withHttpStatusHint(this, {
+      status: 400,
+      title: 'Bad Request',
+      detail: 'A required field has no value.',
+      problem: DATABASE_PROBLEM_TYPES['not-null-violation'],
     });
   }
 }
@@ -754,5 +1034,119 @@ export class TenantColumnUnresolvedError extends Error {
     super(
       `Entity '${entity}': tenant column ${renderDiagnosticName(column)} cannot be resolved; name the property on ColumnStrategy, or add the column to the table.`,
     );
+  }
+}
+
+/** Why `NO_BACKSLASH_ESCAPES` is refused, shared by both refusal messages. */
+const SQL_MODE_HAZARD =
+  ": mysql2 escapes a quote in a bound string as \\', which that mode does not honour, so a value holding ' could end its literal and change the statement.";
+
+/**
+ * Drizzle over mysql2 refuses a MySQL session whose `sql_mode` includes
+ * `NO_BACKSLASH_ESCAPES`: mysql2 writes bound strings into the statement
+ * text escaping `'` as `\'`, which that mode does not honour, so a bound
+ * value could end its literal and append SQL. Thrown by `connect()` when a
+ * session (the primary's or a `withReplicas()` replica's) reports the mode,
+ * or when the mode cannot be read (a fixed 2000 ms bound, the readiness
+ * probe's default; `requestTimeoutMs` does not change it — the driver error or
+ * the expiry is the `cause`), and, once a connection a pool opened later
+ * reported the mode, by every later call on the adapter. The unread case
+ * carries `unreadReason`. This configuration fault has no HTTP status hint.
+ * @since 0.14.0
+ */
+export class UnsupportedSqlModeError extends Error {
+  /** Stable error discriminant. */
+  override readonly name = 'UnsupportedSqlModeError';
+  /** The refused `sql_mode` flag. */
+  readonly mode = 'NO_BACKSLASH_ESCAPES';
+  /**
+   * Why the mode could not be read, when it could not; absent for a session
+   * that reported the mode. Present means the check did not complete, not
+   * that the mode is set: a failed or expired read (transient; `cause` holds
+   * the driver error or the expiry), a result with no `sql_mode`, or a
+   * `withReplicas()` wrapper whose members cannot all be read (both
+   * configuration faults, with no `cause`; a retry does not help).
+   */
+  declare readonly unreadReason?: string;
+  /**
+   * Creates the refusal, naming the mode and the ways out.
+   * @param unread - Set when the mode could not be read: why, and the driver
+   * error or expiry as `cause`
+   */
+  constructor(unread?: { readonly reason: string; readonly cause?: unknown }) {
+    super(
+      unread === undefined
+        ? 'Drizzle over mysql2 refuses a MySQL session whose sql_mode includes NO_BACKSLASH_ESCAPES' +
+            SQL_MODE_HAZARD +
+            " Turn NO_BACKSLASH_ESCAPES off for the application's sessions (the global sql_mode, init_connect, or the application's own SET SESSION), or keep the mode and wait for a stable mysql2 release containing sidorares/node-mysql2#4684 and a Setu release that accepts it (this refusal does not read the mysql2 version)."
+        : `Drizzle over mysql2 could not read @@SESSION.sql_mode (${unread.reason}), so it cannot rule out NO_BACKSLASH_ESCAPES` +
+            SQL_MODE_HAZARD +
+            (unread.cause === undefined
+              ? ' Check the database instance passed to the adapter: this is not a transient fault, so a retry does not help.'
+              : ' Start the application once MySQL answers, or retry connect(); the cause holds the driver error or the expiry.'),
+      unread?.cause === undefined ? undefined : { cause: unread.cause },
+    );
+    if (unread !== undefined) this.unreadReason = unread.reason;
+  }
+}
+
+/**
+ * A Prisma conditional write refused on a connector that takes the
+ * affected-row count path (every connector except `postgresql` /
+ * `postgres`), because the client's schema sets `relationMode = "prisma"`, or
+ * because its mode could not be read and the options do not assert
+ * `relationMode: 'foreignKeys'`. Prisma's relation emulation
+ * (prisma/orm#30758, fix prisma-engines#5868, both open at the time of
+ * writing) runs `updateMany` as a `SELECT` of the matching ids followed by an
+ * `UPDATE` by id that no longer carries the predicate, and runs the emulated
+ * cascade of `deleteMany` before the parent's predicate is checked: a lost
+ * race reads as success. Thrown by `updateWhere` and `deleteWhere`, so by
+ * `updateVersioned` and `deleteVersioned` too, at the call; the mode is read
+ * at `connect()` from the client's datasource block. This configuration fault
+ * has no HTTP status hint.
+ * @since 0.14.0
+ */
+export class UnsupportedRelationModeError extends Error {
+  /** Stable error discriminant. */
+  override readonly name = 'UnsupportedRelationModeError';
+  /**
+   * The refused Prisma `relationMode`: `'prisma'` when the schema reads so or
+   * the connector is MongoDB (which allows only that), `undefined` when the
+   * mode could not be read.
+   */
+  readonly relationMode: 'prisma' | undefined;
+  /**
+   * Creates the refusal, naming the mode, the hazard and the ways out.
+   * @param operation - The refused repository call
+   * @param entity - The entity name
+   * @param provider - The resolved connector, or `undefined` when undetermined
+   * @param reason - `'prisma'` for a schema read as `"prisma"`, `'unread'` for
+   *   a mode that could not be read, `'mongodb'` for Prisma on MongoDB, which
+   *   allows only `"prisma"`
+   */
+  constructor(
+    operation: 'updateWhere' | 'deleteWhere',
+    entity: string,
+    provider: string | undefined,
+    reason: 'prisma' | 'unread' | 'mongodb' = 'prisma',
+  ) {
+    super(
+      `Prisma ${operation} on '${entity}' is refused: ` +
+        (reason === 'prisma'
+          ? 'the client\'s schema sets relationMode = "prisma"'
+          : reason === 'mongodb'
+            ? 'Prisma on MongoDB allows only relationMode = "prisma" (emulated relations)'
+            : "the client's relationMode could not be read (client._engineConfig.inlineSchema)") +
+        ` on connector '${provider ?? 'undetermined'}', and under relationMode = "prisma" Prisma's relation emulation drops the write's predicate ` +
+        '(updateMany updates the selected ids without it; the emulated cascade of deleteMany runs before it is checked), ' +
+        'so a lost race would read as success. ' +
+        (reason === 'mongodb'
+          ? "Use Setu's native MongoDB backend instead, DatabasePlugin({ type: 'mongodb', options: { … } }), whose conditional writes are single-statement; no Prisma setting lifts this."
+          : reason === 'prisma'
+            ? 'Set relationMode = "foreignKeys" in the datasource block, or wait for prisma/orm#30758 (fix prisma-engines#5868) and a Setu release that accepts it.'
+            : "Once you have confirmed the schema's datasource block uses relationMode = \"foreignKeys\" (the default), add relationMode: 'foreignKeys' to the Prisma adapter options (or to createPrismaDataSource's options argument); " +
+              'or set relationMode = "foreignKeys" in a schema the adapter can read.'),
+    );
+    this.relationMode = reason === 'unread' ? undefined : 'prisma';
   }
 }

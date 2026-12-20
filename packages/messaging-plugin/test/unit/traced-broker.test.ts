@@ -1,16 +1,33 @@
 import { describe, expect, it } from 'vitest';
 import type {
+  BatchMessageHandler,
   ISubscription,
   ITelemetryService,
+  PublishOptions,
   RequestHandler,
   RequestOptions,
   SubscribeOptions,
+  TelemetryContext,
 } from '@setu-ts/common';
 import { TRACEPARENT_HEADER } from '@setu-ts/common';
 import { TelemetryService } from '../../../telemetry-plugin/src/services/telemetry-service.ts';
 import { createFakeTracerHost } from '../../../telemetry-plugin/test/fixtures/fake-tracer-host.ts';
 import type { MessageBrokerAdapter } from '../../src/brokers/message-broker.ts';
 import { TracedBroker } from '../../src/tracing/traced-broker.ts';
+
+/** The `startSpan` options the fake host recorded for one span name. */
+function recordedSpanOptions(
+  host: ReturnType<typeof createFakeTracerHost>,
+  name: string,
+): { root?: boolean; parentContext?: TelemetryContext; links?: readonly TelemetryContext[] } {
+  const call = host.recordedCalls.find(
+    (entry) => entry.type === 'startSpan' && entry.args[0] === name,
+  );
+  const options = call?.args[1] as
+    | { root?: boolean; parentContext?: TelemetryContext; links?: readonly TelemetryContext[] }
+    | undefined;
+  return options ?? {};
+}
 
 describe('TracedBroker', () => {
   it('injects a producer context and parents a consumer span from delivery metadata', async () => {
@@ -37,6 +54,7 @@ describe('TracedBroker', () => {
         delivery = (message, metadata) => handler(message as never, metadata);
         return Promise.resolve({ unsubscribe: () => Promise.resolve() });
       },
+      subscribeBatch: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
       request: <TReq, TRes>(_topic: string, _message: TReq, _options?: RequestOptions) =>
         Promise.resolve(undefined as TRes),
       requestWithHeaders: <TReq, TRes>(
@@ -79,6 +97,172 @@ describe('TracedBroker', () => {
     await broker.disconnect();
   });
 
+  it('wraps a batch in ONE root consumer span linked to every message trace (R5/I5)', async () => {
+    let batchDelivery: BatchMessageHandler<unknown> | undefined;
+    const inner: MessageBrokerAdapter = {
+      connect: async () => {},
+      disconnect: async () => {},
+      isReady: () => true,
+      reachability: () => Promise.resolve(true),
+      isHealthy: () => Promise.resolve(true),
+      publish: async () => {},
+      publishWithHeaders: async () => {},
+      subscribe: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+      subscribeWithHeaders: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+      subscribeBatch: (_topic, handler) => {
+        batchDelivery = handler as BatchMessageHandler<unknown>;
+        return Promise.resolve({ unsubscribe: () => Promise.resolve() });
+      },
+      request: <TReq, TRes>(_topic: string, _message: TReq, _options?: RequestOptions) =>
+        Promise.resolve(undefined as TRes),
+      requestWithHeaders: <TReq, TRes>(
+        _topic: string,
+        _message: TReq,
+        _headers: Readonly<Record<string, string>>,
+        _options?: RequestOptions,
+      ) => Promise.resolve(undefined as TRes),
+      respond: <TReq, TRes>(
+        _topic: string,
+        _handler: RequestHandler<TReq, TRes>,
+        _options?: SubscribeOptions,
+      ): Promise<ISubscription> => Promise.resolve({ unsubscribe: async () => {} }),
+    };
+    const host = createFakeTracerHost();
+    const broker = new TracedBroker(inner, new TelemetryService(host), 'memory');
+
+    const subscribeBatch = broker.subscribeBatch;
+    if (subscribeBatch === undefined) throw new Error('subscribeBatch was not forwarded');
+    await subscribeBatch('orders', () => {});
+    const firstTraceId = 'a'.repeat(32);
+    const secondTraceId = 'c'.repeat(32);
+    await batchDelivery?.([
+      {
+        message: { n: 1 },
+        metadata: {
+          topic: 'orders',
+          headers: { traceparent: `00-${firstTraceId}-bccccccccccccccc-01` },
+        },
+      },
+      {
+        message: { n: 2 },
+        metadata: {
+          topic: 'orders',
+          headers: { traceparent: `00-${secondTraceId}-dccccccccccccccc-01` },
+        },
+      },
+    ]);
+
+    // ONE span for the whole batch. It has NO parent — it roots its own trace
+    // — and LINKS every message's propagated context (M149 I5), so the batch
+    // is summarized by its own trace while staying linked to each message.
+    const receiveSpans = host.recordedSpans.filter((span) => span.name === 'receive orders');
+    expect(receiveSpans).toHaveLength(1);
+    const options = recordedSpanOptions(host, 'receive orders');
+    expect(options.root).toBe(true);
+    expect(options.parentContext).toBeUndefined();
+    expect(options.links).toHaveLength(2);
+    expect(options.links?.map((link) => link.traceId)).toEqual([firstTraceId, secondTraceId]);
+    await broker.disconnect();
+  });
+
+  it('roots the batch span with no links when nothing propagates a traceparent (I5)', async () => {
+    let batchDelivery: BatchMessageHandler<unknown> | undefined;
+    const inner: MessageBrokerAdapter = {
+      connect: async () => {},
+      disconnect: async () => {},
+      isReady: () => true,
+      reachability: () => Promise.resolve(true),
+      isHealthy: () => Promise.resolve(true),
+      publish: async () => {},
+      publishWithHeaders: async () => {},
+      subscribe: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+      subscribeWithHeaders: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+      subscribeBatch: (_topic, handler) => {
+        batchDelivery = handler as BatchMessageHandler<unknown>;
+        return Promise.resolve({ unsubscribe: () => Promise.resolve() });
+      },
+      request: <TReq, TRes>(_topic: string, _message: TReq, _options?: RequestOptions) =>
+        Promise.resolve(undefined as TRes),
+      requestWithHeaders: <TReq, TRes>(
+        _topic: string,
+        _message: TReq,
+        _headers: Readonly<Record<string, string>>,
+        _options?: RequestOptions,
+      ) => Promise.resolve(undefined as TRes),
+      respond: <TReq, TRes>(
+        _topic: string,
+        _handler: RequestHandler<TReq, TRes>,
+        _options?: SubscribeOptions,
+      ): Promise<ISubscription> => Promise.resolve({ unsubscribe: async () => {} }),
+    };
+    const host = createFakeTracerHost();
+    const broker = new TracedBroker(inner, new TelemetryService(host), 'memory');
+
+    const subscribeBatch = broker.subscribeBatch;
+    if (subscribeBatch === undefined) throw new Error('subscribeBatch was not forwarded');
+    await subscribeBatch('orders', () => {});
+    // One message with NO headers member, one with empty headers: neither
+    // propagates, so the span roots with no links.
+    await batchDelivery?.([
+      { message: { n: 1 }, metadata: { topic: 'orders' } },
+      { message: { n: 2 }, metadata: { topic: 'orders', headers: {} } },
+    ]);
+
+    // The batch span is ALWAYS root (M149 I5): it starts its own trace and,
+    // with nothing propagating a context, carries no links.
+    const receiveSpans = host.recordedSpans.filter((span) => span.name === 'receive orders');
+    expect(receiveSpans).toHaveLength(1);
+    expect(receiveSpans[0]?.context.traceId).toHaveLength(32);
+    const options = recordedSpanOptions(host, 'receive orders');
+    expect(options.root).toBe(true);
+    expect(options.parentContext).toBeUndefined();
+    expect(options.links).toBeUndefined();
+    await broker.disconnect();
+  });
+
+  it('forwards PublishOptions (delayMs) to the underlying broker (M149 D7)', async () => {
+    let publishedOptions: PublishOptions | undefined;
+    const inner: MessageBrokerAdapter = {
+      connect: async () => {},
+      disconnect: async () => {},
+      isReady: () => true,
+      reachability: () => Promise.resolve(true),
+      isHealthy: () => Promise.resolve(true),
+      publish: async () => {},
+      publishWithHeaders: (
+        _topic: string,
+        _message: unknown,
+        _headers: Readonly<Record<string, string>>,
+        options?: PublishOptions,
+      ) => {
+        publishedOptions = options;
+        return Promise.resolve();
+      },
+      subscribe: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+      subscribeWithHeaders: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+      subscribeBatch: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+      request: <TReq, TRes>(_topic: string, _message: TReq, _options?: RequestOptions) =>
+        Promise.resolve(undefined as TRes),
+      requestWithHeaders: <TReq, TRes>(
+        _topic: string,
+        _message: TReq,
+        _headers: Readonly<Record<string, string>>,
+        _options?: RequestOptions,
+      ) => Promise.resolve(undefined as TRes),
+      respond: <TReq, TRes>(
+        _topic: string,
+        _handler: RequestHandler<TReq, TRes>,
+        _options?: SubscribeOptions,
+      ): Promise<ISubscription> => Promise.resolve({ unsubscribe: async () => {} }),
+    };
+    const broker = new TracedBroker(inner, new TelemetryService(createFakeTracerHost()), 'memory');
+
+    await broker.publish('orders', { id: 1 }, { delayMs: 5000 });
+
+    expect(publishedOptions).toEqual({ delayMs: 5000 });
+    await broker.disconnect();
+  });
+
   it('uses the healthy fallback when the wrapped broker has no health port', async () => {
     const inner = {
       connect: () => Promise.resolve(),
@@ -89,6 +273,7 @@ describe('TracedBroker', () => {
       publishWithHeaders: () => Promise.resolve(),
       subscribe: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
       subscribeWithHeaders: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+      subscribeBatch: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
       request: () => Promise.resolve(undefined),
       requestWithHeaders: () => Promise.resolve(undefined),
       respond: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
@@ -116,6 +301,7 @@ describe('TracedBroker', () => {
       },
       subscribe: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
       subscribeWithHeaders: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+      subscribeBatch: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
       request: () => Promise.resolve(undefined),
       requestWithHeaders: (
         _topic: string,
@@ -165,6 +351,7 @@ describe('TracedBroker', () => {
       publishWithHeaders: () => Promise.resolve(),
       subscribe: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
       subscribeWithHeaders: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+      subscribeBatch: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
       request: () => Promise.resolve(undefined),
       requestWithHeaders: () => Promise.resolve(undefined),
       respond: (
@@ -430,5 +617,37 @@ describe('TracedBroker branch coverage', () => {
     await expect(broker.publish('orders', { id: 1 })).rejects.toThrow('transport down');
     expect(host.recordedSpans[0]?.status).toBe('error');
     expect(host.recordedSpans[0]?.ended).toBe(true);
+  });
+
+  it('exposes no subscribeBatch when the wrapped broker lacks it', () => {
+    const inner: MessageBrokerAdapter = {
+      connect: async () => {},
+      disconnect: async () => {},
+      isReady: () => true,
+      reachability: () => Promise.resolve(true),
+      isHealthy: () => Promise.resolve(true),
+      publish: async () => {},
+      publishWithHeaders: async () => {},
+      subscribe: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+      subscribeWithHeaders: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+      request: <TReq, TRes>(_topic: string, _message: TReq, _options?: RequestOptions) =>
+        Promise.resolve(undefined as TRes),
+      requestWithHeaders: <TReq, TRes>(
+        _topic: string,
+        _message: TReq,
+        _headers: Readonly<Record<string, string>>,
+        _options?: RequestOptions,
+      ) => Promise.resolve(undefined as TRes),
+      respond: <TReq, TRes>(
+        _topic: string,
+        _handler: RequestHandler<TReq, TRes>,
+        _options?: SubscribeOptions,
+      ): Promise<ISubscription> => Promise.resolve({ unsubscribe: async () => {} }),
+    };
+    const host = createFakeTracerHost();
+    const broker = new TracedBroker(inner, new TelemetryService(host), 'custom');
+
+    expect(broker.subscribeBatch).toBeUndefined();
+    expect('subscribeBatch' in broker).toBe(false);
   });
 });

@@ -40,7 +40,7 @@ describe('validated body media types', () => {
         const ctx = { ...fake.ctx, request: { ...fake.ctx.request, formData } };
         const formatter = vi.fn(defaultFormatter);
         const service = new ValidationService(formatter);
-        const validate = vi.spyOn(service, 'validate');
+        const validate = vi.spyOn(service, 'validateAsync');
         const reader = createValidationMiddleware(
           z.object({ name: z.string() }),
           'body',

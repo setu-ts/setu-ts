@@ -141,9 +141,9 @@ function toStringEnv(
  * const app = await createFullStackAppFromConfig((config) => ({
  *   database: { type: 'memory' },
  *   mail: { provider: 'sendgrid', options: { apiKey: config.getOrThrow<string>('SENDGRID_KEY') } },
- * }), { config: { envFilePath: ['.env.local', '.env'] } });
+ * }), { config: { envFilePath: ['.env.local', '.env'], envFileOptional: true } });
  *
- * app.router.get('/health', (ctx) => ctx.response.text('ok'));
+ * app.router.get('/status', (ctx) => ctx.response.text('ok'));
  * await app.start({ port: 3000 });
  * ```
  * @param build - Derives the starter options from the loaded configuration.

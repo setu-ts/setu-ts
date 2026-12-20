@@ -5,6 +5,9 @@
  */
 
 import type { IJwtService, IPrincipal, IRuntimeServices } from '@setu-ts/common';
+import type { RefreshPrincipal, SessionStamp } from '../interfaces/index.ts';
+import { digestSessionStamp } from '../sign-in/session-stamp.ts';
+import { constantTimeEquals } from '../mfa/totp-codes.ts';
 import { decodeBase64Url, encodeBase64Url } from '../utils/base64url.ts';
 import { parseDuration } from '../utils/duration.ts';
 import type { RefreshTokenRecord, RefreshTokenStore } from '../stores/refresh-token-store.ts';
@@ -44,14 +47,65 @@ export interface RefreshTokenOptions {
     readonly audience?: string;
     readonly issuer?: string;
   };
-  /** Refresh token lifetime (default: '7d'). */
+  /**
+   * Refresh token lifetime (default: '7d'). Each rotation starts a new one,
+   * capped by {@linkcode refreshTokenFamilyMaxAge}.
+   */
   readonly refreshTokenExpiresIn?: string;
+  /**
+   * Re-reads the user at every refresh, so a refreshed access token carries the
+   * user's CURRENT roles and permissions rather than those of the first sign-in.
+   * It receives the principal the presented token was minted for.
+   *
+   * - A returned principal's `roles`, `permissions` and `claims` are minted and
+   *   are what the next refresh receives; its `id` must equal the stored one,
+   *   and the stored `id` is the one minted. The token's `scopes` and `actor`
+   *   always stay the stored
+   *   principal's: a resolver cannot widen a scope-confined token, narrow its
+   *   scopes, or turn a delegated token into the user. Refusing the refresh
+   *   (below) is the only way to end a granted scope.
+   * - `null` (a disabled or deleted user, a changed session stamp), or a
+   *   principal with a different `id`, refuses the refresh and revokes the whole
+   *   token family, and its paired access tokens when
+   *   {@linkcode accessTokenRevocationStore} is set; `refresh()` returns `null`.
+   * - A throw propagates from `refresh()` unchanged and revokes nothing, so a
+   *   user-store outage does not sign every user out.
+   *
+   * Required. `(stored) => stored` keeps the issue-time snapshot and must be
+   * written out to choose it.
+   *
+   * @since 0.14.0
+   */
+  readonly resolvePrincipal: RefreshPrincipal;
+  /**
+   * The absolute lifetime of one sign-in's refresh-token family (default:
+   * '30d'), fixed at `issue()`. Rotation never extends it: each successor's
+   * record and JWT expire at the earlier of `refreshTokenExpiresIn` from now
+   * and the family's end, and a family past its end cannot refresh.
+   *
+   * @since 0.14.0
+   */
+  readonly refreshTokenFamilyMaxAge?: string;
   /**
    * Optional shared store for invalidating paired access tokens at logout or
    * refresh-token replay. Requires `accessToken.expiresIn` so entries remain
    * bounded.
    */
   readonly accessTokenRevocationStore?: IAccessTokenRevocationStore;
+  /**
+   * The session stamp (the same function as `signIn.sessionStamp` or
+   * `accounts.sessionStamp`). `issue()` records a digest of the principal's
+   * stamp; `refresh()` reads it again for the principal `resolvePrincipal`
+   * returned and, when it differs, refuses and revokes the whole family as a
+   * `null` principal does — so a password reset that changes the stamp ends
+   * every refresh-token family of that user. A reader that throws propagates
+   * from `refresh()` and revokes nothing. Omitted, nothing is recorded or
+   * compared. Enabling it on a running service ends families issued before,
+   * for users whose stamp is not `null`.
+   *
+   * @since 0.14.0
+   */
+  readonly sessionStamp?: SessionStamp;
 }
 
 /**
@@ -84,10 +138,32 @@ export class RefreshTokenService {
     | undefined;
   private readonly refreshTokenExpiresIn: string;
   private readonly refreshTokenExpiresInMs: number;
+  private readonly refreshTokenFamilyMaxAgeMs: number;
+  private readonly resolvePrincipal: RefreshPrincipal;
   private readonly accessTokenRevocationStore: IAccessTokenRevocationStore | undefined;
   private readonly accessTokenExpiresInMs: number | undefined;
+  private readonly sessionStamp: SessionStamp | undefined;
 
+  /**
+   * @param options - Service options; `resolvePrincipal` is required
+   * @throws {TypeError} When `resolvePrincipal` is not a function, or
+   *   `refreshTokenFamilyMaxAge` parses to less than one second
+   * @throws {Error} When `refreshTokenFamilyMaxAge` (or `refreshTokenExpiresIn`)
+   *   is not a duration `parseDuration` reads
+   */
   constructor(options: RefreshTokenOptions) {
+    if (typeof options.resolvePrincipal !== 'function') {
+      throw new TypeError(
+        'RefreshTokenService requires resolvePrincipal: a function that re-reads the user at each ' +
+          'refresh and returns the current principal, or null to refuse. Pass (stored) => stored to ' +
+          'keep the issue-time snapshot',
+      );
+    }
+    this.resolvePrincipal = options.resolvePrincipal;
+    if (options.sessionStamp !== undefined && typeof options.sessionStamp !== 'function') {
+      throw new TypeError('RefreshTokenService: sessionStamp must be a function');
+    }
+    this.sessionStamp = options.sessionStamp;
     this.jwt = options.jwt;
     this.store = options.store;
     this.runtime = options.runtime;
@@ -96,6 +172,10 @@ export class RefreshTokenService {
     }
     this.refreshTokenExpiresIn = options.refreshTokenExpiresIn ?? '7d';
     this.refreshTokenExpiresInMs = parseDuration(this.refreshTokenExpiresIn);
+    this.refreshTokenFamilyMaxAgeMs = parseDuration(options.refreshTokenFamilyMaxAge ?? '30d');
+    if (!(this.refreshTokenFamilyMaxAgeMs >= MIN_REMAINING_MS)) {
+      throw new TypeError('RefreshTokenService: refreshTokenFamilyMaxAge must be at least 1s');
+    }
     this.accessTokenRevocationStore = options.accessTokenRevocationStore;
     if (this.accessTokenRevocationStore !== undefined) {
       if (this.accessTokenOptions?.expiresIn === undefined) {
@@ -110,27 +190,38 @@ export class RefreshTokenService {
   /**
    * Issue a new access + refresh token pair for the given principal.
    */
-  issue(principal: IPrincipal): Promise<TokenPair> {
+  async issue(principal: IPrincipal): Promise<TokenPair> {
     const familyId = encodeBase64Url(this.runtime.randomBytes(16));
-    return this.issueForFamily(principal, familyId);
-  }
-
-  /** Issue a token pair in a known refresh-token family. */
-  private async issueForFamily(principal: IPrincipal, familyId: string): Promise<TokenPair> {
-    const issued = await this.createPair(principal, familyId);
+    // The stamp is read first, and the family starts at the clock after it: a
+    // slow reader cannot eat into the family's lifetime before its first pair.
+    const stamp = await this.readStamp(principal);
+    const issuedAt = this.runtime.now();
+    const familyExpiresAt = issuedAt + this.refreshTokenFamilyMaxAgeMs;
+    const issued = await this.createPair(principal, familyId, familyExpiresAt, issuedAt, stamp);
     await this.store.save(issued.record);
     return issued.pair;
+  }
+
+  /** The principal's stamp digest, or `undefined` when no stamp is configured. */
+  private async readStamp(principal: IPrincipal): Promise<string | null | undefined> {
+    if (this.sessionStamp === undefined) return undefined;
+    return await digestSessionStamp(
+      { read: this.sessionStamp, subtle: this.runtime.subtle },
+      principal,
+    );
   }
 
   /** Create a pair and its refresh-store record without persisting either. */
   private async createPair(
     principal: IPrincipal,
     familyId: string,
+    familyExpiresAt: number,
+    now: number = this.runtime.now(),
+    stamp?: string | null,
   ): Promise<{ readonly pair: TokenPair; readonly record: RefreshTokenRecord }> {
     const refreshTokenJti = encodeBase64Url(this.runtime.randomBytes(16));
     const accessTokenJti = encodeBase64Url(this.runtime.randomBytes(16));
-    const now = this.runtime.now();
-    const expiresAt = now + this.refreshTokenExpiresInMs;
+    const expiresAt = Math.min(now + this.refreshTokenExpiresInMs, familyExpiresAt);
 
     // Mint access token
     const accessToken = await this.jwt.sign(
@@ -157,12 +248,18 @@ export class RefreshTokenService {
 
     // Mint refresh token (type:'refresh' + jti) with the REFRESH lifetime,
     // carrying the configured audience/issuer so jwt.verify enforces them.
+    // The JWT never outlives the family: when the family ends first, the token
+    // lifetime is the whole seconds left (JwtService floors `exp`), so its `exp`
+    // is at or before `familyExpiresAt`.
     const refreshOptions: {
       expiresIn: string;
       audience?: string;
       issuer?: string;
     } = {
-      expiresIn: this.refreshTokenExpiresIn,
+      expiresIn:
+        expiresAt < now + this.refreshTokenExpiresInMs
+          ? `${Math.floor((expiresAt - now) / 1000)}s`
+          : this.refreshTokenExpiresIn,
     };
     if (this.accessTokenOptions?.audience !== undefined) {
       refreshOptions.audience = this.accessTokenOptions.audience;
@@ -180,9 +277,11 @@ export class RefreshTokenService {
       principalId: principal.id,
       principal,
       expiresAt,
+      familyExpiresAt,
       revoked: false,
       familyId,
       accessTokenJti,
+      ...(stamp === undefined ? {} : { stamp }),
       ...(this.accessTokenExpiresInMs === undefined
         ? {}
         : {
@@ -197,9 +296,17 @@ export class RefreshTokenService {
   }
 
   /**
-   * Refresh a token pair: verify the refresh token, revoke its jti, and issue
-   * a new pair (rotation). Returns null if the token is invalid, expired,
-   * tampered with, not a refresh token, or already revoked (replay).
+   * Refresh a token pair: verify the refresh token, re-read the user through
+   * `resolvePrincipal`, revoke the presented jti, and issue a new pair for the
+   * principal the resolver returned, with the stored `scopes` and `actor`
+   * (rotation).
+   *
+   * @param refreshToken - The presented refresh token
+   * @returns The new pair, or null if the token is invalid, expired, tampered
+   *   with, not a refresh token, already revoked (replay), past its family's
+   *   absolute lifetime, or refused by `resolvePrincipal` (the last two also
+   *   revoke the family)
+   * @throws Whatever `resolvePrincipal` throws, with nothing revoked
    */
   async refresh(refreshToken: string): Promise<TokenPair | null> {
     // Verify the refresh token JWT; verify() throws on an invalid, expired,
@@ -225,7 +332,46 @@ export class RefreshTokenService {
       return null;
     }
 
-    const issued = await this.createPair(record.principal, record.familyId ?? record.jti);
+    // Fail closed on a record without a usable family end (a store that dropped
+    // the field) as on one past it: neither may extend the sign-in.
+    const now = this.runtime.now();
+    const familyExpiresAt = record.familyExpiresAt;
+    if (!Number.isFinite(familyExpiresAt) || familyExpiresAt - now < MIN_REMAINING_MS) {
+      await this.revokeFamilyAccessTokens(payload.jti);
+      return null;
+    }
+
+    const resolved = await this.resolvePrincipal(record.principal);
+    // The resolver may be slow: the family end is checked again against the
+    // clock it returned at, so a family that ran out meanwhile mints nothing.
+    const resolvedAt = this.runtime.now();
+    if (!isSamePrincipal(resolved, record) || familyExpiresAt - resolvedAt < MIN_REMAINING_MS) {
+      await this.revokeFamilyAccessTokens(payload.jti);
+      return null;
+    }
+    const minted = keepIssuance(resolved, record.principal);
+    // The reader gets the resolver's own object, as the sign-in re-read does, so it may recognise
+    // the principal `resolvePrincipal` loaded; `minted` still decides what the tokens carry. A
+    // reader fault propagates before anything is revoked, as a resolver throw does.
+    const stamp = await this.readStamp(resolved);
+    // The reader may be slow too: the family end is checked once more against
+    // the clock after it, and the pair is issued at that clock.
+    const stampedAt = this.runtime.now();
+    if (
+      (stamp !== undefined && !stampsMatch(stamp, record.stamp ?? null)) ||
+      familyExpiresAt - stampedAt < MIN_REMAINING_MS
+    ) {
+      await this.revokeFamilyAccessTokens(payload.jti);
+      return null;
+    }
+
+    const issued = await this.createPair(
+      minted,
+      record.familyId ?? record.jti,
+      familyExpiresAt,
+      stampedAt,
+      stamp,
+    );
     const rotation = await this.store.rotate(payload.jti, issued.record);
     if (!rotation.rotated) {
       if (rotation.record !== null) {
@@ -293,6 +439,55 @@ export class RefreshTokenService {
 }
 
 /**
+ * The least family lifetime left that still mints: a successor whose JWT would
+ * floor to `exp == iat` is not worth issuing.
+ */
+const MIN_REMAINING_MS = 1_000;
+
+/**
+ * Whether the resolver kept the refresh with the same user: a principal object
+ * whose `id` is the stored one. `null`, a malformed value or another user's
+ * principal refuses.
+ */
+function isSamePrincipal(
+  principal: IPrincipal | null,
+  record: RefreshTokenRecord,
+): principal is IPrincipal {
+  return (
+    typeof principal === 'object' &&
+    principal !== null &&
+    principal.id === record.principal.id &&
+    principal.id === record.principalId
+  );
+}
+
+/**
+ * The principal a refresh mints: the resolver's answer for who the user is now
+ * (roles, permissions, claims), with the token's OAuth `scopes` and delegation
+ * `actor` always taken from the stored principal. Those describe how this
+ * token was issued, not the user, so a resolver that rebuilds the principal
+ * from the user record cannot widen a scope-confined token or turn a delegated
+ * one into the user.
+ */
+function keepIssuance(resolved: IPrincipal, stored: IPrincipal): IPrincipal {
+  // Field by field, so a principal whose fields are getters (a class instance,
+  // an ORM document) mints the same as a plain object.
+  const roles = resolved.roles;
+  const permissions = resolved.permissions;
+  const claims = resolved.claims;
+  // `id` is the stored one: the resolver's was already checked equal, and a
+  // second read of a getter must not mint another user.
+  return {
+    id: stored.id,
+    ...(roles === undefined ? {} : { roles }),
+    ...(permissions === undefined ? {} : { permissions }),
+    ...(claims === undefined ? {} : { claims }),
+    ...(stored.scopes === undefined ? {} : { scopes: stored.scopes }),
+    ...(stored.actor === undefined ? {} : { actor: stored.actor }),
+  };
+}
+
+/**
  * Return the retention deadline for revocation of a token with this `exp`.
  *
  * JwtService rejects at `exp`. Retaining revocation for one additional second
@@ -318,4 +513,10 @@ function accessTokenRevocationExpiry(token: string, fallback: number): number {
     // The signer returned an opaque token; retain the conservative fallback.
   }
   return fallback;
+}
+
+/** Compares two stamp digests; two `null`s match, a `null` and a digest do not. */
+function stampsMatch(current: string | null, recorded: string | null): boolean {
+  if (current === null || recorded === null) return current === recorded;
+  return constantTimeEquals(current, recorded);
 }

@@ -31,9 +31,11 @@ export const VECTOR_STORE_CONNECTION: Readonly<
   Record<ModuleAdapter, { readonly variable: string; readonly localDefault: string }>
 > = {
   qdrant: { variable: 'QDRANT_URL', localDefault: 'http://127.0.0.1:6333' },
+  // 5433, not 5432: `setu add database` keeps 5432 for the PostgreSQL
+  // service its own schema tools connect to, so the two never clash.
   pgvector: {
     variable: 'PGVECTOR_URL',
-    localDefault: 'postgresql://postgres:postgres@127.0.0.1:5432/app',
+    localDefault: 'postgresql://postgres:postgres@127.0.0.1:5433/app',
   },
 };
 
@@ -47,7 +49,7 @@ export const VECTOR_STORE_COMPOSE: Readonly<
       services: `  qdrant:
     image: qdrant/qdrant:v1.20.0
     ports:
-      - '\${QDRANT_PORT:-6333}:6333'
+      - '127.0.0.1:\${QDRANT_PORT:-6333}:6333'
 `,
       dependsOn: ['qdrant'],
       condition: 'service_started',
@@ -64,7 +66,7 @@ export const VECTOR_STORE_COMPOSE: Readonly<
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: app
     ports:
-      - '\${POSTGRES_PORT:-5432}:5432'
+      - '127.0.0.1:\${PGVECTOR_PORT:-5433}:5432'
     healthcheck:
       test: ['CMD', 'pg_isready', '-U', 'postgres']
       interval: 5s
@@ -78,11 +80,64 @@ export const VECTOR_STORE_COMPOSE: Readonly<
   },
 };
 
-/** One environment read on one line, in the runtime's own form. */
+/**
+ * The local Compose backing for the PostgreSQL database `setu add database`
+ * scaffolds for its drizzle and prisma arms, in the shape broker arms use.
+ *
+ * The host port is 5432 — the port the database's own DATABASE_URL default
+ * names — while the pgvector vector store takes 5433, so a project that adds
+ * both keeps one PostgreSQL per service. The container-side port stays 5432:
+ * inside the stack every service hears PostgreSQL on its own port.
+ */
+export const POSTGRES_COMPOSE: { readonly name: string; readonly compose: ComposeBacking } = {
+  name: 'postgres',
+  compose: {
+    services: `  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: app
+    ports:
+      - '127.0.0.1:\${POSTGRES_PORT:-5432}:5432'
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-U', 'postgres']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+`,
+    dependsOn: ['postgres'],
+    condition: 'service_healthy',
+    memberEnv: { DATABASE_URL: 'postgresql://postgres:postgres@postgres:5432/app' },
+  },
+};
+
+/** One environment read on one line — the same read on every runtime. */
 function envRead(runtime: TargetRuntime, variable: string, fallback: string): string {
   return workspaceProfile(runtime)
     .envRead(variable, fallback)
     .replace(/\s*\n\s*/g, ' ');
+}
+
+/**
+ * The factory's call, laid out the way `deno fmt` lays it out: a Deno project
+ * is never formatted by the CLI, so the overflow layout is written here. Both
+ * adapters' one-line forms overflow the generated width with their real
+ * values — measured at 121 and 102 columns against the 100-column budget —
+ * so the broken form is what ships: the object argument hugging its
+ * parentheses, one property per line, for Qdrant; the pool call's argument on
+ * a line of its own, for pgvector. Both continuations stay inside the budget
+ * for the fixed variables and defaults above (longest: 89 columns). An npm
+ * target's Prettier pass re-lays the same shapes.
+ */
+function factoryStatement(adapter: ModuleAdapter, url: string): string {
+  return adapter === 'qdrant'
+    ? `return new QdrantVectorStore({
+    client: new QdrantClient({ url: ${url} }),
+  });`
+    : `const db = drizzle(
+    ${url},
+  );`;
 }
 
 /**
@@ -98,6 +153,7 @@ export function vectorStoreModuleFile(
 ): GeneratedFile {
   const { variable, localDefault } = VECTOR_STORE_CONNECTION[adapter];
   const url = envRead(runtime, variable, localDefault);
+  const statement = factoryStatement(adapter, url);
   const contents =
     adapter === 'qdrant'
       ? `/**
@@ -116,7 +172,7 @@ import { QdrantVectorStore } from '@setu-ts/vector-store-plugin';
  * @returns The adapter the plugin's \`adapter\` option takes
  */
 export function ${VECTOR_STORE_FACTORY}(): QdrantVectorStore {
-  return new QdrantVectorStore({ client: new QdrantClient({ url: ${url} }) });
+  ${statement}
 }
 `
       : `/**
@@ -135,7 +191,7 @@ import { PgVectorStore } from '@setu-ts/vector-store-plugin';
  * @returns The adapter the plugin's \`adapter\` option takes
  */
 export function ${VECTOR_STORE_FACTORY}(): PgVectorStore {
-  const db = drizzle(${url});
+  ${statement}
   // Drizzle built the pool from the URL, so the adapter ends it at shutdown.
   return new PgVectorStore({ db, onClose: () => db.$client.end() });
 }

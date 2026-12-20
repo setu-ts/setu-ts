@@ -25,7 +25,7 @@ import {
 
 /**
  * The capability token the returned plugin registers its source under.
- * Written as a literal so the SDK's `common` imports stay type-only; a test
+ * Written as a literal so the SDK's barrel `common` imports stay type-only; a test
  * pins it to `CAPABILITIES.OUTBOUND_HTTP_DIAGNOSTICS`.
  *
  * @internal
@@ -39,7 +39,7 @@ export const OUTBOUND_HTTP_DIAGNOSTICS_TOKEN = 'outbound-http-diagnostics';
  *
  * @internal
  */
-export const SDK_VERSION = '0.13.0';
+export const SDK_VERSION = '0.14.0';
 
 /**
  * The fixed, value-free construction and registration refusals.

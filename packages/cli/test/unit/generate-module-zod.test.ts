@@ -22,7 +22,14 @@ describe('schema generation Zod installation guidance', () => {
           const err = createRecorder();
           const code = await runGenerateCommand(
             parseArgs([kind, 'invoice', '--runtime', runtime]),
-            { fs, cwd: '/app', now: () => 0, log: out.sink, error: err.sink },
+            {
+              warnAboutAncestorManifest: () => {},
+              fs,
+              cwd: '/app',
+              now: () => 0,
+              log: out.sink,
+              error: err.sink,
+            },
           );
           expect(code, err.text()).toBe(0);
           expect(

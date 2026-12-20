@@ -191,3 +191,58 @@ describe('ChannelRegistry.peek (M74 / X3-8)', () => {
     expect(registry.size).toBe(0);
   });
 });
+
+describe('SseChannelImpl.publish refusal', () => {
+  it('refuses a message whose event carries a line break', () => {
+    let sent = false;
+    let forwarded = false;
+    const channel = new SseChannelImpl('news', () => {
+      forwarded = true;
+    });
+    const conn = makeFakeConn('member');
+    conn.send = () => {
+      sent = true;
+    };
+    channel.add(conn);
+
+    expect(() => channel.publish({ event: 'x\ny', data: 'hello' })).toThrow(TypeError);
+    expect(sent).toBe(false);
+    expect(forwarded).toBe(false);
+  });
+
+  it('refuses a message with undefined data', () => {
+    let sent = false;
+    let forwarded = false;
+    const channel = new SseChannelImpl('news', () => {
+      forwarded = true;
+    });
+    const conn = makeFakeConn('member');
+    conn.send = () => {
+      sent = true;
+    };
+    channel.add(conn);
+
+    const msg = { data: undefined } as unknown as SseMessage;
+    expect(() => channel.publish(msg)).toThrow(TypeError);
+    expect(sent).toBe(false);
+    expect(forwarded).toBe(false);
+  });
+
+  it('delivers a valid message to members and the publisher (control)', () => {
+    const forwarded: Array<[string, SseMessage]> = [];
+    let sent = false;
+    const channel = new SseChannelImpl('news', (name, msg) => {
+      forwarded.push([name, msg]);
+    });
+    const conn = makeFakeConn('member');
+    conn.send = () => {
+      sent = true;
+    };
+    channel.add(conn);
+
+    channel.publish({ id: '7', event: 'chat', data: 'hello' });
+
+    expect(sent).toBe(true);
+    expect(forwarded).toEqual([['news', { id: '7', event: 'chat', data: 'hello' }]]);
+  });
+});

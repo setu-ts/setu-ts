@@ -14,7 +14,7 @@ import type { IMailer } from '@setu-ts/common';
 
 export const scheduler = SchedulerPlugin({
   jobs: [(services) => ({
-    trigger: 'cron', name: 'nightly-report', expression: '0 2 * * *',
+    trigger: 'cron', name: 'nightly-report', expression: '0 2 * * *', timeZone: 'Europe/Berlin',
     handler: async () => {
       await services.get<IMailer>(CAPABILITIES.MAIL).send({
         to: 'ops@example.com', subject: 'Daily report', text: 'Report ready',
@@ -36,21 +36,22 @@ await scheduler.delay('warmup', 5000, () => { console.log('Warmup due'); });
 
 ## Behaviour the types do not show
 
-- Cron has five fields and runs in UTC; any other `timezone` is refused.
-- Jobs are process-local and not durable. Without a distributed lock, each replica runs its own
-  copy. Cloudflare Workers registration throws `SchedulerUnavailableError`.
-- `every` intervals and `delay` delays are milliseconds. Recurring intervals align to epoch grid
-  boundaries, including after resume; delayed jobs are removed after their fire completes.
+- Five-field cron uses the job or plugin `timeZone` (IANA, default UTC). The old timezone spelling
+  throws. Use `CRON_PRESETS.EVERY_DAY_AT_2AM` for a named expression.
+- Jobs are process-local, not durable. Without a distributed lock, each replica runs its own copy.
+  On Workers, registration throws `SchedulerUnavailableError`.
+- `jobs` entries use cron, every or delay triggers. Interval and delay values are milliseconds.
 - Reusing a scheduled name rejects. `pause` preserves configuration; resuming a delayed job re-arms
   its full original delay.
-- Job factories resolve at `onInit`. A timed-out lock acquisition skips that fire; the default
-  `acquireTimeoutMs` is 5000 and `0` disables the bound.
+- Job factories resolve at startup. For classes, use `@Cron`, `@Every` or `@Delay` from
+  @setu-ts/decorator-plugin.
 
 ## Other options
 
-- `every` schedules a fixed interval; `pause`, `resume`, `remove` and `getNextRun` use the job name.
+- Imperative: `scheduler.cron(name, expression, handler)`, `every` or `delay`. `getNextRun` returns
+  epoch milliseconds.
 - `distributedLock: { enabled: true, storage: 'redis', url }` enables cross-process locking;
   `client: nodeRedisClient(url)` in place of `url` uses node-redis.
   `setu add scheduler --lock redis` wires it on the Redis URL through the project's Redis client.
-- The scheduling methods' fourth argument accepts `data` and `retry: { limit, delay, backoff }`;
+- The 4th argument takes `data`, `retry: { limit, delay, backoff }` and, for cron, `timeZone`;
   `behaviors` wraps all handlers and `diagnostics` observes an explicit job allowlist.

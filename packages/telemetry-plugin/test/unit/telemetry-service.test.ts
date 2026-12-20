@@ -82,6 +82,14 @@ describe('NoopTelemetryService', () => {
     });
     expect(receivedSpan).not.toBeNull();
   });
+
+  it('should return the span itself from NoopSpan.updateName', async () => {
+    const service = new NoopTelemetryService();
+    await service.withSpan('noop-update-name', async (span) => {
+      expect(typeof span.updateName).toBe('function');
+      expect(span.updateName?.('renamed')).toBe(span);
+    });
+  });
 });
 
 describe('TelemetryService', () => {
@@ -188,6 +196,62 @@ describe('TelemetryService', () => {
     expect(fakeHost.recordedSpans[0]!.attributes).toEqual({ x: 10, y: 20, z: 30 });
   });
 
+  it('should delegate updateName to the wrapped OTel span when it has one', async () => {
+    const renamed: string[] = [];
+    const fakeHost = {
+      startSpan() {
+        return {
+          setAttribute(_key: string, _value: unknown) {
+            /* no-op */
+          },
+          setStatus(_status: unknown) {
+            /* no-op */
+          },
+          recordException(_error: Error) {
+            /* no-op */
+          },
+          end() {
+            /* no-op */
+          },
+          updateName(name: string) {
+            renamed.push(name);
+            return this;
+          },
+        };
+      },
+      extractContext() {
+        return { _opaque: TELEMETRY_CONTEXT_OPAQUE };
+      },
+      injectContext() {
+        return {};
+      },
+      shutdown: async () => {},
+      forceFlush: async () => {},
+    } as never;
+
+    const service = new TelemetryService(fakeHost);
+    let returnsSelf = false;
+    await service.withSpan('start-name', async (span) => {
+      returnsSelf = span.updateName?.('GET /users/:id') === span;
+    });
+
+    expect(renamed).toEqual(['GET /users/:id']);
+    expect(returnsSelf).toBe(true);
+  });
+
+  it('should keep the start name without throwing when the wrapped span has no updateName', async () => {
+    // The fake tracer host's spans have no `updateName` member at all.
+    const fakeHost = createFakeTracerHost();
+    const service = new TelemetryService(fakeHost);
+    let returnsSelf = false;
+    await service.withSpan('start-name', async (span) => {
+      returnsSelf = span.updateName?.('renamed') === span;
+    });
+
+    expect(returnsSelf).toBe(true);
+    expect(fakeHost.recordedSpans[0]!.name).toBe('start-name');
+  });
+
   it('should pass SpanOptions.kind to startSpan', async () => {
     const fakeHost = createFakeTracerHost();
     const service = new TelemetryService(fakeHost);
@@ -259,6 +323,51 @@ describe('TelemetryService', () => {
       spanId: 'def456',
       traceFlags: '01',
     });
+  });
+
+  // M149 I5: span links ride the same seam as parentContext — the service
+  // forwards them to the host, which converts each context to an OTel link.
+  it('should pass SpanOptions.links to startSpan', async () => {
+    const fakeHost = createFakeTracerHost();
+    const service = new TelemetryService(fakeHost);
+
+    await service.withSpan('linked-span', () => Promise.resolve(), {
+      links: [
+        {
+          _opaque: TELEMETRY_CONTEXT_OPAQUE,
+          traceId: 'abc123',
+          spanId: 'def456',
+          traceFlags: '01',
+        },
+        {
+          _opaque: TELEMETRY_CONTEXT_OPAQUE,
+          traceId: '999888',
+          spanId: '777666',
+          traceFlags: '01',
+        },
+      ],
+    });
+
+    expect(fakeHost.recordedCalls).toHaveLength(1);
+    const callArgs = fakeHost.recordedCalls[0]!.args[1] as Record<string, unknown> | undefined;
+    const links = callArgs?.links as ReadonlyArray<Record<string, unknown>> | undefined;
+    expect(links).toHaveLength(2);
+    expect(links?.[0]).toMatchObject({ traceId: 'abc123', spanId: 'def456' });
+    expect(links?.[1]).toMatchObject({ traceId: '999888', spanId: '777666' });
+  });
+
+  it('should omit links when none are provided or the list is empty', async () => {
+    const fakeHost = createFakeTracerHost();
+    const service = new TelemetryService(fakeHost);
+
+    await service.withSpan('no-links', () => Promise.resolve());
+    let callArgs = fakeHost.recordedCalls[0]!.args[1] as Record<string, unknown> | undefined;
+    expect(callArgs).not.toHaveProperty('links');
+
+    fakeHost.recordedCalls.length = 0;
+    await service.withSpan('empty-links', () => Promise.resolve(), { links: [] });
+    callArgs = fakeHost.recordedCalls[0]!.args[1] as Record<string, unknown> | undefined;
+    expect(callArgs).not.toHaveProperty('links');
   });
 
   // A2: parentSpan removed from SpanOptions — these tests are deleted:

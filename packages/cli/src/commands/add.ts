@@ -16,11 +16,25 @@ import { ZERO_CONFIG_WIRINGS } from '../utils/plugin-wirings.ts';
  * @module
  */
 
+import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import { devtoolRuntimeRefusal } from '../devtool/planner.ts';
-import { withDatabaseScripts, databaseConfig } from './add-database.ts';
+import {
+  parseConfigAst,
+  type AuthSignedValuesState,
+  type FactSource,
+  type SessionOptionsFact,
+} from '../diagnostics/config-ast.ts';
+import {
+  existingDrizzleDialect,
+  otherSchemaToolRefusal,
+  withDatabaseScripts,
+  databaseConfig,
+} from './add-database.ts';
 import type { Prompter } from '../prompt.ts';
 import { planViewSetup, VIEWS_CONTROLLER } from './add-view.ts';
-import { diagnoseProject } from '../diagnostics/diagnose.ts';
+import { diagnoseProject, barrelPlanInput } from '../diagnostics/diagnose.ts';
+import { readBarrel } from '../diagnostics/barrel-drift.ts';
+import { planBarrel, type BarrelHoldReason } from '../diagnostics/barrel-hold.ts';
 import {
   CONTROLLERS_SEAM,
   FUNCTIONAL_CONTROLLERS_SEAM,
@@ -28,11 +42,18 @@ import {
   withControllerArtifact,
 } from '../seams/http.ts';
 import { renderModuleIndex } from '../seams/modules.ts';
+import { createConfigParseBudget } from '../diagnostics/config-ast.ts';
+import { compareManagedFiles } from '../diagnostics/managed-files.ts';
+import { refuseHeldModule, renderHeldBarrel } from '../diagnostics/render.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
+import { reportDryRunPlan } from '../utils/file-writer.ts';
 import { afterLastImport } from '../utils/import-placement.ts';
 import { barrelImportPlan } from '../utils/barrel-imports.ts';
 import type { IFileSystem } from '@setu-ts/common';
+import { parseEnv } from '@setu-ts/common';
+import { parseEnv as parseNodeEnv } from 'node:util';
 import { deriveNames, escapeName, isKebabIdentifier } from '../utils/names.ts';
+import { suggestName } from '../flags.ts';
 import type { ParsedArgs } from '../args.ts';
 import {
   CONFIG_MODULE,
@@ -45,6 +66,7 @@ import {
 } from '../constants.ts';
 import {
   type GeneratedFile,
+  type ICliFileSystem,
   findExisting,
   joinPath,
   readExistingText,
@@ -52,6 +74,15 @@ import {
   writeFiles,
 } from '../utils/file-writer.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
+import {
+  assignedEnvValue,
+  planAddEnvVariable,
+  planIgnoreEntries,
+  planMemberEnvFileRecord,
+  planSecretEnvFileGuards,
+  readProjectText,
+  withEnvVariable,
+} from '../utils/env-planning.ts';
 import { frameworkSpecifier } from '../templates/framework-specifier.ts';
 import { generateSecret } from '../templates/secret.ts';
 import { operatorSecretFiles } from '../workspace/operator-secrets.ts';
@@ -64,16 +95,19 @@ import {
 } from '../templates/project-files.ts';
 import { MINIMAL_HOST } from '../templates/minimal.ts';
 import { envFileDeclaration, isCoveredDotenvName } from '../templates/env-file.ts';
-import type { EnvVariable } from '../templates/registry.ts';
+import { GENERATED_LINE_WIDTH } from '../templates/root-settings.ts';
+import type { EnvVariable, LocalImport } from '../templates/registry.ts';
 import {
   brokerComposeFiles,
   brokerEnvVariables,
   armFlagValues,
+  missingComposeName,
   missingComposeServices,
   readArmFlag,
   redisClientRefusal,
   standaloneOverlayRefusal,
   starterOptionLiteral,
+  REDIS_CLIENTS,
 } from '../templates/broker.ts';
 import {
   starterArmSet,
@@ -83,6 +117,7 @@ import {
   starterLiteralEntries,
 } from './starter-options.ts';
 import { stringFlag } from '../args.ts';
+import { refuseSymlinkedMember, type AncestorManifestWarning } from '../utils/symlinked-member.ts';
 import { reportAgentsHint } from '../utils/agents-hint.ts';
 import { detectTargetRuntime, RuntimeMarkerUnreadableError } from '../utils/runtime-detector.ts';
 import { findWorkspaceMarker } from '../utils/project-detector.ts';
@@ -90,8 +125,11 @@ import { readJsonManifest } from '../utils/manifest-reader.ts';
 import { interruptionMessage } from '../utils/interruption.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
 import { composingStarter, GATED_STARTER_ARMS } from '../utils/starter-arms.ts';
-import { repositoryFileUrl, siteUrl } from '../utils/repository-links.ts';
+import { siteUrl } from '../utils/repository-links.ts';
+import { detectPackageManager, installCommand } from '../utils/package-manager.ts';
 import { hostSeamSpecs } from '../seams/registry.ts';
+import type { SeamArtifacts, SeamSpec } from '../seams/seam-spec.ts';
+import { DuplicateArtifactNameError, scanArtifacts } from '../utils/artifact-scanner.ts';
 import {
   seamFiles,
   seamLocalImports,
@@ -103,34 +141,49 @@ import { renderPluginCall } from '../utils/render-call.ts';
 import {
   installSearchDirs,
   unknownWorkspaceRedisClient,
+  workspaceManifestRefusal,
   workspaceMemberOf,
 } from '../app-loader.ts';
 import {
   findSecretCollision,
   manifestProblemDetail,
-  MEMBERS_DIR,
-  readWorkspaceManifest,
   renderWorkspaceManifest,
+  workspaceProjectSlugOf,
   workspaceSecretVariables,
   WORKSPACE_MANIFEST,
   type WorkspaceManifest,
   type WorkspaceMember,
 } from '../workspace/manifest.ts';
 import { memberTransportModule } from '../workspace/rewire.ts';
-import { COMPOSE_FILE, DOCKERIGNORE, workspaceContainerFiles } from '../workspace/compose.ts';
 import { renderTransportSection, replaceTransportSection } from '../workspace/root-files.ts';
 import { applyTransportChange } from './workspace.ts';
 import { TRANSPORT_EXPORTS, TRANSPORT_SPECIFIER } from '../workspace/transport-module.ts';
 import {
   brokerSpec,
+  optionCarryingEmulatorEntry,
   renderConnection,
   type RedisClient,
   type BrokerName,
   type BrokerSpec,
   type ComposeBacking,
+  type TransportConnection,
 } from '../workspace/transport.ts';
 import { workspaceProfile } from '../workspace/runtime-profile.ts';
-import { CLIENT_RANGES } from '../templates/client-dependencies.ts';
+import { CLIENT_RANGES, TELEMETRY_PEERS } from '../templates/client-dependencies.ts';
+import {
+  telemetryArmOfDependencies,
+  TELEMETRY_HOOK_MODULES,
+  TELEMETRY_PRELOAD_CONTENTS,
+  TELEMETRY_PRELOAD_PATH,
+  telemetryHookModules,
+  telemetryPreloadContents,
+  type TelemetryDriverArm,
+} from '../templates/telemetry-preload.ts';
+import {
+  planWorkspacePeers,
+  readDependencyManifest,
+  withPeerDependencies,
+} from '../utils/peer-dependencies.ts';
 import {
   NODE_REDIS_FACTORY,
   NODE_REDIS_IMPORT,
@@ -139,6 +192,7 @@ import {
   nodeRedisModuleFile,
 } from '../templates/node-redis.ts';
 import {
+  POSTGRES_COMPOSE,
   VECTOR_STORE_COMPOSE,
   VECTOR_STORE_CONNECTION,
   VECTOR_STORE_FACTORY,
@@ -161,9 +215,19 @@ import {
   renderDevtoolSources,
   withDevtoolSourceWiring,
 } from '../devtool/sources.ts';
+import type { ISpecifierSpan } from '../utils/import-specifiers.ts';
+import {
+  CONFIG_LEXER_MAX_BYTES,
+  hasNonImportBinding,
+  lexImportSpecifiers,
+} from '../utils/import-specifiers.ts';
+import { reindentLiteral } from '../templates/plugin-args.ts';
+import { RUNTIME_WIRING } from '../templates/rest.ts';
 
 /** What `runAddCommand` reaches the outside world through. */
-export interface AddCommandDependencies {
+export interface AddCommandDependencies extends IProjectLockDependencies {
+  /** Reports skipped ancestor manifests through the current command. */
+  readonly warnAboutAncestorManifest: AncestorManifestWarning;
   /** Creates a fresh local secret when adding session support. */
   readonly secret?: () => string;
   readonly ask?: Prompter;
@@ -171,6 +235,12 @@ export interface AddCommandDependencies {
   readonly fs: IFileSystem;
   /** The working directory a relative `--dir` resolves against (absolute). */
   readonly cwd: string;
+  /**
+   * The shell's logical working directory, when it is absolute and resolves to
+   * the same place as the physical `cwd`. Used ONLY to refuse a write through a
+   * symlinked workspace member; it never authorizes one.
+   */
+  readonly logicalCwd?: string;
   /** Writes a line of normal output. */
   readonly log: (message: string) => void;
   /** Writes a line of error output. */
@@ -292,13 +362,8 @@ export const ADDABLE: ReadonlyMap<string, IAddablePackage> = new Map([
     {
       pkg: 'telemetry-plugin',
       peers: {
-        runtimes: ['node', 'bun', 'deno'],
-        packages: [
-          '@opentelemetry/api',
-          '@opentelemetry/sdk-trace-base',
-          '@opentelemetry/resources',
-          '@opentelemetry/context-async-hooks',
-        ],
+        runtimes: ['node', 'bun', 'deno', 'cloudflare-workers'],
+        packages: Object.keys(TELEMETRY_PEERS),
       },
     },
   ],
@@ -346,12 +411,21 @@ export const RUNTIME_RESTRICTIONS: ReadonlyMap<
     'scheduler-plugin',
     {
       runtimes: ['deno', 'node', 'bun'],
-      reason: 'the scheduler is unavailable on Cloudflare Workers',
+      reason:
+        'it runs jobs from a long-lived timer, which a Worker does not have; on Workers, schedule with WorkersCron from @setu-ts/cloudflare-plugin through a scheduled export in src/index.ts (createScheduledHandler) and [triggers] crons in wrangler.toml (its commented cron block)',
     },
   ],
   // An in-memory cache or store lives in one isolate, so a write one request
   // makes is missing in the next; CloudflarePlugin serves both capabilities
   // from KV and R2, and a second provider of either would refuse startup.
+  [
+    'realtime-backplane-plugin',
+    {
+      runtimes: ['deno', 'node', 'bun'],
+      reason:
+        "its memory transport lives in one isolate and its Redis transport needs a socket; on Workers, register CloudflarePlugin({ env, durableObject: { binding: 'REALTIME', topic: '<topic>' } }) and export RealtimeBackplaneObject (cloudflare-plugin README, Durable Objects — realtime backplane)",
+    },
+  ],
   [
     'cache-plugin',
     {
@@ -400,6 +474,76 @@ function objectBody(literal: string): string {
 }
 
 /**
+ * The options literal with the transactional store option appended: an
+ * idempotency registration beside agent-runs carries it after whatever options
+ * the transport selected, so one call holds both keys.
+ *
+ * @param args - The options literal built so far
+ * @param append - Whether the transactional option is wanted
+ * @returns The joined options, or `args` unchanged when not wanted
+ */
+function withTransactionalStoreOption(args: string, append: boolean): string {
+  return append ? `{ ${objectBody(args)}, ${TRANSACTIONAL_STORE_OPTION} }` : args;
+}
+
+/**
+ * The seams a provider consumes in a project with the given packages.
+ *
+ * Class-based projects receive handlers through `DecoratorPlugin`'s ingress barrel,
+ * so `hostSeamSpecs` omits the functional event and CQRS seams there and this
+ * returns none — the bare call stays correct.
+ *
+ * @param bare - Bare package name being added
+ * @param installed - Bare package names installed after this add
+ * @returns The provider's seam families, in registry order
+ */
+function addSeamSpecs(bare: string, installed: ReadonlySet<string>): readonly SeamSpec[] {
+  if (ZERO_CONFIG_WIRINGS.get(bare) === undefined) return [];
+  return hostSeamSpecs(installed).filter((spec) => spec.requiresPlugin === bare);
+}
+
+/**
+ * The generated artifacts already on disk for a provider's seam families, keyed
+ * by schematic name.
+ *
+ * `setu add` writes a seam barrel into an EXISTING project, which may already
+ * hold generated artifacts of that family, so the barrel renders from a scan of
+ * the project rather than from an empty list — otherwise `add queue` over a
+ * project that had already run `g job` wrote `QUEUE_PROCESSORS = []`, and `setu
+ * check` answered with `setu.E003` naming the barrel it had just watched the
+ * CLI write. The scan is the SAME one `setu check` compares its barrels against
+ * (`scanArtifacts` over the provider's specs), never a second one, so the bytes
+ * `add` writes and the bytes `check` expects cannot disagree.
+ *
+ * Two files of one family with one base name make the scan refuse; as in `setu
+ * check`, the read degrades to an empty scan, and the barrel written is the one
+ * the check finding names as drifted.
+ *
+ * Exported for its degrade test; not part of the CLI's public API.
+ *
+ * @param fs - The filesystem to read through
+ * @param dir - The project's root directory (absolute)
+ * @param bare - Bare package name being added
+ * @param installed - Bare package names installed after this add
+ * @returns Admitted artifact names by schematic name; empty when the provider consumes no seam
+ */
+export async function scannedSeamArtifacts(
+  fs: IFileSystem,
+  dir: string,
+  bare: string,
+  installed: ReadonlySet<string>,
+): Promise<SeamArtifacts> {
+  const specs = addSeamSpecs(bare, installed);
+  if (specs.length === 0) return {};
+  try {
+    return (await scanArtifacts(fs, dir, specs)).artifacts;
+  } catch (cause) {
+    if (!(cause instanceof DuplicateArtifactNameError)) throw cause;
+    return {};
+  }
+}
+
+/**
  * Resolves the seam a provider consumes in a project with the given packages.
  *
  * Class-based projects receive handlers through `DecoratorPlugin`'s ingress barrel,
@@ -408,30 +552,49 @@ function objectBody(literal: string): string {
  *
  * @param bare - Bare package name being added
  * @param installed - Bare package names installed after this add
+ * @param artifacts - Artifact names already on disk, by schematic name; a barrel
+ *   written into an existing project must list them
  * @returns The seam wiring, or `undefined` when the provider consumes none
  */
-export function addSeam(bare: string, installed: ReadonlySet<string>): AddSeam | undefined {
+export function addSeam(
+  bare: string,
+  installed: ReadonlySet<string>,
+  artifacts: SeamArtifacts = {},
+): AddSeam | undefined {
   const provider = ZERO_CONFIG_WIRINGS.get(bare);
   if (provider === undefined) return undefined;
-  const specs = hostSeamSpecs(installed).filter((spec) => spec.requiresPlugin === bare);
+  const specs = addSeamSpecs(bare, installed);
   if (specs.length === 0) return undefined;
   const args = withPluginOptionSeams([{ pkg: bare, symbol: provider.symbol }], specs)[0]?.args;
   if (args === undefined) return undefined;
-  return { args, imports: seamLocalImports(specs), files: seamFiles(specs) };
+  return { args, imports: seamLocalImports(specs), files: seamFiles(specs, artifacts) };
 }
 
 /** The concrete registration to show when configuration belongs to the application. */
-function registrationLine(bare: string): string | undefined {
+function registrationLine(
+  bare: string,
+  signedValues = false,
+  rememberSeconds?: number,
+): string | undefined {
   const zero = ZERO_CONFIG_WIRINGS.get(bare);
   if (zero !== undefined) return `${zero.symbol}()`;
   if (bare === 'mcp-plugin') return 'McpPlugin({})';
   if (bare === 'di-plugin') return 'DiPlugin()';
   // `rbac` is what registers the authorization service a generated guard asks;
-  // without it every permission check answers 501.
+  // without it every permission check answers 501. `signedValues` joins the call
+  // only when this run left the dotenv file holding both signing secrets usable
+  // and different.
   if (bare === 'auth-plugin') {
-    return 'AuthPlugin({ jwt: {}, rbac: { roles: {} } })';
+    return signedValues
+      ? 'AuthPlugin({ jwt: {}, rbac: { roles: {} }, signedValues: {} })'
+      : 'AuthPlugin({ jwt: {}, rbac: { roles: {} } })';
   }
-  if (bare === 'session-plugin') return 'SessionPlugin()';
+  // `--remember` gives the printed call the lifetime the written call carries,
+  // so a project the CLI never writes still sees it.
+  if (bare === 'session-plugin')
+    return rememberSeconds === undefined
+      ? 'SessionPlugin()'
+      : `SessionPlugin({ rememberMaxAge: ${rememberSeconds} })`;
   if (bare === 'telemetry-plugin') {
     return "TelemetryPlugin({ serviceName: '<service-name>', exporter: 'console' })";
   }
@@ -457,11 +620,11 @@ function registrationLine(bare: string): string | undefined {
     return "ServiceDiscoveryPlugin({ provider: 'static', services: {} })";
   }
   if (bare === 'cloudflare-plugin') {
-    // M113d §3.8: `setu add cloudflare` is accepted only on cloudflare-workers,
-    // whose generated factory takes the platform sink as its second parameter.
-    // The spread is required under `exactOptionalPropertyTypes`: `setu commands`
-    // calls the factory with no `waitUntil`.
-    return 'CloudflarePlugin({ env, ...(waitUntil ? { waitUntil } : {}) })';
+    // `setu add cloudflare` is accepted only on cloudflare-workers, whose
+    // generated factory passes the platform sink to RuntimePlugin, so the
+    // plugin needs only `env`. A config whose RuntimePlugin does not receive
+    // the sink gets the explicit form printed as the alternative.
+    return 'CloudflarePlugin({ env })';
   }
   return undefined;
 }
@@ -486,6 +649,19 @@ function sameOptions(existing: string, literal: string): boolean {
 }
 
 /**
+ * Escapes the regex metacharacters in `name` so a pattern built from it matches
+ * the name literally. A binding is an identifier, and `$` is both a valid
+ * identifier character and a regex anchor, so an alias such as `$Mail` would
+ * otherwise never match.
+ *
+ * @param name - The identifier to escape
+ * @returns The name with every regex metacharacter backslash-escaped
+ */
+function escapeRegExp(name: string): string {
+  return name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
  * The source text of each call's arguments to a provider inside the app factory.
  *
  * Calls are found on masked code, so a mention in a comment or string is not a call, and
@@ -501,7 +677,7 @@ function providerCallArguments(source: string, bare: string, symbol: string): re
   const scope = factoryScope(source);
   if (binding === undefined || scope === undefined) return [];
   const found: string[] = [];
-  const call = new RegExp(`(?<![\\w$.])${binding}\\s*\\(`, 'g');
+  const call = new RegExp(`(?<![\\w$.])${escapeRegExp(binding)}\\s*\\(`, 'g');
   for (const match of scope.code.slice(scope.start, scope.end).matchAll(call)) {
     const open = scope.start + match.index + match[0].length - 1;
     let depth = 0;
@@ -515,6 +691,71 @@ function providerCallArguments(source: string, bare: string, symbol: string): re
     }
   }
   return found;
+}
+
+/**
+ * The state of the `transactional` key in the configuration's one
+ * IdempotencyPlugin call, read through the masked walkers: `set` when it holds
+ * a value other than the literal falsy three — the developer's own
+ * transactional configuration, left alone — `falsy` when it holds `false`,
+ * `undefined` or `null`, and `absent` when the key is missing or the call is
+ * not one readable plain-object literal (a spread, a computed key, more than
+ * one call), which the merge refuses and the note reports.
+ */
+type TransactionalState =
+  | { readonly kind: 'set' }
+  | { readonly kind: 'falsy'; readonly value: string }
+  | { readonly kind: 'absent' };
+
+/**
+ * Reads the `transactional` key of the configuration's one IdempotencyPlugin
+ * call. A call that is not one readable plain-object literal answers `absent`.
+ *
+ * @param source - The configuration source
+ * @returns The state of the `transactional` key
+ */
+function idempotencyTransactionalState(source: string): TransactionalState {
+  const calls = providerCallArguments(source, 'idempotency-plugin', 'IdempotencyPlugin');
+  if (calls.length !== 1) return { kind: 'absent' };
+  const entries = starterLiteralEntries(calls[0]!.trim());
+  if (entries === undefined) return { kind: 'absent' };
+  const found = entries.find(([key]) => key === 'transactional');
+  if (found === undefined) return { kind: 'absent' };
+  return found[1] === 'false' || found[1] === 'undefined' || found[1] === 'null'
+    ? { kind: 'falsy', value: found[1] }
+    : { kind: 'set' };
+}
+
+/**
+ * Whether the configuration's one IdempotencyPlugin call is the bare call the
+ * CLI itself writes: an upgrade of it is the whole written registration, while
+ * a merge into a configured call adds one option beside the developer's.
+ *
+ * @param source - The configuration source
+ * @returns `true` when the one call is bare
+ */
+function idempotencyCallIsBare(source: string): boolean {
+  const calls = providerCallArguments(source, 'idempotency-plugin', 'IdempotencyPlugin');
+  return calls.length === 1 && calls[0]!.trim() === '';
+}
+
+/**
+ * The note a run prints when the configuration's idempotency call beside
+ * agent-runs cannot carry the transactional option: the option and the import
+ * it reads, named for the developer to add by hand. A call whose
+ * `transactional` key holds `false`, `undefined` or `null` is told to set it
+ * rather than add it — the key is there, and a merge will not overwrite it.
+ *
+ * @param state - The state of the call's `transactional` key
+ * @param log - Where guidance goes
+ */
+function printTransactionalNote(state: TransactionalState, log: (line: string) => void): void {
+  log(
+    state.kind === 'falsy'
+      ? `  AgentRunsPlugin needs IdempotencyPlugin to be transactional; its transactional option is set to ${state.value} in setu.config.ts. Set it to: ${TRANSACTIONAL_STORE_OPTION}`
+      : `  AgentRunsPlugin needs IdempotencyPlugin to be transactional; add to its options: ${TRANSACTIONAL_STORE_OPTION}`,
+  );
+  log("  import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';");
 }
 
 /**
@@ -538,15 +779,23 @@ function withBareCallArguments(source: string, bare: string, args: string): stri
   const scope = factoryScope(source);
   if (binding === undefined || scope === undefined) return undefined;
   const body = scope.code.slice(scope.start, scope.end);
-  const bareCalls = [...body.matchAll(new RegExp(`(?<![\\w$.])${binding}\\(\\s*\\)`, 'g'))];
+  const bareCalls = [
+    ...body.matchAll(new RegExp(`(?<![\\w$.])${escapeRegExp(binding)}\\(\\s*\\)`, 'g')),
+  ];
   const uses = [
     ...maskImportDeclarations(maskComments(source) ?? source).matchAll(
-      new RegExp(`(?<![\\w$.])${binding}\\b`, 'g'),
+      new RegExp(`(?<![\\w$.])${escapeRegExp(binding)}(?![\\w$])`, 'g'),
     ),
   ];
   if (bareCalls.length !== 1 || uses.length !== 1) return undefined;
   const at = scope.start + bareCalls[0]!.index;
-  return `${source.slice(0, at)}${binding}(${args})${source.slice(at + bareCalls[0]![0].length)}`;
+  // Rendered at the width the project formats at, at the call's own column: a
+  // long options literal — the SMTP arm, say — breaks the way `deno fmt` breaks
+  // it instead of being written as one over-wide line. An upgrade that already
+  // fits stays the one line it was.
+  const lineStart = source.lastIndexOf('\n', at - 1) + 1;
+  const call = renderPluginCall(binding, args, at - lineStart);
+  return `${source.slice(0, at)}${call}${source.slice(at + bareCalls[0]![0].length)}`;
 }
 
 /**
@@ -572,6 +821,145 @@ function withBareCallSeam(source: string, bare: string, seam: AddSeam): string |
   while (changed < source.length && source[changed] === rewritten[changed]) changed++;
   const at = plan.at > changed ? plan.at + rewritten.length - source.length : plan.at;
   return `${rewritten.slice(0, at)}${plan.text}${rewritten.slice(at)}`;
+}
+
+/**
+ * Adds the missing properties of a seam's options to an existing provider call's
+ * single object-literal argument, and imports the barrel those options read.
+ *
+ * The microservice template registers `QueuePlugin({ processors })`, so a
+ * transport flag must merge `adapter`/`url` into that literal instead of
+ * printing a call without `processors` — pasting which would stop every job.
+ * A merged key reads a generated barrel, so the import is planned here the same
+ * way {@linkcode withBareCallSeam} plans it: a plan that cannot land refuses the
+ * whole merge, leaving the call and the printed guidance. The literal is read
+ * with the same masked walkers the starter edits use, never a regex: a spread,
+ * a computed key, a duplicate, a non-literal argument, a key that already holds
+ * a different value, or more than one call all answer `undefined`, and the
+ * printed guidance is the fallback.
+ *
+ * @param source - The config source
+ * @param bare - Bare package name of the provider
+ * @param seam - The merged options and the barrel imports they read
+ * @param symbol - The provider's factory export, when it is not in
+ *   {@linkcode ZERO_CONFIG_WIRINGS}: `auth-plugin` is a configured provider, and
+ *   `signedValues` merges into its call the same way a transport merges into a
+ *   zero-config one.
+ * @returns The rewritten source, or `undefined` when the call cannot be merged
+ */
+function withCallArgumentEntries(
+  source: string,
+  bare: string,
+  seam: AddSeam,
+  symbol?: string,
+): string | undefined {
+  const plan = barrelImportPlan(source, seam.imports, true);
+  if (plan === undefined) return undefined;
+  const factory = symbol ?? ZERO_CONFIG_WIRINGS.get(bare)?.symbol;
+  if (factory === undefined) return undefined;
+  const binding = providerBinding(source, bare, factory);
+  const scope = factoryScope(source);
+  if (binding === undefined || scope === undefined) return undefined;
+  const body = scope.code.slice(scope.start, scope.end);
+  const calls = [...body.matchAll(new RegExp(`(?<![\\w$.])${escapeRegExp(binding)}\\s*\\(`, 'g'))];
+  if (calls.length !== 1) return undefined;
+  // The call's opening parenthesis, in source offsets, and its closing one.
+  const open = scope.start + calls[0]!.index + calls[0]![0].length - 1;
+  let depth = 0;
+  let close = -1;
+  for (let at = open; at < scope.end; at++) {
+    const c = scope.code[at];
+    if (c === '(' || c === '{' || c === '[') depth++;
+    else if ((c === ')' || c === '}' || c === ']') && --depth === 0) {
+      close = at;
+      break;
+    }
+  }
+  if (close < 0) return undefined;
+  const argument = source.slice(open + 1, close);
+  const lead = argument.length - argument.trimStart().length;
+  const at = open + 1 + lead;
+  // Exactly one argument that is a plain object literal: `starterLiteralEntries`
+  // refuses a spread, a computed or duplicate key, trailing text and anything
+  // that is not one closed literal.
+  if (argument.trim()[0] !== '{') return undefined;
+  const existing = starterLiteralEntries(argument.trim());
+  const wanted = starterLiteralEntries(seam.args);
+  if (existing === undefined || wanted === undefined) return undefined;
+  // The literal must BE the argument: `{} as Options` is the developer's.
+  let literalDepth = 0;
+  let literalEnd = -1;
+  for (let pos = at; pos < scope.end; pos++) {
+    const c = scope.code[pos];
+    if (c === '{') literalDepth++;
+    else if (c === '}' && --literalDepth === 0) {
+      literalEnd = pos;
+      break;
+    }
+  }
+  if (literalEnd < 0 || source.slice(literalEnd + 1, close).trim() !== '') return undefined;
+  const normalize = (text: string): string => text.replace(/\s+/g, '').replace(/,([}\])])/g, '$1');
+  const additions: (readonly [string, string])[] = [];
+  for (const [key, value] of wanted) {
+    const found = existing.find(([name]) => name === key);
+    if (found === undefined) {
+      additions.push([key, value]);
+      continue;
+    }
+    // A key the call already holds is the developer's: same value needs no
+    // merge, a different one is a conflict this edit cannot resolve.
+    if (normalize(found[1]) !== normalize(value)) return undefined;
+  }
+  if (additions.length === 0) return undefined;
+  // The properties sit two spaces inside the line that holds the literal's brace.
+  const lineStart = source.lastIndexOf('\n', at) + 1;
+  const indent = /^ */.exec(source.slice(lineStart))![0].length + 2;
+  const padding = ' '.repeat(indent);
+  const rendered = additions.map(
+    ([key, value]) => `${padding}${key}: ${reindentLiteral(value, 10, indent + 2)},`,
+  );
+  // The literal's own entries, split at top-level commas on masked code, so a
+  // nested comma never moves a boundary and the original text is kept.
+  const starts = [at + 1];
+  let entryDepth = 0;
+  for (let pos = at + 1; pos < literalEnd; pos++) {
+    const c = scope.code[pos];
+    if (c === '{' || c === '(' || c === '[') entryDepth++;
+    else if (c === '}' || c === ')' || c === ']') entryDepth--;
+    else if (c === ',' && entryDepth === 0) starts.push(pos + 1);
+  }
+  // A comma boundary ends its entry one before the next start (the comma);
+  // the last entry ends at the closing brace itself, `literalEnd`.
+  const ends = [...starts.slice(1).map((start) => start - 1), literalEnd];
+  const entries = starts
+    .map((start, index) => source.slice(start, ends[index]).trim())
+    .filter((text) => text !== '');
+  const visible = maskComments(source) ?? source;
+  let merged: string;
+  if (entries.length === 0 || !source.slice(at + 1, literalEnd).includes('\n')) {
+    // A single-line (or empty) literal expands: its properties split onto lines
+    // of their own, exactly as the starter-arm merge does.
+    const lines = [...entries.map((text) => `${padding}${text},`), ...rendered].join('\n');
+    merged = `${source.slice(0, at)}{\n${lines}\n${' '.repeat(indent - 2)}}${source.slice(literalEnd + 1)}`;
+  } else {
+    // A multi-line literal keeps its body; a missing trailing comma is added
+    // before any end-of-line comment.
+    let literalBody = source.slice(at + 1, literalEnd).trimEnd();
+    let last = literalEnd - 1;
+    while (last >= at + 1 && visible[last]!.trim() === '') last--;
+    if (visible[last] !== ',') {
+      const relative = last + 1 - (at + 1);
+      literalBody = `${literalBody.slice(0, relative)},${literalBody.slice(relative)}`;
+    }
+    merged = `${source.slice(0, at)}{${literalBody}\n${rendered.join('\n')}\n${' '.repeat(indent - 2)}}${source.slice(literalEnd + 1)}`;
+  }
+  // The merge inserted properties inside the call's literal. A top-level
+  // import may follow createApp, so the planned position can lie after the
+  // call: it then moves by the inserted length, as withBareCallSeam's does.
+  let changed = 0;
+  while (changed < source.length && source[changed] === merged[changed]) changed++;
+  const inserted = plan.at > changed ? plan.at + merged.length - source.length : plan.at;
+  return `${merged.slice(0, inserted)}${plan.text}${merged.slice(inserted)}`;
 }
 
 /**
@@ -640,13 +1028,208 @@ function printNodeRedisImportNote(
   log(`  Import ${NODE_REDIS_FACTORY} from '${NODE_REDIS_IMPORT.from}' for it.`);
 }
 
-/** Explains the registration site without rewriting starter-owned composition. */
+/**
+ * The X89-3 full-stack password sign-in recipe: the starter's own login writes
+ * `userEmail`, so a password-only sign-in needs the recipe, not the starter
+ * README. Printed beside the guidance and beside the arm this run wrote. When
+ * `--signed-values` was given and no registration sets it, the recipe's arm
+ * carries `signedValues: {}` too, so every run names where to set it.
+ *
+ * @param log - Where guidance goes
+ * @param signedValues - Whether this run was given `--signed-values`, so the
+ *   recipe's arm carries `signedValues: {}` as well
+ */
+function printAuthSignInRecipe(log: (line: string) => void, signedValues = false): void {
+  log(
+    `  The full-stack password sign-in recipe: ${siteUrl(
+      'docs/auth-sign-in/#in-the-full-stack-template',
+    )}`,
+  );
+  log(
+    signedValues
+      ? '  Its arm: auth: { signIn: { providers: [] }, local: { verify: (email, password, request) => <your credential check> }, signedValues: {} }'
+      : '  Its arm: auth: { signIn: { providers: [] }, local: { verify: (email, password, request) => <your credential check> } }',
+  );
+  log(
+    '  JWT_SECRET (written to the dotenv file) is read only when the arm also configures jwt; that recipe does not.',
+  );
+}
+
+/**
+ * The one line a `signedValues` merge prints when the configuration's
+ * registration cannot be confirmed under the direct-only rule: the parser-held
+ * registration the command does not count says to check it by hand.
+ */
+const SIGNED_VALUES_UNCONFIRMED_LINE =
+  '  Could not confirm signedValues in setu.config.ts; check the AuthPlugin registration.';
+
+/**
+ * Prints the one line a refused `signedValues` merge gets: the unconfirmed
+ * registration, or the call to set, beside the starter's arm only when the fact
+ * read that arm.
+ *
+ * @param config - The configuration as it stands after this run's edits
+ * @param signedValues - The config AST's state for the auth registration
+ * @param source - Which registration the fact read: the starter's arm, a direct
+ *   `AuthPlugin` call, or `unconfirmed` when the registration is not written
+ *   directly. A direct call gets the direct-call wording even beside a starter,
+ *   because naming the starter's arm there would register the plugin a second
+ *   time.
+ * @param log - Where guidance goes
+ */
+function printSignedValuesRefusal(
+  config: string | undefined,
+  signedValues: AuthSignedValuesState,
+  source: FactSource,
+  log: (line: string) => void,
+): void {
+  if (config === undefined || signedValues === 'set') return;
+  if (source === 'unconfirmed' || signedValues === 'unknown') {
+    log(SIGNED_VALUES_UNCONFIRMED_LINE);
+    return;
+  }
+  const arm = source === 'call' ? undefined : composingStarter(config)?.arms.get('auth-plugin');
+  // An existing registration keeps its other keys (`signIn`, `local`, `apiKey`,
+  // …): the key to add is named, never a whole replacement value that would drop
+  // them. Only a starter with no registration at all is shown a whole arm.
+  if (arm !== undefined) {
+    log(
+      source === 'arm'
+        ? `  signedValues: {} was not merged into the AuthPlugin call: its starter owns the ${arm} arm. ` +
+            `Inside its existing ${arm} arm, add: signedValues: {}`
+        : `  signedValues: {} was not merged into the AuthPlugin call: its starter owns the ${arm} arm. ` +
+            `The call to set: ${arm}: { jwt: {}, rbac: { roles: {} }, signedValues: {} }.`,
+    );
+    return;
+  }
+  log(
+    source === 'call'
+      ? "  signedValues: {} was not merged into the AuthPlugin call: the CLI could not rewrite this call. Add signedValues: {} to the existing AuthPlugin call's options in setu.config.ts."
+      : '  signedValues: {} was not merged into the AuthPlugin call: the CLI could not rewrite this call. ' +
+          'The call to set: AuthPlugin({ jwt: {}, rbac: { roles: {} }, signedValues: {} }).',
+  );
+}
+
+/**
+ * The account-flows recipe: the command never generates an
+ * `accounts` option, because the directory is the application's own user table.
+ * Printed for every `setu add auth`, with or without `--signed-values`.
+ *
+ * @param log - Where guidance goes
+ */
+function printAccountFlowsRecipe(log: (line: string) => void): void {
+  log(
+    `  Password reset and email verification need an AccountDirectory over your own user table: ${siteUrl(
+      'docs/auth-sign-in/#password-reset-and-email-verification',
+    )}`,
+  );
+}
+
+/**
+ * The custom-broker guidance `setu add messaging --broker custom` prints.
+ *
+ * The broker instance belongs to the application, so the command installs the
+ * package and names the configuration instead of inserting one. Which line
+ * says so depends on what the configuration holds: a starter-composed config
+ * sets the starter's messaging option, a config that already calls
+ * MessagingPlugin replaces that call's options — a second MessagingPlugin is
+ * refused at startup — and any other config registers one.
+ *
+ * @param source - The configuration source, when the project has one
+ * @param log - Where guidance goes
+ */
+function printMessagingCustomNote(source: string | undefined, log: (line: string) => void): void {
+  const starter = source === undefined ? undefined : composingStarter(source);
+  if (starter !== undefined && starter.arms.has('messaging-plugin')) {
+    log(
+      "  Set the starter's messaging option in setu.config.ts: messaging: { broker: 'custom', instance: <your ICustomMessageBroker> }",
+    );
+  } else if (
+    source !== undefined &&
+    factoryCallsProvider(source, 'messaging-plugin', 'MessagingPlugin')
+  ) {
+    log(
+      "  Replace the options of the existing MessagingPlugin(...) call in setu.config.ts with { broker: 'custom', instance: <your ICustomMessageBroker> }; a second MessagingPlugin is refused at startup.",
+    );
+  } else {
+    log(
+      "  A custom broker is your own ICustomMessageBroker instance; register MessagingPlugin({ broker: 'custom', instance: <your broker> }) in setu.config.ts.",
+    );
+  }
+  log(`  See ${siteUrl('docs/messaging-brokers/#writing-a-custom-broker')}`);
+}
+
+/**
+ * The Workers messaging note: what serves messaging on Cloudflare, said only
+ * when the config's CloudflarePlugin call does not already carry the arm.
+ *
+ * @param cloudflareMessaging - Whether the call already carries `messaging`
+ * @param log - Where guidance goes
+ */
+function printWorkersMessagingNote(
+  cloudflareMessaging: boolean,
+  log: (line: string) => void,
+): void {
+  log(
+    cloudflareMessaging
+      ? "  CloudflarePlugin's messaging arm already serves messaging here; nothing to register."
+      : "  On Workers, messaging runs on Cloudflare Queues: register CloudflarePlugin({ env, messaging: { binding: 'MESSAGES' } }) and export createMessagingHandler(app) as the queue handler (cloudflare-plugin README, Messaging).",
+  );
+}
+
+/**
+ * The Workers idempotency note: the store must outlive one isolate, so the
+ * registration names a Durable Object store instead of an in-memory one.
+ *
+ * @param log - Where guidance goes
+ */
+function printWorkersIdempotencyNote(log: (line: string) => void): void {
+  log(
+    "  On Workers the store must outlive one isolate: export an IdempotencyObject Durable Object and register IdempotencyPlugin({ store: { type: 'custom', store: new DurableObjectIdempotencyStore(env.IDEMPOTENCY, { namespace: '<app>' }) } }) (cloudflare-plugin README, The Durable Object idempotency store).",
+  );
+}
+
+/**
+ * Explains the registration site without rewriting starter-owned composition.
+ *
+ * @param armArgs - The options a backend or memory arm would give the call, for
+ *   the §3.20 preserved-call comparison when no transport args do; `''` is the
+ *   memory arm's bare call
+ * @param transactionalCall - The whole transactional call a refused write beside
+ *   agent-runs would have made; printed instead of the bare registration, which
+ *   AgentRunsPlugin refuses
+ * @param signedValues - Whether this run left the dotenv file holding both of
+ *   AuthPlugin's signing secrets usable and different, so the printed call
+ *   carries `signedValues: {}` too
+ * @param rememberSeconds - The remember-me lifetime `--remember` chose, so a
+ *   printed session call carries it exactly as a written one does
+ * @param sessionOptions - The session options fact read from the configuration
+ *   as it was read, so an existing session arm is told the key to add inside it
+ *   rather than a whole-arm value that would drop its other keys
+ * @param optionSource - Where the config AST found this auth or session
+ *   plugin's registration: a direct call (`call`), or a call it cannot read
+ *   (`unconfirmed` with an `AuthPlugin`/`SessionPlugin` call written), is the
+ *   registration already, so the starter's arm is never named beside it. An
+ *   `unconfirmed` reading with no call is the starter's arm and keeps the arm
+ *   guidance, without `signedValues` or `rememberMaxAge` in it: the arm could
+ *   not be read, so its could-not-confirm line already covers them
+ * @param optionCallWritten - Whether the parser found an `AuthPlugin` or
+ *   `SessionPlugin` factory call (renamed imports included), or could not
+ *   decide, so a call may exist
+ */
 function printWiringNote(
   source: string | undefined,
   bare: string,
   log: (line: string) => void,
   seam?: AddSeam,
   transportArgs?: string,
+  armArgs?: string,
+  transactionalCall?: string,
+  signedValues = false,
+  rememberSeconds?: number,
+  sessionOptions?: SessionOptionsFact,
+  optionSource?: FactSource,
+  optionCallWritten = false,
 ): void {
   if (bare === 'mcp-plugin') {
     log(
@@ -662,6 +1245,27 @@ function printWiringNote(
     const arm = starter.arms.get(bare);
     if (arm !== undefined) {
       const fullStack = starter.symbol === 'createFullStackAppFromConfig';
+      // A direct call beside the starter is the registration: naming the arm
+      // too would register the plugin a second time and fail at boot.
+      if (
+        (bare === 'auth-plugin' || bare === 'session-plugin') &&
+        (optionSource === 'call' || (optionSource === 'unconfirmed' && optionCallWritten))
+      ) {
+        const symbol = bare === 'auth-plugin' ? 'AuthPlugin' : 'SessionPlugin';
+        log(
+          optionSource === 'call'
+            ? `  setu.config.ts registers ${symbol} directly beside ${starter.symbol}; it was left as it is.`
+            : `  Could not confirm the ${symbol} registration in setu.config.ts; it was left as it is, and ${starter.symbol}'s ${arm} arm is not named beside it.`,
+        );
+        return;
+      }
+      // An arm the CLI could not read already got its could-not-confirm line for
+      // `--signed-values` / `--remember`: the arm guidance below never repeats it
+      // or prints a replacement value carrying those keys.
+      if ((bare === 'auth-plugin' || bare === 'session-plugin') && optionSource === 'unconfirmed') {
+        signedValues = false;
+        rememberSeconds = undefined;
+      }
       if (bare === 'messaging-plugin' || bare === 'queue-plugin') {
         const key = bare === 'messaging-plugin' ? 'messaging' : 'queue';
         const flag = key === 'messaging' ? 'broker' : 'queue';
@@ -684,13 +1288,63 @@ function printWiringNote(
         }
         return;
       }
+      // The other transport arms (cache, scheduler, backplane) write the
+      // starter's own option; when the edit could not land, the option is
+      // printed exactly as it would be set. A dotted arm is read inside its
+      // parent, so an arm this run wrote is found on a re-run.
+      if (transportArgs !== undefined) {
+        const existing = source === undefined ? undefined : starterArmValue(source, arm);
+        if (existing === undefined) {
+          const [parent, child] = arm.split('.');
+          // A dotted arm is not a top-level option: a `realtime.backplane:` line
+          // would name a parent the config may not hold as an object. Point at
+          // the child inside the parent, the way the gated-arm branch does, and
+          // give the whole nested literal when the parent is not set.
+          if (child !== undefined && parent !== undefined) {
+            log(
+              source !== undefined && starterArmSet(source, parent) === true
+                ? `  Inside its existing ${parent} arm, add: ${child}: ${transportArgs}`
+                : `  In setu.config.ts: ${parent}: { ${child}: ${transportArgs} },`,
+            );
+          } else {
+            log(`  In setu.config.ts: ${arm}: ${transportArgs},`);
+          }
+        } else if (
+          carriesStarterOptions(existing, transportArgs.trim()) ||
+          sameOptions(existing, transportArgs)
+        ) {
+          log(`  setu.config.ts already sets these ${arm} options.`);
+        } else {
+          const [parent, child] = arm.split('.');
+          if (child !== undefined && parent !== undefined) {
+            log(`  Inside its existing ${parent} arm, replace ${child}:`);
+            log(`  ${child}: ${transportArgs},`);
+          } else {
+            log(`  The existing ${arm} option was preserved; to use this transport, set:`);
+            log(`  ${arm}: ${transportArgs},`);
+          }
+        }
+        return;
+      }
       if (
-        fullStack &&
+        (fullStack || bare === 'session-plugin') &&
         source !== undefined &&
-        starterArmSet(source, arm, true) === true &&
+        // An auth or session arm written as `undefined`, `null` or `false`
+        // registers nothing, so it is not "already set" for these two plugins.
+        starterArmSet(source, arm, bare !== 'session-plugin' && bare !== 'auth-plugin') === true &&
         (seam === undefined || starterReferencesSeam(source, arm, seam))
       ) {
         log(`  setu.config.ts already sets its ${arm} arm; it was left as it is.`);
+        // The lifetime `--remember` chose still has to reach the arm: the arm is
+        // the developer's, so the key to add inside it is named, never written
+        // into it and never printed as a whole-arm value that would drop the
+        // arm's other keys. Every starter's session arm is treated the same.
+        if (
+          bare === 'session-plugin' &&
+          rememberSeconds !== undefined &&
+          sessionOptions !== undefined
+        )
+          printSessionRememberGuidance(sessionOptions, rememberSeconds, true, log);
         return;
       }
       log(
@@ -712,8 +1366,11 @@ function printWiringNote(
       // registration printed elsewhere gives the arm's shape. Full-stack's auth arm
       // gets the password sign-in recipe below instead.
       const line =
-        seam === undefined && GATED_STARTER_ARMS.has(bare) && !(bare === 'auth-plugin' && fullStack)
-          ? registrationLine(bare)
+        seam === undefined &&
+        (GATED_STARTER_ARMS.has(bare) ||
+          (bare === 'session-plugin' && rememberSeconds !== undefined)) &&
+        !(bare === 'auth-plugin' && fullStack)
+          ? registrationLine(bare, signedValues, rememberSeconds)
           : undefined;
       if (line !== undefined) {
         // `static` is a full-stack arm only, where React Router already serves GET /*.
@@ -737,22 +1394,12 @@ function printWiringNote(
           '  The urlPrefix is required here: React Router already serves GET /*, and a root prefix would claim it too (static-plugin README: "A root urlPrefix claims the bare wildcard").',
         );
       }
-      log(`  See ${repositoryFileUrl(`packages/starters/${starter.pkg}/README.md`)}`);
+      log(`  See ${siteUrl(`packages/${starter.pkg}/`)}`);
       // X89-3: the full-stack template's own login writes `userEmail`, so a
-      // password-only sign-in needs the recipe, not the starter README.
-      if (bare === 'auth-plugin' && starter.pkg === 'full-stack-starter') {
-        log(
-          `  The full-stack password sign-in recipe: ${siteUrl(
-            'packages/auth-plugin/#in-the-full-stack-template',
-          )}`,
-        );
-        log(
-          '  Its arm: auth: { signIn: { providers: [] }, local: { verify: (email, password, request) => <your credential check> } }',
-        );
-        log(
-          '  JWT_SECRET (written to the dotenv file) is read only when the arm also configures jwt; that recipe does not.',
-        );
-      }
+      // password-only sign-in needs the recipe, not the starter README. The arm
+      // carries `signedValues: {}` when this run was given `--signed-values`.
+      if (bare === 'auth-plugin' && starter.pkg === 'full-stack-starter')
+        printAuthSignInRecipe(log, signedValues);
       log(
         '  Once that arm is configured, registering a second instance with app.register fails' +
           ' with a duplicate plugin name.',
@@ -760,7 +1407,7 @@ function printWiringNote(
       return;
     }
   }
-  const registration = registrationLine(bare);
+  const registration = registrationLine(bare, signedValues, rememberSeconds);
   const factory = registration?.slice(0, registration.indexOf('('));
   // Guidance is suppressed only by a real call in code. Inserting refuses on any
   // possible use (fail closed); guidance must not ALSO go quiet then, or a mention
@@ -773,13 +1420,31 @@ function printWiringNote(
     factory !== undefined &&
     factoryCallsProvider(source, bare, factory)
   ) {
-    if (transportArgs !== undefined)
+    // The options this command would give the call. Beside agent-runs the run
+    // wants the transactional write: the comparison and the printed call use the
+    // transactional call's arguments, never the bare call AgentRunsPlugin
+    // refuses, whatever the store arm says. Otherwise the transport arm's — the
+    // whole seam when one exists, so the printed call keeps the artifacts the
+    // call already holds — or the backend/memory arm's target; a `memory`
+    // transport arm compares against the bare call.
+    const report =
+      transactionalCall !== undefined
+        ? callArgumentText(transactionalCall)
+        : transportArgs === undefined
+          ? armArgs
+          : (seam?.args ?? transportArgs);
+    if (report !== undefined)
       log(
-        providerCallArguments(source, bare, factory).some((args) =>
-          sameOptions(args, transportArgs),
+        providerCallArguments(source, bare, factory).some((existing) =>
+          report.trim() === ''
+            ? existing.trim() === ''
+            : // Key by key, so an extra property of the existing call does not
+              // make the same options read as a different backend.
+              carriesStarterOptions(existing.trim(), report.trim()) ||
+              sameOptions(existing, report),
         )
           ? `  setu.config.ts already passes these options to ${factory}.`
-          : `  Set ${factory}(${transportArgs}) in setu.config.ts; the existing call was preserved.`,
+          : `  Set ${factory}(${report}) in setu.config.ts; the existing call was preserved.`,
       );
     for (const line of seamGapLines(source, bare, seam)) log(line);
     return;
@@ -788,15 +1453,24 @@ function printWiringNote(
   // text silenced the guidance for a plugin nothing registers (audit round 5).
   // Only a real call in classified code, checked above, suppresses it.
   if (registration !== undefined) {
+    // Beside agent-runs the bare registration is a call AgentRunsPlugin refuses:
+    // the whole call the transactional write would have made is printed instead,
+    // store import and all (the import line registrationImports names).
     const call =
-      transportArgs !== undefined
-        ? `${factory}(${transportArgs})`
-        : seam === undefined
-          ? registration
-          : `${factory}(${seam.args})`;
+      transactionalCall !== undefined
+        ? transactionalCall
+        : // The whole seam when one exists: a transport alone would drop the
+          // artifacts the call already carries (§3.3, V13-15).
+          seam?.args !== undefined || transportArgs !== undefined
+          ? `${factory}(${seam?.args ?? transportArgs})`
+          : registration;
     log(
       starter === undefined
-        ? `  Register ${call} in setu.config.ts.`
+        ? // The memory vector store is the one §3.1 backend the CLI never writes:
+          // its collections and dimensions are the application's (M135 §3.13).
+          bare === 'vector-store-plugin'
+          ? `  Register it yourself; this is the one step left: ${call}`
+          : `  Register ${call} in setu.config.ts.`
         : transportArgs !== undefined && starter.symbol === 'createFullStackAppFromConfig'
           ? // These options read the starter callback's `config`, which the code after
             // the factory cannot see (M139d review H1).
@@ -812,8 +1486,9 @@ function printWiringNote(
 
 /**
  * The import lines a printed registration needs: its plugin call and every
- * `new X(...)` class from the plugin's package, and the vector-store factory
- * from the module `setu add vector-store` wrote. Named, because a symbol such as
+ * `new X(...)` class from the plugin's package, the vector-store factory
+ * from the module `setu add vector-store` wrote, and the transactional store
+ * factory the idempotency call reads. Named, because a symbol such as
  * `MemoryVectorStore` or `QdrantVectorStore` is not named after its package.
  *
  * @param call - The printed call expression
@@ -830,6 +1505,11 @@ function registrationImports(call: string, bare: string): readonly string[] {
       : [`  Import { ${symbols.join(', ')} } from '@setu-ts/${bare}' for it.`]),
     ...(call.includes(`${VECTOR_STORE_FACTORY}(`)
       ? [`  Import { ${VECTOR_STORE_FACTORY} } from './${VECTOR_STORE_MODULE_PATH}' for it.`]
+      : []),
+    // The transactional idempotency call reads a store factory the developer
+    // imports by hand: name it beside the plugin's own import.
+    ...(call.includes('createDatabaseIdempotencyStore(')
+      ? ["  Import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin' for it."]
       : []),
   ];
 }
@@ -954,7 +1634,7 @@ export function withDependency(
   specifier: string,
   range: string,
 ): string | undefined {
-  const parsed = JSON.parse(source) as Record<string, unknown>;
+  const parsed = readDependencyManifest(source, section);
   const existing = parsed[section];
   const map =
     existing !== null && typeof existing === 'object'
@@ -993,22 +1673,121 @@ const REDIS_INSTRUMENTATION: Readonly<
   'node-redis': { pkg: '@opentelemetry/instrumentation-redis', option: 'redis' },
 };
 
+/** The OpenTelemetry instrumentation for each SQL/database arm. */
+const DRIVER_INSTRUMENTATION: Readonly<
+  Record<TelemetryDriverArm, { readonly pkg: string; readonly option: string }>
+> = {
+  pg: { pkg: '@opentelemetry/instrumentation-pg', option: 'pg' },
+  mysql2: { pkg: '@opentelemetry/instrumentation-mysql2', option: 'mysql2' },
+  mongodb: { pkg: '@opentelemetry/instrumentation-mongodb', option: 'mongodb' },
+};
+
+/**
+ * The dependency that names a Prisma-on-MySQL project: Prisma v7 runs MySQL
+ * through the mariadb adapter, which OpenTelemetry publishes no
+ * instrumentation for, so the CLI installs nothing for it and says
+ * so.
+ */
+const PRISMA_MARIADB_ADAPTER = '@prisma/adapter-mariadb';
+
+/**
+ * Reads the project's database driver: the first of `pg`, `mysql2` or
+ * `mongodb` its `package.json` dependencies (or Deno import map) declare, or —
+ * for the drizzle-on-PostgreSQL arm, whose driver is app-owned and never in a
+ * manifest — the dialect a kept `drizzle.config.ts` names. The same bounded
+ * read {@linkcode declaresIoredis} makes, plus the config's own dialect read.
+ *
+ * @param fs - The file system
+ * @param dir - The project directory
+ * @returns The database arm, or `undefined` when no driver is declared
+ */
+async function declaredDatabaseDriver(
+  fs: IFileSystem,
+  dir: string,
+): Promise<TelemetryDriverArm | undefined> {
+  for (const [file, keys] of [
+    ['package.json', ['dependencies', 'devDependencies']],
+    ['deno.json', ['imports']],
+  ] as const) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(await fs.readFile(joinPath(dir, file))));
+    } catch {
+      continue;
+    }
+    if (parsed === null || typeof parsed !== 'object') continue;
+    for (const key of keys) {
+      const section = (parsed as Record<string, unknown>)[key];
+      if (section !== null && typeof section === 'object') {
+        const names = Object.keys(section as Record<string, unknown>);
+        // Prisma-on-PostgreSQL runs the pg driver under its adapter; the
+        // mariadb adapter (Prisma on MySQL) names no instrumented driver.
+        if (names.includes('@prisma/adapter-pg')) return 'pg';
+        const driver = telemetryArmOfDependencies(names);
+        if (driver !== undefined) return driver;
+      }
+    }
+  }
+  // The drizzle-on-PostgreSQL arm: the driver is app-owned, so the dialect is
+  // the fact. A config naming another dialect (sqlite) hooks nothing.
+  return (await existingDrizzleDialect(fs, dir)) === 'postgresql' ? 'pg' : undefined;
+}
+
+/**
+ * Whether the project's manifests name the Prisma mariadb adapter: the
+ * uninstrumented arm the telemetry guidance names.
+ *
+ * @param fs - The file system
+ * @param dir - The project directory
+ * @returns Whether the adapter is declared
+ */
+async function declaresPrismaMariadb(fs: IFileSystem, dir: string): Promise<boolean> {
+  for (const [file, keys] of [
+    ['package.json', ['dependencies', 'devDependencies']],
+    ['deno.json', ['imports']],
+  ] as const) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(new TextDecoder().decode(await fs.readFile(joinPath(dir, file))));
+    } catch {
+      continue;
+    }
+    if (parsed === null || typeof parsed !== 'object') continue;
+    for (const key of keys) {
+      const section = (parsed as Record<string, unknown>)[key];
+      if (
+        section !== null &&
+        typeof section === 'object' &&
+        Object.hasOwn(section as Record<string, unknown>, PRISMA_MARIADB_ADAPTER)
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /**
  * What `setu add telemetry` installs beyond the plugin's own peers (M131a
  * X88-10): the OTLP exporter on every socket runtime, and on Node the loader
- * hook the generated `instrumentation.mjs` registers plus the instrumentation
- * for the Redis client the project already uses. Deno and Bun get no hook or
- * instrumentation: OpenTelemetry's auto-instrumentation does not run there.
+ * hook the generated `instrumentation.mjs` registers, the instrumentation for
+ * the Redis client the project already uses, and the instrumentation for the
+ * project's database driver (pg, mysql2 or mongodb; a Prisma-on-MySQL
+ * project names none, because the mariadb adapter has no instrumentation).
+ * Deno and Bun get no hook or instrumentation: OpenTelemetry's
+ * auto-instrumentation does not run there.
  *
  * @param bare - Bare package name being added
  * @param runtime - The detected target runtime
  * @param client - The project's Redis client, when it has one
+ * @param driver - The project's database driver arm, when one is declared
  * @returns Each package and the range to record for it
  */
 function telemetryPackagesFor(
   bare: string,
   runtime: TargetRuntime,
   client: RedisClient | undefined,
+  driver: TelemetryDriverArm | undefined,
 ): readonly { readonly name: string; readonly range: string }[] {
   if (bare !== 'telemetry-plugin' || runtime === 'cloudflare-workers') return [];
   const names = [
@@ -1017,6 +1796,7 @@ function telemetryPackagesFor(
       ? [
           '@opentelemetry/instrumentation',
           ...(client === undefined ? [] : [REDIS_INSTRUMENTATION[client].pkg]),
+          ...(driver === undefined ? [] : [DRIVER_INSTRUMENTATION[driver].pkg]),
         ]
       : []),
   ];
@@ -1044,234 +1824,6 @@ function peerPackagesFor(
     }
     return { name, range };
   });
-}
-
-/** One root override that pins a package itself. */
-interface IRootOverride {
-  /** The spec the override names (a string value, or an object's `"."` entry). */
-  readonly spec: string;
-  /**
-   * Whether the override is conditional: its key carried a version selector
-   * (`ioredis@5`), or the package has more than one rule. It then applies only
-   * to matching versions, which this command cannot evaluate.
-   */
-  readonly selector: boolean;
-}
-
-/**
- * The root overrides in a manifest's npm `overrides` that pin packages
- * THEMSELVES, at its top level, keyed by package name with any `@<range>`
- * selector on a key removed (`ioredis@5` → `ioredis`). A string value is the
- * spec; an object value pins the package only through its `"."` entry — an
- * object without one overrides the package's children, not the package, so it
- * is not returned.
- *
- * @param source - The root `package.json` text
- * @returns Each pinned package's override
- * @throws {SyntaxError} When the text is not JSON
- */
-function rootOverrides(source: string): ReadonlyMap<string, IRootOverride> {
-  const overrides = (JSON.parse(source) as { overrides?: unknown }).overrides;
-  const pinned = new Map<string, IRootOverride>();
-  if (overrides === null || typeof overrides !== 'object' || Array.isArray(overrides))
-    return pinned;
-  for (const [key, value] of Object.entries(overrides as Record<string, unknown>)) {
-    const spec =
-      typeof value === 'string'
-        ? value
-        : value !== null && typeof value === 'object' && Object.hasOwn(value, '.')
-          ? (value as Record<string, unknown>)['.']
-          : undefined;
-    if (typeof spec !== 'string') continue;
-    const at = key.indexOf('@', key.startsWith('@') ? 1 : 0);
-    const name = at === -1 ? key : key.slice(0, at);
-    // npm applies the first rule that matches the chosen version, so several
-    // rules for one package (`x@1` and `x@2`, or `x` beside `x@2`) cannot be
-    // reduced to one spec here: the name is treated as conditional.
-    pinned.set(name, { spec, selector: at !== -1 || pinned.has(name) });
-  }
-  return pinned;
-}
-
-/**
- * The npm sections a production install keeps (`npm install --omit=dev` drops
- * `devDependencies`, not these), any of which means a peer is already declared.
- * `peerDependencies` is one: measured with npm 11 and Bun 1.4, both install a
- * project's own peer entry, so a second entry beside it would replace its pin.
- */
-const PRODUCTION_SECTIONS = ['dependencies', 'optionalDependencies', 'peerDependencies'] as const;
-
-/**
- * The names a `package.json` already declares in a section a production install
- * keeps. Measured with npm 11: a root listing a package in `devDependencies` at
- * one version and in `dependencies` at another installs the `devDependencies`
- * version, so a second entry beside an existing one changes nothing; a peer
- * declared only in `devDependencies` is instead MOVED to `dependencies` by
- * {@linkcode withPeerDependencies}, because `--omit=dev` would drop it.
- *
- * @param parsed - The parsed manifest
- * @returns The declared names
- */
-function declaredNames(parsed: Record<string, unknown>): ReadonlySet<string> {
-  const names = new Set<string>();
-  const optional = optionalPeerPins(parsed);
-  for (const section of PRODUCTION_SECTIONS) {
-    const entries = parsed[section];
-    if (entries !== null && typeof entries === 'object' && !Array.isArray(entries)) {
-      for (const name of Object.keys(entries)) {
-        // An optional peer installs nothing (measured: npm 11 and Bun 1.4), so
-        // it is not a declaration of an installed package.
-        if (section === 'peerDependencies' && optional.has(name)) continue;
-        names.add(name);
-      }
-    }
-  }
-  return names;
-}
-
-/**
- * The `peerDependencies` entries `peerDependenciesMeta` marks optional, with
- * their specs. Measured with npm 11 and Bun 1.4: neither installs such a peer,
- * so a runtime peer declared only this way is added to `dependencies` at the
- * declared spec, leaving the peer declaration as it is.
- *
- * @param parsed - The parsed manifest
- * @returns Each optional peer and its declared spec
- */
-function optionalPeerPins(parsed: Record<string, unknown>): ReadonlyMap<string, string> {
-  const peers = parsed['peerDependencies'];
-  const meta = parsed['peerDependenciesMeta'];
-  const pins = new Map<string, string>();
-  if (peers === null || typeof peers !== 'object' || Array.isArray(peers)) return pins;
-  if (meta === null || typeof meta !== 'object' || Array.isArray(meta)) return pins;
-  for (const [name, spec] of Object.entries(peers as Record<string, unknown>)) {
-    const entry = (meta as Record<string, unknown>)[name];
-    const isOptional =
-      entry !== null &&
-      typeof entry === 'object' &&
-      (entry as Record<string, unknown>)['optional'] === true;
-    if (isOptional && typeof spec === 'string') pins.set(name, spec);
-  }
-  return pins;
-}
-
-/** Every npm section a workspace member can pin a package in. */
-const PIN_SECTIONS = [...PRODUCTION_SECTIONS, 'devDependencies'] as const;
-
-/** One existing pin of a package somewhere in the workspace. */
-interface IWorkspacePin {
-  /** The manifest that pins it. */
-  readonly path: string;
-  /** The spec it is pinned at. */
-  readonly spec: string;
-}
-
-/**
- * The pins the workspace's members already hold for the given packages, in any
- * section, read before this command writes anything. A member whose manifest
- * cannot be read is skipped: it cannot conflict with what npm will not install.
- *
- * @param fs - The filesystem to read through
- * @param root - The workspace root
- * @param members - The workspace's members
- * @param names - The package names to look for
- * @returns Each package's existing pins
- */
-async function workspacePins(
-  fs: IFileSystem,
-  root: string,
-  members: readonly WorkspaceMember[],
-  names: ReadonlySet<string>,
-): Promise<ReadonlyMap<string, readonly IWorkspacePin[]>> {
-  const pins = new Map<string, IWorkspacePin[]>();
-  for (const member of members) {
-    const path = joinPath(root, joinPath(MEMBERS_DIR, joinPath(member.name, 'package.json')));
-    let parsed: Record<string, unknown>;
-    try {
-      const text = await readExistingText(fs, path);
-      if (text === undefined) continue;
-      parsed = JSON.parse(text.replace(/^\uFEFF/, '')) as Record<string, unknown>;
-    } catch {
-      continue;
-    }
-    for (const section of PIN_SECTIONS) {
-      const entries = parsed[section];
-      if (entries === null || typeof entries !== 'object' || Array.isArray(entries)) continue;
-      for (const [name, spec] of Object.entries(entries as Record<string, unknown>)) {
-        if (!names.has(name) || typeof spec !== 'string') continue;
-        pins.set(name, [...(pins.get(name) ?? []), { path, spec }]);
-      }
-    }
-  }
-  return pins;
-}
-
-/**
- * Adds optional peer packages to a manifest's `dependencies`, never replacing
- * an existing pin.
- *
- * `setu add websocket` on Node must install `ws` — an optional peer of
- * `@setu-ts/runtime` that a package manager will not install for the consumer —
- * or the first upgrade answers 500 with nothing in the log. A peer already
- * pinned at any range is left exactly as it is: a hand-pinned version may be
- * deliberate, and this command cannot know why.
- *
- * @param source - The manifest's current contents
- * @param peers - Each peer and the range to record for it
- * @returns The rewritten manifest and the peers actually added
- */
-function withPeerDependencies(
-  source: string,
-  peers: readonly { readonly name: string; readonly range: string }[],
-  section: 'dependencies' | 'imports',
-): {
-  readonly contents: string;
-  readonly added: readonly string[];
-  readonly moved: readonly string[];
-} {
-  if (peers.length === 0) return { contents: source, added: [], moved: [] };
-  const parsed = JSON.parse(source) as Record<string, unknown>;
-  const existing = parsed[section];
-  const dependencies =
-    existing !== null && typeof existing === 'object'
-      ? { ...(existing as Record<string, string>) }
-      : {};
-  const declared = section === 'dependencies' ? declaredNames(parsed) : new Set<string>();
-  const optionalPins = optionalPeerPins(parsed);
-  const devSection = parsed['devDependencies'];
-  const dev =
-    section === 'dependencies' &&
-    devSection !== null &&
-    typeof devSection === 'object' &&
-    !Array.isArray(devSection)
-      ? { ...(devSection as Record<string, string>) }
-      : undefined;
-  const added: string[] = [];
-  const moved: string[] = [];
-  for (const peer of peers) {
-    if (peer.name in dependencies || declared.has(peer.name)) continue;
-    const optionalPin = section === 'dependencies' ? optionalPins.get(peer.name) : undefined;
-    if (optionalPin !== undefined) {
-      dependencies[peer.name] = optionalPin;
-      added.push(peer.name);
-      continue;
-    }
-    const devPin = dev?.[peer.name];
-    if (dev !== undefined && typeof devPin === 'string') {
-      // A runtime peer declared only for development: `--omit=dev` would drop
-      // it, so its existing pin moves to `dependencies` unchanged.
-      dependencies[peer.name] = devPin;
-      delete dev[peer.name];
-      moved.push(peer.name);
-      continue;
-    }
-    dependencies[peer.name] = section === 'imports' ? `npm:${peer.name}@${peer.range}` : peer.range;
-    added.push(peer.name);
-  }
-  if (added.length === 0 && moved.length === 0) return { contents: source, added: [], moved: [] };
-  const rewritten: Record<string, unknown> = { ...parsed, [section]: dependencies };
-  if (moved.length > 0) rewritten['devDependencies'] = dev;
-  return { contents: `${JSON.stringify(rewritten, null, 2)}\n`, added, moved };
 }
 
 /** Adds the opt-in client scripts; existing script bodies remain the developer's choice. */
@@ -1345,7 +1897,7 @@ function providerBinding(source: string, bare: string, symbol: string): string |
 }
 
 /**
- * Adds a zero-config provider above the emitted development-plugin anchor.
+ * Adds a provider above the emitted development-plugin anchor.
  *
  * Both generator styles share this anchor. A configuration with another
  * registration site receives guidance. An existing call stays byte-identical.
@@ -1354,7 +1906,10 @@ function providerBinding(source: string, bare: string, symbol: string): string |
  * @param bare - Bare package name being added
  * @param seam - The generated-artifact seam the provider consumes, if any: the
  * call then carries its options and the barrel imports are added
- * @param args - Explicit options for a classified insertion (including StaticPlugin); takes precedence over seam args
+ * @param args - Explicit options for a classified insertion — a zero-config
+ * provider's chosen options, or the whole argument of a provider whose
+ * registration the CLI builds in full (StaticPlugin, CloudflarePlugin, and the
+ * database, auth and telemetry calls); takes precedence over seam args
  * @returns The updated config, or `undefined` when it is not an eligible
  * generated config or needs no change
  */
@@ -1363,24 +1918,21 @@ export function withPluginWiring(
   bare: string,
   seam?: AddSeam,
   args?: string,
+  extraImports?: readonly LocalImport[],
 ): string | undefined {
-  return withRegistration(source, bare, seam, args);
+  return withRegistration(source, bare, seam, args, false, extraImports);
 }
 
-/** The options the Workers factory passes CloudflarePlugin: its env and platform sink. */
+/** The explicit sink used by older scaffolds whose runtime receives only env. */
 const CLOUDFLARE_ARGS = '{ env, ...(waitUntil ? { waitUntil } : {}) }';
 
+/** The explicit-sink registration printed for a config the command cannot edit. */
+const CLOUDFLARE_SINK_CALL = `CloudflarePlugin(${CLOUDFLARE_ARGS})`;
+
 /**
- * Registers CloudflarePlugin in a generated Workers config and renames the
- * factory's unread `_waitUntil` parameter to the `waitUntil` the call reads.
- *
- * Both happen or neither does: the rename alone would leave `waitUntil` unread,
- * which the project's lint refuses, and the call alone reads a name the factory
- * does not declare. So `createApp` must take `env` first and declare the
- * parameter once, as `_waitUntil?:` or already as `waitUntil?:`, with no other
- * `waitUntil` or `_waitUntil` in the code. A project scaffolded before 0.10.0,
- * with no such parameter, and a starter-composed config get the printed
- * guidance instead.
+ * Registers CloudflarePlugin in a classified Workers config. Current scaffolds
+ * supply waitUntil through RuntimePlugin. Older scaffolds use the explicit
+ * sink and may need the factory parameter and its JSDoc renamed.
  *
  * @param source - Existing `setu.config.ts` contents
  * @returns The updated config, or `undefined` when the shape is not certain
@@ -1390,10 +1942,10 @@ export function withCloudflareWiring(source: string): string | undefined {
   if (scope === undefined) return undefined;
   const { code } = scope;
   const names = [...code.matchAll(/(?<![\w$.])_?waitUntil(?![\w$])/g)];
-  if (names.length !== 1 || !/^\?\s*:/.test(code.slice(names[0]!.index + names[0]![0].length)))
+  const parameter = names[0];
+  if (parameter === undefined || !/^\?\s*:/.test(code.slice(parameter.index + parameter[0].length)))
     return undefined;
-  const at = names[0]!.index;
-  // `createApp`'s own parameter list, which must also declare the `env` the call reads.
+  const at = parameter.index;
   const parameters = code.slice(scope.header, scope.start);
   if (
     at < scope.header ||
@@ -1401,9 +1953,20 @@ export function withCloudflareWiring(source: string): string | undefined {
     !/^export function createApp\s*\(\s*env(?![\w$])/.test(parameters)
   )
     return undefined;
-  if (names[0]![0] === 'waitUntil')
+
+  if (parameter[0] === 'waitUntil' && names.length === 3) {
+    const binding = providerBinding(source, RUNTIME_WIRING.pkg, RUNTIME_WIRING.symbol);
+    if (binding === undefined || hasNonImportBinding(source, [binding]) !== false) return undefined;
+    const calls = callArguments(code.slice(scope.start, scope.end), binding);
+    const compact = (args: string): string => args.replaceAll(/\s/g, '').replaceAll(/,}/g, '}');
+    if (calls.length === 1 && compact(calls[0]!) === compact(RUNTIME_WIRING.workersArgs!)) {
+      return withRegistration(source, 'cloudflare-plugin', undefined, '{ env }');
+    }
+  }
+
+  if (names.length !== 1) return undefined;
+  if (parameter[0] === 'waitUntil')
     return withRegistration(source, 'cloudflare-plugin', undefined, CLOUDFLARE_ARGS);
-  // The factory's JSDoc names the parameter too; its tag follows the rename.
   const renamed = `${source.slice(0, at)}${source.slice(at + 1)}`;
   const tags = renamed.split('@param _waitUntil ');
   return withRegistration(
@@ -1419,8 +1982,347 @@ export function withFactoryRegistration(
   source: string,
   bare: string,
   args?: string,
+  extraImports?: readonly LocalImport[],
 ): string | undefined {
-  return withRegistration(source, bare, undefined, args, true);
+  return withRegistration(source, bare, undefined, args, true, extraImports);
+}
+
+/**
+ * The configured providers whose complete registration `setu add` inserts when
+ * the caller passes the arguments it can build in full — the same pattern as the
+ * `static-plugin` and `cloudflare-plugin` lookups below.
+ */
+const WRITTEN_PROVIDERS: ReadonlyMap<string, string> = new Map([
+  ['database-plugin', 'DatabasePlugin'],
+  ['auth-plugin', 'AuthPlugin'],
+  ['telemetry-plugin', 'TelemetryPlugin'],
+  // `setu add session --remember <seconds>` writes the call, so the
+  // writer must accept its arguments. A plain `add session` passes none and
+  // keeps printing the registration, exactly as before.
+  ['session-plugin', 'SessionPlugin'],
+]);
+
+/** One extra import merged into a configuration, and the new import lines the merge added. */
+interface ConfigImportMerge {
+  readonly source: string;
+  /** New import lines for symbols whose package the configuration does not import yet. */
+  readonly lines: readonly string[];
+}
+
+/**
+ * A named clause holding plain specifiers only: no comment, `as` alias or `type`.
+ * Tested on TRIMMED text, so no `\s*` run can be split two ways and the test
+ * stays linear in the clause's length.
+ */
+const PLAIN_SPECIFIERS = /^[A-Za-z_$][\w$]*(?:\s*,\s*[A-Za-z_$][\w$]*)*(?:\s*,)?$/;
+
+/**
+ * Renders a named-import declaration the way `deno fmt` and Prettier write it:
+ * one line while the whole declaration fits the generated line width, and one
+ * specifier per line — a two-space indent and a trailing comma — once the
+ * one-line form overflows it. The caller owns the order of `names`; this owns
+ * only the width, keeping the declaration's own quote character and semicolon.
+ *
+ * @param names - The specifiers, in the order to write them
+ * @param quote - The declaration's own quote character
+ * @param specifier - The module specifier, without its quotes
+ * @param semicolon - The declaration's own semicolon, `;` or empty
+ * @returns The declaration, ready to replace the one it renders
+ */
+function renderNamedImport(
+  names: readonly string[],
+  quote: string,
+  specifier: string,
+  semicolon: string,
+): string {
+  const quoted = `${quote}${specifier}${quote}`;
+  const oneLine = `import { ${names.join(', ')} } from ${quoted}${semicolon}`;
+  return oneLine.length <= GENERATED_LINE_WIDTH
+    ? oneLine
+    : `import {\n${names.map((name) => `  ${name},`).join('\n')}\n} from ${quoted}${semicolon}`;
+}
+
+/**
+ * `deno fmt`'s order for named import specifiers: case-insensitive, and for
+ * names equal ignoring case the code-unit order that puts an uppercase initial
+ * before a lowercase one. Prettier keeps the order it is given, so this is the
+ * one order that satisfies both formatters.
+ *
+ * @param x - One specifier
+ * @param y - The other specifier
+ * @returns A negative number, zero, or a positive number
+ */
+function byDenoOrder(x: string, y: string): number {
+  const lowerX = x.toLowerCase();
+  const lowerY = y.toLowerCase();
+  if (lowerX !== lowerY) return lowerX < lowerY ? -1 : 1;
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
+/**
+ * Whether `names` are already in `deno fmt`'s order, so a merge may sort the
+ * whole clause. A clause the developer ordered otherwise keeps its own order.
+ *
+ * @param names - The specifiers, in the order the config writes them
+ * @returns Whether sorting them would change nothing
+ */
+function isDenoOrdered(names: readonly string[]): boolean {
+  return names.every((name, index) => index === 0 || byDenoOrder(names[index - 1]!, name) <= 0);
+}
+
+/**
+ * Refuses a `setu.config.ts` over the import lexer's bound, before it is
+ * planned from or written: the cap is the bound every later reader inherits.
+ *
+ * @param text - The config as read, or `undefined` when there is none
+ * @param configPath - Its path, for the message
+ * @param deps - Where the refusal is printed
+ * @returns `true` when the config is over the cap and was refused
+ */
+function configOverCap(
+  text: string | undefined,
+  configPath: string,
+  deps: Pick<AddCommandDependencies, 'error'>,
+): boolean {
+  if (text === undefined) return false;
+  const configBytes = new TextEncoder().encode(text).length;
+  if (configBytes <= CONFIG_LEXER_MAX_BYTES) return false;
+  deps.error(
+    `${escapeName(configPath)} is ${configBytes} bytes; setu add reads a setu.config.ts of at most ${CONFIG_LEXER_MAX_BYTES} bytes (${CONFIG_LEXER_MAX_BYTES / 1024} KiB). Move code out of it into a module it imports.`,
+  );
+  return true;
+}
+
+/**
+ * Whether an import declaration other than `clause` already binds one of
+ * `symbols` locally — `import { queueOptions } from './options'` beside the
+ * transport import. Adding the name to `clause` would declare it twice, and the
+ * module would not compile. An import whose clause the lexer cannot read counts
+ * as binding it, since what it binds is unknown.
+ *
+ * @param spans - The lexed specifiers of the config
+ * @param clause - The declaration the edit extends
+ * @param symbols - The names the edit adds
+ * @returns `true` when another declaration binds one of them
+ */
+function importedElsewhere(
+  spans: readonly ISpecifierSpan[],
+  clause: NonNullable<ISpecifierSpan['declaration']>,
+  symbols: readonly string[],
+): boolean {
+  return spans.some(
+    (span) =>
+      span.declarationKind === 'import' &&
+      // A clause the lexer cannot read (`import defer * as queueOptions`) has
+      // no declaration: what it binds is unknown, so it counts as binding.
+      (span.declaration === undefined ||
+        (span.declaration.start !== clause.start &&
+          symbols.some((symbol) => span.declaration!.bindings.includes(symbol)))),
+  );
+}
+
+/**
+ * Brings one generated symbol into a configuration's imports of its package.
+ *
+ * Merged into the one recognized named import when there is one, left alone
+ * when the binding is already imported, and reported as a new import line when
+ * the package is not imported at all. Any other shape — a second declaration,
+ * a type-only, namespace or aliased import, a binding of the name elsewhere, an
+ * unimported reference — refuses the edit, failing closed to the printed
+ * guidance rather than declaring an identifier twice.
+ *
+ * @param source - The configuration source
+ * @param item - The symbols to import, and the package they come from
+ * @returns The merged source and any new import line, or `undefined` on refusal
+ */
+function withExtraImport(
+  source: string,
+  item: LocalImport,
+): { readonly source: string; readonly added: string } | undefined {
+  const lexed = lexImportSpecifiers(source);
+  if (lexed.kind !== 'ok') return undefined;
+  const code = maskSourceCode(source);
+  if (code === undefined) return undefined;
+  const declarations = lexed.spans.filter(
+    (span) =>
+      span.kind === 'static' &&
+      span.value === item.from &&
+      span.declarationKind === 'import' &&
+      span.declaration !== undefined &&
+      !span.typeOnly,
+  );
+  if (declarations.length === 0) {
+    if (item.symbols.some((symbol) => referencesIdentifier(code, symbol))) return undefined;
+    return { source, added: `import { ${item.symbols.join(', ')} } from '${item.from}';` };
+  }
+  if (declarations.length !== 1) return undefined;
+  const declaration = declarations[0]!;
+  const clause = declaration.declaration!;
+  if (item.symbols.every((symbol) => clause.named.includes(symbol))) return { source, added: '' };
+  // An aliased or type-only binding of a wanted symbol already exists: the call
+  // this command writes reads the plain name, so the edit refuses.
+  if (
+    item.symbols.some(
+      (symbol) =>
+        clause.bindings.includes(symbol) ||
+        clause.valuePairs.some(([exported]) => exported === symbol),
+    )
+  )
+    return undefined;
+  if (hasNonImportBinding(source, item.symbols) !== false) return undefined;
+  if (importedElsewhere(lexed.spans, clause, item.symbols)) return undefined;
+  // The named clause's closing and opening braces, found on the comment-masked
+  // text: a `}` inside a comment is not the clause's, and an insertion computed
+  // from the raw text can land inside a line comment. Masking blanks comments
+  // and keeps every offset, so the positions also index the raw source.
+  const masked = maskComments(source);
+  if (masked === undefined) return undefined;
+  const closing = masked.lastIndexOf('}', declaration.start);
+  if (closing < 0 || !/^\s*from\s*$/.test(masked.slice(closing + 1, declaration.start)))
+    return undefined;
+  const opening = masked.lastIndexOf('{', closing);
+  if (opening < 0) return undefined;
+  const body = masked.slice(opening + 1, closing);
+  const missing = item.symbols.filter((symbol) => !clause.named.includes(symbol));
+  // A plain named clause — no comment inside the braces, no `as` alias, no
+  // `type` modifier, no default binding, no import attributes — is re-rendered
+  // whole so the merged import passes both formatters: in `deno fmt`'s order
+  // when the config's own order already is that order, and otherwise kept as
+  // the developer wrote it with the new symbol appended; wrapped one specifier
+  // per line once the one line overflows the width. Every other shape falls
+  // through to the insertion below, which never lands the symbol in a comment.
+  const afterSpecifier = source.slice(declaration.end, clause.end).trim();
+  if (
+    /^import\s*$/.test(source.slice(clause.start, opening)) &&
+    PLAIN_SPECIFIERS.test(source.slice(opening + 1, closing).trim()) &&
+    (afterSpecifier === '' || afterSpecifier === ';')
+  ) {
+    const merged = [...clause.named, ...missing];
+    const ordered = isDenoOrdered(clause.named) ? merged.sort(byDenoOrder) : merged;
+    const rendered = renderNamedImport(
+      ordered,
+      source[declaration.start]!,
+      declaration.value,
+      afterSpecifier === ';' ? ';' : '',
+    );
+    return {
+      source: source.slice(0, clause.start) + rendered + source.slice(clause.end),
+      added: '',
+    };
+  }
+  // A multi-line clause keeps its own layout: the symbol joins as a new line at
+  // the entries' indent — clear of any end-of-line comment that would otherwise
+  // swallow it — and a missing trailing comma is added after the last entry. A
+  // one-line clause stays one line.
+  if (body.trim() !== '' && body.includes('\n')) {
+    const indent = /^ */.exec(body.slice(body.indexOf('\n') + 1))![0];
+    // The last visible character before the closing brace: the comma, when the
+    // clause lacks one, lands after it and before any end-of-line comment.
+    let last = closing - 1;
+    while (last > opening && masked[last]!.trim() === '') last--;
+    const newLine = `${indent}${missing.join(', ')},\n`;
+    const edited =
+      masked[last] === ','
+        ? `${source.slice(0, closing)}${newLine}${source.slice(closing)}`
+        : `${source.slice(0, last + 1)},${source.slice(last + 1, closing)}${newLine}${source.slice(closing)}`;
+    return { source: edited, added: '' };
+  }
+  const trimmed = source.slice(0, closing).trimEnd();
+  const joined =
+    body.trim() === '' || body.trimEnd().endsWith(',')
+      ? `${trimmed} ${missing.join(', ')}`
+      : `${trimmed}, ${missing.join(', ')}`;
+  return { source: `${joined} ${source.slice(closing)}`, added: '' };
+}
+
+/**
+ * Merges every extra import into a configuration, in order.
+ *
+ * @param source - The configuration source
+ * @param extraImports - The imports to bring in, when the registration reads any
+ * @returns The merged source and its new import lines, or `undefined` on refusal
+ */
+function mergeConfigImports(
+  source: string,
+  extraImports: readonly LocalImport[] | undefined,
+): ConfigImportMerge | undefined {
+  if (extraImports === undefined || extraImports.length === 0) return { source, lines: [] };
+  let current = source;
+  const lines: string[] = [];
+  for (const item of extraImports) {
+    const merged = withExtraImport(current, item);
+    if (merged === undefined) return undefined;
+    current = merged.source;
+    if (merged.added !== '') lines.push(merged.added);
+  }
+  return { source: current, lines };
+}
+
+/**
+ * The configuration with its one bare provider call given the written arguments.
+ *
+ * The extra imports the call then reads merge into the configuration FIRST:
+ * the call's own reference to a symbol is what the import brings into scope,
+ * and a merge reading the configuration after the rewrite would see that
+ * reference and refuse the import the call needs.
+ *
+ * @param source - The configuration source
+ * @param bare - Bare package name of the provider
+ * @param args - The written arguments for the upgraded call
+ * @param extraImports - The imports the upgraded call reads, when any
+ * @returns The edited configuration, or `undefined` when no bare call was
+ *   upgraded or the imports cannot be merged
+ */
+function withUpgradedCall(
+  source: string,
+  bare: string,
+  args: string,
+  extraImports: readonly LocalImport[] | undefined,
+): string | undefined {
+  const merged = mergeConfigImports(source, extraImports);
+  if (merged === undefined) return undefined;
+  const rewritten = withBareCallArguments(merged.source, bare, args);
+  if (rewritten === undefined) return undefined;
+  return merged.lines.length === 0
+    ? rewritten
+    : `${merged.lines.map((line) => `${line}\n`).join('')}${rewritten}`;
+}
+
+/**
+ * The configuration with an existing provider call given merged options, and
+ * the imports the merged text reads brought along.
+ *
+ * The imports merge FIRST, as {@linkcode withUpgradedCall}'s do: the rewritten
+ * call references them, and a merge reading the configuration afterwards would
+ * see that reference and refuse the import the call needs. A bare call takes
+ * the seam's arguments whole; any other configured call takes them as entries
+ * merged into its literal.
+ *
+ * @param source - The configuration source
+ * @param bare - Bare package name of the provider
+ * @param seam - The merged options and the barrel imports they read
+ * @param extraImports - The imports the merged text reads, when any
+ * @param symbol - The provider's factory export, for a configured provider that
+ *   {@linkcode ZERO_CONFIG_WIRINGS} does not list (`auth-plugin`)
+ * @returns The edited configuration, or `undefined` when no call could be
+ *   merged or the imports cannot be merged
+ */
+function withCallImportsBefore(
+  source: string,
+  bare: string,
+  seam: AddSeam,
+  extraImports: readonly LocalImport[] | undefined,
+  symbol?: string,
+): string | undefined {
+  const merged = mergeConfigImports(source, extraImports);
+  if (merged === undefined) return undefined;
+  const edited =
+    withBareCallSeam(merged.source, bare, seam) ??
+    withCallArgumentEntries(merged.source, bare, seam, symbol);
+  if (edited === undefined) return undefined;
+  return merged.lines.length === 0
+    ? edited
+    : `${merged.lines.map((line) => `${line}\n`).join('')}${edited}`;
 }
 
 function withRegistration(
@@ -1429,12 +2331,21 @@ function withRegistration(
   seam?: AddSeam,
   args?: string,
   factoryMode = false,
+  extraImports?: readonly LocalImport[],
 ): string | undefined {
+  // The extra imports merge before anything reads an offset: a merged clause
+  // shifts every later position in the file.
+  const extra = mergeConfigImports(source, extraImports);
+  if (extra === undefined) return undefined;
+  source = extra.source;
   const provider =
     ZERO_CONFIG_WIRINGS.get(bare) ??
     (bare === 'static-plugin' && args !== undefined ? { symbol: 'StaticPlugin' } : undefined) ??
     (bare === 'cloudflare-plugin' && args !== undefined
       ? { symbol: 'CloudflarePlugin' }
+      : undefined) ??
+    (args !== undefined && WRITTEN_PROVIDERS.has(bare)
+      ? { symbol: WRITTEN_PROVIDERS.get(bare)! }
       : undefined);
   if (provider === undefined) return undefined;
 
@@ -1518,7 +2429,8 @@ function withRegistration(
     (importedBinding === undefined ? `${providerImport}\n` : '') +
     (seam?.imports ?? [])
       .map((item) => `import { ${item.symbols.join(', ')} } from '${item.from}';\n`)
-      .join('');
+      .join('') +
+    extra.lines.map((line) => `${line}\n`).join('');
   const withImport = `${prefix}${source}`;
   const insertion = anchorMatch.index + scope!.start + prefix.length;
   const lineStart = withImport.lastIndexOf('\n', insertion - 1) + 1;
@@ -1534,7 +2446,11 @@ function withRegistration(
     : `${factory}(${callArgs})`;
   if (factoryMode) {
     if (!ownLine) return undefined;
-    return `${withImport.slice(0, insertion)}app.register(${factory}(${callArgs}));\n${before}${withImport.slice(insertion)}`;
+    // The registration is rendered the way the project formats at: a long
+    // transactional call breaks `app.register(` and the factory call onto their
+    // own lines instead of one over-wide line. What already fits stays a line.
+    const registered = renderPluginCall('app.register', `${factory}(${callArgs})`, before.length);
+    return `${withImport.slice(0, insertion)}${registered};\n${before}${withImport.slice(insertion)}`;
   }
   return `${withImport.slice(0, insertion)}${call},${ownLine ? `\n${before}` : ' '}${withImport.slice(insertion)}`;
 }
@@ -1567,12 +2483,58 @@ function starterReferencesSeam(source: string, arm: string, seam: AddSeam): bool
   );
 }
 
+/**
+ * The value a starter arm currently holds, for a comparison the note makes.
+ *
+ * A dotted arm is read inside its parent's literal, the way `starterArmSet`
+ * reads it; a parent that is absent or not a literal answers `undefined`.
+ *
+ * @param source - Developer-owned configuration
+ * @param arm - Starter arm, possibly dotted
+ * @returns The arm's current value text, or `undefined` when it cannot be read
+ */
+function starterArmValue(source: string, arm: string): string | undefined {
+  const [parent, child] = arm.split('.');
+  if (child === undefined || parent === undefined) return starterOptionValue(source, arm);
+  const parentValue = starterOptionValue(source, parent);
+  if (parentValue === undefined) return undefined;
+  const entries = starterLiteralEntries(parentValue);
+  if (entries === undefined) return undefined;
+  return entries.find(([key]) => key === child)?.[1];
+}
+
+/**
+ * Writes a starter arm's option value.
+ *
+ * A dotted arm (`realtime.sse`) whose parent already exists merges the child
+ * inside the parent's literal — a second top-level `realtime:` property would be
+ * a duplicate key; otherwise the arm is inserted as its own option.
+ *
+ * @param source - Developer-owned configuration
+ * @param arm - Starter arm, possibly dotted
+ * @param literal - The option literal to write
+ * @param imports - Generated barrel bindings to reuse or add atomically
+ * @returns Edited source, or `undefined` when the shape or absence is uncertain
+ */
+function writeArmValue(
+  source: string,
+  arm: string,
+  literal: string,
+  imports: readonly LocalImport[] = [],
+): string | undefined {
+  const [parent, child] = arm.split('.');
+  if (child !== undefined && parent !== undefined && starterArmSet(source, parent, true) === true)
+    return withStarterArmEntry(source, parent, child, literal);
+  return withStarterOption(source, arm, literal, imports);
+}
+
 /** Merges seam options and selected transport atomically; uncertain edits retain guidance. */
 function withStarterWiring(
   source: string,
   bare: string,
   seam: AddSeam | undefined,
   transportArgs: string | undefined,
+  armLiteral: string | undefined,
 ): string | undefined {
   const starter = composingStarter(source);
   const arm = starter?.arms.get(bare);
@@ -1585,12 +2547,13 @@ function withStarterWiring(
   ) {
     const literal =
       seam?.args ??
+      armLiteral ??
       (GATED_STARTER_ARMS.has(bare) && ZERO_CONFIG_WIRINGS.has(bare) ? '{}' : undefined);
-    return literal === undefined
-      ? undefined
-      : withStarterOption(source, arm, literal, seam?.imports);
+    return literal === undefined ? undefined : writeArmValue(source, arm, literal, seam?.imports);
   }
-  const key = shape?.arm ?? (bare === 'messaging-plugin' ? 'messaging' : undefined);
+  // §3.21: a transport arm's key is the starter's own option — `cache`,
+  // `scheduler`, `realtime.backplane` — not only the seam's arm.
+  const key = shape?.arm ?? (bare === 'messaging-plugin' ? 'messaging' : starter?.arms.get(bare));
   if (key === undefined) return undefined;
   const plan = barrelImportPlan(source, seam?.imports ?? [], true);
   if (plan === undefined) return undefined;
@@ -1612,7 +2575,7 @@ function withStarterWiring(
   if (transportArgs !== undefined) {
     const existing = starterOptionValue(result, key);
     if (existing === undefined) {
-      const edited = withStarterOption(result, key, transportArgs);
+      const edited = writeArmValue(result, key, transportArgs);
       if (edited === undefined) return undefined;
       result = edited;
     } else if (
@@ -1745,27 +2708,76 @@ async function workspaceAddArgs(
  * @returns The config importing it, or `undefined` when it cannot be shown safe
  */
 function withTransportModuleImport(source: string, symbol: string): string | undefined {
+  const lexed = lexImportSpecifiers(source);
+  if (lexed.kind !== 'ok') return undefined;
+  const declarations = lexed.spans.filter(
+    (span) =>
+      span.kind === 'static' &&
+      span.value === TRANSPORT_SPECIFIER &&
+      span.declarationKind === 'import' &&
+      span.declaration !== undefined &&
+      !span.typeOnly,
+  );
   const visible = maskComments(source);
   if (visible === undefined) return undefined;
-  const declarations = [
-    // Quotes as \x27/\x22: a literal quote in a regex desyncs the repo's import scanner.
-    ...visible.matchAll(/\bimport\s*\{([^}]*)\}\s*from\s*([\x27\x22])([^\x27\x22]+)\2\s*;?/g),
-  ].filter((match) => match[3] === TRANSPORT_SPECIFIER);
   const mentions =
     visible.split(`'${TRANSPORT_SPECIFIER}'`).length +
     visible.split(`"${TRANSPORT_SPECIFIER}"`).length -
     2;
   if (declarations.length > 1 || mentions !== declarations.length) return undefined;
   if (declarations.length === 1) {
-    const match = declarations[0]!;
-    const names = match[1]!
-      .split(',')
-      .map((name) => name.trim())
-      .filter((name) => name !== '');
-    if (names.includes(symbol)) return source;
-    const start = match.index!;
-    const end = start + match[0].length;
-    return `${source.slice(0, start)}import { ${[...names, symbol].join(', ')} } from '${TRANSPORT_SPECIFIER}';${source.slice(end)}`;
+    const span = declarations[0]!;
+    const clause = span.declaration!;
+    // A clause of value imports — plain or aliased — is re-rendered from its
+    // exported/local pairs, so an alias keeps its alias and the new symbol joins
+    // as a plain name. A default import, a namespace import or an inline `type`
+    // entry is a shape the pairs cannot represent, so it refuses and the caller
+    // prints guidance rather than dropping or rewriting a binding.
+    if (
+      clause.valuePairs.some(([name]) => name === 'default') ||
+      clause.namespaces.length > 0 ||
+      clause.bindings.length !== clause.valuePairs.length + clause.namespaces.length
+    )
+      return undefined;
+    // `symbol` already imported under its own name leaves the clause as it is.
+    if (clause.valuePairs.some(([exported, local]) => exported === symbol && local === symbol))
+      return source;
+    // `symbol` is already bound by the clause under another name — a plain name
+    // it aliases (`queueOptions as qo`), or an alias whose local name is
+    // `symbol` (`messagingOptions as queueOptions`) — so adding the plain
+    // `symbol` would declare that local binding twice and Node would refuse the
+    // module; the edit refuses and the caller prints guidance.
+    if (
+      clause.bindings.includes(symbol) ||
+      clause.valuePairs.some(([exported]) => exported === symbol)
+    )
+      return undefined;
+    // A non-import binding of the name refuses too, as the sibling withExtraImport
+    // refuses: the import would shadow it or be shadowed by it.
+    if (hasNonImportBinding(source, [symbol]) !== false) return undefined;
+    // So does an import of the name from another module.
+    if (importedElsewhere(lexed.spans, clause, [symbol])) return undefined;
+    // `deno fmt` sorts named imports, and a Deno project has no formatter in
+    // the CLI, so the added symbol joins in the formatter's order: the entries
+    // sort by exported name. Every export of the transport module is a
+    // lowercase-initial identifier differing at its first letter, so plain
+    // code-unit order IS that order for every set this function can emit. The
+    // declaration is written the way `deno fmt` writes it at this width: one
+    // line while it fits the generated budget, and one name per line once the
+    // one-line form overflows it — an import the formatter had already split
+    // stays split, because the joined form of an over-budget import is what
+    // `deno fmt --check` refuses.
+    const entries = [...clause.valuePairs, [symbol, symbol] as const]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([name, local]) => (name === local ? name : `${name} as ${local}`));
+    const declarationText = source.slice(clause.start, clause.end);
+    const declaration = renderNamedImport(
+      entries,
+      source[span.start]!,
+      TRANSPORT_SPECIFIER,
+      declarationText.trimEnd().endsWith(';') ? ';' : '',
+    );
+    return `${source.slice(0, clause.start)}${declaration}${source.slice(clause.end)}`;
   }
   if (referencesIdentifier(visible, symbol)) return undefined;
   const at = afterLastImport(source, visible);
@@ -1811,10 +2823,18 @@ function transportAddArgs(
   const selector = arm ?? defaultArm(bare);
   const builder = selector === undefined ? undefined : transport[selector];
   if (builder === undefined || transport.connection === undefined) return undefined;
+  // The non-starter host reads the option-carrying emulator entry from the
+  // process environment through the runtime profile, like the connection value.
+  const profile = workspaceProfile(runtime);
+  const adminEntry = optionCarryingEmulatorEntry(transport.connection);
+  const admin =
+    adminEntry === undefined
+      ? undefined
+      : profile.envConditionalSpread(adminEntry.variable, adminEntry.option);
   return {
     args: starter
       ? starterOptionLiteral(builder, transport, override)
-      : builder(renderConnection(transport.connection, workspaceProfile(runtime), override)),
+      : builder(renderConnection(transport.connection, profile, override), admin),
     clients:
       selector === 'messagingArgs'
         ? (transport.messagingClients ?? [])
@@ -1843,27 +2863,6 @@ async function reportManifestRefusal(
   }
 }
 
-/**
- * Adds a framework package to the project's manifest. For zero-configuration
- * providers, it also activates the provider in a recognized emitted
- * scaffold, whose `DecoratorPlugin` already receives the ingress barrel.
- * Workspace members receive the selected transport's messaging, queue, cache,
- * scheduler lock and realtime backplane options and their optional clients.
- * Standalone messaging/queue flags select the same transport arms.
- * In npm/Bun Setu workspaces, optional peers are also recorded in the root's
- * dependencies so hoisted framework packages can load them (since 0.11.0).
- *
- * Reports the install command rather than spawning it. That is deliberate:
- * `deno install` refuses third-party packages under 24 hours old under the
- * minimum-dependency-age policy (D1); framework packages are exempt, so the
- * developer needs to SEE the command and its flags rather
- * than watch an opaque subprocess fail. It also keeps this command free of the
- * `run` permission.
- *
- * @param args - The parsed arguments after the verb
- * @param deps - Filesystem, working directory, and output sinks
- * @returns `0` on success, `1` on a runtime error, `2` on a usage error
- */
 /** Optional peers loaded by each selected backend; app-owned clients are advised separately. */
 export const BACKEND_PEERS: Readonly<
   Record<
@@ -1902,11 +2901,11 @@ export const BACKEND_PEERS: Readonly<
  * AWS SDK resolves `AWS_REGION` and credentials from its own default chain, and
  * an empty `AWS_REGION=` written here would only shadow that.
  */
-const MAIL_ENV: Readonly<Record<string, readonly EnvVariable[]>> = {
+export const MAIL_ENV: Readonly<Record<string, readonly EnvVariable[]>> = {
   smtp: [
     {
       name: 'SMTP_HOST',
-      develop: 'localhost',
+      develop: '127.0.0.1',
       description: 'SMTP_HOST is the server MailPlugin sends through.',
     },
     {
@@ -1921,7 +2920,7 @@ const MAIL_ENV: Readonly<Record<string, readonly EnvVariable[]>> = {
       name: 'SENDGRID_API_KEY',
       develop: '',
       description:
-        'SENDGRID_API_KEY is required: the SendGrid provider refuses every send without it.',
+        'SENDGRID_API_KEY is required: the SendGrid provider refuses every send without it. MailPlugin refuses to start while it is empty.',
     },
   ],
 };
@@ -1931,14 +2930,14 @@ const MAIL_ENV: Readonly<Record<string, readonly EnvVariable[]>> = {
  * the app sends locally lands in Mailpit's inbox (port 8025) instead of failing,
  * so the `mail` health indicator and the generated `/health` test stay up.
  */
-const MAILPIT_BACKING: { readonly name: string; readonly compose: ComposeBacking } = {
+export const MAILPIT_BACKING: { readonly name: string; readonly compose: ComposeBacking } = {
   name: 'mailpit',
   compose: {
     services: `  mailpit:
     image: axllent/mailpit:v1.27
     ports:
-      - '\${SMTP_PORT:-1025}:1025'
-      - '\${MAILPIT_UI_PORT:-8025}:8025'
+      - '127.0.0.1:\${SMTP_PORT:-1025}:1025'
+      - '127.0.0.1:\${MAILPIT_UI_PORT:-8025}:8025'
 `,
     dependsOn: ['mailpit'],
     condition: 'service_started',
@@ -1989,6 +2988,11 @@ const BACKING_SERVICES_LEAD =
  * it is absent, otherwise prints the block an existing file lacks (the file is
  * create-only, as for the broker arms), and prints how to start it.
  *
+ * @param readme - Write the README "Local transport services" section too; the
+ *   mail caller passes whether this run wrote the registration the section
+ *   claims, every other caller passes `true`
+ * @param batchBackings - The other backings the whole batch selected; a file
+ *   this call creates carries them all, as the broker path's does
  * @returns `false` after reporting an unreadable Compose file, otherwise `true`
  */
 async function planComposeService(
@@ -1998,6 +3002,8 @@ async function planComposeService(
   createOnlyPaths: Set<string>,
   backing: { readonly name: string; readonly compose: ComposeBacking },
   sentence: string,
+  readme: boolean,
+  batchBackings?: readonly ComposeSelection[],
 ): Promise<boolean> {
   const start = `docker compose -f ${BROKER_COMPOSE_FILE} up -d ${backing.compose.dependsOn.join(' ')}`;
   const composePath = joinPath(dir, BROKER_COMPOSE_FILE);
@@ -2005,9 +3011,11 @@ async function planComposeService(
   const existing =
     pending?.contents ?? (await readProjectText(deps, composePath, BROKER_COMPOSE_FILE));
   if (existing === null) return false;
-  if (!(await planLocalServicesReadme(deps, dir, edits, BACKING_SERVICES_LEAD))) return false;
+  if (readme && !(await planLocalServicesReadme(deps, dir, edits, BACKING_SERVICES_LEAD)))
+    return false;
+  const projectName = workspaceProjectSlugOf(dir);
   if (existing === undefined) {
-    for (const file of brokerComposeFiles([backing])) {
+    for (const file of brokerComposeFiles([backing, ...(batchBackings ?? [])], projectName)) {
       const path = joinPath(dir, file.path);
       createOnlyPaths.add(path);
       edits.push({ path, contents: file.contents });
@@ -2016,15 +3024,26 @@ async function planComposeService(
     return true;
   }
   const missing = missingComposeServices(existing, backing);
-  if (missing === undefined) {
+  const nameLine = missingComposeName(existing, projectName);
+  if (missing === undefined && nameLine === undefined) {
     deps.log(`  ${sentence} Start it: ${start}`);
     return true;
   }
-  deps.log(
-    `  ${BROKER_COMPOSE_FILE} exists and has no ${backing.name} service; add this under services: and keep the rest:`,
-  );
-  for (const line of missing.split('\n')) deps.log(line);
-  deps.log(`  ${sentence} After adding that service, start it: ${start}`);
+  if (nameLine !== undefined) {
+    deps.log(
+      `  ${BROKER_COMPOSE_FILE} shows no top-level name: line; unless it names its project another way, add this near the top, and keep the rest:`,
+    );
+    deps.log(nameLine);
+  }
+  if (missing !== undefined) {
+    deps.log(
+      `  ${BROKER_COMPOSE_FILE} exists and has no ${backing.name} service; add this under services: and keep the rest:`,
+    );
+    for (const line of missing.split('\n')) deps.log(line);
+    deps.log(`  ${sentence} After adding that service, start it: ${start}`);
+    return true;
+  }
+  deps.log(`  ${sentence} Start it: ${start}`);
   return true;
 }
 
@@ -2043,7 +3062,7 @@ function backendRegistration(
   if (bare === 'mail-plugin' && arm !== 'log') {
     const options =
       arm === 'smtp'
-        ? `{ host: ${inlineEnvRead(runtime, 'SMTP_HOST', 'localhost')}, port: Number(${inlineEnvRead(runtime, 'SMTP_PORT', '1025')}) }`
+        ? `{ host: ${inlineEnvRead(runtime, 'SMTP_HOST', '127.0.0.1')}, port: Number(${inlineEnvRead(runtime, 'SMTP_PORT', '1025')}) }`
         : arm === 'sendgrid'
           ? `{ apiKey: ${inlineEnvRead(runtime, 'SENDGRID_API_KEY', '')} }`
           : '{}';
@@ -2056,13 +3075,181 @@ function backendRegistration(
       mongodb: '{ url: databaseUrl, collections: {} }',
       dynamodb: '{ region, entities: {} }',
       cosmos: '{ endpoint, key, database, containers: {} }',
-      bigtable: '{ projectId, instance, tables: {} }',
+      bigtable: '{ projectId, instance, apiEndpoint, tables: {} }',
     };
     if (options[arm]) return `DatabasePlugin({ type: '${arm}', options: ${options[arm]} })`;
   }
   if (bare === 'vector-store-plugin' && arm !== 'memory')
     return `VectorStorePlugin({ adapter: ${VECTOR_STORE_FACTORY}(), collections: [{ name: 'documents', dimensions: 768 }] })`;
   return undefined;
+}
+
+/**
+ * The websocket registration the CLI builds whole: connection bounds a
+ * realtime server needs, none of them application-owned.
+ */
+const WEBSOCKET_CONNECTION_CALL =
+  'WebSocketPlugin({ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 })';
+
+/**
+ * The transactional store option an idempotency registration beside agent-runs
+ * carries: AgentRunsPlugin's committed operations need it, and database-plugin
+ * provides the store it names.
+ */
+const TRANSACTIONAL_STORE_OPTION =
+  'transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }';
+
+/** The transactional idempotency registration, as one whole call. */
+const TRANSACTIONAL_IDEMPOTENCY_CALL = `IdempotencyPlugin({ ${TRANSACTIONAL_STORE_OPTION} })`;
+
+/**
+ * The realtime backplane registration `--backplane messaging` selects: the
+ * transport that runs on the project's message broker, with no connection of
+ * its own.
+ */
+const MESSAGING_BACKPLANE_CALL = "RealtimeBackplanePlugin({ transport: 'messaging' })";
+
+/**
+ * The D1 guidance `add database` prints on Cloudflare Workers, where the
+ * database is served from a D1 binding: every driver but the memory one opens
+ * a socket connection a Worker does not have.
+ */
+const WORKERS_DATABASE_GUIDANCE: readonly string[] = [
+  '  On Cloudflare Workers, serve the database from D1 (it needs @setu-ts/cloudflare-plugin: setu add cloudflare):',
+  "  DatabasePlugin({ type: 'custom', adapter: new D1Adapter(env.DB as ID1Database) })",
+  "  import { DatabasePlugin } from '@setu-ts/database-plugin';",
+  "  import { D1Adapter, type ID1Database } from '@setu-ts/cloudflare-plugin';",
+  '  Uncomment the [[d1_databases]] block in wrangler.toml (binding DB), then manage tables with wrangler d1 migrations create <database> <name> and wrangler d1 migrations apply <database>.',
+];
+
+/** The database-plugin import the transactional store factory reads. */
+const TRANSACTIONAL_STORE_IMPORT: readonly LocalImport[] = [
+  { symbols: ['createDatabaseIdempotencyStore'], from: '@setu-ts/database-plugin' },
+];
+
+/**
+ * The complete registration `setu add` WRITES for a backend it can build whole:
+ * the call inserted into a non-starter config, and — through
+ * {@linkcode callArgumentText} — the option value a full-stack starter arm
+ * carries.
+ *
+ * Only what the CLI can render without an application-owned value: SendGrid
+ * stays printed because an empty `SENDGRID_API_KEY` stops the app at startup,
+ * the database's credential arms name identifiers only the project has, and
+ * the vector store's collections and dimensions are the application's
+ * (M135 §3.13). The bare `TelemetryPlugin()` carries no options, so it is
+ * never a starter arm value.
+ *
+ * @param bare - Bare package name of the provider
+ * @param arm - The selected backend arm
+ * @param runtime - The project's target runtime
+ * @returns The whole call, or `undefined` when this backend stays printed
+ */
+function backendCallRegistration(
+  bare: string,
+  arm: string,
+  runtime: TargetRuntime,
+): string | undefined {
+  if (bare === 'mail-plugin' && (arm === 'smtp' || arm === 'ses'))
+    return backendRegistration(bare, arm, runtime);
+  if (bare === 'database-plugin' && arm === 'memory') return "DatabasePlugin({ type: 'memory' })";
+  if (bare === 'auth-plugin') return 'AuthPlugin({ jwt: {}, rbac: { roles: {} } })';
+  if (bare === 'telemetry-plugin') return 'TelemetryPlugin()';
+  if (bare === 'websocket-plugin') return WEBSOCKET_CONNECTION_CALL;
+  return undefined;
+}
+
+/**
+ * Whether `setu add` writes this package's whole registration on Cloudflare
+ * Workers instead of printing it. The isolate has no threads, no Redis and no
+ * socket a Worker can hold open, so the database (D1 serves it), idempotency,
+ * messaging and the smtp mail arm stay printed; the sendgrid arm is printed on
+ * every runtime, because its empty API key stops the app at registration. The SES mail arm
+ * stays printed too: its reachability probe (`GetAccount`) cannot answer
+ * without AWS credentials the Worker build does not record, so a written SES
+ * registration would report the application unhealthy on `/health`. Telemetry,
+ * websocket and auth with a usable signing secret write the call, exactly as on
+ * Node, Deno and Bun.
+ *
+ * @param bare - Bare package name of the provider
+ * @param secretUsable - Whether a dotenv file holds a usable signing secret
+ * @returns Whether the registration is written on Workers rather than printed
+ */
+function workersWritesRegistration(bare: string, secretUsable: boolean): boolean {
+  if (bare === 'telemetry-plugin' || bare === 'websocket-plugin') return true;
+  if (bare === 'auth-plugin') return secretUsable;
+  return false;
+}
+
+/**
+ * The argument text of a rendered call, without the factory and parentheses.
+ *
+ * @param call - A rendered registration such as `DatabasePlugin({ type: 'memory' })`
+ * @returns Its argument text, `''` for a bare call
+ */
+function callArgumentText(call: string): string {
+  return call.slice(call.indexOf('(') + 1, -1);
+}
+
+/**
+ * The providers whose §3.1 registration is also written as a full-stack starter
+ * arm. Telemetry is not one: a bare `TelemetryPlugin()` has no arm value, and
+ * the starter registers TelemetryPlugin with its defaults either way.
+ */
+const ARM_WRITABLE: ReadonlySet<string> = new Set([
+  'mail-plugin',
+  'database-plugin',
+  'auth-plugin',
+  'websocket-plugin',
+  'realtime-backplane-plugin',
+]);
+
+/** The flags that select a transport arm. */
+const ARM_FLAGS: readonly ('broker' | 'queue' | 'store' | 'lock' | 'backplane')[] = [
+  'broker',
+  'queue',
+  'store',
+  'lock',
+  'backplane',
+];
+
+/** Each backend package's own arm flag, beside the transport flags in {@linkcode ARM_FLAGS}. */
+const BACKEND_FLAGS: readonly ('type' | 'provider' | 'adapter')[] = ['type', 'provider', 'adapter'];
+
+/** The transport arm each plugin's `--broker`/`--queue`/`--store`/`--lock`/`--backplane` flag selects. */
+const ARM_PLUGINS: Readonly<Record<string, string>> = {
+  'messaging-plugin': 'messaging',
+  'queue-plugin': 'queue',
+  'cache-plugin': 'cache',
+  'idempotency-plugin': 'idempotency',
+  'scheduler-plugin': 'scheduler',
+  'realtime-backplane-plugin': 'realtime-backplane',
+};
+
+/**
+ * The notes a database arm's printed registration carries after it. The
+ * Bigtable arm names where `apiEndpoint` comes from on the emulator: an
+ * endpoint turns the SDK's client-side metrics off, which need Google
+ * credentials the emulator host has none of (bigtable-client, the emulator
+ * detection). The DynamoDB and Bigtable arms name the readiness probe they
+ * have only once an entity or table exists, because `readinessEntity`
+ * defaults to the first entry of `entities`/`tables` and with neither the
+ * adapter has no probe.
+ *
+ * @param arm - The `--type` arm the request selected
+ * @returns The lines to print under the registration, in print order
+ */
+function backendArmNotes(arm: string): readonly string[] {
+  if (arm === 'dynamodb')
+    return [
+      '  With entities: {} empty, /ready has no probe: name readinessEntity or register the first entity.',
+    ];
+  if (arm === 'bigtable')
+    return [
+      "  Set apiEndpoint from BIGTABLE_EMULATOR_HOST when it is set (127.0.0.1:8086 for cbtemulator); an endpoint turns the SDK's client-side metrics off, so a project on the emulator does not exit after 60 s on a host without Google credentials.",
+      '  With tables: {} empty, /ready has no probe: name readinessEntity or register the first entity.',
+    ];
+  return [];
 }
 
 /**
@@ -2073,26 +3260,73 @@ function backendGuidance(
   line: string,
   config: string | undefined,
   bare: string,
+  arm: string,
 ): readonly string[] {
   const owner = config === undefined ? undefined : composingStarter(config)?.arms.get(bare);
   const value = line.slice(line.indexOf('(') + 1, -1);
   const imports = registrationImports(owner === undefined ? line : value, bare).filter(
     (entry) => owner === undefined || !entry.includes(`'@setu-ts/${bare}'`),
   );
-  return [`  In setu.config.ts: ${owner === undefined ? line : `${owner}: ${value}`}`, ...imports];
+  return [
+    `  In setu.config.ts: ${owner === undefined ? line : `${owner}: ${value}`}`,
+    ...imports,
+    ...backendArmNotes(arm),
+  ];
 }
 
 /**
- * The Drizzle dialects `--dialect` offers, with the driver the app installs.
+ * The Drizzle dialects the CLI scaffolds, with the driver the app installs.
  *
- * Only dialects the Drizzle adapter can write through: its `create`, `update`
- * and `delete` need `RETURNING`, which MySQL lacks, and it refuses synchronous
- * drivers such as `better-sqlite3` (database-plugin README), so SQLite goes
- * through the Promise-aware libsql client.
+ * MySQL is not one of them: register its adapter by hand per the
+ * database-plugin README. SQLite goes through the Promise-aware libsql client
+ * because the Drizzle adapter refuses synchronous drivers such as
+ * `better-sqlite3`.
  */
 const DRIZZLE_DIALECTS: Readonly<Record<string, readonly string[]>> = {
   postgresql: ['pg'],
   sqlite: ['@libsql/client'],
+};
+
+/**
+ * The refusal `--dialect` earns beside the arm it accompanies, or `undefined`
+ * when that arm scaffolds the dialect. The Prisma arm has one dialect and says
+ * how another is registered by hand; Drizzle names MySQL as not scaffolded yet
+ * and every other arm is told what `--dialect` needs.
+ *
+ * @param arm - The `--type` arm the request selected
+ * @param flag - The `--dialect` flag's parsed value
+ * @returns The refusal line, or undefined when the dialect applies
+ */
+function dialectRefusal(
+  arm: string,
+  flag: string | boolean | readonly string[],
+): string | undefined {
+  const generic = `--dialect requires database --type drizzle and ${Object.keys(DRIZZLE_DIALECTS).join(' or ')}.`;
+  if (typeof flag !== 'string') return generic;
+  if (arm === 'prisma') {
+    if (flag === 'postgresql') return undefined;
+    // Each dialect Prisma 7 serves through a driver adapter names its adapter.
+    const adapter =
+      flag === 'mysql'
+        ? '@prisma/adapter-mariadb'
+        : flag === 'sqlite'
+          ? '@prisma/adapter-better-sqlite3 (@prisma/adapter-libsql on Bun)'
+          : undefined;
+    return `--dialect ${escapeName(flag)} is not available for --type prisma: the Prisma arm scaffolds PostgreSQL only; ${adapter === undefined ? 'see the database-plugin README, Prisma 7 setup.' : `register ${adapter} by hand (database-plugin README, Prisma 7 setup).`}`;
+  }
+  if (arm !== 'drizzle') return generic;
+  if (flag === 'mysql')
+    return '--dialect mysql: the CLI does not scaffold MySQL yet; see the database-plugin README, Drizzle on MySQL.';
+  return Object.hasOwn(DRIZZLE_DIALECTS, flag) ? undefined : generic;
+}
+
+/**
+ * The `--type` arms each `--dialect` value scaffolds: the prompt offers only
+ * the types that can build the dialect given, and Prisma has the one dialect.
+ */
+const DIALECT_ARMS: Readonly<Record<string, readonly string[]>> = {
+  postgresql: ['drizzle', 'prisma'],
+  sqlite: ['drizzle'],
 };
 
 /** How guidance names each connected backend. */
@@ -2105,6 +3339,20 @@ const BROKER_LABELS: Readonly<Record<BrokerName, string>> = {
   pubsub: 'the Pub/Sub emulator',
   'service-bus': 'the Service Bus emulator',
 };
+
+/**
+ * Where the app reaches a broker: its connection setting, or the AMBIENT
+ * emulator host when the SDK reads one, since the connection setting is then
+ * the project id. An option-carrying entry (the Service Bus administration
+ * string) is not where the app connects, so it never names the target.
+ *
+ * @param connection - The broker's connection settings
+ * @returns The `at …` phrase naming the setting that holds the address
+ */
+function connectionTarget({ variable, emulator }: TransportConnection): string {
+  const ambient = (emulator ?? []).find((entry) => entry.option === undefined);
+  return ambient === undefined ? `at ${variable}` : `at ${ambient.variable} (project ${variable})`;
+}
 
 /** One `setu add` option that selects one of several values. */
 interface AddChoice {
@@ -2125,6 +3373,11 @@ interface AddChoice {
   readonly defaultOnWorkers?: boolean;
   /** What the help text says it selects, when not the package names. */
   readonly subject?: string;
+  /**
+   * A plain flag: the help text shows no value list, and the command line
+   * refuses any value for it. The terminal still asks the yes/no question.
+   */
+  readonly boolean?: true;
 }
 
 /**
@@ -2163,6 +3416,15 @@ export const ADD_CHOICES: readonly AddChoice[] = [
     values: () => armFlagValues(flag),
     standaloneOnly: true,
   })),
+  {
+    // `--signed-values` is a plain flag the terminal asks as yes/no, and
+    // `--yes` takes the documented default (no) without asking.
+    flag: 'signed-values',
+    packages: ['auth-plugin'],
+    values: () => ['no', 'yes'],
+    subject: 'signed password-reset and verification links',
+    boolean: true,
+  },
 ];
 
 /** The flags one package's request carries: package-specific flags only where they apply. */
@@ -2180,9 +3442,10 @@ function flagsFor(
 /**
  * The values a choice can still take, given the flags already set.
  *
- * A given flag that only works with one value of another choice narrows it:
- * `--dialect` needs `--type drizzle`, and `--redis-client` needs every
- * transport backend to be `redis`. Otherwise every value is offered.
+ * A given flag narrows the choice it depends on: `--dialect` leaves the type
+ * arms that scaffold the dialect given (PostgreSQL: drizzle and prisma;
+ * SQLite: drizzle alone), and `--redis-client` needs every transport backend
+ * to be `redis`. Otherwise every value is offered.
  */
 function offeredValues(
   choice: AddChoice,
@@ -2191,7 +3454,12 @@ function offeredValues(
   const needs = ADD_CHOICES.find(
     (other) => other.after?.flag === choice.flag && flags[other.flag] !== undefined,
   );
-  if (needs !== undefined) return [needs.after!.value];
+  if (needs !== undefined) {
+    const given = flags[needs.flag];
+    if (needs.flag === 'dialect' && typeof given === 'string')
+      return DIALECT_ARMS[given] ?? [needs.after!.value];
+    return [needs.after!.value];
+  }
   if (choice.standaloneOnly === true && flags['redis-client'] !== undefined)
     return choice.values().filter((value) => value === 'redis');
   return choice.values();
@@ -2234,6 +3502,9 @@ function openChoices(
   return open;
 }
 
+/** The most answer combinations {@linkcode askOpenChoices} dry-runs; past it, only the first. */
+const MAX_PREFLIGHT_COMBINATIONS = 32;
+
 /**
  * Asks, in a terminal, for every choice the selected packages leave open.
  *
@@ -2241,14 +3512,19 @@ function openChoices(
  * already given. A transport backend is not asked in a workspace member (members
  * take the workspace broker) or on Workers (no wiring), and the vector-store
  * adapter is not asked on Workers, which refuses all but `memory`. A flag several packages
- * share (`--store`) is asked once, naming each. A given flag that works with only
- * one value of an open choice narrows what is offered: `--dialect` offers only
- * `--type drizzle`, and `--redis-client` offers only `redis` backends.
+ * share (`--store`) is asked once, naming each. When some combination dry-runs
+ * cleanly, a choice whose values narrow to a single one is never asked: the
+ * sole value is applied, whether it came from a given flag (`--dialect sqlite`
+ * selects `--type drizzle`; `--redis-client` selects `redis` backends), from an
+ * answer already given, or from the dry run below.
  *
- * Before asking, every package is dry-run silently with the flags given plus the
- * first value each open choice offers. When the command would refuse that,
- * nothing is asked and the real run reports the refusal, so a question is never
- * followed by a refusal no answer could avoid.
+ * Before asking, every combination of the offered values is dry-run silently,
+ * up to {@linkcode MAX_PREFLIGHT_COMBINATIONS}. Nothing is asked when none of
+ * them succeeds, so the real run reports the refusal and a question is never
+ * followed by a refusal no answer could avoid. Each question offers only the
+ * values a successful combination holds, given the answers already made. Past
+ * the cap only the first combination (every first value, as Enter would pick)
+ * is dry-run: nothing is asked when it fails, and nothing is narrowed.
  *
  * @returns The flags with the answers added, or `undefined` when the user cancelled
  */
@@ -2271,36 +3547,153 @@ async function askOpenChoices(
     return flags;
   }
   const open = openChoices(flags, packages, standalone, workers);
+  // Session's remember-me lifetime is a number rather than a value
+  // from the table, so it is asked beside the table's own questions. Only
+  // lifetimes the project's own `maxAge` allows are offered, so no answer is
+  // followed by a refusal the answer could have avoided.
+  const rememberValues =
+    packages.includes('session-plugin') && flags.remember === undefined && !workers
+      ? await rememberOfferings(deps, dir)
+      : [];
   // Nothing to ask: skip the dry run, which would plan every package twice.
-  if (open.length === 0) return flags;
-  // The dry run takes each open choice's first offered value, as Enter would.
-  const tentative = { ...flags };
-  for (const { choice } of open) {
-    if (choice.after !== undefined && tentative[choice.after.flag] !== choice.after.value) continue;
-    tentative[choice.flag] = offeredValues(choice, tentative)[0]!;
-  }
+  if (open.length === 0 && rememberValues.length === 0) return flags;
+  // A plain flag is stored as the boolean the command reads, so the dry run
+  // judges the answer the command would really see; a value list keeps the value.
+  const stored = (choice: (typeof open)[number]['choice'], value: string): string | boolean =>
+    choice.boolean === true ? value === 'yes' : value;
+  // Every combination of offered values, in offering order, so the first is the
+  // one Enter would pick at every prompt. Past the cap only that first one is
+  // dry-run (and nothing is narrowed), so a wide batch still gets its questions.
+  type Flags = Record<string, string | boolean | readonly string[]>;
+  const combinations: Flags[] = [];
+  let exceededLimit = false;
+  const expand = (position: number, combination: Flags): void => {
+    if (exceededLimit) return;
+    if (position === open.length) {
+      if (combinations.length === MAX_PREFLIGHT_COMBINATIONS) exceededLimit = true;
+      else combinations.push(combination);
+      return;
+    }
+    const { choice } = open[position]!;
+    if (choice.after !== undefined && combination[choice.after.flag] !== choice.after.value) {
+      expand(position + 1, combination);
+      return;
+    }
+    for (const value of offeredValues(choice, combination))
+      expand(position + 1, { ...combination, [choice.flag]: stored(choice, value) });
+  };
+  expand(0, { ...flags });
+  const tried = exceededLimit ? combinations.slice(0, 1) : combinations;
   const quiet: AddCommandDependencies = { ...deps, log: () => {}, error: () => {} };
   delete (quiet as { ask?: unknown }).ask;
-  for (const bare of packages) {
-    const preflight = await addOne(
-      { positionals: [bare], flags: { ...flagsFor(tentative, bare), 'dry-run': true } },
-      quiet,
-      false,
-    );
-    if (preflight !== EXIT_OK) return flags;
+  const clean: Flags[] = [];
+  for (const combination of tried) {
+    let succeeds = true;
+    for (const bare of packages) {
+      const preflight = await addOne(
+        { positionals: [bare], flags: { ...flagsFor(combination, bare), 'dry-run': true } },
+        quiet,
+        false,
+        undefined,
+        undefined,
+        packages,
+      );
+      if (preflight !== EXIT_OK) {
+        succeeds = false;
+        break;
+      }
+    }
+    if (succeeds) clean.push(combination);
   }
+  if (clean.length === 0) return flags;
+  const answered: string[] = [];
   for (const { choice, listed } of open) {
     // Judged again on the real answers: `--dialect` is asked only if drizzle was chosen.
     if (choice.after !== undefined && flags[choice.after.flag] !== choice.after.value) continue;
-    const values = offeredValues(choice, flags);
+    // Only values some clean combination holds, given the answers already made.
+    const reachable = clean.filter((combination) =>
+      answered.every((flag) => combination[flag] === flags[flag]),
+    );
+    const values = offeredValues(choice, flags).filter(
+      (value) =>
+        exceededLimit ||
+        reachable.some((combination) => combination[choice.flag] === stored(choice, value)),
+    );
+    if (values.length === 0) continue;
+    if (values.length === 1) {
+      flags[choice.flag] = stored(choice, values[0]!);
+      answered.push(choice.flag);
+      continue;
+    }
     const answer = await ask.select(
       `Choose the ${choice.flag} for ${listed.join(' and ')}`,
       values.map((value) => ({ value, label: value })),
     );
     if (answer.kind === 'cancelled') return undefined;
-    if (answer.kind === 'answer') flags[choice.flag] = answer.value;
+    if (answer.kind === 'answer') {
+      flags[choice.flag] = stored(choice, answer.value);
+      answered.push(choice.flag);
+    }
+  }
+  if (rememberValues.length > 0) {
+    const answer = await ask.select(
+      'Choose the remember lifetime for session-plugin (seconds)',
+      rememberValues.map((value) => ({
+        value,
+        label: value === 'unset' ? 'leave it unset' : `${value} (${rememberLabel(value)})`,
+      })),
+    );
+    if (answer.kind === 'cancelled') return undefined;
+    // `unset` leaves the flag off: `--yes` takes the same default.
+    if (answer.kind === 'answer' && answer.value !== 'unset') flags.remember = answer.value;
   }
   return flags;
+}
+
+/** The remember-me lifetimes the terminal offers, the default (`unset`) first. */
+const REMEMBER_PRESETS: readonly { readonly seconds: number; readonly label: string }[] = [
+  { seconds: 86_400, label: '1 day' },
+  { seconds: 604_800, label: '7 days' },
+  { seconds: 2_592_000, label: '30 days' },
+];
+
+/** The words beside one offered lifetime. */
+function rememberLabel(seconds: string): string {
+  return REMEMBER_PRESETS.find((preset) => String(preset.seconds) === seconds)?.label ?? seconds;
+}
+
+/**
+ * The remember-me lifetimes the terminal offers for `--remember`, `unset` first.
+ *
+ * The prompter answers one of a fixed list, so the list is the common
+ * remember-me lifetimes at or above a `maxAge` the CLI can read from the
+ * project's own configuration — the presets of 7200 or more when it cannot —;
+ * `unset` keeps the plugin's behaviour, and the command line still takes any
+ * positive whole number of seconds. A project whose `maxAge` outlasts every
+ * offered lifetime is not asked at all — the flag is the way to set it there.
+ *
+ * @param deps - Filesystem and output sinks
+ * @param dir - The project directory
+ * @returns The offered values, empty when none applies
+ */
+async function rememberOfferings(
+  deps: AddCommandDependencies,
+  dir: string,
+): Promise<readonly string[]> {
+  let config: string | undefined;
+  try {
+    config = await readExistingText(deps.fs, joinPath(dir, CONFIG_MODULE));
+  } catch {
+    // A project whose configuration cannot be read keeps the plugin's default.
+  }
+  // A `maxAge` the CLI cannot read offers the plugin's default floor: the CLI
+  // cannot prove a higher one, and the interactive list only narrows what
+  // `--remember` accepts on the command line.
+  const reading =
+    config === undefined ? undefined : (await parseConfigAst(config)).sessionOptions.maxAge;
+  const maxAge = reading?.kind === 'seconds' ? reading.seconds : SESSION_DEFAULT_MAX_AGE_SECONDS;
+  const allowed = REMEMBER_PRESETS.filter((preset) => preset.seconds >= maxAge);
+  return allowed.length === 0 ? [] : ['unset', ...allowed.map((preset) => String(preset.seconds))];
 }
 
 /**
@@ -2340,9 +3733,167 @@ const ADD_FLAG_PACKAGES: Readonly<Record<string, readonly string[]>> = {
   type: ['database-plugin'],
   adapter: ['vector-store-plugin'],
   dialect: ['database-plugin'],
+  // The two account-flow choices, one package each.
+  'signed-values': ['auth-plugin'],
+  remember: ['session-plugin'],
 };
 
-/** Adds validated packages in order, stopping after the first failed write. */
+/**
+ * The refusal a flag earns beside a package it does not belong to.
+ *
+ * One wording for both readers of {@linkcode ADD_FLAG_PACKAGES}: the batch
+ * dispatcher, which judges the complete request before any write, and `addOne`
+ * itself, which a single-package request reaches without that pass.
+ *
+ * @param flag - The flag name, without dashes
+ * @param applicable - The packages it applies to
+ * @returns The message for the error sink
+ */
+function packageFlagRefusal(flag: string, applicable: readonly string[]): string {
+  return `--${flag} applies only to setu add ${applicable.map((pkg) => pkg.replace(/-plugin$/, '')).join(' or ')}.`;
+}
+
+/**
+ * The `maxAge` SessionPlugin falls back to when its call sets none, in seconds —
+ * the same default `packages/session-plugin/src/options.ts` resolves.
+ */
+const SESSION_DEFAULT_MAX_AGE_SECONDS = 7200;
+
+/**
+ * The refusal `--remember` earns for a value that is not a positive whole number
+ * of seconds, or `undefined` when it is one.
+ *
+ * The flag is valued, so a bare `--remember` reaches a writer as the boolean
+ * `true` (the dispatcher's gate answers that one first) and names the flag rather
+ * than guess a lifetime. A negative, fractional or zero value is the same
+ * refusal: the plugin requires a positive number of seconds.
+ *
+ * @param value - The raw `--remember` flag value
+ * @returns The message for the error sink, or `undefined`
+ */
+function rememberRefusal(value: string | boolean | readonly string[]): string | undefined {
+  const text = typeof value === 'string' ? value : '';
+  const seconds = /^\d+$/.test(text) ? Number(text) : Number.NaN;
+  if (!Number.isSafeInteger(seconds) || seconds <= 0)
+    return `--remember needs a positive whole number of seconds; got ${text === '' ? '(nothing)' : escapeName(text)}.`;
+  return undefined;
+}
+
+/**
+ * Whether a starter composes the app and its `session` arm is set: the arm is
+ * the developer's own session registration. An arm written as `undefined`,
+ * `null` or `false` registers nothing and is not set.
+ *
+ * @param source - The configuration text, when it has one
+ * @returns True when a composing starter's `session` arm is present
+ */
+function starterSessionArmSet(source: string | undefined): boolean {
+  if (source === undefined) return false;
+  const arm = composingStarter(source)?.arms.get('session-plugin');
+  return arm !== undefined && starterArmSet(source, arm) === true;
+}
+
+/**
+ * Names a `maxAge` the CLI could not read: the run refuses nothing on it, since
+ * SessionPlugin checks the pair at boot.
+ *
+ * @param log - The line sink
+ */
+function printMaxAgeUnconfirmed(log: (line: string) => void): void {
+  log(
+    '  Could not confirm maxAge; rememberMaxAge must be at least maxAge, and SessionPlugin checks it at boot.',
+  );
+}
+
+/**
+ * The line `--remember` prints when the configuration's session registration
+ * cannot be confirmed under the direct-only rule.
+ *
+ * @param rememberSeconds - The remember-me lifetime `--remember` chose
+ * @param log - Where guidance goes
+ */
+function printSessionRememberUnconfirmed(
+  rememberSeconds: number,
+  log: (line: string) => void,
+): void {
+  log(
+    `  Could not confirm rememberMaxAge in setu.config.ts; check the SessionPlugin registration, and if it does not set rememberMaxAge, add: rememberMaxAge: ${rememberSeconds}.`,
+  );
+}
+
+/**
+ * The line `--remember` prints beside an existing session registration — a
+ * starter's `session` arm or a standalone `SessionPlugin` call — that keeps its
+ * own options: the key to add inside it, never a whole-arm or whole-call value
+ * that would drop the registration's other keys. A value equal to the requested
+ * lifetime is left unmentioned; a different one is named and kept; a key written
+ * with a value the CLI cannot read is named and kept too, never told to add a
+ * duplicate key. A registration the direct-only rule cannot confirm gets the one
+ * could-not-confirm line. Shared by the write path, the no-edit re-run and the
+ * wiring note, so the lines cannot drift.
+ *
+ * @param options - The session options fact read from the configuration
+ * @param rememberSeconds - The remember-me lifetime `--remember` chose
+ * @param inStarterArm - Whether the registration is a starter's `session` arm
+ * @param log - Where guidance goes
+ */
+function printSessionRememberGuidance(
+  options: SessionOptionsFact,
+  rememberSeconds: number,
+  inStarterArm: boolean,
+  log: (line: string) => void,
+): void {
+  if (options.source === 'unconfirmed') {
+    printSessionRememberUnconfirmed(rememberSeconds, log);
+    return;
+  }
+  const current = options.rememberMaxAge;
+  if (current.kind === 'seconds' && current.seconds === rememberSeconds) return;
+  if (current.kind === 'seconds') {
+    log(
+      `  rememberMaxAge is already ${current.seconds} in setu.config.ts; --remember ${rememberSeconds} was not applied. Change it there.`,
+    );
+    return;
+  }
+  if (current.kind === 'present') {
+    log(
+      `  rememberMaxAge is already set in setu.config.ts and the CLI could not read it; --remember ${rememberSeconds} was not applied. Change it there.`,
+    );
+    return;
+  }
+  log(
+    inStarterArm
+      ? `  Inside its existing session arm, add: rememberMaxAge: ${rememberSeconds}`
+      : `  Add rememberMaxAge: ${rememberSeconds} to the existing SessionPlugin call's options in setu.config.ts.`,
+  );
+}
+
+/**
+ * Adds a framework package to the project's manifest. For zero-configuration
+ * providers, it also activates the provider in a recognized emitted
+ * scaffold, whose `DecoratorPlugin` already receives the ingress barrel.
+ * Workspace members receive the selected transport's messaging, queue, cache,
+ * scheduler lock and realtime backplane options and their optional clients.
+ * Standalone messaging/queue flags select the same transport arms.
+ * In npm/Bun Setu workspaces, optional peers are also recorded in the root's
+ * dependencies so hoisted framework packages can load them (since 0.11.0).
+ *
+ * Reports the install command rather than spawning it. That is deliberate:
+ * `deno install` refuses third-party packages under 24 hours old under the
+ * minimum-dependency-age policy (D1); framework packages are exempt, so the
+ * developer needs to SEE the command and its flags rather
+ * than watch an opaque subprocess fail. It also keeps this command free of the
+ * `run` permission.
+ *
+ * Several packages are validated first and added in order, stopping after the
+ * first failed write. A cancelled question reports the cancellation and
+ * exits before applying the planned edits.
+ *
+ * @since 0.14.0
+ * @param args - The parsed arguments after the verb
+ * @param deps - Filesystem, working directory, and output sinks
+ * @returns `0` on success, `1` on a runtime error or a project refusal, `2` on a usage error, and `130` (SIGINT), `143` (SIGTERM) or `129` (SIGHUP) when interrupted
+ */
 export async function runAddCommand(
   args: ParsedArgs,
   deps: AddCommandDependencies,
@@ -2367,7 +3918,11 @@ export async function runAddCommand(
           },
           deps,
         );
-      deps.error(`"${escapeName(name)}" is not a Setu-TS package this command can add.`);
+      const meant = suggestName(name, addableNames());
+      deps.error(
+        `"${escapeName(name)}" is not a Setu-TS package this command can add.` +
+          (meant === undefined ? '' : ` Did you mean \`${meant}\`?`),
+      );
       deps.error(`  Available: ${addableNames().join(', ')}`);
       return EXIT_USAGE;
     }
@@ -2383,22 +3938,141 @@ export async function runAddCommand(
         deps.error('--module applies only to `setu add view`, which writes a controller.');
         return EXIT_USAGE;
       }
-      deps.error(
-        `--${flag} applies only to setu add ${applicable.map((pkg) => pkg.replace(/-plugin$/, '')).join(' or ')}.`,
-      );
+      deps.error(packageFlagRefusal(flag, applicable));
       return EXIT_USAGE;
     }
   }
-  const selectedFlags = await askOpenChoices(args, deps, packages);
-  if (selectedFlags === undefined) return EXIT_INTERRUPTED;
-  const requests = packages.map((bare) => ({
-    positionals: [bare],
-    flags: flagsFor(selectedFlags, bare),
-  }));
+  // A member reached through a link refuses before the write lock is taken: the lock
+  // itself is a directory written at the link's target (security audit F2). `--help`
+  // has already returned above.
+  const refusal = await refuseSymlinkedMember(
+    deps.fs,
+    deps.logicalCwd,
+    stringFlag(args.flags, 'dir'),
+    deps.cwd,
+    'setu add',
+    deps.warnAboutAncestorManifest,
+  );
+  if (refusal !== undefined) {
+    deps.error(refusal);
+    return EXIT_ERROR;
+  }
+  const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
+  return await runWithProjectLock(deps, dir, args.flags['dry-run'] !== true, 'add', async () => {
+    const selectedFlags = await askOpenChoices(args, deps, packages);
+    if (selectedFlags === undefined) {
+      deps.error('Cancelled; nothing was written.');
+      return EXIT_INTERRUPTED;
+    }
+    const requests = packages.map((bare) => ({
+      positionals: [bare],
+      flags: flagsFor(selectedFlags, bare),
+    }));
+    return addRequests(args, deps, packages, requests);
+  });
+}
+
+/** One local Compose backing a batch request selected, as `brokerComposeFiles` reads it. */
+type ComposeSelection = { readonly name: string; readonly compose?: ComposeBacking };
+
+/**
+ * The Compose backings every request in a batch selects: the transport arms the
+ * Redis flags pick, plus the backings the flag paths plan beside them — Mailpit
+ * for an smtp registration a Workers project never gets, the vector store's
+ * durable adapters, and the PostgreSQL service the database arms' PostgreSQL
+ * dialect plans — using the same objects those paths pass to Compose.
+ *
+ * Best-effort planning, not validation: the dry-run pass has already refused
+ * every invalid flag, and each `addOne` validates its own again. The client
+ * choice cannot change a backing: the Compose block comes from the broker spec
+ * itself, identical on either Redis client. A database request's dialect is
+ * the one a kept `drizzle.config.ts` names when it names one, as in `addOne`.
+ *
+ * @param requests - One parsed request per package, in order
+ * @param packages - The bare package names, in order
+ * @param runtime - The project's target runtime, when it could be detected
+ * @param fs - The filesystem to read the kept config through
+ * @param dir - The project directory
+ * @returns The selected backings, in request order
+ */
+async function batchComposeBackings(
+  requests: readonly ParsedArgs[],
+  packages: readonly string[],
+  runtime: TargetRuntime | undefined,
+  fs: IFileSystem,
+  dir: string,
+): Promise<readonly ComposeSelection[]> {
+  const specs: ComposeSelection[] = [];
+  const select = (backing: ComposeSelection): void => {
+    if (!specs.some((found) => found.name === backing.name)) specs.push(backing);
+  };
+  for (const [index, request] of requests.entries()) {
+    const bare = packages[index]!;
+    const plugin = ARM_PLUGINS[bare];
+    if (plugin !== undefined) {
+      for (const flag of ARM_FLAGS) {
+        const arm = readArmFlag({ positionals: [], flags: request.flags }, flag, plugin, 'ioredis');
+        const spec = arm.ok ? arm.spec : undefined;
+        if (spec !== undefined) select(spec);
+      }
+    }
+    if (
+      bare === 'mail-plugin' &&
+      request.flags['provider'] === 'smtp' &&
+      runtime !== 'cloudflare-workers'
+    )
+      select(MAILPIT_BACKING);
+    if (bare === 'vector-store-plugin') {
+      const adapter = request.flags['adapter'];
+      if (adapter === 'pgvector' || adapter === 'qdrant') select(VECTOR_STORE_COMPOSE[adapter]);
+    }
+    // Only the PostgreSQL dialect plans a Compose service, like the vector
+    // store's durable adapters; a kept SQLite or other config plans none. A
+    // kept drizzle.config.ts names the dialect the project runs, so it decides.
+    if (bare === 'database-plugin' && runtime !== 'cloudflare-workers') {
+      const type = request.flags['type'];
+      if (type === 'drizzle' || type === 'prisma') {
+        const given = request.flags['dialect'];
+        const requested = typeof given === 'string' ? given : 'postgresql';
+        const dialect =
+          type === 'drizzle' ? ((await existingDrizzleDialect(fs, dir)) ?? requested) : requested;
+        if (dialect === 'postgresql') select(POSTGRES_COMPOSE);
+      }
+    }
+  }
+  return specs;
+}
+
+/** Executes validated package requests beneath one project lock. */
+async function addRequests(
+  args: ParsedArgs,
+  deps: AddCommandDependencies,
+  packages: readonly string[],
+  requests: readonly ParsedArgs[],
+): Promise<number> {
   if (requests.length === 1) {
     deps.log(`@setu-ts/${packages[0]}:`);
     return addOne(requests[0]!, deps);
   }
+  const warned = new Set<string>();
+  const reportWorkspaceWarnings = (warnings: readonly string[]): void => {
+    for (const warning of warnings) {
+      if (warned.has(warning)) continue;
+      warned.add(warning);
+      deps.error(`warning: ${warning}`);
+    }
+  };
+  // One Compose file for the whole batch — the first request that creates it
+  // creates it from every selected backing, so a later request finds its
+  // service present instead of printing a block to paste.
+  const batchDir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
+  let batchRuntime: TargetRuntime | undefined;
+  try {
+    batchRuntime = await detectTargetRuntime(deps.fs, batchDir);
+  } catch {
+    // Each addOne reports an unreadable runtime marker in its own words.
+  }
+  const backings = await batchComposeBackings(requests, packages, batchRuntime, deps.fs, batchDir);
   for (const request of requests) {
     const code = await addOne(
       { ...request, flags: { ...request.flags, 'dry-run': true } },
@@ -2408,13 +4082,16 @@ export async function runAddCommand(
         error: (line) => deps.error(`@setu-ts/${request.positionals[0]}: ${line}`),
       },
       false,
+      () => {},
+      backings,
+      packages,
     );
     if (code !== EXIT_OK) return code;
   }
   const added: string[] = [];
   for (const [index, request] of requests.entries()) {
     deps.log(`@setu-ts/${packages[index]}:`);
-    const code = await addOne(request, deps, false);
+    const code = await addOne(request, deps, false, reportWorkspaceWarnings, backings, packages);
     if (code !== EXIT_OK) {
       deps.error(
         `added ${added.join(', ') || 'none'}; stopped at ${packages[index]}; ${packages.slice(index + 1).join(', ') || 'none'} not attempted`,
@@ -2426,32 +4103,87 @@ export async function runAddCommand(
   if (args.flags['dry-run'] !== true) {
     const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
     const runtime = await detectTargetRuntime(deps.fs, dir);
+    // A kept drizzle.config.ts decides the driver, as it does for one package.
+    const keptDialect =
+      runtime === 'cloudflare-workers' ? undefined : await existingDrizzleDialect(deps.fs, dir);
     const appPackages = [
       ...new Set(
         requests.flatMap((request, index) => {
           const bare = packages[index]!;
           const backend = BACKEND_PEERS[bare];
           const arm = backend === undefined ? '' : request.flags[backend.flag];
+          const chosen =
+            typeof arm === 'string' ? arm : (Object.keys(backend?.arms ?? {})[0] ?? '');
           const dialect = request.flags.dialect;
           return appBackendPackages(
             bare,
-            typeof arm === 'string' ? arm : (Object.keys(backend?.arms ?? {})[0] ?? ''),
-            typeof dialect === 'string' ? dialect : undefined,
+            chosen,
+            (chosen === 'drizzle' ? keptDialect : undefined) ??
+              (typeof dialect === 'string' ? dialect : undefined),
           );
         }),
       ),
     ];
+    const manager = await detectPackageManager(deps.fs, dir);
     deps.log('Next:');
-    deps.log(`  ${installCommand(runtime, appPackages)}`);
+    deps.log(`  ${installCommand(runtime, manager, appPackages)}`);
     await reportAgentsHint(deps, dir, runtime);
   }
   return EXIT_OK;
+}
+
+/** Records the failing target even when the filesystem error carries no path. */
+function trackAddWrites(fs: ICliFileSystem, failed: (path: string) => void): ICliFileSystem {
+  async function track<T>(path: string, operation: () => Promise<T>): Promise<T> {
+    try {
+      return await operation();
+    } catch (cause) {
+      // Keep the original error: the writer uses it to decide whether to undo.
+      failed(path);
+      throw cause;
+    }
+  }
+  const writeRegularFile = fs.writeRegularFile?.bind(fs);
+  const createNewFile = fs.createNewFile?.bind(fs);
+  return {
+    ...fs,
+    stat: fs.stat.bind(fs),
+    readFile: fs.readFile.bind(fs),
+    readdir: fs.readdir.bind(fs),
+    rm: fs.rm.bind(fs),
+    ...(fs.realPath === undefined ? {} : { realPath: fs.realPath.bind(fs) }),
+    ...(fs.directoryOwnership === undefined
+      ? {}
+      : { directoryOwnership: fs.directoryOwnership.bind(fs) }),
+    ...(fs.readRegularFile === undefined ? {} : { readRegularFile: fs.readRegularFile.bind(fs) }),
+    mkdir: (path, options) => track(path, () => fs.mkdir(path, options)),
+    writeFile: (path, data) => track(path, () => fs.writeFile(path, data)),
+    ...(writeRegularFile === undefined
+      ? {}
+      : {
+          writeRegularFile: (path, bytes, limit, options) =>
+            track(path, () => writeRegularFile(path, bytes, limit, options)),
+        }),
+    ...(createNewFile === undefined
+      ? {}
+      : {
+          createNewFile: (path, bytes, options) =>
+            track(path, () => createNewFile(path, bytes, options)),
+        }),
+  };
 }
 
 async function addOne(
   args: ParsedArgs,
   deps: AddCommandDependencies,
   summary = true,
+  reportWorkspaceWarnings = (warnings: readonly string[]): void => {
+    for (const warning of warnings) deps.error(`warning: ${warning}`);
+  },
+  /** The Compose backings the whole batch selected; one request's file carries them all. */
+  batchBackings?: readonly ComposeSelection[],
+  /** Every bare package one batch adds, in order; a lone request carries only itself. */
+  batchPackages?: readonly string[],
 ): Promise<number> {
   if (args.flags['help'] === true || args.flags['h'] === true) {
     printAddHelp(deps.log);
@@ -2468,7 +4200,11 @@ async function addOne(
   const diagnostics = requested === 'diagnostics' || requested === '@setu-ts/diagnostics-plugin';
   const bare = diagnostics ? 'diagnostics-plugin' : resolveAddablePackage(requested);
   if (bare === undefined) {
-    deps.error(`"${escapeName(requested)}" is not a Setu-TS package this command can add.`);
+    const meant = suggestName(requested, addableNames());
+    deps.error(
+      `"${escapeName(requested)}" is not a Setu-TS package this command can add.` +
+        (meant === undefined ? '' : ` Did you mean \`${meant}\`?`),
+    );
     deps.error(`  Available: ${addableNames().join(', ')}`);
     return EXIT_USAGE;
   }
@@ -2488,19 +4224,45 @@ async function addOne(
     return EXIT_USAGE;
   }
   const dialectFlag = args.flags.dialect;
-  if (
-    dialectFlag !== undefined &&
-    (backendArm !== 'drizzle' ||
-      typeof dialectFlag !== 'string' ||
-      !Object.hasOwn(DRIZZLE_DIALECTS, dialectFlag))
-  ) {
-    deps.error(
-      `--dialect requires database --type drizzle and ${Object.keys(DRIZZLE_DIALECTS).join(' or ')} (the Drizzle adapter writes through RETURNING, which MySQL lacks).`,
-    );
+  const dialectProblem =
+    dialectFlag === undefined ? undefined : dialectRefusal(backendArm, dialectFlag);
+  if (dialectProblem !== undefined) {
+    deps.error(dialectProblem);
     return EXIT_USAGE;
   }
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   const specifier = `@setu-ts/${bare}`;
+
+  // A single-package request reaches this function without the batch
+  // dispatcher's allowlist pass, so the two account-flow flags are judged here
+  // too — the same wording, and before any write.
+  for (const flag of ['signed-values', 'remember'] as const) {
+    const applicable = ADD_FLAG_PACKAGES[flag]!;
+    if (args.flags[flag] !== undefined && !applicable.includes(bare)) {
+      deps.error(packageFlagRefusal(flag, applicable));
+      return EXIT_USAGE;
+    }
+  }
+  // `--signed-values` is a plain flag: the help shows no value list, and a
+  // value — `--signed-values=maybe` — is refused here naming the flag rather
+  // than read as a package or silently taken for the default.
+  if (
+    args.flags['signed-values'] !== undefined &&
+    typeof args.flags['signed-values'] !== 'boolean'
+  ) {
+    deps.error('Option --signed-values takes no value; write the flag alone.');
+    return EXIT_USAGE;
+  }
+  // `--remember` is a number of seconds. The dispatcher's gate answers the flag
+  // left bare; every other malformed value is refused here, naming the flag.
+  const rememberProblem =
+    args.flags.remember === undefined ? undefined : rememberRefusal(args.flags.remember);
+  if (rememberProblem !== undefined) {
+    deps.error(rememberProblem);
+    return EXIT_USAGE;
+  }
+  const rememberSeconds =
+    typeof args.flags.remember === 'string' ? Number(args.flags.remember) : undefined;
 
   const workspaceMarker = await findWorkspaceMarker(deps.fs, dir);
   if (workspaceMarker !== undefined) {
@@ -2512,7 +4274,9 @@ async function addOne(
         `is installed.`,
     );
     deps.error(`  Run it against a member: ${PROGRAM_NAME} add ${bare} --dir <member directory>`);
-    return EXIT_USAGE;
+    // The project refuses the package at its root: its layout, not the command
+    // line, is what is wrong.
+    return EXIT_ERROR;
   }
 
   let runtime: TargetRuntime;
@@ -2524,13 +4288,16 @@ async function addOne(
     return EXIT_ERROR;
   }
   if (diagnostics) {
+    const runtimeRefusal = devtoolRuntimeRefusal(runtime, 'enable');
     deps.error(
       // Only a runtime the devtool supports gets a command; another is told why,
       // in the devtool's own refusal, rather than sent to one that refuses.
-      devtoolRuntimeRefusal(runtime, 'enable') ??
+      runtimeRefusal ??
         `\`@setu-ts/diagnostics-plugin\` is installed and wired by \`${cliInvocation(runtime)} devtool enable\`.`,
     );
-    return EXIT_USAGE;
+    // A runtime the devtool refuses is the project refusing the package; the
+    // redirect for a runtime it supports is guidance, not a refusal.
+    return runtimeRefusal === undefined ? EXIT_USAGE : EXIT_ERROR;
   }
   const moduleFlag = args.flags['module'];
   if (args.flags['plugin-only'] === true && moduleFlag !== undefined) {
@@ -2551,7 +4318,9 @@ async function addOne(
   const restriction = RUNTIME_RESTRICTIONS.get(bare);
   if (restriction !== undefined && !restriction.runtimes.includes(runtime)) {
     deps.error(`Cannot add ${specifier} to a ${runtime} project: ${restriction.reason}.`);
-    return EXIT_USAGE;
+    // The project's runtime refuses the package: its answer, not the command
+    // line's.
+    return EXIT_ERROR;
   }
   if (
     bare === 'vector-store-plugin' &&
@@ -2562,7 +4331,17 @@ async function addOne(
       `--adapter ${backendArm} cannot apply on Cloudflare Workers: the client module this command writes opens a socket connection. ` +
         "On Workers, pass a Vectorize binding: VectorStorePlugin({ adapter: new VectorizeVectorStore({ index: env.DOCUMENTS_INDEX }), collections: [...] }), with VectorizeVectorStore from '@setu-ts/cloudflare-plugin' (its README's Vectorize section).",
     );
-    return EXIT_USAGE;
+    // The project's runtime refuses the adapter: its answer, not the command
+    // line's.
+    return EXIT_ERROR;
+  }
+  // Every database driver but the memory one opens a socket connection, which
+  // a Worker does not have: the database is served from a D1 binding instead.
+  if (bare === 'database-plugin' && runtime === 'cloudflare-workers' && backendArm !== 'memory') {
+    deps.error(
+      `--type ${backendArm} cannot apply on Cloudflare Workers: its driver opens a socket connection. Serve the database from D1 instead (setu add database prints the registration).`,
+    );
+    return EXIT_ERROR;
   }
 
   // Update every manifest that exists. Workers projects carry package.json;
@@ -2605,6 +4384,10 @@ async function addOne(
   } catch {
     // A project may have no CLI-owned configuration.
   }
+  // The import lexer reads a setu.config.ts of at most CONFIG_LEXER_MAX_BYTES.
+  // Refuse an oversized one up front, before any write, so the cap is the bound
+  // every later reader of the config inherits rather than a shape that runs away.
+  if (configOverCap(initialConfig, configPath, deps)) return EXIT_ERROR;
   if (
     bare === 'react-router-plugin' &&
     (initialConfig === undefined ||
@@ -2646,12 +4429,18 @@ async function addOne(
     deps.error(
       '--redis-client cannot apply inside a workspace member: members share the workspace broker and redisClient.',
     );
-    return EXIT_USAGE;
+    // The member's layout refuses the flag, not the command line.
+    return EXIT_ERROR;
   }
   const redisRefusal = redisClientRefusal(args, runtime);
   if (redisRefusal !== undefined) {
     deps.error(redisRefusal);
-    return EXIT_USAGE;
+    // An unknown value or a missing Redis arm is the command line's own error
+    // (usage) on every runtime; a known value on Workers is the project refusing
+    // a Redis client its runtime cannot apply. The value is checked first, so a
+    // known value is what reaches the Workers message.
+    const known = REDIS_CLIENTS.some((client) => client === args.flags['redis-client']);
+    return runtime === 'cloudflare-workers' && known ? EXIT_ERROR : EXIT_USAGE;
   }
   // M131a X88-1: a standalone project's Redis client is inferred from what it
   // already uses — importing the generated nodeRedisClient helper means
@@ -2674,18 +4463,18 @@ async function addOne(
     deps.error(
       `--redis-client ${String(explicitClient)} disagrees with the project's ${inferredClient} client.`,
     );
-    return EXIT_USAGE;
+    // The project's own choice refuses the flag, not the command line.
+    return EXIT_ERROR;
   }
   const client: RedisClient =
     inferredClient ?? (explicitClient === 'node-redis' ? 'node-redis' : 'ioredis');
-  const pluginFor: Readonly<Record<string, string>> = {
-    'messaging-plugin': 'messaging',
-    'queue-plugin': 'queue',
-    'cache-plugin': 'cache',
-    'idempotency-plugin': 'idempotency',
-    'scheduler-plugin': 'scheduler',
-    'realtime-backplane-plugin': 'realtime-backplane',
-  };
+  // The project's database driver, from the same manifests. The Prisma
+  // mariadb adapter names no driver — its guidance says why.
+  const telemetryDriver =
+    bare === 'telemetry-plugin' && runtime === 'node'
+      ? await declaredDatabaseDriver(deps.fs, dir)
+      : undefined;
+  const prismaMariadb = bare === 'telemetry-plugin' && (await declaresPrismaMariadb(deps.fs, dir));
   const flagPlugins: Readonly<Record<string, readonly string[]>> = {
     broker: ['messaging'],
     queue: ['queue'],
@@ -2693,9 +4482,17 @@ async function addOne(
     lock: ['scheduler'],
     backplane: ['realtime-backplane'],
   };
-  for (const flag of ['broker', 'queue', 'store', 'lock', 'backplane'] as const) {
+  // Two values the transport registry does not carry, handled here before the
+  // loop reads them through `readArmFlag`: `--backplane messaging` selects the
+  // backplane transport that runs on the project's message broker, and
+  // `--broker custom` selects an application-owned broker instance. Neither is
+  // a BrokerSpec, so `templates/broker.ts`, `workspace/transport.ts` and
+  // `setu new` keep refusing them.
+  let messagingBackplane = false;
+  let customBroker = false;
+  for (const flag of ARM_FLAGS) {
     if (args.flags[flag] === undefined) continue;
-    const plugin = pluginFor[bare];
+    const plugin = ARM_PLUGINS[bare];
     const applicable = flagPlugins[flag];
     if (plugin === undefined || !applicable.includes(plugin)) {
       deps.error(`--${flag} applies only to setu add ${applicable.join(' or ')}.`);
@@ -2705,7 +4502,8 @@ async function addOne(
       deps.error(
         `--${flag} cannot apply inside a workspace member: members share the workspace broker (setu workspace broker changes it).`,
       );
-      return EXIT_USAGE;
+      // The member's layout refuses the flag, not the command line.
+      return EXIT_ERROR;
     }
     if (runtime === 'cloudflare-workers') {
       deps.error(
@@ -2713,7 +4511,38 @@ async function addOne(
           ? standaloneOverlayRefusal(flag, runtime, resolveHost(MINIMAL_HOST, runtime))!
           : `--${flag} cannot apply on Cloudflare Workers: the Workers build has no Redis wiring for ${plugin}. Scaffold for deno, node or bun to select one.`,
       );
-      return EXIT_USAGE;
+      // The project's runtime refuses the flag, not the command line.
+      return EXIT_ERROR;
+    }
+    if (flag === 'backplane' && args.flags[flag] === 'messaging') {
+      // The messaging backplane transports over the project's message broker,
+      // so the broker plugin must be installed — or added by this same batch,
+      // whose dry-run pass has written nothing yet. A starter-composed config
+      // registers MessagingPlugin on every project (the microservice tier's
+      // always-on set, which full-stack composes), so messaging is ready there
+      // without the package sitting in the manifest.
+      const installedNow = await detectPlugins(deps.fs, dir);
+      const starterMessaging =
+        initialConfig !== undefined &&
+        composingStarter(initialConfig)?.arms.has('messaging-plugin') === true;
+      if (
+        !installedNow.has('messaging-plugin') &&
+        !(batchPackages ?? []).includes('messaging-plugin') &&
+        !starterMessaging
+      ) {
+        deps.error(
+          '--backplane messaging needs a message broker: run setu add messaging first, or add both in one call (setu add messaging realtime-backplane --backplane messaging).',
+        );
+        return EXIT_ERROR;
+      }
+      messagingBackplane = true;
+      continue;
+    }
+    if (flag === 'broker' && args.flags[flag] === 'custom') {
+      // A custom broker is the application's own ICustomMessageBroker instance:
+      // the registration is printed, never inserted.
+      customBroker = true;
+      continue;
     }
     const arm = readArmFlag(args, flag, plugin, client);
     if (!arm.ok) {
@@ -2754,6 +4583,7 @@ async function addOne(
         found.root,
         { kind: 'rpc', member: found.member.name, rpc: 'grpc' },
         { dryRun: args.flags['dry-run'] === true, force: false, reconcile: true },
+        reportWorkspaceWarnings,
       );
     }
   }
@@ -2765,14 +4595,74 @@ async function addOne(
       ? await workspaceAddArgs(deps, searchDirs, bare, runtime, starter, selectedArm)
       : transportAddArgs(selected, bare, runtime, starter, undefined, selectedArm);
   const transportArgs = transport?.args;
+  const bigtableTelemetry =
+    bare === 'database-plugin' &&
+    backendArm === 'bigtable' &&
+    runtime !== 'deno' &&
+    (await detectPlugins(deps.fs, dir)).has('telemetry-plugin');
   const peerPackages = [
     ...peerPackagesFor(bare, runtime),
     ...(backend?.arms[backendArm] ?? []).map((name) => ({ name, range: CLIENT_RANGES[name]! })),
-    ...telemetryPackagesFor(bare, runtime, inferredClient),
+    ...telemetryPackagesFor(bare, runtime, inferredClient, telemetryDriver),
+    ...(bigtableTelemetry
+      ? Object.entries(TELEMETRY_PEERS).map(([name, range]) => ({ name, range }))
+      : []),
     ...(transport?.clients ?? []).map((name) => ({ name, range: CLIENT_RANGES[name]! })),
   ];
   const addedPeers: string[] = [];
   const movedPeers: { readonly name: string; readonly path: string }[] = [];
+
+  // A project already running the OTHER schema tool keeps it: two schema CLIs
+  // over one database each own a migration history and pin a different CLI, so
+  // a second one is refused before any edit is planned or logged, naming every
+  // trace of the first. Workers plans no database config — its database add is
+  // the D1 guidance — so the scan runs only where a schema tool can be kept.
+  if (bare === 'database-plugin' && runtime !== 'cloudflare-workers') {
+    const refusal = await otherSchemaToolRefusal(deps.fs, dir, backendArm);
+    if (refusal !== undefined) {
+      deps.error(refusal);
+      return EXIT_ERROR;
+    }
+  }
+  // A kept drizzle.config.ts names the dialect the project actually runs: the
+  // schema tool's driver, so the pg type pin and the Compose service below
+  // follow it, not the flag this run happens to carry. Workers refuses every
+  // database --type but memory above, so a kept config is only read for a
+  // socket target.
+  const keptDialect =
+    bare === 'database-plugin' && backendArm === 'drizzle'
+      ? await existingDrizzleDialect(deps.fs, dir)
+      : undefined;
+  // A kept config whose dialect cannot be read gives the run nothing to plan
+  // around: with no --dialect it would guess, and write a driver, a pin, a
+  // DATABASE_URL and a Compose service a re-run cannot take back. Refuse
+  // before any edit instead, and name the flag that decides.
+  if (
+    bare === 'database-plugin' &&
+    backendArm === 'drizzle' &&
+    keptDialect === undefined &&
+    typeof dialectFlag !== 'string' &&
+    (await readExistingText(deps.fs, joinPath(dir, 'drizzle.config.ts'))) !== undefined
+  ) {
+    deps.error(
+      'drizzle.config.ts already exists, and the CLI cannot read its dialect: pass --dialect postgresql or --dialect sqlite to match it.',
+    );
+    // The project's own config refuses the run, not the command line.
+    return EXIT_ERROR;
+  }
+  // A kept dialect the CLI does not scaffold has no driver, URL or Compose
+  // service to plan, whatever the flag says: refuse it the same way.
+  if (keptDialect !== undefined && !Object.hasOwn(DRIZZLE_DIALECTS, keptDialect)) {
+    deps.error(
+      `drizzle.config.ts runs dialect '${escapeName(keptDialect)}', which the CLI does not scaffold (${Object.keys(DRIZZLE_DIALECTS).join(' or ')} only), so nothing was added: install @setu-ts/database-plugin and register DatabasePlugin with that dialect's Drizzle instance by hand` +
+        (keptDialect === 'mysql'
+          ? ` (${siteUrl('packages/database-plugin/#drizzle-on-mysql')}).`
+          : '.'),
+    );
+    return EXIT_ERROR;
+  }
+  const schemaDialect =
+    keptDialect ?? (typeof dialectFlag === 'string' ? dialectFlag : 'postgresql');
 
   for (const target of targets) {
     if (runtime === 'deno' && target.file === 'package.json') continue;
@@ -2828,7 +4718,9 @@ async function addOne(
       }
     }
     if (bare === 'database-plugin' && (target.file === 'package.json') === (runtime !== 'deno')) {
-      updated = withDatabaseScripts(updated ?? source, backendArm, runtime, deps.log) ?? updated;
+      updated =
+        withDatabaseScripts(updated ?? source, backendArm, schemaDialect, runtime, deps.log) ??
+        updated;
     }
     if (updated === undefined) continue;
     edits.push({ path, contents: updated });
@@ -2837,95 +4729,35 @@ async function addOne(
   let writeRoot = dir;
   if (found && peerPackages.length > 0 && searchDirs.length > 1) {
     const root = searchDirs[searchDirs.length - 1]!;
-    const workspace = await readWorkspaceManifest(deps.fs, root);
-    if (workspace.ok && workspaceProfile(workspace.manifest.runtime).manifestKind === 'npm') {
-      const path = joinPath(root, 'package.json');
-      try {
-        // A leading BOM is valid to npm and Bun alike; JSON.parse refuses it.
-        const source = (await readExistingText(deps.fs, path))?.replace(/^\uFEFF/, '');
-        if (source !== undefined) {
-          // npm refuses (EOVERRIDE) a direct dependency whose spec differs from
-          // a root override of the same package, and an override alone installs
-          // nothing. So a peer the root overrides is recorded at the override's
-          // own spec; a `$name` reference is not a spec a dependency can carry,
-          // so that peer is left to the override and the reason printed.
-          const overridden = rootOverrides(source);
-          const parsedRoot = JSON.parse(source) as Record<string, unknown>;
-          const devRoot = parsedRoot['devDependencies'];
-          // An existing pin in any section wins over the override logic: a
-          // production one is kept, a development one is moved as it stands, and
-          // an optional peer's spec is added to `dependencies` beside it.
-          const declared = new Set([
-            ...declaredNames(parsedRoot),
-            ...(devRoot !== null && typeof devRoot === 'object' && !Array.isArray(devRoot)
-              ? Object.keys(devRoot)
-              : []),
-            ...optionalPeerPins(parsedRoot).keys(),
-          ]);
-          const pinned = await workspacePins(
-            deps.fs,
-            root,
-            workspace.manifest.members,
-            new Set(peerPackages.map((peer) => peer.name)),
-          );
-          const rootPeers: { readonly name: string; readonly range: string }[] = [];
-          for (const peer of peerPackages) {
-            const override = overridden.get(peer.name);
-            if (declared.has(peer.name)) {
-              rootPeers.push(peer);
-            } else if (override?.selector === true) {
-              // Whether `name@<range>` applies depends on the version npm picks,
-              // which this command cannot evaluate: either spec can be refused.
-              deps.log(
-                `left ${peer.name} out of ${escapeName(path)}: its "overrides" pins it only for ` +
-                  `some versions; add it at the root yourself, at a spec that agrees with that override.`,
-              );
-            } else if (override?.spec.startsWith('$') === true) {
-              deps.log(
-                `left ${peer.name} out of ${escapeName(path)}: its "overrides" pins it by reference ` +
-                  `(${escapeName(override.spec)}); add the referenced dependency at the root yourself.`,
-              );
-            } else if (override !== undefined) {
-              rootPeers.push({ name: peer.name, range: override.spec });
-            } else {
-              // The root entry is what places a version inside the framework's
-              // peer range where the hoisted framework package resolves it; without
-              // one, placement is npm's choice, and V10-50's image (installed from a
-              // lockfile recording the peer nested under a member) crashed on it. A
-              // member pinned at another spec may then keep a second copy — measured
-              // with npm 11: root 5.11.1 beside a nested 5.4.1 — so it is named.
-              rootPeers.push(peer);
-              const differing = (pinned.get(peer.name) ?? []).filter(
-                (pin) => pin.spec !== peer.range,
-              );
-              if (differing.length > 0) {
-                deps.log(
-                  `note: ${differing
-                    .map(
-                      (pin) =>
-                        `${escapeName(pin.path)} pins ${peer.name} at ${escapeName(pin.spec)}`,
-                    )
-                    .join('; ')}; the root entry keeps the hoisted framework package on ` +
-                    `${escapeName(peer.range)}, and npm may install a second copy for that member — ` +
-                    `align the pins if they should share one.`,
-                );
-              }
-            }
-          }
-          const merged = withPeerDependencies(source, rootPeers, 'dependencies');
-          if (merged.added.length > 0 || merged.moved.length > 0) {
-            edits.push({ path, contents: merged.contents });
-            addedPeers.push(...merged.added);
-            movedPeers.push(...merged.moved.map((name) => ({ name, path })));
-            writeRoot = root;
-          }
-        }
-      } catch {
-        const peer = peerPackages[0]!;
-        await reportManifestRefusal(deps, path, 'dependencies', peer.name, peer.range);
-        return EXIT_ERROR;
+    try {
+      const planned = await planWorkspacePeers(deps.fs, root, peerPackages, deps.log);
+      if (planned !== undefined) {
+        edits.push({ path: planned.path, contents: planned.contents });
+        addedPeers.push(...planned.added);
+        movedPeers.push(...planned.moved.map((name) => ({ name, path: planned.path })));
+        writeRoot = root;
       }
+    } catch {
+      const peer = peerPackages[0]!;
+      await reportManifestRefusal(
+        deps,
+        joinPath(root, 'package.json'),
+        'dependencies',
+        peer.name,
+        peer.range,
+      );
+      return EXIT_ERROR;
     }
+  }
+
+  // Refused before anything is planned: a folder with no manifest is not a
+  // project, and the secret, env and wiring planning below would otherwise
+  // announce edits for a project that does not exist.
+  if (!found) {
+    deps.error(
+      `No deno.json or package.json in ${escapeName(dir)} — this is not a Setu-TS project.`,
+    );
+    return EXIT_ERROR;
   }
 
   // The ingress barrel is already part of a class-based scaffold from project
@@ -2935,74 +4767,568 @@ async function addOne(
   // config can have arbitrary composition and is not ours to rewrite.
   const installedAfter = new Set(await detectPlugins(deps.fs, dir));
   installedAfter.add(bare);
-  const artifactSeam = addSeam(bare, installedAfter);
+  // The configuration is read once, before both the signing-secret planning and
+  // the wiring below: a read that fails for any reason but absence is not
+  // mistaken for a project without a configuration. The transactional decision
+  // reads it too: a configured call already carrying `transactional` is the
+  // developer's own and is left alone.
+  let configText: string | undefined;
+  let configUnreadable = false;
+  try {
+    configText = new TextDecoder().decode(await deps.fs.readFile(configPath));
+  } catch (cause) {
+    configUnreadable = !isMissingPath(cause);
+  }
+  // The config is read again here, and the wiring below is planned and written
+  // from this snapshot, so the cap applies to it too: a file enlarged since the
+  // first read is refused rather than read past the bound.
+  if (configOverCap(configText, configPath, deps)) return EXIT_ERROR;
+  // The option facts this run's `--signed-values` and `--remember` decisions
+  // read, parsed once from the configuration as it was read, before any edit.
+  // Only a registration written directly — the starter's arm, a `plugins` list
+  // element or an `app.register` argument — is read; anything else is
+  // `unconfirmed`, and the configuration is left as it is; the could-not-confirm
+  // line is printed unless an earlier refusal (an unusable signing secret) ends
+  // the guidance first. The refusal below and every guidance line reuses these facts.
+  const signedValuesRequested = bare === 'auth-plugin' && args.flags['signed-values'] === true;
+  // Read for every auth and session run, flags or not: the wiring note below
+  // asks the same facts whether the registration is a direct call.
+  const optionFacts =
+    (bare === 'auth-plugin' || bare === 'session-plugin') && configText !== undefined
+      ? await parseConfigAst(configText)
+      : undefined;
+  // Where the config AST found an auth or session registration: a direct call
+  // or one it cannot read means the wiring note never names the starter's arm.
+  const optionRegistration: FactSource | undefined =
+    bare === 'session-plugin'
+      ? optionFacts?.sessionOptions.source
+      : bare === 'auth-plugin'
+        ? optionFacts?.authSignedValuesSource
+        : undefined;
+  // Whether the parser saw an AuthPlugin or SessionPlugin factory call, renamed
+  // imports included, or stopped before it could tell: a call may exist then.
+  const optionCallWritten =
+    optionFacts !== undefined &&
+    (optionFacts.undecidable !== undefined ||
+      optionFacts.factoryCalls.some((call) => call.pkg === bare));
+  const sessionOptions: SessionOptionsFact | undefined =
+    rememberSeconds !== undefined ? optionFacts?.sessionOptions : undefined;
+  // A registration the config AST cannot confirm is never written to: a helper
+  // or a binding may register the plugin already, and a second registration
+  // fails at boot with a duplicate plugin name.
+  const registrationUnconfirmed =
+    (signedValuesRequested && optionFacts?.authSignedValuesSource === 'unconfirmed') ||
+    (rememberSeconds !== undefined && sessionOptions?.source === 'unconfirmed');
+  // A remember-me lifetime shorter than the session's own `maxAge`
+  // is refused by SessionPlugin at construction, so the command refuses it here
+  // — before any write — naming both numbers. The project's own configuration
+  // decides the floor, not the flag's default. A `maxAge` the CLI cannot read is
+  // not a floor it can prove: the run is not refused, it records that the
+  // relationship is unconfirmed and names that once the configuration is written.
+  let maxAgeUnconfirmed = false;
+  if (rememberSeconds !== undefined) {
+    const reading = sessionOptions?.maxAge;
+    if (reading?.kind === 'unknown' || reading?.kind === 'present') {
+      maxAgeUnconfirmed = true;
+    } else {
+      const floor = reading?.kind === 'seconds' ? reading.seconds : SESSION_DEFAULT_MAX_AGE_SECONDS;
+      if (rememberSeconds < floor) {
+        deps.error(
+          `--remember ${rememberSeconds} is shorter than the session maxAge ${floor}: ` +
+            'SessionPlugin refuses rememberMaxAge below maxAge (both in seconds). ' +
+            `Pass --remember of at least ${floor}, or lower maxAge.`,
+        );
+        return EXIT_ERROR;
+      }
+    }
+  }
+  // Beside agent-runs, AgentRunsPlugin refuses to start unless the idempotency
+  // store is transactional, and the transactional store lives in
+  // database-plugin. Its package being absent is refused before any file is
+  // written. A batch that adds database-plugin before idempotency-plugin writes
+  // it first, so the dry-run pass — which has written nothing — reads the
+  // batch's order; database listed after idempotency is refused too.
+  const agentRuns = installedAfter.has('agent-runs-plugin');
+  const databaseInBatch = batchPackages?.indexOf('database-plugin') ?? -1;
+  const idempotencyInBatch = batchPackages?.indexOf('idempotency-plugin') ?? -1;
+  const databaseReady =
+    installedAfter.has('database-plugin') ||
+    (databaseInBatch >= 0 && databaseInBatch < idempotencyInBatch);
+  if (
+    bare === 'idempotency-plugin' &&
+    runtime !== 'cloudflare-workers' &&
+    agentRuns &&
+    !databaseReady
+  ) {
+    deps.error(
+      databaseInBatch >= 0
+        ? 'Cannot add idempotency beside agent-runs before database: list database first (setu add database idempotency).'
+        : 'Cannot add idempotency beside agent-runs: AgentRunsPlugin needs the transactional store, which database-plugin provides. Run setu add database first.',
+    );
+    return EXIT_ERROR;
+  }
+  const transactionalIdempotency =
+    bare === 'idempotency-plugin' && runtime !== 'cloudflare-workers' && agentRuns && databaseReady;
+  // A configured call that already carries a `transactional` value meets the
+  // boot requirement on its own: the developer's transactional configuration
+  // is left alone, and no note asks to set it (the offline test override is
+  // still printed with the option, since it replaces that call). A key holding `false`,
+  // `undefined` or `null` does not meet it.
+  const transactionalState: TransactionalState =
+    transactionalIdempotency && configText !== undefined
+      ? idempotencyTransactionalState(configText)
+      : { kind: 'absent' };
+  const transactionalSatisfied = transactionalState.kind === 'set';
+  const transactionalWrite = transactionalIdempotency && !transactionalSatisfied;
+  const extraConfigImports = transactionalWrite ? TRANSACTIONAL_STORE_IMPORT : undefined;
+  const artifactSeam = addSeam(
+    bare,
+    installedAfter,
+    await scannedSeamArtifacts(deps.fs, dir, bare, installedAfter),
+  );
   const seam =
     transportArgs === undefined
       ? artifactSeam
       : {
-          args:
+          // Beside agent-runs the transactional option rides along with
+          // whatever options the transport selected: one call, both keys.
+          args: withTransactionalStoreOption(
             artifactSeam === undefined
               ? transportArgs
               : `{ ${objectBody(artifactSeam.args)}, ${objectBody(transportArgs)} }`,
+            transactionalWrite,
+          ),
           imports: artifactSeam?.imports ?? [],
           files: artifactSeam?.files ?? [],
         };
-  // Taken before the config is considered: a manifest edit means a real install.
+  // Taken before the wiring below pushes any edit: a manifest edit means a
+  // real install.
   const installing = edits.length > 0;
 
+  // The signing secret is planned before the wiring: AuthPlugin is written only
+  // when this run leaves the dotenv file holding a usable value — one it
+  // generated, or one the file already held. The ignore-file handling and the
+  // workspace record follow the planning below, with the other env planning.
+  let secretUsable = false;
+  // `--signed-values` plans SIGNING_SECRET beside the package's own
+  // signing secret, through the same planner and the same generator. The written
+  // call carries `signedValues: {}` only when both secrets are usable and differ;
+  // `signedValuesProblem` says why it does not, in the run's own words.
+  let signedValuesUsable = false;
+  let signedValuesProblem: string | undefined;
+  // Whether the dotenv file holds SIGNING_SECRET once this run planned it: the
+  // workspace record names it independently of JWT_SECRET.
+  let signingInFile = false;
+  if (bare === 'session-plugin' || bare === 'auth-plugin') {
+    // A member whose manifest above cannot be read is not a standalone project.
+    // Planning the secret there would write it into a custom dotenv file, record
+    // nothing, and leave the root `.dockerignore` without the path — so an image
+    // would copy the key. Refuse before anything is planned or written.
+    const manifestRefusal = await workspaceManifestRefusal(deps.fs, dir);
+    if (manifestRefusal !== undefined) {
+      deps.error(manifestRefusal);
+      return EXIT_ERROR;
+    }
+    const variableName = bare === 'auth-plugin' ? 'JWT_SECRET' : 'SESSION_SECRET';
+    const refuses = bare === 'auth-plugin' ? 'AuthPlugin' : 'SessionPlugin';
+    const variable: EnvVariable = {
+      name: variableName,
+      description: 'Use a random signing secret of at least 32 characters.',
+      generated: 'secret',
+    };
+    const declaration = configText === undefined ? undefined : envFileDeclaration(configText);
+    const envEdits: GeneratedFile[] = [];
+    // The JWT secret this run generated, when it generated one: a generated
+    // SIGNING_SECRET is drawn until it differs from it, because AuthPlugin
+    // refuses a signing secret equal to the JWT secret.
+    let generatedJwt: string | undefined;
+    const env = await planAddEnvVariable(deps, dir, runtime, configText, envEdits, variable, () => {
+      const value = (deps.secret ?? generateSecret)();
+      generatedJwt = value;
+      return value;
+    });
+    if (!env.ok) return EXIT_ERROR;
+    const { envFile } = env;
+    if (envFile !== undefined) {
+      const existing = await readProjectText(deps, joinPath(dir, envFile), envFile);
+      if (existing === null) return EXIT_ERROR;
+      // The registration is written only for a value the app can load: one this
+      // run generated, or one the file already holds at the 32-byte floor the
+      // signing plugins refuse below. A commented-out, inline-emptied or short
+      // value is not that value, and the call is printed instead. So is one whose
+      // length the CLI cannot know: a `$`, a repeated assignment, or a file the
+      // runtimes would not read alike.
+      const secret = dotenvSecret(existing ?? '', variableName, runtime);
+      const secretBytes =
+        secret.kind === 'value' ? new TextEncoder().encode(secret.value).length : 0;
+      secretUsable = env.added || secretBytes >= 32;
+      if (!secretUsable)
+        deps.log(secretAdvice(secret, variableName, envFile, refuses, secretBytes));
+      if (signedValuesRequested) {
+        const signingName = 'SIGNING_SECRET';
+        // The JWT secret's effective value: the one this run generated and wrote,
+        // else the one the file already holds when its length could be measured.
+        const jwtValue = env.added
+          ? generatedJwt
+          : secret.kind === 'value'
+            ? secret.value
+            : undefined;
+        let signingValue: string | undefined = '';
+        if (assignedEnvValue(existing ?? '', signingName) === undefined) {
+          signingValue = undefined;
+          for (let draw = 0; draw < SIGNING_SECRET_DRAWS && signingValue === undefined; draw++) {
+            const value = (deps.secret ?? generateSecret)();
+            if (value !== jwtValue) signingValue = value;
+          }
+        }
+        if (signingValue === undefined) {
+          // A generator that answers the same value every time cannot produce a
+          // distinct secret; nothing is written and the reason is said.
+          signedValuesProblem =
+            `SIGNING_SECRET could not be generated different from ${variableName}: ` +
+            `${refuses} refuses a signing secret equal to the JWT secret. Set it by hand in ${escapeName(envFile)}.`;
+        } else {
+          // Planned into the SAME edit list as the JWT row: both rows land in one
+          // file, and a second list for the same path would write over the first.
+          const signing = await planAddEnvVariable(
+            deps,
+            dir,
+            runtime,
+            configText,
+            envEdits,
+            {
+              name: signingName,
+              description:
+                'Use a random signing secret of at least 32 characters, different from JWT_SECRET.',
+              generated: 'secret',
+            },
+            signingValue,
+          );
+          if (!signing.ok) return EXIT_ERROR;
+          signingInFile =
+            signing.added || assignedEnvValue(existing ?? '', signingName) !== undefined;
+          // Measured the same way as the JWT secret: the text this run leaves
+          // behind when it wrote the row, else what the file already held.
+          const text = signing.added
+            ? (envEdits.find((edit) => edit.path === joinPath(dir, envFile))?.contents ??
+              existing ??
+              '')
+            : (existing ?? '');
+          const signingSecret = dotenvSecret(text, signingName, runtime);
+          const signingEffective =
+            signingSecret.kind === 'value'
+              ? signingSecret.value
+              : signing.added
+                ? signingValue
+                : undefined;
+          // AuthPlugin splits the value on commas into a rotation list and
+          // refuses the whole registration on one bad entry, so every entry is
+          // measured; the line names the entry's position, never its value.
+          const entries =
+            signingEffective === undefined
+              ? []
+              : signingEffective
+                  .split(',')
+                  .map((part) => part.trim())
+                  .filter((part) => part !== '');
+          const bytesOf = (value: string): number => new TextEncoder().encode(value).length;
+          const shortEntry = entries.findIndex((entry) => bytesOf(entry) < 32);
+          const equalEntry =
+            jwtValue === undefined ? -1 : entries.findIndex((entry) => entry === jwtValue);
+          const signingBytes = signingSecret.kind === 'value' ? bytesOf(signingSecret.value) : 0;
+          const signingUsable = signing.added || signingBytes >= 32;
+          if (shortEntry !== -1 || equalEntry !== -1)
+            signedValuesProblem =
+              shortEntry !== -1
+                ? `SIGNING_SECRET entry ${shortEntry} in ${escapeName(envFile)} is shorter than 32 bytes: every entry of the rotation must be at least 32 bytes, so signedValues was not added. Change it, then run this again.`
+                : `SIGNING_SECRET entry ${equalEntry} in ${escapeName(envFile)} equals ${variableName}: a signing secret must differ from it, so signedValues was not added. Change one of them, then run this again.`;
+          else if (!signingUsable) {
+            deps.log(secretAdvice(signingSecret, signingName, envFile, refuses, signingBytes));
+            signedValuesProblem = `SIGNING_SECRET in ${escapeName(envFile)} does not hold a secret ${refuses} can load, so signedValues was not added.`;
+          } else if (!secretUsable)
+            signedValuesProblem = `${variableName} in ${escapeName(envFile)} does not hold a secret ${refuses} can load, so signedValues was not added.`;
+          else signedValuesUsable = true;
+        }
+      }
+      // The dotenv file is where the signing secret lives, so it gets every
+      // safeguard the shared planner owes one: the .gitignore entry with its
+      // line and the untrack hint, and the .dockerignore row keeping an image
+      // from copying it.
+      const guards = await planSecretEnvFileGuards(
+        deps,
+        dir,
+        edits,
+        envFile,
+        variableName,
+        existing !== undefined,
+      );
+      if (!guards.ok) return EXIT_ERROR;
+      // A dry run writes nothing, so it must never claim it added an entry; the
+      // planned "would create"/"would update" lines below carry the plan.
+      if (args.flags['dry-run'] !== true) for (const notice of guards.notices) deps.log(notice);
+      edits.push(...envEdits);
+    } else {
+      deps.log(secretEnvironmentLine(declaration, variableName));
+      if (signedValuesRequested) {
+        deps.log(secretEnvironmentLine(declaration, 'SIGNING_SECRET'));
+        signedValuesProblem =
+          "This project's config declares no dotenv file, so signedValues was not added.";
+      }
+    }
+    if (signedValuesProblem !== undefined) deps.log(signedValuesProblem);
+    const workspace = await workspaceMemberOf(deps.fs, dir);
+    if (workspace !== undefined) {
+      reportWorkspaceWarnings(workspace.warnings);
+      const { root, manifest, member } = workspace;
+      const secrets = member.generatedSecrets ?? [];
+      // A custom dotenv name the generated `.env`/`.env.*` rules miss is
+      // recorded on the member, so the managed root .dockerignore lists it and
+      // keeps listing it across regenerations.
+      const memberEnvFile =
+        envFile !== undefined && !isCoveredDotenvName(envFile.split('/').at(-1) ?? '')
+          ? envFile
+          : undefined;
+      // Every name this run put into the dotenv file is recorded, independently
+      // of the others: `--signed-values` adds SIGNING_SECRET beside
+      // JWT_SECRET, and a member that already carries one must still gain the
+      // other rather than skip the record because one name is present.
+      const recorded = [variableName, ...(signingInFile ? ['SIGNING_SECRET'] : [])];
+      const missing = recorded.filter((name) => !secrets.includes(name));
+      const next: WorkspaceManifest = {
+        ...manifest,
+        members: manifest.members.map((entry) =>
+          entry.name === member.name
+            ? { ...entry, generatedSecrets: [...new Set([...secrets, ...recorded])] }
+            : entry,
+        ),
+      };
+      // Refused before anything is written, for the reason `generate app`
+      // refuses: the reader would refuse this manifest on its next read.
+      const collision = findSecretCollision(next.members);
+      if (collision !== undefined) {
+        deps.error(`${variableName} cannot be added here. ${manifestProblemDetail(collision)}`);
+        return EXIT_ERROR;
+      }
+      writeRoot = root;
+      if (missing.length > 0) {
+        try {
+          const operator = await operatorSecretFiles(
+            deps.fs,
+            root,
+            member.name,
+            missing,
+            deps.secret,
+          );
+          if (operator.files.length > 0) {
+            edits.push(...operator.files);
+            deps.log(
+              `Operator secrets for ${member.name}: ${operator.appended.join(', ')} (k8s/secrets/${member.name}/.env).`,
+            );
+          }
+        } catch (cause) {
+          deps.error(
+            `Cannot prepare operator secrets: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
+          );
+          return EXIT_ERROR;
+        }
+      }
+      // One planner records the custom dotenv path and regenerates the root
+      // Compose and `.dockerignore` files, as `setu credentials init` does; it is
+      // handed the manifest this run already extended, so its manifest edit
+      // carries both the generated secrets and the path in a single write.
+      const envPlan = await planMemberEnvFileRecord(deps, workspace, memberEnvFile, next);
+      if (!envPlan.ok) return EXIT_ERROR;
+      if (missing.length > 0 || envPlan.recorded)
+        edits.push(
+          envPlan.manifestEdit ?? {
+            path: joinPath(root, WORKSPACE_MANIFEST),
+            contents: renderWorkspaceManifest(envPlan.manifest),
+          },
+        );
+      edits.push(...envPlan.files);
+      const broker = brokerSpec(next.broker, next.redisClient);
+      const profile = workspaceProfile(next.runtime);
+      const path = joinPath(root, 'README.md');
+      const readme = await readProjectText(deps, path, 'README.md');
+      if (readme === null) return EXIT_ERROR;
+      const section = renderTransportSection(
+        broker,
+        profile,
+        next.brokerUrl,
+        workspaceSecretVariables(next.members),
+      );
+      const result = replaceTransportSection(readme, section);
+      if ('notice' in result) {
+        deps.log(result.notice);
+      } else if (result.contents !== readme) edits.push({ path, contents: result.contents });
+    }
+  }
+  // The account directory is the application's user table, so the
+  // recipe is printed and the `accounts` option is never generated.
+  if (bare === 'auth-plugin') printAccountFlowsRecipe(deps.log);
+
+  // The complete registration this run can write for a backend it can build
+  // whole: the call inserted into a non-starter config, the option value a
+  // full-stack starter arm carries. On Workers the isolate has no threads, no
+  // Redis and no socket, so most registrations stay printed; only
+  // {@linkcode workersWritesRegistration} writes the whole call. AuthPlugin
+  // waits for a JWT_SECRET the planning above left usable in a dotenv file, on
+  // every runtime.
+  const writtenCall =
+    (runtime === 'cloudflare-workers' && !workersWritesRegistration(bare, secretUsable)) ||
+    (bare === 'auth-plugin' && !secretUsable)
+      ? undefined
+      : messagingBackplane
+        ? MESSAGING_BACKPLANE_CALL
+        : transactionalWrite
+          ? seam === undefined
+            ? TRANSACTIONAL_IDEMPOTENCY_CALL
+            : `IdempotencyPlugin(${seam.args})`
+          : // `signedValues: {}` joins the call only when the dotenv
+            // file holds both secrets usable and different; otherwise the call is
+            // exactly the one this command has always written. `--remember` gives
+            // SessionPlugin the lifetime it would otherwise not carry.
+            bare === 'auth-plugin' && signedValuesUsable
+            ? 'AuthPlugin({ jwt: {}, rbac: { roles: {} }, signedValues: {} })'
+            : bare === 'session-plugin' && rememberSeconds !== undefined
+              ? `SessionPlugin({ rememberMaxAge: ${rememberSeconds} })`
+              : backendCallRegistration(bare, backendArm, runtime);
+  const writtenArgs = writtenCall === undefined ? undefined : callArgumentText(writtenCall);
+  // The option `signedValues: {}` merges into an existing
+  // AuthPlugin call's object literal through the same merge a transport option
+  // uses (M143e), so a configured call keeps the developer's own keys. A re-run
+  // finds the key already there with the same value and the merge writes nothing.
+  const signedValuesSeam: AddSeam | undefined =
+    bare === 'auth-plugin' && signedValuesUsable
+      ? { args: '{ signedValues: {} }', imports: [], files: [] }
+      : undefined;
+  // The starter arm value (§3.1, §3.21): only the providers whose arm exists
+  // and whose registration is not bare.
+  const armLiteral = writtenArgs !== undefined && ARM_WRITABLE.has(bare) ? writtenArgs : undefined;
+  // The one reader of the Workers messaging arm: whether the config's
+  // CloudflarePlugin call already carries a `messaging` key, decided by the
+  // config AST's fact and never by a separate text scan.
+  const cloudflareMessaging =
+    runtime === 'cloudflare-workers' && bare === 'messaging-plugin' && configText !== undefined
+      ? (await parseConfigAst(configText)).cloudflareMessaging
+      : false;
+
   let configSource: string | undefined;
-  // The configuration as read, kept apart from `configSource`: a wiring step that
-  // throws below leaves the text known, and a read that fails for any reason but
-  // absence is not mistaken for a project without a configuration.
-  let configText: string | undefined;
-  let configUnreadable = false;
   let configRetargeted = false;
   // Set when the run gave the CLI's own bare provider call the chosen options.
   let rewroteBareCall: string | undefined;
+  // Set when `signedValues: {}` merged into a configured AuthPlugin call rather
+  // than a whole new registration being written.
+  let signedValuesMerged = false;
   try {
-    const config = new TextDecoder().decode(await deps.fs.readFile(configPath));
-    configText = config;
-    // An import map that points a framework name elsewhere makes the configuration's
-    // imports mean something its text does not say: no automatic wiring then.
-    configRetargeted = await frameworkImportsRetargeted(deps.fs, dir);
-    const wired =
-      configRetargeted || (bare === 'mail-plugin' && backendArm !== 'log')
-        ? undefined
-        : composingStarter(config)?.arms.has(bare) === true
-          ? withStarterWiring(config, bare, artifactSeam, transportArgs)
-          : bare === 'cloudflare-plugin'
-            ? withCloudflareWiring(config)
-            : starter
-              ? transportArgs === undefined
-                ? withFactoryRegistration(config, bare)
-                : undefined
-              : (withPluginWiring(
-                  config,
-                  bare,
-                  seam,
-                  transportArgs === undefined ? undefined : seam?.args,
-                ) ??
-                (transportArgs === undefined
-                  ? undefined
-                  : (rewroteBareCall = withBareCallSeam(config, bare, seam!))));
-    // A member's options come from its transport module, which imports the
-    // node-redis helper itself; the config only needs the module's export.
-    const viaModule =
-      wired === undefined || transport?.module === undefined
-        ? wired
-        : withTransportModuleImport(wired, transport.module.symbol);
-    const imported =
-      viaModule !== undefined &&
-      transport?.module === undefined &&
-      transport?.clients.includes('redis')
-        ? withNodeRedisImport(config, viaModule)
-        : viaModule;
-    if (imported !== undefined) edits.push({ path: configPath, contents: imported });
-    configSource = imported ?? config;
-  } catch (cause) {
-    // `setu add` remains useful for non-scaffolded projects. A missing config
-    // simply has no generated ingress composition to activate.
-    configUnreadable = configText === undefined && !isMissingPath(cause);
+    if (configText !== undefined) {
+      const config = configText;
+      // An import map that points a framework name elsewhere makes the
+      // configuration's imports mean something its text does not say: no
+      // automatic wiring then.
+      configRetargeted = await frameworkImportsRetargeted(deps.fs, dir);
+      // A starter owns its auth arm, so the option rides the arm's literal
+      // instead; every other configuration merges it into the call it has.
+      // A starter owns its auth arm and a retargeted import map or an
+      // unconfirmed registration withholds every edit, so the merge is only
+      // attempted where this command may write the configuration at all.
+      const signedValuesEdit =
+        signedValuesSeam === undefined ||
+        configRetargeted ||
+        registrationUnconfirmed ||
+        composingStarter(config) !== undefined
+          ? undefined
+          : withCallImportsBefore(config, bare, signedValuesSeam, undefined, 'AuthPlugin');
+      const wired =
+        configRetargeted ||
+        // An unconfirmed registration is not written to: the plugin may already
+        // be registered somewhere the CLI cannot follow, and a second
+        // registration fails at boot with a duplicate plugin name.
+        registrationUnconfirmed ||
+        // A custom broker is the application's own broker instance: the command
+        // installs the package and prints the registration, never inserts one.
+        (bare === 'messaging-plugin' && customBroker) ||
+        // On Workers the isolate has no threads, no Redis and no long-lived
+        // process: idempotency and messaging are served by the platform's own
+        // Durable Objects and Queues, so this command installs the package and
+        // prints what to register instead of inserting a call that cannot run.
+        (runtime === 'cloudflare-workers' &&
+          (bare === 'idempotency-plugin' || bare === 'messaging-plugin')) ||
+        // A mail provider whose call the CLI cannot build (sendgrid: an empty
+        // API key stops the app at startup) keeps today's printed registration —
+        // and never a bare MailPlugin() beside it. The log arm still writes the
+        // bare call, as it always has.
+        (bare === 'mail-plugin' && backendArm !== 'log' && writtenArgs === undefined)
+          ? undefined
+          : composingStarter(config)?.arms.has(bare) === true
+            ? withStarterWiring(config, bare, artifactSeam, transportArgs, armLiteral)
+            : bare === 'cloudflare-plugin'
+              ? withCloudflareWiring(config)
+              : starter
+                ? transportArgs === undefined
+                  ? withFactoryRegistration(config, bare, writtenArgs, extraConfigImports)
+                  : undefined
+                : (signedValuesEdit ??
+                  withPluginWiring(
+                    config,
+                    bare,
+                    seam,
+                    transportArgs === undefined ? writtenArgs : seam?.args,
+                    extraConfigImports,
+                  ) ??
+                  (transportArgs === undefined
+                    ? // §3.1: the bare MailPlugin() an earlier add wrote is upgraded to
+                      // the chosen provider; any other existing call, bare or not, is
+                      // reported under §3.20 instead. Beside agent-runs the
+                      // transactional option merges into the configured call's
+                      // literal; a spread or a computed key refuses, and the note
+                      // below reports the option by hand.
+                      writtenArgs === undefined
+                      ? undefined
+                      : (rewroteBareCall =
+                          withUpgradedCall(config, bare, writtenArgs, extraConfigImports) ??
+                          (transactionalWrite
+                            ? withCallImportsBefore(
+                                config,
+                                bare,
+                                { args: writtenArgs, imports: [], files: [] },
+                                extraConfigImports,
+                              )
+                            : undefined))
+                    : // §3.3: a transport merges into the existing call's object
+                      // literal; the printed guidance is the fallback. The imports
+                      // the merged text reads go in FIRST: a call rewritten to
+                      // reference them would make a later import merge see an
+                      // unimported reference and refuse.
+                      (rewroteBareCall = withCallImportsBefore(
+                        config,
+                        bare,
+                        seam!,
+                        extraConfigImports,
+                      ))));
+      // A member's options come from its transport module, which imports the
+      // node-redis helper itself; the config only needs the module's export.
+      const viaModule =
+        wired === undefined || transport?.module === undefined
+          ? wired
+          : withTransportModuleImport(wired, transport.module.symbol);
+      const imported =
+        viaModule !== undefined &&
+        transport?.module === undefined &&
+        transport?.clients.includes('redis')
+          ? withNodeRedisImport(config, viaModule)
+          : viaModule;
+      // Set only where the merged edit is the one kept: a branch of the chain
+      // above that refuses the edit writes nothing, and must not be reported as
+      // a merge.
+      if (signedValuesEdit !== undefined && imported === signedValuesEdit)
+        signedValuesMerged = true;
+      if (imported !== undefined) edits.push({ path: configPath, contents: imported });
+      configSource = imported ?? config;
+    }
+  } catch {
+    // `setu add` remains useful for non-scaffolded projects: a wiring step that
+    // throws leaves the text known, and the printed guidance takes over.
   }
 
   // The member's transport module, regenerated for the packages it now has, so the
@@ -3020,6 +5346,39 @@ async function addOne(
   // still wires it, and that import must resolve. A re-add that edits nothing
   // writes nothing.
   const configWired = edits.some((edit) => edit.path === configPath);
+  // Whether the option reached the configuration this run wrote: the merge into
+  // the developer's call, the whole call this run inserted, or a starter arm this
+  // run wrote carrying it. Read off the text this run produced or left, never by
+  // re-parsing the developer's configuration.
+  const signedValuesLanded =
+    signedValuesMerged ||
+    (configWired && configSource !== undefined && configSource.includes('signedValues: {}'));
+  // The fact is read from the text this run produced or left, after the edits.
+  // It is parsed only when a refusal is still possible.
+  const signedValuesAst =
+    signedValuesRequested &&
+    signedValuesUsable &&
+    !signedValuesLanded &&
+    !configRetargeted &&
+    configSource !== undefined
+      ? await parseConfigAst(configSource)
+      : undefined;
+  const signedValuesFact: AuthSignedValuesState = signedValuesAst?.authSignedValues ?? 'absent';
+  const signedValuesSource: FactSource = signedValuesAst?.authSignedValuesSource ?? 'none';
+  // A merge the CLI could not make leaves SIGNING_SECRET written and the option
+  // nowhere: one line names why and the call to set, as the kept-argument paths
+  // do. A retargeted import map withholds every edit by design, so it stays quiet.
+  // The fact's source decides whether there is a registration to name: the
+  // starter's arm, a direct call, or `unconfirmed`. With no registration there
+  // is nothing to refuse.
+  const signedValuesRefused =
+    signedValuesRequested &&
+    signedValuesUsable &&
+    !signedValuesLanded &&
+    !configRetargeted &&
+    configSource !== undefined &&
+    signedValuesFact !== 'set' &&
+    signedValuesSource !== 'none';
   // The node-redis arm's call needs the project-local helper whether this run wired
   // it or prints it as guidance (as the barrels above are written for guidance that
   // names them); an existing file is the user's.
@@ -3038,170 +5397,6 @@ async function addOne(
       await deps.fs.readFile(path);
     } catch {
       edits.push({ path, contents: file.contents });
-    }
-  }
-
-  if (!found) {
-    deps.error(
-      `No deno.json or package.json in ${escapeName(dir)} — this is not a Setu-TS project.`,
-    );
-    return EXIT_ERROR;
-  }
-
-  if (bare === 'session-plugin' || bare === 'auth-plugin') {
-    const variableName = bare === 'auth-plugin' ? 'JWT_SECRET' : 'SESSION_SECRET';
-    const variable: EnvVariable = {
-      name: variableName,
-      description: 'Use a random signing secret of at least 32 characters.',
-      generated: 'secret',
-    };
-    const declaration = configText === undefined ? undefined : envFileDeclaration(configText);
-    const envEdits: GeneratedFile[] = [];
-    const env = await planAddEnvVariable(
-      deps,
-      dir,
-      runtime,
-      configText,
-      envEdits,
-      variable,
-      deps.secret ?? generateSecret,
-    );
-    if (!env.ok) return EXIT_ERROR;
-    const { envFile } = env;
-    if (envFile !== undefined) {
-      const existing = await readProjectText(deps, joinPath(dir, envFile), envFile);
-      if (existing === null) return EXIT_ERROR;
-      // The file now holds a usable signing secret, so it is listed in
-      // .gitignore exactly as `config/master.key` is listed for an
-      // encrypted-credentials setup: an exact entry, appended when absent. No
-      // pattern is evaluated; next to an existing `.env*` rule the entry is
-      // merely redundant. Whether Git already TRACKS the file is not something a
-      // CLI that does not run Git can know, so that case gets a hint.
-      const ignorePath = joinPath(dir, '.gitignore');
-      const ignore = await readProjectText(deps, ignorePath, '.gitignore');
-      if (ignore === null) return EXIT_ERROR;
-      if (!listedLast(ignore ?? '', [envFile, `/${envFile}`])) {
-        const base =
-          ignore === undefined || ignore === '' || ignore.endsWith('\n')
-            ? (ignore ?? '')
-            : `${ignore}\n`;
-        edits.push({ path: ignorePath, contents: `${base}${envFile}\n` });
-        deps.log(`Added ${escapeName(envFile)} to .gitignore: it holds ${variableName}.`);
-        if (existing !== undefined)
-          deps.log(
-            `If Git already tracks ${escapeName(envFile)}, run \`git rm --cached ${escapeName(envFile)}\`: an ignore ` +
-              'rule does not untrack a file.',
-          );
-      }
-      // A Bun or Deno image copies the source tree, so the project's own
-      // .dockerignore (when it has one) must list the file too. The generated
-      // one already excludes `.env` and `.env.*` through its `**/` rules.
-      const dockerPath = joinPath(dir, '.dockerignore');
-      const docker = await readProjectText(deps, dockerPath, '.dockerignore');
-      if (docker === null) return EXIT_ERROR;
-      const covering =
-        envFile === '.env' ? ['**/.env'] : envFile.startsWith('.env.') ? ['**/.env.*'] : [];
-      if (docker !== undefined && !listedLast(docker, [envFile, `/${envFile}`, ...covering])) {
-        const base = docker === '' || docker.endsWith('\n') ? docker : `${docker}\n`;
-        edits.push({ path: dockerPath, contents: `${base}${envFile}\n` });
-        deps.log(`Added ${escapeName(envFile)} to .dockerignore: images must not copy it.`);
-      }
-      edits.push(...envEdits);
-    } else {
-      deps.log(
-        declaration?.kind === 'absent'
-          ? `Set ${variableName} in the environment: this project's config declares no dotenv file, ` +
-              "and its Deno start task loads none (ConfigPlugin({ envFilePath: '.env', envFileOptional: true }) adds one)."
-          : `Set ${variableName} where the app reads configuration; its dotenv path could not be determined.`,
-      );
-    }
-    const workspace = await workspaceMemberOf(deps.fs, dir);
-    if (workspace !== undefined) {
-      const { root, manifest, member } = workspace;
-      const secrets = member.generatedSecrets ?? [];
-      // A custom dotenv name the generated `.env`/`.env.*` rules miss is
-      // recorded on the member, so the managed root .dockerignore lists it and
-      // keeps listing it across regenerations.
-      const memberEnvFile =
-        envFile !== undefined && !isCoveredDotenvName(envFile.split('/').at(-1) ?? '')
-          ? envFile
-          : undefined;
-      const next: WorkspaceManifest = {
-        ...manifest,
-        members: manifest.members.map((entry) =>
-          entry.name === member.name
-            ? {
-                ...entry,
-                generatedSecrets: [...new Set([...secrets, variableName])],
-                ...(memberEnvFile === undefined
-                  ? {}
-                  : { envFilePaths: [...new Set([...(entry.envFilePaths ?? []), memberEnvFile])] }),
-              }
-            : entry,
-        ),
-      };
-      // Refused before anything is written, for the reason `generate app`
-      // refuses: the reader would refuse this manifest on its next read.
-      const collision = findSecretCollision(next.members);
-      if (collision !== undefined) {
-        deps.error(`${variableName} cannot be added here. ${manifestProblemDetail(collision)}`);
-        return EXIT_ERROR;
-      }
-      writeRoot = root;
-      if (!secrets.includes(variableName)) {
-        try {
-          const operator = await operatorSecretFiles(
-            deps.fs,
-            root,
-            member.name,
-            [variableName],
-            deps.secret,
-          );
-          if (operator.files.length > 0) {
-            edits.push(...operator.files);
-            deps.log(
-              `Operator secrets for ${member.name}: ${variableName} (k8s/secrets/${member.name}/.env).`,
-            );
-          }
-        } catch (cause) {
-          deps.error(
-            `Cannot prepare operator secrets: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-          );
-          return EXIT_ERROR;
-        }
-      }
-      if (
-        !secrets.includes(variableName) ||
-        (memberEnvFile !== undefined && !(member.envFilePaths ?? []).includes(memberEnvFile))
-      )
-        edits.push({
-          path: joinPath(root, WORKSPACE_MANIFEST),
-          contents: renderWorkspaceManifest(next),
-        });
-      const broker = brokerSpec(next.broker, next.redisClient);
-      const profile = workspaceProfile(next.runtime);
-      for (const file of workspaceContainerFiles(next, broker, profile)) {
-        if (file.path !== COMPOSE_FILE && file.path !== DOCKERIGNORE) continue;
-        const path = joinPath(root, file.path);
-        const previous = await readProjectText(deps, path, file.path);
-        if (previous === null) return EXIT_ERROR;
-        if (previous !== file.contents) edits.push({ path, contents: file.contents });
-      }
-      const path = joinPath(root, 'README.md');
-      const readme = await readProjectText(deps, path, 'README.md');
-      if (readme === null) return EXIT_ERROR;
-      const section = renderTransportSection(
-        broker,
-        profile,
-        next.brokerUrl,
-        workspaceSecretVariables(next.members),
-      );
-      const updated = replaceTransportSection(readme, section);
-      if (updated === undefined) {
-        deps.log(
-          `README.md has no transport section; it was left as it is. The current section is:\n${section}`,
-        );
-      } else if (updated !== readme) edits.push({ path, contents: updated });
     }
   }
 
@@ -3225,10 +5420,12 @@ async function addOne(
       declaration.kind === 'paths' ? declaration.paths[declaration.paths.length - 1] : undefined;
     const updated: string[] = [];
     const lacking: string[] = [];
+    const variables = brokerEnvVariables(selected);
+    const addedVariables = new Set<string>();
     if (envFile !== undefined) {
-      for (const [file, value] of [
-        [envFile, localDefault],
-        [`${envFile}.example`, ''],
+      for (const [file, example] of [
+        [envFile, false],
+        [`${envFile}.example`, true],
       ] as const) {
         const path = joinPath(dir, file);
         const text = await readProjectText(deps, path, file);
@@ -3237,16 +5434,24 @@ async function addOne(
           lacking.push(file);
           continue;
         }
-        const appended = withEnvVariable(text, brokerEnvVariables(selected), value);
-        if (appended === undefined) continue;
+        let appended = text;
+        for (const row of variables) {
+          const next = withEnvVariable(appended, [row], example ? '' : (row.develop ?? ''));
+          if (next !== undefined) {
+            appended = next;
+            addedVariables.add(row.name);
+          }
+        }
+        if (appended === text) continue;
         edits.push({ path, contents: appended });
         updated.push(file);
       }
     }
     deps.log(`Connection: ${variable} (local default ${localDefault}).`);
+    if (selected.connection.note !== undefined) deps.log(selected.connection.note);
     if (updated.length > 0) {
       const verb = args.flags['dry-run'] === true ? 'Would add' : 'Added';
-      deps.log(`  ${verb} ${variable} to ${updated.join(' and ')}.`);
+      deps.log(`  ${verb} ${[...addedVariables].join(', ')} to ${updated.join(' and ')}.`);
     }
     if (lacking.length > 0) {
       deps.log(`  No ${lacking.join(' or ')} here; set ${variable} where the app reads it.`);
@@ -3264,8 +5469,11 @@ async function addOne(
     const existingCompose = await readProjectText(deps, composePath, BROKER_COMPOSE_FILE);
     if (existingCompose === null) return EXIT_ERROR;
     // Every file is create-only: an existing Compose file is never rewritten, so a
-    // service it lacks is printed for the developer to add (PR #519 review).
-    for (const file of brokerComposeFiles([selected])) {
+    // service it lacks is printed for the developer to add (PR #519 review). A
+    // batch creates the one file from every selected backing (§3.15), so the
+    // request that creates it also carries the later requests' services.
+    const projectName = workspaceProjectSlugOf(dir);
+    for (const file of brokerComposeFiles([selected, ...(batchBackings ?? [])], projectName)) {
       const path = joinPath(dir, file.path);
       if ((await findExisting(deps.fs, [{ ...file, path }])).length > 0) continue;
       createOnlyPaths.add(path);
@@ -3273,6 +5481,14 @@ async function addOne(
     }
     const missing =
       existingCompose === undefined ? undefined : missingComposeServices(existingCompose, selected);
+    const nameLine =
+      existingCompose === undefined ? undefined : missingComposeName(existingCompose, projectName);
+    if (nameLine !== undefined) {
+      deps.log(
+        `  ${BROKER_COMPOSE_FILE} shows no top-level name: line; unless it names its project another way, add this near the top, and keep the rest:`,
+      );
+      deps.log(nameLine);
+    }
     if (missing !== undefined) {
       deps.log(
         `  ${BROKER_COMPOSE_FILE} exists and has no ${selected.name} service; add this under services: and keep the rest:`,
@@ -3287,7 +5503,7 @@ async function addOne(
     if (configWired && searchDirs.length === 1) {
       const label = BROKER_LABELS[selected.name];
       deps.log(
-        `  The app and generated tests now connect to ${label} at ${variable} during startup.`,
+        `  The app and generated tests now connect to ${label} ${connectionTarget(selected.connection)} during startup.`,
       );
       const services = selected.compose?.dependsOn ?? [];
       if (services.length > 0) {
@@ -3301,10 +5517,24 @@ async function addOne(
       }
       if (!installedAfter.has('react-router-plugin')) {
         const factory = ZERO_CONFIG_WIRINGS.get(bare)!.symbol;
-        deps.log(`  import { ${factory} } from '@setu-ts/${bare}';`);
         deps.log(
-          `  createTestApp({ app: await createApp(), without: ['${bare}'], overrides: [${factory}()] })`,
+          `  To keep generated tests offline, edit the call in test/support/app.ts, the one place every generated in-process test builds the application:`,
         );
+        deps.log(`  import { ${factory} } from '@setu-ts/${bare}';`);
+        // Beside agent-runs the generated tests boot AgentRunsPlugin, which
+        // refuses a non-transactional idempotency store: the override carries
+        // the transactional option and the import it reads — also when the
+        // config's own call already meets it, since the override replaces that call.
+        if (transactionalIdempotency) {
+          deps.log("  import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';");
+          deps.log(
+            `  return createTestApp({ app: await createApp(), without: ['${bare}'], overrides: [${factory}({ ${TRANSACTIONAL_STORE_OPTION} })] });`,
+          );
+        } else {
+          deps.log(
+            `  return createTestApp({ app: await createApp(), without: ['${bare}'], overrides: [${factory}()] });`,
+          );
+        }
       }
     }
   }
@@ -3324,6 +5554,10 @@ async function addOne(
       if (!env.ok) return EXIT_ERROR;
     }
     if (backendArm === 'smtp') {
+      // The README claims follow the registration (§3.2): the Mailpit section
+      // and the /health sentence are written only when this run wrote the call
+      // or the full-stack mail arm; otherwise the Compose service is still
+      // created, and the sentence says what it does without claiming health.
       if (
         !(await planComposeService(
           deps,
@@ -3331,16 +5565,28 @@ async function addOne(
           edits,
           createOnlyPaths,
           MAILPIT_BACKING,
-          'Local mail goes to Mailpit (inbox at http://localhost:8025); the mail health indicator and /health stay up only while it runs.',
+          configWired
+            ? 'Local mail goes to Mailpit (inbox at http://localhost:8025); the mail health indicator and /health stay up only while it runs.'
+            : configSource !== undefined &&
+                starterArmSet(configSource, 'mail', true) === true &&
+                composingStarter(configSource) !== undefined
+              ? "Mailpit (inbox at http://localhost:8025) receives mail once the starter's existing mail option uses the smtp provider; the option was left as it is."
+              : configSource !== undefined && factoryCallsProvider(configSource, bare, 'MailPlugin')
+                ? 'Mailpit (inbox at http://localhost:8025) receives mail once the existing MailPlugin call uses the smtp provider; the existing call was left as it is.'
+                : 'Mailpit (inbox at http://localhost:8025) receives mail once MailPlugin is registered with the smtp provider.',
+          configWired,
+          batchBackings,
         ))
       )
         return EXIT_ERROR;
       // A full-stack project generates no createTestApp test (the broker path's rule).
       if (!installedAfter.has('react-router-plugin')) {
-        deps.log('  To keep generated tests offline, replace the provider in them:');
+        deps.log(
+          '  To keep generated tests offline, replace the provider in test/support/app.ts, the one place every generated in-process test builds the application:',
+        );
         deps.log("  import { MailPlugin } from '@setu-ts/mail-plugin';");
         deps.log(
-          "  createTestApp({ app: await createApp(), without: ['mail-plugin'], overrides: [MailPlugin()] })",
+          "  return createTestApp({ app: await createApp(), without: ['mail-plugin'], overrides: [MailPlugin()] });",
         );
       }
     }
@@ -3397,6 +5643,8 @@ async function addOne(
         createOnlyPaths,
         VECTOR_STORE_COMPOSE[backendArm],
         `The app connects to ${backendArm === 'qdrant' ? 'Qdrant' : 'PostgreSQL with pgvector'} at ${variable} during startup.`,
+        true,
+        batchBackings,
       ))
     )
       return EXIT_ERROR;
@@ -3405,7 +5653,9 @@ async function addOne(
   if (bare === 'database-plugin' && runtime !== 'cloudflare-workers') {
     const config = databaseConfig(
       backendArm,
-      typeof dialectFlag === 'string' ? dialectFlag : 'postgresql',
+      // The dialect the project actually runs: a kept config's dialect wins over
+      // the flag, so the dotenv names the URL the app's server speaks.
+      schemaDialect,
       configText === undefined
         ? ['.env']
         : (() => {
@@ -3434,6 +5684,26 @@ async function addOne(
         deps.log(
           `Set DATABASE_URL (local default ${config.localUrl}) in the environment that runs db:generate/db:migrate.`,
         );
+      // A PostgreSQL database is a local service like every other backing: the
+      // app's schema tools and the app itself reach it at DATABASE_URL, and
+      // Compose is how a developer starts it. Only PostgreSQL gets one: the
+      // dialect the project runs decides, and a kept SQLite or other config
+      // keeps what it is.
+      if (schemaDialect === 'postgresql') {
+        if (
+          !(await planComposeService(
+            deps,
+            dir,
+            edits,
+            createOnlyPaths,
+            POSTGRES_COMPOSE,
+            "The app's database tools connect to PostgreSQL at DATABASE_URL.",
+            true,
+            batchBackings,
+          ))
+        )
+          return EXIT_ERROR;
+      }
       // A file database lives in the project: never committed, never copied into an image.
       if (config.localUrl.startsWith('file:')) {
         const file = config.localUrl.slice('file:'.length).replace(/^\.\//, '');
@@ -3446,6 +5716,7 @@ async function addOne(
               ignore,
               [file, `${file}-*`],
               'it is the local SQLite database',
+              args.flags['dry-run'] === true,
             ))
           )
             return EXIT_ERROR;
@@ -3462,11 +5733,12 @@ async function addOne(
           '.prettierignore',
           ['drizzle/'],
           'drizzle-kit writes the migrations there',
+          args.flags['dry-run'] === true,
         ))
       )
         return EXIT_ERROR;
       deps.log(
-        `Schema migrations expect ${config.schema}; create it using ${repositoryFileUrl(`packages/database-plugin/README.md#${backendArm === 'drizzle' ? 'drizzle-pool-setup' : 'prisma-7-setup'}`)} (${backendArm === 'drizzle' ? 'Drizzle pool setup' : 'Prisma 7 setup'}). Data migrations use setu g migration and src/migrations/run.ts.`,
+        `Schema migrations expect ${config.schema}; create it using ${siteUrl(`packages/database-plugin/#${backendArm === 'drizzle' ? 'drizzle-pool-setup' : 'prisma-7-setup'}`)} (${backendArm === 'drizzle' ? 'Drizzle pool setup' : 'Prisma 7 setup'}). Data migrations use setu g migration and src/migrations/run.ts.`,
       );
       const path = joinPath(dir, config.path);
       const existingConfig = runtime === 'deno' ? undefined : await readExistingText(deps.fs, path);
@@ -3477,11 +5749,12 @@ async function addOne(
         // Create-only, so a re-add never rewrites it; say so, and say when it
         // disagrees with this run's dialect, since the install line follows the run.
         const requested = typeof dialectFlag === 'string' ? dialectFlag : 'postgresql';
-        const existing = /\bdialect:\s*['"]([\w-]+)['"]/.exec(existingConfig)?.[1];
         deps.log(
-          backendArm === 'drizzle' && existing !== undefined && existing !== requested
-            ? `left ${config.path} unchanged: it uses dialect '${existing}', not '${requested}'. Edit it and DATABASE_URL to switch; until then the ${existing} driver is the one the app needs.`
-            : `left ${config.path} unchanged: already present.`,
+          backendArm === 'drizzle' && keptDialect !== undefined && keptDialect !== requested
+            ? `left ${config.path} unchanged: it uses dialect '${keptDialect}', not '${requested}'. Edit it and DATABASE_URL to switch; until then the ${keptDialect} driver is the one the app needs.`
+            : backendArm === 'drizzle' && keptDialect === undefined
+              ? `left ${config.path} unchanged: already present; the CLI cannot read its dialect, so this run follows --dialect ${requested}.`
+              : `left ${config.path} unchanged: already present.`,
         );
       }
     }
@@ -3527,7 +5800,8 @@ async function addOne(
       deps.error(
         `--module ${escapeName(String(moduleFlag))} is not supported by full-stack add view; React Router owns pages.`,
       );
-      return EXIT_USAGE;
+      // The template refuses the flag, not the command line.
+      return EXIT_ERROR;
     }
     // The example page is a controller, so it follows the controller rule: a
     // flat project keeps it in src/controllers/, a modular one in a module.
@@ -3543,7 +5817,8 @@ async function addOne(
       deps.error(
         `This project uses modules; pass --module <name> to place the views controller (existing: ${diagnosis.modules.map(escapeName).join(', ')}).`,
       );
-      return EXIT_USAGE;
+      // The project's layout refuses the omission, not the command line.
+      return EXIT_ERROR;
     }
     if (module !== undefined && !diagnosis.modules.includes(module)) {
       deps.error(
@@ -3551,6 +5826,25 @@ async function addOne(
       );
       return EXIT_ERROR;
     }
+    // A module whose recognition evidence is refused stays listed with its
+    // activation unknown, so nothing is written into it and the refusal names
+    // the refused paths in the words the check finding prints.
+    if (module !== undefined && refuseHeldModule(diagnosis, module, deps.error)) return EXIT_ERROR;
+    // The module's own index is rewritten through the same shared hold rule as
+    // `setu sync` plans it: while a path under the module cannot be read, the
+    // rewrite could drop a registrar sync keeps, so the registration edit is
+    // left out and the hold prints. The views controller itself is still
+    // written. Decided "unchanged" against the file on disk the way `setu
+    // sync` compares managed files — by parsed statements, not bytes — so a
+    // render that is the file on disk modulo formatting rewrites nothing and
+    // can drop nothing: it is neither held nor printed, and it leaves the
+    // write set entirely, since the only bytes a write would change are the
+    // ones the structural comparison ignores — a developer comment, whose
+    // silent loss is exactly what a hold prevents.
+    let heldModuleIndex:
+      { readonly path: string; readonly reasons: readonly BarrelHoldReason[] } | undefined;
+    /** The module index whose render is structurally the file on disk. */
+    let sameModuleIndex: string | undefined;
     const views = VIEWS_CONTROLLER.slice(0, -'.controller.ts'.length);
     const controllerDir = module === undefined ? HTTP_SEAM_DIR : `src/modules/${module}`;
     const registration =
@@ -3573,6 +5867,21 @@ async function addOne(
               withControllerArtifact(diagnosis.moduleArtifacts.get(module), views, 'function'),
             ),
           };
+    if (module !== undefined) {
+      const moduleIndexPath = `src/modules/${module}/index.ts`;
+      const read = await readBarrel(deps.fs, dir, joinPath(dir, moduleIndexPath));
+      const same =
+        read.kind === 'source' &&
+        (await compareManagedFiles(read.source, registration.contents, createConfigParseBudget()))
+          .kind === 'same';
+      if (read.kind !== 'source' || !same) {
+        const plan = await planBarrel(deps.fs, dir, barrelPlanInput(diagnosis), moduleIndexPath);
+        if (plan.kind === 'hold')
+          heldModuleIndex = { path: moduleIndexPath, reasons: plan.reasons };
+      } else {
+        sameModuleIndex = moduleIndexPath;
+      }
+    }
     const existing = new Map<string, string>();
     for (const path of [
       'package.json',
@@ -3620,7 +5929,24 @@ async function addOne(
       registration,
     });
     for (const file of plan.files) createOnlyPaths.add(joinPath(dir, file.path));
-    for (const file of [...plan.files, ...plan.manifestEdits, ...plan.configEdits]) {
+    // The held index keeps its bytes: its registration edit is left out, and
+    // one line names the barrel, each blocking path and its reason, that the
+    // new view is not active yet, and the next step. An index whose render is
+    // structurally the file on disk keeps its bytes too, with no hold and no
+    // line — an unchanged index needs no write.
+    const planEdits = [...plan.files, ...plan.manifestEdits, ...plan.configEdits].filter(
+      (file) =>
+        (heldModuleIndex === undefined || file.path !== heldModuleIndex.path) &&
+        (sameModuleIndex === undefined || file.path !== sameModuleIndex),
+    );
+    if (heldModuleIndex !== undefined)
+      renderHeldBarrel(
+        heldModuleIndex.path,
+        heldModuleIndex.reasons,
+        { kind: 'view', name: views },
+        deps.error,
+      );
+    for (const file of planEdits) {
       const path = joinPath(dir, file.path);
       const previous = edits.findIndex((edit) => edit.path === path);
       if (previous >= 0) edits.splice(previous, 1);
@@ -3634,35 +5960,488 @@ async function addOne(
       for (const line of viewRegistrationAdvice(configSource, module)) deps.log(line);
   }
 
+  // Only a flag the developer gave selects a backend or a transport arm: the
+  // CLI's own default is not their choice, and with no flag nothing is compared.
+  const armFlagGiven =
+    ARM_FLAGS.some((flag) => args.flags[flag] !== undefined) ||
+    BACKEND_FLAGS.some((flag) => args.flags[flag] !== undefined);
+  // The comparison target for a backend or memory arm: the written registration's
+  // options, or the bare call for a `memory` transport arm. The transport arm's
+  // own target is `transportArgs`, handled inside the note.
+  const armArgs =
+    transportArgs !== undefined
+      ? undefined
+      : ARM_FLAGS.some((flag) => args.flags[flag] === 'memory')
+        ? ''
+        : armFlagGiven
+          ? writtenArgs
+          : undefined;
+
+  // `setu add telemetry` hooks the project's database driver in the
+  // preload. The file is CLI-owned, and recognised the honest way: a file the
+  // CLI wrote is byte-identical to the arm-less contents, so it is rewritten
+  // with the driver's modules; anything else is the developer's, and the
+  // modules to add are printed instead of overwriting it.
+  let telemetryPreloadReplaced = false;
+  if (telemetryDriver !== undefined) {
+    // The preload belongs to the PROJECT that loads it. Peer
+    // recording can move `writeRoot` up to the workspace root, but the preload
+    // is a member file: it goes where the member's other files go (`dir`, the
+    // same base the member's manifest and config are edited against), so a
+    // workspace member never gets a stray root `instrumentation.mjs`.
+    const preloadPath = joinPath(dir, TELEMETRY_PRELOAD_PATH);
+    let current: string | undefined;
+    try {
+      current = new TextDecoder().decode(await deps.fs.readFile(preloadPath));
+    } catch {
+      current = undefined;
+    }
+    // A file this command owns is recognized by BOTH shapes it
+    // writes — the arm-less contents and the driver contents — and a re-run
+    // over an already-current driver preload is a no-op (no edit, no report).
+    if (
+      current === undefined ||
+      current === TELEMETRY_PRELOAD_CONTENTS ||
+      current === telemetryPreloadContents(telemetryDriver)
+    ) {
+      if (current !== telemetryPreloadContents(telemetryDriver)) {
+        edits.push({ path: preloadPath, contents: telemetryPreloadContents(telemetryDriver) });
+        if (current !== undefined) telemetryPreloadReplaced = true;
+      }
+    } else {
+      const modulesToAdd = telemetryHookModules(telemetryDriver)
+        .filter((name) => !TELEMETRY_HOOK_MODULES.includes(name))
+        .map((name) => `        '${name}',`)
+        .join('\n');
+      deps.log(
+        `  ${escapeName(TELEMETRY_PRELOAD_PATH)} changed since the CLI wrote it, so it was left as it is.`,
+      );
+      deps.log("  Inside the hook's include list, add:");
+      deps.log(modulesToAdd);
+    }
+  }
+
   if (edits.length === 0 && alreadyPresent) {
     deps.log(`${specifier} is already installed in ${escapeName(dir)}.`);
     for (const line of seamGapLines(configSource, bare, seam)) deps.log(line);
-    // A backend chosen for an installed plugin still needs its registration.
-    {
-      const backendLine = backendRegistration(bare, backendArm, runtime);
-      if (backendLine !== undefined)
-        for (const guidance of backendGuidance(backendLine, configSource, bare)) deps.log(guidance);
-    }
+    // A merge this run could not make is reported here as everywhere else: the
+    // secrets are on disk and the option is nowhere.
+    if (signedValuesRefused)
+      printSignedValuesRefusal(configSource, signedValuesFact, signedValuesSource, deps.log);
+    // A re-run of `--remember` against a session call the fact read directly —
+    // a standalone call, or one beside a starter whose gated arm is unset —
+    // makes no edit, so the key to add inside it is named here as on the write
+    // path; the call's own value decides between silence, the add line and the
+    // kept-value line. A registration the direct-only rule cannot confirm prints
+    // the one could-not-confirm line. A starter's `session` arm (source `arm`) is
+    // guided by the wiring note below, for every starter that composes the app.
     if (
+      bare === 'session-plugin' &&
+      rememberSeconds !== undefined &&
+      sessionOptions !== undefined &&
+      configSource !== undefined &&
+      (sessionOptions.source === 'call' || sessionOptions.source === 'unconfirmed')
+    )
+      printSessionRememberGuidance(sessionOptions, rememberSeconds, false, deps.log);
+    if (bare === 'session-plugin' && rememberSeconds !== undefined && maxAgeUnconfirmed)
+      printMaxAgeUnconfirmed(deps.log);
+    // A backend chosen for an installed plugin still needs its registration.
+    const backendLine = backendRegistration(bare, backendArm, runtime);
+    if (backendLine !== undefined)
+      for (const guidance of backendGuidance(backendLine, configSource, bare, backendArm))
+        deps.log(guidance);
+    // A different backend on re-run is reported — the comparison speaks for a
+    // package the developer gave an arm flag for, when the printed registration
+    // does not already carry it. Nothing is written; exit 0.
+    const armGiven =
+      transportArgs !== undefined ||
+      // The messaging backplane is an arm choice too: a re-run against a call
+      // the project already has compares the selection instead of passing it.
+      messagingBackplane ||
+      ARM_FLAGS.some((flag) => args.flags[flag] === 'memory') ||
+      (BACKEND_PEERS[bare] !== undefined && armFlagGiven);
+    // Beside agent-runs, a configuration whose idempotency call this run could
+    // not merge is told the option by hand — here as everywhere else. A merge
+    // that lands is an edit, so it never reaches this branch.
+    const transactionalNote =
+      transactionalWrite &&
+      configSource !== undefined &&
+      factoryCallsProvider(configSource, 'idempotency-plugin', 'IdempotencyPlugin');
+    // The wiring note names the starter's arm. For the two options the config
+    // AST pins to a registration, the fact's source decides whether the arm is
+    // it: a direct call (`call`) is the registration and the guidance above
+    // already spoke for it, so the note's arm wording would name a second one;
+    // a call the CLI cannot read is not one the arm wording may name either.
+    // Those two get their line from the later printWiringNote call, on the first
+    // run only. An unconfirmed reading with no call is the starter's own arm,
+    // which keeps the arm guidance.
+    const wiringFactSource: FactSource | undefined =
+      bare === 'session-plugin'
+        ? optionFacts?.sessionOptions.source
+        : bare === 'auth-plugin'
+          ? optionFacts?.authSignedValuesSource
+          : undefined;
+    const wiringArmRead =
+      wiringFactSource !== 'call' && !(wiringFactSource === 'unconfirmed' && optionCallWritten);
+    if (
+      transactionalNote ||
       bare === 'messaging-plugin' ||
       bare === 'queue-plugin' ||
+      (bare === 'idempotency-plugin' && runtime === 'cloudflare-workers') ||
       (configSource !== undefined &&
         composingStarter(configSource)?.symbol === 'createFullStackAppFromConfig' &&
-        composingStarter(configSource)?.arms.has(bare) === true)
+        composingStarter(configSource)?.arms.has(bare) === true &&
+        wiringArmRead) ||
+      // A session run against a starter's set `session` arm is guided by the
+      // wiring note here too, not only for full-stack: the arm is the
+      // developer's, and the note names the key to add inside it when
+      // `--remember` chose a lifetime. A direct call, readable or not, means the
+      // arm is not the registration; its line comes from the later
+      // printWiringNote call on the first run, and a re-run prints none.
+      (bare === 'session-plugin' && starterSessionArmSet(configSource) && wiringArmRead) ||
+      // A `--signed-values` run against a starter whose auth arm is unset and has
+      // no direct call (source `none`) registers nothing, so every run names the
+      // arm to set — the re-run repeats it the way `--remember` repeats the
+      // session arm. A source of `call` or a set arm is guided above instead.
+      (configSource !== undefined &&
+        bare === 'auth-plugin' &&
+        signedValuesRequested &&
+        wiringFactSource === 'none' &&
+        composingStarter(configSource) !== undefined) ||
+      (backendLine === undefined && armGiven)
     ) {
-      printWiringNote(configSource, bare, deps.log, seam, transportArgs);
+      if (transactionalNote) {
+        printTransactionalNote(transactionalState, deps.log);
+        // The note replaces the call, not the whole guidance: the store this run
+        // selected is still reported beside the option the call must carry.
+        printWiringNote(
+          configSource,
+          bare,
+          deps.log,
+          seam,
+          transportArgs,
+          armArgs,
+          writtenCall,
+          signedValuesUsable,
+          rememberSeconds,
+          sessionOptions,
+          optionRegistration,
+          optionCallWritten,
+        );
+      } else if (customBroker) printMessagingCustomNote(configSource, deps.log);
+      else if (bare === 'messaging-plugin' && runtime === 'cloudflare-workers')
+        printWorkersMessagingNote(cloudflareMessaging, deps.log);
+      else if (bare === 'idempotency-plugin' && runtime === 'cloudflare-workers')
+        printWorkersIdempotencyNote(deps.log);
+      else if (bare === 'database-plugin' && runtime === 'cloudflare-workers')
+        for (const line of WORKERS_DATABASE_GUIDANCE) deps.log(line);
+      else
+        printWiringNote(
+          configSource,
+          bare,
+          deps.log,
+          seam,
+          transportArgs,
+          armArgs,
+          transactionalWrite ? writtenCall : undefined,
+          signedValuesUsable,
+          rememberSeconds,
+          sessionOptions,
+          optionRegistration,
+          optionCallWritten,
+        );
       printNodeRedisImportNote(configSource, transport?.clients ?? [], deps.log);
     }
     if (summary && args.flags['dry-run'] !== true) await reportAgentsHint(deps, dir, runtime);
     return EXIT_OK;
   }
 
+  /**
+   * Prints the guidance a run gives after it writes — or, under `--dry-run`,
+   * after it plans the same writes.
+   *
+   * One implementation for both paths. The plan and the write compute the same
+   * classification values (the starter arm, the registration, the backend line),
+   * so the branches below stay in one place: a hand-copied chain drifted, and a
+   * backend arm told the reader to register the memory backend. A plan states a
+   * write in the future tense where the real run states it in the past.
+   *
+   * @param dryRun - Whether the run only planned the writes
+   */
+  const reportAddGuidance = (dryRun: boolean): void => {
+    const say = (now: string, would: string): string => (dryRun ? would : now);
+
+    // When this run wrote the transport into setu.config.ts, the guidance would ask
+    // for the very option it just wrote (PR #519 review). Any other config edit —
+    // a bare plugin insertion — still needs its note.
+    // Any transport plugin whose options this run wrote (scheduler, cache,
+    // idempotency and backplane as well as messaging and queue): its note would
+    // otherwise read the just-written call back as "already passes these options".
+    const transportWritten = configWired && transportArgs !== undefined;
+    const wiredArm =
+      configWired && configSource !== undefined
+        ? composingStarter(configSource)?.arms.get(bare)
+        : undefined;
+    if (wiredArm !== undefined)
+      deps.log(
+        say(`wired ${wiredArm} in setu.config.ts`, `would wire ${wiredArm} in setu.config.ts`),
+      );
+    // The full-stack password sign-in recipe follows the arm it configures (X89-3).
+    // The arm carries `signedValues: {}` when this run was given `--signed-values`.
+    if (
+      wiredArm === 'auth' &&
+      configSource !== undefined &&
+      composingStarter(configSource)?.pkg === 'full-stack-starter'
+    )
+      printAuthSignInRecipe(deps.log, signedValuesUsable);
+    const backendLine = backendRegistration(bare, backendArm, runtime);
+    // Whether the configuration already calls the provider: an existing call turns
+    // the §3.20 comparison into the report, and the printed registration is not
+    // also needed for it.
+    const printedRegistration = registrationLine(bare, signedValuesUsable, rememberSeconds);
+    const printedFactory = printedRegistration?.slice(0, printedRegistration.indexOf('('));
+    const existingCall =
+      configSource !== undefined &&
+      printedFactory !== undefined &&
+      factoryCallsProvider(configSource, bare, printedFactory);
+    if (signedValuesMerged) {
+      // The option merged into a call the developer owns, so the line
+      // names the option added — the call's own keys stay exactly as they were.
+      deps.log(
+        say(
+          '  setu.config.ts: AuthPlugin now passes signedValues: {}.',
+          '  setu.config.ts: AuthPlugin would pass signedValues: {}.',
+        ),
+      );
+    } else if (signedValuesRefused) {
+      // SIGNING_SECRET is written but the option could not merge: one line names
+      // why and the call to set, as the kept-argument paths do.
+      printSignedValuesRefusal(configSource, signedValuesFact, signedValuesSource, deps.log);
+    } else if (
+      bare === 'session-plugin' &&
+      rememberSeconds !== undefined &&
+      // The call THIS run did not write: `configSource` already carries the edit,
+      // so the question is asked of the configuration as it was read. A
+      // registration the direct-only rule cannot confirm prints its one line.
+      configText !== undefined &&
+      sessionOptions !== undefined &&
+      (sessionOptions.source === 'call' || sessionOptions.source === 'unconfirmed')
+    ) {
+      // An existing SessionPlugin call keeps the app's own
+      // rememberMaxAge; the key to add inside it is printed, never a whole-call
+      // replacement that would drop the call's other keys. A value already equal
+      // to `--remember` is left unmentioned; a different one is named and kept.
+      printSessionRememberGuidance(sessionOptions, rememberSeconds, false, deps.log);
+    } else if (writtenCall !== undefined && configWired && wiredArm === undefined) {
+      // The §3.1 registration this run wrote: named once, never printed as
+      // guidance it would repeat. A merge into a configured call names the
+      // option added, not the whole call: the developer's own keys stay in it.
+      if (
+        transactionalWrite &&
+        transportArgs === undefined &&
+        rewroteBareCall !== undefined &&
+        configText !== undefined &&
+        !idempotencyCallIsBare(configText)
+      ) {
+        deps.log(
+          say(
+            `  setu.config.ts: IdempotencyPlugin now passes ${TRANSACTIONAL_STORE_OPTION}.`,
+            `  setu.config.ts: IdempotencyPlugin would pass ${TRANSACTIONAL_STORE_OPTION}.`,
+          ),
+        );
+      } else {
+        deps.log(
+          say(
+            `  setu.config.ts now registers ${writtenCall}.`,
+            `would register ${writtenCall} in setu.config.ts`,
+          ),
+        );
+      }
+    } else if (
+      backendLine !== undefined &&
+      wiredArm === undefined &&
+      existingCall &&
+      (transportArgs !== undefined || armArgs !== undefined)
+    )
+      printWiringNote(
+        configSource,
+        bare,
+        deps.log,
+        seam,
+        transportArgs,
+        armArgs,
+        undefined,
+        signedValuesUsable,
+        rememberSeconds,
+        sessionOptions,
+        optionRegistration,
+        optionCallWritten,
+      );
+    else if (backendLine !== undefined && wiredArm === undefined)
+      for (const guidance of backendGuidance(backendLine, configSource, bare, backendArm))
+        deps.log(guidance);
+    else if (rewroteBareCall !== undefined && configWired)
+      deps.log(
+        say(
+          `  The ${ZERO_CONFIG_WIRINGS.get(bare)!.symbol} call in setu.config.ts now takes the selected options.`,
+          `  The ${ZERO_CONFIG_WIRINGS.get(bare)!.symbol} call in setu.config.ts would take the selected options.`,
+        ),
+      );
+    // A run that wrote the configuration has nothing left to explain: the note
+    // would read the call it just wrote back as guidance.
+    else if (!transportWritten && wiredArm === undefined && !configWired) {
+      // Beside agent-runs, a call this run could not merge — a spread, a
+      // computed key, a falsy `transactional` value — is told what to set by
+      // hand: the option and the import it reads.
+      if (transactionalWrite && existingCall) {
+        printTransactionalNote(transactionalState, deps.log);
+        // The note replaces the call, not the whole guidance: the store this run
+        // selected is still reported beside the option the call must carry.
+        printWiringNote(
+          configSource,
+          bare,
+          deps.log,
+          seam,
+          transportArgs,
+          armArgs,
+          writtenCall,
+          signedValuesUsable,
+          rememberSeconds,
+          sessionOptions,
+          optionRegistration,
+          optionCallWritten,
+        );
+      } else if (customBroker) printMessagingCustomNote(configSource, deps.log);
+      else if (bare === 'messaging-plugin' && runtime === 'cloudflare-workers')
+        printWorkersMessagingNote(cloudflareMessaging, deps.log);
+      else if (bare === 'idempotency-plugin' && runtime === 'cloudflare-workers')
+        printWorkersIdempotencyNote(deps.log);
+      else if (bare === 'database-plugin' && runtime === 'cloudflare-workers')
+        for (const line of WORKERS_DATABASE_GUIDANCE) deps.log(line);
+      else
+        printWiringNote(
+          configSource,
+          bare,
+          deps.log,
+          seam,
+          transportArgs,
+          armArgs,
+          transactionalWrite ? writtenCall : undefined,
+          signedValuesUsable,
+          rememberSeconds,
+          sessionOptions,
+          optionRegistration,
+          optionCallWritten,
+        );
+    }
+    // A `maxAge` the CLI could not read is not a floor it can prove: the run wrote
+    // as usual and names the unconfirmed relationship once, so the developer knows
+    // SessionPlugin still checks it at boot.
+    if (bare === 'session-plugin' && rememberSeconds !== undefined && maxAgeUnconfirmed)
+      printMaxAgeUnconfirmed(deps.log);
+    // The bounds this run wrote for a realtime server: why the idle timeout
+    // exists, said only when the registration was actually written.
+    if (bare === 'websocket-plugin' && writtenCall !== undefined && configWired)
+      deps.log(
+        "  The idle timeout closes a client that does not answer the server's ping; the @setu-ts/sdk realtime client answers it.",
+      );
+    // Rooms on Workers need the Durable Object backplane, the same arm the
+    // realtime-backplane restriction names; the note repeats it beside the
+    // registration, because single-socket routes work without it.
+    if (bare === 'websocket-plugin' && runtime === 'cloudflare-workers')
+      deps.log(
+        "  On Workers, a room needs the realtime backplane: register CloudflarePlugin({ env, durableObject: { binding: 'REALTIME', topic: '<topic>' } }) and export RealtimeBackplaneObject; without it ws.room() throws WebSocketRoomsUnavailableError, while single-socket routes keep working (cloudflare-plugin README, Durable Objects — realtime backplane).",
+      );
+    // The pool registers on Workers like anywhere, but a Worker has no threads
+    // for it to run on: the note names what the registration cannot do there.
+    if (bare === 'worker-pool-plugin' && runtime === 'cloudflare-workers')
+      deps.log(
+        '  On Cloudflare Workers, WorkerPoolPlugin registers but every run() rejects: a Worker has no threads. The same config still deploys to Node, Deno and Bun.',
+      );
+    const appPackages = appBackendPackages(bare, backendArm, schemaDialect);
+    if (appPackages.length > 0)
+      deps.log(`  App-owned clients (not plugin peers): ${appPackages.join(' ')}`);
+    printNodeRedisImportNote(configSource, transport?.clients ?? [], deps.log);
+    if (bare === 'telemetry-plugin' && runtime === 'node' && inferredClient !== undefined) {
+      deps.log(
+        `  To trace ${inferredClient}, pass instrumentations: { ${REDIS_INSTRUMENTATION[inferredClient].option}: true }` +
+          " with exporter: 'otlp' and the collector's endpoint.",
+      );
+      deps.log(
+        '  The start scripts run ./instrumentation.mjs first, which is what lets those spans record.',
+      );
+    }
+    if (bare === 'telemetry-plugin' && runtime === 'node' && telemetryDriver !== undefined) {
+      deps.log(
+        `  To trace ${telemetryDriver}, pass instrumentations: { ${DRIVER_INSTRUMENTATION[telemetryDriver].option}: true }` +
+          " with exporter: 'otlp' and the collector's endpoint. mysql2 masks the statement by default; pg passes values as parameters.",
+      );
+      deps.log(
+        telemetryPreloadReplaced
+          ? `  The hook list in ./${TELEMETRY_PRELOAD_PATH} now includes the ${telemetryDriver} driver.`
+          : `  The start scripts run ./${TELEMETRY_PRELOAD_PATH} first, which is what lets those spans record.`,
+      );
+    }
+    if (bare === 'telemetry-plugin' && prismaMariadb) {
+      deps.log(
+        '  Prisma on MySQL runs through the mariadb adapter, which has no OpenTelemetry instrumentation, so it stays uninstrumented.',
+      );
+    }
+    if (bare === 'cloudflare-plugin') {
+      if (configWired) {
+        deps.log(
+          say(
+            '  Registered CloudflarePlugin in setu.config.ts.',
+            '  Would register CloudflarePlugin in setu.config.ts.',
+          ),
+        );
+      } else if (!existingCall) {
+        // Only beside the printed registration: a config that already calls
+        // the plugin would boot with a duplicate plugin name from a second one.
+        deps.log(
+          `  If RuntimePlugin does not receive waitUntil, register ${CLOUDFLARE_SINK_CALL} instead, and rename the '_waitUntil' parameter to 'waitUntil' if needed.`,
+        );
+        deps.log('  If your factory lacks a sink parameter, see docs/upgrading.md.');
+      }
+      deps.log(
+        '  To consume a queue or a Cron Trigger, add a `queue` or `scheduled` export to src/index.ts through withApplication — wrangler.toml shows both.',
+      );
+    }
+    // Both notes concern a Deno start task's permission flags; on another target
+    // they describe nothing the developer can act on.
+    if (runtime === 'deno') printPermissionNote(specifier, deps.log);
+  };
+
   if (args.flags['dry-run'] === true) {
-    for (const edit of edits) deps.log(`would update ${escapeName(edit.path)}`);
+    // The plan names what the real run would do, classified by the same
+    // classifier the real write reports through (`reportDryRunPlan`), from the
+    // FORMATTED bytes the real run writes. A byte-identical file is `unchanged`,
+    // and a collision is refused exactly as the real run refuses it.
+    const planned = await formatForTarget(
+      edits.map((edit) => ({ ...edit, managed: !createOnlyPaths.has(edit.path) })),
+      runtime,
+      dir,
+      deps.error,
+    );
+    const code = await reportDryRunPlan(deps, planned, writeRoot);
+    // A refused plan prints no guidance, like the refused write below.
+    if (code !== EXIT_OK) return code;
+    deps.log('');
+    if (summary) {
+      const manager = await detectPackageManager(deps.fs, dir);
+      deps.log('Next:');
+      deps.log(
+        `  ${installCommand(runtime, manager, appBackendPackages(bare, backendArm, schemaDialect))}`,
+      );
+    }
+    // The guidance comes from the same function the real run calls, with the
+    // same options: the plan states each write it planned in the future tense.
+    reportAddGuidance(true);
     return EXIT_OK;
   }
 
   let outcomes: Awaited<ReturnType<typeof writeFiles>>;
+  let failedPath: string | undefined;
   try {
     const planned = await formatForTarget(
       edits.map((edit) => ({ ...edit, managed: !createOnlyPaths.has(edit.path) })),
@@ -3675,7 +6454,9 @@ async function addOne(
     for (const path of appeared)
       deps.log(`left ${escapeName(path)} unchanged: appeared after planning.`);
     outcomes = await writeFiles(
-      deps.fs,
+      trackAddWrites(deps.fs, (path) => {
+        failedPath ??= path;
+      }),
       planned.filter((file) => !appeared.has(file.path)),
       deps.interrupt === undefined
         ? { root: writeRoot }
@@ -3688,13 +6469,23 @@ async function addOne(
       return EXIT_INTERRUPTED;
     }
     deps.error(
-      `Failed to update the manifest: ${escapeName(
+      `Failed to update the project files${failedPath === undefined ? '' : ` at ${escapeName(failedPath)}`}: ${escapeName(
         cause instanceof Error ? cause.message : String(cause),
       )}`,
     );
     return EXIT_ERROR;
   }
   for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+  if (
+    bigtableTelemetry &&
+    [...addedPeers, ...movedPeers.map(({ name }) => name)].some((name) =>
+      Object.hasOwn(TELEMETRY_PEERS, name),
+    )
+  ) {
+    deps.log(
+      'Added the OpenTelemetry peers telemetry-plugin needs: Bigtable pulls @opentelemetry/resources 1, which npm would otherwise hoist in their place.',
+    );
+  }
   for (const { name, path } of movedPeers) {
     deps.log(
       `moved ${name} from devDependencies to dependencies in ${escapeName(path)}: ` +
@@ -3706,244 +6497,159 @@ async function addOne(
   }
   deps.log('');
   if (summary) {
+    const manager = await detectPackageManager(deps.fs, dir);
     deps.log('Next:');
     deps.log(
-      `  ${installCommand(runtime, appBackendPackages(bare, backendArm, typeof dialectFlag === 'string' ? dialectFlag : undefined))}`,
+      `  ${installCommand(runtime, manager, appBackendPackages(bare, backendArm, schemaDialect))}`,
     );
   }
-  // When this run wrote the transport into setu.config.ts, the guidance would ask
-  // for the very option it just wrote (PR #519 review). Any other config edit —
-  // a bare plugin insertion — still needs its note.
-  // Any transport plugin whose options this run wrote (scheduler, cache,
-  // idempotency and backplane as well as messaging and queue): its note would
-  // otherwise read the just-written call back as "already passes these options".
-  const transportWritten = configWired && transportArgs !== undefined;
-  const wiredArm =
-    configWired && configSource !== undefined
-      ? composingStarter(configSource)?.arms.get(bare)
-      : undefined;
-  if (wiredArm !== undefined) deps.log(`wired ${wiredArm} in setu.config.ts`);
-  const backendLine = backendRegistration(bare, backendArm, runtime);
-  if (backendLine !== undefined)
-    for (const guidance of backendGuidance(backendLine, configSource, bare)) deps.log(guidance);
-  else if (rewroteBareCall !== undefined && configWired)
-    deps.log(
-      `  ${ZERO_CONFIG_WIRINGS.get(bare)!.symbol}() in setu.config.ts now takes the selected options.`,
-    );
-  else if (
-    !transportWritten &&
-    wiredArm === undefined &&
-    !(configWired && starter && transportArgs === undefined)
-  )
-    printWiringNote(configSource, bare, deps.log, seam, transportArgs);
-  const appPackages = appBackendPackages(
-    bare,
-    backendArm,
-    typeof dialectFlag === 'string' ? dialectFlag : undefined,
-  );
-  if (appPackages.length > 0)
-    deps.log(`  App-owned clients (not plugin peers): ${appPackages.join(' ')}`);
-  printNodeRedisImportNote(configSource, transport?.clients ?? [], deps.log);
-  if (bare === 'telemetry-plugin' && runtime === 'node' && inferredClient !== undefined) {
-    deps.log(
-      `  To trace ${inferredClient}, pass instrumentations: { ${REDIS_INSTRUMENTATION[inferredClient].option}: true }` +
-        " with exporter: 'otlp' and the collector's endpoint.",
-    );
-    deps.log(
-      '  The start scripts run ./instrumentation.mjs first, which is what lets those spans record.',
-    );
-  }
-  if (bare === 'cloudflare-plugin') {
-    // The generated factory names its second parameter `_waitUntil` while nothing
-    // reads it (an unread parameter must be underscored to pass the project's own
-    // lint). `withCloudflareWiring` renames it as it inserts the call that reads
-    // it; a config it cannot edit, such as one scaffolded before 0.10.0 with no
-    // such parameter, gets both steps as guidance.
-    if (configWired) {
-      deps.log(
-        "  Registered CloudflarePlugin in setu.config.ts; createApp's sink parameter is now 'waitUntil', which the call reads.",
-      );
-    } else {
-      deps.log(
-        "  In createApp (setu.config.ts), rename the '_waitUntil' parameter to 'waitUntil'.",
-      );
-      deps.log('  No such parameter (a project scaffolded before 0.10.0)? Add it as the second');
-      deps.log(
-        '  parameter, as docs/upgrading.md describes ("Workers projects: thread waitUntil").',
-      );
-    }
-    deps.log(
-      '  To consume a queue or a Cron Trigger, add a `queue` or `scheduled` export to src/index.ts through withApplication — wrangler.toml shows both.',
-    );
-  }
-  // Both notes concern a Deno start task's permission flags; on another target
-  // they describe nothing the developer can act on.
-  if (runtime === 'deno') printPermissionNote(specifier, deps.log);
+  reportAddGuidance(false);
   if (summary) await reportAgentsHint(deps, dir, runtime);
   return EXIT_OK;
 }
 
+/** What a dotenv file holds for a signing secret, and whether its length can be known. */
+export type DotenvSecret =
+  /** No uncommented line assigns the variable. */
+  | { readonly kind: 'absent' }
+  /**
+   * The runtimes would not read the file alike: `@setu-ts/common`'s `parseEnv`
+   * refuses it, or a line ends in a bare carriage return. `error` names the
+   * line, never a value.
+   */
+  | { readonly kind: 'unparsable'; readonly error: string }
+  /** More than one line assigns it, and the runtimes disagree on which one wins. */
+  | { readonly kind: 'repeated' }
+  /** The value holds a `$` the project's loader may expand, so its length is unknown. */
+  | { readonly kind: 'reference' }
+  /** The value, as the shorter of the two parsers reads it. */
+  | { readonly kind: 'value'; readonly value: string };
+
 /**
- * Appends a connection variable's dotenv row to an existing file, unless the file
- * already assigns it.
+ * The signing secret a dotenv file assigns, measured with parsers rather than
+ * a reading of the text: `@setu-ts/common`'s `parseEnv` (the ConfigPlugin's)
+ * and Node's `util.parseEnv` (what `--env-file` uses). Where they read
+ * different values, the shorter one counts.
  *
- * Mirrors what `setu new --broker` writes (the description comment, then
- * `NAME=value`) and never touches an existing assignment, commented or not — so a
- * value the developer changed survives and a re-add writes nothing.
+ * Whatever those two parsers cannot answer for every runtime is reported, never
+ * guessed, so the call is printed rather than written:
+ * - a line ending in a bare carriage return, which Bun ends a line at and
+ *   Node's and the ConfigPlugin's parsers do not;
+ * - a variable assigned on more than one line, because Deno's `--env-file`
+ *   keeps the first assignment where the others keep the last;
+ * - a `${` on any runtime, which the ConfigPlugin expands;
+ * - any `$` on a runtime other than Node: Bun and Deno each expand `$` forms
+ *   and `\$` escapes their own way, and the CLI does not model either. On Node
+ *   a `$` with no `{` after it is literal and counts in full.
+ *
+ * Distinct from `assignedEnvValue` in `utils/env-planning.ts`, whose raw
+ * first-match scan is what `withEnvVariable` decides "already assigned" with and
+ * stays exactly as it is.
  *
  * @param text - The current file contents
- * @param variables - The connection variable row (empty for an arm without one)
- * @param value - The value to write: the local default, or empty for the example
- * @returns The new contents, or undefined when there is nothing to add
+ * @param name - The variable to look for
+ * @param runtime - The project's runtime, which decides whether a `$` is literal
+ * @returns What the file holds for the variable
  */
-export function withEnvVariable(
-  text: string,
-  variables: readonly EnvVariable[],
-  value: string,
-): string | undefined {
-  const variable = variables[0];
-  if (variable === undefined) return undefined;
-  // A line scan, not a regular expression built from the name: nothing here can
-  // backtrack, whatever a developer's file holds. A leading BOM is ignored.
-  const assigns = (line: string): boolean => {
-    let rest = line.trimStart();
-    if (rest.startsWith('#')) rest = rest.slice(1).trimStart();
-    if (/^export[ \t]/.test(rest)) rest = rest.slice('export'.length).trimStart();
-    return (
-      rest.startsWith(variable.name) && rest.slice(variable.name.length).trimStart().startsWith('=')
-    );
-  };
-  if (
-    text
-      .replace(/^\uFEFF/, '')
-      .split(/\r?\n/)
-      .some(assigns)
-  )
-    return undefined;
-  const newline = text.includes('\r\n') ? '\r\n' : '\n';
-  const separator = text === '' || text.endsWith('\n') ? '' : newline;
-  return `${text}${separator}${newline}# ${variable.description}${newline}${variable.name}=${value}${newline}`;
-}
-
-/**
- * Whether an ignore file (`.gitignore` or `.dockerignore`) already lists a file
- * so that it wins. Both apply the LAST matching rule, so the file is listed
- * when one of its exact entries appears after the last negation that could
- * match it. No pattern is evaluated: any `!` line counts as possibly matching,
- * except one ending in the literal `.example`, which can only match a
- * `.example` file and so never the env file (`readEnvFilePath` refuses an env
- * path ending in `.example`). When this is false, an exact entry
- * appended at the end ignores the file whatever precedes it.
- */
-function listedLast(text: string, entries: readonly string[]): boolean {
-  const lines = text.split('\n').map((line) => line.trim());
-  let entry = -1;
-  let negation = -1;
-  lines.forEach((line, index) => {
-    if (entries.includes(line)) entry = index;
-    else if (line.startsWith('!') && !/\.example$/i.test(line)) negation = index;
-  });
-  return entry > negation;
-}
-
-/**
- * Appends entries to one of the project's ignore files, unless each is already listed.
- *
- * Exact entries only, as for the signing-secret file above: no pattern is
- * evaluated. A file the project does not have is left absent rather than
- * created, except `.gitignore`. An edit already planned for the file this run
- * is the text extended.
- *
- * @returns `false` after reporting an unreadable file, otherwise `true`
- */
-async function planIgnoreEntries(
-  deps: AddCommandDependencies,
-  dir: string,
-  edits: { path: string; contents: string; secret?: boolean }[],
-  file: '.gitignore' | '.dockerignore' | '.prettierignore',
-  entries: readonly string[],
-  reason: string,
-): Promise<boolean> {
-  const path = joinPath(dir, file);
-  const read = await readProjectText(deps, path, file);
-  if (read === null) return false;
-  const pending = edits.find((edit) => edit.path === path);
-  const current = pending?.contents ?? read;
-  if (current === undefined && file !== '.gitignore') return true;
-  const missing = entries.filter((entry) => !listedLast(current ?? '', [entry, `/${entry}`]));
-  if (missing.length === 0) return true;
-  const base =
-    current === undefined || current === '' || current.endsWith('\n')
-      ? (current ?? '')
-      : `${current}\n`;
-  const contents = `${base}${missing.join('\n')}\n`;
-  if (pending === undefined) edits.push({ path, contents });
-  else edits.splice(edits.indexOf(pending), 1, { path, contents });
-  deps.log(`Added ${missing.join(', ')} to ${file}: ${reason}.`);
-  return true;
-}
-
-/** Plans the local/example pair through the same dotenv resolution for every add arm. */
-async function planAddEnvVariable(
-  deps: AddCommandDependencies,
-  dir: string,
-  runtime: TargetRuntime,
-  config: string | undefined,
-  edits: GeneratedFile[],
-  variable: EnvVariable,
-  value: string | (() => string),
-): Promise<{ readonly ok: true; readonly envFile?: string } | { readonly ok: false }> {
-  const declaration = config === undefined ? undefined : envFileDeclaration(config);
-  const envFile =
-    runtime === 'cloudflare-workers'
-      ? '.dev.vars'
-      : declaration?.kind === 'paths'
-        ? declaration.paths.at(-1)
-        : declaration === undefined || (declaration.kind === 'absent' && runtime !== 'deno')
-          ? '.env'
-          : undefined;
-  if (envFile === undefined) return { ok: true };
-  const local = typeof value === 'function' ? value() : value;
-  for (const [file, localValue] of [
-    [envFile, local],
-    [`${envFile}.example`, ''],
-  ] as const) {
-    const path = joinPath(dir, file);
-    const text = await readProjectText(deps, path, file);
-    if (text === null) return { ok: false };
-    // An edit this run already planned for the file is the text to extend, so a
-    // second variable (SMTP_PORT after SMTP_HOST) does not replace the first.
-    const pending = edits.findIndex((edit) => edit.path === path);
-    const base = pending >= 0 ? edits[pending]!.contents : (text ?? '');
-    const contents = withEnvVariable(base, [variable], localValue);
-    // The local file holds the value, so it is created owner-only (M140c);
-    // the committed example is not.
-    if (contents !== undefined) {
-      const edit = { path, contents, ...(file === envFile ? { secret: true } : {}) };
-      if (pending >= 0) edits.splice(pending, 1, edit);
-      else edits.push(edit);
-    }
+export function dotenvSecret(text: string, name: string, runtime: TargetRuntime): DotenvSecret {
+  const content = text.replace(/^\uFEFF/, '');
+  // Bun and dotenv end a line at a bare carriage return, the other parsers do
+  // not: the runtimes would read different lines, so none is measured.
+  const bareReturn = /\r(?!\n)/.exec(content);
+  if (bareReturn !== null) {
+    const line = content.slice(0, bareReturn.index).split('\n').length;
+    return {
+      kind: 'unparsable',
+      error: `line ${line} ends in a carriage return without a line feed`,
+    };
   }
-  return { ok: true, envFile };
-}
-
-/**
- * An existing project file's text, `undefined` when it is absent, or `null` after
- * reporting why it cannot be used (unreadable, not UTF-8, over 1 MiB), so the
- * command fails with its error code before anything is written.
- */
-async function readProjectText(
-  deps: AddCommandDependencies,
-  path: string,
-  name: string,
-): Promise<string | undefined | null> {
+  let own: string | undefined;
   try {
-    return await readExistingText(deps.fs, path);
-  } catch (cause) {
-    deps.error(`Cannot read ${escapeName(name)}: ${escapeName(String(cause))}`);
-    return null;
+    own = parseEnv(content)[name];
+  } catch (error) {
+    return { kind: 'unparsable', error: (error as Error).message.replace(/\.$/, '') };
   }
+  // Every line Node's parser assigns from, the ConfigPlugin's parser reads or
+  // refuses above, so an absent value here is absent for both.
+  if (own === undefined) return { kind: 'absent' };
+  const assignment = new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=`);
+  const assignments = content.split(/\r?\n/).filter((line) => assignment.test(line));
+  if (assignments.length > 1) return { kind: 'repeated' };
+  if (own.includes('${') || (runtime !== 'node' && own.includes('$'))) return { kind: 'reference' };
+  const bytes = (value: string): number => new TextEncoder().encode(value).length;
+  const readings = [own, parseNodeEnv(content)[name]].filter(
+    (reading): reading is string => reading !== undefined,
+  );
+  return {
+    kind: 'value',
+    value: readings.reduce((shortest, reading) =>
+      bytes(reading) < bytes(shortest) ? reading : shortest,
+    ),
+  };
 }
+
+/**
+ * The line a run prints when a dotenv file does not hold a secret the signing
+ * plugin can load: the variable, the file, and what the plugin refuses.
+ *
+ * One wording for every signing secret — `JWT_SECRET`, `SESSION_SECRET` and
+ * `SIGNING_SECRET` alike — because the developer's question is the same each
+ * time: which value, in which file, and why the call was not written.
+ *
+ * @param secret - What the file holds for the variable
+ * @param variableName - The variable the line names
+ * @param envFile - The dotenv file, relative to the project directory
+ * @param refuses - The plugin that refuses the value at startup
+ * @param bytes - The value's length in UTF-8 bytes, when it could be measured
+ * @returns The message for the log sink
+ */
+function secretAdvice(
+  secret: DotenvSecret,
+  variableName: string,
+  envFile: string,
+  refuses: string,
+  bytes: number,
+): string {
+  const file = escapeName(envFile);
+  const byHand = `or register ${refuses} by hand.`;
+  return secret.kind === 'reference'
+    ? `${variableName} in ${file} holds a $ the CLI cannot measure on this runtime: set the secret without one, ${byHand}`
+    : secret.kind === 'repeated'
+      ? `${variableName} is assigned more than once in ${file}, and runtimes disagree on which one wins: keep one, ${byHand}`
+      : secret.kind === 'unparsable'
+        ? `The CLI cannot measure ${variableName} in ${file} (${secret.error}): fix the file, ${byHand}`
+        : secret.kind === 'absent'
+          ? `Set ${variableName} in ${file}: no uncommented line assigns it.`
+          : bytes > 0
+            ? `Set ${variableName} in ${file} to at least 32 characters: ${refuses} refuses a shorter secret at startup.`
+            : `Set ${variableName} in ${file}: the file declares it with no value.`;
+}
+
+/**
+ * The line a run prints for a signing secret when the project loads no dotenv
+ * file at all: where to set it instead, and why the CLI could not write it.
+ *
+ * @param declaration - What the configuration declares, when it could be read
+ * @param variableName - The variable the line names
+ * @returns The message for the log sink
+ */
+function secretEnvironmentLine(
+  declaration: ReturnType<typeof envFileDeclaration> | undefined,
+  variableName: string,
+): string {
+  return declaration?.kind === 'absent'
+    ? `Set ${variableName} in the environment: this project's config declares no dotenv file, ` +
+        "and its Deno start task loads none (ConfigPlugin({ envFilePath: '.env', envFileOptional: true }) adds one)."
+    : `Set ${variableName} where the app reads configuration; its dotenv path could not be determined.`;
+}
+
+/**
+ * How many times a generated `SIGNING_SECRET` is drawn while it still equals the
+ * JWT secret. AuthPlugin refuses a signing secret equal to the JWT one, so a
+ * draw that matches is drawn again; the bound is for a generator that answers the
+ * same value every time, which no distinct secret can satisfy.
+ */
+const SIGNING_SECRET_DRAWS = 8;
 
 /**
  * Reports why a directory is a workspace root, or `undefined` when it is not.
@@ -3959,36 +6665,6 @@ async function readProjectText(
  * @param dir - The target directory
  * @returns The marker found, for the refusal to name
  */
-/**
- * The install command for a project's toolchain.
- *
- * It used to be `deno install` unconditionally, so a Node or Bun project was
- * told to run a command its toolchain does not use. The commands match what
- * `setu new` prints for each target. Workers installs through npm, because
- * `wrangler` bundles from `node_modules` and reads the npm manifest.
- *
- * @param runtime - The detected target runtime
- * @returns The command to print
- */
-function installCommand(runtime: TargetRuntime, appPackages: readonly string[] = []): string {
-  if (appPackages.length > 0) {
-    if (runtime === 'deno') return `deno add ${appPackages.map((name) => `npm:${name}`).join(' ')}`;
-    return `${runtime === 'bun' ? 'bun add' : 'npm install'} ${appPackages.join(' ')}`;
-  }
-  switch (runtime) {
-    case 'deno':
-      // No `--min-dep-age 0`: the generated `deno.json` exempts only `npm:@setu-ts/*`
-      // (the CLI's own release-day pin) from its one-day cooldown, and turning the
-      // cooldown off here would exempt every third-party package too (M140a §3.12).
-      return 'deno install';
-    case 'bun':
-      return 'bun install';
-    case 'node':
-    case 'cloudflare-workers':
-      return 'npm install';
-  }
-}
-
 /**
  * Extra permissions a package needs that the generated `start` task does not
  * already request, keyed by specifier.
@@ -4060,13 +6736,21 @@ function printAddHelp(log: (message: string) => void): void {
       choice.subject ?? choice.packages.map((pkg) => pkg.replace(/-plugin$/, '')).join(' and ');
     const after =
       choice.after === undefined ? '' : ` (with --${choice.after.flag} ${choice.after.value})`;
-    log(`--${choice.flag} ${choice.values().join('|')} selects ${targets}${after}.`);
+    // A plain flag shows no value list: it takes no value on the command line.
+    log(
+      choice.boolean === true
+        ? `--${choice.flag} selects ${targets}${after}.`
+        : `--${choice.flag} ${choice.values().join('|')} selects ${targets}${after}.`,
+    );
   }
+  log('--remember <seconds> gives SessionPlugin a remember-me lifetime: any positive whole');
+  log('number of seconds, at least the session maxAge (7200 unless the call sets one). The');
+  log('prompt offers unset, 1 day, 7 days and 30 days; --yes leaves it unset.');
   log('In a terminal, each of these that is left out is asked, default first; a workspace member');
   log('and a Workers project are not asked for a transport backend, nor Workers for the');
-  log('vector-store adapter (only memory applies there). A given --dialect offers only');
-  log('--type drizzle, and a given --redis-client only redis backends. Nothing is asked when the');
-  log('flags given would be refused. --yes, -y takes every default without prompting.');
+  log('vector-store adapter (only memory applies there). A given --dialect sqlite offers only');
+  log('--type drizzle, and a given --redis-client only redis backends. Nothing is asked when no');
+  log('answer would let the command succeed. --yes, -y takes every default without prompting.');
   log('');
   log('Adds a Setu-TS package to this project, pinned to the version of the CLI');
   log("that added it — so a project's framework packages stay on one version.");
@@ -4119,15 +6803,23 @@ export function viewRegistrationAdvice(
   // undefined when the config cannot be classified: the call cannot be verified.
   const body =
     factory === undefined ? maskSourceCode(config) : factory.code.slice(factory.start, factory.end);
-  // Every import of the registrar, with the local name it is bound to.
-  const bindings = [
-    ...(visible ?? '').matchAll(/\bimport\s*\{([^}]*)\}\s*from\s*(['"])([^'"]+)\2/g),
-  ].flatMap((match) =>
-    match[1]!.split(',').flatMap((entry) => {
-      const [name, local] = entry.trim().split(/\s+as\s+/);
-      return name === registrar ? [{ source: match[3]!, local: local ?? name }] : [];
-    }),
-  );
+  // Every import of the registrar, with the local name it is bound to. The lexer
+  // skips comments itself, so it reads the raw config; a file it cannot classify
+  // has no readable bindings, as the empty match over '' gave before.
+  const lexed = lexImportSpecifiers(config);
+  const bindings =
+    lexed.kind === 'ok'
+      ? lexed.spans.flatMap((span) =>
+          span.kind === 'static' &&
+          span.declarationKind === 'import' &&
+          span.declaration !== undefined &&
+          !span.typeOnly
+            ? span.declaration.valuePairs
+                .filter(([name]) => name === registrar)
+                .map(([, local]) => ({ source: span.value, local }))
+            : [],
+        )
+      : [];
   const sources = bindings.map((binding) => binding.source);
   const imported = sources.includes(specifier);
   // An aliased import is called by its local name.

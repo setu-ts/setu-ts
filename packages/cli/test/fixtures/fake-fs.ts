@@ -1,20 +1,31 @@
 /**
- * An in-memory `IFileSystem` plus a recording wrapper, so command tests can
+ * An in-memory `ICliFileSystem` plus a recording wrapper, so command tests can
  * exercise every read/write branch without touching disk.
  *
  * @module
  */
 
-import type { IFileSystem, StatResult } from '@setu-ts/common';
+import type { StatResult } from '@setu-ts/common';
+import type { ICliFileSystem } from '../../src/utils/file-writer.ts';
 
 /**
  * An in-memory filesystem that also records the mutating calls made against it.
  */
-export interface FakeFs extends IFileSystem {
+export interface FakeFs extends ICliFileSystem {
+  /** The fixture always offers the exclusive create, so callers need no guard. */
+  createNewFile(
+    path: string,
+    bytes: Uint8Array,
+    options?: { readonly secret?: boolean },
+  ): Promise<boolean>;
   /** Paths passed to `writeFile`, in call order. */
   readonly writes: readonly string[];
+  /** Project output writes, excluding the transient lock-owner file. Full calls remain in writes. */
+  readonly projectWrites: readonly string[];
   /** Paths passed to `mkdir`, in call order. */
   readonly mkdirs: readonly string[];
+  /** Output directories, excluding the CLI metadata parent and lock directory. */
+  readonly projectMkdirs: readonly string[];
   /**
    * Reads a file back as text.
    *
@@ -55,7 +66,9 @@ export function createFakeFs(seed: Readonly<Record<string, string>> = {}): FakeF
   const store = new Map<string, Uint8Array>();
   const dirs = new Set<string>();
   const writes: string[] = [];
+  const projectWrites: string[] = [];
   const mkdirs: string[] = [];
+  const projectMkdirs: string[] = [];
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
 
@@ -68,12 +81,15 @@ export function createFakeFs(seed: Readonly<Record<string, string>> = {}): FakeF
     if (store.has(path) || dirs.has(path)) return true;
     const prefix = `${path}/`;
     for (const key of store.keys()) if (key.startsWith(prefix)) return true;
+    for (const key of dirs) if (key.startsWith(prefix)) return true;
     return false;
   };
 
   return {
     writes,
+    projectWrites,
     mkdirs,
+    projectMkdirs,
 
     read(path) {
       const bytes = store.get(path);
@@ -92,8 +108,20 @@ export function createFakeFs(seed: Readonly<Record<string, string>> = {}): FakeF
 
     writeFile(path, data) {
       writes.push(path);
+      if (!path.endsWith('/.setu-ts/write.lock/owner.json')) projectWrites.push(path);
       store.set(path, data);
       return Promise.resolve();
+    },
+
+    createNewFile(path, bytes) {
+      // An exclusive create: a stored file, a directory or an implied directory
+      // at the path keeps its place — `false`, exactly as link(2) answers
+      // EEXIST — and only an absent path is stored and counted as a write.
+      if (exists(path)) return Promise.resolve(false);
+      writes.push(path);
+      if (!path.endsWith('/.setu-ts/write.lock/owner.json')) projectWrites.push(path);
+      store.set(path, bytes);
+      return Promise.resolve(true);
     },
 
     stat(path): Promise<StatResult> {
@@ -111,6 +139,10 @@ export function createFakeFs(seed: Readonly<Record<string, string>> = {}): FakeF
         if (key.startsWith(prefix)) {
           return Promise.resolve({ isFile: false, isDirectory: true, size: 0 });
         }
+      }
+      for (const key of dirs) {
+        if (key.startsWith(prefix))
+          return Promise.resolve({ isFile: false, isDirectory: true, size: 0 });
       }
       if (dirs.has(path)) {
         return Promise.resolve({ isFile: false, isDirectory: true, size: 0 });
@@ -130,18 +162,42 @@ export function createFakeFs(seed: Readonly<Record<string, string>> = {}): FakeF
       for (const key of store.keys()) {
         if (key.startsWith(prefix)) names.add(key.slice(prefix.length).split('/')[0]);
       }
+      for (const key of dirs) {
+        if (key.startsWith(prefix)) names.add(key.slice(prefix.length).split('/')[0]);
+      }
       return Promise.resolve([...names]);
     },
 
-    mkdir(path) {
+    mkdir(path, options) {
+      if (store.has(path) || (options?.recursive !== true && exists(path))) {
+        return Promise.reject(Object.assign(new Error(`EEXIST: ${path}`), { code: 'EEXIST' }));
+      }
       mkdirs.push(path);
+      if (!path.endsWith('/.setu-ts') && !path.endsWith('/.setu-ts/write.lock'))
+        projectMkdirs.push(path);
       dirs.add(path);
       return Promise.resolve();
     },
 
-    rm(path) {
+    rm(path, options) {
+      // Like node:fs, a non-recursive removal refuses a directory that holds entries.
+      if (
+        options?.recursive !== true &&
+        // Implied directories (parents of stored files) count too.
+        [...store.keys(), ...dirs].some((key) => key.startsWith(`${path}/`))
+      ) {
+        return Promise.reject(
+          Object.assign(new Error(`ENOTEMPTY: directory not empty, rmdir '${path}'`), {
+            code: 'ENOTEMPTY',
+          }),
+        );
+      }
       store.delete(path);
       dirs.delete(path);
+      if (options?.recursive === true) {
+        for (const key of store.keys()) if (key.startsWith(`${path}/`)) store.delete(key);
+        for (const key of dirs) if (key.startsWith(`${path}/`)) dirs.delete(key);
+      }
       return Promise.resolve();
     },
   };

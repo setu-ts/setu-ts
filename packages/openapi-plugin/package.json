@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/openapi-plugin",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "OpenAPI 3.1 generated from routes, with a Zod transformer and Swagger UI",
   "repository": {
     "type": "git",
@@ -54,12 +54,17 @@
     "@setu-ts/health-plugin": "workspace:^",
     "@setu-ts/idempotency-plugin": "workspace:^",
     "@setu-ts/kernel": "workspace:^",
+    "@setu-ts/mcp-plugin": "workspace:^",
     "@setu-ts/metrics-plugin": "workspace:^",
     "@setu-ts/runtime": "workspace:^",
+    "@setu-ts/session-plugin": "workspace:^",
+    "@setu-ts/storage-plugin": "workspace:^",
     "@setu-ts/validation-plugin": "workspace:^",
     "@types/node": "^24",
     "@types/swagger-ui-dist": "^3.30.6",
+    "playwright": "1.63.0",
     "swagger-ui-dist": "^5",
+    "swagger-ui-dist-floor": "npm:swagger-ui-dist@5.0.0",
     "typescript": "6.0.3",
     "vitest": "5.0.3",
     "zod-v4": "npm:zod@^4.6.6"

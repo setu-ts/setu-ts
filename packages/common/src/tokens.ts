@@ -110,6 +110,10 @@ export const CAPABILITIES = {
   CONFIG: 'config' as StandardCapabilityToken<'config'>,
   /** Request/data validation. */
   VALIDATION: 'validation' as StandardCapabilityToken<'validation'>,
+  /** URL generation for named routes (`IRouteUrls`). @since 0.14.0 */
+  ROUTE_URLS: 'route-urls' as StandardCapabilityToken<'route-urls'>,
+  /** Response-schema compilation and shaping (`IResponseSchemaService`). @since 0.14.0 */
+  RESPONSE_SCHEMA: 'response-schema' as StandardCapabilityToken<'response-schema'>,
   /** Database access (repositories, unit of work). */
   DATABASE: 'database' as StandardCapabilityToken<'database'>,
   /** Key/value caching. */
@@ -145,6 +149,17 @@ export const CAPABILITIES = {
    * @since 0.8.0
    */
   AUTH_SESSION: 'auth-session' as StandardCapabilityToken<'auth-session'>,
+  /**
+   * Authentication events — the `IAuthEventSource` `@setu-ts/auth-plugin`
+   * registers when its `signIn` option is configured: every sign-in
+   * completion, refusal and sign-out, so a consumer (the audit plugin's
+   * `record.authentication`) sees the sign-in trail without the application
+   * wiring anything. A failed event never carries the submitted identifier
+   * or secret.
+   *
+   * @since 0.14.0
+   */
+  AUTH_EVENTS: 'auth-events' as StandardCapabilityToken<'auth-events'>,
   /** Job scheduling (cron, delayed, recurring). */
   SCHEDULER: 'scheduler' as StandardCapabilityToken<'scheduler'>,
   /** Metrics collection. */
@@ -157,6 +172,12 @@ export const CAPABILITIES = {
   TELEMETRY: 'telemetry' as StandardCapabilityToken<'telemetry'>,
   /** Secret management. */
   SECRETS: 'secrets' as StandardCapabilityToken<'secrets'>,
+  /** Field-level encryption keys (`IFieldKeyring`). @since 0.14.0 */
+  FIELD_KEYRING: 'field-keyring' as StandardCapabilityToken<'field-keyring'>,
+  /** Purpose-bound signed values and signed URLs (`ISignedValues`). @since 0.14.0 */
+  SIGNED_VALUES: 'signed-values' as StandardCapabilityToken<'signed-values'>,
+  /** Password reset and email verification (`IAccountFlows`). @since 0.14.0 */
+  ACCOUNT_FLOWS: 'account-flows' as StandardCapabilityToken<'account-flows'>,
   /** Audit trail logging. */
   AUDIT: 'audit' as StandardCapabilityToken<'audit'>,
   /** Resilience patterns (circuit breaker, retry, timeout, bulkhead). */
@@ -165,8 +186,12 @@ export const CAPABILITIES = {
   STORAGE: 'storage' as StandardCapabilityToken<'storage'>,
   /** Email sending. */
   MAIL: 'mail' as StandardCapabilityToken<'mail'>,
+  /** Mail lifecycle events (`IMailEventSource`). @since 0.14.0 */
+  MAIL_EVENTS: 'mail-events' as StandardCapabilityToken<'mail-events'>,
   /** Multi-channel notifications. */
   NOTIFICATION: 'notification' as StandardCapabilityToken<'notification'>,
+  /** Stored notifications and their read state (`INotificationInbox`). @since 0.14.0 */
+  NOTIFICATION_INBOX: 'notification-inbox' as StandardCapabilityToken<'notification-inbox'>,
   /** Feature flag evaluation. */
   FEATURE_FLAGS: 'feature-flags' as StandardCapabilityToken<'feature-flags'>,
   /** Background job queue. */
@@ -295,7 +320,7 @@ export const CAPABILITIES = {
    * `IOutboundHttpDiagnosticsSource` the SDK's `createObservedFetch` helper
    * registers, through its returned plugin, under this token with
    * `{ multi: true }` and without claiming it in `provides`. The SDK writes
-   * this value as a literal (so its `common` imports stay type-only), pinned
+   * this value as a literal (so its barrel `common` imports stay type-only), pinned
    * by a test. The DiagnosticsPlugin reads every source to serve
    * `GET /v1/outbound-http`; no registered source means a typed
    * `unsupported` response. A read never performs a request.
@@ -354,6 +379,28 @@ export const CAPABILITIES = {
    * @since 0.9.0
    */
   OUTBOX: 'outbox' as StandardCapabilityToken<'outbox'>,
+  /**
+   * Data changes — the `IDataChangeSource` `@setu-ts/database-plugin`
+   * registers (`data-changes.<name>` for a named database instance): every
+   * repository write to a subscribed entity, seen inside the write's own
+   * transaction, so a listener failure rolls the write back and a listener's
+   * own write commits or rolls back with it.
+   *
+   * @since 0.14.0
+   */
+  DATA_CHANGES: 'data-changes' as StandardCapabilityToken<'data-changes'>,
+  /**
+   * Transaction scope — the `ITransactionScope` `@setu-ts/database-plugin`
+   * registers (`transaction-scope.<name>` for a named database instance):
+   * `onSettled(callback)` registers `callback` on every transaction open in
+   * the calling async context across the live services and invokes it once
+   * after all of them have ended, so a background refresh or `getOrSet`
+   * write waits for the caller's transaction to settle instead of running
+   * inside it.
+   *
+   * @since 0.14.0
+   */
+  TRANSACTION_SCOPE: 'transaction-scope' as StandardCapabilityToken<'transaction-scope'>,
   /**
    * Consumer inbox — the `IInbox` the messaging plugin registers when its
    * `inbox` option is set (`inbox.<name>` for a named messaging instance).

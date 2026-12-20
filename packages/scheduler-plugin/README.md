@@ -3,7 +3,8 @@
 Job scheduling. Registers an `IScheduler` under `CAPABILITIES.SCHEDULER` (`'scheduler'`).
 
 Cron, fixed-interval, and one-shot delayed jobs, with retry/backoff, pause/resume, and optional
-distributed locking. The 5-field UTC cron parser is implemented here — no dependency.
+distributed locking. Cron expressions have five fields and are read in an IANA time zone (`'UTC'`
+unless you set one). The cron parser is implemented here, with no dependency.
 
 ## Installation
 
@@ -11,89 +12,50 @@ distributed locking. The 5-field UTC cron parser is implemented here — no depe
 import { SchedulerPlugin } from '@setu-ts/scheduler-plugin';
 ```
 
-## Usage
+## Decorators
+
+The shortest way to schedule work is a method on a class that `DecoratorPlugin` registers as
+ingress. The method name is the job's name. `@Cron` runs on a 5-field expression, `@Every` on a
+fixed interval, and `@Delay` once, a set time after startup:
 
 ```typescript
+import type { CronScheduleOptions } from '@setu-ts/common';
+import { DecoratorPlugin, Cron, Delay, Every } from '@setu-ts/decorator-plugin';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
-import { SchedulerPlugin } from '@setu-ts/scheduler-plugin';
-import { CAPABILITIES, type IScheduler } from '@setu-ts/common';
+import { CRON_PRESETS, SchedulerPlugin } from '@setu-ts/scheduler-plugin';
 
-// Your application's own work — stand-ins so this example compiles as written.
-declare function buildReport(): Promise<void>;
-declare function pollInbox(): Promise<void>;
-declare function warmCaches(): Promise<void>;
+const berlin: CronScheduleOptions = { timeZone: 'Europe/Berlin' };
+
+class Maintenance {
+  // 03:00 on Berlin's wall clock, all year round.
+  @Cron(CRON_PRESETS.EVERY_DAY_AT_3AM, berlin)
+  purgeExpiredRecords(): void {}
+
+  @Every(30_000)
+  pollInbox(): void {}
+
+  // Once, five seconds after startup.
+  @Delay(5_000)
+  warmCaches(): void {}
+}
 
 const app = createApplication({
-  plugins: [
-    RuntimePlugin(),
-    SchedulerPlugin({ distributedLock: { enabled: true, storage: 'redis' } }),
-  ],
+  plugins: [RuntimePlugin(), SchedulerPlugin(), DecoratorPlugin({ ingress: [Maintenance] })],
 });
 await app.start({ port: 3000 });
-
-const scheduler = app.services.get<IScheduler>(CAPABILITIES.SCHEDULER);
-
-// 5-field UTC cron
-await scheduler.cron('nightly-report', '0 2 * * *', async () => {
-  await buildReport();
-});
-
-// Fixed interval, and a one-shot delay
-await scheduler.every('poll-inbox', 30_000, async () => await pollInbox());
-await scheduler.delay('warmup', 5_000, async () => await warmCaches());
-
-await scheduler.pause('poll-inbox');
-await scheduler.resume('poll-inbox');
 ```
 
-## Timing and registration refusals
+A job class gets its constructor dependencies the same way a controller does, so a job method can
+call your services (see the
+[decorator plugin](https://github.com/setu-ts/setu-ts/blob/main/packages/decorator-plugin/README.md)).
+A bad expression, time zone or delay rejects `start()`.
 
-`delay`, `every`, `cron` and retry backoff honour long waits in timer chunks of at most 2147483647
-ms, checking the wall clock on every wake. A job never runs before its due time, even after an early
-wake or a clock step backwards. There is no upper limit on a delay or interval: `delay(30 days)`
-waits the full 30 days, and monthly cron jobs wait until their next due instant. Previously, Node,
-Deno and Bun clamped an over-limit timer to about 1 ms, so these jobs could fire early.
+## Declared jobs
 
-Invalid time values now make the async registration call reject with a `RangeError`:
-
-| Registration             | Refused value                   | Message fragment                           |
-| ------------------------ | ------------------------------- | ------------------------------------------ |
-| `delay`                  | `delayMs` not finite or < 0     | `delayMs must be a finite number >= 0`     |
-| `every`                  | `intervalMs` not finite or <= 0 | `intervalMs must be a finite number > 0`   |
-| `delay`, `every`, `cron` | `retry.delay` not finite or < 0 | `retry.delay must be a finite number >= 0` |
-
-Each message names the job, option and rule without echoing the rejected value. Zero `delayMs` and
-zero `retry.delay` are accepted; large finite values are accepted. Fix invalid values before
-registering jobs.
-
-An exponential backoff that overflows to `Infinity` with an enormous retry limit now waits forever
-instead of retrying after about 1 ms.
-
-Disconnect, remove and pause cancel pending retry backoff without another attempt. A one-shot that
-already succeeded or exhausted its retries is removed even while paused and is not re-run. A
-one-shot paused mid-retry stays registered; resume starts it from attempt 1 using the original
-delay. Recurring jobs resume at the next cron/interval boundary. Remaining backoff is discarded. A
-cancelled fire is not reported as success: diagnostics settle it with `false`, counting it in
-`failed` because there is no separate cancellation counter. An in-flight handler may still reach a
-final success or failure after cancellation. If a job is resumed while that handler is still
-running, it is armed only once the handler settles, so the two never overlap. Disconnect releases
-every one-shot `:once` slot this service holds, each release bounded by `acquireTimeoutMs`;
-`resume()` rejects on a disconnected service, and after reconnecting a one-shot re-claims its slot,
-so a replica that claimed it meanwhile runs the job instead. A pause, remove or disconnect during
-that re-claim wins over the resume, and a second `resume()` waits for the first.
-
-## Options
-
-| Option            | Type                                                                 | Default  | Description                                                                                                                                                                                     |
-| ----------------- | -------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `timezone`        | `string`                                                             | `'UTC'`  | Only `'UTC'` is supported in this release.                                                                                                                                                      |
-| `distributedLock` | `DistributedLockOptions`                                             | disabled | Multi-instance safety; see below.                                                                                                                                                               |
-| `jobs`            | `readonly SchedulerJobEntry[]`                                       | —        | Declarative `cron()` / `every()` / `delay()` registrations. `SchedulerJobDefinition` is discriminated by `trigger`; factories resolve at `onInit`.                                              |
-| `behaviors`       | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —        | Chain around every handler. It sees `kind: 'scheduler'`, job name, the delivered job, and its 1-based attempt.                                                                                  |
-| `diagnostics`     | `SchedulerDiagnosticsOptions`                                        | —        | Opt-in execution observations (M98k): `{ enabled: true, alias, jobs }`, `jobs` mapping exact job names to approved aliases (at most 64). Absent — an inert `disabled` source, nothing observed. |
-
-Declare jobs where the plugin is composed, instead of resolving the scheduler after `start()`:
+Without decorators, declare jobs where the plugin is composed with `jobs`. Each entry is one
+`cron()`, `every()` or `delay()` call, chosen by `trigger`. An entry can also be a function of the
+service registry, resolved during startup, when it needs a capability such as configuration:
 
 ```typescript
 import { createApplication } from '@setu-ts/kernel';
@@ -124,6 +86,15 @@ const app = createApplication({
             console.log('sending to', job.data);
           },
         },
+        {
+          trigger: 'cron',
+          name: 'nightly-report',
+          expression: '0 2 * * *',
+          timeZone: 'America/New_York',
+          handler: () => {
+            console.log('building the report');
+          },
+        },
       ],
     }),
   ],
@@ -132,6 +103,203 @@ const app = createApplication({
 // Declared jobs register during startup, so nothing is scheduled until now.
 await app.start({ port: 3000 });
 ```
+
+## Time zones
+
+A cron expression is read on the wall clock of a time zone: the job's own `timeZone` (on `@Cron`, a
+`jobs` cron entry or `scheduler.cron()`), or else the plugin's `timeZone`, which defaults to
+`'UTC'`. A zone is any IANA name the runtime's `Intl` accepts, such as `'Europe/Berlin'`. `every`
+and `delay` measure elapsed time, so they take no zone.
+
+```typescript
+import { createApplication } from '@setu-ts/kernel';
+import { RuntimePlugin } from '@setu-ts/runtime';
+import { SchedulerPlugin } from '@setu-ts/scheduler-plugin';
+
+const app = createApplication({
+  plugins: [
+    RuntimePlugin(),
+    SchedulerPlugin({
+      // Every cron job without its own zone runs on Berlin time.
+      timeZone: 'Europe/Berlin',
+      jobs: [
+        {
+          trigger: 'cron',
+          name: 'purge',
+          expression: '0 3 * * *',
+          handler: () => {},
+        },
+        {
+          trigger: 'cron',
+          name: 'us-report',
+          expression: '0 8 * * 1-5',
+          timeZone: 'America/New_York',
+          handler: () => {},
+        },
+      ],
+    }),
+  ],
+});
+await app.start({ port: 3000 });
+```
+
+**Daylight saving.** Twice a year a zone with daylight saving skips an hour (spring) and repeats an
+hour (autumn). What a job does then depends on its expression:
+
+| Job                                                                | Skipped hour (Berlin, last Sunday of March)                   | Repeated hour (Berlin, last Sunday of October)     |
+| ------------------------------------------------------------------ | ------------------------------------------------------------- | -------------------------------------------------- |
+| Fixed-time: neither minute nor hour starts with `*` (`30 2 * * *`) | Runs once, at 03:00, when the clock jumps past 02:30          | Runs once, on the first 02:30                      |
+| Interval: the minute or the hour starts with `*` (`*/15 * * * *`)  | Keeps its cadence; times inside the skipped hour do not exist | Runs in both passes, so the cadence does not pause |
+
+So a daily, weekly or monthly job neither misses the spring day nor runs twice in the autumn, and a
+job every few minutes or hours follows real time. A fixed-time job with several times inside the
+skipped hour runs once at the jump, not once per time: `0,30 2 * * *` runs once at 03:00 on Berlin's
+spring day. Two consequences of the interval rule: in a zone whose clock skips 02:00–03:00, as
+Berlin's and New York's do, a job such as `*/15 2 * * *` (every 15 minutes during 02:00) does not
+run on the spring day, and an hourly `0 * * * *` job runs twice in the hour the autumn change
+repeats: at both 02:00s in Berlin, at both 01:00s in New York. Zones whose change falls at another
+hour or lasts less than an hour, such as `'America/Santiago'` or `'Australia/Lord_Howe'`, skip their
+own times instead. This is the rule Linux cron (cronie) uses.
+
+A zone the runtime does not recognise, an offset such as `'+01:00'`, or `null`, is refused with a
+`RangeError` naming it: `SchedulerPlugin({ timeZone })` throws when it is called, and a direct
+`scheduler.cron()` call rejects with it. A `@Cron` method makes `start()` reject with the
+`RangeError` itself; a `jobs` entry makes it reject with an `Error` naming the entry, which carries
+the `RangeError` as its `cause`. A fixed offset never follows daylight saving, so `'+01:00'` written
+for Berlin would be wrong half the year; use `'Europe/Berlin'`, or `'Etc/GMT-1'` if you really want
+a fixed offset. The option was called `timezone` before 0.14.0; passing that key now throws an error
+naming `timeZone`, rather than falling back to UTC.
+
+Each runtime reads time-zone rules from its own bundled data, so run every replica of a service on
+the same runtime build: replicas that disagree about a zone's rules compute different fire times,
+and their distributed-lock slots no longer collide. On Cloudflare Workers the plugin refuses to
+register (`SchedulerUnavailableError`); Cron Triggers run in UTC.
+
+## Presets
+
+`CRON_PRESETS` (exported here and from `@setu-ts/common`) names common expressions. Queue recurring
+jobs (`queue.addRecurring(name, data, { cron })`) accept them too, but the queue reads every
+expression in UTC: time zones and the daylight-saving column below apply to the scheduler only.
+
+| Preset                                                                        | Expression                     | Daylight-saving class |
+| ----------------------------------------------------------------------------- | ------------------------------ | --------------------- |
+| `EVERY_MINUTE`                                                                | `* * * * *`                    | interval              |
+| `EVERY_5_MINUTES`, `EVERY_10_MINUTES`, `EVERY_15_MINUTES`, `EVERY_30_MINUTES` | `*/5 * * * *` … `*/30 * * * *` | interval              |
+| `EVERY_HOUR`                                                                  | `0 * * * *`                    | interval              |
+| `EVERY_2_HOURS`, `EVERY_6_HOURS`, `EVERY_12_HOURS`                            | `0 */2 * * *` … `0 */12 * * *` | interval              |
+| `EVERY_DAY_AT_MIDNIGHT`                                                       | `0 0 * * *`                    | fixed-time            |
+| `EVERY_DAY_AT_1AM` … `EVERY_DAY_AT_11AM`                                      | `0 1 * * *` … `0 11 * * *`     | fixed-time            |
+| `EVERY_DAY_AT_NOON`                                                           | `0 12 * * *`                   | fixed-time            |
+| `EVERY_DAY_AT_1PM` … `EVERY_DAY_AT_11PM`                                      | `0 13 * * *` … `0 23 * * *`    | fixed-time            |
+| `EVERY_WEEKDAY`                                                               | `0 0 * * 1-5`                  | fixed-time            |
+| `EVERY_WEEKEND`                                                               | `0 0 * * 0,6`                  | fixed-time            |
+| `EVERY_WEEK`                                                                  | `0 0 * * 0`                    | fixed-time            |
+| `EVERY_1ST_DAY_OF_MONTH_AT_MIDNIGHT`                                          | `0 0 1 * *`                    | fixed-time            |
+| `EVERY_QUARTER`                                                               | `0 0 1 */3 *`                  | fixed-time            |
+| `EVERY_YEAR`                                                                  | `0 0 1 1 *`                    | fixed-time            |
+
+```typescript
+import { CRON_PRESETS, type SchedulerJobDefinition } from '@setu-ts/scheduler-plugin';
+
+const weekly: SchedulerJobDefinition = {
+  trigger: 'cron',
+  name: 'weekly-digest',
+  expression: CRON_PRESETS.EVERY_WEEK,
+  timeZone: 'Asia/Kolkata',
+  handler: () => {},
+};
+```
+
+## Calling the scheduler directly
+
+Resolve the capability once the application has started, to schedule from code:
+
+```typescript
+import { createApplication } from '@setu-ts/kernel';
+import { RuntimePlugin } from '@setu-ts/runtime';
+import { SchedulerPlugin } from '@setu-ts/scheduler-plugin';
+import { CAPABILITIES, type IScheduler } from '@setu-ts/common';
+
+// Your application's own work — stand-ins so this example compiles as written.
+declare function buildReport(): Promise<void>;
+declare function pollInbox(): Promise<void>;
+declare function warmCaches(): Promise<void>;
+
+const app = createApplication({
+  plugins: [
+    RuntimePlugin(),
+    SchedulerPlugin({ distributedLock: { enabled: true, storage: 'redis' } }),
+  ],
+});
+await app.start({ port: 3000 });
+
+const scheduler = app.services.get<IScheduler>(CAPABILITIES.SCHEDULER);
+
+// 02:00 on New York's wall clock
+await scheduler.cron(
+  'nightly-report',
+  '0 2 * * *',
+  async () => {
+    await buildReport();
+  },
+  { timeZone: 'America/New_York' },
+);
+
+// Fixed interval, and a one-shot delay
+await scheduler.every('poll-inbox', 30_000, async () => await pollInbox());
+await scheduler.delay('warmup', 5_000, async () => await warmCaches());
+
+await scheduler.pause('poll-inbox');
+await scheduler.resume('poll-inbox');
+```
+
+## Timing and registration refusals
+
+`delay`, `every`, `cron` and retry backoff honour long waits in timer chunks of at most 2147483647
+ms, checking the wall clock on every wake. A job never runs before its due time, even after an early
+wake or a clock step backwards. There is no upper limit on a delay or interval: `delay(30 days)`
+waits the full 30 days, and monthly cron jobs wait until their next due instant. Previously, Node,
+Deno and Bun clamped an over-limit timer to about 1 ms, so these jobs could fire early.
+
+Invalid time values now make the async registration call reject with a `RangeError`:
+
+| Registration             | Refused value                    | Message fragment                                 |
+| ------------------------ | -------------------------------- | ------------------------------------------------ |
+| `delay`                  | `delayMs` not finite or < 0      | `delayMs must be a finite number >= 0`           |
+| `every`                  | `intervalMs` not finite or <= 0  | `intervalMs must be a finite number > 0`         |
+| `delay`, `every`, `cron` | `retry.delay` not finite or < 0  | `retry.delay must be a finite number >= 0`       |
+| `cron`                   | `timeZone` not an IANA zone name | `timeZone <value> is not an IANA time zone name` |
+
+Each message names the job, option and rule; only the `timeZone` refusal also shows the value: a
+string in double quotes, any other primitive as written (a bigint with its `n`), and an object,
+function or symbol by its type, as in `(an object)`. Zero `delayMs` and zero `retry.delay` are
+accepted; large finite values are accepted. Fix invalid values before registering jobs.
+
+An exponential backoff that overflows to `Infinity` with an enormous retry limit now waits forever
+instead of retrying after about 1 ms.
+
+Disconnect, remove and pause cancel pending retry backoff without another attempt. A one-shot that
+already succeeded or exhausted its retries is removed even while paused and is not re-run. A
+one-shot paused mid-retry stays registered; resume starts it from attempt 1 using the original
+delay. Recurring jobs resume at the next cron/interval boundary. Remaining backoff is discarded. A
+cancelled fire is not reported as success: diagnostics settle it with `false`, counting it in
+`failed` because there is no separate cancellation counter. An in-flight handler may still reach a
+final success or failure after cancellation. If a job is resumed while that handler is still
+running, it is armed only once the handler settles, so the two never overlap. Disconnect releases
+every one-shot `:once` slot this service holds, each release bounded by `acquireTimeoutMs`;
+`resume()` rejects on a disconnected service, and after reconnecting a one-shot re-claims its slot,
+so a replica that claimed it meanwhile runs the job instead. A pause, remove or disconnect during
+that re-claim wins over the resume, and a second `resume()` waits for the first.
+
+## Options
+
+| Option            | Type                                                                 | Default  | Description                                                                                                                                                                                     |
+| ----------------- | -------------------------------------------------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `timeZone`        | `string`                                                             | `'UTC'`  | IANA zone every cron job without its own `timeZone` is read in; see Time zones. A leftover `timezone` key throws.                                                                               |
+| `distributedLock` | `DistributedLockOptions`                                             | disabled | Multi-instance safety; see below.                                                                                                                                                               |
+| `jobs`            | `readonly SchedulerJobEntry[]`                                       | —        | Declarative `cron()` / `every()` / `delay()` registrations. `SchedulerJobDefinition` is discriminated by `trigger`; factories resolve at `onInit`.                                              |
+| `behaviors`       | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —        | Chain around every handler. It sees `kind: 'scheduler'`, job name, the delivered job, and its 1-based attempt.                                                                                  |
+| `diagnostics`     | `SchedulerDiagnosticsOptions`                                        | —        | Opt-in execution observations (M98k): `{ enabled: true, alias, jobs }`, `jobs` mapping exact job names to approved aliases (at most 64). Absent — an inert `disabled` source, nothing observed. |
 
 ## Distributed locking
 
@@ -203,6 +371,8 @@ and thrown errors are never captured; without the option nothing is observed at 
 | ----------------------------- | --------- |
 | `SchedulerPlugin`             | function  |
 | `SchedulerUnavailableError`   | class     |
+| `CRON_PRESETS`                | const     |
+| `CronScheduleOptions`         | interface |
 | `DistributedLockOptions`      | interface |
 | `IDistributedLock`            | interface |
 | `IRedisLockClient`            | interface |

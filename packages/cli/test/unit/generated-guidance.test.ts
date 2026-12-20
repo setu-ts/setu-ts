@@ -21,11 +21,13 @@ import { workspaceProfile } from '../../src/workspace/runtime-profile.ts';
 import { PRETTIER_OPTIONS } from '../../src/templates/npm-tooling.ts';
 import { ZERO_CONFIG_WIRINGS } from '../../src/utils/plugin-wirings.ts';
 import { unregisteredPluginFindings } from '../../src/diagnostics/wiring.ts';
+import { parseConfigAst } from '../../src/diagnostics/config-ast.ts';
 import { deriveNames } from '../../src/utils/names.ts';
 import { gatherFacts } from '../../src/agents/facts.ts';
 import { renderBrief } from '../../src/agents/render.ts';
 import { BRIEF_BEGIN } from '../../src/agents/brief-file.ts';
-import { planNodeDevtool } from '../../src/devtool/npm-manifest.ts';
+import { nodeDevtoolEnvFileFlag, planNodeDevtool } from '../../src/devtool/npm-manifest.ts';
+import { envFileDeclaration } from '../../src/templates/env-file.ts';
 import { FRAMEWORK_RANGE } from '../../src/templates/framework-specifier.ts';
 import { CachePlugin } from '@setu-ts/cache-plugin';
 import { QueuePlugin } from '@setu-ts/queue-plugin';
@@ -35,6 +37,8 @@ import { RealtimeBackplanePlugin } from '@setu-ts/realtime-backplane-plugin';
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import { agentFacts } from '../fixtures/agent-facts.ts';
 import { options } from './schematics/_shared.ts';
+import { importSource, tempDir } from '../../../../test/node-helpers.ts';
+import { rm } from 'node:fs/promises';
 
 const names = deriveNames('order-created');
 const text = (files: readonly { path: string; contents: string }[], path: string): string => {
@@ -64,15 +68,24 @@ function harness() {
 }
 
 describe('generated code and guidance', () => {
+  it('names --api on the --page help line and documents the flag', async () => {
+    const h = harness();
+    expect(await h.run(['g', '--help'])).toBe(0);
+    expect(h.out.lines.find((line) => line.startsWith('  --page'))).toContain('--api');
+    expect(h.out.text()).toContain('  --api');
+    expect(commandFlagsFor('generate', undefined)!.documented).toContain('api');
+  });
   it('registers validation on minimal and diagnoses its missing registration', async () => {
     expect(ZERO_CONFIG_WIRINGS.get('validation-plugin')).toEqual({ symbol: 'ValidationPlugin' });
     const installed = new Set(['validation-plugin']);
-    expect(unregisteredPluginFindings('', installed)).toEqual([
+    expect(await unregisteredPluginFindings(await parseConfigAst(''), installed)).toEqual([
       { kind: 'plugin-unregistered', pkg: 'validation-plugin', symbol: 'ValidationPlugin' },
     ]);
     expect(
-      unregisteredPluginFindings(
-        "import { createRestApp } from '@setu-ts/rest-starter'; createRestApp({});",
+      await unregisteredPluginFindings(
+        await parseConfigAst(
+          "import { createRestApp } from '@setu-ts/rest-starter'; createRestApp({});",
+        ),
         installed,
       ),
     ).toEqual([]);
@@ -106,6 +119,29 @@ describe('generated code and guidance', () => {
           : '@ValidateBody(OrderCreated)',
       );
     }
+  });
+
+  it.each([
+    ['redis', 'Redis at REDIS_URL'],
+    ['rabbitmq', 'RabbitMQ at RABBITMQ_URL'],
+    ['nats', 'NATS at NATS_URL'],
+    ['kafka', 'Kafka at KAFKA_BROKERS'],
+    ['pubsub', 'the Pub/Sub emulator at PUBSUB_EMULATOR_HOST (project PUBSUB_PROJECT_ID)'],
+    ['service-bus', 'the Service Bus emulator at SERVICE_BUS_CONNECTION_STRING'],
+  ])('names the setting that holds the %s address', async (broker, target) => {
+    const h = harness();
+    expect(await h.run(['new', 'api', '--template', 'rest'])).toBe(0);
+    expect(await h.run(['add', 'messaging', '--broker', broker], '/work/api'), h.err.text()).toBe(
+      0,
+    );
+    expect(h.out.text()).toContain(
+      `  The app and generated tests now connect to ${target} during startup.\n`,
+    );
+  });
+
+  it('covers every broker with a connection in the address table', () => {
+    const named = BROKERS.filter((name) => brokerSpec(name)?.connection !== undefined);
+    expect(named).toEqual(['redis', 'rabbitmq', 'nats', 'kafka', 'pubsub', 'service-bus']);
   });
 
   it('names every real Redis provider and its offline replacement', async () => {
@@ -199,6 +235,36 @@ describe('generated code and guidance', () => {
     );
   });
 
+  it('evaluates the written Prisma config: an unset DATABASE_URL is left for Prisma to refuse', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'api'])).toBe(0);
+    expect(await h.run(['add', 'database', '--type', 'prisma'], '/work/api'), h.err.text()).toBe(0);
+    const config = h.fs.read('/work/api/prisma.config.ts');
+    // The config loads .env relative to the working directory it runs in, so
+    // an empty temporary directory is a project with no .env and no
+    // environment: what it exports is exactly what the environment holds.
+    const directory = await tempDir({ prefix: 'prisma-config-' });
+    const previous = { cwd: process.cwd(), url: process.env.DATABASE_URL };
+    process.chdir(directory);
+    try {
+      delete process.env.DATABASE_URL;
+      const unset = (await importSource(config)) as { default: { datasource: { url?: string } } };
+      expect(unset.default.datasource.url).toBeUndefined();
+      // An empty value is missing too, so Prisma's own refusal names the command.
+      process.env.DATABASE_URL = '';
+      const empty = (await importSource(config)) as { default: { datasource: { url?: string } } };
+      expect(empty.default.datasource.url).toBeUndefined();
+      process.env.DATABASE_URL = 'postgresql://x';
+      const loaded = (await importSource(config)) as { default: { datasource: { url: string } } };
+      expect(loaded.default.datasource.url).toBe('postgresql://x');
+    } finally {
+      process.chdir(previous.cwd);
+      if (previous.url === undefined) delete process.env.DATABASE_URL;
+      else process.env.DATABASE_URL = previous.url;
+      await rm(directory, { recursive: true });
+    }
+  });
+
   it('reports each independent development transport and survives Prettier', async () => {
     const section = getTemplate('microservice')!.manifest!.readmeSection;
     if (typeof section !== 'function') throw new Error('Missing development transport renderer');
@@ -267,7 +333,9 @@ describe('generated code and guidance', () => {
     for (const plugins of [[], ['decorator-plugin']]) {
       const event = generateEventHandler(names, options(plugins))[0]!.contents;
       expect(event).toContain('at-most-once');
-      expect(event).toContain('not redelivered');
+      expect(event).toContain('the event is not\n * redelivered');
+      // V13-19: logging is conditional on a registered logger in both arms.
+      expect(event).toContain('logged when a\n * logger is registered, otherwise dropped silently');
       expect(event).toContain('defineIntegrationEvent');
     }
     expect(generateJob(names, options())[0]!.contents).toContain(
@@ -299,12 +367,13 @@ describe('generated code and guidance', () => {
     expect(moduleService(names, false)).toContain('query.offset ?? 0');
   });
 
-  it('tells module consumers the provider is already registered', () => {
+  it('tells module consumers to list the provider and inject it by token', () => {
     const source = generateService(names, {
       ...options(['decorator-plugin']),
       targetModule: 'orders',
     })[0]!.contents;
-    expect(source).toContain("Registered in orders.module.ts's providers");
+    expect(source).toContain("List it in orders.module.ts's providers");
+    expect(source).not.toContain('Registered in');
     expect(source).toContain("@Inject('orders.order-created-service')");
     const showcase = text(
       projectFiles('api', 'node', resolveHost(getTemplate('class-based')!, 'node')),
@@ -341,7 +410,7 @@ describe('generated code and guidance', () => {
     const files = generateFullStackModule(names, { runtime: 'node' });
     const controller = text(files, 'src/modules/order-created/order-created.controller.ts');
     expect(controller).toContain("import { badRequest, notFound } from '@setu-ts/exceptions'");
-    expect(controller).toContain("throw badRequest('A non-empty name is required.')");
+    expect(controller).toContain('throw badRequest(input)');
     expect(controller).toContain("throw notFound('OrderCreated not found.')");
     const unit = text(files, 'src/modules/order-created/order-created.test.ts');
     expect(unit).toContain('orderCreatedService(createTestContext())');
@@ -485,14 +554,16 @@ describe('generated code and guidance', () => {
   });
 
   it('refuses the old dev script and uses custom env declarations in both quote styles', async () => {
-    expect(
-      planNodeDevtool(
-        JSON.stringify({ devDependencies: { tsx: '^4' }, scripts: { dev: 'tsx main.dev.ts' } }),
-      ).ok,
-    ).toBe(false);
+    const earlier = planNodeDevtool(
+      JSON.stringify({ devDependencies: { tsx: '^4' }, scripts: { dev: 'tsx main.dev.ts' } }),
+    );
+    expect(earlier.ok).toBe(false);
+    if (earlier.ok) throw new Error('expected a refusal');
+    expect(earlier.message).toContain('has the shape `setu` writes');
+    expect(earlier.message).not.toContain('A script you wrote is yours');
     for (const quote of ["'", '"']) {
       const h = harness();
-      expect(await h.run(['new', 'api', '--template', 'rest', '--env-file', 'local.env'])).toBe(0);
+      expect(await h.run(['new', 'api', '--template', 'rest', '--dotenv', 'local.env'])).toBe(0);
       const config = h.fs
         .read('/work/api/setu.config.ts')
         .replace("envFilePath: 'local.env'", `envFilePath: ${quote}local.env${quote}`);
@@ -505,7 +576,7 @@ describe('generated code and guidance', () => {
     }
     const h = harness();
     expect(
-      await h.run(['new', 'api', '--template', 'rest', '--env-file', 'local.env', '--devtool']),
+      await h.run(['new', 'api', '--template', 'rest', '--dotenv', 'local.env', '--devtool']),
     ).toBe(0);
     expect(JSON.parse(h.fs.read('/work/api/package.json')).scripts.dev).toBe(
       'tsx --import ./instrumentation.mjs --env-file-if-exists=local.env main.dev.ts',
@@ -524,5 +595,33 @@ describe('generated code and guidance', () => {
     expect(JSON.parse(layered.fs.read('/work/api/package.json')).scripts.dev).toBe(
       'tsx --import ./instrumentation.mjs --env-file-if-exists=.env --env-file-if-exists=local.env main.dev.ts',
     );
+  });
+
+  it('a fresh project and app member write the dev script devtool enable recomputes', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'api', '--template', 'rest', '--devtool'])).toBe(0);
+    const flagFromConfig = (config: string): string => {
+      const declaration = envFileDeclaration(config);
+      return nodeDevtoolEnvFileFlag(declaration.kind === 'paths' ? declaration.paths : ['.env']);
+    };
+    // One function builds the flag for new, app and devtool enable: the manifest
+    // each writer produced is already complete for the enable planner.
+    expect(
+      planNodeDevtool(
+        h.fs.read('/work/api/package.json'),
+        'package.json',
+        flagFromConfig(h.fs.read('/work/api/setu.config.ts')),
+      ),
+    ).toEqual({ ok: true });
+
+    expect(await h.run(['new', 'ws', '--workspace'])).toBe(0);
+    expect(await h.run(['g', 'app', 'orders', '--devtool'], '/work/ws')).toBe(0);
+    expect(
+      planNodeDevtool(
+        h.fs.read('/work/ws/apps/orders/package.json'),
+        'package.json',
+        flagFromConfig(h.fs.read('/work/ws/apps/orders/setu.config.ts')),
+      ),
+    ).toEqual({ ok: true });
   });
 });

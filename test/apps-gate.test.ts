@@ -793,10 +793,10 @@ describe('real-backend CI wiring', () => {
     // instead by pointing npm at an empty cache: exit 1 before the fix with
     // `will be installed: wrangler@4.128.0` then the timeout, exit 0 after.
     //
-    // What IS pinnable is the ordering the fix consists of, and it is the whole
-    // fix: `npx wrangler` installs on first use, so spawning `wrangler dev` and
-    // only then starting a ten-second readiness budget loses that budget to the
-    // download. Resolving it first pays the install outside the window.
+    // What IS pinnable is the ordering the fix consists of. The example now
+    // pins wrangler as a devDependency, so `npx` resolves that bin and nothing
+    // downloads; the preflight still checks the bin runs before the ten-second
+    // readiness budget starts, so a missing one fails on its own line.
     const smoke = await readFile('apps/realtime-clients/smoke.ts', 'utf8');
     const preflight = smoke.indexOf("await runOrFail('npx', ['--yes', 'wrangler', '--version']);");
     const spawn = smoke.indexOf("startHost('npx'");
@@ -983,14 +983,17 @@ describe('M111b workflow lanes', () => {
     const source = await readFile('.github/workflows/ci.yml', 'utf8');
     const node = jobOf(source, 'node')!;
     expect(node).toContain('fail-fast: false');
-    expect(node).toContain('shard: [static, cli-1, cli-2, cli-3, messaging, packages, tooling]');
+    expect(node).toContain(
+      'shard: [static, cli-1, cli-2, cli-3, cli-4, messaging, packages, tooling]',
+    );
     const runs = [...node.matchAll(/if: matrix\.shard == '([\w-]+)'\n {8}run: (.+)/g)].map(
       (match) => [match[1], match[2]],
     );
     expect(runs.filter(([, run]) => run!.startsWith('pnpm test:coverage'))).toEqual([
-      ['cli-1', 'pnpm test:coverage --no-tooling cli --shard 1/3'],
-      ['cli-2', 'pnpm test:coverage --no-tooling cli --shard 2/3'],
-      ['cli-3', 'pnpm test:coverage --no-tooling cli --shard 3/3'],
+      ['cli-1', 'pnpm test:coverage --no-tooling cli --shard 1/4'],
+      ['cli-2', 'pnpm test:coverage --no-tooling cli --shard 2/4'],
+      ['cli-3', 'pnpm test:coverage --no-tooling cli --shard 3/4'],
+      ['cli-4', 'pnpm test:coverage --no-tooling cli --shard 4/4'],
       ['messaging', 'pnpm test:coverage --no-tooling messaging-plugin'],
       ['packages', 'pnpm test:coverage --no-tooling --skip cli --skip messaging-plugin'],
     ]);
@@ -1022,18 +1025,18 @@ describe('M111b workflow lanes', () => {
     expect(merge).toContain('pattern: cli-blob-*');
     expect(merge).toContain('merge-multiple: true');
     expect(merge).toContain('test -f ".vitest-reports/cli/blob-$i.json"');
-    expect(merge).toContain('for i in 1 2 3; do');
+    expect(merge).toContain('for i in 1 2 3 4; do');
     expect(merge).toContain('pnpm test:coverage --no-tooling cli --merge');
     expect(merge).not.toContain('services:');
-    for (const i of [1, 2, 3]) {
+    for (const i of [1, 2, 3, 4]) {
       expect(node).toContain(`name: cli-blob-${i}`);
       expect(node).toContain(`path: .vitest-reports/cli/blob-${i}.json`);
       // A failing shard must still upload its blob, or cli-coverage cannot name the failures.
       expect(node).toContain(`if: always() && matrix.shard == 'cli-${i}'`);
     }
-    expect(node.match(/include-hidden-files: true/g)).toHaveLength(3);
-    expect(node.match(/if-no-files-found: error/g)).toHaveLength(3);
-    expect(node.match(/retention-days: 1\n/g)).toHaveLength(3);
+    expect(node.match(/include-hidden-files: true/g)).toHaveLength(4);
+    expect(node.match(/if-no-files-found: error/g)).toHaveLength(4);
+    expect(node.match(/retention-days: 1\n/g)).toHaveLength(4);
 
     // Only pull-request runs are superseded; integration pushes never cancel.
     expect(source).toContain("cancel-in-progress: ${{ github.event_name == 'pull_request' }}");
@@ -1114,7 +1117,11 @@ describe('M111c declared artifact coverage', () => {
     expect(workspace.scripts['release:placeholders']).toBe(
       'node scripts/write-npm-placeholders.ts',
     );
-    await expect(stat('compat/.npmrc')).rejects.toThrow();
+    // The retired JSR registry mapping never came back: the `.npmrc` the compat
+    // suite carries is the dependency-age cooldown, whose exact bytes
+    // test/release-age-settings.test.ts pins.
+    const npmrc = await readFile('compat/.npmrc', 'utf8');
+    expect(npmrc).not.toContain('registry');
   });
 });
 

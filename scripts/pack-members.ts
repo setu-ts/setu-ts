@@ -7,13 +7,17 @@
  * it.
  *
  * The packs are cached under `<root>/.tmp/overlay/<key>`, where the key hashes
- * every input a pack is built from: each published member's `src/`,
- * `package.json`, `tsconfig.json`, `README.md`, `AGENT_CARD.md` and `LICENSE`, and the root inputs
- * every build inherits — `tsconfig.base.json`, the solution `tsconfig.json`, the
- * root `package.json`, `pnpm-lock.yaml`, `pnpm-workspace.yaml`, the root
- * `LICENSE` and this script. A change to any of them is a new key, so a stale
- * pack is never served. A cache directory is published by an atomic rename, so a
- * caller either builds it or finds it complete, never half-written.
+ * every input a pack is built from: each published member's `src/` and
+ * `tsconfig.json` (the build inputs; `dist/` is compiled from them), the files
+ * hashed for every member (`package.json`, `README.md`, `AGENT_CARD.md`,
+ * `LICENSE`), every path its manifest `files` list names (a directory
+ * recursively, `dist` excluded as built output), and
+ * the root inputs every build inherits — `tsconfig.base.json`, the solution
+ * `tsconfig.json`, the root `package.json`, `pnpm-lock.yaml`,
+ * `pnpm-workspace.yaml`, the root `LICENSE` and this script. A change to any
+ * of them is a new key, so a stale pack is never served. A cache directory is
+ * published by an atomic rename, so a caller either builds it or finds it
+ * complete, never half-written.
  *
  * @module
  */
@@ -69,13 +73,58 @@ async function filesUnder(dir: string, base: string): Promise<string[]> {
 }
 
 /**
+ * The characters that make a `files` entry a glob pattern (including extglob
+ * forms such as `+(a|b)`) rather than a literal path; a leading `!` negation is
+ * checked separately. Such an entry cannot be hashed, so
+ * {@linkcode packCacheKey} refuses it instead of silently keying a pack that
+ * misses its matches.
+ */
+const FILE_PATTERN = /[*?[{(]/;
+
+/**
+ * The `files` entries of a member's manifest: the strings only, `./` prefixes
+ * stripped. A manifest that cannot be read, or that names no list, ships
+ * nothing beyond the files hashed for every member, so there is
+ * nothing to add. Entries are literal paths: a glob pattern or a `!` negation
+ * is refused by the caller, since hashing one as a literal path would miss
+ * every file it matches.
+ *
+ * @param memberDir - The member's directory
+ * @returns The listed paths, in manifest order
+ */
+async function manifestFileList(memberDir: string): Promise<readonly string[]> {
+  let manifest: unknown;
+  try {
+    manifest = JSON.parse(await fs.readFile(join(memberDir, 'package.json'), 'utf8')) as unknown;
+  } catch {
+    return [];
+  }
+  const listed = (manifest as { files?: unknown }).files;
+  if (!Array.isArray(listed)) return [];
+  return listed
+    .filter((entry): entry is string => typeof entry === 'string')
+    .map((entry) => (entry.startsWith('./') ? entry.slice(2) : entry));
+}
+
+/**
  * The cache key for the current tree: a hash over every pack input's path and
  * bytes.
+ *
+ * Each member contributes its build inputs (`src/` and `tsconfig.json`, from
+ * which `dist/` is compiled), the files hashed for every member
+ * (`package.json`, `README.md`, `AGENT_CARD.md`, `LICENSE`), and every path its
+ * manifest `files` list names — a directory recursively — so no future literal
+ * `files` entry can be missed. `dist` itself is
+ * excluded: it is built from the inputs already hashed. A `files` entry is a
+ * literal path: npm's glob patterns and `!` negations are refused, since
+ * hashing one as a literal path would miss every file it matches.
  *
  * @param root - The repository root
  * @param members - The member directories to pack
  * @param self - This script's own path, so a change to packing invalidates too
  * @returns A hex digest
+ * @throws Naming the member and the entry, when a `files` entry holds a glob
+ *   pattern (`*`, `?`, `[`, `{` or `(`) or starts with `!`
  */
 export async function packCacheKey(
   root: string,
@@ -85,8 +134,6 @@ export async function packCacheKey(
   const files: string[] = [...ROOT_INPUTS, relative(root, self)];
   for (const member of members) {
     files.push(...(await filesUnder(join(root, member, 'src'), root)));
-    // Every file a tarball carries besides `dist/` (built from the inputs above)
-    // and `src/`: an edited README or licence is a different tarball.
     files.push(
       join(member, 'package.json'),
       join(member, 'tsconfig.json'),
@@ -94,9 +141,22 @@ export async function packCacheKey(
       join(member, 'AGENT_CARD.md'),
       join(member, 'LICENSE'),
     );
+    for (const entry of await manifestFileList(join(root, member))) {
+      if (FILE_PATTERN.test(entry) || entry.startsWith('!'))
+        throw new Error(
+          `packCacheKey: ${member}: files entry "${entry}" is a glob pattern or negation; list literal paths so the pack cache key can hash them`,
+        );
+      if (entry === 'dist' || entry.startsWith('dist/') || entry === 'src') continue;
+      const stat = await fs.stat(join(root, member, entry)).catch(() => null);
+      if (stat?.isDirectory() === true) {
+        files.push(...(await filesUnder(join(root, member, entry), root)));
+        continue;
+      }
+      files.push(join(member, entry));
+    }
   }
   const hash = createHash('sha256');
-  for (const file of files.sort()) {
+  for (const file of [...new Set(files)].sort()) {
     hash.update(file).update('\0');
     try {
       hash.update(await fs.readFile(join(root, file)));

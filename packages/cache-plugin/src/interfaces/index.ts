@@ -4,10 +4,10 @@
  * @module
  */
 
-import type { IRequestContext } from '@setu-ts/common';
+import type { ICacheStore, IRequestContext } from '@setu-ts/common';
 
 /** Supported cache store backends. */
-export type CacheStoreType = 'memory' | 'redis' | 'noop';
+export type CacheStoreType = 'memory' | 'redis' | 'noop' | 'custom';
 
 /**
  * Options for creating a cache store backend.
@@ -38,7 +38,28 @@ export interface CacheStoreOptions {
    * @since 0.9.0
    */
   commandTimeoutMs?: number;
+  /**
+   * The application-built cache store wrapped by the `'custom'` arm.
+   * Required with `store: 'custom'` and refused with every
+   * other arm — both checked when `CachePlugin(...)` is called, before any
+   * application exists. The application owns the store's lifecycle and
+   * connections: the plugin never connects or disconnects it, and its health
+   * indicator forwards an `isHealthy` the store itself carries and otherwise
+   * reports `reachable: 'unknown'`.
+   *
+   * @since 0.14.0
+   */
+  store?: ICacheStore;
 }
+
+/**
+ * Options for `CacheService.getOrSet`'s third argument. Declared in
+ * `@setu-ts/common` beside `ICacheService` and re-exported here so
+ * the name this package has always published keeps resolving.
+ *
+ * @since 0.14.0
+ */
+export type { GetOrSetOptions } from '@setu-ts/common';
 
 /**
  * Options for the CachePlugin factory.
@@ -65,6 +86,22 @@ export interface CachePluginOptions {
   name?: string;
   /** Store-specific options. */
   options?: CacheStoreOptions;
+  /**
+   * The capability token of the transaction scope this cache defers through:
+   * the `onSettled` seam is resolved at CALL time under
+   * this token, so an application whose database instances are all NAMED
+   * passes the derived name (`'transaction-scope.<name>'`). Defaults to the
+   * bare `CAPABILITIES.TRANSACTION_SCOPE`. Checked with
+   * `createCapabilityToken` when `CachePlugin(...)` is called — a name
+   * outside the token grammar throws `TypeError` there, before any
+   * application exists. When set, the token is ALSO added to the plugin's
+   * `dependencies`, so startup fails with the kernel's
+   * missing-dependency error naming the token when nothing provides it; the
+   * default bare token stays optional.
+   *
+   * @since 0.14.0
+   */
+  transactionScope?: string;
   /**
    * Opt-in cache operation counters for the local diagnostics connector
    * (M98i). Absent (the default) registers an inert `disabled` source under
@@ -108,8 +145,11 @@ export interface CacheDiagnosticsOptions {
 export interface IRedisClient {
   /** Get a string value by key. Returns `null` when missing. */
   get(key: string): Promise<string | null>;
-  /** Set a key with optional TTL. */
-  set(key: string, value: string, ttlMode?: 'EX', ttlSeconds?: number): Promise<string | null>;
+  /**
+   * Set a key with an optional TTL: `EX` takes whole seconds, `PX` whole
+   * milliseconds (sent for a fractional TTL, since 0.14.0).
+   */
+  set(key: string, value: string, ttlMode?: 'EX' | 'PX', ttl?: number): Promise<string | null>;
   /** Delete one or more keys. Returns the count of removed keys. */
   del(...keys: string[]): Promise<number>;
   /** Check if a key exists. Returns `1` or `0`. */
@@ -146,7 +186,10 @@ export interface IRedisClient {
  * @since 0.1.0
  */
 export interface CacheMiddlewareOptions {
-  /** Per-route TTL override in seconds. */
+  /**
+   * Per-route TTL override in seconds. Zero or less stores nothing; a `NaN` or
+   * infinite value makes `cacheMiddleware(...)` throw `RangeError` when built.
+   */
   ttlSeconds?: number;
   /**
    * Custom cache key generator. Defaults to
@@ -177,6 +220,27 @@ export interface CacheMiddlewareOptions {
    * HTTP status codes eligible for caching. Defaults to `[200]`.
    */
   cacheableStatuses?: number[];
+  /**
+   * The cookie names that make a request credentialed. A credentialed request
+   * is served a HIT only from an entry stored with `Cache-Control: public`
+   * whose `Vary` names neither `Cookie` nor `Authorization`, never shares an
+   * origin run with another request, and its own response is stored only when
+   * it says `public` and varies on neither. A response varying on `Cookie` or
+   * `Authorization` is stored and served only for requests carrying no cookie
+   * and no `Authorization`, whatever this option names, and a request carrying
+   * any cookie never shares an origin run with another request. A response
+   * that read the session (`COOKIE_DEPENDENT_RESPONSE_STATE_KEY`) counts as
+   * varying on `Cookie` whatever its own `Vary` says.
+   * `Authorization` always makes a request credentialed.
+   *
+   * Omitted, ANY cookie counts: the middleware cannot know which cookie
+   * identifies a visitor. An application whose every visitor carries an
+   * unrelated cookie (analytics, consent) gets nothing shared-cached until it
+   * names its session cookie here (for example `['setu_session']`) or marks
+   * responses `public`. `[]` means only `Authorization` counts.
+   * @since 0.14.0
+   */
+  credentialCookies?: readonly string[];
 }
 
 /**

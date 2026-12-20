@@ -50,9 +50,9 @@ function toHeaderString(value: unknown): string | undefined {
     try {
       return decoder.decode(value);
     } catch {
-      // Catching here is mandatory, not defensive: the Kafka path runs inside
-      // `eachMessage`, where an escaping throw prevents the offset commit and
-      // the broker redelivers the record forever.
+      // Catching here is mandatory, not defensive: on the Kafka path an
+      // escaping throw prevents the record's offset commit and the broker
+      // redelivers the record forever.
       return undefined;
     }
   }

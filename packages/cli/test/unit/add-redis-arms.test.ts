@@ -15,19 +15,22 @@ import { describe, expect, it } from 'vitest';
 import { createFakeFs } from '../fixtures/fake-fs.ts';
 import { runCli } from '../../src/cli.ts';
 import { getBroker } from '../../src/workspace/transport.ts';
+import { siteUrl } from '../../src/utils/repository-links.ts';
 
 function harness() {
   const fs = createFakeFs();
+  const logs: string[] = [];
   const errors: string[] = [];
   return {
     fs,
+    logs,
     errors,
     run: (args: readonly string[]) =>
       runCli(args, {
         fs,
         cwd: '/work',
         now: () => 0,
-        log: () => {},
+        log: (line) => logs.push(line),
         error: (line) => errors.push(line),
       }),
   };
@@ -95,7 +98,7 @@ describe('setu add Redis arm flags (M131a X88-1)', () => {
         '--dir',
         '/work/svc',
       ]),
-    ).toBe(2);
+    ).toBe(1);
     expect(h.errors.join('\n')).toContain(
       "--redis-client node-redis disagrees with the project's ioredis client.",
     );
@@ -212,5 +215,374 @@ describe('setu add Redis arm flags (M131a X88-1)', () => {
     ).toBe(0);
     expect(h.fs.read('/work/svc/setu.config.ts')).toMatch(/client: nodeRedisClient\(/);
     expect(h.fs.read('/work/svc/package.json')).not.toContain('ioredis');
+  });
+});
+
+describe('a different backend on re-run is reported', () => {
+  it('reports the memory arm over an existing Redis call, and writes nothing', async () => {
+    const h = harness();
+    await h.run([
+      'new',
+      'svc',
+      '--template',
+      'microservice',
+      '--runtime',
+      'node',
+      '--broker',
+      'redis',
+    ]);
+    expect(
+      await h.run(['add', 'cache', '--store', 'redis', '--dir', '/work/svc']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    const config = h.fs.read('/work/svc/setu.config.ts');
+    expect(config).toMatch(/store: 'redis'/);
+    h.logs.length = 0;
+    expect(
+      await h.run(['add', 'cache', '--store', 'memory', '--dir', '/work/svc']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    expect(h.logs.join('\n')).toContain(
+      'Set CachePlugin() in setu.config.ts; the existing call was preserved.',
+    );
+    expect(h.fs.read('/work/svc/setu.config.ts')).toBe(config);
+  });
+
+  it('says the same options are already passed', async () => {
+    const h = harness();
+    await h.run([
+      'new',
+      'svc',
+      '--template',
+      'microservice',
+      '--runtime',
+      'node',
+      '--broker',
+      'redis',
+    ]);
+    expect(await h.run(['add', 'cache', '--store', 'redis', '--dir', '/work/svc'])).toBe(0);
+    h.logs.length = 0;
+    expect(
+      await h.run(['add', 'cache', '--store', 'redis', '--dir', '/work/svc']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    expect(h.logs.join('\n')).toContain(
+      'setu.config.ts already passes these options to CachePlugin.',
+    );
+  });
+
+  it('reports the memory database call over an existing prisma one', async () => {
+    const h = harness();
+    await h.run(['new', 'svc', '--template', 'rest', '--runtime', 'node']);
+    const config = h.fs
+      .read('/work/svc/setu.config.ts')
+      .replace(
+        '...(devtool?.plugins ?? []),',
+        "DatabasePlugin({ type: 'prisma', options: { prismaClient } }),\n      ...(devtool?.plugins ?? []),",
+      );
+    await h.fs.writeFile(
+      '/work/svc/setu.config.ts',
+      new TextEncoder().encode(
+        `import { DatabasePlugin } from '@setu-ts/database-plugin';\n${config}`,
+      ),
+    );
+    h.logs.length = 0;
+    expect(
+      await h.run(['add', 'database', '--type', 'memory', '--dir', '/work/svc']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    expect(h.logs.join('\n')).toContain(
+      "Set DatabasePlugin({ type: 'memory' }) in setu.config.ts; the existing call was preserved.",
+    );
+  });
+
+  // The messaging backplane is an arm choice like any other: a re-run against
+  // a call the project already has compares the selection instead of passing
+  // it silently.
+  it('compares a preserved backplane call against the messaging selection', async () => {
+    const h = harness();
+    await h.run([
+      'new',
+      'svc',
+      '--template',
+      'microservice',
+      '--runtime',
+      'node',
+      '--broker',
+      'redis',
+    ]);
+    expect(
+      await h.run(['add', 'realtime-backplane', '--backplane', 'redis', '--dir', '/work/svc']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    const config = h.fs.read('/work/svc/setu.config.ts');
+    h.logs.length = 0;
+    expect(
+      await h.run(['add', 'realtime-backplane', '--backplane', 'messaging', '--dir', '/work/svc']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    expect(h.logs.join('\n')).toContain(
+      "Set RealtimeBackplanePlugin({ transport: 'messaging' }) in setu.config.ts; the existing call was preserved.",
+    );
+    expect(h.fs.read('/work/svc/setu.config.ts')).toBe(config);
+  });
+
+  it('says the messaging backplane options are already passed', async () => {
+    const h = harness();
+    await h.run([
+      'new',
+      'svc',
+      '--template',
+      'microservice',
+      '--runtime',
+      'node',
+      '--broker',
+      'redis',
+    ]);
+    expect(
+      await h.run(['add', 'realtime-backplane', '--backplane', 'messaging', '--dir', '/work/svc']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    h.logs.length = 0;
+    expect(
+      await h.run(['add', 'realtime-backplane', '--backplane', 'messaging', '--dir', '/work/svc']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    expect(h.logs.join('\n')).toContain(
+      'setu.config.ts already passes these options to RealtimeBackplanePlugin.',
+    );
+  });
+});
+
+describe('a transport merges into an existing object literal', () => {
+  const MERGED =
+    "QueuePlugin({ processors: [...QUEUE_PROCESSORS], adapter: 'redis', url: process.env.REDIS_URL || 'redis://127.0.0.1:6379' })";
+  // Whitespace and the trailing commas a merged literal carries removed.
+  const flat = (text: string): string => text.replace(/\s+/g, ' ').replace(/,(\s*})/g, '$1');
+
+  it('merges the queue transport into the microservice scaffold call', async () => {
+    const h = harness();
+    await h.run(['new', 'svc', '--template', 'microservice', '--runtime', 'node']);
+    expect(
+      await h.run(['add', 'queue', '--queue', 'redis', '--dir', '/work/svc']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    const config = flat(h.fs.read('/work/svc/setu.config.ts'));
+    expect(config).toContain(flat(MERGED));
+    expect(config).toContain("import { QUEUE_PROCESSORS } from './src/jobs/index.ts';");
+  });
+
+  it('gives the same call in the reverse order', async () => {
+    const h = harness();
+    await h.run(['new', 'svc', '--template', 'microservice', '--runtime', 'node']);
+    expect(
+      await h.run(['add', 'queue', '--queue', 'redis', '--dir', '/work/svc']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    const merged = h.fs.read('/work/svc/setu.config.ts');
+    h.logs.length = 0;
+    expect(await h.run(['add', 'queue', '--dir', '/work/svc']), h.errors.join('\n')).toBe(0);
+    expect(h.fs.read('/work/svc/setu.config.ts')).toBe(merged);
+    expect(flat(merged)).toContain(flat(MERGED));
+    // A third run with the same flag finds every property already carried.
+    h.logs.length = 0;
+    expect(
+      await h.run(['add', 'queue', '--queue', 'redis', '--dir', '/work/svc']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    expect(h.fs.read('/work/svc/setu.config.ts')).toBe(merged);
+    expect(h.logs.join('\n')).toContain(
+      'setu.config.ts already passes these options to QueuePlugin.',
+    );
+  });
+
+  it('merges into a multi-line literal and keeps its entries', async () => {
+    const h = harness();
+    await h.run(['new', 'svc', '--template', 'microservice', '--runtime', 'node']);
+    const config = h.fs
+      .read('/work/svc/setu.config.ts')
+      .replace(
+        'QueuePlugin({ processors: [...QUEUE_PROCESSORS] })',
+        'QueuePlugin({\n        processors: [...QUEUE_PROCESSORS],\n      })',
+      );
+    await h.fs.writeFile('/work/svc/setu.config.ts', new TextEncoder().encode(config));
+    expect(
+      await h.run(['add', 'queue', '--queue', 'redis', '--dir', '/work/svc']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    expect(flat(h.fs.read('/work/svc/setu.config.ts'))).toContain(
+      "QueuePlugin({ processors: [...QUEUE_PROCESSORS], adapter: 'redis', url: ",
+    );
+  });
+
+  it('imports the barrel a merged key reads, with the key', async () => {
+    const h = harness();
+    await h.run(['new', 'svc', '--template', 'microservice', '--runtime', 'node']);
+    // A call with one property of its own and no barrel import: the merge must
+    // bring the import with the property that reads it, exactly once.
+    const config = h.fs
+      .read('/work/svc/setu.config.ts')
+      .replace("import { QUEUE_PROCESSORS } from './src/jobs/index.ts';\n", '')
+      .replace(
+        'QueuePlugin({ processors: [...QUEUE_PROCESSORS] })',
+        'QueuePlugin({ concurrency: 2 })',
+      );
+    await h.fs.writeFile('/work/svc/setu.config.ts', new TextEncoder().encode(config));
+    expect(
+      await h.run(['add', 'queue', '--queue', 'redis', '--dir', '/work/svc']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    const after = h.fs.read('/work/svc/setu.config.ts');
+    expect(after.split("import { QUEUE_PROCESSORS } from './src/jobs/index.ts';").length - 1).toBe(
+      1,
+    );
+    expect(flat(after)).toContain(
+      flat(
+        "QueuePlugin({ concurrency: 2, processors: [...QUEUE_PROCESSORS], adapter: 'redis', url: process.env.REDIS_URL || 'redis://127.0.0.1:6379' })",
+      ),
+    );
+  });
+
+  it('treats the same options in another property order as already passed', async () => {
+    const h = harness();
+    await h.run(['new', 'svc', '--template', 'microservice', '--runtime', 'node']);
+    // The call carries the transport's options with one property of its own
+    // between them: the comparison reads keys, not one contiguous substring.
+    const config = h.fs
+      .read('/work/svc/setu.config.ts')
+      .replace(
+        'QueuePlugin({ processors: [...QUEUE_PROCESSORS] })',
+        "QueuePlugin({ processors: [...QUEUE_PROCESSORS], concurrency: 2, adapter: 'redis', url: process.env.REDIS_URL || 'redis://127.0.0.1:6379' })",
+      );
+    await h.fs.writeFile('/work/svc/setu.config.ts', new TextEncoder().encode(config));
+    h.logs.length = 0;
+    expect(
+      await h.run(['add', 'queue', '--queue', 'redis', '--dir', '/work/svc']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    expect(h.fs.read('/work/svc/setu.config.ts')).toBe(config);
+    expect(h.logs.join('\n')).toContain(
+      'setu.config.ts already passes these options to QueuePlugin.',
+    );
+    expect(h.logs.join('\n')).not.toContain('Set QueuePlugin');
+  });
+
+  it('keeps a conflicting adapter and prints the merged call', async () => {
+    const h = harness();
+    await h.run(['new', 'svc', '--template', 'microservice', '--runtime', 'node']);
+    const config = h.fs
+      .read('/work/svc/setu.config.ts')
+      .replace(
+        'QueuePlugin({ processors: [...QUEUE_PROCESSORS] })',
+        "QueuePlugin({ processors: [...QUEUE_PROCESSORS], adapter: 'memory' })",
+      );
+    await h.fs.writeFile('/work/svc/setu.config.ts', new TextEncoder().encode(config));
+    h.logs.length = 0;
+    expect(
+      await h.run(['add', 'queue', '--queue', 'redis', '--dir', '/work/svc']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    expect(h.fs.read('/work/svc/setu.config.ts')).toBe(config);
+    // The env read inside the printed call carries a line break of its own.
+    expect(h.logs.join('\n').replace(/\s+/g, ' ')).toContain(
+      ` Set ${MERGED} in setu.config.ts; the existing call was preserved.`,
+    );
+  });
+
+  it('keeps a spread argument and prints the merged call', async () => {
+    const h = harness();
+    await h.run(['new', 'svc', '--template', 'microservice', '--runtime', 'node']);
+    const config = h.fs
+      .read('/work/svc/setu.config.ts')
+      .replace('QueuePlugin({ processors: [...QUEUE_PROCESSORS] })', 'QueuePlugin({ ...base })')
+      .replace(
+        'export function createApp(',
+        'const base = { processors: [] };\n\nexport function createApp(',
+      );
+    await h.fs.writeFile('/work/svc/setu.config.ts', new TextEncoder().encode(config));
+    h.logs.length = 0;
+    expect(
+      await h.run(['add', 'queue', '--queue', 'redis', '--dir', '/work/svc']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    expect(h.fs.read('/work/svc/setu.config.ts')).toBe(config);
+    expect(h.logs.join('\n').replace(/\s+/g, ' ')).toContain(
+      ` Set ${MERGED} in setu.config.ts; the existing call was preserved.`,
+    );
+  });
+});
+
+describe('the messaging shapes of the arm flags', () => {
+  const MESSAGING_BACKPLANE = "RealtimeBackplanePlugin({ transport: 'messaging' })";
+  // Whitespace and the trailing commas a wrapped literal carries removed.
+  const flat = (text: string): string => text.replace(/\s+/g, ' ').replace(/,(\s*})/g, '$1');
+
+  it('writes the messaging backplane when the broker plugin is installed', async () => {
+    const h = harness();
+    await h.run(['new', 'svc', '--template', 'microservice', '--runtime', 'node']);
+    h.logs.length = 0;
+    expect(
+      await h.run(['add', 'realtime-backplane', '--backplane', 'messaging', '--dir', '/work/svc']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    expect(flat(h.fs.read('/work/svc/setu.config.ts'))).toContain(flat(MESSAGING_BACKPLANE));
+    expect(h.logs.join('\n')).toContain(`  setu.config.ts now registers ${MESSAGING_BACKPLANE}.`);
+  });
+
+  it('writes the messaging backplane from one batch that adds the broker too', async () => {
+    const h = harness();
+    await h.run(['new', 'svc', '--template', 'rest', '--runtime', 'node']);
+    h.logs.length = 0;
+    expect(
+      await h.run([
+        'add',
+        'messaging',
+        'realtime-backplane',
+        '--backplane',
+        'messaging',
+        '--dir',
+        '/work/svc',
+      ]),
+      h.errors.join('\n'),
+    ).toBe(0);
+    const config = flat(h.fs.read('/work/svc/setu.config.ts'));
+    expect(config).toContain('MessagingPlugin()');
+    expect(config).toContain(flat(MESSAGING_BACKPLANE));
+    const manifest = h.fs.read('/work/svc/package.json');
+    expect(manifest).toContain('@setu-ts/messaging-plugin');
+    expect(manifest).toContain('@setu-ts/realtime-backplane-plugin');
+  });
+
+  it('refuses the messaging backplane without a message broker', async () => {
+    const h = harness();
+    await h.run(['new', 'svc', '--template', 'rest', '--runtime', 'node']);
+    h.errors.length = 0;
+    const before = [...h.fs.projectWrites];
+    expect(
+      await h.run(['add', 'realtime-backplane', '--backplane', 'messaging', '--dir', '/work/svc']),
+    ).toBe(1);
+    expect(h.errors.join('\n')).toContain(
+      '--backplane messaging needs a message broker: run setu add messaging first, or add both in one call (setu add messaging realtime-backplane --backplane messaging).',
+    );
+    expect(h.fs.projectWrites).toEqual(before);
+    expect(h.fs.read('/work/svc/package.json')).not.toContain('@setu-ts/realtime-backplane-plugin');
+  });
+
+  it('installs messaging for a custom broker and prints its registration', async () => {
+    const h = harness();
+    await h.run(['new', 'svc', '--template', 'rest', '--runtime', 'node']);
+    h.logs.length = 0;
+    expect(
+      await h.run(['add', 'messaging', '--broker', 'custom', '--dir', '/work/svc']),
+      h.errors.join('\n'),
+    ).toBe(0);
+    expect(h.fs.read('/work/svc/package.json')).toContain('@setu-ts/messaging-plugin');
+    expect(h.fs.read('/work/svc/setu.config.ts')).not.toContain('MessagingPlugin(');
+    expect(h.logs.join('\n')).toContain(
+      "  A custom broker is your own ICustomMessageBroker instance; register MessagingPlugin({ broker: 'custom', instance: <your broker> }) in setu.config.ts.",
+    );
+    expect(h.logs.join('\n')).toContain(
+      `  See ${siteUrl('docs/messaging-brokers/#writing-a-custom-broker')}`,
+    );
   });
 });

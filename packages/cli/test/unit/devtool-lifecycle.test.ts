@@ -18,6 +18,7 @@ import {
   type WorkspaceManifest,
 } from '../../src/workspace/manifest.ts';
 import { workspaceProfile } from '../../src/workspace/runtime-profile.ts';
+import { TELEMETRY_PRELOAD_CONTENTS } from '../../src/templates/telemetry-preload.ts';
 
 const plugins = '...(devtool?.plugins ?? [])';
 const diagnostics =
@@ -27,6 +28,7 @@ const signature =
 const config = `export function createApp(${signature}) { return createApplication({ plugins: [${plugins}], ${diagnostics} }); }`;
 const manifest: WorkspaceManifest = {
   version: 2,
+  name: 'ws',
   basePort: 5869,
   devtoolBasePort: 6000,
   runtime: 'deno',
@@ -73,7 +75,7 @@ describe('M101f lifecycle refusals and allocation', () => {
             'deno',
             ...(member ? ['--workspace', '--port', '3000'] : ['--template', 'rest', '--devtool']),
           ]),
-          { ...deps, cwd: '/projects' },
+          { warnAboutAncestorManifest: () => {}, ...deps, cwd: '/projects' },
         ),
         error.text(),
       ).toBe(0);
@@ -94,6 +96,7 @@ describe('M101f lifecycle refusals and allocation', () => {
       for (let attempt = 0; attempt < 2; attempt++) {
         expect(
           await runDevtoolCommand(parseArgs(member ? ['enable', 'orders'] : ['enable']), {
+            warnAboutAncestorManifest: () => {},
             ...deps,
             cwd: '/projects/shop',
           }),
@@ -113,6 +116,7 @@ describe('M101f lifecycle refusals and allocation', () => {
       if (member) {
         expect(
           await runNewCommand(parseArgs(['ws', '--workspace']), {
+            warnAboutAncestorManifest: () => {},
             secret: generateSecret,
             ...deps,
             cwd: '/',
@@ -127,6 +131,7 @@ describe('M101f lifecycle refusals and allocation', () => {
       } else {
         expect(
           await runNewCommand(parseArgs(['ws', '--devtool', '--devtool-port', '5123']), {
+            warnAboutAncestorManifest: () => {},
             secret: generateSecret,
             ...deps,
             cwd: '/',
@@ -138,6 +143,7 @@ describe('M101f lifecycle refusals and allocation', () => {
       await fs.writeFile(`${project}/main.dev.ts`, new TextEncoder().encode(older));
       expect(
         await runDevtoolCommand(parseArgs(['enable', ...(member ? ['a'] : [])]), {
+          warnAboutAncestorManifest: () => {},
           ...deps,
           cwd: '/ws',
           portAvailable: () => {
@@ -160,6 +166,7 @@ describe('M101f lifecycle refusals and allocation', () => {
           await runNewCommand(
             parseArgs(['shop', '--runtime', 'deno', '--devtool', '--devtool-port', String(port)]),
             {
+              warnAboutAncestorManifest: () => {},
               secret: generateSecret,
               fs,
               cwd: '/ws',
@@ -173,6 +180,7 @@ describe('M101f lifecycle refusals and allocation', () => {
         const log = createRecorder();
         expect(
           await runDevtoolCommand(parseArgs(['enable']), {
+            warnAboutAncestorManifest: () => {},
             fs,
             cwd: '/ws/shop',
             log: log.sink,
@@ -201,6 +209,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     const deps = { fs, log: () => {}, error: () => {} };
     expect(
       await runNewCommand(parseArgs(['ws', '--workspace', '--runtime', 'deno', '--port', '3000']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         ...deps,
         cwd: '/',
@@ -220,6 +229,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     const log = createRecorder();
     expect(
       await runDevtoolCommand(parseArgs(['enable', 'orders']), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/ws',
         log: log.sink,
@@ -243,6 +253,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     const deps = { fs, log: () => {}, error: () => {} };
     expect(
       await runNewCommand(parseArgs(['ws', '--workspace', '--runtime', 'deno', '--port', '3000']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         ...deps,
         cwd: '/',
@@ -255,6 +266,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     const log = createRecorder();
     expect(
       await runDevtoolCommand(parseArgs(['enable', 'orders']), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/ws',
         log: log.sink,
@@ -264,6 +276,44 @@ describe('M101f lifecycle refusals and allocation', () => {
     expect(log.text()).toBe('The devtool is already enabled for orders; nothing to change.');
     expect(fs.writes.length).toBe(before);
   });
+  it('prints unknown deploy key warnings once when enabling a workspace member', async () => {
+    const fs = createFakeFs();
+    const deps = { fs, log: () => {}, error: () => {} };
+    expect(
+      await runNewCommand(parseArgs(['ws', '--workspace', '--runtime', 'deno', '--port', '3000']), {
+        warnAboutAncestorManifest: () => {},
+        secret: generateSecret,
+        ...deps,
+        cwd: '/',
+      }),
+    ).toBe(0);
+    expect(
+      await runAppCommand(parseArgs(['app', 'orders', '--devtool']), { ...deps, dir: '/ws' }),
+    ).toBe(0);
+    const manifest = JSON.parse(fs.read('/ws/setu.workspace.json')) as {
+      members: Array<{ name: string; deploy?: Record<string, unknown> }>;
+    };
+    manifest.members.find((member) => member.name === 'orders')!.deploy = { replias: 2 };
+    await fs.writeFile(
+      '/ws/setu.workspace.json',
+      new TextEncoder().encode(JSON.stringify(manifest)),
+    );
+    const errors = createRecorder();
+    expect(
+      await runDevtoolCommand(parseArgs(['enable', 'orders']), {
+        warnAboutAncestorManifest: () => {},
+        fs,
+        cwd: '/ws',
+        log: () => {},
+        error: errors.sink,
+      }),
+    ).toBe(0);
+    expect(errors.text().split('warning:').length - 1).toBe(1);
+    expect(errors.text()).toContain(
+      'warning: member "orders" has unknown deploy key "replias"; it is ignored and kept in setu.workspace.json until you fix or remove it',
+    );
+  });
+
   it('requires the signature and both usage fragments and prints their locations', () => {
     const legacy = factoryRefusal('export function createApp(): IApplication {');
     expect(legacy).toContain('): IKernelApplication {');
@@ -336,6 +386,7 @@ describe('M101f lifecycle refusals and allocation', () => {
       const error = createRecorder();
       expect(
         await runDevtoolCommand(parseArgs(['enable', 'orders', ...dry]), {
+          warnAboutAncestorManifest: () => {},
           fs,
           cwd: '/ws',
           log: () => {},
@@ -365,6 +416,7 @@ describe('M101f lifecycle refusals and allocation', () => {
       const error = createRecorder();
       expect(
         await runDevtoolCommand(parseArgs(['enable']), {
+          warnAboutAncestorManifest: () => {},
           fs,
           cwd: '/ws',
           log: () => {},
@@ -380,6 +432,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     const fs = createFakeFs();
     expect(
       await runNewCommand(parseArgs(['shop', '--runtime', 'deno', '--devtool']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         fs,
         cwd: '/ws',
@@ -404,6 +457,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     const fs = createFakeFs(seed);
     expect(
       await runDevtoolCommand(parseArgs(['enable', 'orders']), {
+        warnAboutAncestorManifest: () => {},
         fs,
         cwd: '/ws',
         log: () => {},
@@ -489,6 +543,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     const deps = { fs, log: () => {}, error: () => {} };
     expect(
       await runNewCommand(parseArgs(['ws', '--workspace', '--runtime', 'deno', '--port', '3000']), {
+        warnAboutAncestorManifest: () => {},
         secret: generateSecret,
         ...deps,
         cwd: '/',
@@ -536,5 +591,80 @@ describe('M101f lifecycle refusals and allocation', () => {
       expect(error.text().split('\n')).toHaveLength(1);
       expect(fs.writes).toEqual([]);
     }
+  });
+
+  it('widens the container filter and creates the preload for a Node member', async () => {
+    const fs = createFakeFs({
+      '/ws/setu.workspace.json': renderWorkspaceManifest({
+        version: 2,
+        name: 'ws',
+        runtime: 'node',
+        broker: 'memory',
+        basePort: 3000,
+        members: [{ name: 'orders', port: 3000 }],
+      }),
+      '/ws/package.json': '{}',
+      '/ws/apps/orders/package.json': JSON.stringify({
+        scripts: { start: 'node dist/main.js' },
+        devDependencies: { tsx: '^4.20.0' },
+      }),
+      '/ws/apps/orders/setu.config.ts': config,
+      '/ws/apps/orders/.setu-member': '',
+    });
+    const log = createRecorder();
+    const error = createRecorder();
+    expect(
+      await runDevtoolCommand(parseArgs(['enable', 'orders']), {
+        warnAboutAncestorManifest: () => {},
+        fs,
+        cwd: '/ws',
+        log: log.sink,
+        error: error.sink,
+      }),
+      error.text(),
+    ).toBe(0);
+    expect(fs.read('/ws/apps/orders/instrumentation.mjs')).toBe(TELEMETRY_PRELOAD_CONTENTS);
+    expect(fs.read('/ws/docker/Dockerfile')).toContain(
+      'COPY --from=build /srv/apps/${MEMBER}/instrumentation.mjs ./',
+    );
+    expect(log.text()).toContain(
+      'Wrote apps/orders/instrumentation.mjs: the Dockerfile starts Node with it.',
+    );
+  });
+
+  it('leaves an existing preload byte for byte and prints no line', async () => {
+    const fs = createFakeFs({
+      '/ws/setu.workspace.json': renderWorkspaceManifest({
+        version: 2,
+        name: 'ws',
+        runtime: 'node',
+        broker: 'memory',
+        basePort: 3000,
+        members: [{ name: 'orders', port: 3000 }],
+      }),
+      '/ws/package.json': '{}',
+      '/ws/apps/orders/package.json': JSON.stringify({
+        scripts: { start: 'node dist/main.js' },
+        devDependencies: { tsx: '^4.20.0' },
+      }),
+      '/ws/apps/orders/setu.config.ts': config,
+      '/ws/apps/orders/.setu-member': '',
+      '/ws/apps/orders/instrumentation.mjs': '// mine\n',
+    });
+    const log = createRecorder();
+    const error = createRecorder();
+    expect(
+      await runDevtoolCommand(parseArgs(['enable', 'orders']), {
+        warnAboutAncestorManifest: () => {},
+        fs,
+        cwd: '/ws',
+        log: log.sink,
+        error: error.sink,
+      }),
+      error.text(),
+    ).toBe(0);
+    expect(fs.read('/ws/apps/orders/instrumentation.mjs')).toBe('// mine\n');
+    expect(fs.writes).not.toContain('/ws/apps/orders/instrumentation.mjs');
+    expect(log.text()).not.toContain('the Dockerfile starts Node with it');
   });
 });

@@ -51,7 +51,8 @@ export interface AuthSessionStrategyOptions {
  *
  * Returns `null` — leaving the chain to continue — when the request carries no
  * usable session, when the session holds no record, when the record is
- * malformed, when `refreshPrincipal` returns `null` (revocation), or when the
+ * malformed, when `refreshPrincipal` returns `null` (revocation), throws, or
+ * returns a principal for another `id`, or when the
  * user's session stamp no longer matches the one recorded at sign-in.
  */
 export class AuthSessionStrategy implements IAuthStrategy {

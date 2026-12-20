@@ -162,14 +162,16 @@ describe('the broker registry', () => {
     // unreachable from inside a container, where loopback is the container itself.
     it('reads its connection value from the environment, with the local fallback', () => {
       const redis = brokerSpec('redis').connection;
-      expect(renderConnection(redis!, workspaceProfile('deno'))).toBe(
-        `Deno.env.get('REDIS_URL') ||\n          'redis://127.0.0.1:6379'`,
-      );
+      // One read on every runtime, on ONE line: Deno and Node render the same
+      // bytes, and the form Prettier keeps is the form `deno fmt` keeps.
+      const read = `process.env.REDIS_URL || 'redis://127.0.0.1:6379'`;
+      expect(renderConnection(redis!, workspaceProfile('deno'))).toBe(read);
+      expect(renderConnection(redis!, workspaceProfile('node'))).toBe(read);
       // `--transport-url` replaces the FALLBACK, not the variable: an override
       // still has to lose to the environment inside a deployed stack.
       expect(
         renderConnection(redis!, workspaceProfile('deno'), 'redis://elsewhere:6379'),
-      ).toContain(`Deno.env.get('REDIS_URL')`);
+      ).toContain('process.env.REDIS_URL');
       expect(
         renderConnection(redis!, workspaceProfile('deno'), 'redis://elsewhere:6379'),
       ).toContain('redis://elsewhere:6379');
@@ -194,14 +196,58 @@ describe('the broker registry', () => {
         'UseDevelopmentEmulator=true',
       );
       // Both carry an operational fact a developer cannot guess: Pub/Sub does not
-      // create topics, and the Service Bus emulator creates no entities at all.
+      // create topics, and the Service Bus emulator declares its topics from the
+      // shipped config file and nothing else.
       expect(brokerSpec('pubsub').connection?.note).toContain('Topics are NOT');
-      expect(brokerSpec('service-bus').connection?.note).toContain('NO entities');
+      expect(brokerSpec('service-bus').connection?.note).toContain(
+        'declares topics only from `docker/servicebus-config.json`',
+      );
       // The NATS note states the scope every topic must use, the stream the
       // broker creates, and the one setting outside the set.
       expect(brokerSpec('nats').connection?.note).toContain('must start with `app.`');
       expect(brokerSpec('nats').connection?.note).toContain('MESSAGING');
       expect(brokerSpec('nats').connection?.note).toContain("topic: 'app.realtime'");
+    });
+
+    // §3.16: the note now names how request-reply reaches the emulator — the
+    // broker creates its reply subscriptions through the administration
+    // endpoint — and what happens without the variable.
+    it('tells the Service Bus member how request-reply reaches the emulator', () => {
+      const note = brokerSpec('service-bus').connection?.note ?? '';
+      expect(note).toContain(
+        'The emulator declares topics only from `docker/servicebus-config.json`',
+      );
+      expect(note).toContain(
+        'the broker creates its reply subscriptions through the administration endpoint on 5300',
+      );
+      expect(note).toContain('which `SERVICE_BUS_ADMIN_CONNECTION_STRING` points at');
+      expect(note).toContain('`ReplyInboxUnavailableError`');
+      expect(note).toContain(
+        "needs a `messaging-consumers` subscription there (the broker's default consumer group)",
+      );
+    });
+
+    // §3.16: the `emulator` field is a list, so one connection can carry the
+    // Pub/Sub host and the Service Bus administration string through one
+    // mechanism, each entry with its own description.
+    it('carries the Pub/Sub host and the Service Bus administration string as emulator entries', () => {
+      expect(brokerSpec('pubsub').connection?.emulator).toEqual([
+        {
+          variable: 'PUBSUB_EMULATOR_HOST',
+          localDefault: '127.0.0.1:8085',
+          description:
+            'PUBSUB_EMULATOR_HOST points the SDK at the emulator and skips authentication. ' +
+            'Remove it to reach real Google Cloud.',
+        },
+      ]);
+      const bus = brokerSpec('service-bus').connection?.emulator;
+      expect(bus?.map((entry) => entry.variable)).toEqual(['SERVICE_BUS_ADMIN_CONNECTION_STRING']);
+      expect(bus?.[0]?.option).toBe('adminConnectionString');
+      expect(bus?.[0]?.description).toContain('SERVICE_BUS_ADMIN_CONNECTION_STRING');
+      // Arms without an SDK emulator setting declare none.
+      for (const broker of ['redis', 'rabbitmq', 'nats', 'kafka'] as const) {
+        expect(brokerSpec(broker).connection?.emulator, broker).toBeUndefined();
+      }
     });
   });
 
@@ -234,28 +280,96 @@ describe('the broker registry', () => {
     });
 
     // Inside the stack the broker is reachable by SERVICE NAME, never by the
-    // loopback address baked in for a developer running `deno task dev`.
+    // loopback address baked in for a developer running `deno task dev`. The
+    // emulator values sit in the Compose-only map beside the rest.
     it('overrides the connection variable with the service name', () => {
       for (const transport of listSpecs()) {
         const backing = transport.compose;
         if (backing === undefined) continue;
-        const values = Object.values(backing.memberEnv);
+        const values = Object.values({ ...backing.memberEnv, ...backing.composeOnlyEnv });
         expect(values.length).toBeGreaterThan(0);
         for (const value of values) expect(value).not.toContain('127.0.0.1');
       }
     });
 
-    // The emulator creates nothing at run time, so its entity list has to ship.
-    it('ships the Service Bus emulator entity config', () => {
+    // The emulator creates no entities at run time, so its entity list has to
+    // ship: the reply topic, with NO subscriptions — the broker creates its
+    // reply inboxes through the administration endpoint at run time.
+    it('ships the Service Bus reply topic, without subscriptions', () => {
       const files = brokerSpec('service-bus').compose?.files ?? [];
       expect(files.map((f) => f.path)).toEqual(['docker/servicebus-config.json']);
       const config = JSON.parse(files[0]?.contents ?? '{}') as {
-        UserConfig: { Namespaces: { Topics: { Subscriptions: { Name: string }[] }[] }[] };
+        UserConfig: { Namespaces: { Topics: unknown[] }[] };
       };
-      // The subscription name must be the broker's own default, or `subscribe`
-      // asks the emulator for an entity that does not exist.
-      expect(config.UserConfig.Namespaces[0]?.Topics[0]?.Subscriptions[0]?.Name).toBe(
-        'messaging-consumers',
+      const topics = config.UserConfig.Namespaces[0]?.Topics ?? [];
+      expect(topics).toContainEqual({ Name: 'messaging.replies' });
+      // The shared-group example stays: the broker creates only fan-out and reply
+      // subscriptions, so a shared subscribe needs the default group declared.
+      expect(topics).toContainEqual({
+        Name: 'orders.created',
+        Properties: { DefaultMessageTimeToLive: 'PT1H' },
+        Subscriptions: [
+          {
+            Name: 'messaging-consumers',
+            Properties: { LockDuration: 'PT1M', MaxDeliveryCount: 10 },
+          },
+        ],
+      });
+    });
+
+    // §3.16: both images are pinned to the newest published versions, never
+    // `:latest` — the SQL sidecar is the 2022 CU tag, because Azure SQL Edge
+    // is retired.
+    it('pins the Service Bus emulator and its SQL sidecar', () => {
+      const services = brokerSpec('service-bus').compose?.services ?? '';
+      expect(services).toContain(
+        'image: mcr.microsoft.com/azure-messaging/servicebus-emulator:2.0.1',
+      );
+      expect(services).toContain('image: mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04');
+      expect(services).not.toContain('azure-sql-edge');
+      expect(services).not.toContain(':latest');
+    });
+
+    // §3.16: the administration endpoint is published beside the data endpoint,
+    // each overridable by its own host port.
+    it('publishes the Service Bus administration port beside the data port', () => {
+      const services = brokerSpec('service-bus').compose?.services ?? '';
+      expect(services).toContain(`- '127.0.0.1:\${SERVICE_BUS_PORT:-5672}:5672'`);
+      expect(services).toContain(`- '127.0.0.1:\${SERVICE_BUS_ADMIN_PORT:-5300}:5300'`);
+    });
+
+    // §3.16: the administration connection is an emulator-class variable: the
+    // local dotenv points at 127.0.0.1:5300, and the Compose member at the
+    // servicebus service's 5300.
+    it('writes the Service Bus administration connection for the local stack', () => {
+      const connection = brokerSpec('service-bus').connection!;
+      const admin = connection.emulator?.find((entry) => entry.option !== undefined);
+      expect(admin?.variable).toBe('SERVICE_BUS_ADMIN_CONNECTION_STRING');
+      expect(admin?.localDefault).toBe(
+        'Endpoint=sb://127.0.0.1:5300;SharedAccessKeyName=RootManageSharedAccessKey;' +
+          'SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;',
+      );
+      const composeEnv = brokerSpec('service-bus').compose?.composeOnlyEnv ?? {};
+      expect(composeEnv['SERVICE_BUS_ADMIN_CONNECTION_STRING']).toBe(
+        'Endpoint=sb://servicebus:5300;SharedAccessKeyName=RootManageSharedAccessKey;' +
+          'SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;',
+      );
+    });
+
+    // §3.16: every emulator value the arms set today moves to the Compose-only
+    // map, beside the new administration string; `memberEnv` — which the
+    // Kubernetes ConfigMap reads — keeps only the non-emulator defaults.
+    it('moves every emulator value out of memberEnv, into the Compose-only map', () => {
+      for (const broker of ['pubsub', 'service-bus'] as const) {
+        expect(Object.keys(brokerSpec(broker).compose?.memberEnv ?? {}), broker).toEqual([]);
+      }
+      expect(brokerSpec('pubsub').compose?.composeOnlyEnv).toEqual({
+        PUBSUB_EMULATOR_HOST: 'pubsub:8085',
+      });
+      const bus = brokerSpec('service-bus').compose?.composeOnlyEnv ?? {};
+      expect(bus['SERVICE_BUS_CONNECTION_STRING']).toBe(
+        'Endpoint=sb://servicebus;SharedAccessKeyName=RootManageSharedAccessKey;' +
+          'SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;',
       );
     });
   });

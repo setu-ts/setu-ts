@@ -17,6 +17,8 @@
 
 import { describe, expect, it } from 'vitest';
 import type {
+  BatchMessageHandler,
+  BatchSubscribeOptions,
   IIngressBehavior,
   IngressContext,
   IRuntimeServices,
@@ -113,6 +115,11 @@ function createCapturingAdapter(): {
       wrapped.handler = handler as MessageHandler<unknown>;
       return Promise.resolve({ unsubscribe: () => Promise.resolve() });
     },
+    subscribeBatch: <T>(
+      _topic: string,
+      _handler: BatchMessageHandler<T>,
+      _options?: BatchSubscribeOptions,
+    ): Promise<ISubscription> => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
     request: () => Promise.resolve({} as never),
     requestWithHeaders: () => Promise.resolve({} as never),
     respond: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),

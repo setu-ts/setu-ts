@@ -9,10 +9,9 @@
  * that `completeMessage`/`abandonMessage` reach the service, and that the AMQP
  * link teardown this milestone repaired works against a live connection.
  *
- * Topics and subscriptions come from the emulator's `Config.json` — it is
- * config-driven and creates nothing at runtime, which is also why the RPC
- * reply-inbox case documents an emulator limitation rather than asserting a
- * successful round trip.
+ * The legacy cases use Config.json entities and the data endpoint as the
+ * default administration endpoint. Managed lifecycle cases below explicitly
+ * use the emulator's HTTP administration endpoint on port 5300.
  *
  * @module
  */
@@ -22,8 +21,65 @@ import { RuntimePlugin } from '@setu-ts/runtime';
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IMessageBroker, MessageMetadata } from '@setu-ts/common';
 import { MessagingPlugin, ReplyInboxUnavailableError } from '../../src/index.ts';
+import { ServiceBusBroker, JsonSerializer } from '../../src/index.ts';
+import { createNodeRuntimeServices } from '@setu-ts/runtime';
+import { untilReal } from '../fixtures/real-fan-out.ts';
 
 const connectionString = process.env['SERVICEBUS_CONNECTION_STRING'];
+
+describe(
+  'managed Service Bus consumer lifecycle',
+  { skip: !connectionString || !process.env['SERVICEBUS_ADMIN_CONNECTION_STRING'] },
+  () => {
+    it(
+      'holds retries, dead-letters the final attempt, and carries the measured zero-based count',
+      { timeout: 60000 },
+      async () => {
+        const { ServiceBusAdministrationClient, ServiceBusClient } =
+          await import('@azure/service-bus');
+        const adminConnectionString = process.env['SERVICEBUS_ADMIN_CONNECTION_STRING']!;
+        const admin = new ServiceBusAdministrationClient(adminConnectionString);
+        const data = new ServiceBusClient(connectionString!);
+        const topic = 'm143p-' + crypto.randomUUID();
+        const queue = 'm143p-consumer';
+        const starts: number[] = [];
+        const broker = new ServiceBusBroker(createNodeRuntimeServices(), new JsonSerializer(), {
+          connectionString: connectionString!,
+          adminConnectionString,
+          consumerRetry: { maxAttempts: 3, delaysMs: [100, 200] },
+        });
+        const dead = data.createReceiver(topic, queue, { subQueueType: 'deadLetter' });
+        try {
+          await admin.createTopic(topic);
+          await admin.createSubscription(topic, queue);
+          await broker.connect();
+          await broker.subscribe(
+            topic,
+            () => {
+              starts.push(performance.now());
+              throw new Error('handler-secret-canary');
+            },
+            { queue },
+          );
+          await broker.publish(topic, { retained: true });
+          await untilReal(() => starts.length === 3);
+          const messages = await dead.receiveMessages(1, { maxWaitTimeInMs: 10000 });
+          expect(messages).toHaveLength(1);
+          expect(JSON.parse(messages[0]!.body as string)).toEqual({ retained: true });
+          expect(messages[0]!.deadLetterReason).toBe('setu-attempts-exhausted');
+          expect(starts[1]! - starts[0]!).toBeGreaterThanOrEqual(100);
+          expect(starts[2]! - starts[1]!).toBeGreaterThanOrEqual(200);
+          await dead.completeMessage(messages[0]!);
+        } finally {
+          await broker.disconnect();
+          await dead.close();
+          await data.close();
+          await admin.deleteTopic(topic);
+        }
+      },
+    );
+  },
+);
 
 /**
  * Entities declared in the emulator config this suite expects.
@@ -180,18 +236,20 @@ describe('ServiceBusBroker — Service Bus emulator E2E', { skip: !connectionStr
 
   it('surfaces ReplyInboxUnavailableError when the broker refuses the admin operation', async () => {
     await withBroker(async (broker) => {
-      // The emulator is config-driven and supports NO management operations, so
+      // This app uses the AMQP data endpoint for administration too, so
       // `ServiceBusAdministrationClient.createSubscription` fails against it.
       // That makes it the one place the RPC reply inbox's failure path can be
       // exercised against a real broker rather than a fake: the design says a
       // refused create surfaces as a named error naming the topic and the
       // `Manage` right, and here it does.
       //
-      // RPC itself therefore cannot be round-tripped on the emulator. Against
-      // real Azure, where the management API exists, it is unverified.
+      // This legacy case intentionally omits the HTTP administration endpoint;
+      // it verifies the named refusal rather than a successful RPC round trip.
       let caught: unknown;
       try {
-        await broker.request('math', { a: 1 }, { timeoutMs: 5000 });
+        // The budget covers the inbox open now; the emulator's admin refusal takes
+        // over 5 s after the SDK's retries, so leave room for it to arrive.
+        await broker.request('math', { a: 1 }, { timeoutMs: 30000 });
       } catch (err) {
         caught = err;
       }
@@ -229,3 +287,87 @@ describe('ServiceBusBroker — Service Bus emulator E2E', { skip: !connectionStr
     });
   });
 });
+
+describe(
+  'M149 Service Bus scheduled delivery and batch consumption on the real emulator',
+  { skip: !connectionString || !process.env['SERVICEBUS_ADMIN_CONNECTION_STRING'] },
+  () => {
+    /**
+     * Creates a fresh topic + subscription, connects a broker, and runs `body`.
+     * Self-contained (no Config.json entity), so a delayed or batched message
+     * never crosses into another case — the subscription accrues every message
+     * published to its topic whether or not a receiver is attached.
+     */
+    async function withFreshTopic(
+      body: (broker: ServiceBusBroker, topic: string) => Promise<void>,
+    ): Promise<void> {
+      const { ServiceBusAdministrationClient } = await import('@azure/service-bus');
+      const admin = new ServiceBusAdministrationClient(
+        process.env['SERVICEBUS_ADMIN_CONNECTION_STRING'] as string,
+      );
+      const topic = 'm149-' + crypto.randomUUID();
+      const broker = new ServiceBusBroker(createNodeRuntimeServices(), new JsonSerializer(), {
+        connectionString: connectionString as string,
+        adminConnectionString: process.env['SERVICEBUS_ADMIN_CONNECTION_STRING'] as string,
+        consumerRetry: false,
+      });
+      try {
+        await admin.createTopic(topic);
+        await admin.createSubscription(topic, 'consumers');
+        await broker.connect();
+        try {
+          await body(broker, topic);
+        } finally {
+          await broker.disconnect();
+        }
+      } finally {
+        await admin.deleteTopic(topic);
+      }
+    }
+
+    it(
+      'holds a delayed publish and delivers it no earlier than delayMs',
+      { timeout: 60000 },
+      async () => {
+        await withFreshTopic(async (broker, topic) => {
+          const received: number[] = [];
+          await broker.subscribe<number>(
+            topic,
+            (message) => {
+              received.push(message);
+            },
+            { queue: 'consumers' },
+          );
+          const publishedAt = Date.now();
+          // scheduledEnqueueTimeUtc holds the message: an undelayed publish is
+          // available at once, so a second without delivery proves the delay.
+          await broker.publish(topic, 1, { delayMs: 3000 });
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          expect(received).toHaveLength(0);
+          await untilReal(() => received.length === 1, 30000);
+          expect(Date.now() - publishedAt).toBeGreaterThanOrEqual(2000);
+        });
+      },
+    );
+
+    it('delivers a real batch across maxSize', { timeout: 60000 }, async () => {
+      await withFreshTopic(async (broker, topic) => {
+        const sizes: number[] = [];
+        await broker.subscribeBatch<number>(
+          topic,
+          (batch) => {
+            sizes.push(batch.length);
+          },
+          { queue: 'consumers', maxSize: 5 },
+        );
+        for (let n = 0; n < 8; n++) await broker.publish(topic, n);
+        await untilReal(() => sizes.reduce((total, size) => total + size, 0) >= 8, 45000);
+
+        // receiveMessages hands up to maxSize per pass and the adapter splits
+        // anything larger; no page exceeds maxSize and every message arrives.
+        expect(sizes.every((size) => size > 0 && size <= 5)).toBe(true);
+        expect(sizes.reduce((total, size) => total + size, 0)).toBe(8);
+      });
+    });
+  },
+);

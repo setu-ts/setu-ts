@@ -439,10 +439,14 @@ describe('ConsoleLogger', () => {
       });
 
       // The message is the half an operator is looking for, so it survives.
+      // Redaction applies `toJSON` before serialization (V13-326), so the
+      // throw is caught there and only the field it came from is marked; the
+      // rest of the entry is kept.
       const entry = JSON.parse(output[0]!);
       expect(entry.msg).toBe('database write failed');
       expect(entry.level).toBe('error');
-      expect(entry.metadata).toBe('[unserializable metadata]');
+      expect(entry.r).toBe('[unserializable value]');
+      expect(entry.metadata).toBeUndefined();
     });
 
     it('emits exactly one line per call on every refused input', () => {
@@ -550,7 +554,7 @@ describe('ConsoleLogger', () => {
 
       expect(output.length).toBe(2);
       expect(output[0]).toContain('[Circular]');
-      expect(output[1]).toContain('[unserializable metadata]');
+      expect(output[1]).toContain('[unserializable value]');
     });
   });
 

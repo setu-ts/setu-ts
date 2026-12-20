@@ -1,0 +1,25 @@
+{
+  "name": "setu-ts-example-rest-api-decorators",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@setu-ts/auth-plugin": "workspace:^",
+    "@setu-ts/common": "workspace:^",
+    "@setu-ts/decorator-plugin": "workspace:^",
+    "@setu-ts/exceptions": "workspace:^",
+    "@setu-ts/kernel": "workspace:^",
+    "@setu-ts/rest-starter": "workspace:^",
+    "@setu-ts/runtime": "workspace:^",
+    "swagger-ui-dist": "^5",
+    "tsx": "^4.20.6",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {},
+  "scripts": {
+    "start": "tsx main.ts",
+    "token": "tsx token.ts",
+    "smoke": "tsx smoke.ts",
+    "check": "tsc -p tsconfig.json --noEmit"
+  }
+}

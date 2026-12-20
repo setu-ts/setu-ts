@@ -7,6 +7,7 @@ import { loggerDouble } from '../../../../test/fixtures/capability-doubles.ts';
  */
 import { describe, expect, it } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLInputValue } from 'node:sqlite';
@@ -123,6 +124,9 @@ function createFakeRouter(): IRouterApi {
     head: () => {},
     options: () => {},
     group: () => {},
+    urlFor: () => '',
+    methodFor: () => 'GET' as HttpMethod,
+    prefixesVersionsInPaths: () => true,
     listRoutes: () => [],
   };
 }
@@ -142,7 +146,6 @@ function createFakeContext(): IPluginContext {
     cli: { register: () => {} } as ICliApi,
     lifecycle: createFakeLifecycle(),
     runtime: createFakeRuntime(),
-    options: {},
     app: {} as never,
   };
 }

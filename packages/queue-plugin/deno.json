@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/queue-plugin",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "license": "MIT",
   "exports": "./src/index.ts",
   "test": {
@@ -27,8 +27,8 @@
   "imports": {
     "@aws-sdk/client-sns": "npm:@aws-sdk/client-sns@^3",
     "@aws-sdk/client-sqs": "npm:@aws-sdk/client-sqs@^3",
-    "@opentelemetry/api": "npm:@opentelemetry/api@^1.9.0",
-    "@opentelemetry/sdk-trace-base": "npm:@opentelemetry/sdk-trace-base@^2.9.0",
+    "@opentelemetry/api": "npm:@opentelemetry/api@~1.10.0",
+    "@opentelemetry/sdk-trace": "npm:@opentelemetry/sdk-trace@^3.1.2",
     "amqplib": "npm:amqplib@0.10.x",
     "ioredis": "npm:ioredis@5.x",
     "redis": "npm:redis@6.x",

@@ -11,16 +11,19 @@
 
 import {
   type AddJobOptions,
-  contextToTraceparent,
+  BAGGAGE_HEADER,
   type IJob,
   type IQueue,
   type ITelemetryService,
   type JobProcessor,
+  type JobStateRecord,
+  parseBaggage,
   parseTraceparentToContext,
   type ProcessOptions,
   type RecurringOptions,
-  TELEMETRY_CONTEXT_OPAQUE,
+  type TelemetryContext,
   TRACEPARENT_HEADER,
+  traceHeaders,
 } from '@setu-ts/common';
 
 /**
@@ -91,20 +94,20 @@ export class TracedQueue implements IQueue {
     return this.#telemetry.withSpan(
       `enqueue ${name}`,
       (span) => {
-        const traceparent = contextToTraceparent({
-          _opaque: TELEMETRY_CONTEXT_OPAQUE,
-          ...span.spanContext(),
-        });
         // A noop or unsampled span reports empty identifiers, and the codec
-        // then yields null. Injecting a malformed `traceparent` would be worse
-        // than injecting none: the consumer would parent from a trace that does
-        // not exist rather than starting an honest root.
-        if (traceparent === null) {
+        // then yields no propagation headers. Injecting a malformed
+        // `traceparent` would be worse than injecting none: the consumer would
+        // parent from a trace that does not exist rather than starting an
+        // honest root. The headers come from `common`'s
+        // `traceHeaders` — `traceparent` beside the request's allowlisted
+        // `baggage` — never hand-built here.
+        const propagation = traceHeaders(span.spanContext(), this.#activeBaggage());
+        if (propagation[TRACEPARENT_HEADER] === undefined) {
           return this.#queue.add(name, data, options);
         }
         return this.#queue.add(name, data, {
           ...options,
-          headers: { ...options?.headers, [TRACEPARENT_HEADER]: traceparent },
+          headers: { ...options?.headers, ...propagation },
         });
       },
       { kind: 'producer', attributes: attributesFor(name, 'enqueue') },
@@ -134,7 +137,7 @@ export class TracedQueue implements IQueue {
             ...attributesFor(name, 'process'),
             'messaging.message.id': job.id,
           },
-          parentContext: parseTraceparentToContext(job.headers?.[TRACEPARENT_HEADER] ?? null),
+          parentContext: consumerParentContext(job.headers, this.#telemetry),
         }),
       options,
     );
@@ -158,6 +161,30 @@ export class TracedQueue implements IQueue {
   addRecurring<T>(name: string, data: T, options: RecurringOptions): Promise<void> {
     return this.#queue.addRecurring(name, data, options);
   }
+
+  /**
+   * Reads a job's stored record, untraced: a read is a lookup, not a hop in
+   * any trace that exists, and the adapters that keep no records reject here
+   * exactly as the inner queue does.
+   *
+   * @param name - The job name the job was added under
+   * @param id - The id {@linkcode TracedQueue.add} returned
+   * @returns The record, or `null` when none exists
+   * @throws {JobStateUnavailableError} On an adapter that keeps no job records
+   * @since 0.14.0
+   */
+  getJob(name: string, id: string): Promise<JobStateRecord | null> {
+    return this.#queue.getJob(name, id);
+  }
+
+  /**
+   * The active telemetry context's allowlisted baggage, when it reports one.
+   * Written beside `traceparent` on every enqueue.
+   */
+  #activeBaggage(): Readonly<Record<string, string>> | undefined {
+    const baggage = this.#telemetry.activeBaggage?.();
+    return baggage !== undefined && Object.keys(baggage).length > 0 ? baggage : undefined;
+  }
 }
 
 /**
@@ -180,4 +207,25 @@ function attributesFor(
     'messaging.destination.name': name,
     'messaging.operation': operation,
   };
+}
+
+/**
+ * The consumer span's parent context: the delivered job's `traceparent`, with
+ * its `baggage` decoded and filtered through the TELEMETRY
+ * PLUGIN'S allowlist — the one shared gate inbound HTTP uses — so the
+ * processing span's activation carries only the keys the app allowed. With
+ * the baggage option off, nothing is restored.
+ *
+ * @param headers - The delivered job's headers
+ * @param telemetry - The telemetry service, which owns the allowlist
+ * @returns The parent context
+ */
+function consumerParentContext(
+  headers: Readonly<Record<string, string>> | undefined,
+  telemetry: ITelemetryService,
+): TelemetryContext {
+  const parent = parseTraceparentToContext(headers?.[TRACEPARENT_HEADER] ?? null);
+  const delivered = parseBaggage(headers?.[BAGGAGE_HEADER] ?? null);
+  const baggage = telemetry.filterDeliveredBaggage?.(delivered) ?? {};
+  return Object.keys(baggage).length > 0 ? { ...parent, baggage } : parent;
 }

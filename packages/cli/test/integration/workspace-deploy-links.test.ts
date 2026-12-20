@@ -35,6 +35,7 @@ let outside = '';
 
 const manifest: WorkspaceManifest = {
   version: WORKSPACE_VERSION,
+  name: 'ws',
   runtime: 'node',
   basePort: 3000,
   broker: 'memory',
@@ -85,6 +86,17 @@ async function deploy() {
     // A Secret apply answers with its resourceVersion, as the API server does.
     if (args.includes('--server-side'))
       return Promise.resolve({ code: 0, stdout: '1', stderr: '' });
+    // As a cluster that grants `get` answers: `kubectl auth can-i` prints yes.
+    if (args.includes('can-i')) return Promise.resolve({ code: 0, stdout: 'yes\n', stderr: '' });
+    // The read-back after the rollout: the Secret and the pod template hold what was applied.
+    if (args.includes('jsonpath={.metadata.resourceVersion}'))
+      return Promise.resolve({ code: 0, stdout: '1', stderr: '' });
+    if (args.includes('jsonpath={.spec.template.metadata.annotations}'))
+      return Promise.resolve({
+        code: 0,
+        stdout: JSON.stringify({ 'setu-ts.dev/secret-version': '1' }),
+        stderr: '',
+      });
     return Promise.resolve({ code: 0, stdout: '', stderr: '' });
   };
   const code = await runWorkspaceCommand(parseArgs(['deploy', '--namespace', 'shop']), {
@@ -174,6 +186,7 @@ describe('setu check refuses a member .env that Compose would follow (re-audit N
     );
     await nodeFs.writeFile(`${root}/apps/portal/package.json`, '{"name":"portal"}');
     const code = await runCheckCommand(parseArgs(['check']), {
+      warnAboutAncestorManifest: () => {},
       fs,
       cwd: root,
       log: () => {},

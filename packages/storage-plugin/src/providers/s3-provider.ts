@@ -10,35 +10,62 @@
  *
  * @module
  */
-import type { PutObjectOptions } from '@setu-ts/common';
-import { OptionalDependencyUnavailableError } from '@setu-ts/common';
+import type { PutObjectOptions, SignedUpload, SignedUploadUrlOptions } from '@setu-ts/common';
+import {
+  OptionalDependencyUnavailableError,
+  StorageOperationUnsupportedError,
+} from '@setu-ts/common';
 import type { IS3Backend, StorageProvider } from '../interfaces/index.ts';
+import type { StorageDeadline, StorageOperation } from './fault.ts';
+import {
+  answeredStatus,
+  destroyOnAbort,
+  resolveRequestTimeout,
+  runBounded,
+  toStorageError,
+} from './fault.ts';
 import { createBoundedNodeStream, looksLikeNodeReadable } from './provider-stream.ts';
 import { hasMethods } from './shape.ts';
+import { signedUploadKeyRefusal, storageKeyRefusal } from '../services/storage-key.ts';
+import { createUploadWatchdog, idleUploadBody, uploadFailure } from './upload-stream.ts';
+import { assertStreamOptions, assertUploadSigningOptions } from './upload-options.ts';
+import type { S3Client } from '@aws-sdk/client-s3';
 
 // ── SDK module shapes ─────────────────────────────────────────────────────
 
 /** Shape of the S3 SDK client module. */
 export interface AwsSdkModule {
   S3Client: new (config: Record<string, unknown>) => {
-    send(command: unknown): Promise<unknown>;
+    send(command: unknown, options?: { abortSignal?: AbortSignal }): Promise<unknown>;
   };
   PutObjectCommand: new (input: Record<string, unknown>) => unknown;
   GetObjectCommand: new (input: Record<string, unknown>) => unknown;
   DeleteObjectCommand: new (input: Record<string, unknown>) => unknown;
   HeadObjectCommand: new (input: Record<string, unknown>) => unknown;
+  /** Read by `putStream` to remove the parts of a stalled multipart upload. */
+  AbortMultipartUploadCommand?: new (input: Record<string, unknown>) => unknown;
 }
 
 /** Shape of the presigner SDK module. */
 export interface PresignerSdkModule {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  getSignedUrl(client: any, command: any, options?: Record<string, unknown>): Promise<string>;
+  getSignedUrl(
+    client: unknown,
+    command: unknown,
+    options?: Record<string, unknown>,
+  ): Promise<string>;
 }
 
 /** Combined S3 SDK module shape. */
 export interface AwsStorageSdkModule {
   s3: AwsSdkModule;
   presigner: PresignerSdkModule;
+}
+
+/** The SDK clients an `S3Provider` builds for streamed uploads and upload signing. */
+interface S3SdkClients {
+  readonly sdk: AwsStorageSdkModule;
+  readonly upload: S3Client;
+  readonly signing: S3Client;
 }
 
 // ── Options ───────────────────────────────────────────────────────────────
@@ -59,6 +86,24 @@ export interface S3ProviderOptions {
   secretAccessKey?: string | undefined;
   /** Custom endpoint (R2, MinIO, B2). */
   endpoint?: string | undefined;
+  /**
+   * Bound on each backend call, in milliseconds, including the SDK's own
+   * retries. A read that does not settle in time rejects with
+   * `BackendUnavailableError` (`503`), a write with `BackendOutcomeUnknownError`
+   * (`504`). `0` disables the bound; anything outside `0`–`2147483647` throws
+   * `RangeError` at construction. For `putStream`, it is a no-progress
+   * bound, not a bound on the whole call: it restarts on each chunk read
+   * from the producer and each part the SDK finishes sending. Node reports
+   * no progress within a part, so with four 5 MiB parts in flight while the
+   * producer waits on backpressure the bound must cover sending about
+   * 20 MiB. A demanded chunk the producer holds for the bound fails as a
+   * source stall (`408`), not a backend fault. An injected backend's
+   * `putStream` is bounded from its last read of the body.
+   *
+   * @default 30000
+   * @since 0.14.0
+   */
+  requestTimeoutMs?: number | undefined;
   /** Injected client facade; bypasses the lazy SDK import. */
   client?: IS3Backend | undefined;
 }
@@ -82,9 +127,14 @@ export function validateAwsS3Client(client: unknown): boolean {
 
 /** Reports whether an error indicates a missing S3 object. */
 function isS3NotFound(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
+  if (typeof error !== 'object' || error === null) return false;
   const n = (error as { name?: string }).name;
-  return n === 'NoSuchKey' || n === 'NotFound';
+  const status = (error as { $metadata?: { httpStatusCode?: unknown } }).$metadata?.httpStatusCode;
+  // A 404 the SDK parsed into another S3 code (`NoSuchBucket`) is not a miss;
+  // one with no S3 code (an unnamed or plain `Error`) is.
+  return (
+    n === 'NoSuchKey' || n === 'NotFound' || (status === 404 && (n === undefined || n === 'Error'))
+  );
 }
 
 // ── Adapt / Load seams ────────────────────────────────────────────────────
@@ -126,19 +176,45 @@ function buildS3Config(options: S3ProviderOptions): Record<string, unknown> {
  * @param options - S3 connection options
  * @returns The facade wrapping an `S3Client`
  */
-export function adaptAwsS3Module(mod: AwsStorageSdkModule, options: S3ProviderOptions): IS3Backend {
+export function adaptAwsS3Module(
+  mod: AwsStorageSdkModule,
+  options: S3ProviderOptions,
+  deadline: StorageDeadline = { timeoutMs: resolveRequestTimeout(options.requestTimeoutMs) },
+  provider = 's3',
+): IS3Backend {
   const bucket = options.bucket;
   const s3Mod = mod.s3;
   const presignerMod = mod.presigner;
   const client = new s3Mod.S3Client(buildS3Config(options));
+  // Every SDK call runs under the bound and receives its signal, so an expired
+  // bound also aborts the request the SDK is holding. A caller that owns the
+  // bound (`S3Provider`) passes its own signal instead.
+  const bounded = <T>(
+    operation: StorageOperation,
+    signal: AbortSignal | undefined,
+    run: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> =>
+    signal === undefined ? runBounded(deadline, provider, operation, run) : run(signal);
+  const send = (
+    operation: StorageOperation,
+    command: unknown,
+    signal?: AbortSignal,
+  ): Promise<unknown> =>
+    bounded(operation, signal, (abortSignal) => client.send(command, { abortSignal }));
 
   return {
-    async put(path: string, data: Uint8Array, options?: PutObjectOptions): Promise<void> {
+    async put(
+      path: string,
+      data: Uint8Array,
+      options?: PutObjectOptions,
+      signal?: AbortSignal,
+    ): Promise<void> {
       // `ContentType`/`Metadata` are omitted rather than sent as `undefined`:
       // the SDK serializes a present-but-undefined key differently from an
       // absent one on some commands, and an object stored with no explicit
       // content type keeps S3's own default.
-      await client.send(
+      await send(
+        'put',
         new s3Mod.PutObjectCommand({
           Bucket: bucket,
           Key: path,
@@ -146,58 +222,73 @@ export function adaptAwsS3Module(mod: AwsStorageSdkModule, options: S3ProviderOp
           ...(options?.contentType === undefined ? {} : { ContentType: options.contentType }),
           ...(options?.metadata === undefined ? {} : { Metadata: options.metadata }),
         }),
+        signal,
       );
     },
-    async get(path: string): Promise<Uint8Array | null> {
-      try {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const res: any = await client.send(
-          new s3Mod.GetObjectCommand({ Bucket: bucket, Key: path }),
-        );
-        // Real SDK v3 Body is an SdkStreamMixin with transformToByteArray().
-        if (res.Body && typeof res.Body.transformToByteArray === 'function') {
-          return await res.Body.transformToByteArray();
+    get(path: string, signal?: AbortSignal): Promise<Uint8Array | null> {
+      // The body is read under the same bound as the request, and destroyed
+      // when the bound expires, so a stalled body releases its connection.
+      return bounded('get', signal, async (abortSignal) => {
+        try {
+          const res = (await client.send(
+            new s3Mod.GetObjectCommand({ Bucket: bucket, Key: path }),
+            { abortSignal },
+          )) as { Body?: unknown };
+          const body = res.Body;
+          destroyOnAbort(body, abortSignal);
+          // Real SDK v3 Body is an SdkStreamMixin with transformToByteArray().
+          if (hasMethods(body, ['transformToByteArray'])) {
+            return (body as { transformToByteArray(): Promise<Uint8Array> }).transformToByteArray();
+          }
+          // Fallback: already a Uint8Array or translatable.
+          return body instanceof Uint8Array ? body : new Uint8Array(body as ArrayLike<number>);
+        } catch (error) {
+          if (isS3NotFound(error)) return null;
+          throw error;
         }
-        // Fallback: already a Uint8Array or translatable.
-        return res.Body instanceof Uint8Array ? res.Body : new Uint8Array(res.Body);
+      });
+    },
+    // S3's DeleteObject answers 204 whether or not the key existed; `S3Provider`
+    // checks presence with `head` first so an absent key answers `false`.
+    async delete(path: string, signal?: AbortSignal): Promise<boolean> {
+      await send('delete', new s3Mod.DeleteObjectCommand({ Bucket: bucket, Key: path }), signal);
+      return true;
+    },
+    // `false` only for a definite not-found answer; an outage or a refused
+    // credential rejects, so a caller never reads it as "not there".
+    async head(path: string, signal?: AbortSignal): Promise<boolean> {
+      try {
+        await send('exists', new s3Mod.HeadObjectCommand({ Bucket: bucket, Key: path }), signal);
+        return true;
       } catch (error) {
-        if (isS3NotFound(error)) return null;
+        if (isS3NotFound(error)) return false;
         throw error;
       }
     },
-    async delete(path: string): Promise<boolean> {
-      try {
-        await client.send(new s3Mod.DeleteObjectCommand({ Bucket: bucket, Key: path }));
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    async head(path: string): Promise<boolean> {
-      try {
-        await client.send(new s3Mod.HeadObjectCommand({ Bucket: bucket, Key: path }));
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    async getSignedUrl(path: string, expiresIn: number): Promise<string> {
-      // Build a real presigned URL via the presigner.
-      const url = await presignerMod.getSignedUrl(
-        client,
-        new s3Mod.GetObjectCommand({ Bucket: bucket, Key: path }),
-        { expiresIn },
-      );
-      return url;
-    },
-    async getStream(path: string): Promise<ReadableStream<Uint8Array> | null> {
-      try {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const res: any = await client.send(
+    getSignedUrl(path: string, expiresIn: number): Promise<string> {
+      // Build a real presigned URL via the presigner (a local signature: the
+      // bound covers the credential resolution it may perform).
+      return runBounded(deadline, provider, 'getSignedUrl', () =>
+        presignerMod.getSignedUrl(
+          client,
           new s3Mod.GetObjectCommand({ Bucket: bucket, Key: path }),
-        );
+          { expiresIn },
+        ),
+      );
+    },
+    async getStream(
+      path: string,
+      signal?: AbortSignal,
+    ): Promise<ReadableStream<Uint8Array> | null> {
+      try {
+        const res = (await send(
+          'getStream',
+          new s3Mod.GetObjectCommand({ Bucket: bucket, Key: path }),
+          signal,
+        )) as { Body?: unknown };
+        const body = res.Body;
         // Real SDK v3 Body is an SdkStreamMixin with transformToWebStream().
-        if (res.Body && typeof res.Body.transformToWebStream === 'function') {
+        if (hasMethods(body, ['transformToWebStream'])) {
           // When the body is the SDK's node stream (Deno/Node/Bun), wrap it
           // ourselves: the adapter stream `transformToWebStream()` produces
           // crashes the PROCESS when a consumer cancels while the origin
@@ -208,20 +299,22 @@ export function adaptAwsS3Module(mod: AwsStorageSdkModule, options: S3ProviderOp
           // destroys it on cancel, and keeps the measured ~3.2 MiB
           // read-ahead this suite pins (stream-backpressure-real.test.ts).
           // Non-node-shaped bodies (injected fakes) keep the historical path.
-          if (looksLikeNodeReadable(res.Body)) {
-            return createBoundedNodeStream(res.Body);
+          if (looksLikeNodeReadable(body)) {
+            return createBoundedNodeStream(body);
           }
-          return res.Body.transformToWebStream() as ReadableStream<Uint8Array>;
+          return (
+            body as { transformToWebStream(): ReadableStream<Uint8Array> }
+          ).transformToWebStream();
         }
         // Fallback: Body is already a Web ReadableStream (injected fake).
-        if (res.Body && typeof (res.Body as unknown as ReadableStream).getReader === 'function') {
-          return res.Body as ReadableStream<Uint8Array>;
+        if (hasMethods(body, ['getReader'])) {
+          return body as ReadableStream<Uint8Array>;
         }
         // Fake path: wrap raw bytes in a one-chunk stream.
-        if (res.Body instanceof Uint8Array) {
+        if (body instanceof Uint8Array) {
           return new ReadableStream({
             start(controller) {
-              controller.enqueue(res.Body);
+              controller.enqueue(body);
               controller.close();
             },
           });
@@ -278,14 +371,53 @@ export async function loadAwsS3Module(): Promise<AwsStorageSdkModule> {
  * @since 0.1.0
  */
 export class S3Provider implements StorageProvider {
+  /** @since 0.14.0 */
+  readonly providerType: 's3' | 'b2';
   #client: IS3Backend | null = null;
+  /** The SDK clients `putStream` and `getSignedUploadUrl` share, built on first use. */
+  #sdkClients: Promise<S3SdkClients> | null = null;
   readonly #options: S3ProviderOptions;
+  readonly #deadline: StorageDeadline;
+  readonly #name: string;
 
   /**
    * @param options - S3 connection/injection options
+   * @param internals - The provider name used in fault messages (`'s3'` or
+   *   `'b2'`) and the runtime timer surface; `StoragePlugin` supplies both
+   * @throws {RangeError} When `requestTimeoutMs` is out of range
    */
-  constructor(options?: S3ProviderOptions) {
+  constructor(
+    options?: S3ProviderOptions,
+    internals?: { readonly name?: string; readonly timing?: StorageDeadline['timing'] },
+  ) {
     this.#options = options ?? { bucket: '' };
+    this.#name = internals?.name ?? 's3';
+    this.providerType = this.#name === 'b2' ? 'b2' : 's3';
+    this.#deadline = {
+      timeoutMs: resolveRequestTimeout(this.#options.requestTimeoutMs),
+      ...(internals?.timing !== undefined && { timing: internals.timing }),
+    };
+  }
+
+  /**
+   * Runs one client call under the bound and classifies its rejection. The
+   * bound covers the whole call, the body read included, and its signal is
+   * handed to the client: the adapted client aborts its request and destroys
+   * a body still streaming when the bound expires.
+   */
+  async #call<T>(
+    operation: StorageOperation,
+    run: (client: IS3Backend, signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    this.#assertConnected();
+    const client = this.#client!;
+    try {
+      return await runBounded(this.#deadline, this.#name, operation, (signal) =>
+        run(client, signal),
+      );
+    } catch (error) {
+      throw toStorageError(error, this.#name, operation);
+    }
   }
 
   /**
@@ -303,13 +435,56 @@ export class S3Provider implements StorageProvider {
       this.#client = injected;
       return;
     }
-    this.#client = adaptAwsS3Module(await loadAwsS3Module(), this.#options);
+    this.#client = adaptAwsS3Module(
+      await loadAwsS3Module(),
+      this.#options,
+      this.#deadline,
+      this.#name,
+    );
   }
 
-  /** Disconnect is a no-op for S3 (connectionless HTTP client). */
-  disconnect(): Promise<void> {
+  /**
+   * Drops the client, and destroys the upload and signing SDK clients when
+   * `putStream` or `getSignedUploadUrl` built them.
+   */
+  async disconnect(): Promise<void> {
     this.#client = null;
-    return Promise.resolve();
+    const clients = this.#sdkClients;
+    this.#sdkClients = null;
+    if (clients === null) return;
+    try {
+      const { upload, signing } = await clients;
+      upload.destroy();
+      signing.destroy();
+    } catch {
+      // A failed SDK load built no client to destroy.
+    }
+  }
+
+  /**
+   * The SDK clients for streamed uploads and upload signing, built once per
+   * connection and reused: each client resolves and caches its credentials,
+   * so a client per call would fetch them again on every call.
+   */
+  #clients(): Promise<S3SdkClients> {
+    if (this.#sdkClients === null) {
+      const built = loadAwsS3Module().then((sdk) => ({
+        sdk,
+        upload: new sdk.s3.S3Client(buildS3Config(this.#options)) as unknown as S3Client,
+        // The PUT signer has no body bytes. Prevent the SDK from hoisting a
+        // checksum of the empty command body into the signed URL.
+        signing: new sdk.s3.S3Client({
+          ...buildS3Config(this.#options),
+          requestChecksumCalculation: 'WHEN_REQUIRED',
+        }) as unknown as S3Client,
+      }));
+      // A failed load is not kept, so the next call loads again.
+      built.catch(() => {
+        if (this.#sdkClients === built) this.#sdkClients = null;
+      });
+      this.#sdkClients = built;
+    }
+    return this.#sdkClients;
   }
 
   /** Reports readiness. */
@@ -353,12 +528,11 @@ export class S3Provider implements StorageProvider {
    * @param options - Object attributes to record with the bytes
    */
   async put(path: string, data: Uint8Array, options?: PutObjectOptions): Promise<void> {
-    this.#assertConnected();
-    if (options === undefined) {
-      await this.#client!.put(path, data);
-      return;
-    }
-    await this.#client!.put(path, data, options);
+    // Checked here too: the provider is exported and can be used directly.
+    const refusal = storageKeyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+
+    await this.#call('put', (client, signal) => client.put(path, data, options, signal));
   }
 
   /**
@@ -367,34 +541,60 @@ export class S3Provider implements StorageProvider {
    * @param path - Object key
    * @returns The object bytes, or `null`
    */
-  // eslint-disable-next-line require-await -- the not-connected refusal must REJECT, not throw synchronously
-  async get(path: string): Promise<Uint8Array | null> {
-    this.#assertConnected();
-    return this.#client!.get(path);
+  get(path: string): Promise<Uint8Array | null> {
+    // Checked here too: the provider is exported and can be used directly.
+    const refusal = storageKeyRefusal(path);
+    if (refusal !== undefined) return Promise.reject(refusal);
+
+    return this.#call('get', (client, signal) => client.get(path, signal));
   }
 
   /**
-   * Deletes an object from S3.
+   * Deletes an object from S3. S3's `DeleteObject` answers alike whether or
+   * not the key existed, so this method checks with `HEAD` first and resolves
+   * `false` for an absent key, the answer every provider gives. A `403` on that
+   * check, whatever its cause (a credential without `s3:ListBucket` gets one
+   * for a missing key), leaves presence unknown, so the delete goes ahead: it
+   * resolves `true` when it succeeds and rejects when it fails. Any other
+   * `HEAD` failure rejects.
    *
    * @param path - Object key
-   * @returns `true` if deleted
+   * @returns `false` only when the `HEAD` check showed no object was there;
+   *   `true` when the delete succeeded otherwise, including a missing key under
+   *   a credential without `s3:ListBucket` (grant it for exact answers)
    */
-  // eslint-disable-next-line require-await -- the not-connected refusal must REJECT, not throw synchronously
   async delete(path: string): Promise<boolean> {
-    this.#assertConnected();
-    return this.#client!.delete(path);
+    // Checked here too: the provider is exported and can be used directly.
+    const refusal = storageKeyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+
+    // Presence is a read of its own: its timeout is a 503 (nothing was sent).
+    // A 403 there means the credential may not see absent keys (HeadObject
+    // without `s3:ListBucket`), so presence is unknown and the delete goes on.
+    let present: boolean;
+    try {
+      present = await this.#call('exists', (client, signal) => client.head(path, signal));
+    } catch (error) {
+      if (!(error instanceof Error) || answeredStatus(error.cause) !== 403) throw error;
+      present = true;
+    }
+    if (!present) return false;
+    return this.#call('delete', (client, signal) => client.delete(path, signal));
   }
 
   /**
-   * Reports whether an object exists in S3.
+   * Reports whether an object exists in S3: `false` only when S3 answers
+   * not-found; an outage or a refused credential rejects.
    *
    * @param path - Object key
    * @returns `true` if present
    */
-  // eslint-disable-next-line require-await -- the not-connected refusal must REJECT, not throw synchronously
-  async exists(path: string): Promise<boolean> {
-    this.#assertConnected();
-    return this.#client!.head(path);
+  exists(path: string): Promise<boolean> {
+    // Checked here too: the provider is exported and can be used directly.
+    const refusal = storageKeyRefusal(path);
+    if (refusal !== undefined) return Promise.reject(refusal);
+
+    return this.#call('exists', (client, signal) => client.head(path, signal));
   }
 
   /**
@@ -404,21 +604,285 @@ export class S3Provider implements StorageProvider {
    * @param options - Expiry in seconds
    * @returns The presigned URL
    */
-  // eslint-disable-next-line require-await -- the not-connected refusal must REJECT, not throw synchronously
-  async getSignedUrl(path: string, options: { expiresIn: number }): Promise<string> {
-    this.#assertConnected();
-    return this.#client!.getSignedUrl(path, options.expiresIn);
+  getSignedUrl(path: string, options: { expiresIn: number }): Promise<string> {
+    // Checked here too: the provider is exported and can be used directly.
+    const refusal = storageKeyRefusal(path);
+    if (refusal !== undefined) return Promise.reject(refusal);
+
+    return this.#call('getSignedUrl', (client) => client.getSignedUrl(path, options.expiresIn));
   }
 
   /**
-   * Native stream download — zero-copy from S3.
+   * Native stream download — zero-copy from S3. The bound covers obtaining the
+   * stream, not the transfer after it.
    *
    * @param path - Object key
    * @returns A `ReadableStream`, or `null` if absent
    */
-  // eslint-disable-next-line require-await -- the not-connected refusal must REJECT, not throw synchronously
-  async getStream(path: string): Promise<ReadableStream<Uint8Array> | null> {
+  getStream(path: string): Promise<ReadableStream<Uint8Array> | null> {
+    // Checked here too: the provider is exported and can be used directly.
+    const refusal = storageKeyRefusal(path);
+    if (refusal !== undefined) return Promise.reject(refusal);
+
+    return this.#call('getStream', (client, signal) => client.getStream(path, signal));
+  }
+
+  /**
+   * Creates a signed browser upload. An injected backend must supply its
+   * own upload signer.
+   *
+   * @since 0.14.0
+   */
+  async getSignedUploadUrl(path: string, options: SignedUploadUrlOptions): Promise<SignedUpload> {
+    const refusal = signedUploadKeyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    assertUploadSigningOptions(options);
+    if (this.providerType === 'b2' && options.maxBytes !== undefined) {
+      throw new StorageOperationUnsupportedError('b2', 'getSignedUploadUrl maxBytes');
+    }
+    if (
+      options.maxBytes !== undefined &&
+      (!Number.isInteger(options.maxBytes) || options.maxBytes < 1)
+    ) {
+      throw new RangeError('maxBytes must be a whole number of at least 1');
+    }
     this.#assertConnected();
-    return this.#client!.getStream(path);
+    const injected = this.#options.client;
+    if (injected !== undefined) {
+      const sign = injected.getSignedUploadUrl;
+      if (typeof sign !== 'function') {
+        throw new StorageOperationUnsupportedError(this.providerType, 'getSignedUploadUrl');
+      }
+      return await this.#sign(() => sign.call(injected, path, options));
+    }
+    const { sdk: signing, signing: client } = await this.#clients();
+    if (options.maxBytes === undefined) {
+      const url = await this.#sign(() =>
+        signing.presigner.getSignedUrl(
+          client,
+          new signing.s3.PutObjectCommand({
+            Bucket: this.#options.bucket,
+            Key: path,
+            ...(options.contentType === undefined ? {} : { ContentType: options.contentType }),
+          }),
+          {
+            expiresIn: options.expiresIn,
+            ...(options.contentType === undefined
+              ? {}
+              : { signableHeaders: new Set(['content-type']) }),
+          },
+        ),
+      );
+      return {
+        url,
+        method: 'PUT',
+        headers: options.contentType === undefined ? {} : { 'content-type': options.contentType },
+      };
+    }
+    const { createPresignedPost } = await loadPostSigner();
+    const maxBytes = options.maxBytes;
+    const contentType = options.contentType;
+    // The POST peer can resolve its own SDK minor, whose private S3Client
+    // fields make the two public client types nominally incompatible.
+    const postClient = client as unknown as Parameters<typeof createPresignedPost>[0];
+    const post = await this.#sign(() =>
+      createPresignedPost(postClient, {
+        Bucket: this.#options.bucket,
+        Key: path,
+        Expires: options.expiresIn,
+        Conditions: [
+          ['content-length-range', 0, maxBytes],
+          ...(contentType === undefined
+            ? []
+            : [['eq', '$Content-Type', contentType] satisfies ['eq', string, string]]),
+        ],
+        ...(options.contentType === undefined
+          ? {}
+          : { Fields: { 'Content-Type': options.contentType } }),
+      }),
+    );
+    return { url: post.url, method: 'POST', headers: {}, fields: post.fields };
+  }
+
+  /**
+   * Removes the parts of a failed multipart upload, under the provider's
+   * bound. A failure here is ignored: the transfer's error is what the caller
+   * gets, and a bucket lifecycle rule collects anything left.
+   */
+  async #abortMultipart(
+    s3: AwsSdkModule,
+    client: S3Client,
+    path: string,
+    uploadId: string | undefined,
+  ): Promise<void> {
+    const Command = s3.AbortMultipartUploadCommand;
+    if (uploadId === undefined || Command === undefined) return;
+    const command = new Command({ Bucket: this.#options.bucket, Key: path, UploadId: uploadId });
+    await runBounded(this.#deadline, this.#name, 'delete', (abortSignal) =>
+      (client as unknown as InstanceType<AwsSdkModule['S3Client']>).send(command, { abortSignal }),
+    ).catch(() => {});
+  }
+
+  async #sign<T>(run: () => Promise<T>): Promise<T> {
+    try {
+      return await runBounded(this.#deadline, this.#name, 'getSignedUrl', run);
+    } catch (error) {
+      throw toStorageError(error, this.#name, 'getSignedUrl');
+    }
+  }
+
+  /**
+   * Uploads through the AWS multipart helper and aborts a multipart attempt
+   * when it rejects, so the helper sends AbortMultipartUpload when applicable.
+   *
+   * @since 0.14.0
+   */
+  async putStream(
+    path: string,
+    body: ReadableStream<Uint8Array>,
+    options?: PutObjectOptions,
+  ): Promise<void> {
+    const refusal = storageKeyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    assertStreamOptions(options);
+    this.#assertConnected();
+    const injected = this.#options.client;
+    if (injected !== undefined) {
+      const put = injected.putStream;
+      if (typeof put !== 'function') {
+        throw new StorageOperationUnsupportedError(this.providerType, 'putStream');
+      }
+      const watchdog = createUploadWatchdog(this.#deadline, this.#name);
+      const source = idleUploadBody(body, this.#deadline, this.#name, watchdog);
+      try {
+        await Promise.race([put.call(injected, path, source.stream, options), watchdog.expired]);
+      } catch (error) {
+        // Errors the stream the backend may still be reading, so it never
+        // reads an end of body and commits a truncated object.
+        source.stop(error);
+        throw uploadFailure(error, source, this.#name);
+      } finally {
+        watchdog.stop();
+        source.stop();
+      }
+      return;
+    }
+    let sdk: AwsStorageSdkModule;
+    let shared: S3Client;
+    let Upload: Awaited<ReturnType<typeof loadMultipartUploader>>['Upload'];
+    try {
+      ({ sdk, upload: shared } = await this.#clients());
+      ({ Upload } = await loadMultipartUploader());
+    } catch (error) {
+      // Nothing will read the body: release it. Not awaited: an
+      // application's cancel hook need not settle.
+      void body.cancel(error).catch(() => {});
+      throw error;
+    }
+    // No progress for the bound, neither a chunk read nor a part sent, aborts:
+    // the S3 client itself has no request timeout.
+    const watchdog = createUploadWatchdog(this.#deadline, this.#name);
+    const source = idleUploadBody(body, this.#deadline, this.#name, watchdog);
+    // `Upload.abort()` stops the transfer, but `done()` does not wait for the
+    // helper's own AbortMultipartUpload. The shared client is wrapped per
+    // upload to record this upload's id and send that abort here. `Upload`
+    // reads only `send` and `config` from its client.
+    //
+    // Every request the helper sends also carries this upload's own signal:
+    // the helper sends a one-part body's PutObject with no signal at all, so
+    // without it a stalled PUT would keep its connection after the upload
+    // has failed.
+    let uploadId: string | undefined;
+    const transfer = new AbortController();
+    const send = shared.send.bind(shared) as (
+      command: unknown,
+      options?: unknown,
+    ) => Promise<unknown>;
+    const client = {
+      config: shared.config,
+      send: async (command: unknown, sendOptions?: unknown): Promise<unknown> => {
+        const output = await send(command, withUploadSignal(sendOptions, transfer.signal));
+        const id = (output as { UploadId?: unknown } | undefined)?.UploadId;
+        if (uploadId === undefined && typeof id === 'string') uploadId = id;
+        return output;
+      },
+    } as unknown as S3Client;
+    try {
+      const upload = new Upload({
+        client,
+        params: {
+          Bucket: this.#options.bucket,
+          Key: path,
+          Body: source.stream,
+          ...(options?.contentType === undefined ? {} : { ContentType: options.contentType }),
+          ...(options?.metadata === undefined ? {} : { Metadata: options.metadata }),
+        },
+        leavePartsOnError: false,
+      });
+      upload.on('httpUploadProgress', () => watchdog.progress());
+      try {
+        await Promise.race([upload.done(), watchdog.expired]);
+      } catch (error) {
+        transfer.abort(error);
+        // A cleanup failure must never replace the transfer failure.
+        await upload.abort().catch(() => {});
+        source.stop(error);
+        await this.#abortMultipart(sdk.s3, shared, path, uploadId);
+        throw error;
+      }
+    } catch (error) {
+      throw uploadFailure(error, source, this.#name);
+    } finally {
+      watchdog.stop();
+      source.stop();
+    }
+  }
+}
+
+/**
+ * Adds an upload's own abort signal to the options one SDK `send` call
+ * receives, keeping any signal the caller already passed: either aborting
+ * cancels the request.
+ *
+ * @param sendOptions - The options the multipart helper passed, if any
+ * @param signal - The upload's own signal
+ * @returns The options to send with
+ */
+export function withUploadSignal(
+  sendOptions: unknown,
+  signal: AbortSignal,
+): { readonly abortSignal: AbortSignal } {
+  const given =
+    typeof sendOptions === 'object' && sendOptions !== null
+      ? (sendOptions as { readonly abortSignal?: unknown })
+      : {};
+  const own = given.abortSignal;
+  return {
+    ...given,
+    abortSignal: own instanceof AbortSignal ? AbortSignal.any([own, signal]) : signal,
+  };
+}
+
+/** Loads the optional signing helpers with M113d-compatible guards. */
+async function loadPostSigner(): Promise<typeof import('@aws-sdk/s3-presigned-post')> {
+  try {
+    return await import('@aws-sdk/s3-presigned-post');
+  } catch (error) {
+    throw new OptionalDependencyUnavailableError('@aws-sdk/s3-presigned-post', {
+      requiredBy: '@setu-ts/storage-plugin',
+      cause: error,
+    });
+  }
+}
+
+/** Loads the optional multipart helper with an M113d-compatible guard. */
+async function loadMultipartUploader(): Promise<typeof import('@aws-sdk/lib-storage')> {
+  try {
+    return await import('@aws-sdk/lib-storage');
+  } catch (error) {
+    throw new OptionalDependencyUnavailableError('@aws-sdk/lib-storage', {
+      requiredBy: '@setu-ts/storage-plugin',
+      cause: error,
+    });
   }
 }

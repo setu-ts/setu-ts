@@ -32,7 +32,17 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { run as runProcess } from './lib/run.ts';
 import { startRegistryOverlay } from './registry-overlay.ts';
-import { stat, readdir, readFile, mkdir, mkdtemp, rm, writeFile, rename } from 'node:fs/promises';
+import {
+  appendFile,
+  stat,
+  readdir,
+  readFile,
+  mkdir,
+  mkdtemp,
+  rm,
+  writeFile,
+  rename,
+} from 'node:fs/promises';
 
 /** Exit code reserved for "this check reported a skip", matching `scripts/check-apps.ts`. */
 export const SKIP_EXIT_CODE = 77;
@@ -109,15 +119,88 @@ export const EXCLUDED_EXAMPLES: readonly ExcludedExample[] = [
       'Same build shape as rest-api; proves tenant-scoped retrieval through a mock-model smoke.',
   },
   {
+    app: 'data-retention',
+    kind: 'redundant',
+    reason:
+      'Same build shape as rest-api; proves the retention purge through a fixed-clock test and an HTTP smoke.',
+  },
+  {
+    app: 'webhooks',
+    kind: 'redundant',
+    reason:
+      'Same build shape as rest-api; proves guarded delivery and Standard Webhooks signing through an HTTP smoke.',
+  },
+  {
+    app: 'teams',
+    kind: 'redundant',
+    reason:
+      'Same build shape as rest-api; proves the team-management rules through rule tests and an HTTP smoke.',
+  },
+  {
+    app: 'teams-class-based',
+    kind: 'redundant',
+    reason:
+      'Same build shape as rest-api; the decorator twin of teams, proven by the same copied test suite and smoke.',
+  },
+  {
     app: 'durable-agent',
     kind: 'redundant',
     reason:
       'Same build shape as rest-api; proves durable runs through a scripted-model smoke and a PostgreSQL restart case.',
   },
   {
+    app: 'accounts',
+    kind: 'redundant',
+    reason:
+      'Same build shape as rest-api; proves the account flows through an HTTP smoke over memory backends.',
+  },
+  {
+    app: 'background-jobs',
+    kind: 'redundant',
+    reason:
+      'Same build shape as rest-api; proves the queue pipeline through an in-process HTTP smoke.',
+  },
+  {
+    app: 'rest-api-decorators',
+    kind: 'redundant',
+    reason: 'Same build shape as rest-api; the class-based twin of rest-api, proved by its smoke.',
+  },
+  {
+    app: 'accounts-decorators',
+    kind: 'redundant',
+    reason: 'Class-based twin of accounts; the same build shape as rest-api, proved by its smoke.',
+  },
+  {
+    app: 'background-jobs-decorators',
+    kind: 'redundant',
+    reason:
+      'Class-based twin of background-jobs; the same build shape as rest-api, proved by its smoke.',
+  },
+  {
+    app: 'mcp-tools-decorators',
+    kind: 'redundant',
+    reason: 'Class-based twin of mcp-tools; the same build shape as rest-api, proved by its smoke.',
+  },
+  {
+    app: 'webhooks-decorators',
+    kind: 'redundant',
+    reason: 'Class-based twin of webhooks; the same build shape as rest-api, proved by its smoke.',
+  },
+  {
+    app: 'microservices-decorators',
+    kind: 'unsupported',
+    reason:
+      'Class-based twin of microservices: its main.ts is the same self-terminating script, not a server, so an image would exit immediately.',
+  },
+  {
     app: 'cqrs',
     kind: 'redundant',
     reason: 'Same build shape as rest-api; differs only in the plugins it imports.',
+  },
+  {
+    app: 'cqrs-decorators',
+    kind: 'redundant',
+    reason: 'Class-based twin of cqrs; the same build shape as rest-api.',
   },
   {
     app: 'database',
@@ -149,6 +232,12 @@ export const EXCLUDED_EXAMPLES: readonly ExcludedExample[] = [
     kind: 'redundant',
     reason:
       'Its smoke harness starts an ephemeral server; it has no long-lived production image to build.',
+  },
+  {
+    app: 'realtime-clients-decorators',
+    kind: 'redundant',
+    reason:
+      'Class-based twin of realtime-clients; its smoke harness starts an ephemeral server, so it has no long-lived production image to build.',
   },
   {
     app: 'static-site',
@@ -861,6 +950,24 @@ async function checkGeneratedBuildRefusals(
   );
 }
 
+/**
+ * Rewrites the generated workspace's billing and orders images to the gate image.
+ *
+ * @param yaml - Generated Compose YAML
+ * @param workspaceName - The workspace name recorded in its manifest
+ * @param image - The gate image tag built for this run
+ * @returns Compose YAML whose generated member images name that built tag
+ */
+export function rewriteGeneratedComposeImages(
+  yaml: string,
+  workspaceName: string,
+  image: string,
+): string {
+  const escapedName = workspaceName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`image: ${escapedName}-(billing|orders):dev(?=\\s|$)`, 'g');
+  return yaml.replace(pattern, (_match, member: string) => `image: ${image}-${member}`);
+}
+
 /** Compose waits for the declared sibling to become healthy before starting its caller. */
 async function checkGeneratedCompose(directory: string, registry: string): Promise<boolean> {
   const resources = generatedResources();
@@ -912,10 +1019,7 @@ async function checkGeneratedCompose(directory: string, registry: string): Promi
     });
     if (!installed.success) throw new Error(installed.stderr);
     const path = `${root}/docker/compose.yaml`;
-    const yaml = (await readFile(path, 'utf8')).replace(
-      /image: (billing|orders):dev/g,
-      `image: ${resources.image}-$1`,
-    );
+    const yaml = rewriteGeneratedComposeImages(await readFile(path, 'utf8'), name, resources.image);
     await writeFile(path, yaml);
     // The generated dependency is what this step proves: orders waits for billing to be HEALTHY,
     // and billing has the healthcheck that condition needs (Compose refuses it otherwise).
@@ -1463,6 +1567,161 @@ const RELEASE = 'setu';
 const WORKSPACE_GATE = { name: 'shop', namespace: 'setu-m122', port: 3700 } as const;
 
 /**
+ * A route the workspace gate adds to its `orders` member before building it: never generated.
+ *
+ * It makes 20 gRPC calls through the member's OWN client and discovery (the SRV arm in the
+ * cluster), recording the instance discovery picked for each call: the client asks discovery
+ * for an instance on every call (`grpc-client.ts`), so a successful call went to the instance
+ * recorded for it. It then makes one discovered HTTP call to an HTTP sibling. Plain string
+ * concatenation, so the source holds no backtick and no `${`.
+ */
+const DEPLOY_PROBE_ROUTE = [
+  "import { create, createFileRegistry } from '@bufbuild/protobuf';",
+  "import { FileDescriptorProtoSchema } from '@bufbuild/protobuf/wkt';",
+  "import { grpcClient } from '@setu-ts/grpc-plugin';",
+  "import { CAPABILITIES } from '@setu-ts/common';",
+  "import type { IApplication, IServiceDiscovery } from '@setu-ts/common';",
+  '',
+  'const file = create(FileDescriptorProtoSchema, {',
+  "  name: 'health-client.proto',",
+  "  package: 'grpc.health.v1',",
+  "  syntax: 'proto3',",
+  '  messageType: [',
+  "    { name: 'HealthCheckRequest', field: [{ name: 'service', number: 1, type: 9 }] },",
+  "    { name: 'HealthCheckResponse', field: [{ name: 'status', number: 1, type: 14, typeName: '.grpc.health.v1.ServingStatus' }] },",
+  '  ],',
+  "  enumType: [{ name: 'ServingStatus', value: [{ name: 'UNKNOWN', number: 0 }, { name: 'SERVING', number: 1 }] }],",
+  "  service: [{ name: 'Health', method: [{ name: 'Check', inputType: '.grpc.health.v1.HealthCheckRequest', outputType: '.grpc.health.v1.HealthCheckResponse' }] }],",
+  '});',
+  '',
+  'interface HealthClient {',
+  '  check(request: { service: string }): Promise<{ status: number }>;',
+  '}',
+  '',
+  'export function registerDeployProbe(app: IApplication, target: string, sibling: string): void {',
+  "  const definition = createFileRegistry(file, () => undefined).getService('grpc.health.v1.Health');",
+  "  if (definition === undefined) throw new Error('missing health descriptor');",
+  "  app.router.get('/__deploy-probe', async (ctx) => {",
+  '    const discovery = app.services.get<IServiceDiscovery>(CAPABILITIES.SERVICE_DISCOVERY);',
+  '    const picked: string[] = [];',
+  '    const pick = discovery.pick.bind(discovery);',
+  '    discovery.pick = async (name, options) => {',
+  '      const instance = await pick(name, options);',
+  '      if (name === target && instance !== null) picked.push(instance.host);',
+  '      return instance;',
+  '    };',
+  '    try {',
+  '      const client = grpcClient(app.services, definition, target) as unknown as HealthClient;',
+  '      for (let call = 0; call < 20; call++) {',
+  "        const response = await client.check({ service: '' });",
+  "        if (response.status !== 1) throw new Error('call ' + call + ' did not report SERVING');",
+  '      }',
+  '      const instance = await pick(sibling);',
+  "      if (instance === null) throw new Error('discovery found no ' + sibling);",
+  "      const health = await fetch('http://' + instance.host + ':' + instance.port + '/health');",
+  '      return ctx.response.json({ ok: true, picked, sibling: health.status });',
+  '    } catch (cause) {',
+  '      return ctx.response.json({ ok: false, picked, error: String(cause) });',
+  '    } finally {',
+  '      discovery.pick = pick;',
+  '    }',
+  '  });',
+  '}',
+  '',
+].join('\n');
+
+/**
+ * A namespace owned by one gate run: the base name and the run's suffix. Kubernetes names are
+ * DNS labels, so the result is checked against that grammar rather than trusted.
+ *
+ * @param base - The row's namespace stem
+ * @param suffix - This run's suffix, lower-case hex
+ * @returns The namespace this run creates and deletes
+ */
+export function runNamespace(base: string, suffix: string): string {
+  const name = `${base}-${suffix}`;
+  if (!/^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$/.test(name)) {
+    throw new RangeError(`${name} is not a Kubernetes namespace name`);
+  }
+  return name;
+}
+
+/**
+ * Whether a `setu workspace deploy` result is either a success or the one failure a member that
+ * cannot become ready produces: everything is applied before the rollout wait, so the applied
+ * objects can still be inspected.
+ *
+ * @param result - The deploy run
+ * @returns Whether the objects were applied
+ */
+export function appliedDespiteRollout(result: { success: boolean; stderr: string }): boolean {
+  return result.success || result.stderr.includes('did not finish rolling out within');
+}
+
+/**
+ * The environment a member's pod is given, composed from its Deployment: each container `env`
+ * value, then every ConfigMap and Secret its `envFrom` names. A pod that never becomes ready (a
+ * member whose broker does not exist) is given exactly this, so it is read without the pod.
+ *
+ * @param deployment - `kubectl get deployment -o json`
+ * @param configMaps - Each named ConfigMap's `data`
+ * @param secrets - Each named Secret's `data`, base64-encoded as Kubernetes returns it
+ * @returns The composed variables
+ */
+export function composedEnvironment(
+  deployment: {
+    spec?: {
+      template?: {
+        spec?: {
+          containers?: ReadonlyArray<{
+            env?: ReadonlyArray<{ name: string; value?: string }>;
+            envFrom?: ReadonlyArray<{
+              configMapRef?: { name: string };
+              secretRef?: { name: string };
+            }>;
+          }>;
+        };
+      };
+    };
+  },
+  configMaps: ReadonlyMap<string, Readonly<Record<string, string>>>,
+  secrets: ReadonlyMap<string, Readonly<Record<string, string>>>,
+): Map<string, string> {
+  const composed = new Map<string, string>();
+  for (const container of deployment.spec?.template?.spec?.containers ?? []) {
+    for (const source of container.envFrom ?? []) {
+      const data =
+        source.configMapRef !== undefined
+          ? configMaps.get(source.configMapRef.name)
+          : source.secretRef !== undefined
+            ? secrets.get(source.secretRef.name)
+            : undefined;
+      for (const [key, value] of Object.entries(data ?? {})) {
+        composed.set(
+          key,
+          source.secretRef !== undefined ? Buffer.from(value, 'base64').toString('utf8') : value,
+        );
+      }
+    }
+    for (const entry of container.env ?? []) composed.set(entry.name, entry.value ?? '');
+  }
+  return composed;
+}
+
+/**
+ * Whether one SRV target names the pod at `ip`: Kubernetes names a headless Service's pod
+ * `<ip with dots as dashes>.<service>.<namespace>.svc.<domain>`, and a resolver may return the
+ * address itself.
+ *
+ * @param host - A host discovery picked
+ * @param ip - A pod's IP
+ * @returns Whether they are the same pod
+ */
+export function hostIsPod(host: string, ip: string): boolean {
+  return host === ip || host.startsWith(`${ip.replaceAll('.', '-')}.`);
+}
+
+/**
  * Requests `url` from inside the cluster through a one-shot curl pod and returns the status code.
  *
  * The code is read from the pod's logs, not an attached stream, for the race `checkCluster`
@@ -1540,6 +1799,25 @@ async function checkWorkspace(clusterModeFollows: boolean): Promise<CheckOutcome
   const directory = resolve(await mkdtemp('.tmp/test-'));
   const root = `${directory}/${WORKSPACE_GATE.name}`;
   const tag = 'm122';
+  // The broker-value rows: the pubsub and service-bus workspaces, named for the member so
+  // each image is its own (a shared member name would collide on one tag). Their two
+  // namespaces carry this run's suffix, so the cleanup below never deletes another run's
+  // broker namespaces; the shared `setu-m122` namespace and the `:m122` images are still one
+  // per cluster. A run stopped before its cleanup leaves its two namespaces behind; they go
+  // with the cluster, or by hand with `kubectl delete namespace <name>`.
+  const runSuffix = randomBytes(4).toString('hex');
+  const pubsubWorkspace = {
+    name: 'pubsub-ws',
+    member: 'pubsub-api',
+    port: 3800,
+    namespace: runNamespace('setu-m122-pubsub', runSuffix),
+  } as const;
+  const serviceBusWorkspace = {
+    name: 'service-bus-ws',
+    member: 'service-bus-api',
+    port: 3801,
+    namespace: runNamespace('setu-m122-service-bus', runSuffix),
+  } as const;
   let overlay: Awaited<ReturnType<typeof startRegistryOverlay>> | undefined;
   try {
     try {
@@ -1555,16 +1833,12 @@ async function checkWorkspace(clusterModeFollows: boolean): Promise<CheckOutcome
     const cli = (args: readonly string[], quiet = true) =>
       run([...CLI_COMMAND, ...args], { quiet, cwd: directory });
     for (const args of [
-      [
-        'new',
-        WORKSPACE_GATE.name,
-        '--workspace',
-        '--runtime',
-        'node',
-        '--port',
-        String(WORKSPACE_GATE.port),
-      ],
-      ['generate', 'app', 'orders', '--template', 'rest', '--dir', root],
+      // The first member is ADOPTED: a standalone rest project converted in place, so the
+      // gate builds and deploys an adopted member beside the generated ones.
+      ['new', WORKSPACE_GATE.name, '--template', 'rest', '--runtime', 'node'],
+      ['adopt', '--dir', root, '--name', 'inventory', '--port', String(WORKSPACE_GATE.port)],
+      ['generate', 'app', 'catalog', '--template', 'microservice', '--rpc', 'grpc', '--dir', root],
+      ['generate', 'app', 'orders', '--template', 'rest', '--depends-on', 'catalog', '--dir', root],
       ['generate', 'app', 'portal', '--template', 'full-stack', '--dir', root],
     ]) {
       const step = await cli(args);
@@ -1572,6 +1846,48 @@ async function checkWorkspace(clusterModeFollows: boolean): Promise<CheckOutcome
         console.error(`  ✗ setu ${args.join(' ')} failed\n${step.stdout}${step.stderr}`);
         return 'failed';
       }
+    }
+
+    // M143d: catalog runs two pods — the one member carrying a `deploy` block, hand-edited
+    // into the manifest (no CLI flag renders one) and synced so the managed Kubernetes
+    // objects carry `replicas: 2` and `resources.memoryLimit: "768Mi"` for catalog alone.
+    const manifestPath = `${root}/setu.workspace.json`;
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8')) as {
+      members: Array<{ name: string; deploy?: unknown }>;
+    };
+    const catalogIndex = manifest.members.findIndex((member) => member.name === 'catalog');
+    if (catalogIndex < 0) {
+      console.error('  ✗ setu.workspace.json has no catalog member');
+      return 'failed';
+    }
+    const catalog = manifest.members[catalogIndex];
+    manifest.members[catalogIndex] = {
+      ...catalog,
+      deploy: { replicas: 2, resources: { memoryLimit: '768Mi' } },
+    };
+    await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+    // The probe route (never generated) the 20-call row drives, registered from orders' main.ts.
+    await writeFile(`${root}/apps/orders/src/deploy-probe.ts`, DEPLOY_PROBE_ROUTE);
+    const ordersMain = `${root}/apps/orders/main.ts`;
+    const mainText = await readFile(ordersMain, 'utf8');
+    const probed = mainText
+      .replace(
+        "import { createApp } from './setu.config.ts';",
+        "import { createApp } from './setu.config.ts';\nimport { registerDeployProbe } from './src/deploy-probe.ts';",
+      )
+      .replace(
+        '  const app = await createApp();\n',
+        "  const app = await createApp();\n  registerDeployProbe(app, 'catalog', 'inventory');\n",
+      );
+    if (!probed.includes("registerDeployProbe(app, 'catalog', 'inventory')")) {
+      console.error("  ✗ orders' main.ts no longer has the shape the probe edit expects");
+      return 'failed';
+    }
+    await writeFile(ordersMain, probed);
+    const synced = await cli(['sync', '--dir', root]);
+    if (!synced.success) {
+      console.error(`  ✗ setu sync failed\n${synced.stdout}${synced.stderr}`);
+      return 'failed';
     }
     const installed = await run(['npm', 'install', '--no-audit', '--no-fund'], {
       quiet: true,
@@ -1585,7 +1901,9 @@ async function checkWorkspace(clusterModeFollows: boolean): Promise<CheckOutcome
 
     // The root test script: every member's tests through npm's own recursion.
     const tested = await run(['npm', 'test'], { quiet: true, cwd: root });
-    for (const member of ['orders', 'portal']) {
+    // The adopted member keeps the standalone project's package.json, so npm prints its run
+    // under the project's name.
+    for (const member of [WORKSPACE_GATE.name, 'catalog', 'orders', 'portal']) {
       if (!tested.stdout.includes(`> ${member}@`)) {
         console.error(`  ✗ the root test script did not run ${member}'s tests\n${tested.stdout}`);
         return 'failed';
@@ -1616,8 +1934,18 @@ async function checkWorkspace(clusterModeFollows: boolean): Promise<CheckOutcome
       'host',
     ];
 
-    // Generated SESSION_SECRET is present; operator-owned TRUSTED_PROXIES is still missing.
-    const refused = await cli(deployArgs);
+    // The refusal row's premise — "k8s/secrets/portal/.env is absent" — is not the file a
+    // fresh `generate app` wrote (the operator keys it declared are in it). The file is moved
+    // aside for the attempt, then moved back, so the refusal is genuine and names every key the
+    // deploy declares.
+    const envPath = `${root}/k8s/secrets/portal/.env`;
+    await rename(envPath, `${envPath}.hidden`);
+    let refused: { success: boolean; stdout: string; stderr: string };
+    try {
+      refused = await cli(deployArgs);
+    } finally {
+      await rename(`${envPath}.hidden`, envPath);
+    }
     const absent = await run(kubectl('get', 'namespace', WORKSPACE_GATE.namespace), {
       quiet: true,
     });
@@ -1625,7 +1953,8 @@ async function checkWorkspace(clusterModeFollows: boolean): Promise<CheckOutcome
       refused.success ||
       !refused.stderr.includes('portal needs') ||
       !refused.stderr.includes('TRUSTED_PROXIES') ||
-      refused.stderr.includes('SESSION_SECRET') ||
+      !refused.stderr.includes('TRUST_FORWARDED_HOST') ||
+      !refused.stderr.includes('SESSION_SECRET') ||
       absent.success
     ) {
       console.error(
@@ -1635,13 +1964,15 @@ async function checkWorkspace(clusterModeFollows: boolean): Promise<CheckOutcome
     }
     console.log('  ✓ deploy refuses a missing secret and changes nothing');
 
-    // The session plugin refuses a secret shorter than 32 characters; 32 random bytes is 43.
-    const secret = randomBytes(32).toString('base64url');
-    await mkdir(`${root}/k8s/secrets/portal`, { recursive: true });
-    await writeFile(
-      `${root}/k8s/secrets/portal/.env`,
-      `TRUSTED_PROXIES=\nTRUST_FORWARDED_HOST=\nSESSION_SECRET=${secret}\n`,
-    );
+    // The full-stack member deploys with the operator file `generate app` wrote: the two
+    // operator keys (empty, commented) and its generated SESSION_SECRET. The gate hand-seeds
+    // none of it — it only reads the generated SESSION_SECRET back for the pod check below.
+    const envText = await readFile(envPath, 'utf8');
+    const secret = /^SESSION_SECRET=(.*)$/m.exec(envText)?.[1]?.trim();
+    if (secret === undefined || secret.length === 0) {
+      console.error('  ✗ generate app did not write SESSION_SECRET to k8s/secrets/portal/.env');
+      return 'failed';
+    }
 
     // A Secret an earlier client-side apply created carries every value in plaintext in its
     // last-applied-configuration annotation; deploy's server-side apply must take it over and drop
@@ -1670,7 +2001,7 @@ async function checkWorkspace(clusterModeFollows: boolean): Promise<CheckOutcome
       await run(kubectl('-n', WORKSPACE_GATE.namespace, 'get', 'pods'));
       await run(kubectl('-n', WORKSPACE_GATE.namespace, 'describe', 'pods'));
       // A crash-looping container's reason is in its previous run's output, not in describe.
-      for (const member of ['orders', 'portal']) {
+      for (const member of ['inventory', 'catalog', 'orders', 'portal']) {
         console.error(`  --- ${member} logs (previous run, then current) ---`);
         await run(
           kubectl(
@@ -1688,8 +2019,9 @@ async function checkWorkspace(clusterModeFollows: boolean): Promise<CheckOutcome
     }
 
     for (const [member, port] of [
-      ['orders', WORKSPACE_GATE.port],
-      ['portal', WORKSPACE_GATE.port + 1],
+      ['inventory', WORKSPACE_GATE.port],
+      ['orders', WORKSPACE_GATE.port + 2],
+      ['portal', WORKSPACE_GATE.port + 3],
     ] as const) {
       const status = await serviceStatus(
         context,
@@ -1701,7 +2033,95 @@ async function checkWorkspace(clusterModeFollows: boolean): Promise<CheckOutcome
         return 'failed';
       }
     }
-    console.log('  ✓ both members serve /health through their Services');
+    console.log('  ✓ the adopted and generated members serve /health through their Services');
+
+    // Two catalog pods: a caller's 20 gRPC calls, through its own client and discovery, reach
+    // both, and its discovered HTTP call to the adopted HTTP sibling succeeds.
+    const catalogPods = await run(
+      kubectl(
+        '-n',
+        WORKSPACE_GATE.namespace,
+        'get',
+        'pods',
+        '-l',
+        'app.kubernetes.io/name=catalog',
+        '--field-selector=status.phase=Running',
+        '-o',
+        'jsonpath={range .items[*]}{.status.podIP}{"\\n"}{end}',
+      ),
+      { quiet: true },
+    );
+    const podIps = catalogPods.stdout.split('\n').filter((ip) => ip.trim() !== '');
+    if (!catalogPods.success || podIps.length !== 2) {
+      console.error(
+        `  ✗ expected 2 running catalog pods, got ${podIps.length}\n${catalogPods.stderr}`,
+      );
+      return 'failed';
+    }
+    const probe = await run(
+      kubectl(
+        '-n',
+        WORKSPACE_GATE.namespace,
+        'exec',
+        'deploy/orders',
+        '--',
+        'node',
+        '-e',
+        `fetch('http://127.0.0.1:${WORKSPACE_GATE.port + 2}/__deploy-probe').then((r) => r.text()).then((t) => console.log(t))`,
+      ),
+      { quiet: true },
+    );
+    let report: { ok?: boolean; picked?: string[]; sibling?: number; error?: string } = {};
+    try {
+      report = JSON.parse(probe.stdout) as typeof report;
+    } catch {
+      console.error(`  ✗ the probe route did not answer JSON\n${probe.stdout}${probe.stderr}`);
+      return 'failed';
+    }
+    const picked = report.picked ?? [];
+    const reached = podIps.filter((ip) => picked.some((host) => hostIsPod(host, ip)));
+    if (report.ok !== true || picked.length !== 20 || reached.length !== 2) {
+      console.error(
+        `  ✗ 20 gRPC calls did not reach both catalog pods (${podIps.join(', ')}): ${probe.stdout}`,
+      );
+      return 'failed';
+    }
+    console.log("  ✓ a caller's 20 gRPC calls, through its own client, reached both catalog pods");
+    if (report.sibling !== 200) {
+      console.error(`  ✗ the discovered HTTP call to inventory returned ${String(report.sibling)}`);
+      return 'failed';
+    }
+    console.log("  ✓ the caller's discovered HTTP call to its HTTP sibling succeeded");
+
+    // M143d: catalog carries `deploy: { replicas: 2, resources: { memoryLimit: '768Mi' } }` —
+    // the synced Deployment the deploy managed must carry both values, read back live.
+    const liveDeployment = await run(
+      kubectl('-n', WORKSPACE_GATE.namespace, 'get', 'deployment', 'catalog', '-o', 'json'),
+      { quiet: true },
+    );
+    if (!liveDeployment.success) {
+      console.error(`  ✗ could not read the catalog Deployment\n${liveDeployment.stderr}`);
+      return 'failed';
+    }
+    const liveSpec = JSON.parse(liveDeployment.stdout) as {
+      spec?: {
+        replicas?: number;
+        template?: {
+          spec?: {
+            containers?: ReadonlyArray<{ resources?: { limits?: { memory?: string } } }>;
+          };
+        };
+      };
+    };
+    const replicas = liveSpec.spec?.replicas;
+    const memoryLimit = liveSpec.spec?.template?.spec?.containers?.[0]?.resources?.limits?.memory;
+    if (replicas !== 2 || memoryLimit !== '768Mi') {
+      console.error(
+        `  ✗ the catalog Deployment carries ${replicas ?? 'no replicas'} replicas and ${memoryLimit ?? 'no memory limit'}, expected 2 replicas and 768Mi`,
+      );
+      return 'failed';
+    }
+    console.log('  ✓ the catalog Deployment carries 2 replicas and a 768Mi memory limit');
 
     const seen = await run(
       kubectl(
@@ -1767,9 +2187,10 @@ async function checkWorkspace(clusterModeFollows: boolean): Promise<CheckOutcome
     const ordersBefore = await generation('orders');
     const portalBefore = await generation('portal');
     const rotated = randomBytes(32).toString('base64url');
+    const envBefore = await readFile(envPath, 'utf8');
     await writeFile(
-      `${root}/k8s/secrets/portal/.env`,
-      `TRUSTED_PROXIES=\nTRUST_FORWARDED_HOST=\nSESSION_SECRET=${rotated}\n`,
+      envPath,
+      envBefore.replace(/^SESSION_SECRET=.*$/m, `SESSION_SECRET=${rotated}`),
     );
     const redeployed = await cli(deployArgs);
     if (!redeployed.success) {
@@ -1818,12 +2239,349 @@ async function checkWorkspace(clusterModeFollows: boolean): Promise<CheckOutcome
       return 'failed';
     }
     console.log('  ✓ a rotated Secret rolls out only its member, which then carries the new value');
+
+    // M143d: a member that deleted the telemetry preload gets it back when a third member is
+    // generated — the regeneration is what restores it (`workspace build` alone writes nothing),
+    // and the workspace still builds. The managed Dockerfile's `CMD` imports the file, so its
+    // absence is what a build would fail on.
+    await rm(`${root}/apps/portal/instrumentation.mjs`, { force: true });
+    const regenerated = await cli([
+      'generate',
+      'app',
+      'billing',
+      '--template',
+      'full-stack',
+      '--dir',
+      root,
+    ]);
+    if (!regenerated.success) {
+      console.error(
+        `  ✗ setu generate app billing failed\n${regenerated.stdout}${regenerated.stderr}`,
+      );
+      return 'failed';
+    }
+    // `generate app` asks for an install next; the lockfile must list the new member before the
+    // image's `npm ci` can run.
+    const reinstalled = await run(['npm', 'install', '--no-audit', '--no-fund'], {
+      quiet: true,
+      cwd: root,
+      env: { NPM_CONFIG_REGISTRY: overlay.url },
+    });
+    if (!reinstalled.success) {
+      console.error(`  ✗ npm install after adding billing failed\n${reinstalled.stderr}`);
+      return 'failed';
+    }
+    if (
+      !(await stat(`${root}/apps/portal/instrumentation.mjs`).then(
+        () => true,
+        () => false,
+      ))
+    ) {
+      console.error("  ✗ regenerating the workspace did not restore portal's instrumentation.mjs");
+      return 'failed';
+    }
+    const build = await cli([
+      'workspace',
+      'build',
+      '--dir',
+      root,
+      '--tag',
+      tag,
+      '--build-arg',
+      `NPM_CONFIG_REGISTRY=${overlay.url}`,
+      '--network',
+      'host',
+    ]);
+    if (!build.success) {
+      console.error(`  ✗ setu workspace build failed\n${build.stdout}${build.stderr}`);
+      return 'failed';
+    }
+    console.log(
+      '  ✓ a deleted telemetry preload is restored by regeneration and the workspace builds',
+    );
+
+    // The environment a member's pod is given, read from the objects deploy applied: these
+    // members' brokers do not exist, so their pods may never run, and the plan's check is on
+    // what the pod is GIVEN, not on whether it became ready.
+    const givenEnvironment = async (
+      namespace: string,
+      member: string,
+    ): Promise<
+      | {
+          environment: Map<string, string>;
+          configMaps: Map<string, Readonly<Record<string, string>>>;
+        }
+      | undefined
+    > => {
+      const read = async (...args: string[]) => {
+        const got = await run(kubectl('-n', namespace, 'get', ...args, '-o', 'json'), {
+          quiet: true,
+        });
+        return got.success ? (JSON.parse(got.stdout) as Record<string, unknown>) : undefined;
+      };
+      const deployment = await read('deployment', member);
+      if (deployment === undefined) return undefined;
+      const configMaps = new Map<string, Readonly<Record<string, string>>>();
+      const secrets = new Map<string, Readonly<Record<string, string>>>();
+      const spec = deployment as Parameters<typeof composedEnvironment>[0];
+      for (const container of spec.spec?.template?.spec?.containers ?? []) {
+        for (const source of container.envFrom ?? []) {
+          if (source.configMapRef !== undefined) {
+            const map = await read('configmap', source.configMapRef.name);
+            if (map === undefined) return undefined;
+            configMaps.set(source.configMapRef.name, (map['data'] ?? {}) as Record<string, string>);
+          }
+          if (source.secretRef !== undefined) {
+            const secretObject = await read('secret', source.secretRef.name);
+            if (secretObject === undefined) return undefined;
+            secrets.set(
+              source.secretRef.name,
+              (secretObject['data'] ?? {}) as Record<string, string>,
+            );
+          }
+        }
+      }
+      // The ConfigMaps go back too: a later Secret key replaces a ConfigMap key in the
+      // composed environment, so a value check on the composition alone cannot see one.
+      return { environment: composedEnvironment(spec, configMaps, secrets), configMaps };
+    };
+
+    // M143d §3.16 gate rows: a pubsub member carries no emulator value — nothing in its
+    // `<m>-transport` ConfigMap and nothing in its pod — and a service-bus member is
+    // refused by name without SERVICE_BUS_CONNECTION_STRING before anything is applied,
+    // then carries the Secret's value when the operator supplies a placeholder.
+    const pubsubRoot = `${directory}/${pubsubWorkspace.name}`;
+    const serviceBusRoot = `${directory}/${serviceBusWorkspace.name}`;
+    for (const args of [
+      [
+        'new',
+        pubsubWorkspace.name,
+        '--workspace',
+        '--runtime',
+        'node',
+        '--port',
+        String(pubsubWorkspace.port),
+        '--broker',
+        'pubsub',
+      ],
+      [
+        'generate',
+        'app',
+        pubsubWorkspace.member,
+        '--template',
+        'microservice',
+        '--dir',
+        pubsubRoot,
+      ],
+      [
+        'new',
+        serviceBusWorkspace.name,
+        '--workspace',
+        '--runtime',
+        'node',
+        '--port',
+        String(serviceBusWorkspace.port),
+        '--broker',
+        'service-bus',
+      ],
+      [
+        'generate',
+        'app',
+        serviceBusWorkspace.member,
+        '--template',
+        'microservice',
+        '--dir',
+        serviceBusRoot,
+      ],
+    ]) {
+      const step = await cli(args);
+      if (!step.success) {
+        console.error(`  ✗ setu ${args.join(' ')} failed\n${step.stdout}${step.stderr}`);
+        return 'failed';
+      }
+    }
+    for (const workspaceRoot of [pubsubRoot, serviceBusRoot]) {
+      const installed = await run(['npm', 'install', '--no-audit', '--no-fund'], {
+        quiet: true,
+        cwd: workspaceRoot,
+        env: { NPM_CONFIG_REGISTRY: overlay.url },
+      });
+      if (!installed.success) {
+        console.error(`  ✗ npm install failed\n${installed.stderr}`);
+        return 'failed';
+      }
+    }
+
+    const pubsubDeployArgs = [
+      'workspace',
+      'deploy',
+      '--dir',
+      pubsubRoot,
+      '--context',
+      context,
+      '--namespace',
+      pubsubWorkspace.namespace,
+      '--tag',
+      tag,
+      '--timeout',
+      '60s',
+      '--build-arg',
+      `NPM_CONFIG_REGISTRY=${overlay.url}`,
+      '--network',
+      'host',
+    ];
+
+    // The pubsub half: the pod need not be ready — the assertions are on its ConfigMap
+    // and its environment, which hold however the pod reports.
+    // PUBSUB_PROJECT_ID is a data name a cluster must be given (only the emulator host is
+    // local), so the operator file carries it, as an operator's would.
+    const pubsubEnvDirectory = `${pubsubRoot}/k8s/secrets/${pubsubWorkspace.member}`;
+    await mkdir(pubsubEnvDirectory, { recursive: true });
+    await appendFile(`${pubsubEnvDirectory}/.env`, 'PUBSUB_PROJECT_ID=setu-deploy-gate\n');
+    console.log('  deploying the pubsub member with setu workspace deploy …');
+    // Captured, not streamed: the rollout-wait failure is recognised by its stderr line.
+    const pubsubDeployed = await cli(pubsubDeployArgs);
+    if (!appliedDespiteRollout(pubsubDeployed)) {
+      console.error(
+        `  ✗ setu workspace deploy failed for the pubsub member\n${pubsubDeployed.stdout}${pubsubDeployed.stderr}`,
+      );
+      await run(kubectl('-n', pubsubWorkspace.namespace, 'get', 'pods'));
+      await run(kubectl('-n', pubsubWorkspace.namespace, 'describe', 'pods'));
+      return 'failed';
+    }
+    const pubsubEnvironment = (
+      await givenEnvironment(pubsubWorkspace.namespace, pubsubWorkspace.member)
+    )?.environment;
+    if (pubsubEnvironment === undefined) {
+      console.error("  ✗ could not read the pubsub member's Deployment, ConfigMap or Secret");
+      return 'failed';
+    }
+    if (pubsubEnvironment.get('PUBSUB_PROJECT_ID') !== 'setu-deploy-gate') {
+      // A positive control: an empty read would pass the absence check below.
+      console.error("  ✗ the pubsub member's composed environment is empty");
+      return 'failed';
+    }
+    if (pubsubEnvironment.has('PUBSUB_EMULATOR_HOST')) {
+      console.error('  ✗ the pubsub pod is given PUBSUB_EMULATOR_HOST');
+      return 'failed';
+    }
+    console.log('  ✓ the pubsub pod is given no PUBSUB_EMULATOR_HOST');
+
+    // The service-bus half: a member whose operator file carries only the emulator's
+    // administration string is refused by name — nothing is built or applied — then,
+    // with a placeholder data connection set, the pod takes the Secret's value.
+    const serviceBusDeployArgs = [
+      'workspace',
+      'deploy',
+      '--dir',
+      serviceBusRoot,
+      '--context',
+      context,
+      '--namespace',
+      serviceBusWorkspace.namespace,
+      '--tag',
+      tag,
+      '--timeout',
+      '60s',
+      '--build-arg',
+      `NPM_CONFIG_REGISTRY=${overlay.url}`,
+      '--network',
+      'host',
+    ];
+    const serviceBusEnvDirectory = `${serviceBusRoot}/k8s/secrets/${serviceBusWorkspace.member}`;
+    const serviceBusEnvPath = `${serviceBusEnvDirectory}/.env`;
+    await mkdir(serviceBusEnvDirectory, { recursive: true });
+    await writeFile(
+      serviceBusEnvPath,
+      'SERVICE_BUS_ADMIN_CONNECTION_STRING=Endpoint=sb://127.0.0.1:5300;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;\n',
+    );
+    const serviceBusRefused = await cli(serviceBusDeployArgs);
+    const serviceBusNamespaceExisted = (
+      await run(kubectl('get', 'namespace', serviceBusWorkspace.namespace), { quiet: true })
+    ).success;
+    if (
+      serviceBusRefused.success ||
+      !serviceBusRefused.stderr.includes(`${serviceBusWorkspace.member} needs`) ||
+      !serviceBusRefused.stderr.includes('SERVICE_BUS_CONNECTION_STRING') ||
+      serviceBusNamespaceExisted
+    ) {
+      console.error(
+        `  ✗ deploy without SERVICE_BUS_CONNECTION_STRING did not refuse cleanly\n${serviceBusRefused.stdout}${serviceBusRefused.stderr}`,
+      );
+      return 'failed';
+    }
+    console.log(
+      '  ✓ deploy without SERVICE_BUS_CONNECTION_STRING refuses by name and changes nothing',
+    );
+
+    const placeholder =
+      'Endpoint=sb://placeholder;SharedAccessKeyName=Root;SharedAccessKey=redacted;';
+    await writeFile(serviceBusEnvPath, `SERVICE_BUS_CONNECTION_STRING=${placeholder}\n`);
+    console.log('  deploying the service-bus member with a placeholder connection …');
+    // Captured, not streamed: the rollout-wait failure is recognised by its stderr line.
+    const serviceBusDeployed = await cli(serviceBusDeployArgs);
+    if (!appliedDespiteRollout(serviceBusDeployed)) {
+      console.error(
+        `  ✗ setu workspace deploy failed for the service-bus member\n${serviceBusDeployed.stdout}${serviceBusDeployed.stderr}`,
+      );
+      await run(kubectl('-n', serviceBusWorkspace.namespace, 'get', 'pods'));
+      await run(kubectl('-n', serviceBusWorkspace.namespace, 'describe', 'pods'));
+      return 'failed';
+    }
+    const serviceBusGiven = await givenEnvironment(
+      serviceBusWorkspace.namespace,
+      serviceBusWorkspace.member,
+    );
+    if (serviceBusGiven === undefined) {
+      console.error("  ✗ could not read the service-bus member's Deployment, ConfigMap or Secret");
+      return 'failed';
+    }
+    const serviceBusEnvironment = serviceBusGiven.environment;
+    const isEmulatorValue = (value: string) =>
+      ['UseDevelopmentEmulator', 'SAS_KEY_VALUE', 'sb://servicebus'].some((forbidden) =>
+        value.includes(forbidden),
+      );
+    // Each ConfigMap on its own first: the Secret's key would hide one in the composition.
+    for (const [name, data] of serviceBusGiven.configMaps) {
+      const configMapValue = Object.entries(data).find(([, value]) => isEmulatorValue(value));
+      if (configMapValue !== undefined) {
+        console.error(
+          `  ✗ the service-bus member's ConfigMap ${name} carries an emulator value in ${configMapValue[0]}`,
+        );
+        return 'failed';
+      }
+    }
+    const emulatorValue = [...serviceBusEnvironment.entries()].find(([, value]) =>
+      isEmulatorValue(value),
+    );
+    if (emulatorValue !== undefined) {
+      console.error(`  ✗ the service-bus pod is given an emulator value in ${emulatorValue[0]}`);
+      return 'failed';
+    }
+    if (serviceBusEnvironment.get('SERVICE_BUS_CONNECTION_STRING') !== placeholder) {
+      console.error('  ✗ the service-bus pod is not given the Secret value');
+      return 'failed';
+    }
+    console.log('  ✓ the service-bus pod is given the Secret value and no emulator value');
+
     return (await checkDenoWorkspaceTest(directory, overlay.url)) ? 'passed' : 'failed';
   } finally {
-    await run(kubectl('delete', 'namespace', WORKSPACE_GATE.namespace, '--wait=false'), {
-      quiet: true,
-    });
-    for (const member of ['orders', 'portal']) {
+    for (const namespace of [
+      WORKSPACE_GATE.namespace,
+      pubsubWorkspace.namespace,
+      serviceBusWorkspace.namespace,
+    ]) {
+      await run(kubectl('delete', 'namespace', namespace, '--wait=false'), { quiet: true });
+    }
+    for (const member of [
+      'inventory',
+      'catalog',
+      'orders',
+      'portal',
+      'billing',
+      pubsubWorkspace.member,
+      serviceBusWorkspace.member,
+    ]) {
       await run(['docker', 'image', 'rm', '-f', `${member}:${tag}`], { quiet: true });
     }
     await overlay?.close();

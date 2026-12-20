@@ -66,6 +66,9 @@ hooks.
 5. **Enterprise capabilities** — Secrets management, audit logging, circuit breakers, feature flags,
    and multi-tenancy are available as plugins.
 
+6. **Direction for coding agents** — The framework's commands, checks and shipped briefs give an AI
+   coding agent verified facts to work from and a way to check its work.
+
 ### Why It Is Not a Framework Clone
 
 Setu-TS makes dependency injection, decorators, and reflection optional. Plugins provide the units
@@ -165,6 +168,31 @@ runtime-specific APIs**. All runtime-specific operations (UUID generation, timer
 system, environment variables) are abstracted behind `IRuntimeServices` and provided by the
 `RuntimePlugin`.
 
+### Why It Is Built for Coding Agents
+
+Setu-TS is built for applications that are written with AI coding agents. That purpose explains
+responsibilities this framework takes on which a framework for hand-written code would leave to the
+application.
+
+An agent meeting a framework it was not trained on guesses from the ones it knows. The guess is
+usually plausible and often wrong. Setu-TS answers that in three ways:
+
+1. **Operations the agent runs instead of writes.** Installing and registering a plugin, generating
+   a controller that is already registered, switching the broker a workspace shares, and deploying
+   its members are commands with one correct outcome. A command cannot be mis-copied.
+
+2. **A way to check the work.** `setu check` verifies a project's wiring without starting the
+   application, reports each finding under a stable id, and runs from every generated project's
+   `check` script. `--dry-run` shows a command's writes before it makes them.
+
+3. **Verified facts within reach.** Every published library package ships an agent card, and
+   `setu agents` writes a brief from the project's real state: its packages, style, runtime and
+   scripts.
+
+This is why the CLI owns more than scaffolding. The cost is real: the CLI has to be correct on every
+template and runtime it supports, and everything it prints has to be true, because an agent acts on
+a wrong statement where a person would notice it.
+
 ---
 
 ## 2. Design Principles
@@ -236,11 +264,25 @@ This ensures:
 - Developers who prefer functional style are not forced into OOP.
 - Testing is easier — no need to bootstrap a decorator system.
 
+### Direction for Agents
+
+Where an agent would otherwise guess, the framework provides a command, a check or a verified fact.
+Three rules follow:
+
+- **Deterministic before descriptive.** If the framework can perform a step, it provides a command
+  for it rather than instructions to follow.
+- **Verifiable.** A step the CLI performs can be checked afterwards: by `setu check`, by the
+  project's own gates, or by a documented exit code.
+- **Truthful output.** Every message, generated comment, generated README section, agent card, brief
+  and check result states what is actually the case. Output that is wrong is a defect of the same
+  weight as code that is wrong.
+
 ### Optional Decorators
 
 Decorators are provided by the `DecoratorPlugin`. When registered, it reads metadata stored by
-decorators and registers routes, services, and middleware with the kernel. When not registered,
-decorators are inert — they store metadata that is never read.
+decorators and registers routes, services, and middleware with the kernel. When not registered, the
+metadata decorators are inert — they store metadata that is never read — while `@Transactional`,
+`@Cacheable` and `@CacheEvict` reject every call with `DecoratedMethodUnboundError`.
 
 ### Optional Dependency Injection
 
@@ -643,28 +685,30 @@ Plugins never communicate directly. They communicate through:
 
 Plugins register lifecycle hooks via `ctx.lifecycle`:
 
-| Hook          | When                               | Use Case                           |
-| ------------- | ---------------------------------- | ---------------------------------- |
-| `onRegister`  | Plugin registration                | Initialize plugin state            |
-| `onInit`      | All plugins registered             | Validate cross-plugin state        |
-| `onBootstrap` | Server about to start              | Final preparation                  |
-| `onRequest`   | Every request                      | Per-request setup                  |
-| `onResponse`  | Every response                     | Per-response cleanup               |
-| `onError`     | Unhandled error                    | Error logging, alerting            |
-| `onStopping`  | `stop()` begins, **still serving** | Deregister from a service registry |
-| `onShutdown`  | Application shutting down          | Close connections, flush buffers   |
-| `onClose`     | Application closed                 | Final cleanup                      |
+| Hook          | Order          | When                               | Use Case                           |
+| ------------- | -------------- | ---------------------------------- | ---------------------------------- |
+| `onRegister`  | registration   | Plugin registration                | Initialize plugin state            |
+| `onInit`      | registration   | All plugins registered             | Validate cross-plugin state        |
+| `onBootstrap` | registration   | Server about to start              | Final preparation                  |
+| `onRequest`   | registration   | Every request                      | Per-request setup                  |
+| `onResponse`  | registration   | Every response                     | Per-response cleanup               |
+| `onError`     | registration   | Unhandled error                    | Error logging, alerting            |
+| `onStopping`  | reverse (LIFO) | `stop()` begins, **still serving** | Deregister from a service registry |
+| `onShutdown`  | reverse (LIFO) | Application shutting down          | Close connections, flush buffers   |
+| `onClose`     | registration   | Application closed                 | Final cleanup                      |
 
 `onStopping` is the only hook that runs while the application is still answering requests normally:
 it fires at the very start of `stop()`, **before** the application begins refusing new requests with
 a 503 and before the socket closes. That ordering is what makes it the right home for telling the
 outside world to stop routing here — deregistering from service discovery, for instance.
-Deregistering in `onShutdown` instead means the socket is already closed by the time the registry
-hears about it, so callers keep being routed at a dead port for up to one health-check interval on
-every rolling deploy. Hooks run LIFO and are awaited, so a slow hook delays shutdown and a rejecting
-one surfaces from `stop()` — but only after the rest of the shutdown has run, so a failing hook
-cannot leave an application that keeps serving and can never be stopped; with no hook registered the
-phase is skipped entirely and `stop()` behaves exactly as it did before.
+Deregistering in `onShutdown` instead means the server has already stopped accepting connections by
+the time the registry hears about it, so callers keep being routed at a dead port for up to one
+health-check interval on every rolling deploy. Every stopping, shutdown and close hook runs even
+when one rejects — a rejection does not skip the later hooks in the phase. `onStopping` hooks run
+LIFO and are awaited, so a slow hook delays shutdown and a rejecting one surfaces from `stop()` —
+but only after the rest of the shutdown has run, so a failing hook cannot leave an application that
+keeps serving and can never be stopped; with no hook registered the phase is skipped entirely and
+`stop()` behaves exactly as it did before.
 
 ### Extension Points
 
@@ -736,6 +780,8 @@ ctx.services.register(CAPABILITIES.HEALTH_INDICATOR, {
 }, { multi: true });
 const indicators = ctx.services.getAll(CAPABILITIES.HEALTH_INDICATOR);
 ```
+
+<!-- version:history -->
 
 Since 0.13.0, `CapabilityServices` binds standard token values to their interfaces. Plugins augment
 the map from their own interface modules. The registry infers reads and checks writes; an explicit
@@ -851,6 +897,7 @@ interface IRuntimeServices {
   hrtime(): number;
   setTimeout(fn: () => void, ms: number): TimerHandle;
   clearTimeout(handle: TimerHandle): void;
+  unrefTimer?(handle: TimerHandle): void; // since 0.14.0
   setInterval(fn: () => void, ms: number): TimerHandle;
   clearInterval(handle: TimerHandle): void;
 
@@ -1352,9 +1399,13 @@ cron-driven recurring scheduling) and delegates storage to an internal `QueueAda
 seam. `MemoryQueue` and `RedisQueue` (ioredis-based delayed queue using Redis sorted sets) implement
 this seam in M15. `RabbitMqQueue` (implemented in M15b) uses polling via `basicGet` over a ready
 queue and per-message TTL + dead-letter-exchange for delayed enqueue/requeue. `SqsQueue` (M54) uses
-AWS SQS with visibility timeouts, envelope-based retry tracking, and DLQ promotion when
-`maxAttempts` is reached — the DLQ adapter forwards the original message body to the DLQ queue URL
-then deletes the source message, with separate diagnostics for send vs delete failures. The
+AWS SQS with visibility timeouts, attempts counted from SQS's `ApproximateReceiveCount`, and DLQ
+promotion when
+`maxAttempts` is reached. Since 0.14.0 the target comes from `deadLetterQueues[name]` or the queue's
+own redrive policy (attempts are lowered to `maxReceiveCount - 1`, at least 1, when that is smaller); the adapter forwards the original
+body with three `setu-*` attributes (reason, attempts, source message id) and then deletes the
+source, `false` discards instead, and a consumed name with no target is refused before its first
+poll. The
 `SnsPublisher` export is a separate AWS SNS fan-out helper (not a `QueueAdapter`): it publishes to a
 single topic and reuses the same inject-or-lazy `@aws-sdk/client-sns` SDK seam as `SqsQueue`.
 
@@ -1378,7 +1429,7 @@ single topic and reuses the same inject-or-lazy `@aws-sdk/client-sns` SDK seam a
 | **Dependencies**     | `common`, `kernel`                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | **Public API**       | `AuthPlugin()`; `IAuthService`; `IJwtService`; `IAuthorizationService`; `authMiddleware()`; `PasswordHasher`; guards `requireAuth()`, `requireRole()`, `requirePermission()`, `requireAnyRole()`, `requireAllPermissions()`, `publicRoute()`                                                                                                                                                                                                                        |
 | **Extension Points** | Custom `IAuthStrategy` strategies; RBAC role/permission models; app-supplied `apiKey.validate` / `local.verify`                                                                                                                                                                                                                                                                                                                                                     |
-| **Rules**            | Zero npm deps — JWT (HS256/RS256) and PBKDF2-SHA256 via Web Crypto (`runtime.subtle`/`runtime.randomBytes`); no JWT library. `jwt` and `authentication` always register; `authorization` registers only when `rbac` is supplied. `ctx.request.user` is the writable principal field; guards short-circuit (no `next()`) on 401/403. Refresh tokens (`RefreshTokenService`) + rate limiting (`rateLimitMiddleware`) shipped in M16b as standalone additions — no new tokens |
+| **Rules**            | Zero npm deps — JWT (HS256/RS256) and PBKDF2-SHA256 via Web Crypto (`runtime.subtle`/`runtime.randomBytes`); no JWT library. `authentication`, `authorization-diagnostics` and `authorization-policies` always register; `jwt` only when `jwt` is supplied, `authorization` only when `rbac` is supplied, `auth-session` only when `signIn` is supplied. `ctx.request.user` is the writable principal field; guards short-circuit (no `next()`) on 401/403. Refresh tokens (`RefreshTokenService`) + rate limiting (`rateLimitMiddleware`) shipped in M16b as standalone additions — no new tokens |
 
 #### @setu-ts/http-security-plugin
 
@@ -1579,7 +1630,7 @@ application registers `MessagingPlugin` **or** the Cloudflare `messaging` arm, n
 | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Purpose**          | Portable, zero-npm-dependency client SDK for consuming Setu-TS APIs from browsers and servers                                                                                                                                                                                                                                               |
 | **Responsibilities** | Injectable HTTP client (`IHttpClient`); bearer/API-key auth interceptors; per-origin retry with backoff, circuit breaker, sliding-window rate limiting; pure OpenAPI 3.1 → TypeScript codegen                                                                                                                                               |
-| **Dependencies**     | `common` only (type-level imports of `RetryPolicy`, `CircuitBreakerPolicy`, `BackoffStrategy`; no kernel, no runtime, no plugins, no npm dependencies)                                                                                                                                                                                      |
+| **Dependencies**     | `common` only (type-level imports of `RetryPolicy`, `CircuitBreakerPolicy`, `BackoffStrategy`, and value imports of the dependency-free `@setu-ts/common/breaker-window`, `@setu-ts/common/retry-delay` and `@setu-ts/common/trace-headers` subpaths; no kernel, no runtime, no plugins, no npm dependencies)                                                                                                                                                                                      |
 | **Public API**       | Interfaces + factory functions + error classes (`IHttpClient`, `createClient()`, interceptor types, `IClientTiming`, `createDefaultClientTiming()`, `ClientRateLimitPolicy`, re-exported policy types, auth factories, errors, `generateOpenApiClient`, `SdkOpenApi*` types, `OpenApiCodegenOptions`) — NOT the concrete `HttpClient` class |
 | **Extension Points** | Custom request/response interceptors (`ClientRequestInterceptor`, `ClientResponseInterceptor`); injected `fetch` and `IClientTiming` seams                                                                                                                                                                                                  |
 | **Rules**            | Not a plugin; does not register capabilities or resolve tokens; runtime-independent (web `URL`, `Headers`, `AbortSignal`, `performance.now()` only); zero npm dependencies                                                                                                                                                                  |
@@ -1681,7 +1732,7 @@ application registers `MessagingPlugin` **or** the Cloudflare `messaging` arm, n
 | **Dependencies**     | `common`, `kernel`, `runtime`                                                                                                           |
 | **Public API**       | `StaticPlugin()`; `IStaticFiles`                                                                                                        |
 | **Extension Points** | Custom `IFileSystem` implementation; custom content-type map                                                                            |
-| **Rules**            | `IRuntimeServices.fs?` is the seam; strong ETag when `mtime` present, weak when size-only                                              |
+| **Rules**            | `IRuntimeServices.fs?` is the seam; strong ETag when `mtime` present, no validator without one                                       |
 
 #### @setu-ts/view-plugin
 
@@ -1879,31 +1930,33 @@ pre-`next()` code runs in ascending priority order, then the route handler (term
 post-`next()` code unwinds in descending order. A LOW priority number is outermost (first inbound,
 last outbound).
 
-| Priority | Middleware                | Purpose                  |
-| -------- | ------------------------- | ------------------------ |
-| 0        | ErrorHandler              | Outermost error handler  |
-| 20       | MetricsMiddleware         | Record metrics           |
-| 30       | TelemetryMiddleware       | Propagate trace context  |
-| 40       | TenantMiddleware          | Resolve request tenant   |
-| 45       | LocaleMiddleware          | Resolve request locale   |
-| 50       | LoggingMiddleware         | Log incoming request     |
-| 100      | RequestIdMiddleware       | Generate request ID      |
-| 150      | CorrelationIdMiddleware   | Propagate correlation ID |
-| 200      | CorsMiddleware            | Handle CORS              |
-| 250      | SecurityHeadersMiddleware | Add security headers     |
-| 260      | SessionMiddleware         | Load/commit the session  |
-| 270      | CsrfMiddleware            | Origin/Referer check     |
-| 300      | AuthMiddleware            | Authenticate request     |
-| 325      | CsrfFormMiddleware        | Synchronizer-token check |
-| 350      | AuthorizationMiddleware   | Check permissions        |
-| 400      | ValidationMiddleware      | Validate request         |
+| Priority | Middleware                | Purpose                                                                                                    |
+| -------- | ------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| 0        | ErrorHandler              | Outermost error handler                                                                                    |
+| 10       | SecurityHeadersMiddleware | Add security headers                                                                                       |
+| 15       | audit-attribution         | Install the request context for audit attribution (only when `record.dataChanges.attribute` is configured) |
+| 20       | MetricsMiddleware         | Record metrics                                                                                             |
+| 30       | TelemetryMiddleware       | Propagate trace context                                                                                    |
+| 40       | TenantMiddleware          | Resolve request tenant                                                                                     |
+| 45       | LocaleMiddleware          | Resolve request locale                                                                                     |
+| 50       | LoggingMiddleware         | Log incoming request                                                                                       |
+| 100      | RequestIdMiddleware       | Generate request ID                                                                                        |
+| 125      | CorsMiddleware            | Handle CORS                                                                                                |
+| 150      | CorrelationIdMiddleware   | Propagate correlation ID                                                                                   |
+| 260      | SessionMiddleware         | Load/commit the session                                                                                    |
+| 270      | CsrfMiddleware            | Origin/Referer check                                                                                       |
+| 300      | AuthMiddleware            | Authenticate request                                                                                       |
+| 325      | CsrfFormMiddleware        | Synchronizer-token check                                                                                   |
+| 350      | AuthorizationMiddleware   | Check permissions                                                                                          |
+| 400      | ValidationMiddleware      | Validate request                                                                                           |
 
 These priorities are conventional bands. Metrics (20), telemetry (30), tenant resolution (40),
-locale resolution (45), HTTP security (120–270), session (260), authentication (300), and form CSRF
-(325) are self-registered by their own plugins. The application (or a starter) adds the error
-handler and any application middleware. `AuthPluginOptions.middleware` can move authentication,
-exclude selected paths, or disable its global registration when the application attaches
-`authMiddleware()` per route.
+locale resolution (45), HTTP security (10 and 120–270), session (260), authentication (300), and
+form CSRF (325) are self-registered by their own plugins, as is the audit plugin's
+`audit-attribution` middleware (15, only when `record.dataChanges.attribute` is configured). The
+application (or a starter) adds the error handler and any application middleware.
+`AuthPluginOptions.middleware` can move authentication, exclude selected paths, or disable its
+global registration when the application attaches `authMiddleware()` per route.
 
 The session sits below authentication so an auth strategy can read it — `SessionStrategy`
 (configured by `AuthPluginOptions.session`) is that reader. It opens the cookie through
@@ -2457,6 +2510,9 @@ Authentication is handled by the `AuthPlugin`, which provides:
 - **JWT** — Sign and verify tokens.
 - **API Key** — Validate API keys via custom function.
 - **Local** — Username/password authentication.
+- **Signed values** — Purpose-bound, expiring tokens and signed route URLs (`ISignedValues`, M147),
+  in a format no JWT verifier parses, behind password reset and email verification
+  (`IAccountFlows`).
 - **Refresh Token** — Issue new access tokens via the app-instantiated `RefreshTokenService`
   (**M16b**, shipped) — a service with rotation + revocation over a pluggable store, not an
   `IAuthStrategy` (a refresh token arrives in the request body, not as a passive header).
@@ -2571,6 +2627,8 @@ The `SecretsPlugin` provides secret management:
 - **Azure Key Vault** — Retrieve secrets from Azure.
 - **HashiCorp Vault** — Retrieve secrets from Vault.
 - **Environment** — Retrieve secrets from environment variables (development).
+- **Encrypted credentials file** — Decrypt one AES-256-GCM file at start with a key from the
+  environment (M147).
 
 ### Plugin Responsibilities
 
@@ -2671,18 +2729,18 @@ contribution-token pattern `HEALTH_INDICATOR` already uses — and the connector
 finds at bootstrap (at most 16), identifying each only by a `q<N>` position so registry names and
 tokens never reach the wire.
 
-The second is the settlement boundary. The queue's existing outcome notification (the metrics sink)
-fires BEFORE the adapter's settlement call is awaited, so it is not proof that a job was durably
-acknowledged, requeued or dead-lettered. The runner therefore has two hooks: the metrics hook keeps
-its timing, and the diagnostics hook fires only after the settlement promise settled — with the
-requested settlement on resolution, `failed` on rejection (which is then rethrown unchanged) — and
-the collector records `unknown` in place of a completed call on an adapter that cannot confirm its
-settlement calls (RabbitMQ's unconfirmed channel operations; SQS, which absorbs a lapsed claim or a
-failed dead-letter send). Minimization is again structural: the observer is handed a job name (for
-the exact allowlist lookup), a raw job id (for the bounded LRU alias lookup) and the attempt number
-at dispatch, and fixed outcome/settlement primitives afterwards — its signatures cannot accept a
-payload, a header, a claim token, the attempt limit or a thrown value. Everything retained is
-bounded (1,024 attempts, 4,096 aliases, 2,048 observed in flight, 64 latest depths).
+The second is the settlement boundary. Since 0.14.0 the queue's outcome notification (the metrics
+sink) fires only after the adapter's settlement call resolved, and is not counted when it rejects.
+The diagnostics hook also fires only after the settlement promise settled — with the requested
+settlement on resolution, `failed` on rejection (which is then rethrown unchanged) — and the
+collector records `unknown` in place of a completed call on an adapter that cannot confirm its
+settlement calls (RabbitMQ's unconfirmed channel operations; SQS, where a delete through a receipt
+handle the server has already replaced can succeed without deleting). Minimization is again
+structural: the observer is handed a job name (for the exact allowlist lookup), a raw job id (for
+the bounded LRU alias lookup) and the attempt number at dispatch, and fixed outcome/settlement
+primitives afterwards — its signatures cannot accept a payload, a header, a claim token, the attempt
+limit or a thrown value. Everything retained is bounded (1,024 attempts, 4,096 aliases, 2,048
+observed in flight, 64 latest depths).
 
 Depths are counted only by a separately opted-in scheduler (non-overlapping cycles, `concurrency`
 1–4, a reporting `timeoutMs` that never cancels — a hung count keeps its slot until it settles), and
@@ -2703,10 +2761,10 @@ is isolated as `collection-failed` without breaking the read.
 Trace observations apply the pattern to the telemetry plugin, whose structural difference is the
 observation SEAM: spans are produced by OpenTelemetry, and the framework does not own a completed
 -span feed. Rather than a competing tracer or a wrapper around the exporter, the plugin appends one
-internal `SpanProcessor` AFTER the exporter processor in the SAME `BasicTracerProvider` constructor
-— the exporter path is untouched (measured: it still receives every span), the diagnostic processor
-never exports, `forceFlush` resolves without touching the exporter, and `shutdown` closes the
-collector only when the provider shuts down, after the connector session's `onStopping` revocation.
+internal `SpanProcessor` AFTER the exporter processor in the SAME `TracerProvider` constructor — the
+exporter path is untouched (measured: it still receives every span), the diagnostic processor never
+exports, `forceFlush` resolves without touching the exporter, and `shutdown` closes the collector
+only when the provider shuts down, after the connector session's `onStopping` revocation.
 Minimization happens IN the processor, before retention: `onEnd` reads only name, kind, span
 context, parent context, link contexts, status code and duration; the exact raw-name allowlist
 replaces the name with its approved alias before anything is buffered; attributes, events,
@@ -3119,15 +3177,15 @@ function myMiddleware(options?: MyOptions): MiddlewareFunction {
 ```typescript
 import { Controller, createDecorator, Get } from '@setu-ts/decorator-plugin';
 
-export const Cacheable = (ttl: number) => createDecorator('cacheable', { ttl });
+export const CacheHint = (ttl: number) => createDecorator('cache:hint', { ttl });
 
 // Usage
 @Controller('/api')
 class ApiController {
   @Get('/data')
-  @Cacheable(3600)
-  async getData() {
-    return this.service.getData();
+  @CacheHint(3600)
+  getData(): readonly string[] {
+    return ['example'];
   }
 }
 ```

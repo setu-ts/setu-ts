@@ -40,11 +40,28 @@ export function attachEventObserver(
 }
 
 /**
+ * One subscription in the bus's per-type array. Internal (not a barrel export):
+ * an unsubscribe closure carries its own entry identity and filters by it, so
+ * an unsubscribe kept from before `clear()` can never remove a later
+ * registration. Arrays are never mutated — every write replaces the array.
+ *
+ * @internal
+ */
+interface Subscription {
+  readonly handler: EventHandler;
+}
+
+/**
  * In-memory publish/subscribe event bus.
  *
  * Implements `IEventBus`. Dispatch policy (`async`/`errorHandler`) is
  * configured at construction. Handler errors are isolated through
  * `errorHandler` and never cause `publish` to reject.
+ *
+ * A publish is delivered to exactly the subscriptions that existed when
+ * `publish` was called. Subscribing or unsubscribing during a dispatch (by
+ * any handler, any number of times) takes effect from the next publish.
+ * Each unsubscribe function removes only its own subscription, and only once.
  *
  * M98j: when the plugin attached an observation collector, publish entry and
  * each existing handler await are instrumented WITHOUT changing dispatch —
@@ -54,7 +71,7 @@ export function attachEventObserver(
  * @since 0.1.0
  */
 export class InMemoryEventBus implements IEventBus {
-  private readonly handlers: Map<string, EventHandler[]>;
+  private readonly handlers: Map<string, readonly Subscription[]>;
   private readonly async: boolean;
   private readonly errorHandler: (error: unknown, event: IDomainEvent) => void;
   private readonly pending: Set<Promise<void>>;
@@ -77,27 +94,27 @@ export class InMemoryEventBus implements IEventBus {
     // accessor-typed event runs its getter exactly as often as unobserved and
     // cannot be counted under an alias other than the one it dispatched to.
     const type = event.type;
-    const handlers = this.handlers.get(type) ?? [];
+    const subscriptions = this.handlers.get(type) ?? [];
     const observer = OBSERVERS.get(this);
     const alias = observer?.aliasFor(type);
 
     if (observer !== undefined && alias !== undefined) {
       // A no-subscriber publication is still a publication: observed as
       // succeeded with `noSubscribers`, then the unchanged early return.
-      if (handlers.length === 0) {
+      if (subscriptions.length === 0) {
         // One clock read: the settlement reuses the start reading.
         const startedAt = observer.begin(alias, 'publish');
         observer.end(alias, 'publish', startedAt, true, true, startedAt?.at ?? null);
         return;
       }
-      await this.#dispatchObserved(observer, alias, event, handlers);
+      await this.#dispatchObserved(observer, alias, event, subscriptions);
       return;
     }
 
-    if (handlers.length === 0) return;
+    if (subscriptions.length === 0) return;
 
     const dispatch = async () => {
-      for (const handler of handlers) {
+      for (const { handler } of subscriptions) {
         try {
           await handler(event);
         } catch (err) {
@@ -128,13 +145,13 @@ export class InMemoryEventBus implements IEventBus {
    * @param observer - The attached collector
    * @param alias - The already-approved alias for this event type
    * @param event - The event being dispatched
-   * @param handlers - The subscribed handlers
+   * @param subscriptions - The subscriptions that existed when publish was called
    */
   async #dispatchObserved(
     observer: EventObservationCollector,
     alias: string,
     event: IDomainEvent,
-    handlers: EventHandler[],
+    subscriptions: readonly Subscription[],
   ): Promise<void> {
     // Every collector call below is non-throwing by contract (a failing
     // clock latches `collection-failed` inside the collector), so no
@@ -142,11 +159,11 @@ export class InMemoryEventBus implements IEventBus {
     // application's errorHandler.
     // One clock read per boundary edge: each handler starts at the reading
     // the previous boundary settled at, and the publish settles at the last
-    // handler's settlement — 1 + handlers reads per publication.
+    // handler's settlement — 1 + subscriptions reads per publication.
     const publishStartedAt = observer.begin(alias, 'publish');
     let last: number | null = publishStartedAt?.at ?? null;
     const dispatch = async () => {
-      for (const handler of handlers) {
+      for (const { handler } of subscriptions) {
         const handlerStartedAt = observer.begin(alias, 'handler', last);
         let failed = false;
         let error: unknown;
@@ -205,23 +222,36 @@ export class InMemoryEventBus implements IEventBus {
   /**
    * Subscribes to an event type.
    *
+   * A publish is delivered to exactly the subscriptions that existed when it
+   * was called. Subscribing or unsubscribing during a dispatch (by any
+   * handler, any number of times) takes effect from the next publish.
+   *
    * @typeParam T - The event payload type
    * @param type - Event type name
    * @param handler - Invoked for each published event of the type
-   * @returns Call to remove the subscription
+   * @returns Call to remove the subscription — removes only this subscription, and does nothing after the first call
    */
   subscribe<T>(type: string, handler: EventHandler<T>): () => void {
-    if (!this.handlers.has(type)) {
-      this.handlers.set(type, []);
-    }
-    const handlers = this.handlers.get(type)!;
-    handlers.push(handler as EventHandler);
+    // Every subscription gets a fresh entry object, so an unsubscribe closure
+    // filters by identity: calling the same unsubscribe twice, or calling a
+    // kept unsubscribe after clear(), can never touch a later registration.
+    const entry: Subscription = { handler: handler as EventHandler };
+    const existing = this.handlers.get(type) ?? [];
+    this.handlers.set(type, [...existing, entry]);
 
+    let active = true;
     return () => {
-      const idx = handlers.indexOf(handler as EventHandler);
-      if (idx !== -1) {
-        handlers.splice(idx, 1);
-      }
+      if (!active) return;
+      active = false;
+      // Read the CURRENT array: a later publish may have captured the old
+      // one, and this must not resurrect or replace it.
+      const current = this.handlers.get(type);
+      if (current === undefined) return;
+      if (!current.includes(entry)) return;
+      this.handlers.set(
+        type,
+        current.filter((s) => s !== entry),
+      );
     };
   }
 

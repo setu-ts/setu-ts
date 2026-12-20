@@ -28,9 +28,11 @@
  * @module
  */
 
+import { parse, TomlDate, type TomlTable } from 'smol-toml';
 import type { GeneratedFile } from '../utils/file-writer.ts';
 import { joinPath } from '../utils/file-writer.ts';
 import type { DerivedNames } from '../utils/names.ts';
+import { renderReleaseAgeBunInstall } from '../templates/root-settings.ts';
 import { workspaceProfile, type WorkspaceRuntimeProfile } from './runtime-profile.ts';
 
 /** Where libraries live, relative to the workspace root. */
@@ -41,10 +43,25 @@ export const LIBS_GLOB: string = `./${LIBS_DIR}/*`;
 
 /** Bun must expose libraries to members that do not declare them individually. */
 export const BUNFIG_FILE = 'bunfig.toml';
-/** Shared layout with npm; isolated Bun installs cannot resolve undeclared sibling libraries. */
-export const BUN_WORKSPACE_CONFIG = '[install]\nlinker = "hoisted"\n';
+/**
+ * Shared layout with npm; isolated Bun installs cannot resolve undeclared sibling libraries.
+ *
+ * The root also carries the dependency-age cooldown, so every member inherits
+ * it — Bun reads this ROOT file when installing from a member directory.
+ */
+export const BUN_WORKSPACE_CONFIG: string =
+  '[install]\nlinker = "hoisted"\n' + renderReleaseAgeBunInstall();
 
-/** Plans a conservative root edit without rewriting user-owned TOML. */
+/**
+ * Plans a conservative root edit without rewriting user-owned TOML.
+ *
+ * The file is read with a TOML parser — the same reader `setu adopt` uses — so
+ * quoted keys, quoted headers, comments and multiline strings are read the way
+ * Bun reads them: a multiline string holding a fake `[install]` pair is text,
+ * not configuration. The stance is unchanged: Setu will not rewrite TOML, so
+ * anything that is not unambiguously `linker = "hoisted"` is refused with what
+ * was found.
+ */
 export function planBunWorkspaceLinker(
   source: string | undefined,
 ):
@@ -56,30 +73,100 @@ export function planBunWorkspaceLinker(
       kind: 'update',
       file: { path: BUNFIG_FILE, contents: BUN_WORKSPACE_CONFIG, managed: true },
     };
-  let install = false;
-  const values: string[] = [];
-  // A line scan cannot tell a TOML multiline string from configuration: an
-  // `[install]` / `linker = "hoisted"` pair inside one would read as the real
-  // setting. Such input is refused as ambiguous rather than guessed at.
-  const ambiguous = /"""|'''/.test(source);
-  for (const line of ambiguous ? [] : source.split(/\r?\n/)) {
-    if (/^\s*\[/.test(line)) install = /^\s*\[install\]\s*(?:#.*)?$/.test(line);
-    if (!install) continue;
-    const setting = /^\s*linker\s*=\s*(["'])([^"']*)\1\s*(?:#.*)?$/.exec(line);
-    if (setting !== null) values.push(setting[2]!);
+  const read = readBunfigInstall(source);
+  if (!read.ok) {
+    return {
+      kind: 'refused',
+      message:
+        'bunfig.toml must set [install] linker = "hoisted" so members can import workspace libraries. ' +
+        read.reason +
+        ' Setu will not rewrite TOML; add or change that setting, then run generate library again.',
+    };
   }
-  if (values.length === 1 && values[0] === 'hoisted') return { kind: 'unchanged' };
+  const linker = read.install['linker'];
+  if (linker === 'hoisted') return { kind: 'unchanged' };
   return {
     kind: 'refused',
     message:
       'bunfig.toml must set [install] linker = "hoisted" so members can import workspace libraries. ' +
-      (ambiguous
-        ? 'It contains a TOML multiline string, so the setting cannot be read without a TOML parser. '
-        : values.length > 0
-          ? `Found linker = "${values.join(', ')}". `
-          : 'No unambiguous install.linker setting found. ') +
+      (linker === undefined
+        ? 'No install.linker setting found. '
+        : `Found linker = ${describeTomlValue(linker)}. `) +
       'Setu will not rewrite TOML; add or change that setting, then run generate library again.',
   };
+}
+
+/**
+ * Reads a `bunfig.toml`'s `[install]` table with a real TOML parser.
+ *
+ * Both consumers of the root file — {@linkcode planBunWorkspaceLinker} here and
+ * `setu adopt` — go through this one reader, so quoted keys, quoted
+ * `["install"]` headers, comments and multiline strings are read the same way
+ * everywhere, and no line scan of TOML remains in the CLI. A file with no
+ * `[install]` key reads as an empty table; the two reasons a file cannot be
+ * read are the parser's own failure (its message, quoted) and an `install` key
+ * that is present but not a table.
+ *
+ * @param source - The file's bytes
+ * @returns The parsed `[install]` table (empty when the file has none), or why
+ *   the file could not be read
+ */
+export function readBunfigInstall(
+  source: string,
+):
+  | { readonly ok: true; readonly install: Readonly<Record<string, unknown>> }
+  | { readonly ok: false; readonly reason: string } {
+  let parsed: TomlTable;
+  try {
+    parsed = parse(source);
+  } catch (error) {
+    // The parser's message leads with the reason; the lines below it are a
+    // code block, which a one-line refusal does not carry.
+    const line = (error instanceof Error ? error.message : String(error)).split('\n')[0];
+    return { ok: false, reason: line.endsWith('.') ? line : `${line}.` };
+  }
+  const install = parsed['install'];
+  if (install === undefined) return { ok: true, install: {} };
+  if (!isTomlTable(install)) return { ok: false, reason: 'The [install] key is not a table.' };
+  return { ok: true, install };
+}
+
+/**
+ * Whether a parsed TOML value is a table. The parser builds tables as plain
+ * objects with no prototype, so anything else — a date of any kind, an array,
+ * a scalar — fails the prototype check. A prototype check rather than an
+ * `instanceof` list, because the parser's declared value type differs by
+ * runtime (it adds the Temporal types where they exist).
+ *
+ * @param value - A parsed value
+ * @returns Whether it is a table
+ */
+function isTomlTable(value: unknown): value is Readonly<Record<string, unknown>> {
+  if (typeof value !== 'object' || value === null) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === null || prototype === Object.prototype;
+}
+
+/**
+ * Describes a parsed TOML value for a refusal message. A top-level value
+ * prints as itself: strings keep their quotes, numbers print honestly —
+ * `Infinity` and `NaN` included — dates in their TOML form, and booleans
+ * through `String`. Arrays and tables print as JSON, so a non-finite number
+ * inside one prints as `null` and a date inside one as a quoted string.
+ *
+ * A table needs its own branch: the parser builds tables with no prototype,
+ * so `String` on one throws instead of describing it.
+ *
+ * @param value - The parsed value
+ * @returns The text a refusal names
+ */
+export function describeTomlValue(value: unknown): string {
+  if (typeof value === 'number') return String(value);
+  if (typeof value === 'string') return JSON.stringify(value);
+  if (Array.isArray(value)) return JSON.stringify(value);
+  if (value instanceof TomlDate) return value.toISOString();
+  if (typeof value === 'object' && value !== null) return JSON.stringify(value);
+  return String(value);
 }
 
 /**

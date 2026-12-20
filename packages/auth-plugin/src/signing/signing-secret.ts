@@ -1,0 +1,114 @@
+/**
+ * Resolves the secret behind signed values: the option, then the secrets
+ * manager, then configuration, then the environment, under one name.
+ *
+ * @module
+ */
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IServiceRegistry } from '@setu-ts/common';
+import { AuthPluginConfigurationError } from '../errors.ts';
+import type { SignedValuesOptions } from '../interfaces/index.ts';
+
+/** The default name the secret is looked up under. */
+export const DEFAULT_SIGNING_SECRET_NAME = 'SIGNING_SECRET';
+
+/** The shortest accepted secret, in UTF-8 bytes (the HS256 floor). */
+const MIN_SECRET_BYTES = 32;
+
+/** Splits a comma-separated value into a rotation list. */
+function splitList(value: string): readonly string[] {
+  return value
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part !== '');
+}
+
+/**
+ * Validates a rotation list: non-empty, every entry at least 32 bytes, none
+ * equal to the JWT secret. Messages name the setting, never a value.
+ */
+function validate(
+  secrets: readonly string[],
+  name: string,
+  jwtSecret: string | Uint8Array | undefined,
+): readonly string[] {
+  if (secrets.length === 0) {
+    throw new AuthPluginConfigurationError(
+      `auth-plugin: signedValues needs a signing secret. Set ${name} (at least ${MIN_SECRET_BYTES} ` +
+        'bytes; several, comma-separated, to rotate) or pass signedValues.secret.',
+    );
+  }
+  const jwt = typeof jwtSecret === 'string' ? new TextEncoder().encode(jwtSecret) : jwtSecret;
+  secrets.forEach((secret, index) => {
+    const bytes = typeof secret === 'string' ? new TextEncoder().encode(secret) : undefined;
+    if (bytes === undefined || bytes.length < MIN_SECRET_BYTES) {
+      throw new AuthPluginConfigurationError(
+        `auth-plugin: ${name} entry ${index} is shorter than ${MIN_SECRET_BYTES} bytes; ` +
+          'use a random value of at least 32 bytes.',
+      );
+    }
+    if (jwt !== undefined && bytes.length === jwt.length && bytes.every((b, i) => b === jwt[i])) {
+      throw new AuthPluginConfigurationError(
+        `auth-plugin: ${name} entry ${index} equals the JWT secret; signed values need their own key.`,
+      );
+    }
+  });
+  return Object.freeze([...secrets]);
+}
+
+/**
+ * Resolves the signing secrets at registration.
+ *
+ * @param options - The `signedValues` option
+ * @param services - The service registry (secrets manager, configuration)
+ * @param env - The runtime environment
+ * @param jwtSecret - The resolved JWT secret, which the signing secret must differ from
+ * @returns The rotation list, or a promise of it when a secrets manager is read
+ * @throws {AuthPluginConfigurationError} When no secret is found, or one is short or equals the JWT secret
+ */
+export function resolveSigningSecrets(
+  options: SignedValuesOptions,
+  services: IServiceRegistry,
+  env: Readonly<Record<string, string | undefined>>,
+  jwtSecret: string | Uint8Array | undefined,
+): readonly string[] | Promise<readonly string[]> {
+  const name = options.secretName === undefined ? DEFAULT_SIGNING_SECRET_NAME : options.secretName;
+  if (typeof name !== 'string' || name === '') {
+    throw new AuthPluginConfigurationError(
+      'auth-plugin: signedValues.secretName must be a non-empty string.',
+    );
+  }
+  if (options.secret !== undefined) {
+    if (typeof options.secret !== 'string' && !Array.isArray(options.secret)) {
+      throw new AuthPluginConfigurationError(
+        'auth-plugin: signedValues.secret must be a string or an array of strings.',
+      );
+    }
+    const list = typeof options.secret === 'string' ? [options.secret] : [...options.secret];
+    return validate(list, 'signedValues.secret', jwtSecret);
+  }
+  const local = (): readonly string[] => {
+    const configured = services.has(CAPABILITIES.CONFIG)
+      ? services.get(CAPABILITIES.CONFIG).get<unknown>(name)
+      : undefined;
+    const value = typeof configured === 'string' && configured !== '' ? configured : env[name];
+    return validate(splitList(value ?? ''), name, jwtSecret);
+  };
+  if (!services.has(CAPABILITIES.SECRETS)) return local();
+  return readManaged(services, name).then((value) =>
+    value !== undefined ? validate(splitList(value), name, jwtSecret) : local(),
+  );
+}
+
+/**
+ * Reads the managed secret; a missing or unreadable one (a rejection or a synchronous throw)
+ * falls back to local configuration, as JWT_SECRET does.
+ */
+async function readManaged(services: IServiceRegistry, name: string): Promise<string | undefined> {
+  try {
+    const value = await services.get(CAPABILITIES.SECRETS).get(name);
+    return typeof value === 'string' && value !== '' ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}

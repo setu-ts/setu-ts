@@ -78,13 +78,13 @@ longer; only `waitUntil` needs the newer date.
 | `cache.binding`                  | `string`                 | —            | KV namespace serving `CAPABILITIES.CACHE`.                                                                                                                                                                                                                                  |
 | `cache.name`                     | `string`                 | `'default'`  | Derives `cache.<name>` when not `'default'`.                                                                                                                                                                                                                                |
 | `cache.prefix`                   | `string`                 | —            | Key prefix. **Required to call `clear()`.**                                                                                                                                                                                                                                 |
-| `cache.defaultTtlSeconds`        | `number`                 | —            | TTL applied when `set` omits one.                                                                                                                                                                                                                                           |
+| `cache.defaultTtlSeconds`        | `number`                 | —            | TTL applied when `set` omits one. Must be a finite number of seconds; `register()` refuses anything else.                                                                                                                                                                   |
 | `storage.binding`                | `string`                 | —            | R2 bucket serving `CAPABILITIES.STORAGE`.                                                                                                                                                                                                                                   |
 | `storage.name`                   | `string`                 | `'default'`  | Derives `storage.<name>` when not `'default'`.                                                                                                                                                                                                                              |
 | `storage.prefix`                 | `string`                 | —            | Object-key prefix.                                                                                                                                                                                                                                                          |
 | `queue.binding`                  | `string`                 | —            | Queues producer binding serving `CAPABILITIES.QUEUE`.                                                                                                                                                                                                                       |
 | `queue.name`                     | `string`                 | `'default'`  | Derives `queue.<name>` when not `'default'`.                                                                                                                                                                                                                                |
-| `queue.maxDelaySeconds`          | `number`                 | `86400`      | A larger `delayMs` throws rather than being truncated.                                                                                                                                                                                                                      |
+| `queue.maxDelaySeconds`          | `number`                 | `86400`      | A larger `delayMs` throws rather than being truncated. A number from 0 to 86400, refused at `register()` otherwise.                                                                                                                                                         |
 | `messaging.binding`              | `string`                 | —            | Queues producer binding serving `CAPABILITIES.MESSAGING`.                                                                                                                                                                                                                   |
 | `messaging.name`                 | `string`                 | `'default'`  | Derives `messaging.<name>` when not `'default'`.                                                                                                                                                                                                                            |
 | `messaging.rpc.binding`          | `string`                 | —            | DO namespace serving RPC reply inboxes. Absent, RPC throws.                                                                                                                                                                                                                 |
@@ -110,8 +110,12 @@ import { CAPABILITIES, type IQueue } from '@setu-ts/common';
 
 const app = createApplication({
   plugins: [
-    RuntimePlugin({ env }),
-    CloudflarePlugin({ env, waitUntil, queue: { binding: 'JOBS' } }),
+    // One waitUntil for the kernel's cleanups and this plugin's background work.
+    RuntimePlugin({ env, waitUntil }),
+    CloudflarePlugin({
+      env,
+      queue: { binding: 'JOBS', maxRetries: 3, deadLetterQueue: 'JOBS_DLQ' },
+    }),
   ],
 });
 
@@ -129,7 +133,11 @@ queue.process<{ to: string }>(
   async (job) => {
     await mailer.send({ to: job.data.to, subject: 'Welcome', text: 'Welcome!' });
   },
-  { concurrency: 5 },
+  {
+    concurrency: 5,
+    // Once, on the final attempt, before the job goes to JOBS_DLQ.
+    onFailed: (job, error) => logger.error('welcome mail abandoned', { id: job.id, error }),
+  },
 );
 
 // The expression must match wrangler.toml `[triggers] crons` exactly.
@@ -154,12 +162,87 @@ export default {
 queue = "jobs"
 binding = "JOBS"
 
+# The dead-letter queue the adapter forwards exhausted jobs to.
+[[queues.producers]]
+queue = "jobs-dlq"
+binding = "JOBS_DLQ"
+
 [[queues.consumers]]
 queue = "jobs"
+max_retries = 3                  # must equal the queue arm's maxRetries
+dead_letter_queue = "jobs-dlq"   # a second net if the adapter's own forward fails twice
 
 [triggers]
 crons = ["0 3 * * *"]
 ```
+
+### When a job runs out of attempts
+
+A Worker that consumes a queue must say where an exhausted job goes, or `queue.process()` throws:
+`deadLetterQueue` names a producer binding for a dead-letter queue, or `deadLetterQueue: false`
+discards exhausted jobs with one warning each (never the payload). The adapter cannot read the
+consumer's `max_retries` or `dead_letter_queue` from the binding, and without a `dead_letter_queue`
+Cloudflare deletes a message that runs out of retries, so the adapter keeps the job itself.
+
+- **`maxRetries` must equal `max_retries` in `wrangler.toml`** (default 3, both sides). It must be a
+  whole number from 1 to 100; anything else throws a `RangeError` when the queue is built. A job's
+  attempt budget is `min(maxAttempts, maxRetries)`. A `maxAttempts` below 1 or not a whole number
+  counts as `max(1, floor(maxAttempts))`, so no job's budget is 0 and a job that fails its last
+  attempt reaches `onFailed`; a non-finite one counts as unset. A larger `maxAttempts` is capped,
+  with one warning per job name; raise both settings together to allow more attempts.
+- **`onFailed` runs once, on the final attempt**, with the error the processor threw. Then the job
+  is sent to the dead-letter queue unchanged, plus `failedAt`, `attempts` and a bounded `error`
+  text, and acked.
+- **One delivery stays in reserve.** The platform delivers a message up to `max_retries + 1` times
+  and the budget stops one short, so a dead-letter send that fails is retried on a later delivery
+  (on the default budget that is the last one, and the copy then carries no error text, to stay
+  under the message size limit; on an earlier one its `error` is the fixed reason
+  `attempt budget exhausted`). On the platform's last delivery, if that send fails too, the message
+  body is sent once more exactly as it arrived (the job envelope, or an unroutable body as is),
+  without the dead-letter fields, in case they pushed it over the size limit; only if that fails as
+  well does the job leave the adapter's hands: the platform writes it to `dead_letter_queue` when
+  one is configured, or deletes it. That is why the stanza above sets both. A dead-letter consumer
+  therefore sees two shapes: the copy with `failedAt`, `attempts` and `error` (an unroutable body
+  under `body`), and, rarely, the message body alone. Both are sent as JSON, which pull consumers
+  and the dashboard can read, unless the body, a job envelope or not, is one JSON would change (an
+  envelope whose `data` another producer filled with such a value included): an `ArrayBuffer` or
+  typed array, a `Date`, `Map` or other non-plain object, a `bigint`, `undefined`, `-0` or a
+  non-finite number, an array with a hole or an extra key, or an object reached twice (a cycle, or
+  one shared by two references). The check also stops at 64 levels and treats anything deeper the
+  same way, job envelopes included. Then the copy is sent with `contentType: 'v8'`, and the body
+  alone as `bytes` when it is an `ArrayBuffer`, else `v8`.
+- **A message the consumer cannot route** (not a job envelope, or a name with no processor) is
+  retried, and on its last attempt forwarded or discarded the same way. Its copy's `error` names its
+  own reason, `body is not a job envelope` or `no processor registered`, and a retried copy past
+  `maxRetries` carries none. A queue with no dead-letter target (one that only produces) keeps
+  retrying it for the platform's own `dead_letter_queue`.
+- **`deadLetterQueue` must be another queue.** Naming the queue's own binding fails `app.start()`:
+  each exhausted job would be re-enqueued and run again without end. A second binding to the same
+  queue (`binding = "JOBS_DLQ"` with `queue = "jobs"` beside `JOBS`) cannot be detected, since a
+  binding does not expose its queue's name: point the dead-letter binding at a different queue in
+  `wrangler.toml`.
+- **`retryDelaySeconds`** spaces redeliveries: a number of seconds, or a function of the attempt
+  that failed, rounded up to whole seconds and bounded by `maxDelaySeconds`, itself floored to whole
+  seconds. `0` redelivers at once, overriding the queue's `retry_delay`; omitted, the queue's own
+  `retry_delay` applies.
+
+### Job timeouts, priorities and rate limits on Workers
+
+`WorkersQueue` implements the parts of the queue contract the platform can honour, and refuses the
+rest by name:
+
+- **A job timeout works.** `timeoutMs` on `add()` or `process()` aborts the job's `signal` at the
+  deadline with a `JobTimeoutError` and settles the attempt as failed, on the timers the runtime
+  supplies (`CloudflarePlugin` threads `ctx.runtime` into the queue). Without timers, `add()` and
+  `process()` refuse a configured timeout. A job carrying `timeoutMs` from another producer runs
+  without that bound. Each consumer queue instance warns once through its configured logger.
+- **A priority above 0 is refused at `add()`** with `JobPriorityUnsupportedError` — a Cloudflare
+  queue has no priority. Use one queue name per priority level.
+- **The limiter is refused at `process()`** with `QueueRateLimitUnsupportedError` — isolates share
+  no counter. Set `concurrency` times the instance count instead.
+- **`getJob` always rejects** with `JobStateUnavailableError`, and the `results` option is refused
+  at construction: the platform keeps no job record. Progress and results still reach the lifecycle
+  handlers.
 
 ## Messaging
 
@@ -193,7 +276,7 @@ queue = "messages"
 # default reply budget, so every request() would time out.
 [[queues.consumers]]
 queue = "messages"
-max_batch_size = 1
+max_batch_size = 10
 max_batch_timeout = 0
 
 [[durable_objects.bindings]]
@@ -209,7 +292,12 @@ The `rpc` arm needs a Durable Object class your application exports, delegating 
 `ReplyInboxObjectCore` exactly as the realtime backplane's class does — see
 [the class you export](#the-class-you-export).
 
-Three things to know before you rely on it:
+The broker runs up to ten handlers of one batch at once, so `max_batch_size = 10` lets ten requests
+be answered together; a batch of one makes every request wait for the one before it. Measured on
+local workerd with a 250 ms responder: 50 concurrent requests were all answered in 1.6 s at 10 and
+took 13 s at 1, well past the default 5 s reply budget.
+
+Five things to know before you rely on it:
 
 - **`publish` reaches one consumer Worker, not every subscriber in the cluster.** Cloudflare allows
   exactly one active consumer per queue. Fan-out happens across the handlers registered inside that
@@ -219,6 +307,21 @@ Three things to know before you rely on it:
 - **A publish nobody subscribed to is acked, not retried.** Retrying ordinary pub/sub would burn the
   queue's retry budget and dead-letter every fire-and-forget message. An unreadable body is still
   retried, and a subscriber that throws is retried.
+- **A trace crosses the queue when a telemetry service is registered.** `publish` and `request` run
+  in a `producer` span whose `traceparent` rides the envelope's framework `trace` field, and each
+  subscriber and responder runs in a `consumer` span parented from it. Your own headers are carried
+  as before and never mixed with it.
+- **No fan-out subscription.** A queue reaches one consumer Worker, so a subscription here is never
+  delivered to every instance, and `RealtimeBackplanePlugin({ transport: 'messaging' })` cannot fan
+  frames out over this broker: a frame would reach one consumer Worker only. The Durable Object
+  backplane below is the Workers answer for realtime fan-out.
+
+**Scheduled delivery and batches.** `publish(..., { delayMs })` becomes the send option
+`delaySeconds`, rounded up to a whole second and at most 86400 — a larger delay is a `RangeError`,
+and the delay is never an envelope field. `subscribeBatch` consumes the platform batch: wrangler's
+`max_batch_size` (at most 100) and `max_batch_timeout` (at most 60 s) bound the wait there, and a
+delivery larger than the handler's `maxSize` is regrouped by topic and split. A topic with a batch
+subscriber delivers its publishes only to batch subscribers.
 
 Without the `rpc` arm, `request` and `respond` throw `CloudflareUnsupportedError` naming the binding
 to add — `publish` and `subscribe` are unaffected.
@@ -241,6 +344,14 @@ SessionPlugin({
   store: new KvSessionStore(env.SESSIONS as IKvNamespace, runtime),
 });
 ```
+
+**KV is outside the session plugin's revocation guarantee.** Workers KV is eventually consistent:
+Cloudflare says a change "may take up to 60 seconds or more to be visible in other global network
+locations". The session plugin's revocation markers (`revoked:<id>`, `superseded:<id>`) are KV
+writes too, so a logout or `regenerate()` may not yet be visible to a request served elsewhere, and
+a revoked session can be used there for that long. Use a Durable Object-backed store where a logout
+must hold everywhere at once. `KvCacheStore` under `cacheMiddleware` has the same delay for replayed
+entries.
 
 ## D1
 
@@ -276,7 +387,12 @@ around:
 
 Values are always bound; table and column names are validated and quoted, and any statement that
 would exceed D1's 100-bound-parameter limit is refused with an error naming the count rather than
-failing inside D1.
+failing inside D1. Entity names are matched through `D1Adapter.entityKey` — the resolved table with
+ASCII `A`–`Z` lowercased, since SQLite folds only ASCII case in table names — so field encryption,
+data-change hooks and write stamps configured for one name cover every name that reaches the same
+table. The cases: WITHOUT a `tables` mapping, `Post`, `post` and `POST` are one table; WITH
+`tables: { Post: { table: 'posts' } }`, `Post`, `posts` and `POSTS` are one table, while `post` and
+`POST` reach the separate table `post`.
 
 Migrations stay a `wrangler d1 migrations` concern — the adapter has no `migrate()`.
 
@@ -401,16 +517,56 @@ CloudflarePlugin({ env, waitUntil, durableObject: { binding: 'REALTIME', topic: 
 ```
 
 That registers `CAPABILITIES.REALTIME_BACKPLANE`, which `websocket-plugin` and `sse-plugin` resolve
-on their own — so `ws.room('lobby')` and `sse.channel('news')` start reaching clients on other
-replicas with no further wiring. Register **either** this arm or `RealtimeBackplanePlugin`, never
-both: the kernel rejects two providers of one capability token.
+on their own. Register **either** this arm or `RealtimeBackplanePlugin`, never both: the kernel
+rejects two providers of one capability token.
 
-**The guarantee is narrower than "a durable subscription", deliberately.** A Worker isolate is
-evicted at Cloudflare's discretion and its outbound WebSockets go with it, so no Worker can hold a
-subscription indefinitely. What makes that sound rather than lossy is the coupling: the members the
-subscription serves are client WebSockets held by the _same_ isolate, and an HTTP-triggered Worker
-stays alive as long as its clients stay connected — so losing the isolate loses the subscription and
-its members together. The socket opens lazily on first publish and reopens after any failure.
+**Rooms on Workers need this arm.** workerd ties every socket to the request that accepted it, and
+touching a socket from another request throws. A room therefore never writes to its members from
+whichever request broadcasts. Each WebSocket connection opens its own link to the topic's hub object
+from its own request; a broadcast goes out once, and every link delivers it to its own connection
+when that connection is a member of the room. Without the arm, `ws.room()` and `ws.peek()` throw
+`WebSocketRoomsUnavailableError` on Workers; single-socket routes keep working.
+
+- **Ordering.** A broadcast from inside a member's handler (as `setu g ws-route` writes it, with
+  `except: connection`) travels over that member's link, so one member's frames arrive in order. The
+  exceptions are a link still in its first open whose 1 MiB queue budget the next frame would pass,
+  a link waiting to reopen, which refuses every frame until it reopens, and frames a failed first
+  open hands to the hub: those frames go through the hub and can arrive out of order. A broadcast
+  from a route has no sender connection: it is POSTed to the hub, with no order relative to members'
+  frames, as with any cross-replica backplane.
+- **Cost.** The hub sends every frame of a topic to every link of that topic, so one topic per
+  application area keeps fan-out small. The hub object's soft limit is 1,000 requests per second,
+  which route broadcasts count against.
+- **`room.size` is this isolate's count** of open members, as everywhere else.
+- **While a link makes its first open** it queues up to 64 frames and 1 MiB of frame data, counted
+  in UTF-8 bytes as the hub's cap is. A broadcast that would pass the byte budget, is above the
+  hub's 32 MiB cap, or already carries a full `exceptIds` list (16 entries beside `exceptId`) that
+  does not name this connection, so the link cannot add its own, goes through the hub's HTTP publish
+  instead, where the hub refuses one above the cap with 413 and the failure is logged.
+- **A lost link** reopens for as long as its connection is open: after 0.5 s, 1 s and 2 s, then
+  doubling to a 30 s cap. While it waits to reopen it refuses every frame, so broadcasts go through
+  the hub's HTTP publish rather than waiting on a socketless link for as long as the outage lasts. A
+  first open that fails hands what it queued to the hub's HTTP publish at once, each frame excluding
+  that connection (the sender already has its copy, or it was the `except`), so a frame the link
+  accepted is not left on a link that may not reopen, or dropped by a close; those frames can arrive
+  out of order. Once the third reopen has failed, each connection's link logs
+  `cloudflare: backplane link still reopening` once, with `{ topic, connection, dropped }` and no
+  frame content (`dropped` counts frames still queued after a socket was lost mid-send); when a
+  reopen then succeeds it logs `cloudflare: backplane link restored` at `info`. The connection stays
+  open meanwhile, and frames other replicas publish during the outage are not delivered to it.
+
+**SSE channels** use one isolate-level socket to the hub, for receiving only. A channel publish is
+POSTed to the hub, so publishes from concurrent requests never touch a socket another request owns.
+The hub sends the frame back to the publisher's socket too, and the replica drops it by its own
+`origin`. Three limits remain:
+
+- A replica hears frames only once its socket has joined the hub. The socket opens on the first SSE
+  stream or publish, so frames published before then do not reach it.
+- The socket belongs to the request that opened it. On local workerd it keeps receiving after that
+  request has answered. That is unverified on the platform.
+- Other replicas may receive one replica's frames out of order. Each publish is its own call to the
+  hub, and the platform orders calls only within one stub. A stub, like a socket, cannot be kept
+  across requests: reusing one lost frames on local workerd.
 
 Two applications sharing one namespace must set different `topic` values, or each receives the
 other's frames.
@@ -424,25 +580,39 @@ of default logging. Hook and logger failures are swallowed.
 
 ### Distributed lock
 
-`DurableObjectLock` implements scheduler-plugin's `IDistributedLock` seam, so the lock can be handed
-to `SchedulerPlugin` on a **Node/Deno replica set** — the composition it exists for. Do not register
-`SchedulerPlugin` on Workers: `register()` refuses there with a `SchedulerUnavailableError`, naming
-`WorkersCron` and `[triggers] crons` as the replacement, because timers cannot fire on an isolate
-that is evicted between invocations. Workers use `WorkersCron`, above.
+A Durable Object binding exists only inside a Worker, so the lock is taken from Worker code: a
+route, a queue or cron handler, or another Durable Object. A Node or Deno process cannot hold the
+binding; a replica set outside Workers uses the scheduler's Redis lock. `SchedulerPlugin` itself
+refuses to register on Workers (`SchedulerUnavailableError`, naming `WorkersCron`), so this lock is
+not handed to it there.
 
 ```typescript
-// On a Node/Deno replica set — where SchedulerPlugin runs.
-import { DurableObjectLock } from '@setu-ts/cloudflare-plugin';
-import { SchedulerPlugin } from '@setu-ts/scheduler-plugin';
+import { CAPABILITIES, type IRuntimeServices } from '@setu-ts/common';
+import { DurableObjectLock, type ICloudflareBindings } from '@setu-ts/cloudflare-plugin';
 
-const lock = new DurableObjectLock(env.LOCKS as IDurableObjectNamespace, {
-  runtime,
-  keyPrefix: 'reports:',
+app.router.post('/reports/run', {
+  handler: async (ctx) => {
+    const bindings = ctx.services.get<ICloudflareBindings>(CAPABILITIES.CLOUDFLARE);
+    const lock = new DurableObjectLock(bindings.durableObject('LOCKS'), {
+      runtime: ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME),
+      keyPrefix: 'reports:',
+      binding: 'LOCKS',
+    });
+    const token = await lock.acquire('nightly', 60_000);
+    if (token === null) return ctx.response.status(409).text('already running');
+    try {
+      // ... the work only one caller may do at a time ...
+      return ctx.response.status(204).send();
+    } finally {
+      await lock.release('nightly', token);
+    }
+  },
 });
-
-// An injected lock wins outright — `enabled: true` is not needed.
-app.register(SchedulerPlugin({ distributedLock: { lock } }));
 ```
+
+The TTL is a whole number of milliseconds from 1 to 2,147,483,647 (about 24.8 days). Anything else
+(`Infinity`, `NaN`, zero, a negative or fractional value) throws a `RangeError` before any I/O, and
+the object answers 400 for it too.
 
 One Durable Object per lock key. Correctness comes from the platform rather than an algorithm: a
 Durable Object processes one event at a time and holds back delivery while a storage operation runs,
@@ -454,11 +624,52 @@ A non-2xx from the object **throws** rather than reporting "not acquired" — a 
 points at the wrong class, and folding that into contention would silently disable every scheduled
 job.
 
+## Calling another Worker
+
+A service binding is a direct call to another Worker in the same account, with no public URL:
+
+```toml
+[[services]]
+binding = "BILLING"
+service = "billing-worker"
+
+# A Durable Object class another Worker owns is bound with script_name.
+[[durable_objects.bindings]]
+name = "REALTIME"
+class_name = "RealtimeBackplaneObject"
+script_name = "chat-worker"
+```
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { ICloudflareBindings } from '@setu-ts/cloudflare-plugin';
+
+app.router.get('/invoices/:id', {
+  handler: async (ctx) => {
+    const bindings = ctx.services.get<ICloudflareBindings>(CAPABILITIES.CLOUDFLARE);
+    const response = await bindings.service('BILLING').fetch(
+      new Request(`https://billing/invoices/${ctx.params['id'] ?? ''}`),
+    );
+    return ctx.response.status(response.status).json(await response.json());
+  },
+});
+```
+
+- **Deploy the bound Worker first.** A deploy whose `[[services]]` or `script_name` names a Worker
+  that does not exist yet fails.
+- **Nothing crosses the call by itself.** Headers such as `traceparent` or `Authorization` reach the
+  other Worker only when you send them; `@setu-ts/sdk` with its trace interceptor does that for you.
+- **Local tests** list the other Worker in the generated harness, `createTestHarness({ workers })`.
+- `bindings.service('NAME')` throws `CloudflareBindingMissingError` naming the binding when it is
+  absent or is not a service binding.
+
 ## Behaviour worth knowing before you deploy
 
-- **KV rejects a TTL under 60 seconds.** `ICacheStore.set` accepts any TTL, so the value carries its
-  own deadline: a 5-second entry reads as a miss on time even though the key survives up to a minute
-  longer. Short TTLs are correct; they are just not free of storage.
+- **KV rejects a TTL under 60 seconds.** The store follows the `ICacheStore.set` rule exactly — a
+  non-finite TTL is a `RangeError` before any KV call, and a TTL of zero or less deletes the key and
+  writes nothing — so the value carries its own deadline: a 5-second entry reads as a miss on time
+  even though the key survives up to a minute longer. Short TTLs are correct; they are just not free
+  of storage.
 - **KV writes are eventually consistent.** This suits read-heavy caching, not coordination. Reach
   for a Durable Object when you need a consistent read after write.
 - **A read never deletes a key the store does not own**, and a deliberately cached `null` survives a
@@ -467,16 +678,18 @@ job.
 - **`clear()` needs a prefix and costs one delete per key.** The binding has no bulk delete, so the
   sweep pages `list` (1000 keys at a time) and deletes each one. Without a prefix it would delete
   keys the store does not own, so it throws instead.
-- **R2 cannot presign.** `getSignedUrl` rejects. Serve the object through a route (`getStream` gives
-  you a zero-copy download) or put a custom domain in front of the bucket.
+- **R2 cannot presign.** `getSignedUrl` and `getSignedUploadUrl` reject. Serve the object through a
+  route (`getStream` gives you a zero-copy download) or put a custom domain in front of the bucket.
+  `putStream` works — through the binding's stream `put` — but the binding rejects a stream of
+  unknown length before any I/O, which the adapter reports as the named refusal.
 - **Binding methods only work inside a request.** Cloudflare prohibits I/O in global scope. The
   plugin holds bindings at `register()` and never reads through them there, and the plugin's own
   health indicator performs no binding I/O. `VectorizeVectorStore.isHealthy()` does: it calls the
   index's `describe()` for `VectorStorePlugin`'s `vector-store` readiness indicator.
-- **An unroutable queue message is retried, never acked.** A body that is not one of this package's
-  job envelopes, or a job name with no registered processor, goes back for redelivery and is
-  reported through the logger. Acking would discard it permanently and silently. Your queue's
-  `max_retries` and dead-letter settings in `wrangler.toml` then decide what happens.
+- **An unroutable queue message is retried, never acked while it has attempts left.** A body that is
+  not one of this package's job envelopes, or a job name with no registered processor, goes back for
+  redelivery and is reported through the logger. On its last attempt it is forwarded to the
+  `deadLetterQueue` (or discarded with a warning when that is `false`).
 - **`queue.addRecurring` throws.** Cloudflare Queues has no recurring message. Declare the schedule
   in `[triggers] crons` and let a `WorkersCron` handler enqueue the work.
 - **There is no `IScheduler` on Workers, deliberately.** `every` and `delay` arm timers, and the
@@ -496,6 +709,10 @@ job.
 - **A failed cache write never fails your response.** `Cache.put` rejects for an oversized body or a
   quota error; the response is already built by then, so the failure is reported and the request
   succeeds uncached.
+- **One `waitUntil` covers the kernel and this plugin.** Pass `waitUntil` from `cloudflare:workers`
+  to `RuntimePlugin`: it keeps the kernel's `ctx.defer` cleanups alive after a client leaves, and
+  `CloudflarePlugin` uses it for its own background work when its `waitUntil` option is omitted. An
+  explicit `CloudflarePlugin({ waitUntil })` still works and wins.
 - **The write lands with or without a `waitUntil` host.** When the plugin received no host the
   middleware awaits `Cache.put` itself before the response returns — the write delays the response
   instead of being abandoned when the isolate is released (V9-23). Passing `waitUntil` moves the
@@ -513,9 +730,27 @@ job.
   un-normalized URL text, an unencodable id, or a reserved parameter on a request that lacks the
   value — is served uncached. A custom `key` must include both itself.
 - **The edge cache refuses some responses, and the middleware skips them rather than failing.**
-  Non-GET, 206, `Vary: *`, and an uncleared `Set-Cookie` all make `caches.default.put` throw; those
-  are checked first. `Cache-Control: private=Set-Cookie` is the platform's opt-in. Streaming
-  responses are never cached.
+  Non-GET, 206, `Vary: *`, and `Set-Cookie` all make `caches.default.put` throw; those are checked
+  first. Streaming responses are never cached.
+- **The edge cache stores nothing per visitor** — the same rule as `cache-plugin`'s
+  `cacheMiddleware`. `Cache-Control: private` (with or without a field list) or `no-store` is never
+  stored. A request carrying `Authorization` or a cookie (any cookie by default; the
+  `credentialCookies` option names the ones that count) is served only a stored response that says
+  `public` and whose `Vary` names neither `Cookie` nor `Authorization`, and its own response is
+  stored only on the same terms. A request carrying any cookie at all is never served an entry that
+  varies on `Cookie`. A response the session plugin marked as one visitor's is never stored, and one
+  it marked as cookie-dependent is stored only from a request carrying neither a cookie nor
+  `Authorization`, with `Cookie` added to the stored `Vary`. Because the key is the URL, `Vary`
+  cannot keep entries apart here, so the rule is checked when an entry is read as well as when it is
+  written. `ttlSeconds` adds `max-age` only, never `public`. Cloudflare's Cache API page suggests
+  `Cache-Control: private=Set-Cookie` to cache a response that sets a cookie; here that response is
+  not stored (any `private` refuses it), and the middleware warns once naming the header. Drop
+  `Set-Cookie` from cacheable responses instead.
+- **Evicting after a write.** `purgeCacheApi({ url, tenant?, locales? })` deletes the entries the
+  default key stored for a URL (each listed locale; the no-locale entry when none is listed) and
+  returns how many it deleted. `cacheApiKey` gives the same key text. Eviction is local to the data
+  center the Worker runs in, as `cache.delete` is; other locations keep their copy until it expires.
+  With a custom `key`, delete with your own key.
 - **A cache HIT is replayed as a stream**, so `app.inject()` cannot read its body — drive cached
   routes in tests with `app.fetch` and a web `Request`, which is what a Worker invokes anyway.
 - **Not verified against a live Worker.** Every binding is exercised against a fake built from the
@@ -532,6 +767,12 @@ job.
 - [PUBLIC_API.md](https://github.com/setu-ts/setu-ts/blob/main/PUBLIC_API.md#api-reference-setu-tscloudflare-plugin)
 - [ARCHITECTURE.md](https://github.com/setu-ts/setu-ts/blob/main/ARCHITECTURE.md)
 
+## Workers message trace context
+
+Workers broker envelopes can carry W3C baggage alongside the trace parent. Set the telemetry baggage
+allowlist on the producing and consuming applications. The consumer applies its own allowlist before
+restoring delivered entries to the active context.
+
 ## License
 
 MIT
@@ -542,6 +783,7 @@ MIT
 | ----------------------------------------- | --------- |
 | `assessCacheability`                      | function  |
 | `asUpgradeResponse`                       | function  |
+| `cacheApiKey`                             | function  |
 | `cacheApiMiddleware`                      | function  |
 | `CloudflarePlugin`                        | function  |
 | `createDefaultDurableObjectWebSocketHost` | function  |
@@ -553,8 +795,9 @@ MIT
 | `isKvNamespace`                           | function  |
 | `isQueueProducer`                         | function  |
 | `isR2Bucket`                              | function  |
+| `isServiceBinding`                        | function  |
+| `purgeCacheApi`                           | function  |
 | `CloudflareBindingMissingError`           | class     |
-| `CloudflareObjectNotFoundError`           | class     |
 | `CloudflareRemoteHandlerError`            | class     |
 | `CloudflareRequestTimeoutError`           | class     |
 | `CloudflareUnsupportedError`              | class     |
@@ -575,6 +818,7 @@ MIT
 | `WorkersQueue`                            | class     |
 | `BrokerRuntime`                           | interface |
 | `CacheabilityInput`                       | interface |
+| `CacheApiKeyInput`                        | interface |
 | `CacheApiMiddlewareOptions`               | interface |
 | `CacheClock`                              | interface |
 | `CloudflarePluginOptions`                 | interface |
@@ -618,6 +862,7 @@ MIT
 | `KvPutOptions`                            | interface |
 | `KvSessionStoreOptions`                   | interface |
 | `MessagingHandlerOptions`                 | interface |
+| `PurgeCacheApiTarget`                     | interface |
 | `QueueHandlerOptions`                     | interface |
 | `QueueSendOptions`                        | interface |
 | `R2PutOptions`                            | interface |
@@ -641,6 +886,7 @@ MIT
 | `LoggerSource`                            | type      |
 | `MessagingHandler`                        | type      |
 | `QueueHandler`                            | type      |
+| `RetryDelaySeconds`                       | type      |
 | `ScheduledHandler`                        | type      |
 | `WaitUntilHost`                           | type      |
 
@@ -697,5 +943,6 @@ create and bill an object.
 D1 `create`, `update` and `updateWhere` refuse invalid payload identifiers or unknown payload
 columns with `UnknownPayloadFieldError` from `@setu-ts/common` (400). The SQLite unknown-column
 mapping applies only when the reported column belongs to the payload; precondition-column errors
-keep their existing behavior. A STRICT-table type refusal becomes `InvalidFieldValueError` (400).
-Both HTTP details are fixed and contain no field names or supplied values.
+keep their existing behavior. On an ordinary table SQLite's type affinity stores a wrong-typed value
+as written; a `STRICT` table is what turns a type refusal into `InvalidFieldValueError` (400). Both
+HTTP details are fixed and contain no field names or supplied values.

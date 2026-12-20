@@ -32,6 +32,17 @@ const fs: IFileSystem = runtime.fs!;
 /** Whether a real broker backs the boot half: CI sets this at job level. */
 const REDIS_AVAILABLE = process.env['REDIS_URL'] !== undefined;
 
+/**
+ * Whether a Service Bus emulator pair backs the Service Bus half: the DATA
+ * connection for the traffic and the ADMINISTRATION connection (5300) through
+ * which the broker creates its reply inboxes. CI has neither, so the half
+ * skips there; locally the running emulator's ports are pointed at by the two
+ * variables.
+ */
+const SERVICE_BUS_AVAILABLE =
+  process.env['SERVICE_BUS_CONNECTION_STRING'] !== undefined &&
+  process.env['SERVICE_BUS_ADMIN_CONNECTION_STRING'] !== undefined;
+
 let root = '';
 
 beforeEach(async () => {
@@ -174,6 +185,32 @@ describe('a --broker redis --queue redis scaffold', () => {
     expect(checked.code, checked.stderr).toBe(0);
   });
 
+  // One environment read on every runtime: the config `setu add` writes reads
+  // `process.env`, and a Deno project must type-check that read itself. Deno
+  // 2.8+ ships the Node types, so the same bytes serve every runtime — a real
+  // `deno check` over the written config is the proof.
+  it('type-checks a config whose redis cache arm reads process.env', async () => {
+    expect(
+      await run([
+        'new',
+        '--runtime',
+        'deno',
+        'svc',
+        '--template',
+        'microservice',
+        '--broker',
+        'redis',
+      ]),
+    ).toBe(0);
+    const project = `${root}/svc`;
+    expect(await run(['add', 'cache', '--store', 'redis', '--dir', project])).toBe(0);
+    const config = await nodeFs.readFile(`${project}/setu.config.ts`, 'utf8');
+    expect(config).toContain('process.env.REDIS_URL');
+    await useWorkspacePackages(project);
+    const checked = await denoCheck(project, [`${project}/setu.config.ts`]);
+    expect(checked.code, checked.stderr).toBe(0);
+  });
+
   // KAFKA specifically, because it is the ONE arm that nests the connection
   // inside a bracket (`brokers: [...]`), where `deno fmt` lays out a multi-line
   // connection differently from a plain option value. A wrong continuation
@@ -251,3 +288,324 @@ describe('a --broker redis --queue redis scaffold', () => {
     },
   );
 });
+
+describe('a --broker service-bus scaffold against the emulator', () => {
+  // §3.16, the guarded half: the scaffolded project's OWN rendered options —
+  // the conditional `adminConnectionString` spread included — must complete
+  // request() against the real emulator, and /health must read the broker
+  // reachable. The scaffold reads its variables from the process environment
+  // (`--env-file` never overrides what the process already carries), so
+  // pointing the two variables at the running emulator is the whole setup.
+  it(
+    'completes three request() round trips and reports the broker reachable',
+    { skip: !SERVICE_BUS_AVAILABLE, timeout: 600_000 },
+    async () => {
+      expect(
+        await run([
+          'new',
+          '--runtime',
+          'deno',
+          'svc',
+          '--template',
+          'microservice',
+          '--broker',
+          'service-bus',
+        ]),
+      ).toBe(0);
+      const project = `${root}/svc`;
+      await useWorkspacePackages(project);
+      const installed = await denoRun(project, ['install', '--node-modules-dir=none']);
+      expect(installed.code, installed.output).toBe(0);
+      const checked = await denoCheck(project, await collectSources(project));
+      expect(checked.code, checked.stderr).toBe(0);
+
+      // The probe drives the scaffold's OWN createApp() — the rendered options
+      // with the conditional spread — and declares its request channel through
+      // the administration endpoint, the same way the config declares the
+      // reply topic: the emulator creates no entities at run time.
+      const probe = `import { ServiceBusAdministrationClient } from '@azure/service-bus';
+import { createApp } from './setu.config.ts';
+import { CAPABILITIES, type IMessageBroker } from '@setu-ts/common';
+
+const adminConnectionString = Deno.env.get('SERVICE_BUS_ADMIN_CONNECTION_STRING');
+if (adminConnectionString === null) throw new Error('missing administration connection');
+const admin = new ServiceBusAdministrationClient(adminConnectionString);
+const topic = 'm143d-' + crypto.randomUUID();
+const channel = 'rr.req.' + topic;
+let createdChannel = false;
+try {
+  await admin.createTopic(channel);
+  // Recorded as soon as the topic exists: a failed subscription still deletes it.
+  createdChannel = true;
+  await admin.createSubscription(channel, 'messaging-consumers');
+  const app = await createApp();
+  // The app is stopped however the start, the responder or its teardown fails;
+  // the subscription is released first, inside.
+  try {
+    await app.start();
+    const broker = app.services.get<IMessageBroker>(CAPABILITIES.MESSAGING);
+    const subscription = await broker.respond<{ id: number }, { id: number }>(
+      topic,
+      (message) => ({ id: message.id }),
+    );
+    try {
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const reply = await broker.request<{ id: number }, { id: number }>(
+          topic,
+          { id: attempt },
+          { timeoutMs: 15000 },
+        );
+        if (reply.id !== attempt) throw new Error('request ' + attempt + ' answered with ' + reply.id);
+      }
+      console.log('M143D_REQUEST_TRIPS=3');
+    } finally {
+      await subscription.unsubscribe();
+    }
+  } finally {
+    await app.stop();
+  }
+} finally {
+  if (createdChannel) await admin.deleteTopic(channel);
+}
+`;
+      await nodeFs.writeFile(`${project}/m143d-probe.ts`, probe);
+      // --allow-sys: the Azure SDK's tracing policy calls os.release() while building its
+      // user-agent, which Deno gates behind the sys permission.
+      const probed = await denoRun(project, [
+        'run',
+        '--allow-read',
+        '--allow-env',
+        '--allow-net',
+        '--allow-sys',
+        'm143d-probe.ts',
+      ]);
+      expect(probed.code, probed.output).toBe(0);
+      expect(probed.output).toContain('M143D_REQUEST_TRIPS=3');
+
+      const outcome = await bootWithGeneratedPermissions(project, ['/health']);
+      expect(outcome.statuses['/health'], outcome.output).toBe(200);
+      // `status: 'up'` is the scaffold's /health view: HealthPlugin is registered without
+      // `details: true`, so the body carries only per-check statuses (the committed M117
+      // convention in this file). For the service-bus broker, `up` requires `isReady()` AND a
+      // reachability probe that did not resolve `false` (messaging-plugin health indicator) —
+      // and the three round trips above already proved the data plane answers.
+      expect(JSON.parse(outcome.bodies['/health']!)).toMatchObject({
+        checks: { messaging: { status: 'up' } },
+      });
+    },
+  );
+});
+
+describe('a Deno project keeps its own format after the adds that rewrite it', () => {
+  // The member's config imports its transport module; the symbol `setu add`
+  // adds joins in the order `deno fmt` sorts named imports, and the whole
+  // workspace still passes its own format check.
+  it('passes deno fmt --check after add messaging extends a transport import', async () => {
+    expect(await run(['new', 'ws', '--workspace', '--runtime', 'deno', '--broker', 'redis'])).toBe(
+      0,
+    );
+    expect(await run(['g', 'app', 'svc', '--template', 'rest', '--dir', `${root}/ws`])).toBe(0);
+    const member = `${root}/ws/apps/svc`;
+    const errors: string[] = [];
+    // A member follows the workspace broker: the add names no --broker.
+    const added = await runCli(['add', 'messaging', '--dir', member], {
+      fs,
+      cwd: root,
+      now: () => runtime.now(),
+      log: () => {},
+      error: (line) => errors.push(line),
+    });
+    expect(added, errors.join('\n')).toBe(0);
+    const config = await nodeFs.readFile(`${member}/setu.config.ts`, 'utf8');
+    expect(config).toContain(
+      "import { messagingOptions, runtimeOptions, transportPlugins } from './src/transport/index.ts';",
+    );
+    const formatted = await denoRun(`${root}/ws`, ['fmt', '--check']);
+    expect(formatted.code, formatted.output).toBe(0);
+  });
+
+  for (const adapter of ['qdrant', 'pgvector'] as const) {
+    // The adapter module's factory call is laid out the way `deno fmt` would,
+    // because a Deno project is never formatted by the CLI — and the module
+    // reads its connection with the one environment read every runtime uses.
+    it(`passes deno fmt --check after add vector-store --adapter ${adapter}`, async () => {
+      expect(await run(['new', '--runtime', 'deno', 'vs', '--template', 'microservice'])).toBe(0);
+      const project = `${root}/vs`;
+      expect(await run(['add', 'vector-store', '--adapter', adapter, '--dir', project])).toBe(0);
+      const module = await nodeFs.readFile(`${project}/src/vector-store.ts`, 'utf8');
+      expect(module).toContain(
+        adapter === 'qdrant' ? 'process.env.QDRANT_URL' : 'process.env.PGVECTOR_URL',
+      );
+      const formatted = await denoRun(project, ['fmt', '--check']);
+      expect(formatted.code, formatted.output).toBe(0);
+    });
+  }
+
+  // The devtool splice wraps a queue call's options in a spread, and the
+  // spread's object does not fit on one line: it breaks one property per line
+  // the way `deno fmt` breaks it, so the spliced project passes its own
+  // format check. (On Node the same splice is Prettier-stable — the command
+  // runs no Prettier, and the layout it writes is the one Prettier keeps.)
+  it('passes deno fmt --check after devtool enable splices a queue call', async () => {
+    expect(await run(['new', '--runtime', 'deno', 'svc', '--template', 'microservice'])).toBe(0);
+    const project = `${root}/svc`;
+    expect(await run(['add', 'queue', '--queue', 'redis', '--dir', project])).toBe(0);
+    expect(await run(['devtool', 'enable', '--dir', project])).toBe(0);
+    const config = await nodeFs.readFile(`${project}/setu.config.ts`, 'utf8');
+    expect(config).toContain(
+      'QueuePlugin({\n' +
+        '        ...{\n' +
+        '          processors: [...QUEUE_PROCESSORS],\n' +
+        "          adapter: 'redis',\n" +
+        "          url: process.env.REDIS_URL || 'redis://127.0.0.1:6379',\n" +
+        '        },\n' +
+        '        ...sources.queue,\n' +
+        '      }),',
+    );
+    const formatted = await denoRun(project, ['fmt', '--check']);
+    expect(formatted.code, formatted.output).toBe(0);
+  });
+
+  // A second add extends the member's transport-module import past the
+  // generated width; the import is written one name per line with a trailing
+  // comma, the way `deno fmt` writes it, and the workspace still passes its
+  // own format check.
+  it('passes deno fmt --check after add queue extends the transport import past one line', async () => {
+    expect(await run(['new', 'ws', '--workspace', '--runtime', 'deno', '--broker', 'redis'])).toBe(
+      0,
+    );
+    expect(await run(['g', 'app', 'svc', '--template', 'rest', '--dir', `${root}/ws`])).toBe(0);
+    const member = `${root}/ws/apps/svc`;
+    const errors: string[] = [];
+    // A member follows the workspace broker: the adds name no --broker.
+    for (const plugin of ['messaging', 'queue']) {
+      expect(
+        await runCli(['add', plugin, '--dir', member], {
+          fs,
+          cwd: root,
+          now: () => runtime.now(),
+          log: () => {},
+          error: (line) => errors.push(line),
+        }),
+        errors.join('\n'),
+      ).toBe(0);
+    }
+    const config = await nodeFs.readFile(`${member}/setu.config.ts`, 'utf8');
+    expect(config).toContain(
+      'import {\n' +
+        '  messagingOptions,\n' +
+        '  queueOptions,\n' +
+        '  runtimeOptions,\n' +
+        '  transportPlugins,\n' +
+        "} from './src/transport/index.ts';",
+    );
+    const formatted = await denoRun(`${root}/ws`, ['fmt', '--check']);
+    expect(formatted.code, formatted.output).toBe(0);
+  });
+
+  // `setu add idempotency` beside agent-runs merges the transactional store
+  // import into the config's database-plugin import, and the merge re-renders
+  // the clause in `deno fmt`'s order, so a Deno project whose config already
+  // imports DatabasePlugin keeps passing its own format check. agent-runs is
+  // not addable, so the dependency joins the manifest directly — where the
+  // command reads it, the way the unit tests set it up.
+  it('passes deno fmt --check after add idempotency merges the store import beside agent-runs', async () => {
+    expect(await run(['new', '--runtime', 'deno', 'svc', '--template', 'microservice'])).toBe(0);
+    const project = `${root}/svc`;
+    expect(await run(['add', 'database', '--dir', project])).toBe(0);
+    const manifestPath = `${project}/deno.json`;
+    const manifest = JSON.parse(await nodeFs.readFile(manifestPath, 'utf8')) as {
+      imports: Record<string, string>;
+    };
+    manifest.imports['@setu-ts/agent-runs-plugin'] = manifest.imports[
+      '@setu-ts/database-plugin'
+    ]!.replace('database-plugin', 'agent-runs-plugin');
+    await nodeFs.writeFile(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    expect(await run(['add', 'idempotency', '--dir', project])).toBe(0);
+    const formatted = await denoRun(project, ['fmt', '--check']);
+    expect(formatted.code, formatted.output).toBe(0);
+    const config = await nodeFs.readFile(`${project}/setu.config.ts`, 'utf8');
+    expect(config).toContain(
+      "import { createDatabaseIdempotencyStore, DatabasePlugin } from '@setu-ts/database-plugin';",
+    );
+  });
+});
+
+describe('the generated files are byte-identical across the workspace runtimes', () => {
+  // One environment read on one line, on every runtime: the config `setu new`
+  // writes for the redis broker is the same bytes on Deno and on Node — the
+  // Node one after the npm target's Prettier pass — and the Deno one passes
+  // its own format check.
+  it('renders the redis broker config byte-identically on deno and node', async () => {
+    expect(
+      await run([
+        'new',
+        '--runtime',
+        'deno',
+        'd-svc',
+        '--template',
+        'microservice',
+        '--broker',
+        'redis',
+      ]),
+    ).toBe(0);
+    expect(
+      await run([
+        'new',
+        '--runtime',
+        'node',
+        'n-svc',
+        '--template',
+        'microservice',
+        '--broker',
+        'redis',
+      ]),
+    ).toBe(0);
+    const denoConfig = await nodeFs.readFile(`${root}/d-svc/setu.config.ts`, 'utf8');
+    const nodeConfig = await nodeFs.readFile(`${root}/n-svc/setu.config.ts`, 'utf8');
+    expect(denoConfig).toBe(nodeConfig);
+    expect(denoConfig).toContain("url: process.env.REDIS_URL || 'redis://127.0.0.1:6379',");
+    const formatted = await denoRun(`${root}/d-svc`, ['fmt', '--check']);
+    expect(formatted.code, formatted.output).toBe(0);
+  });
+
+  // The same for the modules a workspace member carries: the transport module
+  // and the discovery module are byte-identical across the runtimes, the
+  // Node ones after the npm target's Prettier pass.
+  it('renders the workspace transport and discovery modules byte-identically on deno and node', async () => {
+    expect(await run(['new', 'wd', '--workspace', '--runtime', 'deno', '--broker', 'redis'])).toBe(
+      0,
+    );
+    expect(await run(['new', 'wn', '--workspace', '--runtime', 'node', '--broker', 'redis'])).toBe(
+      0,
+    );
+    expect(
+      await run(['g', 'app', 'svc', '--template', 'microservice', '--dir', `${root}/wd`]),
+    ).toBe(0);
+    expect(
+      await run(['g', 'app', 'svc', '--template', 'microservice', '--dir', `${root}/wn`]),
+    ).toBe(0);
+    for (const file of ['src/transport/index.ts', 'src/discovery/services.ts']) {
+      const denoModule = await nodeFs.readFile(`${root}/wd/apps/svc/${file}`, 'utf8');
+      const nodeModule = await nodeFs.readFile(`${root}/wn/apps/svc/${file}`, 'utf8');
+      expect(denoModule, file).toBe(nodeModule);
+    }
+  });
+});
+
+it(
+  'keeps a deno project deno-fmt-clean when the mail provider upgrades the bare call',
+  { timeout: 300_000 },
+  async () => {
+    expect(await run(['new', '--runtime', 'deno', 'svc', '--template', 'rest'])).toBe(0);
+    const project = `${root}/svc`;
+    // `add mail` writes the bare log call; the provider upgrade rewrites it, and
+    // the SMTP options are far wider than the line the project formats at. The
+    // rewritten call breaks the way `deno fmt` breaks it, so the project still
+    // passes its own formatter check instead of failing on the first `setu add`.
+    expect(await run(['add', 'mail', '--dir', project])).toBe(0);
+    expect(await run(['add', 'mail', '--provider', 'smtp', '--dir', project])).toBe(0);
+    const formatted = await denoRun(project, ['fmt', '--check']);
+    expect(formatted.code, formatted.output).toBe(0);
+  },
+);

@@ -7,9 +7,12 @@
  * the same list. A family cannot therefore acquire a barrel no config imports, or an
  * import no barrel exports.
  *
- * Two schematics are deliberately ABSENT, and their absence is the milestone's
+ * Three schematics are deliberately ABSENT, and their absence is the milestone's
  * finding rather than an omission:
  *
+ * - **`policy`** — a per-route or per-page middleware (`pagePolicies`, a route's
+ *   `middleware` list). Like a guard, it has no global position: a barrel would
+ *   add it to every request, which is what `setu generate middleware` is for.
  * - **`guard`** — a guard's positions are per route (`RouteDefinition.middleware`,
  *   `@UseGuards`), and `auth-plugin` publishes no guard list. The only barrel-shaped
  *   alternative is the global pipeline, and the emitted guard answers `401` when

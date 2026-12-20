@@ -144,13 +144,34 @@ export interface IRouterApi {
    */
   options(path: string, route: RouteHandler | RouteDefinition): void;
   /**
-   * Creates a route group: routes registered inside the callback share the
-   * prefix and any group middleware.
+   * Registers routes under the given path prefix.
    *
-   * @param prefix - Path prefix for every route in the group
-   * @param configure - Receives a router scoped to the prefix
+   * @param prefix - Route path prefix
+   * @param configure - Callback that registers routes on the group router
+   * @throws {TypeError} When called with a third argument; set `middleware`
+   * on each route to share it.
    */
   group(prefix: string, configure: (router: IRouterApi) => void): void;
+  /**
+   * Builds the path for a named route, percent-encoding every parameter value.
+   *
+   * The route must have been registered with a `name`; a missing name or an
+   * absent required parameter, extra parameter, empty value or dot segment throws a `TypeError`.
+   * The path must select the named route under its method and effective version.
+   * Header and media-type strategies use the configured default for a neutral route.
+   *
+   * @param name - The route's registered name
+   * @param params - Parameter values, including `'*'` for a wildcard route
+   * @param query - Optional query-string entries, encoded and appended
+   * @returns The origin-relative path
+   * @throws {TypeError} When the name is unknown or a required parameter is missing, an extra parameter is present, a value is empty or a dot segment, or the generated path does not select the named route
+   * @since 0.14.0
+   */
+  urlFor(
+    name: string,
+    params?: Readonly<Record<string, string>>,
+    query?: Readonly<Record<string, string>>,
+  ): string;
   /**
    * Returns all registered routes for introspection.
    *
@@ -160,6 +181,64 @@ export interface IRouterApi {
    * @since 0.1.0
    */
   listRoutes(): readonly RouteInfo[];
+  /**
+   * Returns the HTTP method the named route is registered with.
+   *
+   * @param name - The route's registered name
+   * @returns The route's HTTP method
+   * @throws {TypeError} When no route is registered with the name
+   * @since 0.14.0
+   */
+  methodFor(name: string): HttpMethod;
+  /**
+   * Reports whether the router puts a route's `version` in its registered
+   * path — `true` for the kernel's `'uri'` strategy, `false` for `'header'`
+   * and `'media-type'`. A register-time label naming a route (decorator
+   * refusals) reads it so the label names the served path under every
+   * strategy.
+   *
+   * @returns `true` when a declared version becomes part of the path
+   * @since 0.14.0
+   */
+  prefixesVersionsInPaths(): boolean;
+}
+
+/**
+ * URL generation over the application's registered named routes.
+ *
+ * Registered under {@linkcode CAPABILITIES.ROUTE_URLS} once the application
+ * starts, so a plugin can build a link to another plugin's route without
+ * importing it.
+ *
+ * @since 0.14.0
+ */
+export interface IRouteUrls {
+  /**
+   * Builds the path for a named route, percent-encoding every parameter value.
+   *
+   * @param name - The route's registered name
+   * @param params - Parameter values, including `'*'` for a wildcard route
+   * @param query - Optional query-string entries, encoded and appended
+   * @returns The origin-relative path
+   * @throws {TypeError} When the name is unknown or a required parameter is missing, an extra parameter is present, a value is empty or a dot segment, or the generated path does not select the named route
+   */
+  urlFor(
+    name: string,
+    params?: Readonly<Record<string, string>>,
+    query?: Readonly<Record<string, string>>,
+  ): string;
+  /**
+   * Returns the HTTP method the named route is registered with.
+   *
+   * `signRoute` reads it to bind a signed link to the route's own method
+   * rather than defaulting a POST route's link to `GET`.
+   *
+   * @param name - The route's registered name
+   * @returns The route's HTTP method
+   * @throws {TypeError} When no route is registered with the name
+   * @since 0.14.0
+   */
+  methodFor(name: string): HttpMethod;
 }
 
 /**
@@ -173,7 +252,16 @@ export interface EnvVarSpec {
   readonly required?: boolean;
   /** Expected primitive type (defaults to `'string'`). */
   readonly type?: 'string' | 'number' | 'boolean';
-  /** Default applied when the variable is absent. */
+  /**
+   * Default for an absent variable. All plugins' specs for a variable are merged
+   * first: two different defaults for one absent variable fail the start, naming
+   * both plugins. The chosen default is checked against every declaring spec's
+   * `type`, and only when environment validation finds no violation is it
+   * written as a string to `runtime.env` (once all plugins have registered,
+   * before `onInit` hooks). Code reading `runtime.env` from `onInit` on sees it;
+   * `ctx.config.get()` does not, because `ConfigPlugin` reads the environment
+   * when it registers.
+   */
   readonly default?: string | number | boolean;
 }
 
@@ -194,7 +282,9 @@ export interface IEnvironmentApi {
    * checked.
    *
    * @param spec - Variable specifications keyed by variable name
-   * @throws {Error} At startup when a required variable is missing or mistyped
+   * @throws {Error} At startup when a required variable is missing or mistyped,
+   *   when two specs give different defaults for one absent variable, or when the
+   *   runtime environment refuses a default write
    */
   validate(spec: Readonly<Record<string, EnvVarSpec>>): void;
 }
@@ -316,8 +406,12 @@ export interface ICliApi {
 }
 
 /**
- * Lifecycle hook registration surface. Hooks run in registration order
- * within each phase.
+ * Lifecycle hook registration surface. `onStopping` and `onShutdown` hooks
+ * run in reverse registration order (last registered first); every other
+ * phase runs in registration order. In the stopping, shutdown and close
+ * phases every hook runs even when an earlier one rejects; the failures are
+ * reported when `stop()` settles, one failure as itself and several as an
+ * `AggregateError`.
  *
  * @since 0.1.0
  */
@@ -366,15 +460,19 @@ export interface ILifecycleApi {
    * normally, which is what makes it the right home for "tell the outside
    * world to stop sending me traffic" work — deregistering from a service
    * registry, for instance. Deregistering in {@linkcode onShutdown} instead
-   * means the socket is already closed by the time the registry hears about
+   * means the server has already stopped accepting connections by the time the registry hears about
    * it, so callers keep being routed to a dead port for up to one health-check
    * interval on every rolling deploy.
    *
-   * Hooks run LIFO and are awaited, so a slow hook delays the whole shutdown
+   * Hooks run LIFO; a hook registered while this phase runs is not run in it.
+   * Hooks are awaited, so a slow hook delays the whole shutdown
    * and a rejecting one surfaces from `stop()` — but only after the shutdown
    * has completed, because a hook failure must not be able to prevent the
-   * application stopping. With no hooks registered this
-   * window has zero width and `stop()` behaves exactly as it did before.
+   * application stopping. A rejecting hook does not stop the later ones:
+   * every hook runs, and the failures are reported when `stop()` settles, one
+   * failure as itself and several as an `AggregateError`. With no hooks
+   * registered this window has zero width and `stop()` behaves exactly as it
+   * did before.
    *
    * @param fn - Hook body
    * @since 0.2.0
@@ -384,14 +482,23 @@ export interface ILifecycleApi {
    * Runs when shutdown begins — close connections, flush buffers here.
    *
    * By this point the application is already refusing new requests and the
-   * server socket is closed; use {@linkcode onStopping} for work that must
-   * happen while traffic is still being served.
+   * server has stopped accepting connections with its close in progress; use
+   * {@linkcode onStopping} for work that must happen while traffic is still
+   * being served. Hooks run in reverse registration order (LIFO); a hook
+   * registered while this phase runs is not run in it. A rejecting
+   * hook does not stop the later ones: every hook runs, and the failures are
+   * reported when `stop()` settles, one failure as itself and several as an
+   * `AggregateError`.
    *
    * @param fn - Hook body
    */
   onShutdown(fn: () => void | Promise<void>): void;
   /**
-   * Runs after shutdown completes.
+   * Runs after shutdown completes. Hooks run in registration order; a hook
+   * registered while this phase runs is not run in it. A rejecting hook does
+   * not stop the later ones: every hook runs, and the failures are reported
+   * when `stop()` settles, one failure as itself and several as an
+   * `AggregateError`.
    *
    * @param fn - Hook body
    */
@@ -424,6 +531,21 @@ export interface StartOptions {
   readonly port?: number;
   /** Bind address (defaults to all interfaces). */
   readonly hostname?: string;
+  /**
+   * The longest `stop()` waits for in-flight requests to finish before it
+   * closes the server, in milliseconds. A whole number from 0 to
+   * 2 147 483 647; `0` does not wait. `start()` refuses any other value with a
+   * `TypeError` before a plugin registers. Defaults to 10 000.
+   *
+   * Keep it below the time your orchestrator allows between `SIGTERM` and
+   * `SIGKILL`, less any pre-stop delay and the time your shutdown hooks need.
+   * The value that fits the generated deployment manifests, and why, sits
+   * beside this default in PUBLIC_API.md ("The two drain numbers, in one
+   * place").
+   *
+   * @since 0.14.0
+   */
+  readonly drainTimeoutMs?: number;
 }
 
 /** Options for in-process dispatch through the application's request pipeline.
@@ -553,10 +675,19 @@ export interface IPluginContext {
   readonly metadata?: IMetadataStore;
   /** DI container (from the DiPlugin, when registered). */
   readonly container?: IContainer;
-  /** Options the application passed to this plugin's factory. */
-  readonly options: Readonly<Record<string, unknown>>;
   /** The owning application. */
   readonly app: IApplication;
+  /**
+   * Aborts when `stop()` is called before `start()` has finished. A plugin
+   * that waits during startup (connecting to a backend in `register()` or an
+   * `onInit` hook) can pass it to that wait so the start ends promptly.
+   *
+   * The kernel always sets it. It is optional only so a context built by a
+   * test helper need not supply one.
+   *
+   * @since 0.14.0
+   */
+  readonly signal?: AbortSignal;
 }
 
 /**

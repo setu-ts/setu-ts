@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { HealthPlugin } from '../../src/plugin/health-plugin.ts';
 import type { HealthService } from '../../src/services/health-service.ts';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { HttpMethod } from '@setu-ts/common';
 import type {
   IApplication,
   ICliApi,
@@ -52,6 +53,9 @@ describe('HealthPlugin', () => {
       head: () => {},
       options: () => {},
       group: () => {},
+      urlFor: () => '',
+      methodFor: () => 'GET' as HttpMethod,
+      prefixesVersionsInPaths: () => true,
       listRoutes: () => [],
     };
 
@@ -107,7 +111,6 @@ describe('HealthPlugin', () => {
       openapi: {} as IOpenApiApi,
       decorators: {} as IDecoratorApi,
       cli: {} as ICliApi,
-      options: {},
       app: {} as IApplication,
     };
   }
@@ -161,6 +164,9 @@ describe('HealthPlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       } as IRouterApi,
       lifecycle: {
@@ -240,6 +246,9 @@ describe('HealthPlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       } as IRouterApi,
       lifecycle: {
@@ -308,6 +317,9 @@ describe('HealthPlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       } as IRouterApi,
       lifecycle: {
@@ -376,6 +388,9 @@ describe('HealthPlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       } as IRouterApi,
       lifecycle: {
@@ -444,6 +459,9 @@ describe('HealthPlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       } as IRouterApi,
       lifecycle: {
@@ -522,6 +540,9 @@ describe('HealthPlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       } as IRouterApi,
       lifecycle: {
@@ -598,6 +619,9 @@ describe('HealthPlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       } as IRouterApi,
       lifecycle: {
@@ -641,7 +665,6 @@ describe('HealthPlugin', () => {
       openapi: {} as IOpenApiApi,
       decorators: {} as IDecoratorApi,
       cli: {} as ICliApi,
-      options: {},
       app: {} as IApplication,
     } as unknown as IPluginContext;
 
@@ -717,6 +740,9 @@ describe('HealthPlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       } as IRouterApi,
       lifecycle: fakeLifecycle,
@@ -748,7 +774,6 @@ describe('HealthPlugin', () => {
       openapi: {} as IOpenApiApi,
       decorators: {} as IDecoratorApi,
       cli: {} as ICliApi,
-      options: {},
       app: {} as IApplication,
     } as IPluginContext;
 
@@ -822,6 +847,9 @@ describe('HealthPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         } as IRouterApi,
         lifecycle: {
@@ -845,7 +873,6 @@ describe('HealthPlugin', () => {
         openapi: {} as IOpenApiApi,
         decorators: {} as IDecoratorApi,
         cli: {} as ICliApi,
-        options: {},
         app: {} as IApplication,
       } as unknown as IPluginContext;
 
@@ -928,6 +955,9 @@ describe('HealthPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         } as IRouterApi,
         lifecycle: {
@@ -951,7 +981,6 @@ describe('HealthPlugin', () => {
         openapi: {} as IOpenApiApi,
         decorators: {} as IDecoratorApi,
         cli: {} as ICliApi,
-        options: {},
         app: {} as IApplication,
       } as unknown as IPluginContext;
 
@@ -1034,6 +1063,9 @@ describe('HealthPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         } as IRouterApi,
         lifecycle: {
@@ -1057,7 +1089,6 @@ describe('HealthPlugin', () => {
         openapi: {} as IOpenApiApi,
         decorators: {} as IDecoratorApi,
         cli: {} as ICliApi,
-        options: {},
         app: {} as IApplication,
       } as unknown as IPluginContext;
 
@@ -1142,6 +1173,9 @@ describe('HealthPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         } as IRouterApi,
         lifecycle: {
@@ -1165,7 +1199,6 @@ describe('HealthPlugin', () => {
         openapi: {} as IOpenApiApi,
         decorators: {} as IDecoratorApi,
         cli: {} as ICliApi,
-        options: {},
         app: {} as IApplication,
       } as unknown as IPluginContext;
 
@@ -1255,6 +1288,9 @@ describe('HealthPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         } as IRouterApi,
         lifecycle: {
@@ -1278,7 +1314,6 @@ describe('HealthPlugin', () => {
         openapi: {} as IOpenApiApi,
         decorators: {} as IDecoratorApi,
         cli: {} as ICliApi,
-        options: {},
         app: {} as IApplication,
       } as unknown as IPluginContext;
 
@@ -1371,6 +1406,9 @@ describe('HealthPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         } as IRouterApi,
         lifecycle: {
@@ -1394,7 +1432,6 @@ describe('HealthPlugin', () => {
         openapi: {} as IOpenApiApi,
         decorators: {} as IDecoratorApi,
         cli: {} as ICliApi,
-        options: {},
         app: {} as IApplication,
       } as unknown as IPluginContext;
 
@@ -1494,6 +1531,9 @@ describe('HealthPlugin', () => {
           head: () => {},
           options: () => {},
           group: () => {},
+          urlFor: () => '',
+          methodFor: () => 'GET' as HttpMethod,
+          prefixesVersionsInPaths: () => true,
           listRoutes: () => [],
         } as IRouterApi,
         lifecycle: {
@@ -1517,7 +1557,6 @@ describe('HealthPlugin', () => {
         openapi: {} as IOpenApiApi,
         decorators: {} as IDecoratorApi,
         cli: {} as ICliApi,
-        options: {},
         app: {} as IApplication,
       } as unknown as IPluginContext;
 

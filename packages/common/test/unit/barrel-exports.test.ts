@@ -15,6 +15,34 @@ it('exports the route middleware scanner', async () => {
 });
 import * as common from '../../src/index.ts';
 
+it('exports audit scope options consumed by the shared audit writer', async () => {
+  const calls: unknown[] = [];
+  const options: common.AuditLogOptions = {
+    scope: {
+      getRepository: () => ({
+        create: (row) => {
+          calls.push(row);
+          return Promise.resolve(row);
+        },
+      }),
+    },
+  };
+  const logger: common.IAuditLogger = {
+    log: async (entry, init) => {
+      await init?.scope?.getRepository('trail').create({ action: entry.action });
+    },
+  };
+  await logger.log({ action: 'create', resource: 'record', result: 'success' }, options);
+  expect(calls).toEqual([{ action: 'create' }]);
+});
+
+it('exports the database problem identities and portable errors', () => {
+  expect(common.ERROR_TYPE_BASE).toBe('https://setu-ts.dev/errors');
+  expect(Object.keys(common.DATABASE_PROBLEM_TYPES)).toHaveLength(11);
+  expect(new common.DuplicateKeyError('duplicate')).toBeInstanceOf(Error);
+  expect(new common.InvalidFieldValueError('Account')).toBeInstanceOf(Error);
+});
+
 it('exports the request-bound token constructor', () => {
   expect(common.requestServiceToken('module.counter')).toBe('module.counter');
 });
@@ -22,6 +50,7 @@ it('exports the request-bound token constructor', () => {
 it('exports the shared OpenAPI service contract', () => {
   const service: common.IOpenApiService = {
     getSpec: () => ({ openapi: '3.1.0', paths: {} }),
+    getDocument: () => ({ openapi: '3.1.0', paths: {} }),
     addSchema: () => {},
   };
   expect(service.getSpec()).toEqual({ openapi: '3.1.0', paths: {} });
@@ -537,6 +566,7 @@ describe('@setu-ts/common barrel — duplicate key', () => {
       title: 'Conflict',
       detail:
         'A record with the same unique key already exists. The conflicting write was rejected.',
+      problem: { type: 'https://setu-ts.dev/errors/duplicate-key', title: 'Duplicate Key' },
     });
     // The served detail never quotes the driver's text, which carries the value.
     expect(common.httpStatusHintOf(error)?.detail).not.toContain('ada@example.com');
@@ -976,4 +1006,125 @@ it('exports connection fault classification', () => {
   expect(typeof common.isConnectionFaultCode).toBe('function');
   expect(common.isConnectionFaultCode('ECONNREFUSED')).toBe(true);
   expect(common).not.toHaveProperty('CONNECTION_FAULT_CODES');
+});
+
+it('exports the breaker window from the barrel and the subpath as the same functions', async () => {
+  const subpath = await import('@setu-ts/common/breaker-window');
+  expect(typeof common.createBreakerWindow).toBe('function');
+  expect(common.createBreakerWindow).toBe(subpath.createBreakerWindow);
+  expect(common.breakerPolicyRangeError).toBe(subpath.breakerPolicyRangeError);
+  const rate: common.CircuitBreakerRatePolicy = {
+    failureRateThreshold: 50,
+    minimumCalls: 2,
+    timeout: 1000,
+    resetTimeout: 500,
+  };
+  const count: common.CircuitBreakerCountPolicy = { threshold: 1, timeout: 1000, resetTimeout: 0 };
+  const window: common.IBreakerWindow = common.createBreakerWindow(rate, () => 0);
+  expect(window.failures).toBe(0);
+  expect(common.createBreakerWindow(count, () => 0).recordFailure()).toBe(true);
+});
+
+it('serves the retry-delay schedule from the subpath and keeps fullJitterDelay on the barrel', async () => {
+  const subpath = await import('@setu-ts/common/retry-delay');
+  expect(Object.keys(subpath).sort()).toEqual(['retryDelayFor']);
+  expect(typeof common.fullJitterDelay).toBe('function');
+  // The subpath is dependency-free, so it computes the schedule on its own.
+  expect(subpath.retryDelayFor({ delay: 100, backoff: 'fixed', jitter: 'none' }, 1)).toBe(100);
+});
+
+it('exports the cron presets and the cron options type consumed by IScheduler.cron', () => {
+  const options: common.CronScheduleOptions<number> = { timeZone: 'Europe/Berlin', data: 1 };
+  expect(options.timeZone).toBe('Europe/Berlin');
+  expect(common.CRON_PRESETS.EVERY_DAY_AT_3AM).toBe('0 3 * * *');
+});
+
+// ---------------------------------------------------------------------------
+// The subscription seam served under
+// `CAPABILITIES.DATA_CHANGES`
+// ---------------------------------------------------------------------------
+
+describe('@setu-ts/common barrel — data-change hooks', () => {
+  it('exposes CAPABILITIES.DATA_CHANGES in kebab-case', () => {
+    expect(common.CAPABILITIES.DATA_CHANGES).toBe('data-changes');
+  });
+
+  it('exports the data-change types (declared against the barrel)', () => {
+    // Type-only exports are asserted at COMPILE time (the M56 class): dropping
+    // any re-export stops this file compiling.
+    const scope: common.IOutboxWriteScope = {
+      getRepository: () => ({ create: (): Promise<unknown> => Promise.resolve({}) }),
+    };
+    const event: common.DataChangeEvent = {
+      entity: 'User',
+      operation: 'create',
+      id: 'u1',
+      after: { id: 'u1' },
+      scope,
+    };
+    const subscription: common.DataChangeSubscription = { entities: ['User'], before: true };
+    const source: common.IDataChangeSource = {
+      subscribe: () => () => {},
+    };
+    expect(event.entity).toBe('User');
+    expect(subscription.before).toBe(true);
+    expect(typeof source.subscribe).toBe('function');
+  });
+
+  it('exposes CAPABILITIES.TRANSACTION_SCOPE in kebab-case', () => {
+    expect(common.CAPABILITIES.TRANSACTION_SCOPE).toBe('transaction-scope');
+  });
+
+  it('exports the transaction-scope type (declared against the barrel)', () => {
+    // Type-only exports are asserted at COMPILE time (the M56 class): dropping
+    // the re-export stops this file compiling.
+    const scope: common.ITransactionScope = {
+      onSettled: (callback: (committed: boolean) => void): boolean => {
+        callback(true);
+        return true;
+      },
+      isOpen: (): boolean => true,
+    };
+    let seen: boolean | undefined;
+    expect(
+      scope.onSettled((committed): void => {
+        seen = committed;
+      }),
+    ).toBe(true);
+    expect(seen).toBe(true);
+    // IsOpen reports the open state without registering.
+    expect(scope.isOpen()).toBe(true);
+    // The `false` arm: nothing open, nothing registered.
+    const quiet: common.ITransactionScope = {
+      onSettled: (): boolean => false,
+      isOpen: (): boolean => false,
+    };
+    expect(quiet.onSettled((): void => {})).toBe(false);
+    expect(quiet.isOpen()).toBe(false);
+  });
+});
+
+it('exports exactly the realtime event symbols the protocol shares', async () => {
+  // Imported from the barrel, not by relative path: this is the public surface
+  // assertion. The envelope types travel as types only — using them here is
+  // the compile-time half of the check.
+  const event: common.RealtimeEvent = { event: 'chat.send', id: 'r1' };
+  const parsed: common.ParsedEventFrame = common.parseEventFrame('{"event":"chat.send"}');
+  expect(event.id).toBe('r1');
+  expect(parsed.kind).toBe('event');
+
+  // The RUNTIME realtime surface, exactly. Types never appear on a namespace,
+  // so the value exports of `realtime-events` are the whole list: the module
+  // must export exactly these and the barrel must carry all of them, and none
+  // of the reply writers the module once exported may return under its own
+  // name.
+  const realtime = Object.keys(await import('../../src/realtime-events.ts')).sort();
+  expect(realtime).toEqual(['NO_ACKNOWLEDGEMENT', 'parseEventFrame', 'sendEvent']);
+  const onBarrel = Object.keys(common)
+    .filter((name) => realtime.includes(name))
+    .sort();
+  expect(onBarrel).toEqual(realtime);
+  expect('sendAck' in common).toBe(false);
+  expect('sendAckError' in common).toBe(false);
+  expect('REALTIME_EVENT_ID_MAX_LENGTH' in common).toBe(false);
 });

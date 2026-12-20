@@ -6,15 +6,33 @@
  *
  * @module
  */
-import type { IRequestContext, MiddlewareFunction } from '@setu-ts/common';
+import type {
+  CspNonceSlot,
+  IRequestContext,
+  IRuntimeServices,
+  MiddlewareFunction,
+} from '@setu-ts/common';
+import {
+  CAPABILITIES,
+  CSP_NONCE_STATE_KEY,
+  markPerVisitorResponse,
+  PRIVATE_NO_STORE,
+} from '@setu-ts/common';
 
 /** Options for Content-Security-Policy header. */
 export interface ContentSecurityPolicyOptions {
   /** Default source directive. */
   readonly defaultSrc?: string;
-  /** Script source directive. */
+  /**
+   * Script source directive. With {@linkcode ContentSecurityPolicyOptions.nonce}
+   * the request's `'nonce-…'` is appended to it. WebAssembly compilation needs
+   * `'wasm-unsafe-eval'` here.
+   */
   readonly scriptSrc?: string;
-  /** Style source directive. */
+  /**
+   * Style source directive. With {@linkcode ContentSecurityPolicyOptions.styleNonce}
+   * the request's `'nonce-…'` is appended to it.
+   */
   readonly styleSrc?: string;
   /** Image source directive. */
   readonly imgSrc?: string;
@@ -28,6 +46,48 @@ export interface ContentSecurityPolicyOptions {
   readonly mediaSrc?: string;
   /** Frame source directive. */
   readonly frameSrc?: string;
+  /**
+   * Worker source directive. Without it, workers fall back to `script-src`;
+   * under `'strict-dynamic'` Chromium starts a worker that a nonced script
+   * creates, but setting this names the allowed sources for every browser.
+   * @since 0.14.0
+   */
+  readonly workerSrc?: string;
+  /** Manifest source directive. @since 0.14.0 */
+  readonly manifestSrc?: string;
+  /** Which origins may frame the page (`'none'` refuses all). @since 0.14.0 */
+  readonly frameAncestors?: string;
+  /** Allowed `<base href>` values. @since 0.14.0 */
+  readonly baseUri?: string;
+  /** Allowed form submission targets. @since 0.14.0 */
+  readonly formAction?: string;
+  /**
+   * Emit `upgrade-insecure-requests`. Browsers ignore it in a report-only
+   * policy, so it takes effect only when the policy is enforced.
+   * @since 0.14.0
+   */
+  readonly upgradeInsecureRequests?: boolean;
+  /**
+   * Generate a nonce per request (16 random bytes, base64) and append
+   * `'nonce-<value>'` to `script-src`. Requires `scriptSrc`. Read it with
+   * `cspNonceOf(ctx)` from `@setu-ts/common`; a response that reads it is sent
+   * `Cache-Control: private, no-store`.
+   * @since 0.14.0
+   */
+  readonly nonce?: boolean;
+  /**
+   * Also append the nonce to `style-src`. Requires `nonce` and `styleSrc`. A
+   * nonce in `style-src` makes browsers ignore `'unsafe-inline'` there, which
+   * blocks the `style` attributes React components write.
+   * @since 0.14.0
+   */
+  readonly styleNonce?: boolean;
+  /**
+   * Send `Content-Security-Policy-Report-Only` instead: violations are
+   * reported (console, `report-uri`) and nothing is blocked.
+   * @since 0.14.0
+   */
+  readonly reportOnly?: boolean;
   /** Report URI for CSP violations. */
   readonly reportUri?: string;
 }
@@ -77,6 +137,30 @@ export interface SecurityHeadersOptions {
    * Set to `false` to omit. `undefined` uses default (none by default).
    */
   readonly permissionsPolicy?: string | false;
+  /**
+   * Cross-Origin-Opener-Policy value. Set to `false` to omit. `undefined` uses
+   * the default `same-origin-allow-popups`: a cross-origin opener loses its
+   * handle on this window. A popup that leaves for another origin and comes
+   * back to a page of this app (a sign-in or payment callback) loses
+   * `window.opener` there unless that route sets `unsafe-none` itself.
+   * `crossOriginIsolated` (threaded WebAssembly) needs `'same-origin'` here
+   * plus {@linkcode SecurityHeadersOptions.crossOriginEmbedderPolicy}.
+   * @since 0.14.0
+   */
+  readonly crossOriginOpenerPolicy?: string | false;
+  /**
+   * Cross-Origin-Embedder-Policy value (`require-corp`, `credentialless`).
+   * No default.
+   * @since 0.14.0
+   */
+  readonly crossOriginEmbedderPolicy?: string | false;
+  /**
+   * Cross-Origin-Resource-Policy value (`same-origin`, `same-site`,
+   * `cross-origin`). No default: `same-origin` stops other origins embedding
+   * this app's images and fonts.
+   * @since 0.14.0
+   */
+  readonly crossOriginResourcePolicy?: string | false;
 }
 
 /** Default header values applied when options are omitted. */
@@ -85,13 +169,34 @@ const DEFAULTS: Readonly<Record<string, string>> = {
   'x-frame-options': 'DENY',
   'referrer-policy': 'no-referrer',
   'strict-transport-security': 'max-age=31536000; includeSubDomains',
+  'cross-origin-opener-policy': 'same-origin-allow-popups',
 };
+
+/** Random bytes in one nonce: 128 bits, the CSP Level 3 recommendation. */
+const NONCE_BYTES = 16;
+
+/** The per-request part of a CSP: literal segments with a nonce between each pair. */
+interface NoncePolicy {
+  readonly headerName: string;
+  readonly segments: readonly string[];
+}
 
 /**
  * Security headers middleware factory.
  *
+ * Static headers are built once into one frozen record. A CSP with `nonce`
+ * is assembled per request from precomputed segments around a fresh nonce,
+ * which is published under `CSP_NONCE_STATE_KEY` for `cspNonceOf(ctx)`. After
+ * the handler, a response that read the nonce is set `Cache-Control: private,
+ * no-store`, overriding any `public` the handler chose: a stored page would
+ * hand every later visitor the same nonce.
+ *
  * @param options - Security headers configuration
  * @returns A middleware function that sets security headers
+ * @throws {RangeError} When `nonce` is set without `scriptSrc`, or `styleNonce`
+ *   without `nonce` or `styleSrc`, or when a configured value contains a control character
+ *   other than TAB (a line break, NUL, DEL or another C0 control) or a character above U+00FF;
+ *   nothing is checked with `enabled: false`
  */
 export function securityHeadersMiddleware(
   options: SecurityHeadersOptions = {},
@@ -102,48 +207,126 @@ export function securityHeadersMiddleware(
     return (_ctx, next) => next();
   }
 
+  const csp = options.contentSecurityPolicy;
+  const noncePolicy =
+    csp !== false && csp !== undefined && csp.nonce === true ? buildNoncePolicy(csp) : undefined;
+  if (csp !== false && csp !== undefined && csp.nonce !== true && csp.styleNonce === true) {
+    throw new RangeError('contentSecurityPolicy.styleNonce requires contentSecurityPolicy.nonce');
+  }
+
   // One frozen record, the same object on every request: the kernel validates
   // it once and copies it into each response in one step (`setHeaders`).
-  const headersToSet = Object.freeze(Object.fromEntries(buildHeaders(options)));
+  const headerList = buildHeaders(options, noncePolicy);
+  for (const [name, value] of headerList) assertHeaderValue(name, value);
+  if (noncePolicy !== undefined) {
+    assertHeaderValue(noncePolicy.headerName, noncePolicy.segments.join(''));
+  }
+  const headersToSet = Object.freeze(Object.fromEntries(headerList));
+
+  if (noncePolicy === undefined) {
+    return async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
+      ctx.response.setHeaders(headersToSet);
+      await next();
+    };
+  }
+
+  // Resolved from the request's registry on the first request and kept, so the
+  // plugin and a directly constructed middleware share one mechanism.
+  let randomBytes: ((length: number) => Uint8Array) | undefined;
 
   return async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
+    randomBytes ??= resolveRandomBytes(ctx);
+    const value = toBase64(randomBytes(NONCE_BYTES));
+    const slot: CspNonceSlot = { value, read: false };
+    ctx.state.set(CSP_NONCE_STATE_KEY, slot);
     ctx.response.setHeaders(headersToSet);
+    ctx.response.header(noncePolicy.headerName, noncePolicy.segments.join(value));
     await next();
+    if (slot.read && ctx.response.snapshot().headers.get('cache-control') !== PRIVATE_NO_STORE) {
+      markPerVisitorResponse(ctx);
+    }
   };
 }
 
 /**
- * Builds the map of headers to set based on options.
+ * Refuses a configured header value a response could not carry: a control
+ * character other than TAB, or a character above U+00FF, would otherwise fail
+ * every request with a 500 on the listener (Node's `ERR_INVALID_CHAR`) instead
+ * of failing here. This is the set Node's header validator refuses.
  *
- * @param options - Security headers options
- * @returns Array of [name, value] pairs
+ * @param name - The header name, for the message
+ * @param value - The built value
+ * @throws {RangeError} When the value holds a C0 control other than TAB, or DEL,
+ *   or a character above U+00FF
  */
-function buildHeaders(options: SecurityHeadersOptions): Array<[string, string]> {
+function assertHeaderValue(name: string, value: string): void {
+  // C0 controls except TAB (0x09), and DEL: CR/LF would split the header, and
+  // every one of them is refused by the listener on every response.
+  // eslint-disable-next-line no-control-regex -- control characters are what it refuses
+  if (/[\0-\x08\x0a-\x1f\x7f]/.test(value)) {
+    throw new RangeError(
+      `${name} contains a control character (a line break, NUL, DEL or another C0 control); check the security header options`,
+    );
+  }
+  // A header value is a byte string: a character above U+00FF (an IDN host, a
+  // pasted U+2028) would fail every response, so refuse it here instead.
+  if (/[\u0100-\uffff]/.test(value)) {
+    throw new RangeError(
+      `${name} contains a character outside ISO-8859-1; write non-ASCII hosts in their punycode form`,
+    );
+  }
+}
+
+/**
+ * Resolves the runtime's random source from the request's service registry.
+ *
+ * @param ctx - The request context
+ * @returns The random byte source
+ */
+function resolveRandomBytes(ctx: IRequestContext): (length: number) => Uint8Array {
+  const runtime = ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
+  return (length) => runtime.randomBytes(length);
+}
+
+/**
+ * Base64-encodes bytes with the web-standard `btoa`.
+ *
+ * @param bytes - The bytes
+ * @returns The base64 text
+ */
+function toBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary);
+}
+
+/**
+ * Builds the static header list. A nonce-bearing CSP is left out: it is set
+ * per request.
+ *
+ * @param options - The middleware options
+ * @param noncePolicy - The per-request CSP, when a nonce is configured
+ * @returns Header name/value pairs
+ */
+function buildHeaders(
+  options: SecurityHeadersOptions,
+  noncePolicy: NoncePolicy | undefined,
+): Array<[string, string]> {
   const headers: Array<[string, string]> = [];
 
   // X-Content-Type-Options (default: nosniff)
-  const xcto = options.xContentTypeOptions;
-  if (xcto === false) {
-    // explicitly omitted
-  } else {
-    headers.push(['X-Content-Type-Options', xcto ?? DEFAULTS['x-content-type-options']]);
-  }
+  pushWithDefault(
+    headers,
+    'X-Content-Type-Options',
+    options.xContentTypeOptions,
+    'x-content-type-options',
+  );
 
   // X-Frame-Options (default: DENY)
-  const xfo = options.xFrameOptions;
-  if (xfo === false) {
-    // explicitly omitted
-  } else {
-    headers.push(['X-Frame-Options', xfo ?? DEFAULTS['x-frame-options']]);
-  }
+  pushWithDefault(headers, 'X-Frame-Options', options.xFrameOptions, 'x-frame-options');
 
   // Referrer-Policy (default: no-referrer)
-  const rp = options.referrerPolicy;
-  if (rp === false) {
-    // explicitly omitted
-  } else {
-    headers.push(['Referrer-Policy', rp ?? DEFAULTS['referrer-policy']]);
-  }
+  pushWithDefault(headers, 'Referrer-Policy', options.referrerPolicy, 'referrer-policy');
 
   // Strict-Transport-Security (default: max-age=31536000; includeSubDomains)
   const hsts = options.strictTransportSecurity;
@@ -167,10 +350,10 @@ function buildHeaders(options: SecurityHeadersOptions): Array<[string, string]> 
 
   // Content-Security-Policy (no default — only when explicitly configured)
   const csp = options.contentSecurityPolicy;
-  if (csp !== false && csp !== undefined) {
-    const cspValue = buildCspValue(csp);
+  if (csp !== false && csp !== undefined && noncePolicy === undefined) {
+    const cspValue = buildCspValue(csp, undefined);
     if (cspValue) {
-      headers.push(['Content-Security-Policy', cspValue]);
+      headers.push([cspHeaderName(csp), cspValue]);
     }
   }
 
@@ -180,35 +363,120 @@ function buildHeaders(options: SecurityHeadersOptions): Array<[string, string]> 
     headers.push(['Permissions-Policy', pp]);
   }
 
+  // Cross-origin isolation (COOP defaults to same-origin-allow-popups)
+  pushWithDefault(
+    headers,
+    'Cross-Origin-Opener-Policy',
+    options.crossOriginOpenerPolicy,
+    'cross-origin-opener-policy',
+  );
+  pushIfSet(headers, 'Cross-Origin-Embedder-Policy', options.crossOriginEmbedderPolicy);
+  pushIfSet(headers, 'Cross-Origin-Resource-Policy', options.crossOriginResourcePolicy);
+
   return headers;
 }
 
 /**
- * Builds a CSP directive string from ContentSecurityPolicyOptions.
- *
- * @param options - CSP options
- * @returns The CSP directive string, or empty string if no directives
+ * Pushes a header that has a default: `false` omits it, `undefined` sends the
+ * default, a string sends the string.
  */
-function buildCspValue(options: ContentSecurityPolicyOptions): string {
+function pushWithDefault(
+  headers: Array<[string, string]>,
+  name: string,
+  value: string | false | undefined,
+  defaultKey: string,
+): void {
+  if (value === false) return;
+  headers.push([name, value ?? DEFAULTS[defaultKey]]);
+}
+
+/** Pushes a header that has no default: only a string sends it. */
+function pushIfSet(
+  headers: Array<[string, string]>,
+  name: string,
+  value: string | false | undefined,
+): void {
+  if (typeof value === 'string') headers.push([name, value]);
+}
+
+/** The header a policy is sent under. */
+function cspHeaderName(options: ContentSecurityPolicyOptions): string {
+  return options.reportOnly === true
+    ? 'Content-Security-Policy-Report-Only'
+    : 'Content-Security-Policy';
+}
+
+/** Marker the policy is built around, then split on, so each nonce site is a seam. */
+const NONCE_MARKER = '\u0000nonce\u0000';
+
+/**
+ * Builds the per-request policy: the full CSP text with each nonce site as a
+ * seam between literal segments, so a request costs one join.
+ *
+ * @param options - The CSP options, with `nonce: true`
+ * @returns The header name and the literal segments
+ * @throws {RangeError} When `scriptSrc` is missing, or `styleNonce` lacks `styleSrc`
+ */
+function buildNoncePolicy(options: ContentSecurityPolicyOptions): NoncePolicy {
+  if (options.scriptSrc === undefined) {
+    throw new RangeError(
+      'contentSecurityPolicy.nonce requires contentSecurityPolicy.scriptSrc: a nonce no ' +
+        'directive names protects nothing',
+    );
+  }
+  if (options.styleNonce === true && options.styleSrc === undefined) {
+    throw new RangeError(
+      'contentSecurityPolicy.styleNonce requires contentSecurityPolicy.styleSrc',
+    );
+  }
+  return {
+    headerName: cspHeaderName(options),
+    segments: buildCspValue(options, `'nonce-${NONCE_MARKER}'`).split(NONCE_MARKER),
+  };
+}
+
+/**
+ * Builds the policy text.
+ *
+ * @param options - The CSP options
+ * @param nonceSource - The `'nonce-…'` source to append to `script-src` (and
+ *   to `style-src` with `styleNonce`), or `undefined`
+ * @returns The directives joined by `; `
+ */
+function buildCspValue(
+  options: ContentSecurityPolicyOptions,
+  nonceSource: string | undefined,
+): string {
   const directives: string[] = [];
 
-  const map: Readonly<Record<string, keyof ContentSecurityPolicyOptions>> = {
-    'default-src': 'defaultSrc',
-    'script-src': 'scriptSrc',
-    'style-src': 'styleSrc',
-    'img-src': 'imgSrc',
-    'connect-src': 'connectSrc',
-    'font-src': 'fontSrc',
-    'object-src': 'objectSrc',
-    'media-src': 'mediaSrc',
-    'frame-src': 'frameSrc',
-  };
+  const map: ReadonlyArray<readonly [string, keyof ContentSecurityPolicyOptions]> = [
+    ['default-src', 'defaultSrc'],
+    ['script-src', 'scriptSrc'],
+    ['style-src', 'styleSrc'],
+    ['img-src', 'imgSrc'],
+    ['connect-src', 'connectSrc'],
+    ['font-src', 'fontSrc'],
+    ['object-src', 'objectSrc'],
+    ['media-src', 'mediaSrc'],
+    ['frame-src', 'frameSrc'],
+    ['worker-src', 'workerSrc'],
+    ['manifest-src', 'manifestSrc'],
+    ['frame-ancestors', 'frameAncestors'],
+    ['base-uri', 'baseUri'],
+    ['form-action', 'formAction'],
+  ];
 
-  for (const [directive, key] of Object.entries(map)) {
+  for (const [directive, key] of map) {
     const value = options[key];
-    if (value !== undefined) {
-      directives.push(`${directive} ${value}`);
-    }
+    if (typeof value !== 'string') continue;
+    const withNonce =
+      nonceSource !== undefined &&
+      (directive === 'script-src' || (directive === 'style-src' && options.styleNonce === true));
+    directives.push(withNonce ? `${directive} ${value} ${nonceSource}` : `${directive} ${value}`);
+  }
+
+  if (options.upgradeInsecureRequests === true) {
+    directives.push('upgrade-insecure-requests');
   }
 
   if (options.reportUri !== undefined) {

@@ -12,7 +12,7 @@ import {
   type WorkspaceManifest,
   type WorkspaceMember,
 } from '../../../src/workspace/manifest.ts';
-import { brokerSpec } from '../../../src/workspace/transport.ts';
+import { type BrokerName, brokerSpec } from '../../../src/workspace/transport.ts';
 
 /** One recorded external command. */
 interface ICall {
@@ -22,6 +22,7 @@ interface ICall {
   readonly stream?: boolean;
   readonly env?: Readonly<Record<string, string>>;
   readonly unsetPrefixes?: readonly string[];
+  readonly signal?: AbortSignal;
 }
 
 type Responder = (call: ICall) => Partial<RunCommandResult> | undefined;
@@ -76,6 +77,12 @@ it('X87-5 refuses a Secret that is not an image-pull type, before building (Code
     expect(h.err.join('\n')).toContain(
       `Registry Secret registry has type ${type === '' ? '(none)' : type}; an image pull needs kubernetes.io/dockerconfigjson`,
     );
+    // The name is taken, so the recipe creates a new one rather than the refused name.
+    expect(h.err.join('\n')).toContain(
+      'create one under a new name and pass that to --pull-secret',
+    );
+    expect(h.err.join('\n')).toContain('create secret docker-registry <new-name>');
+    expect(h.err.join('\n')).not.toContain('create secret docker-registry registry');
     expect(h.calls.some((call) => call.command === 'docker')).toBe(false);
   }
   for (const type of ['kubernetes.io/dockerconfigjson', 'kubernetes.io/dockercfg']) {
@@ -92,6 +99,71 @@ it('X87-5 refuses a Secret that is not an image-pull type, before building (Code
   }
 });
 
+it.each([
+  ['a single quote', "prod's", "prod's"],
+  ['a backslash', 'x\\y', 'x\\y'],
+  [
+    'the fish escape that runs a command',
+    "x\\'; touch PWNED; echo \\",
+    "x\\'; touch PWNED; echo \\",
+  ],
+])(
+  'prints a <context> placeholder, never a quoted word, for a context holding %s',
+  async (_label, context, shown) => {
+    const h = harness({
+      respond: (call) =>
+        call.command === 'kubectl' && call.args.includes('get') && call.args.includes('namespace')
+          ? { code: 1, stderr: 'Error from server (NotFound): resource not found' }
+          : undefined,
+    });
+    expect(
+      await h.run([
+        'deploy',
+        '--dry-run',
+        '--pull-secret',
+        'registry',
+        '--context',
+        context,
+        '--registry',
+        'r.io/acme',
+      ]),
+    ).toBe(1);
+    const err = h.err.join('\n');
+    // No quoting reads a backslash or a quote the same way in POSIX shells and fish, so no
+    // pasteable command carries the name; the operator puts it in by hand.
+    expect(err).toContain('kubectl --context <context> create namespace ws');
+    expect(err).toContain('Replace <context> with the kube context you deployed to');
+    expect(err).not.toMatch(/kubectl --context '/);
+    // The name appears on no line at all, so no pasted line (command or note) can carry it.
+    expect(err).not.toContain(shown);
+    // The note is not indented like a command in the block above it.
+    expect(err).toMatch(/^Replace <context>/m);
+  },
+);
+
+it('quotes a context zsh would expand in the printed setup commands', async () => {
+  const h = harness({
+    respond: (call) =>
+      call.command === 'kubectl' && call.args.includes('get') && call.args.includes('namespace')
+        ? { code: 1, stderr: 'Error from server (NotFound): resource not found' }
+        : undefined,
+  });
+  expect(
+    await h.run([
+      'deploy',
+      '--dry-run',
+      '--pull-secret',
+      'registry',
+      '--context',
+      '=prod',
+      '--registry',
+      'r.io/acme',
+    ]),
+  ).toBe(1);
+  // zsh expands a leading `=word` to a path, so the context is single-quoted.
+  expect(h.err.join('\n')).toContain("kubectl --context '=prod' create namespace ws");
+});
+
 it('X87-5 refuses missing namespace or registry Secret before building, with creation recipes', async () => {
   for (const missing of ['namespace', 'secret']) {
     const h = harness({
@@ -100,9 +172,30 @@ it('X87-5 refuses missing namespace or registry Secret before building, with cre
           ? { code: 1, stderr: 'Error from server (NotFound): resource not found' }
           : undefined,
     });
-    expect(await h.run(['deploy', '--dry-run', '--pull-secret', 'registry'])).toBe(1);
-    expect(h.err.join('\n')).toContain('kubectl create secret docker-registry registry -n ws');
-    if (missing === 'namespace') expect(h.err.join('\n')).toContain('kubectl create namespace ws');
+    // A context with a space: each printed command targets the context deploy checked, as one
+    // word that sh, bash, zsh and fish all read alike, so following it cannot create the object
+    // in another cluster.
+    const context = 'prod cluster';
+    const word = "'prod cluster'";
+    expect(
+      await h.run([
+        'deploy',
+        '--dry-run',
+        '--pull-secret',
+        'registry',
+        '--context',
+        context,
+        '--registry',
+        'r.io/acme',
+      ]),
+      h.err.join('\n'),
+    ).toBe(1);
+    expect(h.err.join('\n')).toContain(
+      `kubectl --context ${word} create secret docker-registry registry -n ws`,
+    );
+    if (missing === 'namespace')
+      expect(h.err.join('\n')).toContain(`kubectl --context ${word} create namespace ws`);
+    expect(h.err.join('\n')).not.toMatch(/kubectl create /);
     expect(h.calls.some((call) => call.command === 'docker')).toBe(false);
   }
   const hint = harness();
@@ -174,8 +267,16 @@ it.each(['namespace', 'secret'])(
 function manifestOf(
   members: readonly WorkspaceMember[],
   runtime: WorkspaceManifest['runtime'] = 'node',
+  broker: BrokerName = 'redis',
 ): WorkspaceManifest {
-  return { version: WORKSPACE_VERSION, runtime, basePort: 3000, broker: 'redis', members };
+  return {
+    version: WORKSPACE_VERSION,
+    name: 'ws',
+    runtime,
+    basePort: 3000,
+    broker,
+    members,
+  };
 }
 
 /**
@@ -187,11 +288,13 @@ function harness(
   options: {
     readonly members?: readonly WorkspaceMember[];
     readonly runtime?: WorkspaceManifest['runtime'];
+    readonly broker?: BrokerName;
     readonly files?: Readonly<Record<string, string>>;
     readonly omit?: readonly string[];
     readonly respond?: Responder;
-    readonly runner?: false;
+    readonly runner?: false | CommandRunner;
     readonly root?: string;
+    readonly interrupt?: AbortSignal;
   } = {},
 ) {
   const root = options.root ?? '/ws';
@@ -199,8 +302,8 @@ function harness(
     { name: 'orders', port: 3000 },
     { name: 'portal', port: 3001 },
   ];
-  const manifest = manifestOf(members, options.runtime);
-  const k8s = workspaceK8sFiles(manifest, brokerSpec('redis'));
+  const manifest = manifestOf(members, options.runtime, options.broker);
+  const k8s = workspaceK8sFiles(manifest, brokerSpec(options.broker ?? 'redis'));
   const lockfile =
     options.runtime === 'deno'
       ? 'deno.lock'
@@ -228,17 +331,31 @@ function harness(
   const calls: ICall[] = [];
   /** Each Deployment's live pod-template `setu-ts.dev/secret-version`, across runs. */
   const cluster = new Map<string, string>();
+  /** Each Secret's live resourceVersion: what the last server-side apply of it returned. */
+  const secrets = new Map<string, string>();
   const out: string[] = [];
   const err: string[] = [];
+  const recordCall = (
+    command: string,
+    args: readonly string[],
+    opts: {
+      readonly input?: string;
+      readonly stream?: boolean;
+      readonly env?: Readonly<Record<string, string>>;
+      readonly unsetPrefixes?: readonly string[];
+      readonly signal?: AbortSignal;
+    },
+  ): ICall => ({
+    command,
+    args,
+    ...(opts.input === undefined ? {} : { input: opts.input }),
+    ...(opts.stream === undefined ? {} : { stream: opts.stream }),
+    ...(opts.env === undefined ? {} : { env: opts.env }),
+    ...(opts.unsetPrefixes === undefined ? {} : { unsetPrefixes: opts.unsetPrefixes }),
+    ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+  });
   const runner: CommandRunner = (command, args, opts) => {
-    const call: ICall = {
-      command,
-      args,
-      ...(opts.input === undefined ? {} : { input: opts.input }),
-      ...(opts.stream === undefined ? {} : { stream: opts.stream }),
-      ...(opts.env === undefined ? {} : { env: opts.env }),
-      ...(opts.unsetPrefixes === undefined ? {} : { unsetPrefixes: opts.unsetPrefixes }),
-    };
+    const call = recordCall(command, args, opts);
     calls.push(call);
     const custom = options.respond?.(call);
     if (custom === undefined || (custom.code ?? 0) === 0) {
@@ -267,12 +384,17 @@ function harness(
       if (line === 'git status --porcelain') return { stdout: '' };
       if (line.startsWith('git ls-files')) return { code: 1 };
       if (line === 'kubectl config current-context') return { stdout: 'kind-dev\n' };
+      if (args.includes('can-i')) return { stdout: 'yes\n' };
       // A first deploy: no Secret yet, the apply creates resourceVersion 1, no Deployments.
       // An image-pull Secret's type: the pull-secret preflight reads nothing else.
       if (args.includes('jsonpath={.type}')) return { stdout: 'kubernetes.io/dockerconfigjson' };
       if (args.includes('get') && args.includes('secret')) return { stdout: '' };
       if (args.includes('--server-side')) return { stdout: '1' };
       if (args.includes('deployments')) return { stdout: '' };
+      // Like the cluster: a Secret holds the version its last apply returned.
+      const secret = args.find((arg) => arg.startsWith('secret/'));
+      if (secret !== undefined && args.includes('jsonpath={.metadata.resourceVersion}'))
+        return { stdout: secrets.get(secret.slice('secret/'.length)) ?? '' };
       // Like the cluster: each Deployment's pod-template annotation is what the last members.yaml
       // apply set in a slot, or what a later patch set; a document without the slot leaves it.
       if (args.includes('jsonpath={.spec.template.metadata.annotations}')) {
@@ -288,8 +410,28 @@ function harness(
       return {};
     };
     const result = custom ?? fallback();
+    if (
+      args.includes('--server-side') &&
+      call.input?.includes('kind: Secret') === true &&
+      (result.code ?? 0) === 0
+    ) {
+      const name = /^ {2}name: (\S+)$/m.exec(call.input)?.[1];
+      if (name !== undefined) secrets.set(name, (result.stdout ?? '').trim());
+    }
     return Promise.resolve({ code: 0, stdout: '', stderr: '', ...result });
   };
+  const customRunner = options.runner;
+  const runCommand: CommandRunner | undefined =
+    customRunner === undefined
+      ? runner
+      : customRunner === false
+        ? undefined
+        : (command, args, opts) => {
+            // A custom runner replaces the default entirely; the recording wrapper keeps
+            // `h.calls` (and the signal it captures) complete either way.
+            calls.push(recordCall(command, args, opts));
+            return customRunner(command, args, opts);
+          };
   return {
     fs,
     calls,
@@ -303,7 +445,8 @@ function harness(
         log: (m) => out.push(m),
         error: (m) => err.push(m),
         now: () => Date.UTC(2026, 9, 29, 7, 5, 9),
-        ...(options.runner === false ? {} : { runCommand: runner }),
+        ...(runCommand === undefined ? {} : { runCommand }),
+        ...(options.interrupt === undefined ? {} : { interrupt: options.interrupt }),
       }),
   };
 }
@@ -433,17 +576,18 @@ describe('setu workspace build', () => {
     // A name generate app never writes is refused when the manifest is read.
     const unwritable = harness({ members: [{ name: 'Orders_V2', port: 3000 }] });
     expect(await unwritable.run(['build'])).toBe(1);
-    expect(unwritable.err.join('\n')).toContain('not a Setu workspace');
+    expect(unwritable.err.join('\n')).toContain('No usable setu.workspace.json in /ws.');
     expect(unwritable.err.join('\n')).toContain(
       'Its member "Orders_V2" is not a name `generate app` could write',
     );
     expect(unwritable.err.join('\n')).toContain('(for example to "orders-v2")');
     expect(unwritable.calls).toEqual([]);
 
-    // A valid member name past Kubernetes' 63-character label limit reaches the image check.
+    // A member whose <member>-pods Service would exceed 63 characters is refused
+    // when the manifest is read, before the image check can run anything.
     const badName = harness({ members: [{ name: `a${'-b'.repeat(32)}`, port: 3000 }] });
     expect(await badName.run(['build'])).toBe(1);
-    expect(badName.err.join('\n')).toContain('is not a valid image and Kubernetes name');
+    expect(badName.err.join('\n')).toContain('at most 58 characters');
     expect(badName.calls).toEqual([]);
 
     const hostless = harness({ runner: false });
@@ -493,6 +637,14 @@ describe('setu workspace build', () => {
     );
   });
 
+  it('does not check the members.yaml render in build', async () => {
+    // Build reads no deployment file, so it checks nothing: a hand edit to the
+    // managed manifest does not block an image build.
+    const h = harness({ files: { '/ws/k8s/members.yaml': 'stale by hand' } });
+    expect(await h.run(['build', '--dry-run'])).toBe(0);
+    expect(h.calls.some((c) => c.command === 'kubectl')).toBe(false);
+  });
+
   it('prints its help', async () => {
     const h = harness();
     expect(await h.run(['build', '--help'])).toBe(0);
@@ -511,6 +663,8 @@ describe('setu workspace deploy', () => {
       'kubectl config current-context',
       'git rev-parse --is-inside-work-tree',
       'git ls-files --error-unmatch k8s/secrets/portal/.env',
+      // Before anything is built: the read after the rollout needs `get` on the Secret.
+      'kubectl --context kind-dev auth can-i get secret/portal-env -n ws',
       expect.stringContaining('docker build'),
       expect.stringContaining('docker build'),
       'kind load docker-image orders:abc1234 --name dev',
@@ -521,6 +675,9 @@ describe('setu workspace deploy', () => {
       'kubectl --context kind-dev -n ws get deployment/portal -o jsonpath={.spec.template.metadata.annotations}',
       'kubectl --context kind-dev -n ws rollout status deployment/orders --timeout=120s',
       'kubectl --context kind-dev -n ws rollout status deployment/portal --timeout=120s',
+      // Read back after the rollout: the cluster holds what this run applied.
+      'kubectl --context kind-dev -n ws get secret/portal-env -o jsonpath={.metadata.resourceVersion}',
+      'kubectl --context kind-dev -n ws get deployment/portal -o jsonpath={.spec.template.metadata.annotations}',
     ]);
     const [namespace, secret, members] = h.calls.filter((c) => c.input !== undefined);
     expect(namespace?.input).toContain('kind: Namespace\nmetadata:\n  name: ws\n');
@@ -588,6 +745,44 @@ describe('setu workspace deploy', () => {
     expect(secret?.input).toContain(`REDIS_URL: ${btoa('redis://operator:6379')}`);
   });
 
+  // §3.16: the emulator-class variables are local by definition, so the
+  // `.env.example` row for one never makes `workspace deploy` demand a value
+  // the cluster must not have — while the data connection name stays declared.
+  it('deploys a Pub/Sub member without PUBSUB_EMULATOR_HOST in its Secret', async () => {
+    const h = harness({
+      broker: 'pubsub',
+      members: [{ name: 'orders', port: 3000 }],
+      files: {
+        '/ws/apps/orders/.env.example': '# comment\nPUBSUB_PROJECT_ID=\nPUBSUB_EMULATOR_HOST=\n',
+        '/ws/k8s/secrets/orders/.env': 'PUBSUB_PROJECT_ID=setu-local\n',
+      },
+    });
+    expect(await h.run(['deploy']), h.err.join('\n')).toBe(0);
+    const secret = h.calls.find((call) => call.input?.includes('kind: Secret') === true);
+    expect(secret?.input).toContain(`PUBSUB_PROJECT_ID: ${btoa('setu-local')}`);
+    expect(secret?.input).not.toContain('PUBSUB_EMULATOR_HOST');
+  });
+
+  it('refuses a Service Bus member without SERVICE_BUS_CONNECTION_STRING, by name', async () => {
+    const h = harness({
+      broker: 'service-bus',
+      members: [{ name: 'orders', port: 3000 }],
+      files: {
+        '/ws/apps/orders/.env.example':
+          '# comment\nSERVICE_BUS_CONNECTION_STRING=\nSERVICE_BUS_ADMIN_CONNECTION_STRING=\n',
+        '/ws/k8s/secrets/orders/.env':
+          'SERVICE_BUS_ADMIN_CONNECTION_STRING=Endpoint=sb://namespace:5300;SharedAccessKeyName=Root;SharedAccessKey=redacted;\n',
+      },
+    });
+    expect(await h.run(['deploy'])).toBe(1);
+    expect(h.err.join('\n')).toContain(
+      'orders needs SERVICE_BUS_CONNECTION_STRING in k8s/secrets/orders/.env.',
+    );
+    // The administration string alone is not enough, and nothing was applied.
+    expect(h.err.join('\n')).not.toContain('needs SERVICE_BUS_ADMIN_CONNECTION_STRING');
+    expect(h.calls.some((c) => c.command === 'docker' || c.input !== undefined)).toBe(false);
+  });
+
   it('refuses before building when a declared value is missing, naming every one', async () => {
     const h = harness({
       files: { '/ws/k8s/secrets/portal/.env': 'TRUSTED_PROXIES=\n' },
@@ -600,6 +795,35 @@ describe('setu workspace deploy', () => {
     expect(await absent.run(['deploy'])).toBe(1);
     expect(absent.err.join('\n')).toContain(
       'portal needs TRUSTED_PROXIES, SESSION_SECRET in k8s/secrets/portal/.env (the file does not exist).',
+    );
+  });
+
+  // §3.15: the declared empty keys (TRUSTED_PROXIES, TRUST_FORWARDED_HOST) are
+  // written by `generate app` beside the generated secret, so a fresh full-stack
+  // member deploys without a hand edit — and an absent one is still refused.
+  it('deploys the declared empty keys the operator file carries, and refuses an absent one', async () => {
+    const example = '# comment\nTRUSTED_PROXIES=\nTRUST_FORWARDED_HOST=\nSESSION_SECRET=\n';
+    const h = harness({
+      files: {
+        '/ws/apps/portal/.env.example': example,
+        '/ws/k8s/secrets/portal/.env': `TRUSTED_PROXIES=\nTRUST_FORWARDED_HOST=\nSESSION_SECRET="${SECRET}"\n`,
+      },
+    });
+    expect(await h.run(['deploy']), h.err.join('\n')).toBe(0);
+    const secret = h.calls.find((call) => call.input?.includes('kind: Secret') === true);
+    // Empty values are real entries, rendered as empty strings.
+    expect(secret?.input).toContain("TRUSTED_PROXIES: ''");
+    expect(secret?.input).toContain("TRUST_FORWARDED_HOST: ''");
+
+    const absent = harness({
+      files: {
+        '/ws/apps/portal/.env.example': example,
+        '/ws/k8s/secrets/portal/.env': `TRUSTED_PROXIES=\nSESSION_SECRET="${SECRET}"\n`,
+      },
+    });
+    expect(await absent.run(['deploy'])).toBe(1);
+    expect(absent.err.join('\n')).toContain(
+      'portal needs TRUST_FORWARDED_HOST in k8s/secrets/portal/.env.',
     );
   });
 
@@ -632,35 +856,40 @@ describe('setu workspace deploy', () => {
     expect(secrets.map((c) => /name: (\S+-env)/.exec(c.input!)?.[1])).toEqual(['orders-env']);
   });
 
-  it('refuses a pre-M122 manifest that does not read the Secret, printing the lines to add', async () => {
+  it('refuses a stale pre-M122 members.yaml, pointing at setu sync', async () => {
+    // A pre-M122 file (no envFrom block) is drift now: the manifest renders it, so deploy
+    // refuses to apply it rather than to carry a hand-built manifest into the cluster.
     const h = harness();
     const yaml = h.fs.read('/ws/k8s/members.yaml');
     const old = harness({
       files: { '/ws/k8s/members.yaml': yaml.replace(/ {10}envFrom:\n(?: {12,}.*\n){3}/g, '') },
     });
     expect(await old.run(['deploy'])).toBe(1);
-    const message = old.err.join('\n');
-    expect(message).toContain('does not read portal-env');
-    expect(message).toContain('was generated before 0.11.0');
-    expect(message).toContain(
-      'envFrom:\n            - secretRef:\n                name: portal-env',
+    expect(old.err.join('\n')).toContain(
+      'k8s/members.yaml does not match setu.workspace.json; run `setu sync`',
     );
+    expect(old.calls.some((c) => c.command === 'docker')).toBe(false);
+    expect(old.calls.some((c) => c.command === 'kubectl')).toBe(false);
   });
 
-  it('refuses a manifest whose image line or placeholders it cannot fill', async () => {
+  it('refuses a members.yaml edited by hand, pointing at setu sync', async () => {
     const h = harness();
     const yaml = h.fs.read('/ws/k8s/members.yaml');
-    const noImage = harness({
+    const edited = harness({
       files: {
-        '/ws/k8s/members.yaml': yaml.replace('image: orders:dev', 'image: ghcr.io/me/orders:7'),
+        '/ws/k8s/members.yaml': yaml.replace('image: ws-orders:dev', 'image: ghcr.io/me/orders:7'),
       },
     });
-    expect(await noImage.run(['deploy'])).toBe(1);
-    expect(noImage.err.join('\n')).toContain('has no `image: orders:dev` line');
+    expect(await edited.run(['deploy'])).toBe(1);
+    expect(edited.err.join('\n')).toContain(
+      'k8s/members.yaml does not match setu.workspace.json; run `setu sync`',
+    );
 
-    const extra = harness({ files: { '/ws/k8s/members.yaml': `${yaml}# \${REGION}\n` } });
-    expect(await extra.run(['deploy'])).toBe(1);
-    expect(extra.err.join('\n')).toContain('still contains ${REGION}');
+    const placeholder = harness({ files: { '/ws/k8s/members.yaml': `${yaml}# \${REGION}\n` } });
+    expect(await placeholder.run(['deploy'])).toBe(1);
+    expect(placeholder.err.join('\n')).toContain(
+      'k8s/members.yaml does not match setu.workspace.json; run `setu sync`',
+    );
 
     const missing = harness({ omit: ['/ws/k8s/members.yaml'] });
     expect(await missing.run(['deploy'])).toBe(1);
@@ -755,23 +984,26 @@ describe('setu workspace deploy', () => {
     expect(h.calls.some((c) => c.args.includes('patch'))).toBe(false);
   });
 
-  /** members.yaml as written before the version slot existed. */
-  function slotless(h: ReturnType<typeof harness>): string {
-    return h.fs
-      .read('/ws/k8s/members.yaml')
-      .replace(/^ +# Set by `setu workspace deploy`.*\n/gm, '')
-      .replace(/^ +setu-ts\.dev\/secret-version: ''\n/gm, '');
-  }
-
-  it('patches a template with no slot, and converges after a failed run (audit 5, A5-1)', async () => {
-    const old = slotless(harness());
-    let failMembers = true;
+  it('patches a template whose version is missing, and converges after a failed run (audit 5, A5-1)', async () => {
+    // A template that lost its Secret version — the cluster state decides, never this run's
+    // history — is patched to the current Secret version. A members.yaml with no slot is
+    // drift now, so the file itself never exercises this path.
+    let applyFailed = true;
+    let versionLost = true;
+    // The lost version stays lost until a patch sets it, as in the cluster.
+    let patched = false;
     const h = harness({
-      files: { '/ws/k8s/members.yaml': old },
       respond: (c) => {
+        if (c.args.includes('patch')) patched = true;
         if (c.args.includes('--server-side')) return { stdout: '7' };
-        if (failMembers && c.input?.includes('kind: Deployment') === true)
+        if (applyFailed && c.input?.includes('kind: Deployment') === true)
           return { code: 1, stderr: 'denied\n' };
+        if (
+          versionLost &&
+          !patched &&
+          c.args.includes('jsonpath={.spec.template.metadata.annotations}')
+        )
+          return { stdout: '' };
         return undefined;
       },
     });
@@ -779,15 +1011,16 @@ describe('setu workspace deploy', () => {
     expect(await h.run(['deploy'])).toBe(1);
     expect(h.calls.some((c) => c.args.includes('patch'))).toBe(false);
     // The re-run sees the template lacking the version and patches it — whatever this run saw.
-    failMembers = false;
+    applyFailed = false;
     expect(await h.run(['deploy'])).toBe(0);
     const patches = h.calls.filter((c) => c.args.includes('patch'));
     expect(patches.map(h.line)).toEqual([
       'kubectl --context kind-dev -n ws patch deployment/portal --type=merge -p {"spec":{"template":{"metadata":{"annotations":{"setu-ts.dev/secret-version":"7"}}}}}',
     ]);
     expect(h.out.join('\n')).toContain(
-      'rolled out deployment/portal for its Secret: k8s/members.yaml has no setu-ts.dev/secret-version slot',
+      'rolled out deployment/portal: the applied pod template did not carry setu-ts.dev/secret-version as k8s/members.yaml sets it',
     );
+    versionLost = false;
     // Current now: a third run patches nothing.
     expect(await h.run(['deploy'])).toBe(0);
     expect(h.calls.filter((c) => c.args.includes('patch'))).toHaveLength(1);
@@ -800,11 +1033,15 @@ describe('setu workspace deploy', () => {
       'not json',
       JSON.stringify(['x']),
     ]) {
+      // The applied template's answer holds until the patch rolls it, as in the cluster.
+      let patched = false;
       const h = harness({
-        respond: (c) =>
-          c.args.includes('jsonpath={.spec.template.metadata.annotations}')
+        respond: (c) => {
+          if (c.args.includes('patch')) patched = true;
+          return !patched && c.args.includes('jsonpath={.spec.template.metadata.annotations}')
             ? { stdout: answer }
-            : undefined,
+            : undefined;
+        },
       });
       expect(await h.run(['deploy']), answer).toBe(0);
       expect(
@@ -822,7 +1059,7 @@ describe('setu workspace deploy', () => {
       ok.calls
         .filter((c) => c.args.includes('jsonpath={.spec.template.metadata.annotations}'))
         .map((c) => c.args.find((a) => a.startsWith('deployment/'))),
-    ).toEqual(['deployment/portal']);
+    ).toEqual(['deployment/portal', 'deployment/portal']);
   });
 
   it('refuses before building a members.yaml slot it cannot fill (audit 6, A6-1)', async () => {
@@ -834,7 +1071,7 @@ describe('setu workspace deploy', () => {
     const h = harness({ files: { '/ws/k8s/members.yaml': twice } });
     expect(await h.run(['deploy'])).toBe(1);
     expect(h.err.join('\n')).toContain(
-      'setu-ts.dev/secret-version entry for portal that deploy cannot fill',
+      'k8s/members.yaml does not match setu.workspace.json; run `setu sync`',
     );
     expect(h.calls.some((c) => c.command === 'docker' || c.input !== undefined)).toBe(false);
   });
@@ -849,8 +1086,12 @@ describe('setu workspace deploy', () => {
     expect(await read.run(['deploy'])).toBe(1);
     expect(read.err.join('\n')).toContain('Reading deployment/portal failed (exit 1).');
     const patch = harness({
-      files: { '/ws/k8s/members.yaml': slotless(harness()) },
-      respond: (c) => (c.args.includes('patch') ? { code: 1, stderr: 'nope\n' } : undefined),
+      respond: (c) => {
+        if (c.args.includes('patch')) return { code: 1, stderr: 'nope\n' };
+        if (c.args.includes('jsonpath={.spec.template.metadata.annotations}'))
+          return { stdout: '' };
+        return undefined;
+      },
     });
     expect(await patch.run(['deploy'])).toBe(1);
     expect(patch.err.join('\n')).toContain('Rolling portal out for its Secret failed (exit 1).');
@@ -931,7 +1172,12 @@ describe('setu workspace deploy', () => {
   it('prints the whole plan on --dry-run, key names only, and changes nothing', async () => {
     const h = harness();
     expect(await h.run(['deploy', '--dry-run'])).toBe(0);
-    expect(h.calls.every((c) => c.command === 'git' || c.args[0] === 'config')).toBe(true);
+    // Read-only calls only: git, the context, and the `get`-permission question.
+    expect(
+      h.calls.every(
+        (c) => c.command === 'git' || c.args[0] === 'config' || c.args.includes('can-i'),
+      ),
+    ).toBe(true);
     const text = h.out.join('\n');
     expect(text).toContain('Dry run: would deploy 2 member(s) to ws on kind-dev');
     expect(text).toContain('would run: kind load docker-image portal:abc1234 --name dev');
@@ -976,9 +1222,416 @@ describe('setu workspace deploy', () => {
     expect(unnamed.err.join('\n')).toContain('Pass --namespace <name>');
   });
 
+  it('refuses a members.yaml that does not match the manifest, before building', async () => {
+    // The on-disk file is what deploy applies; a hand edit or a stale render must not
+    // reach the cluster. The renderer output is compared after the same formatting
+    // the writer applies, so a file this CLI wrote never drifts.
+    const stale = workspaceK8sFiles(
+      manifestOf([
+        { name: 'orders', port: 3000 },
+        { name: 'portal', port: 3001 },
+      ]),
+      brokerSpec('redis'),
+    ).find((file) => file.path === 'k8s/members.yaml')!.contents;
+    const h = harness({
+      members: [
+        { name: 'orders', port: 3000, deploy: { replicas: 2, resources: { memoryLimit: '2Gi' } } },
+        { name: 'portal', port: 3001 },
+      ],
+      files: { '/ws/k8s/members.yaml': stale },
+    });
+    expect(await h.run(['deploy', '--dry-run'])).toBe(1);
+    expect(h.err.join('\n')).toContain(
+      'k8s/members.yaml does not match setu.workspace.json; run `setu sync`',
+    );
+    expect(h.calls.some((c) => c.command === 'docker')).toBe(false);
+    expect(h.calls.some((c) => c.command === 'kubectl')).toBe(false);
+  });
+
+  it('deploys when the on-disk members.yaml matches the manifest render', async () => {
+    // A freshly regenerated file never drifts: the comparison is after the same
+    // formatting the writer applies.
+    const h = harness({
+      members: [
+        { name: 'orders', port: 3000, deploy: { replicas: 2, resources: { cpuRequest: '500m' } } },
+        { name: 'portal', port: 3001 },
+      ],
+    });
+    expect(await h.run(['deploy', '--dry-run'])).toBe(0);
+    expect(h.out.join('\n')).toContain('Dry run: would deploy 2 member(s)');
+  });
+
+  it('accepts Deno YAML after deno fmt changes only scalar quoting', async () => {
+    const rendered = harness({ runtime: 'deno' }).fs.read('/ws/k8s/members.yaml');
+    const denoFormatted = rendered
+      .replace(/: '([^']*)'/g, ': "$1"')
+      .replace(/\['([^']*)'\]/g, '["$1"]');
+    expect(denoFormatted).not.toBe(rendered);
+    const h = harness({ runtime: 'deno', files: { '/ws/k8s/members.yaml': denoFormatted } });
+    expect(await h.run(['deploy', '--dry-run']), h.err.join('\n')).toBe(0);
+    expect(h.out.join('\n')).toContain('Dry run: would deploy 2 member(s)');
+  });
+
+  it('describes an unparseable on-disk Deno members.yaml as the file being compared', async () => {
+    const h = harness({ runtime: 'deno', files: { '/ws/k8s/members.yaml': 'broken: [' } });
+    expect(await h.run(['deploy', '--dry-run'])).toBe(1);
+    const errors = h.err.join('\n');
+    expect(errors).toContain('Could not compare the on-disk k8s/members.yaml as written');
+    expect(errors).toContain('Prettier could not parse it');
+    expect(errors).not.toContain('Left k8s/members.yaml as rendered');
+    expect(errors).toContain(
+      'k8s/members.yaml does not match setu.workspace.json; run `setu sync`',
+    );
+    expect(h.calls.some((call) => call.command === 'docker')).toBe(false);
+  });
+
+  it('still refuses a semantic Deno members.yaml edit after formatting normalization', async () => {
+    const rendered = harness({ runtime: 'deno' }).fs.read('/ws/k8s/members.yaml');
+    const edited = rendered
+      .replace(/: '([^']*)'/g, ': "$1"')
+      .replace(/\['([^']*)'\]/g, '["$1"]')
+      .replace('image: ws-orders:dev', 'image: ghcr.io/me/orders:7');
+    const h = harness({ runtime: 'deno', files: { '/ws/k8s/members.yaml': edited } });
+    expect(await h.run(['deploy', '--dry-run'])).toBe(1);
+    expect(h.err.join('\n')).toContain(
+      'k8s/members.yaml does not match setu.workspace.json; run `setu sync`',
+    );
+    expect(h.calls.some((call) => call.command === 'docker')).toBe(false);
+  });
+
+  it('warns about an unknown deploy key, once per run', async () => {
+    // An unknown key is not a refusal: it is ignored and kept, and said once per
+    // run, so a typo that changes nothing is never silent.
+    const seeded = harness({
+      files: {
+        '/ws/setu.workspace.json': JSON.stringify({
+          version: 2,
+          name: 'ws',
+          runtime: 'node',
+          basePort: 3000,
+          broker: 'redis',
+          members: [
+            { name: 'orders', port: 3000, deploy: { replias: 2 } },
+            { name: 'portal', port: 3001 },
+          ],
+        }),
+      },
+    });
+    expect(await seeded.run(['deploy', '--dry-run'])).toBe(0);
+    expect(seeded.err.join('\n')).toContain(
+      'warning: member "orders" has unknown deploy key "replias"; it is ignored and kept in setu.workspace.json until you fix or remove it',
+    );
+    expect(seeded.err.join('\n').split('warning:').length - 1).toBe(1);
+  });
+
   it('prints its help', async () => {
     const h = harness();
     expect(await h.run(['deploy', '--help'])).toBe(0);
     expect(h.out[0]).toContain('workspace deploy');
+  });
+});
+
+describe('setu workspace SIGINT (M143d step 08)', () => {
+  it('interrupts a build mid-first-build: exit 130, what happened so far, no later step run', async () => {
+    const controller = new AbortController();
+    const h = harness({
+      interrupt: controller.signal,
+      // The interrupt reaches docker too, which exits as interrupted.
+      respond: (call) => {
+        if (call.command !== 'docker') return undefined;
+        controller.abort();
+        return { code: 130 };
+      },
+    });
+    expect(await h.run(['build', '--tag', 'v1'])).toBe(130);
+    expect(h.err.join('\n')).toContain('Interrupted while building; nothing was applied.');
+    expect(h.calls.filter((c) => c.command === 'docker')).toHaveLength(1);
+    expect(h.calls.filter((c) => c.command === 'kind')).toHaveLength(0);
+  });
+
+  it('counts a build that finished before the interrupt was seen', async () => {
+    const controller = new AbortController();
+    const h = harness({
+      interrupt: controller.signal,
+      // docker finished orders (exit 0) and the interrupt landed before its result was read.
+      respond: (call) => {
+        if (call.command === 'docker') controller.abort();
+        return undefined;
+      },
+    });
+    expect(await h.run(['build', '--tag', 'v1'])).toBe(130);
+    expect(h.err.join('\n')).toContain('Interrupted after building orders; nothing was applied.');
+    expect(h.calls.filter((c) => c.command === 'docker')).toHaveLength(1);
+  });
+
+  it('reports what it had built when an interruption arrives after the first build', async () => {
+    const controller = new AbortController();
+    let builds = 0;
+    const h = harness({
+      interrupt: controller.signal,
+      respond: (call) => {
+        if (call.command === 'docker') {
+          builds += 1;
+          // The interrupt reaches the running docker too, which exits as interrupted.
+          if (builds === 2) {
+            controller.abort();
+            return { code: 130 };
+          }
+        }
+        return undefined;
+      },
+    });
+    expect(await h.run(['build', '--tag', 'v1'])).toBe(130);
+    expect(h.err.join('\n')).toContain('Interrupted after building orders; nothing was applied.');
+    expect(h.calls.filter((c) => c.command === 'docker')).toHaveLength(2);
+  });
+
+  it('prints the plan example: "Interrupted after building orders and billing"', async () => {
+    const controller = new AbortController();
+    let builds = 0;
+    const h = harness({
+      members: [
+        { name: 'orders', port: 3000 },
+        { name: 'billing', port: 3001 },
+        { name: 'portal', port: 3002 },
+      ],
+      interrupt: controller.signal,
+      respond: (call) => {
+        if (call.command === 'docker') {
+          builds += 1;
+          // The interrupt reaches the running docker too, which exits as interrupted.
+          if (builds === 3) {
+            controller.abort();
+            return { code: 130 };
+          }
+        }
+        return undefined;
+      },
+    });
+    expect(await h.run(['build', '--tag', 'v1'])).toBe(130);
+    expect(h.err.join('\n')).toContain(
+      'Interrupted after building orders and billing; nothing was applied.',
+    );
+    expect(h.calls.filter((c) => c.command === 'docker')).toHaveLength(3);
+  });
+
+  it("passes the caller's interruption signal to every external command", async () => {
+    const controller = new AbortController();
+    const h = harness({ interrupt: controller.signal });
+    expect(await h.run(['build'])).toBe(0);
+    expect(h.calls.length).toBeGreaterThan(0);
+    for (const call of h.calls) expect(call.signal).toBe(controller.signal);
+  });
+
+  it('interrupts a deploy mid-build: exit 130, nothing applied, no ship or apply calls', async () => {
+    const controller = new AbortController();
+    const h = harness({
+      interrupt: controller.signal,
+      respond: (call) => {
+        if (call.command !== 'docker') return undefined;
+        controller.abort();
+        return { code: 130 };
+      },
+    });
+    expect(await h.run(['deploy', '--tag', 'v1'])).toBe(130);
+    expect(h.err.join('\n')).toContain('Interrupted while building; nothing was applied.');
+    expect(h.calls.some((c) => c.command === 'kind')).toBe(false);
+    expect(h.calls.some((c) => c.input?.includes('kind: Secret') === true)).toBe(false);
+  });
+
+  // CodeRabbit cr-53b21f86: another deploy rotates a Secret between this run's apply and its
+  // rollout; the template check saw this run's own version, so no pod rolled.
+  it.each([
+    ['the Secret', 'secret/'],
+    ['the pod template', 'deployment/'],
+  ])('refuses success when %s changed while the deploy ran', async (_what, prefix) => {
+    let rolledOut = false;
+    const h = harness({
+      respond: (call) => {
+        if (call.args.includes('rollout')) rolledOut = true;
+        if (!rolledOut || !call.args.includes('get')) return undefined;
+        if (prefix === 'secret/' && call.args.some((arg) => arg.startsWith('secret/')))
+          return { stdout: '2' };
+        if (
+          prefix === 'deployment/' &&
+          call.args.includes('jsonpath={.spec.template.metadata.annotations}')
+        )
+          return { stdout: JSON.stringify({ 'setu-ts.dev/secret-version': '2' }) };
+        return undefined;
+      },
+    });
+    expect(await h.run(['deploy', '--tag', 'v1'])).toBe(1);
+    const err = h.err.join('\n');
+    if (prefix === 'secret/') {
+      expect(err).toContain('Secret portal-env changed while this deploy ran');
+      expect(err).toContain('run the same `setu workspace deploy` command again');
+    } else {
+      // Not a race: a re-run would meet the same rewrite, so the message names the cause.
+      expect(err).toContain(
+        "deployment/portal's pod template does not carry setu-ts.dev/secret-version: 1 after this deploy set it",
+      );
+      expect(err).toContain('admission policy or a mutating webhook');
+      expect(err).not.toContain('changed while this deploy ran');
+    }
+    expect(h.out.join('\n')).not.toContain('Deployed ');
+  });
+
+  it('names the annotation, not a race, when a patch never takes', async () => {
+    // An admission policy strips the annotation: every read shows it missing, patch or not.
+    const h = harness({
+      respond: (c) =>
+        c.args.includes('jsonpath={.spec.template.metadata.annotations}')
+          ? { stdout: '' }
+          : undefined,
+    });
+    expect(await h.run(['deploy', '--tag', 'v1'])).toBe(1);
+    expect(h.calls.some((c) => c.args.includes('patch'))).toBe(true);
+    expect(h.err.join('\n')).toContain('admission policy or a mutating webhook');
+    expect(h.err.join('\n')).not.toContain('changed while this deploy ran');
+  });
+
+  it('reports success only after reading back every Secret at the version it applied', async () => {
+    const h = harness();
+    expect(await h.run(['deploy', '--tag', 'v1'])).toBe(0);
+    const reads = h.calls.filter((c) => c.args.some((arg) => arg.startsWith('secret/')));
+    expect(reads.length).toBeGreaterThan(0);
+    expect(h.out.join('\n')).toContain('Deployed ');
+  });
+
+  it.each([
+    ['the Secret', 'secret/'],
+    ['the pod template', 'deployment/'],
+  ])('reports a failed read of %s after the rollout', async (_what, prefix) => {
+    let rolledOut = false;
+    const h = harness({
+      respond: (call) => {
+        if (call.args.includes('rollout')) rolledOut = true;
+        const read =
+          call.args.includes('get') &&
+          call.args.some((arg) => arg.startsWith(prefix)) &&
+          (prefix === 'secret/' ||
+            call.args.includes('jsonpath={.spec.template.metadata.annotations}'));
+        return rolledOut && read ? { code: 1, stderr: 'forbidden' } : undefined;
+      },
+    });
+    expect(await h.run(['deploy', '--tag', 'v1'])).toBe(1);
+    expect(h.out.join('\n')).not.toContain('Deployed ');
+    const err = h.err.join('\n');
+    // The failed read is reported as one, never as a rotation.
+    expect(err).toContain(
+      prefix === 'secret/'
+        ? 'Reading Secret portal-env failed (exit 1).\nforbidden'
+        : 'Reading deployment/portal failed (exit 1).\nforbidden',
+    );
+    if (prefix === 'secret/') {
+      expect(err).toContain('Everything before this read was applied.');
+      expect(err).toContain(
+        'If kubectl refused it (Forbidden), the deploy identity needs the `get` verb on Secrets in ws',
+      );
+    } else expect(err).not.toContain('`get` verb');
+    expect(err).not.toContain('changed while');
+    expect(err).not.toContain('does not carry');
+  });
+
+  it.each([
+    ['no', 'this kubectl identity cannot `get` Secret portal-env in ws, and'],
+    [
+      'no - RBAC: clusterrole.rbac.authorization.k8s.io "x" not found',
+      'this kubectl identity cannot `get` Secret portal-env in ws (RBAC: clusterrole.rbac.authorization.k8s.io "x" not found), and',
+    ],
+    ['', 'cannot check access to Secret portal-env in ws'],
+  ])(
+    'refuses before building when the identity cannot get the member Secret (%j)',
+    async (answer, message) => {
+      // A fresh harness per flag set: each run's own output is what is asserted.
+      for (const flags of [[], ['--dry-run']]) {
+        const h = harness({
+          respond: (c) =>
+            c.args.includes('can-i')
+              ? {
+                  code: 1,
+                  stdout: answer === '' ? '' : `${answer}\n`,
+                  stderr: answer === '' ? 'boom' : '',
+                }
+              : undefined,
+        });
+        expect(await h.run(['deploy', '--tag', 'v1', ...flags])).toBe(1);
+        expect(h.err.join('\n'), flags.join(' ')).toContain(
+          `Deploy refused; nothing was built or applied: ${message}`,
+        );
+        expect(h.calls.some((c) => c.command === 'docker' || c.command === 'kind')).toBe(false);
+        expect(h.calls.some((c) => c.input !== undefined)).toBe(false);
+      }
+    },
+  );
+
+  it('interrupts a deploy at the namespace apply: exit 130, the applying line, no Secret applied', async () => {
+    const controller = new AbortController();
+    const h = harness({
+      interrupt: controller.signal,
+      respond: (call) => {
+        if (call.input?.includes('kind: Namespace') === true) {
+          controller.abort();
+          return { code: 1 };
+        }
+        return undefined;
+      },
+    });
+    expect(await h.run(['deploy', '--tag', 'v1'])).toBe(130);
+    // The current context was resolved, so the retry line pins it.
+    expect(h.err.join('\n')).toContain(
+      'Interrupted while applying to context kind-dev; run the same `setu workspace deploy` command again with `--context=kind-dev` and the same options, to finish.',
+    );
+    expect(h.err.join('\n')).not.toContain('Applying Namespace ws failed');
+    expect(h.calls.some((c) => c.input?.includes('kind: Namespace') === true)).toBe(true);
+    expect(h.calls.some((c) => c.input?.includes('kind: Secret') === true)).toBe(false);
+  });
+
+  it('interrupts a deploy at the members.yaml apply: exit 130, no kubectl failure or rollout read', async () => {
+    const controller = new AbortController();
+    const h = harness({
+      interrupt: controller.signal,
+      respond: (call) => {
+        if (call.input?.includes('kind: Deployment') === true) {
+          controller.abort();
+          return { code: 1 };
+        }
+        return undefined;
+      },
+    });
+    // A context given on the command line is already pinned: the plain line.
+    expect(await h.run(['deploy', '--tag', 'v1', '--context', 'kind-dev'])).toBe(130);
+    expect(h.err.join('\n')).toContain(
+      'Interrupted while applying; run the same `setu workspace deploy` command again, with the same options, to finish.',
+    );
+    expect(h.err.join('\n')).not.toContain('Applying k8s/members.yaml failed');
+    expect(h.calls.some((c) => c.input?.includes('kind: Deployment') === true)).toBe(true);
+    expect(
+      h.calls.some((c) => c.args.includes('jsonpath={.spec.template.metadata.annotations}')),
+    ).toBe(false);
+  });
+
+  it("still reports an ordinary build failure as exit 1, with today's message", async () => {
+    const controller = new AbortController();
+    const h = harness({
+      interrupt: controller.signal,
+      respond: (call) => (call.command === 'docker' ? { code: 2 } : undefined),
+    });
+    expect(await h.run(['build', '--tag', 'v1'])).toBe(1);
+    expect(h.err.join('\n')).toContain('Building orders failed (exit 2).');
+    expect(h.err.join('\n')).not.toContain('Interrupted');
+    expect(h.calls.filter((c) => c.command === 'docker')).toHaveLength(1);
+  });
+
+  it("still reports an ordinary ship failure as exit 1, with today's message", async () => {
+    const controller = new AbortController();
+    const h = harness({
+      interrupt: controller.signal,
+      respond: (call) => (call.command === 'kind' ? { code: 1 } : undefined),
+    });
+    expect(await h.run(['deploy'])).toBe(1);
+    expect(h.err.join('\n')).toContain('Shipping orders:abc1234 failed (exit 1).');
+    expect(h.err.join('\n')).not.toContain('Interrupted');
+    expect(h.calls.some((c) => c.input?.includes('kind: Secret') === true)).toBe(false);
   });
 });

@@ -33,7 +33,15 @@ describe('help output', () => {
     expect(text).toContain('generate, g');
     expect(text).toContain('build                          Bundle a Node service for production');
     expect(text).toContain('check                          Check CLI-owned wiring');
-    expect(text).toContain('sync                           Rewrite CLI-managed barrels');
+    expect(text).toContain(
+      'sync                           Regenerate CLI-managed project and workspace files',
+    );
+  });
+
+  it('describes workspace-root regeneration in sync help', async () => {
+    const text = await helpText(['sync', '--help']);
+    expect(text).toContain('Print the project or workspace file plan, write nothing');
+    expect(text).toContain('workspace');
   });
 
   it('documents the production build flags', async () => {
@@ -77,9 +85,9 @@ describe('help output', () => {
     expect(text).toContain('custom');
   });
 
-  it('lists all seventeen built-in schematics plus custom in generate help', async () => {
+  it('lists all eighteen built-in schematics plus custom in generate help', async () => {
     const text = await helpText(['generate', '--help']);
-    expect(listSchematics()).toHaveLength(17);
+    expect(listSchematics()).toHaveLength(18);
     for (const { name } of listSchematics()) {
       expect(text).toContain(name);
     }
@@ -96,10 +104,13 @@ describe('help output', () => {
     expect(text).toContain(listQueues().join(' | '));
   });
 
-  it('documents --yes as the escape hatch', async () => {
+  it('documents --yes as the escape hatch taking every `new` and `add` default', async () => {
+    // V13-178: `add` prompts for its backends too, so the top-level line names
+    // both commands rather than `new` alone.
     const text = await helpText(['new', '--help']);
     expect(text).toContain('--yes, -y');
     const top = await helpText(['--help']);
     expect(top).toContain('--yes, -y');
+    expect(top).toContain('Take every `new` and `add` default and ask nothing');
   });
 });

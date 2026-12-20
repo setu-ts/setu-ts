@@ -506,6 +506,29 @@ describe('MessagingPlugin({ behaviors }) registration arms', () => {
     expect(log).toEqual(['short-circuit']);
   });
 
+  it('exposes subscribeBatch as undefined when a custom broker omits it', async () => {
+    const customBroker: IMessageBroker = {
+      connect: () => Promise.resolve(),
+      disconnect: () => Promise.resolve(),
+      publish: () => Promise.resolve(),
+      subscribe: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+      request: () => Promise.resolve(null as never),
+      respond: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+    };
+
+    const plain = await boot({ broker: 'custom', instance: customBroker });
+    expect(plain.broker.subscribeBatch).toBeUndefined();
+    expect('subscribeBatch' in plain.broker).toBe(false);
+
+    const pipelined = await boot({
+      broker: 'custom',
+      instance: customBroker,
+      behaviors: [{ handle: (_ctx, next) => next() }],
+    });
+    expect(pipelined.broker.subscribeBatch).toBeUndefined();
+    expect('subscribeBatch' in pipelined.broker).toBe(false);
+  });
+
   it('behaviours observe the messaging envelope through the real broker', async () => {
     const envelopes: IngressContext[] = [];
     const { harness, broker } = await boot({

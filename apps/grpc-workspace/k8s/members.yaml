@@ -41,11 +41,11 @@ spec:
         - name: billing
           # `setu workspace deploy` builds this member and replaces this line with
           # the image it built. By hand instead:
-          #   docker build -f docker/Dockerfile --build-arg MEMBER=billing -t billing:dev .
+          #   docker build -f docker/Dockerfile --build-arg MEMBER=billing -t grpc-workspace-billing:dev .
           # then push it to a registry this cluster can pull from and put that
           # reference here. :dev with IfNotPresent reuses the node's cached image;
           # use a new tag after rebuilding. Deploy tags with the commit for this reason.
-          image: billing:dev
+          image: grpc-workspace-billing:dev
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -58,6 +58,12 @@ spec:
           env:
             - name: ORDERS_HOST
               value: 'orders'
+            - name: SETU_DISCOVERY
+              value: 'dns'
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
           # The member's own variables (SESSION_SECRET, …): `setu workspace deploy`
           # applies this Secret from k8s/secrets/billing/.env. The env: entries above
           # still win over it, so it cannot redirect a sibling host.
@@ -86,10 +92,12 @@ spec:
                 seconds: 5
           resources:
             requests:
-              cpu: 50m
-              memory: 128Mi
+              # Quoted: unquoted, YAML reads 123456789012345678.9 as a float and
+              # rounds it before the cluster sees it. The grammar admits no quote.
+              cpu: '50m'
+              memory: '128Mi'
             limits:
-              memory: 512Mi
+              memory: '512Mi'
           volumeMounts:
             # Only /tmp. An emptyDir over the module-cache directory would MASK the
             # cache baked in at build time, and every pod would then re-resolve its
@@ -109,9 +117,30 @@ metadata:
     app.kubernetes.io/name: billing
     app.kubernetes.io/part-of: ${WORKSPACE}
 spec:
-  # The name every sibling dials: the generated discovery map reads
-  # `BILLING_HOST`, and in a cluster
-  # that value is this Service's name.
+  # The stable Service name for hand-written clients and the static map's
+  # `<MEMBER>_HOST` value in Compose and local runs. Generated cluster callers
+  # set SETU_DISCOVERY=dns and dial the headless Service's SRV pod targets.
+  selector:
+    app.kubernetes.io/name: billing
+  ports:
+    - name: http
+      port: 3410
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  # The SRV arm's name: with SETU_DISCOVERY=dns a caller's lookup on
+  # `_http._tcp.{service}-pods` returns every pod of this member, and siblings
+  # dial those pod targets. The static `<MEMBER>_HOST` map is for Compose and
+  # local runs, where SETU_DISCOVERY is unset.
+  name: billing-pods
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: billing-pods
+    app.kubernetes.io/part-of: ${WORKSPACE}
+spec:
+  clusterIP: None
   selector:
     app.kubernetes.io/name: billing
   ports:
@@ -162,11 +191,11 @@ spec:
         - name: orders
           # `setu workspace deploy` builds this member and replaces this line with
           # the image it built. By hand instead:
-          #   docker build -f docker/Dockerfile --build-arg MEMBER=orders -t orders:dev .
+          #   docker build -f docker/Dockerfile --build-arg MEMBER=orders -t grpc-workspace-orders:dev .
           # then push it to a registry this cluster can pull from and put that
           # reference here. :dev with IfNotPresent reuses the node's cached image;
           # use a new tag after rebuilding. Deploy tags with the commit for this reason.
-          image: orders:dev
+          image: grpc-workspace-orders:dev
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
@@ -179,6 +208,12 @@ spec:
           env:
             - name: BILLING_HOST
               value: 'billing'
+            - name: SETU_DISCOVERY
+              value: 'dns'
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
           # The member's own variables (SESSION_SECRET, …): `setu workspace deploy`
           # applies this Secret from k8s/secrets/orders/.env. The env: entries above
           # still win over it, so it cannot redirect a sibling host.
@@ -207,10 +242,12 @@ spec:
                 seconds: 5
           resources:
             requests:
-              cpu: 50m
-              memory: 128Mi
+              # Quoted: unquoted, YAML reads 123456789012345678.9 as a float and
+              # rounds it before the cluster sees it. The grammar admits no quote.
+              cpu: '50m'
+              memory: '128Mi'
             limits:
-              memory: 512Mi
+              memory: '512Mi'
           volumeMounts:
             # Only /tmp. An emptyDir over the module-cache directory would MASK the
             # cache baked in at build time, and every pod would then re-resolve its
@@ -230,9 +267,30 @@ metadata:
     app.kubernetes.io/name: orders
     app.kubernetes.io/part-of: ${WORKSPACE}
 spec:
-  # The name every sibling dials: the generated discovery map reads
-  # `ORDERS_HOST`, and in a cluster
-  # that value is this Service's name.
+  # The stable Service name for hand-written clients and the static map's
+  # `<MEMBER>_HOST` value in Compose and local runs. Generated cluster callers
+  # set SETU_DISCOVERY=dns and dial the headless Service's SRV pod targets.
+  selector:
+    app.kubernetes.io/name: orders
+  ports:
+    - name: http
+      port: 3411
+      targetPort: http
+---
+apiVersion: v1
+kind: Service
+metadata:
+  # The SRV arm's name: with SETU_DISCOVERY=dns a caller's lookup on
+  # `_http._tcp.{service}-pods` returns every pod of this member, and siblings
+  # dial those pod targets. The static `<MEMBER>_HOST` map is for Compose and
+  # local runs, where SETU_DISCOVERY is unset.
+  name: orders-pods
+  namespace: ${NAMESPACE}
+  labels:
+    app.kubernetes.io/name: orders-pods
+    app.kubernetes.io/part-of: ${WORKSPACE}
+spec:
+  clusterIP: None
   selector:
     app.kubernetes.io/name: orders
   ports:

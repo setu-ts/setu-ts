@@ -393,11 +393,14 @@ describe('rejectRawUpgrade', () => {
       [503, 'Service Unavailable'],
       [501, 'Not Implemented'],
       [500, 'Internal Server Error'],
-      [418, 'Bad Request'],
+      [401, 'Unauthorized'],
+      // A status with no known reason phrase gets an empty one (RFC 9112 §4),
+      // never a wrong one such as the `Bad Request` every status once got.
+      [418, ''],
     ] as const) {
       const socket = fakeRawSocket();
       rejectRawUpgrade(socket, status);
-      expect(socket.writes[0]).toContain(`${status} ${reason}`);
+      expect(socket.writes[0]).toContain(`${status} ${reason}\r\n`);
     }
   });
 });
@@ -446,11 +449,14 @@ describe('NodeHttpAdapter WebSocket upgrade', () => {
 
     let upgradeListener: ((...args: never[]) => void) | null = null;
     const server: NodeServer = {
-      close: () => {},
+      close: (callback?: (error?: Error) => void) => callback?.(),
       ...(options?.omitOn === true
         ? {}
         : {
-            on: (_event: string, listener: (...args: never[]) => void) => {
+            on: (event: string, listener: (...args: never[]) => void) => {
+              // Keyed by event like a real server: the adapter also listens
+              // for 'connection' to track sockets for the bounded close.
+              if (event !== 'upgrade') return;
               upgradeListener = listener;
             },
           }),
@@ -657,7 +663,11 @@ describe('NodeHttpAdapter WebSocket upgrade', () => {
     const harness = build();
     await harness.adapter.listen(3000);
 
-    expect(() => harness.adapter.close({})).toThrow('Invalid server handle');
+    let closing: Promise<void> | undefined;
+    expect(() => {
+      closing = harness.adapter.close({});
+    }).not.toThrow();
+    await expect(closing).rejects.toThrow('Invalid server handle');
   });
 
   it('leaves the plain HTTP fetch path untouched', async () => {

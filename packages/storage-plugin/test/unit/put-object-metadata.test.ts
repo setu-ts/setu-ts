@@ -251,6 +251,7 @@ describe('AzureBlobProvider — content type inside blobHTTPHeaders (X8-6)', () 
     expect(uploads[0]).toEqual({
       blobHTTPHeaders: { blobContentType: 'image/png' },
       metadata: { owner: 'ada' },
+      abortSignal: expect.any(AbortSignal),
     });
   });
 
@@ -261,7 +262,7 @@ describe('AzureBlobProvider — content type inside blobHTTPHeaders (X8-6)', () 
 
     await provider.put('raw.bin', BYTES);
 
-    expect(uploads[0]).toEqual({});
+    expect(uploads[0]).toEqual({ abortSignal: expect.any(AbortSignal) });
   });
 });
 
@@ -326,6 +327,11 @@ describe('memory and local providers — accepted and not persisted (X8-6)', () 
       // writable (X8-9), so the probe must not linger in `written`.
       rm: (path: string) => {
         written.delete(path);
+        return Promise.resolve();
+      },
+      rename: (from: string, to: string) => {
+        written.set(to, written.get(from)!);
+        written.delete(from);
         return Promise.resolve();
       },
     } as unknown as IFileSystem;

@@ -73,6 +73,32 @@ describe('StaticPlugin integration', () => {
     await app.stop();
   });
 
+  it('answers If-Modified-Since only for an HTTP-date, ignoring an ISO date (RFC 9110 §13.1.3)', async () => {
+    await app.start({ port: 0 });
+
+    const first = await app.fetch(new Request('http://localhost/test.txt'));
+    const lastModified = first.headers.get('Last-Modified');
+    expect(lastModified).not.toBeNull();
+    const since = new Date(Date.parse(lastModified!) + 60_000);
+
+    const http = await app.fetch(
+      new Request('http://localhost/test.txt', {
+        headers: { 'If-Modified-Since': since.toUTCString() },
+      }),
+    );
+    // ETag present, no If-None-Match: If-Modified-Since decides.
+    expect(http.status).toBe(304);
+
+    const iso = await app.fetch(
+      new Request('http://localhost/test.txt', {
+        headers: { 'If-Modified-Since': since.toISOString() },
+      }),
+    );
+    expect(iso.status).toBe(200);
+
+    await app.stop();
+  });
+
   it('should evaluate If-None-Match against the selected compressed representation', async () => {
     const fixturePath = new URL('../../test/fixtures/test.txt.gz', import.meta.url).pathname;
     await writeFile(fixturePath, gzipSync('hello world'));

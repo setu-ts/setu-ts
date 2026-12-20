@@ -4,7 +4,15 @@ import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import { createServer } from 'node:net';
 import { tempDir } from '../../../../test/node-helpers.ts';
 import { emitInterrupt, type MainProcess, nodeProcess, runMain } from '../../src/main.ts';
+import type { RuntimeSignal } from '@setu-ts/common';
 import { logicalCwdFor } from '../../src/utils/logical-cwd.ts';
+import { renderWorkspaceManifest, WORKSPACE_VERSION } from '../../src/workspace/manifest.ts';
+import {
+  claimInterrupt,
+  interruptClaimed,
+  releaseInterrupt,
+  withInterruptClaim,
+} from '../../src/utils/interruption.ts';
 
 // Host process reads and exits: Deno's (generated Deno source is emitted by the
 // allowlisted modules as text) and Node's. Only the boundary may touch them.
@@ -54,16 +62,234 @@ describe('the process boundary of packages/cli/src', () => {
     ]);
   });
 
-  it('registers SIGINT through runtime services, not Deno directly', async () => {
+  it('registers SIGINT, SIGTERM and SIGHUP through runtime services, not Deno directly', async () => {
     const source = await nodeFs.readFile(new URL('../../src/main.ts', import.meta.url), 'utf8');
-    expect(source).toContain("runtime.onSignal?.('SIGINT'");
+    expect(source).toContain("for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const)");
+    expect(source).toContain('interruptClaimed(interruption.signal)');
+    expect(source).toContain('host.exit !== undefined');
+    expect(source).toContain('exit: (code) => process.exit(code)');
     expect(source).not.toContain('Deno.addSignalListener');
   });
+
+  for (const [signal, expected] of [
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+    ['SIGHUP', 129],
+  ] as const) {
+    it(`a ${signal} ends an unclaimed command at once with ${expected}, and its later work does not run`, async () => {
+      // `setu build` never reads the interrupt, so no claim is taken and the
+      // listener ends the process at the signal with the signal's own status.
+      // The listener used to only abort the run, which such a command never
+      // observes, so it ran to completion and exited 0 after `kill`.
+      const handlers = new Map<RuntimeSignal, () => void>();
+      const exits: number[] = [];
+      const err = createRecorder();
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const base = createFakeFs();
+      // The command's first filesystem call gates the run (a stat precedes any
+      // read), so the signal arrives mid-command, while the build is still
+      // reading the project.
+      const fs = {
+        ...base,
+        stat: (path: Parameters<typeof base.stat>[0]) => gate.then(() => base.stat(path)),
+        readFile: (path: string) => gate.then(() => base.readFile(path)),
+      };
+      const process: MainProcess = {
+        args: ['build'],
+        cwd: () => '/work',
+        isTerminal: () => false,
+        prompt: () => Promise.resolve(null),
+        log: () => {},
+        error: err.sink,
+        portAvailable: () => Promise.resolve(true),
+        exit: (code) => exits.push(code),
+      };
+      const run = runMain(
+        {
+          fs,
+          now: () => 0,
+          hrtime: () => 0,
+          onSignal: (registered: RuntimeSignal, handler) => {
+            handlers.set(registered, handler);
+          },
+        },
+        process,
+      );
+      for (let turn = 0; turn < 20; turn++) await new Promise<void>((r) => setImmediate(r));
+      handlers.get(signal)?.();
+      expect(exits).toEqual([expected]);
+      // The process ended at the signal: the run never reaches its own exit, so
+      // the command's later work — here, everything past the first read — does
+      // not happen either.
+      let completed = false;
+      void run.then(() => {
+        completed = true;
+      });
+      for (let turn = 0; turn < 5; turn++) await new Promise<void>((r) => setImmediate(r));
+      expect(completed).toBe(false);
+      expect(err.text()).toBe('');
+      expect(base.writes).toEqual([]);
+      release();
+    });
+  }
+
+  it('the claim counts nested phases and clears when the last one releases', () => {
+    const controller = new AbortController();
+    expect(interruptClaimed(controller.signal)).toBe(false);
+    claimInterrupt(controller.signal);
+    claimInterrupt(controller.signal);
+    releaseInterrupt(controller.signal);
+    expect(interruptClaimed(controller.signal)).toBe(true);
+    releaseInterrupt(controller.signal);
+    expect(interruptClaimed(controller.signal)).toBe(false);
+  });
+
+  it('runs a phase under a claim with withInterruptClaim', async () => {
+    const controller = new AbortController();
+    const seen: boolean[] = [];
+    await withInterruptClaim(controller.signal, () => {
+      seen.push(interruptClaimed(controller.signal));
+      return Promise.resolve();
+    });
+    expect(seen).toEqual([true]);
+    expect(interruptClaimed(controller.signal)).toBe(false);
+  });
+
+  // A workspace build holds the interrupt for the whole operation: a signal
+  // cancels the running child (the runner's signal), the interruption line
+  // prints, and the run reports the signal's own status — instead of the
+  // process ending at once with docker still building and no report.
+  for (const [signal, expected] of [
+    ['SIGTERM', 143],
+    ['SIGHUP', 129],
+  ] as const) {
+    it(`a ${signal} during a claimed child-process build aborts it and reports ${expected}`, async () => {
+      const handlers = new Map<RuntimeSignal, () => void>();
+      const exits: number[] = [];
+      const err = createRecorder();
+      const out = createRecorder();
+      let childStarted = false;
+      let released = false;
+      const process: MainProcess = {
+        args: ['workspace', 'build', '--tag', 'v1', '--dir', '/ws'],
+        cwd: () => '/work',
+        isTerminal: () => false,
+        prompt: () => Promise.resolve(null),
+        log: out.sink,
+        error: err.sink,
+        portAvailable: () => Promise.resolve(true),
+        exit: (code) => exits.push(code),
+        runCommand: (_command, _args, options) =>
+          new Promise((resolve) => {
+            childStarted = true;
+            options.signal?.addEventListener(
+              'abort',
+              () => {
+                released = true;
+                resolve({ code: 1, stdout: '', stderr: '' });
+              },
+              { once: true },
+            );
+          }),
+      };
+      const run = runMain(
+        {
+          fs: workspaceFs(),
+          now: () => 0,
+          hrtime: () => 0,
+          onSignal: (registered: RuntimeSignal, handler) => {
+            handlers.set(registered, handler);
+          },
+        },
+        process,
+      );
+      for (let turn = 0; turn < 20; turn++) await new Promise<void>((r) => setImmediate(r));
+      expect(childStarted, 'the build child was reached').toBe(true);
+      handlers.get(signal)?.();
+      expect(await run).toBe(expected);
+      expect(err.text()).toContain('Interrupted while building; nothing was applied.');
+      expect(released).toBe(true);
+      // The claimed branch aborted the run; the instant exit never fired.
+      expect(exits).toEqual([]);
+    });
+  }
+
+  it('a signal during the claimed example download aborts the fetch and reports', async () => {
+    // The --example download loop reads the interrupt to cancel a pending
+    // fetch and report; while it runs it holds the claim, so the signal takes
+    // the abort path and the report prints instead of the process ending.
+    const handlers = new Map<RuntimeSignal, () => void>();
+    const exits: number[] = [];
+    const err = createRecorder();
+    const out = createRecorder();
+    let fetchStarted = false;
+    const process: MainProcess = {
+      args: ['new', 'app', '--example', 'rest-api'],
+      cwd: () => '/work',
+      isTerminal: () => false,
+      prompt: () => Promise.resolve(null),
+      log: out.sink,
+      error: err.sink,
+      portAvailable: () => Promise.resolve(true),
+      exit: (code) => exits.push(code),
+      fetch: ((_input: unknown, init?: { signal?: AbortSignal }) =>
+        new Promise((_resolve, reject) => {
+          fetchStarted = true;
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('The operation was aborted.', 'AbortError')),
+            { once: true },
+          );
+        })) as typeof globalThis.fetch,
+    };
+    const run = runMain(
+      {
+        fs: createFakeFs(),
+        now: () => 0,
+        hrtime: () => 0,
+        onSignal: (registered: RuntimeSignal, handler) => {
+          handlers.set(registered, handler);
+        },
+      },
+      process,
+    );
+    for (let turn = 0; turn < 20; turn++) await new Promise<void>((r) => setImmediate(r));
+    expect(fetchStarted, `the download was reached; err=${err.text()} out=${out.text()}`).toBe(
+      true,
+    );
+    handlers.get('SIGTERM')?.();
+    // The command reports its interrupted status; the boundary names the signal.
+    expect(await run).toBe(143);
+    expect(err.text()).toContain('Interrupted; nothing was written.');
+    expect(exits).toEqual([]);
+  });
+
+  function workspaceFs(): ReturnType<typeof createFakeFs> {
+    return createFakeFs({
+      '/ws/setu.workspace.json': renderWorkspaceManifest({
+        version: WORKSPACE_VERSION,
+        name: 'ws',
+        runtime: 'node',
+        basePort: 3000,
+        broker: 'redis',
+        members: [
+          { name: 'orders', port: 3000 },
+          { name: 'billing', port: 3001 },
+        ],
+      }),
+      '/ws/package-lock.json': '{}',
+      '/ws/apps/orders/.setu-member': '',
+      '/ws/apps/billing/.setu-member': '',
+    });
+  }
 
   it('returns 130 without writes when SIGINT is already delivered at startup', async () => {
     const fs = createFakeFs();
     const err = createRecorder();
-    let registered: string | undefined;
+    const handlers = new Map<string, () => void>();
     const process: MainProcess = {
       args: ['new', 'app'],
       cwd: () => '/work',
@@ -78,15 +304,18 @@ describe('the process boundary of packages/cli/src', () => {
         {
           fs,
           now: () => 0,
+          hrtime: () => 0,
           onSignal: (signal, handler) => {
-            registered = signal;
-            handler();
+            handlers.set(signal, handler);
+            // Deliver SIGINT specifically, as if it arrived at startup; the other
+            // registered signals stay pending.
+            if (signal === 'SIGINT') handler();
           },
         },
         process,
       ),
     ).toBe(130);
-    expect(registered).toBe('SIGINT');
+    expect(handlers.has('SIGINT')).toBe(true);
     expect(fs.writes).toEqual([]);
     expect(err.text()).toContain('Cancelled; nothing was written.');
   });
@@ -103,9 +332,9 @@ describe('the process boundary of packages/cli/src', () => {
       error: errors.sink,
       portAvailable: () => Promise.resolve(true),
     };
-    expect(await runMain({ now: () => 0 }, process)).toBe(1);
+    expect(await runMain({ now: () => 0, hrtime: () => 0 }, process)).toBe(1);
     expect(errors.text()).toContain('requires filesystem access');
-    expect(await runMain({ fs: createFakeFs(), now: () => 0 }, process)).toBe(0);
+    expect(await runMain({ fs: createFakeFs(), now: () => 0, hrtime: () => 0 }, process)).toBe(0);
     expect(output.lines).not.toEqual([]);
   });
 
@@ -128,10 +357,20 @@ describe('the process boundary of packages/cli/src', () => {
     // No workspace at /ws, so the command stops before running anything — but it reaches the
     // manifest check only once it has a runner.
     const withRunner = createRecorder();
-    expect(await runMain({ fs: createFakeFs(), now: () => 0 }, hostWith(withRunner, true))).toBe(1);
+    expect(
+      await runMain(
+        { fs: createFakeFs(), now: () => 0, hrtime: () => 0 },
+        hostWith(withRunner, true),
+      ),
+    ).toBe(1);
     expect(withRunner.text()).toContain('not a Setu workspace');
     const without = createRecorder();
-    expect(await runMain({ fs: createFakeFs(), now: () => 0 }, hostWith(without, false))).toBe(1);
+    expect(
+      await runMain(
+        { fs: createFakeFs(), now: () => 0, hrtime: () => 0 },
+        hostWith(without, false),
+      ),
+    ).toBe(1);
     expect(without.text()).toContain('cannot run docker');
     expect(typeof nodeProcess(() => {}).runCommand).toBe('function');
   });
@@ -189,7 +428,7 @@ describe('the process boundary of packages/cli/src', () => {
         disposed++;
       },
     };
-    expect(await runMain({ fs: createFakeFs(), now: () => 0 }, host)).toBe(0);
+    expect(await runMain({ fs: createFakeFs(), now: () => 0, hrtime: () => 0 }, host)).toBe(0);
     expect(disposed).toBe(1);
   });
 
@@ -220,7 +459,10 @@ describe('the process boundary of packages/cli/src', () => {
   it('never ends the process itself; the executable sets the exit code', async () => {
     const bin = await nodeFs.readFile(new URL('../../src/bin.ts', import.meta.url), 'utf8');
     expect(bin.startsWith('#!/usr/bin/env node\n')).toBe(true);
-    expect(stripComments(bin)).toContain('process.exitCode = await runMain(');
+    expect(stripComments(bin)).toContain(
+      'process.exitCode = refusal === undefined ? await start() : refuse(refusal);',
+    );
+    expect(stripComments(bin)).toContain('return await runMain(');
     expect(stripComments(bin)).not.toContain('process.exit(');
   });
 });
@@ -334,6 +576,15 @@ describe('the shell logical working directory', () => {
         }),
         [`${real}/package.json`]: '{}',
       });
+      // The fake resolves every path to itself; the member is a link, so it resolves the link
+      // to its target the way realpath does on disk.
+      const linked = {
+        ...fs,
+        realPath: (path: string) =>
+          path === link || path.startsWith(`${link}/`)
+            ? Promise.resolve(real + path.slice(link.length))
+            : (fs.realPath?.(path) ?? Promise.resolve(path)),
+      };
       const errors: string[] = [];
       const host: MainProcess = {
         args: ['agents'],
@@ -344,9 +595,9 @@ describe('the shell logical working directory', () => {
         error: (message) => errors.push(message),
         portAvailable: () => Promise.resolve(true),
       };
-      expect(await runMain({ fs, now: () => 0 }, host)).toBe(1);
+      expect(await runMain({ fs: linked, now: () => 0, hrtime: () => 0 }, host)).toBe(1);
       expect(errors.join('\n')).toContain('is a symlinked member of the workspace at');
-      expect(fs.writes).toEqual([]);
+      expect(linked.writes).toEqual([]);
     } finally {
       if (previous === undefined) delete process.env['PWD'];
       else process.env['PWD'] = previous;
@@ -369,7 +620,7 @@ describe('the shell logical working directory', () => {
         error: () => {},
         portAvailable: () => Promise.resolve(true),
       };
-      expect(await runMain({ fs, now: () => 0 }, host)).toBe(0);
+      expect(await runMain({ fs, now: () => 0, hrtime: () => 0 }, host)).toBe(0);
       expect(fs.writes).toEqual([`${root}/AGENTS.md`]);
     } finally {
       if (previous === undefined) delete process.env['PWD'];
@@ -377,4 +628,37 @@ describe('the shell logical working directory', () => {
       await nodeFs.rm(root, { recursive: true, force: true });
     }
   });
+});
+
+it('prints exactly one cancellation line when SIGINT stops an add question', async () => {
+  const fs = createFakeFs({ '/work/package.json': '{}' });
+  const errors = createRecorder();
+  const handlers = new Map<RuntimeSignal, () => void>();
+  const host: MainProcess = {
+    args: ['add', 'cache'],
+    cwd: () => '/work',
+    isTerminal: () => true,
+    prompt: () => {
+      handlers.get('SIGINT')!();
+      return Promise.resolve(null);
+    },
+    log: () => {},
+    error: errors.sink,
+    portAvailable: () => Promise.resolve(true),
+  };
+  expect(
+    await runMain(
+      {
+        fs,
+        now: () => 0,
+        hrtime: () => 0,
+        onSignal: (signal, handler) => {
+          handlers.set(signal, handler);
+        },
+      },
+      host,
+    ),
+  ).toBe(130);
+  expect(errors.lines).toEqual(['Cancelled; nothing was written.']);
+  expect(fs.read('/work/package.json')).toBe('{}');
 });

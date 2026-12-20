@@ -7,6 +7,7 @@
 import type {
   DeadlineOptions,
   IConfig,
+  IFileSystem,
   ILogger,
   IPlugin,
   IPluginContext,
@@ -28,12 +29,18 @@ import type {
   SecretsProviderOptions,
   SecretsProviderType,
 } from '../interfaces/index.ts';
+import type { CredentialsFileOptions } from '../interfaces/index.ts';
 import { SecretsService } from '../services/secrets-service.ts';
+import { createSecretsFieldKeyring, validateFieldKeysOption } from '../services/field-keyring.ts';
 import { EnvProvider } from '../providers/env-provider.ts';
 import { AwsKmsProvider } from '../providers/aws-kms.ts';
 import { GcpSecretManagerProvider } from '../providers/gcp-secret-manager.ts';
 import { AzureKeyVaultProvider } from '../providers/azure-key-vault.ts';
 import { HashiCorpVaultProvider } from '../providers/vault.ts';
+import {
+  CredentialsFileProvider,
+  validateCredentialsFileOptions,
+} from '../providers/credentials-file.ts';
 import { VERSION } from '../version.ts';
 
 /** Plugin name — matches the package name without the scope. */
@@ -48,9 +55,11 @@ const DEFAULT_PROVIDER: SecretsProviderType = 'env';
  * @param type - The provider backend id
  * @param options - Provider-specific options
  * @param env - The runtime environment map (for `EnvProvider`)
- * @param timing - The runtime's timers, which bound each Vault request
+ * @param timing - The runtime's timers, which bound each request of the Vault,
+ *   AWS, GCP and Azure providers
  * @param config - Config fallback for the env provider (strings only); pass it
  *   only when the fallback is enabled
+ * @param files - The file system and Web Crypto, for the credentials-file provider
  * @returns The provider adapter
  * @throws {Error} If the provider type is unsupported
  */
@@ -60,26 +69,45 @@ export function createProvider(
   env: Readonly<Record<string, string | undefined>>,
   timing?: DeadlineOptions['timing'],
   config?: IConfig,
+  files?: { readonly fs: IFileSystem | undefined; readonly subtle: SubtleCrypto },
 ): SecretProvider {
   switch (type) {
+    case 'credentials-file':
+      if (files === undefined) {
+        throw new Error(
+          'The credentials-file provider needs the runtime file system and Web Crypto.',
+        );
+      }
+      return new CredentialsFileProvider(options.credentialsFile as CredentialsFileOptions, {
+        env,
+        fs: files.fs,
+        subtle: files.subtle,
+      });
     case 'aws-kms':
       return new AwsKmsProvider({
         region: options.region,
         accessKeyId: options.accessKeyId,
         secretAccessKey: options.secretAccessKey,
         endpoint: options.endpoint,
+        requestTimeoutMs: options.requestTimeoutMs,
         client: isAwsClient(options.client) ? options.client : undefined,
+        ...(timing !== undefined && { timing }),
       });
     case 'gcp':
       return new GcpSecretManagerProvider({
         projectId: options.projectId,
         endpoint: options.endpoint,
+        requestTimeoutMs: options.requestTimeoutMs,
         client: isGcpClient(options.client) ? options.client : undefined,
+        ...(timing !== undefined && { timing }),
       });
     case 'azure':
       return new AzureKeyVaultProvider({
         vaultUrl: options.vaultUrl,
+        disableChallengeResourceVerification: options.disableChallengeResourceVerification,
+        requestTimeoutMs: options.requestTimeoutMs,
         client: isAzureClient(options.client) ? options.client : undefined,
+        ...(timing !== undefined && { timing }),
       });
     case 'vault':
       return new HashiCorpVaultProvider({
@@ -143,12 +171,21 @@ export function SecretsPlugin(options?: SecretsPluginOptions): IPlugin {
     throw new TypeError('options.configFallback must be a boolean.');
   }
   const useConfigFallback = providerType === 'env' && configFallbackOption !== false;
+  const fieldKeys = options?.fieldKeys;
+  if (fieldKeys !== undefined) validateFieldKeysOption(fieldKeys);
+  // Validated here so a bad file option fails construction, not start.
+  if (providerType === 'credentials-file') {
+    validateCredentialsFileOptions(providerOptions.credentialsFile);
+  }
 
   return {
     name: PLUGIN_NAME,
     version: VERSION,
     optionalDependencies: [CAPABILITIES.LOGGER, CAPABILITIES.CONFIG],
-    provides: [CAPABILITIES.SECRETS],
+    provides:
+      fieldKeys === undefined
+        ? [CAPABILITIES.SECRETS]
+        : [CAPABILITIES.SECRETS, CAPABILITIES.FIELD_KEYRING],
     priority: PLUGIN_PRIORITY.NORMAL,
 
     async register(ctx: IPluginContext): Promise<void> {
@@ -162,11 +199,18 @@ export function SecretsPlugin(options?: SecretsPluginOptions): IPlugin {
         ctx.runtime.env,
         resolveProbeTiming(ctx.runtime),
         config,
+        { fs: ctx.runtime.fs, subtle: ctx.runtime.subtle },
       );
       await provider.connect();
 
       const service = new SecretsService(provider, buildServiceOptions(providerOptions, ctx));
       ctx.services.register<ISecretManager>(CAPABILITIES.SECRETS, service);
+      if (fieldKeys !== undefined) {
+        ctx.services.register(
+          CAPABILITIES.FIELD_KEYRING,
+          createSecretsFieldKeyring(service, ctx.runtime.subtle, fieldKeys),
+        );
+      }
 
       const logger = resolveLogger(ctx);
       // Log metadata only — never a secret value (AI_GUIDELINES §13.3).

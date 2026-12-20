@@ -13,13 +13,14 @@ import { describe, expect, it } from 'vitest';
 import { z as z4 } from 'zod-v4';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
+import { ValidationPlugin } from '@setu-ts/validation-plugin';
 
 import { OpenApiPlugin } from '../../src/plugin/openapi-plugin.ts';
 
 describe('OpenAPI integration — zod v4', () => {
   it('serves a fully populated requestBody for a zod v4 body schema', async () => {
     const app = createApplication({
-      plugins: [RuntimePlugin(), OpenApiPlugin({ title: 'T', version: '1' })],
+      plugins: [RuntimePlugin(), ValidationPlugin(), OpenApiPlugin({ title: 'T', version: '1' })],
     });
 
     app.router.post('/widgets', {
@@ -94,7 +95,7 @@ describe('OpenAPI integration — zod v4', () => {
     );
 
     const app = createApplication({
-      plugins: [RuntimePlugin(), OpenApiPlugin({ title: 'T', version: '1' })],
+      plugins: [RuntimePlugin(), ValidationPlugin(), OpenApiPlugin({ title: 'T', version: '1' })],
     });
 
     app.router.get('/trees/:id', {

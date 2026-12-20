@@ -1,12 +1,22 @@
 import { describe, expect, it } from 'vitest';
-import { readFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 import {
+  DEVTOOL_ENTRY_MODULE,
   devEntryPort,
   devEntryVariants,
+  formatForWriter,
   isDevEntry,
   renderDevEntry,
 } from '../../src/devtool/dev-entry.ts';
+import { TARGET_RUNTIMES } from '../../src/constants.ts';
+import { formatForTarget } from '../../src/utils/prettier-format.ts';
+import { devtoolRuntimeRefusal } from '../../src/devtool/planner.ts';
+import { SERVICE_PORT_EXPORT, DISCOVERY_SPECIFIER } from '../../src/workspace/discovery-module.ts';
+import type { WorkspaceManifest } from '../../src/workspace/manifest.ts';
+import { managedFiles } from '../../src/commands/workspace.ts';
+import { tempDir } from '../../../../test/node-helpers.ts';
 import { VERSION } from '../../src/version.ts';
 
 describe('renderDevEntry', () => {
@@ -49,6 +59,63 @@ describe('renderDevEntry', () => {
         source.replaceAll('@setu-ts/cli@0.10.0', `@setu-ts/cli@${VERSION}`),
       );
       // Recognition itself normalizes the version, so the raw capture still matches.
+      expect(isDevEntry(source, 4919, member)).toBe(true);
+      expect(devEntryPort(source, member)).toBe(4919);
+    });
+  }
+  for (const member of [false, true]) {
+    it(`recognizes the v0.13.0 Node entry devtool enable wrote, ${member ? 'member' : 'standalone'}`, async () => {
+      const source = await readFile(
+        new URL(
+          `../fixtures/dev-entry-0.13.0-node-${member ? 'member' : 'standalone'}.txt`,
+          import.meta.url,
+        ),
+        'utf8',
+      );
+      // v0.13.0's `devtool enable` wrote the Node entry WITHOUT a Prettier pass,
+      // so this capture is the pre-Prettier-layout rendering, version pin and all.
+      expect(devEntryVariants(4919, member)).toContain(
+        source.replaceAll('@setu-ts/cli@0.13.0', `@setu-ts/cli@${VERSION}`),
+      );
+      expect(isDevEntry(source, 4919, member)).toBe(true);
+      expect(devEntryPort(source, member)).toBe(4919);
+    });
+  }
+  for (const member of [false, true]) {
+    it(`recognizes the v0.13.0 Deno entry devtool enable wrote, ${member ? 'member' : 'standalone'}`, async () => {
+      const source = await readFile(
+        new URL(
+          `../fixtures/dev-entry-0.13.0-deno-${member ? 'member' : 'standalone'}.txt`,
+          import.meta.url,
+        ),
+        'utf8',
+      );
+      // v0.13.0's `devtool enable` wrote the Deno entry with the same call that
+      // was then the current rendering (Deno has no Prettier pass): no stop
+      // loop, no drain, version pin and all. `renderDevEntry` renders the loop
+      // now, so the released bytes are recognition variants of their own.
+      expect(devEntryVariants(4919, member)).toContain(
+        source.replaceAll('@setu-ts/cli@0.13.0', `@setu-ts/cli@${VERSION}`),
+      );
+      expect(isDevEntry(source, 4919, member)).toBe(true);
+      expect(devEntryPort(source, member)).toBe(4919);
+    });
+  }
+  for (const member of [false, true]) {
+    it(`recognizes the v0.13.0 Node entry setu new --devtool wrote, ${member ? 'member' : 'standalone'}`, async () => {
+      const source = await readFile(
+        new URL(
+          `../fixtures/dev-entry-0.13.0-node-prettier-${member ? 'member' : 'standalone'}.txt`,
+          import.meta.url,
+        ),
+        'utf8',
+      );
+      // v0.13.0's `setu new --devtool` ran the formatter over every planned
+      // file, so this capture is the Prettier-layout rendering of the same
+      // pre-loop entry — version pin and all.
+      expect(devEntryVariants(4919, member)).toContain(
+        source.replaceAll('@setu-ts/cli@0.13.0', `@setu-ts/cli@${VERSION}`),
+      );
       expect(isDevEntry(source, 4919, member)).toBe(true);
       expect(devEntryPort(source, member)).toBe(4919);
     });
@@ -134,8 +201,14 @@ describe('renderDevEntry', () => {
     expect(entry).toContain("import { createApp } from './setu.config.ts';");
     expect(entry).toContain('await createApp(undefined, {');
     expect(entry).toContain('diagnostics: {},');
-    expect(entry).toContain("await app.start({ port: Number(runtime.env.PORT || '3000') });");
+    expect(entry).toContain(
+      "await app.start({ port: Number(runtime.env.PORT || '3000'), drainTimeoutMs: 10_000 });",
+    );
     expect(entry).toContain('runtime.onSignal?.(signal, () => {');
+    // The loop sits inside `boot()`, before `start()`, exactly as `main.ts` has it.
+    expect(entry.indexOf('runtime.onSignal?.(signal')).toBeLessThan(
+      entry.indexOf('await app.start({'),
+    );
   });
 
   it('takes a member port from the discovery module, exactly as main.ts does', () => {
@@ -147,7 +220,124 @@ describe('renderDevEntry', () => {
       'deno',
     );
     expect(entry).toContain("import { SERVICE_PORT } from './src/discovery/services.ts';");
-    expect(entry).toContain('await app.start({ port: SERVICE_PORT });');
+    expect(entry).toContain('await app.start({ port: SERVICE_PORT, drainTimeoutMs: 10_000 });');
+  });
+});
+
+describe('renderDevEntry under the scaffold formatter', () => {
+  // `setu new` runs every planned file of an npm-manifest target through
+  // Prettier with the options the scaffold writes into .prettierrc.json, and
+  // `devtool enable` recognizes an entry only byte-for-byte — so the current
+  // renderings must BE the formatted bytes, or the CLI refuses the file it
+  // wrote itself. A Deno project formats nothing at write time; the rendering
+  // must pass through untouched.
+  for (const runtime of TARGET_RUNTIMES) {
+    for (const member of [false, true]) {
+      it(`writes ${runtime} ${member ? 'member' : 'standalone'} entries the scaffold formatter leaves byte-identical`, async () => {
+        const contents = renderDevEntry(
+          {
+            devtoolPort: 4919,
+            ...(member ? { port: { symbol: SERVICE_PORT_EXPORT, from: DISCOVERY_SPECIFIER } } : {}),
+          },
+          runtime,
+        );
+        const [written] = await formatForTarget(
+          [{ path: DEVTOOL_ENTRY_MODULE, contents }],
+          runtime,
+          undefined,
+          () => {},
+        );
+        expect(written.contents).toBe(contents);
+        // Recognition applies only where the devtool is applicable at all: a
+        // Bun or Workers scaffold is refused before any entry is written.
+        if (devtoolRuntimeRefusal(runtime, 'scaffold') === undefined) {
+          expect(isDevEntry(written.contents, 4919, member)).toBe(true);
+        }
+      });
+    }
+  }
+});
+
+describe('formatForWriter', () => {
+  // `generate app --devtool` and `workspace ports --reallocate` format their
+  // plan with the project's ON-DISK Prettier config. The dev entry must come
+  // out byte-identical whatever that config says, or the next `devtool enable`
+  // refuses the file the CLI itself just wrote.
+  it('leaves the dev entry as rendered when the project pins its own Prettier config', async () => {
+    const root = await tempDir({ prefix: 'dev-entry-writer-' });
+    try {
+      await writeFile(join(root, '.prettierrc.json'), JSON.stringify({ printWidth: 120 }), 'utf8');
+      // The exact plan `workspace ports --reallocate` formats: the real
+      // managedFiles list for a Node member with a devtool connector.
+      const manifest: WorkspaceManifest = {
+        version: 2,
+        name: 'ws',
+        runtime: 'node',
+        basePort: 3000,
+        broker: 'redis',
+        members: [{ name: 'orders', port: 3000, devtoolPort: 4919 }],
+      };
+      const planned = managedFiles(manifest).map((file) => ({
+        ...file,
+        path: join(root, file.path),
+      }));
+      // A sibling planned file whose layout differs between printWidth 100 and
+      // 120, proving the OTHER files still follow the project's config.
+      const wrapSource =
+        'export const settings = merge({ alpha: 1, beta: 2, gamma: 3, delta: 4, epsilon: 5, zeta: 6, eta: 7, theta: 8 });\n';
+      const written = await formatForWriter(
+        [...planned, { path: join(root, 'wrapped.ts'), contents: wrapSource }],
+        'node',
+        root,
+        () => {},
+      );
+      const entry = written.find((file) => file.path.endsWith(`/${DEVTOOL_ENTRY_MODULE}`))!;
+      expect(entry.contents).toBe(
+        renderDevEntry(
+          { devtoolPort: 4919, port: { symbol: SERVICE_PORT_EXPORT, from: DISCOVERY_SPECIFIER } },
+          'node',
+        ),
+      );
+      expect(isDevEntry(entry.contents, 4919, true)).toBe(true);
+      const wrapped = written.find((file) => file.path.endsWith('wrapped.ts'))!;
+      const projectFormatted = await formatForTarget(
+        [{ path: 'wrapped.ts', contents: wrapSource }],
+        'node',
+        root,
+        () => {},
+      );
+      expect(wrapped.contents).toBe(projectFormatted[0]!.contents);
+      const scaffoldFormatted = await formatForTarget(
+        [{ path: 'wrapped.ts', contents: wrapSource }],
+        'node',
+        undefined,
+        () => {},
+      );
+      // The discrimination must be real: the project config produced a
+      // different layout than the scaffold's, or this test proves nothing.
+      expect(wrapped.contents).not.toBe(scaffoldFormatted[0]!.contents);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+  it('keeps a dev entry planned at a root-relative path as rendered too', async () => {
+    // A project root with its own Prettier config, so this case fails if the
+    // entry path were treated as formattable: with no root at all the entry
+    // formats to itself either way, and the case could not fail.
+    const root = await tempDir({ prefix: 'dev-entry-writer-' });
+    try {
+      await writeFile(join(root, '.prettierrc.json'), JSON.stringify({ printWidth: 120 }), 'utf8');
+      const contents = renderDevEntry({ devtoolPort: 4920 }, 'node');
+      const written = await formatForWriter(
+        [{ path: DEVTOOL_ENTRY_MODULE, contents }],
+        'node',
+        root,
+        () => {},
+      );
+      expect(written).toEqual([{ path: DEVTOOL_ENTRY_MODULE, contents }]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -175,14 +365,22 @@ describe('isDevEntry', () => {
   });
 });
 
-it('M131b 3.2 catches creation and startup failures', () => {
-  const entry = renderDevEntry({ devtoolPort: 4919 }, 'node');
-  expect(entry).toContain('async function boot()');
-  expect(entry).toContain('const app = await boot().catch((error: unknown) => {');
-  expect(entry).toContain(
-    'setu devtool: startup failed: ${\n      describeError(error)\n    }. The application did not start, and the connector is not running.',
-  );
-  expect(entry.indexOf('async function boot()')).toBeLessThan(
-    entry.indexOf('const app = await createApp'),
-  );
-});
+for (const runtime of ['deno', 'node'] as const) {
+  it(`catches creation and startup failures for ${runtime}`, () => {
+    const entry = renderDevEntry({ devtoolPort: 4919 }, runtime);
+    expect(entry).toContain('async function boot()');
+    expect(entry).toContain('const startup = boot().catch((error: unknown) => {');
+    expect(entry).toContain(
+      // Each runtime carries the message in the layout its project's formatter
+      // produces: `deno fmt` for Deno, Prettier for the npm-manifest targets.
+      runtime === 'deno'
+        ? 'setu devtool: startup failed: ${\n      describeError(error)\n    }. The application did not start, and the connector is not running.'
+        : 'setu devtool: startup failed: ${describeError(\n      error,\n    )}. The application did not start, and the connector is not running.',
+    );
+    expect(entry).toContain('if (error instanceof StartCancelledError)');
+    expect(entry).toContain('await startup;');
+    expect(entry.indexOf('async function boot()')).toBeLessThan(
+      entry.indexOf('const app = await createApp'),
+    );
+  });
+}

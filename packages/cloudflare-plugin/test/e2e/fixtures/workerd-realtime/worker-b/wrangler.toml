@@ -1,0 +1,18 @@
+name = "worker-b"
+main = "index.ts"
+compatibility_date = "2026-10-23"
+# The scaffold's date with workerd's automatic close reply switched off, so the
+# clean-close case through /b proves the framework's own reply.
+compatibility_flags = ["nodejs_compat", "enable_request_signal", "web_socket_manual_reply_to_close"]
+
+[[durable_objects.bindings]]
+name = "REALTIME"
+class_name = "RealtimeHub"
+script_name = "worker-a"
+
+[alias]
+"@setu-ts/common" = "../../../../../../common/src/index.ts"
+"@setu-ts/kernel" = "../../../../../../kernel/src/index.ts"
+"@setu-ts/runtime" = "../../../../../../runtime/src/index.ts"
+"@setu-ts/websocket-plugin" = "../../../../../../websocket-plugin/src/index.ts"
+"@setu-ts/cloudflare-plugin" = "../../../../../../cloudflare-plugin/src/index.ts"

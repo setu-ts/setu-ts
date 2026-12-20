@@ -22,9 +22,8 @@ export async function flatArtifactFiles(fs: IFileSystem, dir: string): Promise<r
     ['src/services', '.service.ts'],
   ] as const) {
     const scan = await walkArtifactFiles(fs, dir, root);
-    found.push(
-      ...scan.files.filter((file) => file.endsWith(suffix)).map((file) => `${root}/${file}`),
-    );
+    // One push per file: a spread call over a crafted folder overflows the stack.
+    for (const file of scan.files) if (file.endsWith(suffix)) found.push(`${root}/${file}`);
   }
   return found.sort();
 }

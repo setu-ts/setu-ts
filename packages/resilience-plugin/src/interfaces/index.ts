@@ -33,16 +33,22 @@ export interface ITimers {
 
 /**
  * Options passed to `ResiliencePlugin()`. Each `default*` policy is consumed
- * when a `wrap` sets the matching field to `true`; a `wrap` requesting `true`
- * with no matching default configured throws.
+ * when a `wrap` or `policy` sets the matching field to `true`; a `wrap` or
+ * `policy` requesting `true` with no matching default configured throws.
  *
  * @since 0.1.0
  */
 export interface ResiliencePluginOptions {
-  /** Default circuit-breaker policy used when a `wrap` sets `circuitBreaker: true`. */
+  /**
+   * Default circuit-breaker policy used when a `wrap` or `policy` sets
+   * `circuitBreaker: true`. Count or failure-rate arm. Invalid policies throw a
+   * `RangeError` during plugin registration and when selected by `wrap()` or
+   * `policy()`, through the shared
+   * breakerPolicyRangeError check. Fields of both arms are refused.
+   */
   readonly defaultCircuitBreaker?: CircuitBreakerPolicy;
-  /** Default retry policy used when a `wrap` sets `retry: true`. */
+  /** Default policy for `retry: true` and the base for partial retry overrides. */
   readonly defaultRetry?: RetryPolicy;
-  /** Default bulkhead policy used when a `wrap` sets `bulkhead: true`. */
+  /** Default bulkhead policy used when a `wrap` or `policy` sets `bulkhead: true`. */
   readonly defaultBulkhead?: BulkheadPolicy;
 }

@@ -86,14 +86,14 @@ change the factory's `IApplication` annotation to `IKernelApplication`, imported
 `@setu-ts/kernel`, before using the `app` arm. Await an async starter factory.
 
 ```typescript
-import { createTestApp, overrideCapability } from '@setu-ts/testing';
+import { createTestApp, fakeMailer, overrideCapability } from '@setu-ts/testing';
 import { CAPABILITIES } from '@setu-ts/common';
 import { createApp } from '../setu.config.ts';
 
 const app = await createTestApp({
   app: createApp(),
   without: ['database'],
-  overrides: [overrideCapability(CAPABILITIES.MAIL, fakeMailer)],
+  overrides: [overrideCapability(CAPABILITIES.MAIL, fakeMailer())],
 });
 ```
 
@@ -179,7 +179,7 @@ await createTestApp({
     createMockPlugin({
       name: 'mail-plugin',
       provides: CAPABILITIES.MAIL,
-      service: fakeMailer,
+      service: fakeMailer(),
       priority: PLUGIN_PRIORITY.HIGH, // ahead of the consumer that captures it
     }),
   ],
@@ -196,6 +196,60 @@ post-registration provider count, not a list of known tokens — so the kernel's
 (`health-indicator`, `metric-registration`, `openapi-schema`, `decorator-handler`, `cli-command`)
 and any capability an application registers with `{ multi: true }` are refused alike. Exclude the
 plugin that registers the provider instead.
+
+### Recording fakes
+
+Use `fakeMailer()`, `fakeQueue()`, and `fakeNotifier()` with `overrideCapability()` to inspect work
+triggered by the application. Mail records direct sends and template inputs. Notifications record
+both send methods, and `sendSettled()` returns one success per requested channel in order.
+
+The queue records adds immediately. `runAll()` makes one attempt per job with a registered
+processor, including one attempt per recurring registration. Jobs without a processor stay waiting.
+Use `getJob()` to read progress and outcomes. The fake awaits progress, completion, and failure
+callbacks. It clears job state on `clear()` and retains registered processors.
+
+The fakes record and do not check. Options the real queue refuses — an invalid cron, a `timeoutMs`,
+`priority`, or `limiter` out of range — are recorded as given, and `sendSettled()` reports success
+for a channel no provider serves. Test those refusals with the real `QueuePlugin` and
+`NotificationPlugin`. Each entry copies the top-level fields of the message, the notification (and
+its channel list), or an array or plain-object job payload, so reassigning a field of a reused
+object leaves one entry per send. Nested values such as a recipient record, an address list or
+attachments are shared, and any other payload is recorded as it is. A processor receives the payload
+as added, not the recorded copy.
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import {
+  createTestApp,
+  fakeMailer,
+  fakeNotifier,
+  fakeQueue,
+  overrideCapability,
+} from '@setu-ts/testing';
+import type { IKernelApplication } from '@setu-ts/testing';
+
+export async function checkOrder(app: IKernelApplication): Promise<void> {
+  const mail = fakeMailer();
+  const queue = fakeQueue();
+  const notifier = fakeNotifier();
+  const testApp = await createTestApp({
+    app,
+    overrides: [
+      overrideCapability(CAPABILITIES.MAIL, mail),
+      overrideCapability(CAPABILITIES.QUEUE, queue),
+      overrideCapability(CAPABILITIES.NOTIFICATION, notifier),
+    ],
+  });
+  try {
+    await testApp.inject({ method: 'POST', url: '/orders' });
+    mail.assertSent((entry) => entry.message.subject === 'Receipt', 1);
+    queue.assertAdded((entry) => entry.name === 'dispatch-order', 1);
+    notifier.assertSent();
+  } finally {
+    await testApp.stop();
+  }
+}
+```
 
 ### overrideProvider
 
@@ -244,6 +298,9 @@ const res2 = await inject(app, {
   url: '/users',
   body: { name: 'test' },
 });
+
+// The response headers are a web `Headers`.
+console.log(res.headers.get('content-type'));
 
 // Web Request
 const req = new Request('http://localhost/users', {
@@ -380,12 +437,18 @@ in PUBLIC_API.md for the full option tables and notes.
 | `createMockPlugin`    | function  |
 | `createTestApp`       | function  |
 | `createTestContext`   | function  |
+| `fakeMailer`          | function  |
+| `fakeNotifier`        | function  |
+| `fakeQueue`           | function  |
 | `inject`              | function  |
 | `overrideCapability`  | function  |
 | `overrideProvider`    | function  |
 | `FixtureManager`      | class     |
 | `MockResponse`        | class     |
 | `MockServiceRegistry` | class     |
+| `FakeMailer`          | interface |
+| `FakeNotifier`        | interface |
+| `FakeQueue`           | interface |
 | `IKernelApplication`  | interface |
 | `InjectRequest`       | interface |
 | `InjectResponse`      | interface |
@@ -394,6 +457,8 @@ in PUBLIC_API.md for the full option tables and notes.
 | `TestAppFromApp`      | interface |
 | `TestAppFromPlugins`  | interface |
 | `TestContextOptions`  | interface |
+| `FakeMailEntry`       | type      |
+| `FakeQueueEntry`      | type      |
 | `TestAppOptions`      | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it

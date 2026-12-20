@@ -54,6 +54,34 @@ export type RedisClient = 'ioredis' | 'node-redis';
 export const DEFAULT_BROKER: BrokerName = 'memory';
 
 /**
+ * One variable an SDK reads itself to reach an emulator.
+ *
+ * Emulator-class variables are LOCAL BY DEFINITION: the generated Compose
+ * stack serves them through {@linkcode ComposeBacking.composeOnlyEnv}, the
+ * local dotenv pair serves a developer on the host, and the Kubernetes
+ * `<member>-transport` ConfigMap and the deploy Secret never carry one — a
+ * cluster has no emulator host, so the value would point the SDK at a service
+ * that does not exist. An entry may also name the plugin OPTION its value is
+ * passed under: those carry no default in source (a conditional spread keeps
+ * an unset read out of the optional property), while an entry without one is
+ * an ambient setting the SDK reads from the process environment directly.
+ */
+export interface TransportEmulatorVariable {
+  /** The environment variable the SDK reads. */
+  readonly variable: string;
+  /** The value the local development topology needs, written to the dotenv pair. */
+  readonly localDefault: string;
+  /** The generated dotenv row's description: what the variable does and what removing it does. */
+  readonly description: string;
+  /**
+   * The plugin option property the value is passed under, when the entry is an
+   * option the generated wiring renders rather than a setting the SDK reads
+   * itself. Omitted → the SDK reads the variable from the environment.
+   */
+  readonly option?: string;
+}
+
+/**
  * How a transport's connection value reaches the running member.
  *
  * ONE mechanism for every transport that has such a value, and that matters more
@@ -74,6 +102,14 @@ export interface TransportConnection {
    * the CLI knows the local development topology and nothing else.
    */
   readonly localDefault: string;
+  /**
+   * The SDK's emulator settings, one entry per variable the SDK needs, each with
+   * its own description for the generated dotenv rows. Omitted for transports
+   * without one. A LIST rather than a single entry so one connection can carry
+   * the Pub/Sub host and the Service Bus administration string through one
+   * mechanism.
+   */
+  readonly emulator?: readonly TransportEmulatorVariable[];
   /**
    * Whether `--broker-url` may replace {@linkcode localDefault}.
    *
@@ -116,11 +152,38 @@ export interface ComposeBacking {
   /**
    * Environment every member service carries inside the stack, over and above the
    * transport's own connection variable.
+   *
+   * NON-EMULATOR values only: this map also feeds the Kubernetes
+   * `<member>-transport` ConfigMap, where a value pointing at an emulator host
+   * would steer a deployed member at a service that does not exist.
    */
   readonly memberEnv: Readonly<Record<string, string>>;
+  /**
+   * Environment a member service carries inside the STACK ONLY, beside
+   * {@linkcode memberEnv}.
+   *
+   * Home for every emulator value the arm sets: the cluster has no emulator
+   * host, so none of them may reach a ConfigMap or a deploy Secret, while the
+   * Compose stack still serves each local member the value its SDK needs.
+   */
+  readonly composeOnlyEnv?: Readonly<Record<string, string>>;
   /** Extra files the backing service needs, relative to the workspace root. */
   readonly files?: readonly GeneratedFile[];
 }
+
+/**
+ * Renders a transport arm's plugin argument literal as source.
+ *
+ * One signature for every arm so all renderers share a contract: `admin` is
+ * the option-carrying emulator entry's conditional spread, rendered by the
+ * caller and taken only by the arm that has such an entry (Service Bus passes
+ * it as `adminConnectionString`); the remaining arms ignore the argument.
+ *
+ * @param connection - Source for the connection value
+ * @param admin - The conditional spread, when the arm has an option-carrying emulator entry
+ * @returns The argument list, without the enclosing parentheses
+ */
+export type ArmArgsBuilder = (connection: string, admin?: string) => string;
 
 /**
  * What a broker contributes to every member of the workspace.
@@ -133,17 +196,33 @@ export interface BrokerSpec {
   /** One line for `--help` and the workspace README. */
   readonly description: string;
   /**
+   * The one-line label the standalone `--broker`/`--queue` questions offer,
+   * where no member of a workspace shares the backend.
+   *
+   * Data beside {@linkcode description}, not derived from it: the workspace
+   * description carries the sharing language in two shapes — at the very end
+   * ("… shared by every member") and before a trailing clause ("… shared by
+   * every member (emulator by default)") — and a derivation that knows only
+   * one shape silently leaks the other into a standalone question.
+   *
+   * Omitted → {@linkcode description} as it is: the one arm whose label never
+   * claims sharing.
+   */
+  readonly standaloneDescription?: string;
+  /**
    * The `MessagingPlugin` argument literal this transport needs, rendered as
    * source. Omitted → the template's own wiring is left exactly as it is.
    *
    * Receives the connection value as an EXPRESSION rather than as a string, so
    * each arm places the environment read inside its own option shape — `url`,
-   * `brokers` (a list), `projectId`, `connectionString`.
+   * `brokers` (a list), `projectId`, `connectionString`. Arms with an
+   * option-carrying emulator entry also place its conditional spread.
    *
    * @param connection - Source for the connection value
+   * @param admin - The conditional spread for the option-carrying emulator entry, when the arm has one
    * @returns The argument list, without the enclosing parentheses
    */
-  readonly messagingArgs?: (connection: string) => string;
+  readonly messagingArgs?: ArmArgsBuilder;
   /**
    * The `QueuePlugin` argument literal this transport needs, rendered as source.
    * Omitted → the template's bare `QueuePlugin()` is left alone.
@@ -162,15 +241,15 @@ export interface BrokerSpec {
    * @param connection - Source for the connection value
    * @returns The argument list, without the enclosing parentheses
    */
-  readonly queueArgs?: (connection: string) => string;
+  readonly queueArgs?: ArmArgsBuilder;
   /** Redis cache options for a later setu add cache in a workspace member. */
-  readonly cacheArgs?: (connection: string) => string;
+  readonly cacheArgs?: ArmArgsBuilder;
   /** Redis idempotency-store options for a later setu add idempotency. */
-  readonly idempotencyArgs?: (connection: string) => string;
+  readonly idempotencyArgs?: ArmArgsBuilder;
   /** Redis distributed-lock options merged with any generated artifact options. */
-  readonly schedulerArgs?: (connection: string) => string;
+  readonly schedulerArgs?: ArmArgsBuilder;
   /** Redis backplane options for a later setu add realtime-backplane. */
-  readonly backplaneArgs?: (connection: string) => string;
+  readonly backplaneArgs?: ArmArgsBuilder;
   /**
    * Client packages the project needs once {@linkcode messagingArgs} selects this
    * broker. Each is an OPTIONAL peer of `messaging-plugin`, which no package
@@ -210,22 +289,32 @@ export interface BrokerSpec {
  * variable first, so a real deployment never carries it.
  */
 const EMULATOR_SERVICE_BUS_CONNECTION =
-  'Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;' +
+  'Endpoint=sb://127.0.0.1;SharedAccessKeyName=RootManageSharedAccessKey;' +
+  'SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;';
+
+/**
+ * Microsoft's documented administration connection for the Service Bus emulator.
+ *
+ * The emulator serves its management API on a SECOND port (5300) beside the
+ * data endpoint, and this string is how the broker creates its reply
+ * subscriptions at run time — the emulator declares no entities of its own.
+ * Like the data connection it is a public constant, still read through the
+ * environment variable first so a real deployment never carries it.
+ */
+const EMULATOR_SERVICE_BUS_ADMIN_CONNECTION =
+  'Endpoint=sb://127.0.0.1:5300;SharedAccessKeyName=RootManageSharedAccessKey;' +
   'SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;';
 
 /**
  * The subscription name every member's broker consumes under.
- *
- * `messaging-plugin`'s own default, repeated here because the Service Bus
- * emulator creates NO entities at run time: each topic in the generated
  * `Config.json` needs a subscription of exactly this name, or `subscribe` fails
- * against an entity that does not exist. Read from the broker source, not
- * guessed — `service-bus-broker.ts` declares it as `DEFAULT_QUEUE`.
+ * on a shared group: the broker creates only fan-out and reply subscriptions
+ * through the administration endpoint.
  */
 const DEFAULT_BROKER_SUBSCRIPTION = 'messaging-consumers';
 
 /** The SA password the Service Bus emulator's SQL sidecar starts with. */
-const SQL_EDGE_PASSWORD_VARIABLE = 'MSSQL_SA_PASSWORD';
+const MSSQL_SA_PASSWORD_VARIABLE = 'MSSQL_SA_PASSWORD';
 
 /**
  * The subjects the NATS broker's `MESSAGING` stream owns.
@@ -239,6 +328,26 @@ const SQL_EDGE_PASSWORD_VARIABLE = 'MSSQL_SA_PASSWORD';
  */
 const NATS_STREAM_SUBJECTS = ['app.>', 'rr.req.app.>', 'rr.inbox.>'] as const;
 
+/** Pub/Sub's SDK reads this setting directly from the process environment. */
+const PUBSUB_EMULATOR: TransportEmulatorVariable = {
+  variable: 'PUBSUB_EMULATOR_HOST',
+  localDefault: '127.0.0.1:8085',
+  description:
+    'PUBSUB_EMULATOR_HOST points the SDK at the emulator and skips authentication. ' +
+    'Remove it to reach real Google Cloud.',
+};
+
+/** The Service Bus administration connection, passed as the broker's option. */
+const SERVICE_BUS_ADMIN: TransportEmulatorVariable = {
+  variable: 'SERVICE_BUS_ADMIN_CONNECTION_STRING',
+  localDefault: EMULATOR_SERVICE_BUS_ADMIN_CONNECTION,
+  description:
+    'SERVICE_BUS_ADMIN_CONNECTION_STRING points the broker at the emulator administration ' +
+    'endpoint on 5300, where it creates its reply inboxes. Remove it for a real namespace: ' +
+    'the plugin then falls back to SERVICE_BUS_CONNECTION_STRING.',
+  option: 'adminConnectionString',
+};
+
 const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
   ['memory']: {
     name: 'memory',
@@ -249,6 +358,7 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
     messagingClients: ['ioredis'],
     queueClients: ['ioredis'],
     description: 'Redis Streams broker shared by every member',
+    standaloneDescription: 'Redis Streams broker',
     messagingArgs: (connection) => `{ broker: 'redis-streams', url: ${connection} }`,
     queueArgs: (connection) => `{ adapter: 'redis', url: ${connection} }`,
     cacheArgs: (connection) => `{ store: 'redis', options: { url: ${connection} } }`,
@@ -266,7 +376,7 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
       services: `  redis:
     image: redis:7
     ports:
-      - '\${REDIS_PORT:-6379}:6379'
+      - '127.0.0.1:\${REDIS_PORT:-6379}:6379'
     healthcheck:
       # Plugins that use Redis connect during registration, so a service started
       # before Redis is healthy fails at app.start() rather than retrying.
@@ -285,6 +395,7 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
     messagingClients: ['amqplib'],
     queueClients: ['amqplib'],
     description: 'RabbitMQ broker shared by every member',
+    standaloneDescription: 'RabbitMQ broker',
     messagingArgs: (connection) => `{ broker: 'rabbitmq', url: ${connection} }`,
     queueArgs: (connection) => `{ adapter: 'rabbitmq', url: ${connection} }`,
     connection: {
@@ -296,8 +407,8 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
       services: `  rabbitmq:
     image: rabbitmq:4-management
     ports:
-      - '\${RABBITMQ_PORT:-5672}:5672'
-      - '\${RABBITMQ_UI_PORT:-15672}:15672'
+      - '127.0.0.1:\${RABBITMQ_PORT:-5672}:5672'
+      - '127.0.0.1:\${RABBITMQ_UI_PORT:-15672}:15672'
     healthcheck:
       test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
       interval: 10s
@@ -313,6 +424,7 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
     name: 'nats',
     messagingClients: ['nats'],
     description: 'NATS broker shared by every member',
+    standaloneDescription: 'NATS broker',
     // The stream subject set is mandatory on this arm: `NatsMessagingOptions`
     // has no default, and the broker creates the stream ONLY from the subjects
     // it is given — a NATS server with `-js` alone does not create anything.
@@ -344,7 +456,7 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
     # creation outright.
     command: ['-js']
     ports:
-      - '\${NATS_PORT:-4222}:4222'
+      - '127.0.0.1:\${NATS_PORT:-4222}:4222'
 `,
       dependsOn: ['nats'],
       // The official NATS image ships the binary and no shell, so there is
@@ -360,6 +472,7 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
     // shape differs, which is why each spec renders its own literal instead of a
     // shared `{ broker, url }` template.
     description: 'Kafka broker shared by every member',
+    standaloneDescription: 'Kafka broker',
     // The connection goes in as rendered, inside the bracket. `deno fmt` keeps a
     // logical-or continuation at the element's own column inside an array (a
     // nullish one it indents two more), and `envRead`'s continuation already
@@ -376,15 +489,15 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
       services: `  kafka:
     image: apache/kafka:3.9.0
     ports:
-      - '\${KAFKA_PORT:-9092}:9092'
+      - '127.0.0.1:\${KAFKA_PORT:-9092}:9092'
     environment:
       # KRaft single-node: no ZooKeeper service to run beside it. Two listeners
       # because the advertised address differs by caller — members reach it as
-      # \`kafka\` on the Compose network, a developer on the host as localhost.
+      # \`kafka\` on the Compose network, a developer on the host as 127.0.0.1.
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
       KAFKA_LISTENERS: PLAINTEXT://:9094,CONTROLLER://:9093,HOST://:9092
-      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9094,HOST://localhost:9092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9094,HOST://127.0.0.1:9092
       KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,HOST:PLAINTEXT
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
@@ -409,6 +522,7 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
     name: 'pubsub',
     messagingClients: ['@google-cloud/pubsub'],
     description: 'GCP Pub/Sub shared by every member (emulator by default)',
+    standaloneDescription: 'GCP Pub/Sub (emulator by default)',
     // The project id, not an endpoint: the SDK takes the EMULATOR host from
     // `PUBSUB_EMULATOR_HOST` itself and skips authentication entirely when it is
     // set, so there is nothing for the plugin options to address. Verified
@@ -419,10 +533,11 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
     connection: {
       variable: 'PUBSUB_PROJECT_ID',
       localDefault: 'setu-local',
+      emulator: [PUBSUB_EMULATOR],
       urlOverridable: false,
       note:
-        'Point the SDK at the emulator by exporting PUBSUB_EMULATOR_HOST=127.0.0.1:8085 — it ' +
-        'honours that variable natively and skips authentication when it is set. Topics are NOT ' +
+        'The local dotenv points the SDK at the emulator through PUBSUB_EMULATOR_HOST; it ' +
+        'skips authentication when that variable is set. A deployment leaves it unset to reach Google Cloud. Topics are NOT ' +
         'created for you: `publish` posts to an existing topic and `subscribe` creates only the ' +
         'subscription, so create each topic before publishing to it (`curl -X PUT ' +
         '$PUBSUB_EMULATOR_HOST/v1/projects/$PUBSUB_PROJECT_ID/topics/<name>` against the ' +
@@ -441,66 +556,90 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
       - --project=\${PUBSUB_PROJECT_ID:-setu-local}
       - --host-port=0.0.0.0:8085
     ports:
-      - '\${PUBSUB_PORT:-8085}:8085'
+      - '127.0.0.1:\${PUBSUB_PORT:-8085}:8085'
 `,
       dependsOn: ['pubsub'],
       condition: 'service_started',
-      // Both variables: the SDK reads the emulator host itself, and reads it
-      // from the environment only — there is no plugin option for it.
-      memberEnv: { PUBSUB_EMULATOR_HOST: 'pubsub:8085' },
+      // The cluster has no emulator host, so the SDK setting is Compose-only:
+      // the ConfigMap that memberEnv would feed it must not steer a deployed
+      // member at a service that does not exist and skip authentication.
+      memberEnv: {},
+      composeOnlyEnv: { [PUBSUB_EMULATOR.variable]: 'pubsub:8085' },
     },
   },
   ['service-bus']: {
     name: 'service-bus',
     messagingClients: ['@azure/service-bus'],
     description: 'Azure Service Bus shared by every member (emulator by default)',
+    standaloneDescription: 'Azure Service Bus (emulator by default)',
     // Read from the environment rather than interpolated: a Service Bus
     // connection string carries `SharedAccessKey=…`, so a generated literal would
     // be a secret committed to the repository. The fallback is Microsoft's
-    // documented emulator string, whose key is a public constant.
-    messagingArgs: (connection) =>
-      `{\n        broker: 'service-bus',\n        connectionString: ${connection},\n      }`,
+    // documented emulator string, whose key is a public constant. The
+    // administration string is spread in only when it is set: under
+    // `exactOptionalPropertyTypes` an unset read cannot take the optional
+    // property, and no default belongs in source — a member without it keeps
+    // the plugin's fallback to the data connection.
+    messagingArgs: (connection, admin) =>
+      `{\n        broker: 'service-bus',\n        connectionString: ${connection},${admin === undefined ? '' : `\n        ${admin},`}\n      }`,
     connection: {
       variable: 'SERVICE_BUS_CONNECTION_STRING',
       localDefault: EMULATOR_SERVICE_BUS_CONNECTION,
+      emulator: [SERVICE_BUS_ADMIN],
       urlOverridable: false,
       note:
-        'The emulator creates NO entities at run time: every topic a member uses must be declared ' +
-        `in \`docker/servicebus-config.json\` with a \`${DEFAULT_BROKER_SUBSCRIPTION}\` ` +
-        "subscription (the broker's default consumer group) before the container starts. It also " +
-        'supports no management operations, so brokered request-reply cannot round-trip against ' +
-        'it — that path needs a real namespace.',
+        'The emulator declares topics only from `docker/servicebus-config.json`: every topic a ' +
+        `member consumes as a shared group needs a \`${DEFAULT_BROKER_SUBSCRIPTION}\` subscription ` +
+        "there (the broker's default consumer group). The file also ships the " +
+        '`messaging.replies` topic with no subscriptions; the broker creates its reply subscriptions ' +
+        'through the administration endpoint on 5300, which `SERVICE_BUS_ADMIN_CONNECTION_STRING` ' +
+        'points at. Without that variable, `request()` fails with `ReplyInboxUnavailableError`.',
     },
     compose: {
       services: `  servicebus:
-    image: mcr.microsoft.com/azure-messaging/servicebus-emulator:latest
+    # Pinned at the newest published version: its index digest is the one the
+    # measured pair runs, so the pin is a no-op for the stack that was proved.
+    image: mcr.microsoft.com/azure-messaging/servicebus-emulator:2.0.1
     ports:
-      - '\${SERVICE_BUS_PORT:-5672}:5672'
+      - '127.0.0.1:\${SERVICE_BUS_PORT:-5672}:5672'
+      # The administration and health-check API: the broker creates its reply
+      # inboxes through it at run time.
+      - '127.0.0.1:\${SERVICE_BUS_ADMIN_PORT:-5300}:5300'
     environment:
       # Microsoft's image refuses to start without an explicit acceptance.
       ACCEPT_EULA: 'Y'
-      SQL_SERVER: sqledge
-      ${SQL_EDGE_PASSWORD_VARIABLE}: \${${SQL_EDGE_PASSWORD_VARIABLE}:-Setu-Local-Dev-1}
+      SQL_SERVER: sqlserver
+      ${MSSQL_SA_PASSWORD_VARIABLE}: \${${MSSQL_SA_PASSWORD_VARIABLE}:-Setu-Local-Dev-1}
     volumes:
       # Mounted, never baked: the emulator reads its entity list from this file at
       # startup and creates nothing afterwards.
       - ./servicebus-config.json:/ServiceBus_Emulator/ConfigFiles/Config.json:ro
     depends_on:
-      sqledge:
+      sqlserver:
         condition: service_started
 
-  sqledge:
+  sqlserver:
     # A sidecar the emulator requires, not a choice: it keeps its state in SQL.
-    image: mcr.microsoft.com/azure-sql-edge:latest
+    # The 2022 CU tag rather than the retired Edge line: the newest published
+    # CU, pinned in place of the 2022-latest image Microsoft's emulator page uses.
+    image: mcr.microsoft.com/mssql/server:2022-CU28-ubuntu-22.04
     environment:
       ACCEPT_EULA: 'Y'
-      ${SQL_EDGE_PASSWORD_VARIABLE}: \${${SQL_EDGE_PASSWORD_VARIABLE}:-Setu-Local-Dev-1}
+      ${MSSQL_SA_PASSWORD_VARIABLE}: \${${MSSQL_SA_PASSWORD_VARIABLE}:-Setu-Local-Dev-1}
 `,
       dependsOn: ['servicebus'],
       condition: 'service_started',
-      memberEnv: {
+      // Every value here points at the emulator, and the cluster has no
+      // emulator host: the Compose stack serves them, the ConfigMap (fed by
+      // memberEnv) does not.
+      memberEnv: {},
+      composeOnlyEnv: {
         SERVICE_BUS_CONNECTION_STRING:
           'Endpoint=sb://servicebus;' +
+          'SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;' +
+          'UseDevelopmentEmulator=true;',
+        SERVICE_BUS_ADMIN_CONNECTION_STRING:
+          'Endpoint=sb://servicebus:5300;' +
           'SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;' +
           'UseDevelopmentEmulator=true;',
       },
@@ -515,6 +654,8 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
                     Name: 'sbemulatorns',
                     Queues: [],
                     Topics: [
+                      // An example topic under the broker's default consumer
+                      // group: copy it for every topic a member subscribes to.
                       {
                         Name: 'orders.created',
                         Properties: { DefaultMessageTimeToLive: 'PT1H' },
@@ -525,6 +666,10 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
                           },
                         ],
                       },
+                      // The reply topic, with NO subscriptions: the broker
+                      // creates its reply inboxes through the administration
+                      // endpoint at run time.
+                      { Name: 'messaging.replies' },
                     ],
                   },
                 ],
@@ -544,11 +689,12 @@ const BROKER_SPECS: Readonly<Record<BrokerName, BrokerSpec>> = {
  * Renders a transport's connection value as source: an environment read with the
  * local value as its fallback.
  *
- * `Deno.env.get` rather than a configuration lookup, deliberately: plugin
+ * `process.env` rather than a configuration lookup, deliberately: plugin
  * arguments are evaluated when `createApp()` builds the plugin list, which is
  * BEFORE `ConfigPlugin` has registered anything, so nothing else can supply a
- * value at that point. A member's generated `start` task already carries
- * `--allow-env`.
+ * value at that point. The read is the profile's one environment read — the
+ * same `process.env` form on Node, Bun and Deno. A member's generated `start`
+ * task already carries `--allow-env`.
  *
  * @param connection - The transport's connection declaration
  * @param override - The workspace's `transportUrl`, when it set one
@@ -597,6 +743,57 @@ export function renderConfigConnection(
 }
 
 /**
+ * Renders a ConfigPlugin read as a conditional spread for a starter option.
+ *
+ * The app-factory host reads its option values through `config`, so the
+ * option-carrying emulator entry's spread reads through `config` too; `config`
+ * answers `undefined` for an absent key and `''` for an empty dotenv row, so the
+ * guard treats both as unset.
+ *
+ * Two measured shapes, M143d: the value read carries `!`, because
+ * `config.get` answers `T | undefined` and the guard narrows the FIRST call
+ * only; and the object is expanded, because the one-line form overflows the
+ * 100-column budget at the starter's nesting and `deno fmt` puts the property
+ * on its own line, two columns past the `?` with the closing brace back at
+ * the `?`'s column. The `?` and `:` lines sit two columns past the spread,
+ * which is where `deno fmt` keeps the ternary's continuations.
+ *
+ * @param variable - The environment variable the starter's config reads
+ * @param property - The option property the value is passed under
+ * @returns The spread, as source
+ */
+export function renderConfigConditionalSpread(variable: string, property: string): string {
+  const read = `config.get<string>('${variable}')`;
+  return (
+    `...(${read}` +
+    '\n          ? {' +
+    `\n            ${property}: ${read}!,` +
+    '\n          }' +
+    '\n          : {}' +
+    ')'
+  );
+}
+
+/**
+ * The emulator entry that names a plugin option, when one does.
+ *
+ * The rendered option is a conditional spread under the entry's option name,
+ * so the caller needs the pair as-is: an entry whose `option` is unset is an
+ * ambient SDK setting, not an option the wiring renders.
+ *
+ * @param connection - The transport's connection declaration
+ * @returns The entry's variable and option name, or undefined when the arm has no option-carrying entry
+ */
+export function optionCarryingEmulatorEntry(
+  connection: TransportConnection,
+): { readonly variable: string; readonly option: string } | undefined {
+  for (const entry of connection.emulator ?? []) {
+    if (entry.option !== undefined) return { variable: entry.variable, option: entry.option };
+  }
+  return undefined;
+}
+
+/**
  * Looks up a broker by an UNTRUSTED string — a flag value, or a manifest field.
  *
  * @param name - The `--broker` value
@@ -613,6 +810,18 @@ export function getBroker(
   return Object.hasOwn(BROKER_SPECS, name)
     ? brokerSpec(name as BrokerName, redisClient)
     : undefined;
+}
+
+/**
+ * The broker's description for a standalone project.
+ * @param name - The offered broker or queue backend
+ * @returns The arm's standalone label — its description as it is when the arm
+ *   declares no label of its own
+ * @since 0.14.0
+ */
+export function standaloneBrokerDescription(name: BrokerName): string {
+  const spec = brokerSpec(name);
+  return spec.standaloneDescription ?? spec.description;
 }
 
 /**

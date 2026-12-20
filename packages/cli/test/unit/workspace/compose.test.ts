@@ -1,11 +1,20 @@
-import { describe, expect, it } from 'vitest';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   COMPOSE_FILE,
   DOCKERFILE,
   DOCKERIGNORE,
   renderDockerfile,
+  renderDockerignore,
   workspaceContainerFiles,
 } from '../../../src/workspace/compose.ts';
+import {
+  TELEMETRY_PRELOAD_CONTENTS,
+  TELEMETRY_PRELOAD_PATH,
+} from '../../../src/templates/telemetry-preload.ts';
 import {
   MEMBERS_DIR,
   WORKSPACE_VERSION,
@@ -19,14 +28,17 @@ import { type BrokerName, brokerSpec } from '../../../src/workspace/transport.ts
  *
  * @param members - Name/port pairs
  * @param transport - The workspace's transport
+ * @param name - The workspace's recorded project name
  * @returns The manifest
  */
 function manifestOf(
   members: readonly { name: string; port: number }[],
   transport: BrokerName = 'memory',
+  name = 'shop',
 ): WorkspaceManifest {
   return {
     version: WORKSPACE_VERSION,
+    name,
     runtime: 'deno',
     basePort: 3000,
     broker: transport,
@@ -88,7 +100,7 @@ describe('workspaceContainerFiles', () => {
           expect(stages[0]).toContain(
             '--allow-write=./.setu-build-task,./.setu-check-task,./.setu-check-cli,./deno.json,./deno.jsonc',
           );
-          // The check runs in its own stage, so what its unlocked CLI writes never reaches the
+          // The check runs in its own stage, so what the check's CLI writes never reaches the
           // image: the runtime stage copies build/ from the frontend stage (audit N1).
           expect(stages[0]).not.toContain('deno task check');
           expect(stages[1]!.startsWith('frontend AS check\n')).toBe(true);
@@ -131,13 +143,27 @@ describe('workspaceContainerFiles', () => {
           expect(runs[build]).not.toContain('type=secret');
           expect(runs.indexOf(mounted!)).toBeLessThan(build);
           expect(runs.slice(build).some((line) => line.includes('type=secret'))).toBe(false);
-          // The check's exact CLI is fetched with the token, never run beside it (audit F1).
+          // The check's CLI is fetched with the token, never run beside it (audit F1): the
+          // member's import map resolves the check task's bare `npm:@setu-ts/cli` to its
+          // exact pin, so the pin is what gets cached — through the project's lock (in a
+          // workspace, the ROOT's deno.lock, which the COPY puts beside the root
+          // deno.json) — no matter what the task text says; the parser never reads it.
           expect(mounted).toContain(
-            'Deno.writeTextFileSync(".setu-check-cli", manifest.tasks.check.slice(manifest.tasks.check.indexOf("npm:@setu-ts/cli@")).split(" ")[0])',
+            'manifest.imports["npm:@setu-ts/cli"].startsWith("npm:@setu-ts/cli@")',
           );
           expect(mounted).toContain(
-            'if [ -f .setu-check-cli ]; then deno cache --no-lock --node-modules-dir=none "$(cat .setu-check-cli)"; fi',
+            'if (pinned !== null) Deno.writeTextFileSync(".setu-check-cli", pinned);',
           );
+          expect(mounted).toContain(
+            'if [ -f .setu-check-cli ]; then deno cache --node-modules-dir=none "$(cat .setu-check-cli)"; fi',
+          );
+          // The pin's cache form never carries --no-lock: the locked check run would
+          // then ask for versions the cache step resolved fresh. And the second
+          // marker is gone: the parser no longer reads the task text at all.
+          expect(mounted).not.toContain(
+            'deno cache --no-lock --node-modules-dir=none "$(cat .setu-check-cli)"',
+          );
+          expect(mounted).not.toContain('.setu-check-cli-unlocked');
           // The build step installs the credential-free registry settings before reading the cache.
           expect(runs[build]!.startsWith('RUN cp /tmp/.setu-npmrc /root/.npmrc && ')).toBe(true);
           expect(mounted).toContain('--allow-write=/tmp/.setu-npmrc -');
@@ -245,6 +271,42 @@ describe('workspaceContainerFiles', () => {
     // Managed, because both are regenerated on every `generate app`: without it
     // the second member would be refused as an overwrite.
     for (const file of files) expect(file.managed).toBe(true);
+  });
+
+  // V13-121: a Node member always has the preload its Dockerfile copies. The
+  // file is createOnly, so an existing one is left byte for byte.
+  it('emits a createOnly preload for every Node member', () => {
+    const manifest: WorkspaceManifest = {
+      ...manifestOf([
+        { name: 'orders', port: 3000 },
+        { name: 'billing', port: 3001 },
+      ]),
+      runtime: 'node',
+    };
+    const files = workspaceContainerFiles(manifest, brokerSpec('memory'), workspaceProfile('node'));
+    const preload = files.find((file) => file.path === `apps/orders/${TELEMETRY_PRELOAD_PATH}`);
+    expect(preload).toBeDefined();
+    expect(preload?.createOnly).toBe(true);
+    expect(preload?.managed).toBeUndefined();
+    expect(preload?.contents).toBe(TELEMETRY_PRELOAD_CONTENTS);
+    expect(
+      files.find((file) => file.path === `apps/billing/${TELEMETRY_PRELOAD_PATH}`),
+    ).toBeDefined();
+  });
+
+  it('emits no preload for a Bun or Deno member', () => {
+    for (const runtime of ['bun', 'deno'] as const) {
+      const manifest: WorkspaceManifest = {
+        ...manifestOf([{ name: 'orders', port: 3000 }]),
+        runtime,
+      };
+      const files = workspaceContainerFiles(
+        manifest,
+        brokerSpec('memory'),
+        workspaceProfile(runtime),
+      );
+      expect(files.some((file) => file.path.endsWith(TELEMETRY_PRELOAD_PATH))).toBe(false);
+    }
   });
 
   describe('the Dockerfile', () => {
@@ -398,10 +460,10 @@ describe('workspaceContainerFiles', () => {
       expect(contents).toContain('!**/.env.example');
       // M120 audit F2: registry credentials never reach the context.
       expect(contents).toContain('\n**/.npmrc\n');
-      // The rules cover .env and .env.* only; a custom --env-file name is listed
+      // The rules cover .env and .env.* only; a custom --dotenv name is listed
       // from the workspace record (M140a F9), so the comment says so.
       expect(contents).toContain('Dotenv files whose names are .env or .env.*');
-      expect(contents).toContain('A custom --env-file name such as local.env is listed');
+      expect(contents).toContain('A custom --dotenv name such as local.env is listed');
     });
 
     it('lists each member custom env file from the manifest, after the generic rules', () => {
@@ -425,6 +487,96 @@ describe('workspaceContainerFiles', () => {
       expect(
         lines.filter((line) => line.startsWith('apps/') && !line.startsWith('apps/*')),
       ).toEqual(['apps/api/secrets.env']);
+    });
+  });
+
+  describe('deploy settings', () => {
+    /** Renders the Compose file for one member and returns its service block. */
+    const serviceFor = (member: {
+      name: string;
+      port: number;
+      healthProbes?: boolean;
+      deploy?: {
+        replicas?: number;
+        resources?: { cpuRequest?: string; memoryRequest?: string; memoryLimit?: string };
+        readiness?: { path?: string; initialDelaySeconds?: number; periodSeconds?: number };
+        liveness?: { path?: string; initialDelaySeconds?: number; periodSeconds?: number };
+        healthcheck?: { interval?: string; retries?: number; startPeriod?: string };
+      };
+    }) => {
+      const manifest: WorkspaceManifest = {
+        ...manifestOf([]),
+        members: [member],
+      };
+      const compose = contentsOf(
+        workspaceContainerFiles(manifest, brokerSpec('memory')),
+        COMPOSE_FILE,
+      );
+      const block = compose.slice(
+        compose.indexOf(`  ${member.name}:`),
+        compose.indexOf('\n  #') === -1 ? compose.length : compose.indexOf('\n  #'),
+      );
+      return block;
+    };
+
+    it('renders the shipped literals for a member with no deploy block', () => {
+      const block = serviceFor({ name: 'orders', port: 3000, healthProbes: true });
+      expect(block).toContain(
+        "test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:3000/ready']",
+      );
+      expect(block).toContain(
+        'interval: 5s\n      timeout: 3s\n      retries: 10\n      start_period: 30s',
+      );
+    });
+
+    it('renders exactly the same files when a member has an unknown deploy key', () => {
+      const member = {
+        name: 'orders',
+        port: 3000,
+        healthProbes: true,
+        deploy: { replicas: 2, healthcheck: { interval: '10s' } },
+      };
+      const withUnknown = { ...member, deploy: { ...member.deploy, replias: 3 } };
+      const known: WorkspaceManifest = { ...manifestOf([]), members: [member] };
+      const unknown: WorkspaceManifest = { ...manifestOf([]), members: [withUnknown] };
+      expect(workspaceContainerFiles(unknown, brokerSpec('memory'))).toEqual(
+        workspaceContainerFiles(known, brokerSpec('memory')),
+      );
+    });
+
+    it('renders each healthcheck field: interval, retries, start period and URL path', () => {
+      const block = serviceFor({
+        name: 'orders',
+        port: 3000,
+        healthProbes: true,
+        deploy: {
+          healthcheck: { interval: '10s', retries: 20, startPeriod: '45s' },
+          readiness: { path: '/ready-check' },
+        },
+      });
+      expect(block).toContain(
+        "test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:3000/ready-check']",
+      );
+      expect(block).toContain('interval: 10s\n');
+      expect(block).toContain('timeout: 3s\n');
+      expect(block).toContain('retries: 20\n');
+      expect(block).toContain('start_period: 45s');
+    });
+
+    it('keeps the default path and values for the fields a member leaves out', () => {
+      const block = serviceFor({
+        name: 'orders',
+        port: 3000,
+        healthProbes: true,
+        deploy: { healthcheck: { interval: '10s' } },
+      });
+      expect(block).toContain(
+        "test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:3000/ready']",
+      );
+      expect(block).toContain('interval: 10s\n');
+      expect(block).toContain('timeout: 3s\n');
+      expect(block).toContain('retries: 10\n');
+      expect(block).toContain('start_period: 30s');
     });
   });
 
@@ -497,7 +649,7 @@ describe('workspaceContainerFiles', () => {
         ),
         COMPOSE_FILE,
       );
-      expect(compose).toContain('    image: portal:dev\n    build:');
+      expect(compose).toContain('    image: shop-portal:dev\n    build:');
       expect(compose).toContain(
         '    env_file:\n      - path: ../apps/portal/.env\n        required: false\n    environment:',
       );
@@ -512,9 +664,9 @@ describe('workspaceContainerFiles', () => {
           ),
           COMPOSE_FILE,
         );
-        // The member's own `image: orders:dev` (M122) is the only image named.
+        // The member's own `image: shop-orders:dev` (M122, now project-prefixed) is the only image named.
         expect([...compose.matchAll(/^\s*image: (.+)$/gm)].map((m) => m[1])).toEqual([
-          'orders:dev',
+          'shop-orders:dev',
         ]);
         expect(compose).not.toContain('depends_on:');
       }
@@ -566,8 +718,32 @@ describe('workspaceContainerFiles', () => {
       const compose = contentsOf(files, COMPOSE_FILE);
       // Two containers, not one: the emulator keeps its state in SQL.
       expect(compose).toContain('  servicebus:');
-      expect(compose).toContain('  sqledge:');
+      expect(compose).toContain('  sqlserver:');
+      expect(compose).not.toContain('sqledge');
       expect(compose).toContain('/ServiceBus_Emulator/ConfigFiles/Config.json:ro');
+    });
+
+    // §3.16: the emulator values reach the member inside the stack through the
+    // Compose-only map — the data connection AND the administration string for
+    // Service Bus, the emulator host for Pub/Sub.
+    it('sets every emulator value on the Compose member', () => {
+      const bus = contentsOf(
+        workspaceContainerFiles(
+          manifestOf([{ name: 'orders', port: 3000 }], 'service-bus'),
+          brokerSpec('service-bus'),
+        ),
+        COMPOSE_FILE,
+      );
+      expect(bus).toContain("SERVICE_BUS_CONNECTION_STRING: 'Endpoint=sb://servicebus;");
+      expect(bus).toContain("SERVICE_BUS_ADMIN_CONNECTION_STRING: 'Endpoint=sb://servicebus:5300;");
+      const pubsub = contentsOf(
+        workspaceContainerFiles(
+          manifestOf([{ name: 'orders', port: 3000 }], 'pubsub'),
+          brokerSpec('pubsub'),
+        ),
+        COMPOSE_FILE,
+      );
+      expect(pubsub).toContain("PUBSUB_EMULATOR_HOST: 'pubsub:8085'");
     });
 
     it('renders no environment key for a member with nothing to set (M120b §3.6)', () => {
@@ -598,6 +774,39 @@ describe('workspaceContainerFiles', () => {
       );
       expect(compose).toContain('services:');
       expect(compose).not.toContain('build:');
+    });
+
+    it('renders the recorded project name, overridable from the environment', () => {
+      const compose = contentsOf(
+        workspaceContainerFiles(
+          manifestOf([{ name: 'orders', port: 3000 }], 'memory', 'my-app'),
+          brokerSpec('memory'),
+        ),
+        COMPOSE_FILE,
+      );
+      expect(compose).toContain('name: ${COMPOSE_PROJECT_NAME:-my-app}');
+      expect(compose).not.toContain('setu-workspace');
+    });
+
+    it('tags every member image <project>-<member>:dev, Compose’s own default', () => {
+      const compose = contentsOf(
+        workspaceContainerFiles(
+          manifestOf(
+            [
+              { name: 'orders', port: 3000 },
+              { name: 'billing', port: 3001 },
+            ],
+            'memory',
+            'my-app',
+          ),
+          brokerSpec('memory'),
+        ),
+        COMPOSE_FILE,
+      );
+      expect(compose).toContain('image: my-app-orders:dev');
+      expect(compose).toContain('image: my-app-billing:dev');
+      // The unprefixed tag is what two sibling workspaces on one host collided on.
+      expect(compose).not.toMatch(/image: (orders|billing):dev/);
     });
   });
 
@@ -635,6 +844,28 @@ describe('workspaceContainerFiles', () => {
       expect(contents).toContain(
         'CMD ["node", "--import", "./instrumentation.mjs", "--enable-source-maps", "dist/main.js"]',
       );
+    });
+
+    // V13-121: the Node Dockerfile keeps its unconditional `COPY --from=build`
+    // of the preload — the file is required by the CMD, so the copy must not
+    // become conditional. Bun and Deno never copy it (nor get the file).
+    it('copies the preload unconditionally in the Node Dockerfile, and nowhere else', () => {
+      const dockerfileFor = (runtime: 'node' | 'bun' | 'deno') =>
+        contentsOf(
+          workspaceContainerFiles(
+            { ...manifestOf([{ name: 'orders', port: 3000 }]), runtime },
+            brokerSpec('memory'),
+            workspaceProfile(runtime),
+          ),
+          DOCKERFILE,
+        );
+      const node = dockerfileFor('node');
+      expect(
+        node.match(/COPY --from=build \/srv\/apps\/\$\{MEMBER\}\/instrumentation\.mjs/g),
+      ).toHaveLength(1);
+      expect(node).toContain(`COPY --from=build /srv/apps/\${MEMBER}/instrumentation.mjs ./`);
+      for (const runtime of ['bun', 'deno'] as const)
+        expect(dockerfileFor(runtime)).not.toContain('instrumentation.mjs');
     });
 
     it('builds a Bun member into the pinned Bun image', () => {
@@ -729,4 +960,175 @@ describe('the npmrc build secret (M120b)', () => {
     expect(compose).toContain('\nsecrets:\n  npmrc:\n    environment: NPMRC\n');
     expect(compose).not.toMatch(/^\s+file:/m);
   });
+});
+
+describe('renderDockerignore', () => {
+  it('describes the build context as the workspace ROOT for a workspace', () => {
+    const text = renderDockerignore('workspace', ['apps/orders/local.env']);
+    expect(text).toContain(
+      '# Generated by `setu`. The build context is the workspace ROOT, so this is',
+    );
+    expect(text).not.toContain("this project's directory");
+    expect(text).toContain('apps/orders/local.env');
+  });
+
+  it("describes the build context as this project's directory for a standalone project", () => {
+    const text = renderDockerignore('standalone', ['local.env']);
+    expect(text).toContain(
+      "# Generated by `setu`. The build context is this project's directory, so this is",
+    );
+    expect(text).not.toContain('the workspace ROOT');
+    expect(text).toContain('local.env');
+  });
+
+  it('keeps every ignore pattern identical for both kinds of project', () => {
+    const workspace = renderDockerignore('workspace');
+    const standalone = renderDockerignore('standalone');
+    // Only the first comment line differs: the same things never reach the daemon.
+    expect(workspace.split('\n').slice(1).join('\n')).toBe(
+      standalone.split('\n').slice(1).join('\n'),
+    );
+  });
+});
+
+describe('the embedded manifest parser of the Dockerfile first RUN', () => {
+  // The parser runs under Deno exactly as the Dockerfile pipes it: the script
+  // text is extracted from the rendered Dockerfile verbatim and fed on stdin,
+  // so these cases exercise the emitted script, not a copy of it.
+  const hasDeno = spawnSync('deno', ['--version']).status === 0;
+
+  // One scratch DENO_DIR for the whole describe (created before the first
+  // parseManifest call, removed after the last): the parser's pinned JSONC
+  // reader is fetched from JSR at most once, into it, and the developer's
+  // own cache is never written.
+  let sharedDenoDir: string | undefined;
+  beforeAll(() => {
+    sharedDenoDir = mkdtempSync(join(tmpdir(), 'setu-check-cli-deno-dir-'));
+  });
+  afterAll(() => {
+    if (sharedDenoDir !== undefined) rmSync(sharedDenoDir, { recursive: true, force: true });
+  });
+
+  /**
+   * Runs the extracted parser against one member manifest in a temp directory.
+   * Deno runs with the describe's ONE scratch `DENO_DIR` — the same shape as
+   * the Dockerfile's own `DENO_DIR=/tmp/.setu-build-cache`, a build-fresh
+   * cache — so the run never writes the developer's cache, and the parser's
+   * pinned JSONC reader is fetched from JSR at most once for the describe.
+   * Each call still carries the 60 s timeout, bounding a stalled fetch of
+   * that reader against the synchronous `execFileSync` wait; the case's
+   * timeout covers every call's cap (four calls × 60 s) plus the first fetch.
+   *
+   * @param manifest - The member's `deno.json` contents
+   * @returns The `.setu-check-cli` contents — the import-map pin, the only CLI
+   *   specifier the parser caches — or null when the member pins nothing; the
+   *   parser writes no other `.setu-check-cli*` marker, which every call
+   *   asserts
+   */
+  function parseManifest(manifest: Record<string, unknown>): string | null {
+    const match = /printf '%s' '([^']*)' \| DENO_DIR=\/tmp\/\.setu-build-cache/.exec(
+      renderDockerfile(workspaceProfile('deno')),
+    );
+    expect(match).not.toBeNull();
+    const script = match?.[1] ?? '';
+    const dir = mkdtempSync(join(tmpdir(), 'setu-check-cli-'));
+    const denoDir = (): string => {
+      // beforeAll has run before any test in this describe executes.
+      if (sharedDenoDir === undefined) throw new Error('the describe scratch DENO_DIR is missing');
+      return sharedDenoDir;
+    };
+    try {
+      writeFileSync(join(dir, 'deno.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+      execFileSync(
+        'deno',
+        [
+          'run',
+          '--no-config',
+          '--no-lock',
+          '--no-prompt',
+          '--allow-read=./deno.json,./deno.jsonc',
+          '--allow-write=./.setu-build-task,./.setu-check-task,./.setu-check-cli,./deno.json,./deno.jsonc',
+          '-',
+        ],
+        { cwd: dir, input: script, timeout: 60_000, env: { ...process.env, DENO_DIR: denoDir() } },
+      );
+      // The task text is no longer read for the CLI, so no second marker can
+      // exist: every call proves the parser left no other `.setu-check-cli*`.
+      const extras = readdirSync(dir).filter(
+        (name) => name.startsWith('.setu-check-cli') && name !== '.setu-check-cli',
+      );
+      expect(extras, 'the parser must write no other CLI marker').toEqual([]);
+      const marker = join(dir, '.setu-check-cli');
+      return existsSync(marker) ? readFileSync(marker, 'utf8') : null;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // The describe's scratch DENO_DIR starts cold, so the FIRST call fetches the
+  // parser's pinned JSONC reader from JSR into it — the same fetch the Docker
+  // build's first RUN makes into its own build cache — and later calls reuse
+  // it. Four calls × the 60 s per-call cap fits the 300 s case timeout.
+  it.skipIf(!hasDeno)(
+    "caches the member's import pin and nothing else, whatever the check task says",
+    { timeout: 300_000 },
+    () => {
+      // 1. A mixed manifest: the import map pins one version but the check
+      // task itself names another, unlocked. The parser never reads the task,
+      // so the PIN is what gets cached; the map does not redirect that versioned
+      // specifier, so such a task is unsupported until it is upgraded to the
+      // bare `npm:@setu-ts/cli` the generator writes.
+      expect(
+        parseManifest({
+          tasks: {
+            check:
+              'deno check main.ts setu.config.ts && deno run -A --no-lock npm:@setu-ts/cli@0.12.0 check',
+          },
+          imports: {
+            '@setu-ts/cli': 'npm:@setu-ts/cli@0.13.0',
+            'npm:@setu-ts/cli': 'npm:@setu-ts/cli@0.13.0',
+          },
+        }),
+      ).toBe('npm:@setu-ts/cli@0.13.0');
+      // 2. An OLD member mid-upgrade: a versioned, `--no-lock` task with no
+      // pin in `imports` — no marker is written, so the CLI cache step is a no-op.
+      expect(
+        parseManifest({
+          tasks: {
+            check:
+              'deno check main.ts setu.config.ts && deno run -A --no-lock npm:@setu-ts/cli@0.12.0 check',
+          },
+        }),
+      ).toBeNull();
+      // 3. The current member: the check task names the CLI bare and the
+      // import map pins it — the pin is what gets cached, through the
+      // project's lock, via `.setu-check-cli`.
+      expect(
+        parseManifest({
+          tasks: {
+            check:
+              'deno check main.ts setu.config.ts && deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check',
+          },
+          imports: {
+            '@setu-ts/cli': 'npm:@setu-ts/cli@0.13.0',
+            'npm:@setu-ts/cli': 'npm:@setu-ts/cli@0.13.0',
+          },
+        }),
+      ).toBe('npm:@setu-ts/cli@0.13.0');
+      // 4. A pin that does not start `npm:@setu-ts/cli@` (here: no version) is
+      // not a cacheable specifier — no marker, nothing cached.
+      expect(
+        parseManifest({
+          tasks: {
+            check:
+              'deno check main.ts setu.config.ts && deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check',
+          },
+          imports: {
+            '@setu-ts/cli': 'npm:@setu-ts/cli@0.13.0',
+            'npm:@setu-ts/cli': 'npm:@setu-ts/cli',
+          },
+        }),
+      ).toBeNull();
+    },
+  );
 });

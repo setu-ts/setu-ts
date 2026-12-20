@@ -54,4 +54,6 @@ await app.start({ port: 3000 });
 - `messaging`, `queue`, `resilience` and `telemetry` configure this tier's added plugins.
 - REST arms include optional `database`, `auth`, `session`, `di`, `graphql` and `serviceDiscovery`.
 - `realtime` opts into websocket, SSE and backplane plugins independently.
-- `buildMicroservicePlugins` returns a plugin array without the factory's error middleware.
+- `buildMicroservicePlugins(options, { errorHandlerInstalled })` returns a plugin array without the
+  factory's error middleware; the four tier plugins are always registered (`null` = the plugin's
+  defaults) and the same second argument applies.

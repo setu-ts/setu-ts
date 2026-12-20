@@ -7,6 +7,7 @@
  * @module
  */
 import type {
+  CronScheduleOptions,
   HealthIndicatorFn,
   IIngressBehavior,
   IPlugin,
@@ -23,7 +24,8 @@ import {
   createConnectionErrorReporter,
   resolveRegistryEntry,
 } from '@setu-ts/common';
-import { SchedulerUnavailableError } from '../errors.ts';
+import { SchedulerOptionRenamedError, SchedulerUnavailableError } from '../errors.ts';
+import { assertTimeZone, DEFAULT_TIME_ZONE } from '../cron/time-zone.ts';
 import type {
   IDistributedLock,
   SchedulerJobDefinition,
@@ -65,11 +67,19 @@ import { VERSION } from '../version.ts';
  * @since 0.1.0
  */
 export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
-  // Enforce UTC-only timezone
-  const timezone = options?.timezone ?? 'UTC';
-  if (timezone !== 'UTC') {
-    throw new Error('Non-UTC timezones are not supported in this release');
+  // The option was `timezone` before 0.14.0. A caller that still passes it —
+  // from JavaScript or built configuration, where the type cannot catch it —
+  // is refused rather than silently given UTC.
+  // `null` options (from JavaScript) keep their old meaning: every default.
+  if (options != null && Object.hasOwn(options, 'timezone')) {
+    throw new SchedulerOptionRenamedError('timezone', 'timeZone', '0.14.0');
   }
+  // Only an absent zone means UTC; `null` is refused like any other bad value.
+  const configuredZone: unknown = options?.timeZone;
+  const defaultTimeZone = assertTimeZone(
+    configuredZone === undefined ? DEFAULT_TIME_ZONE : configuredZone,
+    'SchedulerPlugin({ timeZone })',
+  );
 
   // M101a V8-24: both lock bounds are refused here, before any application
   // exists, rather than at `start()`.
@@ -193,6 +203,7 @@ export function SchedulerPlugin(options?: SchedulerPluginOptions): IPlugin {
         logger: ctx.logger,
         ttlMs: options?.distributedLock?.ttlMs,
         acquireTimeoutMs,
+        defaultTimeZone,
       };
       const service = declaredBehaviors
         ? new BehaviorChainSchedulerService(
@@ -359,15 +370,15 @@ class BehaviorChainSchedulerService extends SchedulerService {
    *
    * @typeParam T - The job payload type
    * @param name - Unique job name
-   * @param expression - 5-field cron expression (UTC)
+   * @param expression - 5-field cron expression
    * @param handler - The handler being registered
-   * @param options - Payload and retry config, passed through
+   * @param options - Payload, retry config and time zone, passed through
    */
   override async cron<T = unknown>(
     name: string,
     expression: string,
     handler: SchedulerJobHandler<T>,
-    options?: ScheduleOptions<T>,
+    options?: CronScheduleOptions<T>,
   ): Promise<void> {
     await super.cron(
       name,
@@ -482,7 +493,10 @@ async function scheduleDefinition(
   };
   switch (definition.trigger) {
     case 'cron':
-      await service.cron(definition.name, definition.expression, definition.handler, options);
+      await service.cron(definition.name, definition.expression, definition.handler, {
+        ...options,
+        ...(definition.timeZone !== undefined ? { timeZone: definition.timeZone } : {}),
+      });
       return;
     case 'every':
       await service.every(definition.name, definition.intervalMs, definition.handler, options);

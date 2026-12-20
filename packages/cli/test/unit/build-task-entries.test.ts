@@ -3,6 +3,7 @@ import { build } from 'esbuild';
 import type { Plugin } from 'esbuild';
 import { createFakeFs } from '../fixtures/fake-fs.ts';
 import { discoverTasks, taskReferences, taskRewritePlugin } from '../../src/build/task-entries.ts';
+import { expectLinearGrowth } from '../fixtures/linear-growth.ts';
 
 /** Resolves and loads from the fake fs, standing in for esbuild's own disk reads. */
 function resolveFakeFiles(fs: ReturnType<typeof createFakeFs>): Plugin {
@@ -143,6 +144,45 @@ describe('worker task entries', () => {
     });
     expect(await discoverTasks(fs, '/app', ['main.ts'])).toEqual(['hash.task.ts']);
   });
+  it('refuses a missing task target before esbuild, naming the file, line and target', async () => {
+    const fs = createFakeFs({
+      '/app/main.ts': "import './pool.ts';",
+      '/app/pool.ts': "console.log(1);\nnew URL('./gone.task.ts', import.meta.url);",
+    });
+    await expect(discoverTasks(fs, '/app', ['main.ts'])).rejects.toThrow(
+      '/app/pool.ts:2: the worker task /app/gone.task.ts does not exist.',
+    );
+  });
+  it('escapes terminal controls in a missing task target', async () => {
+    const fs = createFakeFs({
+      '/app/main.ts': "new URL('./gone\u001b[31m.task.ts', import.meta.url);",
+    });
+    const rejected = discoverTasks(fs, '/app', ['main.ts']);
+    await expect(rejected).rejects.toThrow('/app/gone\\u001b[31m.task.ts');
+    await expect(rejected).rejects.not.toThrow('\u001b');
+  });
+  it('explains a missing task reference copied into the React Router server build', async () => {
+    const fs = createFakeFs({
+      '/app/main.ts': "import './build/server/index.js';",
+      '/app/build/server/index.js': "new URL('../tasks/gone.task.ts', import.meta.url);",
+    });
+    const rejected = discoverTasks(fs, '/app', ['main.ts']);
+    await expect(rejected).rejects.toThrow(
+      '/app/build/server/index.js:1: the worker task /app/build/tasks/gone.task.ts does not exist.',
+    );
+    await expect(rejected).rejects.toThrow(
+      /copied into the React Router server bundle \(build\/server\/\), where its relative URL no longer points at the task; the page should import the service through a module that does not carry the task reference\./,
+    );
+  });
+  it('reports a task target it cannot stat rather than calling it missing', async () => {
+    const fs = createFakeFs({
+      '/app/main.ts': "new URL('./a.task.ts', import.meta.url);",
+    });
+    const stat = fs.stat;
+    fs.stat = (path) =>
+      path === '/app/a.task.ts' ? Promise.reject(new Error('EACCES')) : stat(path);
+    await expect(discoverTasks(fs, '/app', ['main.ts'])).rejects.toThrow('EACCES');
+  });
   it('rewrites the same config for main and the migration runner using the real bundler', async () => {
     const fs = createFakeFs({
       '/app/main.ts': "import './setu.config.ts';",
@@ -265,13 +305,17 @@ describe('worker task entries', () => {
     ).toEqual(['/app/b.task.ts']);
   });
   it('scans a large file without semicolons in linear time (M139d audit F3)', () => {
-    const source = Array.from(
-      { length: 40_000 },
-      (_, i) => `export type T${i} = { a: string }`,
-    ).join('\n');
-    const started = performance.now();
-    expect(taskReferences(source, '/app/main.ts')).toEqual([]);
-    expect(performance.now() - started).toBeLessThan(1_000);
+    const lines = (count: number): string =>
+      Array.from({ length: count }, (_, i) => `export type T${i} = { a: string }`).join('\n');
+    expect(taskReferences(lines(40_000), '/app/main.ts')).toEqual([]);
+    expectLinearGrowth(
+      'no semicolons',
+      (count) => {
+        const source = lines(count);
+        return () => taskReferences(source, '/app/main.ts');
+      },
+      10_000,
+    );
   });
   it('follows a .js import to its .ts sibling, as esbuild does (review finding 1)', async () => {
     const fs = createFakeFs({
@@ -431,23 +475,18 @@ describe('worker task entries', () => {
   it('pairs delimiters in linear time on unclosed input (CodeRabbit #582 follow-up)', () => {
     // Growth, not a wall-clock bound: CI's coverage instrumentation runs this
     // scan about 8x slower, so an absolute limit fails a linear scan there.
-    // Quadrupling the input quadruples a linear scan (measured 2.6x) and
-    // multiplies a quadratic one by 16 (measured 12.9x for the per-span re-scan).
-    const best = (source: string): number => {
-      let fastest = Infinity;
-      for (let run = 0; run < 3; run++) {
-        const started = performance.now();
-        taskReferences(source, '/app/main.ts');
-        fastest = Math.min(fastest, performance.now() - started);
-      }
-      return fastest;
-    };
+    // Quadrupling the input quadruples a linear scan and multiplies a quadratic
+    // one by 16 (measured 12.9x for the per-span re-scan).
     for (const unit of ['new URL(', '${']) {
       const wrap = (text: string): string => (unit === '${' ? `\`${text}\`` : text);
-      best(wrap(unit.repeat(10_000))); // warm up
-      const small = best(wrap(unit.repeat(100_000)));
-      const large = best(wrap(unit.repeat(400_000)));
-      expect(large / small, unit).toBeLessThan(8);
+      expectLinearGrowth(
+        unit,
+        (count) => {
+          const source = wrap(unit.repeat(count));
+          return () => taskReferences(source, '/app/main.ts');
+        },
+        100_000,
+      );
     }
   });
   it('reads the edges of the code view: unterminated input, regex classes and flags, division', () => {

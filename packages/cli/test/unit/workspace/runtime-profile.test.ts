@@ -1,8 +1,11 @@
 import { tempDir } from '../../../../../test/node-helpers.ts';
 import { rm, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
+import { transformSync } from 'esbuild';
 import { describe, expect, it } from 'vitest';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
+import type { WorkspaceRuntimeProfile } from '../../../src/workspace/runtime-profile.ts';
 import {
   detectProjectRuntime,
   isWorkspaceRuntime,
@@ -10,7 +13,9 @@ import {
   WORKSPACE_RUNTIMES,
   workspaceProfile,
 } from '../../../src/workspace/runtime-profile.ts';
+import { RuntimeMarkerUnreadableError } from '../../../src/utils/runtime-detector.ts';
 import { workspaceRootFiles } from '../../../src/workspace/root-files.ts';
+import { renderReleaseAgeNpmrc } from '../../../src/templates/root-settings.ts';
 import { libraryFiles } from '../../../src/workspace/library.ts';
 import { renderDiscoveryModule } from '../../../src/workspace/discovery-module.ts';
 import { DOCKERFILE, workspaceContainerFiles } from '../../../src/workspace/compose.ts';
@@ -60,13 +65,51 @@ describe('the workspace runtime profiles', () => {
     expect(workspaceProfile('bun').runScript('dev')).not.toContain('npm');
   });
 
-  // The one thing a generated module cannot express portably.
-  it('reads the environment the way its runtime can', () => {
-    expect(workspaceProfile('deno').envRead('X', 'd')).toContain(`Deno.env.get('X')`);
-    for (const runtime of ['node', 'bun'] as const) {
-      const read = workspaceProfile(runtime).envRead('X', 'd');
-      expect(read).toContain('process.env.X');
-      expect(read).not.toContain('Deno.');
+  // The one form every runtime renders: Deno 2.8+ type-checks `process` (its
+  // Node types are built in), so the Node form is the portable one and a
+  // generated file is byte-identical across the three toolchains.
+  it('renders one environment read on every runtime', () => {
+    const renderers: readonly ((profile: WorkspaceRuntimeProfile) => string)[] = [
+      (profile) => profile.envRead('REDIS_URL', 'redis://127.0.0.1:6379'),
+      (profile) => profile.envConditionalSpread('ADMIN_URL', 'adminUrl'),
+      (profile) => profile.envGet('SETU_DISCOVERY'),
+    ];
+    for (const render of renderers) {
+      const rendered = WORKSPACE_RUNTIMES.map((runtime) => render(workspaceProfile(runtime)));
+      expect(new Set(rendered).size, rendered.join('\n')).toBe(1);
+    }
+    // …and the one form is the process one: a guard against the three agreeing
+    // on some other string.
+    const deno = workspaceProfile('deno');
+    expect(renderers[0]!(deno)).toContain('process.env.REDIS_URL');
+    expect(renderers[1]!(deno)).toContain('...(process.env.ADMIN_URL');
+    expect(renderers[2]!(deno)).toBe('process.env.SETU_DISCOVERY');
+  });
+
+  it('spreads an environment option only when its value is non-empty', () => {
+    for (const runtime of WORKSPACE_RUNTIMES) {
+      const spread = workspaceProfile(runtime).envConditionalSpread('ADMIN_URL', 'adminUrl');
+      const read = 'process.env.ADMIN_URL';
+      expect(spread).toContain(`...(${read}\n`);
+      expect(spread).not.toContain(' !== ');
+      expect(spread).toContain('adminUrl:');
+      // Evaluated, not just matched: unset and empty omit the key, a value sets it.
+      for (const [value, expected] of [
+        [undefined, {}],
+        ['', {}],
+        ['https://admin.example', { adminUrl: 'https://admin.example' }],
+      ] as const) {
+        const env: Record<string, string | undefined> = { ADMIN_URL: value };
+        // The spread is TypeScript source: transpiled first.
+        const js = transformSync(`({ ${spread} })`, { loader: 'ts' }).code;
+        const result: unknown = runInNewContext(js, {
+          process: { env },
+        });
+        // Entries, not JSON: a key set to `undefined` must count as present.
+        expect(Object.entries(result as object), `${runtime} ${String(value)}`).toEqual(
+          Object.entries(expected),
+        );
+      }
     }
   });
 });
@@ -94,6 +137,23 @@ describe('detectProjectRuntime', () => {
 
   it('defaults a directory with neither manifest to node', async () => {
     expect(await detectProjectRuntime(createFakeFs({}), '/p')).toBe('node');
+  });
+
+  // Only a missing lockfile means "absent". A refusal carries the path, and the
+  // original errno as `cause`, so the command can print `<path> (<code>)` like
+  // every other inspection refusal instead of a sentence nobody can grep.
+  it('refuses an unreadable lockfile and keeps the original error', async () => {
+    const fs = createFakeFs({ '/p/package.json': '{}' });
+    const cause = Object.assign(new Error("EACCES: permission denied, stat '/p/bun.lock'"), {
+      code: 'EACCES',
+      path: '/p/bun.lock',
+    });
+    const stat = fs.stat.bind(fs);
+    fs.stat = (probe) => (probe === '/p/bun.lock' ? Promise.reject(cause) : stat(probe));
+
+    const failure = await detectProjectRuntime(fs, '/p').catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(RuntimeMarkerUnreadableError);
+    expect(failure).toMatchObject({ path: '/p/bun.lock', cause });
   });
 });
 
@@ -129,11 +189,12 @@ describe('what an npm workspace renders', () => {
   });
 
   // The framework installs from npm under its own names, so the root carries no
-  // registry mapping (before 0.9 it mapped the @jsr scope).
-  it('writes no .npmrc at the root', () => {
-    expect(
-      workspaceRootFiles('acme', 3000, HTTP, NODE).some((file) => file.path === '.npmrc'),
-    ).toBe(false);
+  // registry mapping (before 0.9 it mapped the @jsr scope). The `.npmrc` the
+  // root DOES write is the dependency-age cooldown the scaffolds emit — never a
+  // registry override.
+  it('writes no registry mapping at the root', () => {
+    expect(rootFile('.npmrc')).toBe(renderReleaseAgeNpmrc());
+    expect(rootFile('.npmrc')).not.toContain('registry');
   });
 
   // Bun installs into each member too, so an ignore naming only the root would
@@ -208,6 +269,7 @@ describe('what an npm workspace renders', () => {
       workspaceContainerFiles(
         {
           version: WORKSPACE_VERSION,
+          name: 'ws',
           runtime: 'node',
           basePort: 3000,
           broker: 'memory',
@@ -261,6 +323,7 @@ describe('what a Bun workspace renders differently', () => {
       workspaceContainerFiles(
         {
           version: WORKSPACE_VERSION,
+          name: 'ws',
           runtime: 'bun',
           basePort: 3000,
           broker: 'memory',
@@ -320,7 +383,6 @@ describe('a connection fallback is rendered as a literal, never as code', () => 
 
   async function evaluate(expression: string): Promise<unknown> {
     const source =
-      'const Deno = { env: { get: (_: string) => undefined } };\n' +
       'const process = { env: {} as Record<string, string | undefined> };\n' +
       `export const value = ${expression};\n`;
     const directory = await tempDir();
@@ -341,17 +403,20 @@ describe('a connection fallback is rendered as a literal, never as code', () => 
     }
   }
 
-  // The line break and continuation indent stay stable as empty values gain the fallback.
-  it('renders an ordinary value with an empty-means-unset fallback', () => {
-    expect(workspaceProfile('deno').envRead('REDIS_URL', 'redis://127.0.0.1:6379')).toBe(
-      "Deno.env.get('REDIS_URL') ||\n          'redis://127.0.0.1:6379'",
-    );
-    expect(workspaceProfile('node').envRead('REDIS_URL', 'redis://127.0.0.1:6379')).toBe(
-      "process.env.REDIS_URL ||\n          'redis://127.0.0.1:6379'",
-    );
+  // The read sits on ONE line — the form Prettier keeps on npm targets and
+  // `deno fmt` keeps on Deno alike, so the files on disk are byte-identical
+  // across the toolchains — and keeps the wrapped form `deno fmt` itself prints
+  // for an overflowing chain only when the one-line form cannot sit on the
+  // tightest generated line (the Service Bus emulator connection).
+  it('renders an ordinary value on one line, wrapping only what cannot fit', () => {
     for (const runtime of WORKSPACE_RUNTIMES) {
-      expect(workspaceProfile(runtime).envRead('REDIS_URL', 'default')).toContain(
-        ' ||\n          ',
+      const profile = workspaceProfile(runtime);
+      expect(profile.envRead('REDIS_URL', 'redis://127.0.0.1:6379'), runtime).toBe(
+        "process.env.REDIS_URL || 'redis://127.0.0.1:6379'",
+      );
+      const long = profile.envRead('SERVICE_BUS_CONNECTION_STRING', 'x'.repeat(120));
+      expect(long, runtime).toBe(
+        "process.env.SERVICE_BUS_CONNECTION_STRING ||\n          '" + 'x'.repeat(120) + "'",
       );
     }
   });

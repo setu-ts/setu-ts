@@ -67,6 +67,7 @@ export function createFakeContext(options: FakeContextOptions = {}): {
   readonly routes: RegisteredRoute[];
   readonly decoratorHandlers: { readonly name: string; readonly handler: DecoratorHandler }[];
   readonly lifecycleHooks: LifecycleHook[];
+  readonly router: IRouterApi;
 } {
   const services = new Map<string, unknown[]>();
   const middleware: MiddlewareEntry[] = [];
@@ -130,6 +131,15 @@ export function createFakeContext(options: FakeContextOptions = {}): {
     group(_prefix, configure) {
       configure(router);
     },
+    urlFor() {
+      return '';
+    },
+    methodFor() {
+      return 'GET' as import('@setu-ts/common').HttpMethod;
+    },
+    prefixesVersionsInPaths() {
+      return true;
+    },
     listRoutes() {
       return routes.map((r) => ({
         method: r.method as import('@setu-ts/common').HttpMethod,
@@ -165,9 +175,8 @@ export function createFakeContext(options: FakeContextOptions = {}): {
     environment: { validate() {} },
     ...(options.container !== undefined ? { container: options.container } : {}),
     ...(options.logger !== undefined ? { logger: options.logger } : {}),
-    options: {},
     app: {} as unknown as IApplication,
   };
 
-  return { ctx, services, middleware, routes, decoratorHandlers, lifecycleHooks };
+  return { ctx, services, middleware, routes, decoratorHandlers, lifecycleHooks, router };
 }

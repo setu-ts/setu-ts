@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import type { HealthIndicatorFn, ILogger, IPlugin, IScheduler } from '@setu-ts/common';
 import { SchedulerPlugin } from '../../src/plugin/scheduler-plugin.ts';
+import type { SchedulerPluginOptions } from '../../src/interfaces/index.ts';
 import { FakeRuntime } from '../fixtures/fake-runtime.ts';
 import { FakeRedisClient } from '../fixtures/fake-ioredis-client.ts';
 import manifest from '../../deno.json' with { type: 'json' };
@@ -17,20 +18,54 @@ describe('SchedulerPlugin', () => {
     expect(plugin.priority).toBe(100);
   });
 
-  it('throws for non-UTC timezone', () => {
-    expect(() => SchedulerPlugin({ timezone: 'America/New_York' })).toThrow(
-      'Non-UTC timezones are not supported in this release',
+  it('accepts an IANA time zone as the default', () => {
+    const plugin: IPlugin = SchedulerPlugin({ timeZone: 'Europe/Berlin' });
+    expect(plugin.name).toBe('scheduler-plugin');
+  });
+
+  it.each(['Mars/Base', '+01:00', '-05:00', ''])(
+    'refuses %j as the default zone when the factory is called',
+    (timeZone) => {
+      expect(() => SchedulerPlugin({ timeZone })).toThrow(RangeError);
+      expect(() => SchedulerPlugin({ timeZone })).toThrow(
+        `SchedulerPlugin({ timeZone }) ${JSON.stringify(timeZone)} is not an IANA time zone name`,
+      );
+    },
+  );
+
+  it.each([
+    { timezone: 'UTC' },
+    { timezone: 'Europe/Berlin' },
+    { timezone: 'UTC', timeZone: 'UTC' },
+    { timezone: undefined },
+  ])('refuses the renamed timezone key in %j, whatever its value', (options) => {
+    // A JavaScript or config-built caller: the type no longer has the key.
+    const untyped = options as unknown as SchedulerPluginOptions;
+    expect(() => SchedulerPlugin(untyped)).toThrow(
+      "SchedulerPlugin: the 'timezone' option was renamed to 'timeZone' in 0.14.0; pass timeZone instead",
+    );
+    expect(() => SchedulerPlugin(untyped)).toThrow(
+      expect.objectContaining({ name: 'SchedulerOptionRenamedError' }),
     );
   });
 
-  it('allows UTC timezone', () => {
-    const plugin: IPlugin = SchedulerPlugin({ timezone: 'UTC' });
+  it('defaults to UTC when timeZone is omitted', () => {
+    const plugin: IPlugin = SchedulerPlugin();
     expect(plugin.name).toBe('scheduler-plugin');
   });
 
-  it('defaults to UTC when timezone omitted', () => {
-    const plugin: IPlugin = SchedulerPlugin();
+  it('refuses timeZone: null rather than reading it as UTC', () => {
+    const untyped = { timeZone: null } as unknown as SchedulerPluginOptions;
+    expect(() => SchedulerPlugin(untyped)).toThrow(
+      'SchedulerPlugin({ timeZone }) null is not an IANA time zone name',
+    );
+  });
+
+  it('reads null options (from JavaScript) as every default', () => {
+    const untyped = null as unknown as SchedulerPluginOptions;
+    const plugin: IPlugin = SchedulerPlugin(untyped);
     expect(plugin.name).toBe('scheduler-plugin');
+    expect(plugin.provides).toEqual(['scheduler']);
   });
 
   it('register() wires service under "scheduler" token', async () => {

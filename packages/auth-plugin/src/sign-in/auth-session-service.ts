@@ -13,6 +13,8 @@
  */
 
 import type {
+  AuthenticationEvent,
+  AuthenticationEventMethod,
   AuthMethod,
   IAuthSessionService,
   IPrincipal,
@@ -25,6 +27,9 @@ import type {
 } from '@setu-ts/common';
 import { readGrant } from '../scoped/model.ts';
 import type { RefreshPrincipal } from '../interfaces/index.ts';
+import { AuthPluginConfigurationError } from '../errors.ts';
+import type { AuthEventSource } from '../events/auth-events.ts';
+import { eventMethodOf } from '../events/auth-events.ts';
 import { digestSessionStamp, sessionStampMatches } from './session-stamp.ts';
 import type { SessionStampCheck } from './session-stamp.ts';
 
@@ -96,6 +101,15 @@ export const DEFAULT_PENDING_TTL_MS = 300_000;
 /** The authentication methods the framework recognises (RFC 8176 `amr` values). */
 const AUTH_METHODS: readonly AuthMethod[] = ['pwd', 'otp', 'pop', 'fed'];
 
+/** The event methods an event can report (the `common` contract's closed set). */
+const EVENT_METHODS: readonly AuthenticationEventMethod[] = [
+  'password',
+  'oauth',
+  'saml',
+  'passkey',
+  'mfa',
+];
+
 /** What the session holds under {@linkcode AUTH_SESSION_KEY}. */
 export interface AuthSessionRecord {
   /** The signed-in identity. */
@@ -106,10 +120,42 @@ export interface AuthSessionRecord {
   readonly at: number;
   /**
    * The SHA-256 digest of the session stamp read at sign-in, or `null` when
-   * the user had none. Written only when `signIn.sessionStamp` is configured;
+   * the user had none. Written only when a session stamp is configured
+   * (`signIn.sessionStamp`, else `accounts.sessionStamp`);
    * a record without it parses as `null`.
    */
   readonly stamp?: string | null;
+  /**
+   * The event method the completing route reported — the OAuth callback or
+   * the SAML ACS stores `'oauth'` / `'saml'` here through `signIn`, because
+   * the record's `amr` list says only `'fed'`. A later sign-out reports this
+   * method; a record without it (a password sign-in, or a held-back record
+   * the route never completed) reports through its `amr` or not at all.
+   */
+  readonly eventMethod?: AuthenticationEventMethod;
+}
+
+/**
+ * The options the plugin's own federation routes pass to `signIn`: the public
+ * {@linkcode SignInOptions} plus the event method a later sign-out reports
+ * (`'oauth'` from the OAuth callback, `'saml'` from the ACS), since the record's
+ * `amr` list says only `'fed'`. Internal: not exported from the package barrel,
+ * so the public sign-in contract stays as committed.
+ */
+export interface FederatedSignInOptions extends SignInOptions {
+  readonly eventMethod?: 'oauth' | 'saml';
+}
+
+/**
+ * The sign-in owner as the federation routes see it: `signIn` also takes
+ * {@linkcode FederatedSignInOptions}. Internal, like that type.
+ */
+export interface IFederatedSignInOwner extends IAuthSessionService {
+  signIn(
+    ctx: IRequestContext,
+    principal: IPrincipal,
+    options: FederatedSignInOptions,
+  ): Promise<SignInOutcome>;
 }
 
 /**
@@ -169,12 +215,26 @@ export function parseAuthSessionRecord(raw: unknown): AuthSessionRecord | null {
   if (stamp === undefined) {
     return null;
   }
-  return { principal: principal as IPrincipal, methods, at: candidate.at, stamp };
+  // The stored event method is kept only when it names a real method: an
+  // unknown value is a corrupted record, dropped rather than reported.
+  const eventMethod = EVENT_METHODS.includes(candidate.eventMethod as AuthenticationEventMethod)
+    ? (candidate.eventMethod as AuthenticationEventMethod)
+    : undefined;
+  return {
+    principal: principal as IPrincipal,
+    methods,
+    at: candidate.at,
+    stamp,
+    ...(eventMethod === undefined ? {} : { eventMethod }),
+  };
 }
 
 /** The per-read re-checks `signIn` configures (`refreshPrincipal`, `sessionStamp`). */
 export interface AuthSessionChecks {
-  /** Re-reads the stored principal; `null` or a throw makes the read anonymous. */
+  /**
+   * Re-reads the stored principal; `null`, a throw, or a principal whose `id`
+   * is not the session's makes the read anonymous.
+   */
   readonly refreshPrincipal?: RefreshPrincipal;
   /** Compares the user's current stamp with the recorded digest. */
   readonly sessionStamp?: SessionStampCheck;
@@ -191,6 +251,8 @@ function withAmr(principal: IPrincipal, record: AuthSessionRecord): IPrincipal {
   // `amr` is placed AFTER the spread so it replaces any value the stored
   // principal carried, and the result is frozen so nothing downstream can
   // quietly upgrade the authentication method of an authenticated request.
+  // `principal` is always a plain object here: the stored snapshot (JSON), or
+  // a re-read already passed through `snapshotPrincipal`.
   return Object.freeze({
     ...principal,
     claims: Object.freeze({
@@ -201,14 +263,56 @@ function withAmr(principal: IPrincipal, record: AuthSessionRecord): IPrincipal {
 }
 
 /**
+ * A plain copy of a principal a `refreshPrincipal` re-read returned (V13-323).
+ * A plain object (this realm's `Object.prototype` or `null` as its prototype:
+ * a JSON snapshot, a literal) keeps its own enumerable properties, as a spread
+ * does. Anything else — a class instance, an ORM document, an object from
+ * another realm — is read field by field, so getters work and its own
+ * internals (`raw`, `_doc`, a password hash) never reach the request. `claims`
+ * is copied here too, so a throwing getter inside it fails the re-read (an
+ * anonymous request) rather than the later `amr` merge.
+ */
+function snapshotPrincipal(resolved: IPrincipal): IPrincipal {
+  const prototype: unknown = Object.getPrototypeOf(resolved);
+  // A plain object is copied by the engine's own spread, which reads each own
+  // enumerable property once (symbols included, a `__proto__` key kept as an
+  // own property). A class instance contributes nothing but its fields.
+  const copy: Record<PropertyKey, unknown> =
+    prototype === Object.prototype || prototype === null ? { ...resolved } : {};
+  // Each IPrincipal field comes from that copy, or — when it is not an own
+  // enumerable property (a class getter, a non-enumerable getter) — is read
+  // once from the object itself, so a getter cannot answer the id check and
+  // the request differently.
+  const source = resolved as unknown as Record<PropertyKey, unknown>;
+  const read = (key: keyof IPrincipal): unknown =>
+    Object.hasOwn(copy, key) ? copy[key] : source[key];
+  const roles = read('roles') as IPrincipal['roles'];
+  const permissions = read('permissions') as IPrincipal['permissions'];
+  const scopes = read('scopes') as IPrincipal['scopes'];
+  const actor = read('actor') as IPrincipal['actor'];
+  const readClaims = read('claims') as IPrincipal['claims'];
+  const claims =
+    typeof readClaims === 'object' && readClaims !== null ? { ...readClaims } : readClaims;
+  return {
+    ...copy,
+    id: read('id') as string,
+    ...(roles === undefined ? {} : { roles }),
+    ...(permissions === undefined ? {} : { permissions }),
+    ...(scopes === undefined ? {} : { scopes }),
+    ...(actor === undefined ? {} : { actor }),
+    ...(claims === undefined ? {} : { claims }),
+  };
+}
+
+/**
  * Turns a signed-in record into the principal it still authenticates, or `null`.
  *
  * The ONE implementation of the re-checks: the `auth-session` strategy runs it
  * for every request and {@linkcode AuthSessionService.verifiedCurrent} for the
  * package's own identity reads (passkey registration), so a session the stamp
  * or `refreshPrincipal` has ended cannot act anywhere. Fails closed: a
- * re-read that throws, or a stamp that does not match, answers `null` — never
- * the stale snapshot.
+ * re-read that throws or returns another user's principal, or a stamp that
+ * does not match, answers `null` — never the stale snapshot.
  *
  * @param record - A parsed signed-in record
  * @param checks - The configured re-checks
@@ -221,22 +325,40 @@ export async function verifyAuthSessionRecord(
   onMismatch?: () => void,
 ): Promise<IPrincipal | null> {
   let principal: IPrincipal | null = record.principal;
+  // What `sessionStamp` receives: the re-read's own object, so a reader may
+  // recognise the principal its `refreshPrincipal` loaded (the WeakSet recipe
+  // in `docs/auth-sign-in.md`); the request gets the snapshot.
+  let stampSubject: IPrincipal = record.principal;
   if (checks.refreshPrincipal !== undefined) {
     // A failing identity store must not turn every signed-in request into a
     // 500, and it must not fall back to the stale snapshot either.
+    // Its fields are read inside the try too: a getter that throws (a
+    // relation the ORM did not load) is a failed re-read, not a 500.
     try {
-      principal = await checks.refreshPrincipal(record.principal);
+      const resolved = await checks.refreshPrincipal(record.principal);
+      if (typeof resolved !== 'object' || resolved === null) {
+        return null;
+      }
+      principal = snapshotPrincipal(resolved);
+      stampSubject = resolved;
     } catch {
       return null;
     }
-    if (principal === null) {
+    // The re-read may change what the user holds, never who the session is
+    // for: a principal for another user ends this request as anonymous, like
+    // `null` (V13-323). The id was read once, into the snapshot.
+    if (principal.id !== record.principal.id) {
       return null;
     }
   }
   // The stamp is compared against the principal this read resolved, so a
   // `refreshPrincipal` that loaded the user can carry the stamp in a claim.
   if (checks.sessionStamp !== undefined) {
-    const result = await sessionStampMatches(checks.sessionStamp, principal, record.stamp ?? null);
+    const result = await sessionStampMatches(
+      checks.sessionStamp,
+      stampSubject,
+      record.stamp ?? null,
+    );
     if (result !== 'match') {
       if (result === 'mismatch') onMismatch?.();
       return null;
@@ -315,7 +437,7 @@ export interface AuthSessionServiceDeps {
     readonly resolveAll: (principal: IPrincipal) => Promise<readonly ScopedGrant[]>;
   };
   /**
-   * The session stamp (`signIn.sessionStamp`). When present, `signIn` reads and
+   * The session stamp (`signIn.sessionStamp`, else `accounts.sessionStamp`). When present, `signIn` reads and
    * digests the principal's stamp BEFORE writing anything and records the
    * digest; a rejection rejects `signIn` and records nothing.
    */
@@ -325,6 +447,14 @@ export interface AuthSessionServiceDeps {
    * {@linkcode AuthSessionService.verifiedCurrent}.
    */
   readonly refreshPrincipal?: RefreshPrincipal;
+  /**
+   * The event source the service reports sign-in events through:
+   * every completed sign-in, promotion and sign-out is delivered to its
+   * subscribers after the outcome is decided. Absent — the plugin always
+   * passes one when `signIn` is configured — the service records sessions
+   * without reporting any event.
+   */
+  readonly events?: AuthEventSource;
 }
 
 /**
@@ -336,7 +466,7 @@ export interface AuthSessionServiceDeps {
  * `pending` reads the pending second-factor record; `signOut` destroys the
  * session.
  */
-export class AuthSessionService implements IAuthSessionService {
+export class AuthSessionService implements IFederatedSignInOwner {
   readonly #sessionService: ISessionService;
   readonly #now: () => number;
   readonly #mfa: AuthSessionServiceDeps['mfa'];
@@ -344,6 +474,7 @@ export class AuthSessionService implements IAuthSessionService {
   readonly #scopedGrants: AuthSessionServiceDeps['scopedGrants'];
   readonly #sessionStamp: SessionStampCheck | undefined;
   readonly #checks: AuthSessionChecks;
+  readonly #events: AuthEventSource | undefined;
 
   /**
    * Builds the plugin's sign-in owner.
@@ -358,6 +489,7 @@ export class AuthSessionService implements IAuthSessionService {
     this.#pendingTtlMs = deps.mfa?.pendingTtlMs ?? DEFAULT_PENDING_TTL_MS;
     this.#scopedGrants = deps.scopedGrants;
     this.#sessionStamp = deps.sessionStamp;
+    this.#events = deps.events;
     this.#checks = {
       ...(deps.refreshPrincipal === undefined ? {} : { refreshPrincipal: deps.refreshPrincipal }),
       ...(deps.sessionStamp === undefined ? {} : { sessionStamp: deps.sessionStamp }),
@@ -374,14 +506,17 @@ export class AuthSessionService implements IAuthSessionService {
    *
    * @param ctx - The request context whose session signs in
    * @param principal - The identity to record
-   * @param options - The methods that authenticated it
+   * @param options - The methods that authenticated it, the completing route's
+   *   event method (federation), and the optional remember-me choice
    * @returns `{ status: 'signed-in' }` or `{ status: 'second-factor-required' }`
    * @throws {Error} If the session middleware did not run for this request
+   * @throws {AuthPluginConfigurationError} For `remember` when the session cannot set persistence
+   * @throws {TypeError} For a non-boolean `remember`, or `remember: true` without `rememberMaxAge`
    */
   async signIn(
     ctx: IRequestContext,
     principal: IPrincipal,
-    options: SignInOptions,
+    options: FederatedSignInOptions,
   ): Promise<SignInOutcome> {
     const session = this.#sessionService.from(ctx);
     // `options` is required by the type, but a JavaScript caller may omit it.
@@ -397,6 +532,27 @@ export class AuthSessionService implements IAuthSessionService {
       this.#sessionStamp === undefined
         ? undefined
         : await digestSessionStamp(this.#sessionStamp, principal);
+    // Remember-me is validated before any write, so a refusal records nothing; the
+    // mode lives in the session and survives the regeneration below and a
+    // pending second factor's promotion.
+    if (options?.remember !== undefined) {
+      if (typeof options.remember !== 'boolean') {
+        throw new TypeError('auth-plugin: signIn options.remember must be a boolean.');
+      }
+      if (typeof session.setPersistence !== 'function') {
+        throw new AuthPluginConfigurationError(
+          'auth-plugin: signIn({ remember }) needs a session with setPersistence ' +
+            '(SessionPlugin from 0.14.0); the registered session service has none.',
+        );
+      }
+    }
+    // Applied just before the writes below, after the MFA policy ran, so a throwing policy leaves
+    // the cookie as it was.
+    const persist = (): void => {
+      if (options?.remember !== undefined) {
+        session.setPersistence?.(options.remember ? 'remember' : 'browser');
+      }
+    };
 
     // Check the MFA policy: when it answers `true` and the methods hold no
     // second factor, hold the principal back in a pending record.
@@ -405,6 +561,7 @@ export class AuthSessionService implements IAuthSessionService {
       if (!hasSecondFactor) {
         const required = await this.#mfa.required(principal, methods);
         if (required) {
+          persist();
           const pending: PendingSignIn = { principal, methods, at: this.#now() };
           session.set(PENDING_MFA_SESSION_KEY, {
             ...pending,
@@ -424,11 +581,16 @@ export class AuthSessionService implements IAuthSessionService {
       }
     }
 
+    persist();
     const record: AuthSessionRecord = {
       principal,
       methods,
       at: this.#now(),
       ...(stamp === undefined ? {} : { stamp }),
+      // The completing route's event method rides the record
+      // `signIn` owns (cleared with it), so a later sign-out reports the
+      // federation the sign-in actually used instead of guessing.
+      ...(options?.eventMethod === undefined ? {} : { eventMethod: options.eventMethod }),
     };
     session.set(AUTH_SESSION_KEY, record);
     if (grants !== undefined) {
@@ -444,6 +606,15 @@ export class AuthSessionService implements IAuthSessionService {
     session.delete(PENDING_MFA_SESSION_KEY);
     // Rotation keeps the data (ISession.regenerate), so it runs after the write.
     session.regenerate();
+    // The completed sign-in is reported after the record is written
+    // and before the caller answers. `'fed'` answers `null` from
+    // `eventMethodOf` — the record cannot say which federation carried it,
+    // and the owning route (the OAuth callback, the SAML ACS) is the only
+    // place that knows, so it reports those sign-ins itself.
+    const method = eventMethodOf(methods);
+    if (method !== null) {
+      this.#reportEvent(ctx, 'signed-in', method, principal.id);
+    }
     return { status: 'signed-in' };
   }
 
@@ -590,6 +761,13 @@ export class AuthSessionService implements IAuthSessionService {
     // earlier sign-in's, so whatever is present now was written by the sign-in
     // being completed (a federated callback records them after `signIn`).
     session.regenerate();
+    // The completed promotion is reported by the CALLER, not here:
+    // this seam is synchronous by contract, and the callers (the TOTP
+    // verifier, the passkey ceremony) are the async paths that know whether
+    // they completed. The report itself is DETACHED — the seam returns void
+    // and the source owns the delivery — so a caller answers without waiting
+    // for listeners. A `'no-pending'` answer reports nothing either: the
+    // caller knows why and reports the refusal itself.
     return 'signed-in';
   }
 
@@ -652,8 +830,142 @@ export class AuthSessionService implements IAuthSessionService {
    * @throws {Error} If the session middleware did not run for this request
    */
   signOut(ctx: IRequestContext): void {
-    this.#sessionService.from(ctx).destroy();
+    // The event names the sign-in being ended, so the record is read
+    // BEFORE the session is destroyed. A session with no usable record signs
+    // out without an event — there is nothing to report, and claiming a
+    // sign-out that never happened would be a false claim. A record whose
+    // factors cannot name a method reports nothing unless the completing
+    // federation route STORED the event method at sign-in (`eventMethod` in
+    // the record `signIn` owns, cleared with it): the record then says which
+    // federation carried it, and the sign-out reports that.
+    const session = this.#sessionService.from(ctx);
+    const record = parseAuthSessionRecord(session.get(AUTH_SESSION_KEY));
+    session.destroy();
+    if (record === null || this.#events === undefined) return;
+    const method = eventMethodOf(record.methods) ?? record.eventMethod ?? null;
+    if (method === null) return;
+    // `signOut` is synchronous by contract, and the emission is detached:
+    // the source owns the delivery (tracked, handed to `waitUntil`, drained
+    // on stop), so nothing surfaces inside a synchronous contract.
+    this.#events.emit({
+      type: 'signed-out',
+      method,
+      userId: record.principal.id,
+      ...tenantIdOf(ctx),
+    });
   }
+
+  /**
+   * Delivers one sign-in event through the source, after the outcome is
+   * decided. The delivery is DETACHED — the source owns it, and the caller's
+   * response never waits for listeners. Internal seam (see
+   * {@linkcode SignInEventReporter}); a no-op without a source.
+   *
+   * @param ctx - The request context the event is about
+   * @param type - What happened
+   * @param method - The sign-in method the event reports
+   * @param userId - The principal the event is about
+   */
+  #reportEvent(
+    ctx: IRequestContext,
+    type: AuthenticationEvent['type'],
+    method: AuthenticationEventMethod,
+    userId: string,
+  ): void {
+    if (this.#events === undefined) return;
+    this.#events.emit({
+      type,
+      method,
+      userId,
+      ...tenantIdOf(ctx),
+    });
+  }
+
+  /**
+   * Starts the delivery of one sign-in event through the source and returns
+   * at once — the delivery is DETACHED, owned by the source. The
+   * implementation of the internal seam {@linkcode asSignInEventReporter}
+   * narrows to. Deliberately NOT part of `IAuthSessionService`: the report is
+   * the plugin's own reporting of an outcome decided elsewhere, and a no-op
+   * without a source.
+   *
+   * @param event - The sign-in outcome to deliver
+   * @since 0.14.0
+   */
+  reportSignInEvent(event: AuthenticationEvent): void {
+    this.#events?.emit(event);
+  }
+}
+
+/**
+ * The internal sign-in event reporting seam {@linkcode asSignInEventReporter}
+ * narrows to: the plugin's own `AuthSessionService` implements it, a service
+ * an application registered itself does not, and gets `null` rather than a
+ * report it never agreed to provide.
+ *
+ * @since 0.14.0
+ */
+export interface SignInEventReporter {
+  /**
+   * Starts the delivery of one sign-in event through the service's source
+   * and returns at once — the delivery is detached (owned by the source).
+   * Never throws or rejects: a listener failure is logged by the source.
+   *
+   * @param event - The sign-in outcome to deliver
+   */
+  reportSignInEvent(event: AuthenticationEvent): void;
+}
+
+/**
+ * Narrows an {@linkcode IAuthSessionService} to the sign-in event reporting
+ * seam, or `null` when the service does not offer one.
+ *
+ * @param service - The auth-session service resolved from the registry
+ * @returns The seam, or `null` when the service has none
+ * @since 0.14.0
+ */
+export function asSignInEventReporter(service: IAuthSessionService): SignInEventReporter | null {
+  // The interface shares no members, so the narrowing goes through `unknown`
+  // with the check done at runtime rather than trusting the type.
+  const candidate: unknown = service;
+  return typeof (candidate as SignInEventReporter).reportSignInEvent === 'function'
+    ? (candidate as SignInEventReporter)
+    : null;
+}
+
+/**
+ * Reports one sign-in event through `service`, when `service` offers the
+ * reporting seam. The ONE place the narrowing runs, so every emission point
+ * (the sign-in routes, the SAML ACS, the passkey ceremonies, the TOTP
+ * verifier) carries no branch of its own for a service without a source. The
+ * delivery is DETACHED — owned by the source — and this returns at once.
+ *
+ * @param service - The auth-session service resolved from the registry
+ * @param event - The sign-in outcome to deliver
+ * @since 0.14.0
+ */
+export function reportSignInEvent(service: IAuthSessionService, event: AuthenticationEvent): void {
+  const reporter = asSignInEventReporter(service);
+  if (reporter === null) return;
+  reporter.reportSignInEvent(event);
+}
+
+/**
+ * The tenant the request resolved to, as the event's `tenantId`, or nothing
+ * when no tenant was resolved (or the context carries no request at all — a
+ * unit-test context may). Read defensively: the multi-tenancy middleware
+ * populates it independently of any credential, so it is server-side knowledge
+ * an event may always carry.
+ *
+ * @param ctx - The request context the event is about
+ * @returns `{ tenantId }`, or `{}` to omit the field
+ * @since 0.14.0
+ */
+export function tenantIdOf(ctx: IRequestContext): { readonly tenantId?: string } {
+  // `request` is non-optional by contract; the optional read keeps a partial
+  // test context from turning a report into a throw.
+  const tenant = ctx.request?.tenant;
+  return tenant === undefined ? {} : { tenantId: tenant.id };
 }
 
 /**

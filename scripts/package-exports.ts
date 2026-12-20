@@ -174,7 +174,55 @@ export function renderExportsTable(groups: readonly PackageExports[]): string {
 }
 
 /**
+ * Finds where the `## Exports` section's OWN lines end — the ONE definition
+ * the generator (`pnpm run docs:exports`) and the documentation gate share
+ * so the writer cannot delete prose the reader
+ * counts as claims, or read prose the writer keeps.
+ *
+ * The section is the heading, the blank lines, the table rows and the
+ * `###` specifier sub-headings the renderer writes, and the generated note —
+ * the note's paragraph is the section's LAST part. Prettier wraps the note
+ * across lines, so it is consumed up to the blank line that ends it (that
+ * blank line is part of the section, so a rewrite does not add one).
+ * Everything after it belongs to the README's developer: a `###` subsection,
+ * a table, prose. A section with no generated note ends at the first line
+ * that is none of the shapes above.
+ *
+ * @param readme - The README contents
+ * @param headingStart - Index of the `#` of the `## Exports` heading line
+ * @returns Index of the first character after the section's own lines
+ */
+export function exportsSectionEnd(readme: string, headingStart: number): number {
+  const lines = readme.slice(headingStart).split('\n');
+  let index = 1; // lines[0] is the heading line itself.
+  while (index < lines.length) {
+    const line = lines[index].trim();
+    if (line.startsWith('Generated from the package barrel')) {
+      // The note paragraph is the section's last part: consume it (and its
+      // terminating blank line, if any), then STOP — whatever follows is the
+      // README's own prose, never part of the generated section.
+      index++;
+      while (index < lines.length && lines[index].trim() !== '') index++;
+      if (index < lines.length && lines[index].trim() === '') index++;
+      break;
+    }
+    if (line === '' || line.startsWith('|') || line.startsWith('### ')) {
+      index++;
+      continue;
+    }
+    break; // prose or a heading: the section's own lines end here.
+  }
+  let consumed = 0;
+  for (let i = 0; i < index; i++) consumed += lines[i].length + 1;
+  return headingStart + consumed;
+}
+
+/**
  * Reads the export names a README's `## Exports` table currently claims.
+ *
+ * The section ends where {@linkcode exportsSectionEnd} says it ends — after
+ * the generated note's paragraph — so a table the developer keeps after the
+ * note is never counted as a claim.
  *
  * @param readme - The README contents
  * @returns The claimed `name kind` pairs, or null when the section is absent
@@ -182,9 +230,8 @@ export function renderExportsTable(groups: readonly PackageExports[]): string {
 export function parseExportsTable(readme: string): Set<string> | null {
   const start = readme.indexOf(`\n${EXPORTS_HEADING}\n`);
   if (start === -1) return null;
-  const rest = readme.slice(start + 1);
-  const end = rest.indexOf('\n## ');
-  const section = end === -1 ? rest : rest.slice(0, end);
+  const headingStart = start + 1;
+  const section = readme.slice(headingStart, exportsSectionEnd(readme, headingStart));
 
   const claimed = new Set<string>();
   for (const line of section.split('\n')) {

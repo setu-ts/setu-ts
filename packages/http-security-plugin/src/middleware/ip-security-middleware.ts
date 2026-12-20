@@ -15,7 +15,13 @@ import { CLIENT_IP_STATE_KEY, REQUEST_ORIGIN_STATE_KEY, requestOriginOf } from '
 import type { RequestOrigin } from '@setu-ts/common';
 import type { IRequestContext, MiddlewareFunction } from '@setu-ts/common';
 import { MALFORMED, parseForwarded } from './forwarded-header.ts';
-import { ipv4ToNumber, normalizeIp, parseClientAddress } from './normalize-ip.ts';
+import {
+  ipv4ToNumber,
+  ipv6ToBigInt,
+  normalizeIp,
+  parseClientAddress,
+  parseIpLiteral,
+} from './normalize-ip.ts';
 
 /** Options for IP security middleware. */
 export interface IpSecurityOptions {
@@ -145,11 +151,15 @@ function parseForwardedChain(headerValue: string): readonly string[] {
 /**
  * Parses a literal address or CIDR block into a matcher.
  *
- * Only IPv4 CIDR is expanded numerically; every other form (a bare address, an
- * IPv6 literal, an IPv6 CIDR) is compared as a case-insensitive string. That is
- * a deliberate floor rather than an oversight: a wrong CIDR expansion would
- * silently TRUST an untrusted hop, which is worse than requiring the operator to
- * list IPv6 proxies individually.
+ * IPv4 CIDR is expanded numerically, and IPv6 CIDR the same way over the
+ * 128-bit space, so an entry such as `2001:db8::/64` trusts its whole range.
+ * An IPv4-mapped network (`::ffff:10.0.0.0/104`, or its hex spelling
+ * `::ffff:a00:0/104`) normalizes to a dotted IPv4 and matches IPv4 candidates
+ * on the first `width − 96` bits of their 32. Every other form — a bare address, a network
+ * that does not parse, a width outside its family — is compared as a
+ * normalized string. That is a deliberate floor rather than an oversight: a
+ * wrong CIDR expansion would silently TRUST an untrusted hop, which is worse
+ * than requiring the operator to list IPv6 proxies individually.
  */
 function compileTrustedProxy(entry: string): (candidate: string) => boolean {
   const slash = entry.indexOf('/');
@@ -160,20 +170,19 @@ function compileTrustedProxy(entry: string): (candidate: string) => boolean {
     // for the same reason `ipv4ToNumber` checks octets that way — and here it
     // is a security requirement rather than tidiness. `Number('')` is `0`, so
     // a trailing-slash entry (`'10.0.0.1/'`) would otherwise compile to a `/0`
-    // matcher that TRUSTS EVERY IPv4 address: an all-IPv4 chain then resolves
-    // no client at all, and a chain whose leftmost entry is IPv6 returns that
-    // caller-supplied value as the client — X32-3 reintroduced by a typo in
-    // configuration. `Number` also accepts `'0x20'` as 32, which silently
-    // applies a mask the text does not say. An unparseable width falls through
-    // to the literal comparison below, which is what this function's own
-    // contract promises and which trusts nothing.
+    // matcher that TRUSTS EVERY address of its family: an all-IPv4 chain then
+    // resolves no client at all, and a chain whose leftmost entry is IPv6
+    // returns that caller-supplied value as the client — X32-3 reintroduced by
+    // a typo in configuration. `Number` also accepts `'0x20'` as 32, which
+    // silently applies a mask the text does not say.
     // A width that is not plain digits is refused outright rather than falling
     // through: EVERY legitimate CIDR width is plain digits, in either family, so
     // this can reject no valid entry — while silently falling through would trust
     // nothing and degrade an IP-keyed limiter to one shared bucket with no
-    // signal. The range is deliberately NOT checked here: an IPv6 CIDR such as
-    // `2001:db8::/64` has a digit width above 32 and must keep its documented
-    // literal-comparison path.
+    // signal. The RANGE is checked per family below, because the two families
+    // have different spaces — 0–32 for an IPv4 network, 0–128 for an IPv6 one —
+    // and a width outside its family's range keeps the literal comparison
+    // below, which trusts nothing.
     if (!/^[0-9]+$/.test(width)) {
       throw new Error(
         `ipSecurityMiddleware: trustedProxies entry '${entry}' has a malformed ` +
@@ -181,22 +190,79 @@ function compileTrustedProxy(entry: string): (candidate: string) => boolean {
           `to compare the entry literally.`,
       );
     }
-    const bits = width.length <= 2 ? Number(width) : Number.NaN;
-    const networkValue = ipv4ToNumber(network);
-    if (networkValue !== null && Number.isInteger(bits) && bits >= 0 && bits <= 32) {
-      // `>>> 0` keeps the mask unsigned; a /0 shift of 32 is undefined in JS,
-      // so it is handled as "match everything".
-      const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
-      const base = (networkValue & mask) >>> 0;
-      return (candidate: string): boolean => {
-        // Every candidate reaches a matcher already normalized (M119d §3.3).
-        const value = ipv4ToNumber(candidate);
-        return value !== null && (value & mask) >>> 0 === base;
-      };
+    if (network.includes(':')) {
+      const matcher = compileIpv6Cidr(network, width);
+      if (matcher !== undefined) {
+        return matcher;
+      }
+    } else {
+      const bits = width.length <= 2 ? Number(width) : Number.NaN;
+      const networkValue = ipv4ToNumber(network);
+      if (networkValue !== null && Number.isInteger(bits) && bits >= 0 && bits <= 32) {
+        // `>>> 0` keeps the mask unsigned; a /0 shift of 32 is undefined in JS,
+        // so it is handled as "match everything".
+        const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+        const base = (networkValue & mask) >>> 0;
+        return (candidate: string): boolean => {
+          // Every candidate reaches a matcher already normalized (M119d §3.3).
+          const value = ipv4ToNumber(candidate);
+          return value !== null && (value & mask) >>> 0 === base;
+        };
+      }
     }
   }
   const literal = normalizeIp(entry);
   return (candidate: string): boolean => candidate === literal;
+}
+
+/**
+ * Compiles an IPv6 or IPv4-mapped IPv6 CIDR network, or `undefined` when the
+ * entry keeps the literal comparison and trusts nothing: a width above 128, a
+ * network that is not a valid address (`2001:zz8::/32`, a zone id), or a
+ * mapped network below /96, which names no IPv4 range.
+ */
+function compileIpv6Cidr(
+  network: string,
+  width: string,
+): ((candidate: string) => boolean) | undefined {
+  // The caller has already refused a width that is not plain digits, so this
+  // is a number of at least 0; an absurdly long run of digits may reach
+  // `Infinity`, which the range check also refuses.
+  const bits = Number(width);
+  if (bits > 128) {
+    return undefined;
+  }
+  const parsed = parseIpLiteral(network);
+  if (parsed === null) {
+    return undefined;
+  }
+  // `parseIpLiteral` canonicalizes the network: an IPv4-mapped one
+  // (`::ffff:10.0.0.0/104`, or its hex spelling `::ffff:a00:0/104`) becomes a
+  // dotted IPv4, on which `ipv6ToBigInt` is null. The two arms below are the
+  // two families, and neither ever matches a candidate of the other.
+  const networkValue = ipv6ToBigInt(parsed);
+  if (networkValue !== null) {
+    const mask = bits === 0 ? 0n : ((1n << BigInt(bits)) - 1n) << (128n - BigInt(bits));
+    const base = networkValue & mask;
+    return (candidate: string): boolean => {
+      // A normalized IPv4 candidate is not an IPv6 address, so the `null`
+      // keeps the families apart.
+      const value = ipv6ToBigInt(candidate);
+      return value !== null && (value & mask) === base;
+    };
+  }
+  const mapped = ipv4ToNumber(parsed);
+  if (mapped === null || bits < 96) {
+    return undefined;
+  }
+  // The first `bits − 96` of the IPv4 address's 32 bits are the range.
+  const v4bits = bits - 96;
+  const mask = v4bits === 0 ? 0 : (0xffffffff << (32 - v4bits)) >>> 0;
+  const base = (mapped & mask) >>> 0;
+  return (candidate: string): boolean => {
+    const value = ipv4ToNumber(candidate);
+    return value !== null && (value & mask) >>> 0 === base;
+  };
 }
 
 /**

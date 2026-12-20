@@ -5,6 +5,7 @@ import type {
   IPluginContext,
   IRuntimeServices,
   MiddlewareFunction,
+  HttpMethod,
 } from '@setu-ts/common';
 import { HttpSecurityPlugin } from '../../src/plugin/http-security-plugin.ts';
 import type { CorsOptions } from '../../src/middleware/cors-middleware.ts';
@@ -64,6 +65,9 @@ describe('HttpSecurityPlugin', () => {
         head: () => {},
         options: () => {},
         group: () => {},
+        urlFor: () => '',
+        methodFor: () => 'GET' as HttpMethod,
+        prefixesVersionsInPaths: () => true,
         listRoutes: () => [],
       },
       environment: { validate: () => {} },
@@ -84,7 +88,6 @@ describe('HttpSecurityPlugin', () => {
         onClose: () => {},
       },
       runtime,
-      options: {},
       app: {
         register: () => ctx.app,
         start: async () => {},
@@ -126,7 +129,7 @@ describe('HttpSecurityPlugin', () => {
 
       expect(middlewareAdded).toHaveLength(1);
       expect(middlewareAdded[0].options.name).toBe('SecurityHeadersMiddleware');
-      expect(middlewareAdded[0].options.priority).toBe(250);
+      expect(middlewareAdded[0].options.priority).toBe(10);
     });
   });
 
@@ -138,7 +141,7 @@ describe('HttpSecurityPlugin', () => {
 
       const corsEntry = middlewareAdded.find((m) => m.options.name === 'CorsMiddleware');
       expect(corsEntry).toBeDefined();
-      expect(corsEntry!.options.priority).toBe(200);
+      expect(corsEntry!.options.priority).toBe(125);
     });
 
     it('registers CSRF when csrf option present', () => {
@@ -217,8 +220,8 @@ describe('HttpSecurityPlugin', () => {
       const byName = new Map(middlewareAdded.map((m) => [m.options.name, m.options.priority]));
       expect(byName.get('IpSecurityMiddleware')).toBe(120);
       expect(byName.get('RequestSizeMiddleware')).toBe(180);
-      expect(byName.get('CorsMiddleware')).toBe(200);
-      expect(byName.get('SecurityHeadersMiddleware')).toBe(250);
+      expect(byName.get('CorsMiddleware')).toBe(125);
+      expect(byName.get('SecurityHeadersMiddleware')).toBe(10);
       expect(byName.get('CsrfMiddleware')).toBe(270);
     });
   });

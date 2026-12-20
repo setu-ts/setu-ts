@@ -39,6 +39,21 @@ import { projectFiles, resolveHost } from '../../src/templates/project-files.ts'
 import { getTemplate } from '../../src/templates/registry.ts';
 import { npmInstall, npmRun, startOverlay } from '../fixtures/node-project.ts';
 
+/**
+ * High advisories accepted through wrangler or miniflare, by GHSA id. Each is
+ * accepted only while no version the scaffold can pin fixes it. The audit test
+ * fails once npm stops reporting it for the scaffold's PINNED wrangler, so a fix
+ * shipped only in a newer wrangler leaves it green: when wrangler releases,
+ * check whether its miniflare still needs the entry, and move the pin.
+ */
+const ACCEPTED_ADVISORIES: ReadonlyMap<string, string> = new Map([
+  // ws, recorded 2026-11-27, fixed in 8.23.0. Every miniflare 4 release pins ws
+  // between 8.18.0 and 8.21.0, and so does the miniflare 5 beta the latest wrangler
+  // uses, so no scaffold pin clears it. ws runs inside `wrangler dev` on the
+  // developer's machine, never in the deployed Worker.
+  ['GHSA-37g9-w4hg-h9qr', 'ws through miniflare; no miniflare release pins ws >= 8.23.0 yet'],
+]);
+
 /** Whether `npm` can be spawned on this machine. */
 async function npmAvailable(): Promise<boolean> {
   try {
@@ -108,6 +123,100 @@ describe('a Workers scaffold resolves its npm dependencies', () => {
       },
     );
   }
+
+  // The scaffold's wrangler pin decides which miniflare, undici and sharp every
+  // generated project installs; the repository's own pnpm overrides never reach
+  // it. 4.148's miniflare pinned undici 7.29.1 and sharp 0.35.4, five High
+  // advisories in every new Workers project. Resolved to a lockfile only (no
+  // download, no scripts) and audited, keeping the advisories that run through
+  // wrangler or miniflare, so an unrelated package's new advisory cannot fail it.
+  //
+  // Accepted advisories are listed by GHSA id with the reason; nothing else is
+  // ignored. Each entry must still be reported for the pinned wrangler: once
+  // a release at that pin fixes it, the test fails until the entry is removed
+  // (a fix only in a newer wrangler needs the pin moved; see ACCEPTED_ADVISORIES).
+  it(
+    'installs no High or Critical advisory through wrangler or miniflare',
+    { skip: !hasNpm && !onCi },
+    async () => {
+      const dir = await tempDir({ prefix: 'setu-workers-audit-' });
+      try {
+        const manifest = workersManifest('rest');
+        await nodeFs.writeFile(`${dir}/package.json`, `${JSON.stringify(manifest, null, 2)}\n`);
+        const locked = await runProcess('npm', {
+          args: ['install', '--package-lock-only', '--ignore-scripts', '--no-audit', '--no-fund'],
+          cwd: dir,
+          stdout: 'piped',
+          stderr: 'piped',
+        });
+        expect(locked.code, new TextDecoder().decode(locked.stderr)).toBe(0);
+        const audited = await runProcess('npm', {
+          args: ['audit', '--json'],
+          cwd: dir,
+          stdout: 'piped',
+          stderr: 'piped',
+        });
+        const report = JSON.parse(new TextDecoder().decode(audited.stdout)) as {
+          message?: string;
+          vulnerabilities?: Record<
+            string,
+            {
+              readonly severity: string;
+              readonly effects: readonly string[];
+              readonly via: readonly (
+                string | { readonly url?: string; readonly severity?: string }
+              )[];
+            }
+          >;
+        };
+        // An unreachable audit endpoint exits 0 with `{ message, error }` and no
+        // report; reading that as "no advisories" would pass on an outage.
+        expect(
+          report.vulnerabilities,
+          report.message ?? 'npm audit returned no report',
+        ).toBeDefined();
+        const through = new Set(['wrangler', 'miniflare']);
+        const serious = (severity: string | undefined): boolean =>
+          severity === 'high' || severity === 'critical';
+        const ghsa = (url: string | undefined): string | undefined =>
+          /GHSA(?:-[0-9a-z]{4}){3}/i.exec(url ?? '')?.[0];
+        // npm lists only DIRECT dependents in `effects`, so a package two or more
+        // steps below wrangler or miniflare is reached by walking `effects` until
+        // no new package joins: wrangler -> miniflare -> ws -> ….
+        const entries = Object.entries(report.vulnerabilities ?? {});
+        const reaching = new Set(through);
+        for (let grew = true; grew;) {
+          grew = false;
+          for (const [name, entry] of entries) {
+            if (!reaching.has(name) && entry.effects.some((e) => reaching.has(e))) {
+              reaching.add(name);
+              grew = true;
+            }
+          }
+        }
+        const reached = entries.filter(([name]) => reaching.has(name));
+        // Every serious advisory a package reaching wrangler or miniflare carries,
+        // by its own GHSA id; a `via` string only names the package it inherits from.
+        const advisories = reached.flatMap(([name, entry]) =>
+          entry.via
+            .filter((via) => typeof via !== 'string' && serious(via.severity))
+            .map((via) => ({ name, id: ghsa(typeof via === 'string' ? undefined : via.url) })),
+        );
+        const found = advisories
+          .filter((advisory) => advisory.id === undefined || !ACCEPTED_ADVISORIES.has(advisory.id))
+          .map((advisory) => `${advisory.name} (${advisory.id ?? 'no GHSA id'})`);
+        const stale = [...ACCEPTED_ADVISORIES.keys()].filter(
+          (id) => !advisories.some((advisory) => advisory.id === id),
+        );
+
+        expect(found).toEqual([]);
+        // An accepted advisory npm no longer reports was fixed upstream: remove it.
+        expect(stale, 'remove these from ACCEPTED_ADVISORIES').toEqual([]);
+      } finally {
+        await nodeFs.rm(dir, { recursive: true });
+      }
+    },
+  );
 
   // V9-9: one `tsconfig.json` type-checks the Worker source AND `vite.config.ts`,
   // which imports `node:fs`. Before the fix the Workers project named neither

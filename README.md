@@ -24,7 +24,7 @@ Enterprise architecture without the weight. Runtime freedom without the chaos.
 
 ---
 
-> [!IMPORTANT] **Status: `v0.13.0` publishes 55 packages to npm under `@setu-ts`.** Versions
+> [!IMPORTANT] **Status: `v0.14.0` publishes 55 packages to npm under `@setu-ts`.** Versions
 > published before the move to npm remain on JSR, and nothing new is published there.
 >
 > <!-- version:history -->
@@ -64,6 +64,9 @@ opinion vs. flexibility.**
   replace what you do not like.
 - 🏢 **Enterprise capabilities** — Authentication, RBAC, CQRS, domain and integration events,
   multi-tenancy, audit logging, secrets management, and more.
+- 🤖 **Direction for coding agents** — Built for applications written with AI coding agents: the CLI
+  wires what it installs, a read-only gate checks the wiring, and every project carries a brief of
+  verified facts for the agent to read.
 
 Without becoming heavyweight. Without forcing opinions. Without locking you in.
 
@@ -71,17 +74,41 @@ Without becoming heavyweight. Without forcing opinions. Without locking you in.
 
 ## Core Principles
 
-| Principle               | What It Means                                                                                                        |
-| ----------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| **Plugin-first**        | Every capability — logging, database, auth, validation — is a plugin. The kernel ships with zero features.           |
-| **Runtime independent** | No package except the runtime plugin uses runtime-specific APIs. Business logic never touches `process.env` or `fs`. |
-| **Optional DI**         | Dependency injection is a plugin, not a requirement. Use it if you want it; skip it if you do not.                   |
-| **Optional decorators** | Decorators are a plugin, not a requirement. Every feature has a complete programmatic API.                           |
-| **Explicit APIs**       | No magic. No hidden globals. No reflection required. Everything is explicit and inspectable.                         |
-| **Type safety**         | Strict TypeScript throughout. No `any` in public APIs. Full type inference for services, config, and routes.         |
-| **Tree-shakeable**      | Every package uses ES modules and subpath exports. You ship only what you use.                                       |
-| **Production ready**    | Built for scale: graceful shutdown, distributed locking, circuit breakers, audit trails, and observability.          |
-| **Enterprise focused**  | Patterns that large organizations need: multi-tenancy, feature flags, secrets management, CQRS, domain events.       |
+| Principle               | What It Means                                                                                                                                                                          |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Plugin-first**        | Every capability — logging, database, auth, validation — is a plugin. The kernel ships with zero features.                                                                             |
+| **Runtime independent** | No package except the runtime plugin uses runtime-specific APIs. Business logic never touches `process.env` or `fs`.                                                                   |
+| **Optional DI**         | Dependency injection is a plugin, not a requirement. Use it if you want it; skip it if you do not.                                                                                     |
+| **Optional decorators** | Decorators are a plugin, not a requirement. Every feature has a complete programmatic API.                                                                                             |
+| **Explicit APIs**       | No magic. No hidden globals. No reflection required. Everything is explicit and inspectable.                                                                                           |
+| **Type safety**         | Strict TypeScript throughout. No `any` in public APIs. Full type inference for services, config, and routes.                                                                           |
+| **Tree-shakeable**      | Every package uses ES modules and subpath exports. You ship only what you use.                                                                                                         |
+| **Production ready**    | Built for scale: graceful shutdown, distributed locking, circuit breakers, audit trails, and observability.                                                                            |
+| **Enterprise focused**  | Patterns that large organizations need: multi-tenancy, feature flags, secrets management, CQRS, domain events.                                                                         |
+| **Built for agents**    | The framework does work a coding agent would otherwise guess at: commands that wire what they install, a gate that verifies the result, and verified facts shipped with every package. |
+
+---
+
+## Built for Coding Agents
+
+Setu-TS is designed for applications that are built with AI coding agents. An agent has no training
+data for a new framework, so it guesses from the frameworks it knows. Setu-TS replaces the guess
+with something the agent can read, run and verify.
+
+| What the agent gets             | How                                                                                                                                                                                                                                                   |
+| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A brief of verified facts       | `setu agents` writes `AGENTS.md` from the project's real state: its installed packages, code style, runtime and scripts. `setu agents --check` fails a CI job when the brief is missing or out of date.                                               |
+| A card with every package       | Every published library package ships an `AGENT_CARD.md` in its npm tarball: how to add the package, what it provides, and examples that compile.                                                                                                     |
+| Commands instead of hand-wiring | `setu add` installs a package at the CLI's own version, so a project's framework packages stay on one version, and registers it. `setu generate` writes code that is already registered. Where the CLI cannot safely edit, it prints the exact lines. |
+| A gate that checks the result   | `setu check` reads the project without starting it and reports anything that is not wired, each finding under a stable id. Every generated project runs it from its `check` script.                                                                   |
+| A preview and a clear outcome   | Commands that write, such as `new`, `add` and `generate`, accept `--dry-run`, and every command exits with a documented code: success, runtime error, usage error or cancelled.                                                                       |
+| Operations as commands          | A workspace's shared broker, a member's RPC style, image builds and Kubernetes deployment are CLI commands, not files the agent has to write.                                                                                                         |
+
+The same design serves people: what an agent can verify, a reviewer can verify too.
+
+Setu-TS also has plugins for applications that are themselves agents: routes exposed as MCP tools,
+durable agent runs, vector search and usage quotas. Those are features of your application. This
+section is about how the application gets built.
 
 ---
 
@@ -184,6 +211,8 @@ Every ✅ row is a package in this repository with 90%+ test coverage on branch,
 | Feature         | Status | Package                                                      | Description                                                                                                        |
 | --------------- | ------ | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
 | CLI             | ✅     | `cli`                                                        | `setu` — project scaffolding and plugin-aware code generation                                                      |
+| Agent briefs    | ✅     | `cli`                                                        | `setu agents` — an `AGENTS.md` brief generated from the project, beside an agent card in every library package     |
+| Wiring gate     | ✅     | `cli`                                                        | `setu check` — a read-only check that everything generated or added is registered                                  |
 | Client SDK      | ✅     | `sdk`                                                        | HTTP client with retry, circuit breaker, OpenAPI codegen                                                           |
 | Test utilities  | ✅     | `testing`                                                    | `createTestApp`, mock plugins/registry, fixtures, stream reads                                                     |
 | Starter bundles | ✅     | `rest-starter`, `microservice-starter`, `full-stack-starter` | `createRestApp`, `createMicroserviceApp`, `createFullStackApp` — pre-wired plugin sets with per-plugin option arms |
@@ -194,16 +223,16 @@ Every ✅ row is a package in this repository with 90%+ test coverage on branch,
 
 ```bash
 # Node (pnpm add / yarn add work the same way)
-npm install @setu-ts/kernel@^0.13.0 @setu-ts/runtime@^0.13.0
+npm install @setu-ts/kernel@^0.14.0 @setu-ts/runtime@^0.14.0
 
 # Bun
-bun add @setu-ts/kernel@^0.13.0 @setu-ts/runtime@^0.13.0
+bun add @setu-ts/kernel@^0.14.0 @setu-ts/runtime@^0.14.0
 
 # Deno
-deno add npm:@setu-ts/kernel@^0.13.0 npm:@setu-ts/runtime@^0.13.0
+deno add npm:@setu-ts/kernel@^0.14.0 npm:@setu-ts/runtime@^0.14.0
 ```
 
-**The `@^0.13.0` is recommended, not required.** npm points `latest` at the current release, so a
+**The `@^0.14.0` is recommended, not required.** npm points `latest` at the current release, so a
 bare `npm install @setu-ts/kernel` resolves without a version. Pin anyway if you would rather meet
 the next breaking release as a deliberate upgrade than as a surprise — see
 [Versioning](#versioning). Earlier releases are on JSR only; see the
@@ -250,7 +279,7 @@ freeze — is [docs/versioning.md](docs/versioning.md).
 ## Quick Example
 
 A small application — the kernel, a runtime, and a logger. Add the logger to the two packages
-installed above (`npm install @setu-ts/logger-plugin@^0.13.0`), save this as `main.ts`:
+installed above (`npm install @setu-ts/logger-plugin@^0.14.0`), save this as `main.ts`:
 
 ```typescript
 import { createApplication } from '@setu-ts/kernel';
@@ -369,7 +398,7 @@ setu-ts/
 ├── docker/                # Docker and OpenTelemetry Collector configurations
 ├── k8s/                   # Helm chart and the manifests it renders (M39)
 ├── plans/                 # One plan per milestone, archived on completion
-├── apps/                  # Example applications — 15 runnable apps (M37, M37b, M37c, M55)
+├── apps/                  # Runnable example applications, one concept each (docs/examples.md)
 ├── ARCHITECTURE.md        # Technical architecture guide
 ├── PUBLIC_API.md          # Public API contract
 ├── AI_GUIDELINES.md       # Engineering guidelines
@@ -441,6 +470,8 @@ Practical means:
   incrementally. No steep learning curve. No all-or-nothing commitment.
 - **Maintainability over cleverness** — The codebase should be readable, testable, and maintainable
   for years. No magic. No hidden globals. No clever tricks that sacrifice clarity.
+- **Built with agents** — A coding agent should be able to build, change and verify a Setu-TS
+  application from the framework's own commands, briefs and checks, without guessing.
 
 This is a framework designed to be adopted incrementally, extended safely, and trusted in
 production.

@@ -79,7 +79,7 @@ export function mergeObjectArgs(a: string, b: string): string {
 /**
  * Wraps a rendered argument literal that would overflow the emitted line width.
  *
- * A broker connection read is long — `Deno.env.get('RABBITMQ_URL') ||
+ * A broker connection read is long — `process.env.RABBITMQ_URL ||
  * 'amqp://127.0.0.1:5672'` on its own is most of the budget — so the
  * single-line form pushed a fresh `--transport rabbitmq` scaffold past its own
  * formatter (X2-4). Emitting the wrapped form directly is what keeps a
@@ -144,13 +144,15 @@ export function wrapPluginArgs(args: string): string {
  * @param pkg - The bare package name whose wiring is rewritten
  * @param render - Renders the new argument list from the connection expression
  * @param connection - The connection value, as a source expression
+ * @param admin - The option-carrying emulator entry's conditional spread, when the arm has one
  * @returns The host with the wiring rewritten, or the input unchanged
  */
 export function rewritePluginArgs(
   host: ResolvedHost,
   pkg: string,
-  render: (connection: string) => string,
+  render: (connection: string, admin?: string) => string,
   connection: string,
+  admin?: string,
 ): ResolvedHost {
   if (!host.plugins.some((wiring) => wiring.pkg === pkg)) return host;
 
@@ -161,9 +163,12 @@ export function rewritePluginArgs(
         ? {
             ...wiring,
             args: wrapPluginArgs(
+              // The queue arm merges into the template's own options, which must
+              // stay a single-level literal: it has no option-carrying emulator
+              // entry, so it renders the bare connection.
               pkg === 'queue-plugin'
                 ? mergeObjectArgs(wiring.args ?? '{}', render(connection))
-                : render(connection),
+                : render(connection, admin),
             ),
           }
         : wiring,

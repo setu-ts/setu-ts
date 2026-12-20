@@ -1,7 +1,7 @@
 /** Standard capability contracts, open to plugin augmentation. @module */
 import type { CapabilityKey } from './tokens.ts';
 import type { IContainer } from './container.ts';
-import type { IMetadataStore } from './plugin.ts';
+import type { IMetadataStore, IRouteUrls } from './plugin.ts';
 import type {
   IRuntimeServices,
   IHttpAdapter,
@@ -9,10 +9,13 @@ import type {
 } from './runtime.ts';
 import type { IAgentRunService } from './services/agent-runs.ts';
 import type { IAuditLogger } from './services/audit.ts';
+import type { IAuthEventSource } from './services/auth-events.ts';
 import type { IAuthSessionService } from './services/auth-session.ts';
 import type { IAuthService, IAuthorizationService, IJwtService } from './services/auth.ts';
 import type { IAuthorizationPolicyService } from './services/authorization-policies.ts';
 import type { ICacheStore } from './services/cache.ts';
+import type { IDataChangeSource } from './services/data-changes.ts';
+import type { ITransactionScope } from './services/transaction-scope.ts';
 import type { IConfig } from './services/config.ts';
 import type { ICqrsFacade, ICommandBus, IQueryBus } from './services/cqrs.ts';
 import type {
@@ -36,16 +39,19 @@ import type { IHealthService, IHealthIndicator } from './services/health.ts';
 import type { IIdempotencyService } from './services/idempotency.ts';
 import type { ILocalizer } from './services/localization.ts';
 import type { ILogger } from './services/logger.ts';
-import type { IMailer } from './services/mail.ts';
+import type { IMailEventSource, IMailer } from './services/mail.ts';
 import type { IMessageBroker } from './services/messaging.ts';
 import type { IMetricsService } from './services/metrics.ts';
-import type { INotifier } from './services/notification.ts';
+import type { INotificationInbox, INotifier } from './services/notification.ts';
 import type { IOpenApiService } from './services/openapi.ts';
 import type { IQueue } from './services/queue.ts';
 import type { IRealtimeBackplane } from './services/realtime.ts';
 import type { IResilienceService } from './services/resilience.ts';
 import type { IScheduler } from './services/scheduler.ts';
 import type { ISecretManager } from './services/secrets.ts';
+import type { IFieldKeyring } from './services/field-keys.ts';
+import type { ISignedValues } from './services/signed-values.ts';
+import type { IAccountFlows } from './services/account-flows.ts';
 import type { IServiceDiscovery } from './services/service-discovery.ts';
 import type { ISessionService } from './services/session.ts';
 import type { ISseService } from './services/sse.ts';
@@ -54,6 +60,7 @@ import type { IStorage } from './services/storage.ts';
 import type { ITelemetryService } from './services/telemetry.ts';
 import type { IMultiTenancyService } from './services/tenancy.ts';
 import type { IValidationService } from './services/validation.ts';
+import type { IResponseSchemaService } from './services/response-schema.ts';
 import type { IVectorStore } from './services/vector-store.ts';
 import type { IViewEngine } from './services/view.ts';
 import type { IWebSocketService } from './services/websocket.ts';
@@ -86,6 +93,10 @@ export interface CapabilityServices {
   config: IConfig;
   /** Contract for `validation`. @since 0.13.0 */
   validation: IValidationService;
+  /** Contract for `route-urls`. @since 0.14.0 */
+  'route-urls': IRouteUrls;
+  /** Contract for `response-schema`. @since 0.14.0 */
+  'response-schema': IResponseSchemaService;
   /** Contract for `cache`. @since 0.13.0 */
   cache: ICacheStore;
   /** Contract for `events`. @since 0.13.0 */
@@ -102,6 +113,8 @@ export interface CapabilityServices {
   jwt: IJwtService;
   /** Contract for `auth-session`. @since 0.13.0 */
   'auth-session': IAuthSessionService;
+  /** Contract for `auth-events`. @since 0.14.0 */
+  'auth-events': IAuthEventSource;
   /** Contract for `scheduler`. @since 0.13.0 */
   scheduler: IScheduler;
   /** Contract for `metrics`. @since 0.13.0 */
@@ -114,6 +127,12 @@ export interface CapabilityServices {
   telemetry: ITelemetryService;
   /** Contract for `secrets`. @since 0.13.0 */
   secrets: ISecretManager;
+  /** Contract for `field-keyring`. @since 0.14.0 */
+  'field-keyring': IFieldKeyring;
+  /** Contract for `signed-values`. @since 0.14.0 */
+  'signed-values': ISignedValues;
+  /** Contract for `account-flows`. @since 0.14.0 */
+  'account-flows': IAccountFlows;
   /** Contract for `audit`. @since 0.13.0 */
   audit: IAuditLogger;
   /** Contract for `resilience`. @since 0.13.0 */
@@ -122,8 +141,12 @@ export interface CapabilityServices {
   storage: IStorage;
   /** Contract for `mail`. @since 0.13.0 */
   mail: IMailer;
+  /** Contract for `mail-events`. @since 0.14.0 */
+  'mail-events': IMailEventSource;
   /** Contract for `notification`. @since 0.13.0 */
   notification: INotifier;
+  /** Contract for `notification-inbox`. @since 0.14.0 */
+  'notification-inbox': INotificationInbox;
   /** Contract for `feature-flags`. @since 0.13.0 */
   'feature-flags': IFeatureFlags;
   /** Contract for `queue`. @since 0.13.0 */
@@ -172,6 +195,10 @@ export interface CapabilityServices {
   'local-diagnostics-listener': ILocalDiagnosticsListenerFactory;
   /** Contract for `vector-store`. @since 0.13.0 */
   'vector-store': IVectorStore;
+  /** Contract for `data-changes`. @since 0.14.0 */
+  'data-changes': IDataChangeSource;
+  /** Contract for `transaction-scope`. @since 0.14.0 */
+  'transaction-scope': ITransactionScope;
   /** Contract for `health-diagnostics`. @since 0.13.0 */
   'health-diagnostics': IHealthDiagnosticsSource;
   /** Contract for `config-diagnostics`. @since 0.13.0 */

@@ -312,6 +312,14 @@ ctx.environment.validate({
 });
 ```
 
+A declared `default` is type-checked like a present value and, when environment validation finds no
+violation, written into `runtime.env` as a string for an absent variable, once all plugins have
+registered and before `onInit` hooks run. Code reading `runtime.env` from `onInit` on sees it;
+`ctx.config.get()` does not, because `ConfigPlugin` reads the environment when it registers. All
+plugins' specs are merged before anything is written; two different defaults for one absent variable
+fail the start naming both plugins; a start that fails environment validation writes nothing
+(defaults already written stay when a later step, such as an `onInit` hook, fails the start).
+
 ## Configuration
 
 ```typescript
@@ -586,10 +594,10 @@ my-plugin/
   "files": ["dist"],
   "scripts": { "build": "tsc" },
   "peerDependencies": {
-    "@setu-ts/common": "^0.13.0"
+    "@setu-ts/common": "^0.14.0"
   },
   "devDependencies": {
-    "@setu-ts/common": "^0.13.0",
+    "@setu-ts/common": "^0.14.0",
     "typescript": "^6.0.3"
   }
 }

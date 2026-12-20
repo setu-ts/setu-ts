@@ -5,7 +5,7 @@ Background job queue plugin for Setu-TS with Memory, Redis, RabbitMQ, and SQS ad
 ## Installation
 
 ```bash
-deno add npm:@setu-ts/queue-plugin
+npm install @setu-ts/queue-plugin
 ```
 
 ## Usage
@@ -98,10 +98,16 @@ app.register(
     sqs: {
       region: 'us-east-1',
       queues: { default: 'https://sqs.us-east-1.amazonaws.com/123456789012/tasks' },
+      // Where a job that exhausts its attempts goes. Omit it when the queue has a redrive
+      // policy; set `default: false` to discard exhausted jobs instead.
+      deadLetterQueues: { default: 'https://sqs.us-east-1.amazonaws.com/123456789012/tasks-dead' },
     },
   }),
 );
 ```
+
+A name this process consumes must have a dead-letter target, or the queue refuses to start (see
+[SQS Retry and DLQ](#sqs-retry-and-dlq)). A name it only enqueues to needs none.
 
 ### Named Instances
 
@@ -177,6 +183,115 @@ queue.process<SendEmail>(
 );
 ```
 
+### Job timeouts
+
+`timeoutMs` bounds one attempt, per job (`AddJobOptions.timeoutMs`) or per name
+(`ProcessOptions.timeoutMs`, the default for that name). At the deadline the queue aborts the job's
+`signal` with a `JobTimeoutError` and settles the attempt as failed — retried, or dead-lettered on
+the last attempt — while the concurrency slot stays held until the processor returns, so a processor
+that ignores the signal cannot multiply. Pass `job.signal` to `fetch`, drivers and loops so the work
+actually stops. A processor still running a full `timeoutMs` after the abort logs one warning per
+attempt. A shutdown drain that elapses (`drainTimeoutMs`) aborts every running job with a
+`QueueShutdownError` reason; such an attempt is requeued without spending an attempt and without
+`onFailed`. There is no default timeout.
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IQueue } from '@setu-ts/common';
+
+const queue = ctx.services.get<IQueue>(CAPABILITIES.QUEUE);
+
+await queue.add('report', { url: 'https://example.com' }, { timeoutMs: 30_000 });
+
+queue.process<{ url: string }>(
+  'report',
+  async (job) => {
+    const response = await fetch(job.data.url, { signal: job.signal });
+    return response.status;
+  },
+  { timeoutMs: 60_000 },
+);
+```
+
+### Progress, results and job state
+
+A processor's resolved value is the job's result, and `job.updateProgress()` reports progress (a
+number from 0 to 100, or a JSON object up to 4 KiB). The memory and Redis adapters keep a job record
+— state, progress, result, attempts and timestamps — that `getJob(name, id)` reads; completed
+records are kept 24 hours and failed ones 7 days, bounded by the `results` option (`maxBytes`
+default 64 KiB, `maxRecords`, `retainCompletedMs`, `retainFailedMs`; `results: false` keeps nothing
+and `getJob` refuses). RabbitMQ, SQS and Workers reject `getJob` with `JobStateUnavailableError`;
+progress and results still reach the lifecycle handlers there. Redis also refuses `getJob` when the
+client lacks `eval`. A result that does not round-trip as JSON, or exceeds `maxBytes`, completes the
+job without storing a result and warns once. `updateProgress` writes are not coalesced.
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IQueue, JobStateRecord } from '@setu-ts/common';
+
+const queue = ctx.services.get<IQueue>(CAPABILITIES.QUEUE);
+
+queue.process<{ rows: number }>(
+  'import',
+  async (job) => {
+    await job.updateProgress(10);
+    return { imported: job.data.rows };
+  },
+);
+
+const record: JobStateRecord | null = await queue.getJob('import', 'job-id');
+```
+
+### Lifecycle handlers
+
+`ProcessOptions` carries `onCompleted(job, result)` — after the acknowledgement and the record write
+— and `onProgress(job, progress)`, beside the existing final-attempt-only `onFailed(job, error)`.
+The handlers run in the process that ran the job; a throw is logged and swallowed, as `onFailed`
+already is.
+
+### Priorities
+
+`AddJobOptions.priority` is a whole number from 0 to 9; larger runs first, and 0 is the default.
+Priority orders jobs that are due; a delayed job joins its priority level when it becomes due.
+Memory sorts by priority then due time. Redis keeps one ready set per level with `eval`. Without
+`eval`, Redis refuses priorities above 0 with `JobPriorityUnsupportedError`. RabbitMQ declares the
+`.ready` queue with `x-max-priority: 9` — an existing non-priority `.ready` queue fails to
+redeclare, so delete it before upgrading (the upgrade guide carries the step). SQS and Workers
+refuse a priority above 0 with `JobPriorityUnsupportedError`; on SQS, use one queue name per
+priority level.
+
+### Rate limits
+
+`ProcessOptions.limiter` — `{ max, durationMs }` — is a sliding window: at most `max` jobs start in
+any `durationMs` window per job name when instances use the same settings. Memory keeps the window
+in process. Redis shares the window across instances, and each instance applies its own `limiter` on
+every reserve. Each instance warns once per job name and setting when it sees a different setting.
+During a rolling deploy that changes only `max`, the effective limit lies between the old and new
+values. A job held back keeps its attempt count. With a `limiter`, `process()` throws
+`QueueRateLimitUnsupportedError` on RabbitMQ, SQS, Workers and a Redis client without `eval`.
+
+On Redis, the shared window is pruned by the longest `durationMs` any instance has used. Once one
+instance uses a long window, the window keeps that many starts until the rate config hash expires,
+which is twice that duration after the last reserve. A shorter `durationMs` still counts only its
+own window. To reset sooner, delete the job name's rate config key, `<keyPrefix><name>:rate:config`
+(`queue:<name>:rate:config` by default).
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IQueue } from '@setu-ts/common';
+
+const queue = ctx.services.get<IQueue>(CAPABILITIES.QUEUE);
+
+queue.process<{ url: string }>(
+  'report',
+  async (job) => {
+    const response = await fetch(job.data.url, { signal: job.signal });
+    return response.status;
+  },
+  { limiter: { max: 10, durationMs: 60_000 } },
+);
+```
+
 ### Recurring Jobs
 
 ```typescript
@@ -202,21 +317,23 @@ await queue.addRecurring('cleanup', {}, { cron: '0 0 * * *' }); // Daily at midn
 | `sqs`                | `SqsQueueOptions`                                                    | —                          | SQS configuration; required when `adapter: 'sqs'`                                                                                                                                                                                                                                                                                     |
 | `defaultMaxAttempts` | `number`                                                             | `3`                        | Default retry attempts                                                                                                                                                                                                                                                                                                                |
 | `pollIntervalMs`     | `number`                                                             | `1000`                     | Worker poll interval                                                                                                                                                                                                                                                                                                                  |
+| `drainTimeoutMs`     | `number`                                                             | `10000`                    | The longest `stop()` waits for running jobs before the adapter disconnects: a whole number from 0 to 2147483647; `0` does not wait. Anything else is a `RangeError` from `QueuePlugin(...)`                                                                                                                                           |
 | `deadLetterTtlMs`    | `number`                                                             | — (retained forever)       | Retention for a dead-lettered payload (Redis only)                                                                                                                                                                                                                                                                                    |
 | `keyPrefix`          | `string`                                                             | `'queue:'`                 | Redis namespace for every key, including recurring keys; non-empty, at most 128 characters, no control characters                                                                                                                                                                                                                     |
 | `commandTimeoutMs`   | `number`                                                             | `15000`                    | Bound on one Redis command (Redis only; `0` disables). A paused server makes `add()` reject and a poll record the failure instead of waiting forever. The server may still apply a timed-out command, so a rejected `add()` can still have enqueued the job — retrying it can run the job twice. Not applied to an injected `client`. |
 | `persistentMessages` | `boolean`                                                            | `true`                     | Publish every job persistent so it survives a RabbitMQ restart (adapter `rabbitmq` only); `false` restores the pre-0.9.0 transient publishes                                                                                                                                                                                          |
 | `publishTimeoutMs`   | `number`                                                             | `15000`                    | Bound on one job publish, including its broker confirm (adapter `rabbitmq` only); `0` disables it                                                                                                                                                                                                                                     |
 | `processors`         | `readonly QueueProcessorEntry[]`                                     | —                          | Declarative `process()` registrations. A `QueueProcessorDefinition` is `{ name, processor, options? }`; factories resolve at `onInit`.                                                                                                                                                                                                |
+| `results`            | `QueueResultsOptions \| false`                                       | —                          | Job-record bounds for `getJob`: `maxBytes` (64 KiB), `retainCompletedMs` (24 h), `retainFailedMs` (7 days), `maxRecords` (memory, 1000 per name); `false` keeps no records and `getJob` refuses. A `MemoryQueue` needs a clock to keep records. RabbitMQ and SQS refuse this option at plugin construction.                           |
 | `behaviors`          | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | —                          | Chain around every processor. It sees `kind: 'queue'`, job name, the delivered job, and its attempt count.                                                                                                                                                                                                                            |
 | `diagnostics`        | `QueueDiagnosticsOptions`                                            | — (disabled)               | Opt-in minimized attempt and depth observations for the diagnostics connector (M98f) — see below.                                                                                                                                                                                                                                     |
 
 Two options this table used to list do not exist and never did: `region` (SQS configuration lives
 under `sqs`) and `queues` (RabbitMQ derives its queue names from `prefix`).
 
-`QueueProcessorDefinition<T = unknown>` uses method syntax:
-`processor(job: IJob<T>): void | Promise<void>`. Typed payload processors fit the declarative list,
-and methods retain their definition as `this`. The processor member is writable.
+`QueueProcessorDefinition<T = unknown>` uses method syntax: `processor(job: IJob<T>): unknown`. Its
+resolved value is the job result. Typed payload processors fit the declarative list, and methods
+retain their definition as `this`. The processor member is writable.
 
 Declarative processors coexist with imperative `queue.process()` calls. Behaviours run in declared
 order; a short circuit acknowledges the job, while a throw follows the existing retry, final
@@ -234,6 +351,93 @@ every refusal consumes an attempt. With the default 3 attempts and the 2 s / 4 s
 span is 6 s, shorter than the default 30 s ingress lease, so a crashed holder's job is dead-lettered
 rather than retried. For a job name you make idempotent, keep the queue's retry span ABOVE the
 lease: with the default backoff that means `defaultMaxAttempts ≥ 6`.
+
+## Chains and batches
+
+Flows, chains and batches are not built: every analogue needs atomic parent-and-child state on one
+store, which RabbitMQ and SQS cannot give. Two recipes cover the common shapes with the pieces that
+ship.
+
+**A chain** enqueues its next step from inside the processor, before it returns — at-least-once, so
+a retry can duplicate the enqueue and each step's work stays idempotent:
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IQueue } from '@setu-ts/common';
+
+const queue = ctx.services.get<IQueue>(CAPABILITIES.QUEUE);
+
+interface ThumbStep {
+  readonly imageKey: string;
+  readonly width: number;
+  readonly nextWidths: readonly number[];
+}
+declare function resizeAndStore(imageKey: string, width: number): Promise<string>;
+
+queue.process<ThumbStep>('thumb', async (job) => {
+  const { imageKey, width, nextWidths } = job.data;
+  const thumbnailKey = await resizeAndStore(imageKey, width);
+  const [nextWidth, ...remainingWidths] = nextWidths;
+  if (nextWidth !== undefined) {
+    await queue.add('thumb', { imageKey, width: nextWidth, nextWidths: remainingWidths });
+  }
+  return { thumbnailKey };
+});
+```
+
+**A batch** records stable step IDs in an application row. Pass the same `stepId` on retries and
+duplicate enqueues. After a step succeeds, call `markStepDone` to record its ID. A version conflict
+re-reads the IDs before trying the update again.
+
+```typescript
+import { updateVersioned, VersionConflictError } from '@setu-ts/database-plugin';
+import type { IDatabaseService } from '@setu-ts/database-plugin';
+
+declare const database: IDatabaseService;
+interface BatchRow {
+  readonly id: string;
+  readonly finishedStepIds: readonly string[];
+  readonly version: number;
+}
+
+const repo = database.getRepository<BatchRow, string>('Batch');
+
+async function markStepDone(batchId: string, stepId: string): Promise<number> {
+  for (;;) {
+    const row = await repo.findById(batchId);
+    if (row === null) throw new Error('the batch row is missing');
+    if (row.finishedStepIds.includes(stepId)) return row.finishedStepIds.length;
+
+    try {
+      const updated = await updateVersioned(repo, row.id, row.version, {
+        finishedStepIds: [...row.finishedStepIds, stepId],
+      });
+      return updated.finishedStepIds.length;
+    } catch (error) {
+      if (!(error instanceof VersionConflictError)) throw error;
+    }
+  }
+}
+```
+
+## Shutdown drain
+
+On `app.stop()` the queue stops intake and waits — in its own `onStopping` hook, while the
+application still serves — for the in-flight reserve tasks, recurring ticks and dispatched
+processors, together, up to `drainTimeoutMs` (default `10000`; a whole number from `0` to
+`2147483647`, `0` does not wait, anything else a `RangeError` from `QueuePlugin(...)`). The adapter
+disconnects at `onClose`, after the drain; `add()` keeps working throughout, because the service
+stays connected until `onClose`. Stopping hooks run in reverse registration order, so a plugin
+registered before the queue stops after this wait. An idle SQS long poll is cancelled when the drain
+starts rather than waited out, so it neither holds the drain nor receives a message after intake
+stops. Past the bound the queue logs one `queue drain timed out` warning with the number of running
+processors and the bound: Redis, SQS and RabbitMQ redeliver those jobs — after the visibility
+timeout or on the channel close — and the memory adapter loses them with the process, as it loses
+every queued job. Budget the queue drain with the kernel's own `drainTimeoutMs` and the shutdown
+hooks: queue + kernel + hooks must fit inside the orchestrator's grace period minus the pre-stop
+delay. Several named `QueuePlugin` instances drain one after another, so the queue term is the sum
+of their bounds (`PUBLIC_API.md`, "The two drain numbers, in one place" carries the arithmetic for
+the generated deployment manifests).
 
 ## Queue observations (M98f)
 
@@ -270,12 +474,12 @@ attempt number, monotonic timing, the processor `outcome` and the `settlement` �
 the adapter's settlement call returned, never inferred from the outcome. No payload, header, raw job
 id, claim token, credential or error text is captured.
 
-| Adapter    | Settlement evidence                                                            | Depths                                     |
-| ---------- | ------------------------------------------------------------------------------ | ------------------------------------------ |
-| `memory`   | confirmed (in-process)                                                         | `process-local`                            |
-| `redis`    | confirmed (awaited server commands)                                            | `shared-backend` when the client can count |
-| `rabbitmq` | `unknown` — an AMQP `ack` has no broker confirmation (publishes are confirmed) | `unavailable` (never zero)                 |
-| `sqs`      | `unknown` — a lapsed claim or a failed dead-letter send is absorbed and logged | `unavailable` (never zero)                 |
+| Adapter    | Settlement evidence                                                                      | Depths                                     |
+| ---------- | ---------------------------------------------------------------------------------------- | ------------------------------------------ |
+| `memory`   | confirmed (in-process)                                                                   | `process-local`                            |
+| `redis`    | confirmed (awaited server commands)                                                      | `shared-backend` when the client can count |
+| `rabbitmq` | `unknown` — an AMQP `ack` has no broker confirmation (publishes are confirmed)           | `unavailable` (never zero)                 |
+| `sqs`      | `unknown` — AWS can accept a delete through a superseded receipt handle without deleting | `unavailable` (never zero)                 |
 
 Depth counting runs one non-overlapping cycle at bootstrap and one per `intervalMs`, over approved
 job names this instance has a processor for; a count still pending after `timeoutMs` is reported as
@@ -289,10 +493,10 @@ zero.
 
 ## Seeing a job that failed for the last time
 
-A job that exhausts its attempts is dead-lettered by every adapter, and used to be reachable only by
-opening a Redis client: `IQueue` has no `getJob` and no dead-letter accessor, the health payload was
-`{"adapter":"RedisQueue"}`, and `/metrics` carried no queue series at all. Three surfaces answer
-different questions about it:
+`IQueue.getJob(name, id)` reads a failed job's retained record on memory and Redis when records are
+enabled. Redis needs a client with `eval`. The dead-letter queue itself has no accessor on `IQueue`.
+For SQS dead-letter routing, see [SQS Retry and DLQ](#sqs-retry-and-dlq). The following surfaces
+report final failures and queue depth:
 
 | Surface                                  | Answers                                                               |
 | ---------------------------------------- | --------------------------------------------------------------------- |
@@ -301,8 +505,11 @@ different questions about it:
 | The `queues` field in the health payload | "How many are sitting there right now?" — survives a restart.         |
 
 The counter needs `@setu-ts/metrics-plugin` registered; without it no collector is built and
-behaviour is unchanged. Depths are reported by the memory and Redis adapters and OMITTED (never
-reported as zeros) on RabbitMQ and SQS, whose counts need a management API.
+behaviour is unchanged. `outcome` is `completed`, `retried`, `dead_lettered` or `discarded` (an SQS
+job deleted because `deadLetterQueues[name]` is `false`), and is counted only after the adapter's
+settlement call succeeded: a settle that fails is counted when the job is delivered again. Depths
+are reported by the memory and Redis adapters and OMITTED (never reported as zeros) on RabbitMQ and
+SQS, whose counts need a management API.
 
 `deadLetterTtlMs` bounds how long the retained payload lives. Without it the jobs hash grows for the
 lifetime of the deployment — the retention exists for debugging, so dropping it by default would
@@ -439,25 +646,196 @@ RabbitMQ redelivers it and the move is tried again.
 
 ### SqsQueue
 
-AWS SQS-backed queue using the AWS SDK `@aws-sdk/client-sqs`. Supports visibility timeouts, delayed
-jobs (up to 15 minutes via `DelaySeconds`), and manual DLQ forwarding. The `maxAttempts` field in
-the job envelope drives the DLQ promotion logic. Requires the `@aws-sdk/client-sqs` package at
-runtime (or an injected transport).
+AWS SQS-backed queue using the AWS SDK `@aws-sdk/client-sqs`. The adapter never creates queues:
+create every queue this process enqueues to or consumes, and any dead-letter queues and their
+redrive policies, before starting — `queues` and `deadLetterQueues` name existing queues by URL.
+Supports visibility timeouts, delayed jobs (up to 15 minutes via `DelaySeconds`), claim renewal and
+dead-letter forwarding. Attempts are SQS's own `ApproximateReceiveCount`. Requires the
+`@aws-sdk/client-sqs` package at runtime (or an injected transport). The health probe reads each
+configured queue with `GetQueueAttributes` and reports a missing queue as down.
+
+| `sqs` option               | Default  | Meaning                                                                                                                                                                                                                                                                 |
+| -------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `queues`                   | required | Job name to queue URL, for every name this process enqueues to or consumes                                                                                                                                                                                              |
+| `deadLetterQueues`         | `{}`     | Consumed job name to dead-letter queue URL, or `false` to discard exhausted jobs of that name                                                                                                                                                                           |
+| `visibilityTimeoutSeconds` | `30`     | Visibility timeout taken at each receive and renewed while the processor runs; an integer from 1 to 43,200, else a `RangeError`                                                                                                                                         |
+| `region`, `credentials`    | —        | Passed to the SDK client                                                                                                                                                                                                                                                |
+| `endpoint`                 | —        | Custom endpoint (ElasticMQ, LocalStack)                                                                                                                                                                                                                                 |
+| `client`                   | —        | An injected `ISqsTransport`; the SDK is not loaded                                                                                                                                                                                                                      |
+| `requestTimeoutMs`         | `15000`  | Whole command bound including SDK retries; `0` disables. Receive uses `min(2147483647, waitTimeSeconds * 1000 + requestTimeoutMs)` (0 remains unbounded). Redrive reads stay at `min(requestTimeoutMs, 10000)`, or 10000 at 0. The health probe has its own bound below |
+| `waitTimeSeconds`          | `20`     | Long poll duration, integer 0–20; 0 restores short polling                                                                                                                                                                                                              |
+
+SQS send, delete and visibility commands and `SnsPublisher.publish` / `publishJob` use
+`requestTimeoutMs` (15000 ms, 0 disables), including SDK retries. Receive uses the composed bound
+above; redrive reads and health probes retain their separate finite bounds. SNS uses ambient timers
+when no runtime is supplied. Expired operation calls abort their SDK signal and throw
+`BackendOutcomeUnknownError` (504). A refused connection, HTTP 5xx or throttling answer is 503,
+upgraded to 504 after multiple SDK attempts; connection loss in flight is 504. Other SDK refusals
+pass through unchanged. An injected transport is bounded even if it ignores the optional trailing
+`{ abortSignal }` on its methods.
+
+Long polls run independently per consumed name, with at most one reserve per name. A message
+arriving during a wait is received immediately. Disconnect aborts in-flight receives, awaits the
+reserve tasks and dispatches nothing returned from an old connection generation. A custom transport
+ignoring the signal may hold stop until its receive returns. Fifty or more configured names with
+long polling can exhaust the SDK's default 50 HTTP sockets and delay sends; the adapter warns once
+at connect. On the SDK path, the probe uses a separate one-attempt SDK client.
+
+The SDK path now probes every distinct URL in `queues` with `GetQueueAttributes(['QueueArn'])`, in
+parallel. Each call is bounded at `min(1500, floor(0.75 * health.probeTimeoutMs))` ms: the default
+2000 ms outer bound gives 1500 ms per call; a configured 1000 ms gives 750 ms, so a hung endpoint
+reads down before the outer timeout. At an outer bound of 1 ms, the rounded call budget is 0 and the
+probe reads down without issuing a request. On the SDK path, the probe explicitly selects its
+separate one-attempt SDK client, independently of the attribute list. An injected transport with
+`getQueueAttributes` is probed through its own method, with the same adaptive bound and
+`abortSignal`. The SDK request aborts on expiry. A missing queue, network failure, timeout or HTTP
+5xx reads down; another answer below 500 (including a 403 access refusal) proves reachability.
+`sqs:GetQueueAttributes` is needed to detect a missing queue, including for a name explicitly
+configured to discard; readiness can pass without that permission because 403 proves reachability.
+Redrive-policy reads still need the permissions described in
+[SQS Retry and DLQ](#sqs-retry-and-dlq). An injected transport without that method can supply
+`isHealthy`; without either, reachability stays unknown.
+
+### Queue health, retry delay and loop logging
+
+`QueuePluginOptions.health` configures `probeCacheMs` (integer 0–2147483647, default 5000) and
+`probeTimeoutMs` (integer 1–2147483647, default 2000). `probeCacheMs: 0` probes on every read;
+failed outcomes use the same cache TTL as successes. An invalid value throws `RangeError` at
+construction. Use `HealthPlugin({ readiness: { exclude: ['queue'] } })` to keep a queue outage out
+of readiness (use the named capability for a named instance).
+
+`retryDelayMs` applies to every adapter: a non-negative finite number supplies a fixed delay, or a
+function receives the attempt that just failed (1 on first delivery) and returns milliseconds.
+Omitted or `undefined`, exponential backoff stays unchanged. Other runtime types, including `null`,
+strings, objects and booleans, and negative or non-finite numbers throw `RangeError` synchronously
+at `QueuePlugin(...)` or `QueueService` construction. A result is clamped to 0–2147483647; a
+throwing function or non-finite result warns once and retries with no delay. SQS still clamps the
+delay to the remaining visibility budget.
+
+A reserve outage logs `queue reserve failed` at warn once per name and episode (at error when the
+logger has no warn); the first successful reserve logs `queue reserve recovered` at info with its
+failure count. Other loop failures follow the same episode rule. Every queue loop-failure line
+(`queue reserve failed`, `queue poll failed`, `queue recurring failed`, `queue depth-probe failed`,
+`queue recurring enqueue failed`) uses the one-line `describeError` rendering for its `error`
+metadata, including the error name and available classifiers/causes, with URL userinfo masked and no
+stack field added. Job-processing failures keep their own error reports. RabbitMQ enqueue now
+answers 503 for definite refusal and 504 for an expired publish or a channel lost after writing and
+before confirmation.
+
+#### Long jobs
+
+While a processor runs, the adapter extends the message's visibility every third of
+`visibilityTimeoutSeconds`, reducing timeout-driven redelivery. SQS can still deliver more than
+once, so keep processors idempotent. Renewal also continues through `onFailed` and the dead-letter
+forward, and stops only for the final delete or visibility change. SQS caps a message's visibility
+at 12 hours from the receive; the adapter asks for no more than the time left and stops extending at
+the cap, after which the job is reported as stale (`queue job claim renewal failed`) and SQS
+delivers it again. A settle (`ack`, retry or dead-letter) for a claim the adapter no longer holds
+fails and is reported as `queue job settlement failed`; it is not counted. One exception: once a
+dead letter's copy has reached its target, the source delete is always attempted and the settle
+counts; if the claim lapsed during the forward, a warning says the source may be delivered and
+dead-lettered again (SQS ignores a delete through a superseded receipt handle).
 
 #### SQS Retry and DLQ
 
-When a job reaches `maxAttempts`, `SqsQueue.deadLetter()` forwards the original message body to the
-configured DLQ queue URL (via `sqs.deadLetterQueues`), then deletes the source message. If DLQ send
-fails, the source message is **not** deleted (preventing silent data loss). If the source delete
-fails after a successful DLQ send, a duplicate-risk warning is logged. Note: AWS SQS does not
-support managed DLQ redrive for this adapter — DLQ forwarding is manual via the `deadLetterQueues`
-option.
+Every name this process consumes needs a dead-letter target. Before its first poll the adapter reads
+the queue's `RedrivePolicy` and settles one of three:
 
-#### ElasticMQ E2E
+1. **`deadLetterQueues[name]` is a URL.** That queue is the target.
+2. **No entry, and the queue has a redrive policy.** The policy's `deadLetterTargetArn` is the
+   target, resolved to a URL with `GetQueueUrl`.
+3. **`deadLetterQueues[name]` is `false`.** Exhausted jobs are discarded: `onFailed` still runs
+   once, the message is deleted, a warning names the job (never its payload), and `queue_jobs_total`
+   counts `discarded`. The queue's attributes are not read.
 
-The SQS adapter includes guarded E2E tests against ElasticMQ (`SQS_ENDPOINT_URL` environment
-variable). These tests verify enqueue→reserve→ack round-trips, queue isolation, visibility retry
-progression, and DLQ promotion.
+With none of these, the consumer is refused with `SqsDeadLetterTargetMissingError`, whose `reason`
+says why (`no-target`, `policy-unreadable`, `attributes-unavailable` or `target-unresolvable`) and
+whose `cause` holds the read error when there was one. A processor declared in
+`QueuePlugin({ processors })` makes `app.start()` fail; an imperative `process()` is reported once
+per refusal reason (a changed transient reason, or a transient failure that turns definite, is
+reported again) and that name is not polled until a target is proved, its messages left in SQS. Only
+`attributes-unavailable` and `target-unresolvable` are retried on later polls, after 1, 2, 5, 10,
+then 30 seconds (repeated); other refusal reasons stay stopped until reconnect. A name the process
+only enqueues to is never checked.
+
+A job that exhausts its attempts, or that a dead worker abandoned, is sent unchanged to the target
+with three message attributes, then deleted from the source:
+
+| Attribute                 | Type     | Value                                                      |
+| ------------------------- | -------- | ---------------------------------------------------------- |
+| `setu-dead-letter-reason` | `String` | `attempts-exhausted`, `abandoned` or `unreadable`          |
+| `setu-attempts`           | `Number` | The receive count                                          |
+| `setu-source-message-id`  | `String` | The source message's SQS id, as in the warning and the log |
+
+No error text is attached, and attributes the producer set are not carried over. On `SendMessage`
+error code `InvalidParameterValue` (SQS's code for a message over the size limit, which it also uses
+for other invalid parameters), the adapter logs a warning for that forward and retries the unchanged
+body once without the `setu-` attributes, which count toward the size limit. If the send fails, the
+source is kept and the job comes back after its visibility timeout, takes the dead-worker path, runs
+`onFailed` again and is forwarded again. Without a redrive policy on the queue, a send that keeps
+failing (target deleted, `sqs:SendMessage` or KMS denied) repeats that every timeout; a redrive
+policy bounds it, because SQS then takes the message itself. If the delete fails after the send, a
+duplicate-risk error is logged.
+
+**When the queue's redrive policy is lower than the job's attempts.** SQS moves a message itself on
+the receive after `maxReceiveCount`, without the framework seeing it. So when a policy exists, a
+job's attempts are lowered to `maxReceiveCount - 1` (at least 1), and the adapter warns once for the
+name. That keeps one receive in hand, so `onFailed` runs even when a worker dies on the last
+attempt. Set `maxReceiveCount` to `maxAttempts + 1` to keep every attempt. With `maxReceiveCount` 1
+the warning adds that a worker dying on its only attempt leaves the message to SQS's own redrive,
+without `onFailed`.
+
+**A message the adapter cannot read** (not JSON, not the job envelope, a different job name, or an
+invalid receive count) is sent unchanged to the same target with reason `unreadable` and deleted, or
+deleted when the name is `false`. A warning names the job name, the reason and the SQS message id,
+never the body. It runs no `onFailed` and is not counted. If the forward fails, the message is left
+for its visibility timeout and warned again on the next receive. An SNS `SubscriptionConfirmation`
+delivered to the queue is retired this way: confirm a subscription from the console or the CLI.
+
+**AWS rights a consumer needs:** `sqs:GetQueueAttributes` on the source queue (not for a name set to
+`false`), `sqs:GetQueueUrl` when the redrive policy names the target, `sqs:SendMessage` on the
+target, and `kms:GenerateDataKey` and `kms:Decrypt` when the target uses a customer-managed KMS key.
+With `deadLetterQueues[name]` a URL and the attribute read refused, the adapter warns once and
+continues without lowering attempts.
+
+#### SNS to SQS
+
+`SnsPublisher.publishJob(name, data, options?)` publishes the job envelope `SqsQueue` reads, so one
+publish reaches every SQS queue subscribed to the topic whose processor consumes `name`. Both raw
+and wrapped (non-raw) subscriptions are read: the adapter unwraps an SNS `Notification`.
+
+```typescript
+import { SnsPublisher } from '@setu-ts/queue-plugin';
+import { createRuntimeServices } from '@setu-ts/runtime';
+
+const publisher = new SnsPublisher({
+  topicArn: 'arn:aws:sns:us-east-1:123456789012:reports',
+  // `runtime.uuid()` supplies the job id when `options.id` is absent.
+  runtime: createRuntimeServices(),
+});
+await publisher.connect();
+await publisher.publishJob('report.build', { reportId: 'r-1' });
+```
+
+| `publishJob` option | Default                                    | Meaning                                      |
+| ------------------- | ------------------------------------------ | -------------------------------------------- |
+| `id`                | `runtime.uuid()`                           | The job id; without `runtime` it is required |
+| `maxAttempts`       | the consuming queue's `defaultMaxAttempts` | Omitted from the envelope when not given     |
+| `headers`           | —                                          | Copied into the envelope's job headers       |
+
+With `SnsPublisherOptions.telemetry`, `publishJob` runs in a producer span and writes its
+`traceparent` into the envelope headers, so the consuming processor joins the trace. Nothing is sent
+as SNS message attributes: SNS drops a message with more than 10 attributes bound for a raw SQS
+subscription. `publish(message)` still sends a raw body for subscribers that are not this adapter;
+`SqsQueue` cannot read it. An SNS notification's signature is not verified: the queue's access
+policy decides who can deliver to it, as for any `SendMessage` caller.
+
+#### SQS E2E
+
+The SQS adapter includes guarded E2E tests against ElasticMQ or LocalStack (`SQS_ENDPOINT_URL`).
+They verify enqueue→reserve→ack round-trips, queue isolation, visibility retry progression,
+dead-letter forwarding and a job longer than the visibility timeout. The SNS to SQS round trip runs
+against LocalStack when `AWS_LOCALSTACK_ENDPOINT_URL` is set; CI does not run it.
 
 ## Trace propagation
 
@@ -511,6 +889,12 @@ because the behaviour chain is applied by a service subclass that is necessarily
 dispatch. The processor's own work is correctly parented regardless, and with no behaviours
 configured the question does not arise.
 
+## Baggage propagation
+
+With telemetry and baggage enabled, traced queue publishers and the SNS publisher send allowlisted
+W3C baggage alongside the trace headers. For traced queue jobs, delivery filters baggage against the
+consumer's allowlist before activating the job span.
+
 ## License
 
 MIT
@@ -544,44 +928,46 @@ default; the health plugin's `readiness` option overrides it by name.
 
 ## Exports
 
-| Export                         | Kind      |
-| ------------------------------ | --------- |
-| `adaptSnsModule`               | function  |
-| `adaptSqsModule`               | function  |
-| `loadSnsModule`                | function  |
-| `loadSqsModule`                | function  |
-| `QueuePlugin`                  | function  |
-| `MemoryQueue`                  | class     |
-| `QueueBackendUnavailableError` | class     |
-| `RabbitMqQueue`                | class     |
-| `RedisQueue`                   | class     |
-| `SnsPublisher`                 | class     |
-| `SqsDelayTooLongError`         | class     |
-| `SqsQueue`                     | class     |
-| `SqsQueueNotConfiguredError`   | class     |
-| `AddJobOptions`                | interface |
-| `IJob`                         | interface |
-| `IQueue`                       | interface |
-| `ISnsTransport`                | interface |
-| `ISqsTransport`                | interface |
-| `ProcessOptions`               | interface |
-| `QueueDepthDiagnosticsOptions` | interface |
-| `QueueDepths`                  | interface |
-| `QueueDiagnosticsOptions`      | interface |
-| `QueueLogger`                  | interface |
-| `QueuePluginOptions`           | interface |
-| `QueueProcessorDefinition`     | interface |
-| `RabbitMqQueueOptions`         | interface |
-| `RecurringOptions`             | interface |
-| `RedisQueueOptions`            | interface |
-| `SnsPublisherOptions`          | interface |
-| `SnsSdkModule`                 | interface |
-| `SqsQueueOptions`              | interface |
-| `SqsReceivedMessage`           | interface |
-| `SqsSdkModule`                 | interface |
-| `JobProcessor`                 | type      |
-| `QueueAdapterType`             | type      |
-| `QueueProcessorEntry`          | type      |
+| Export                             | Kind      |
+| ---------------------------------- | --------- |
+| `adaptSnsModule`                   | function  |
+| `adaptSqsModule`                   | function  |
+| `loadSnsModule`                    | function  |
+| `loadSqsModule`                    | function  |
+| `QueuePlugin`                      | function  |
+| `MemoryQueue`                      | class     |
+| `QueueBackendUnavailableError`     | class     |
+| `RabbitMqQueue`                    | class     |
+| `RedisQueue`                       | class     |
+| `SnsPublisher`                     | class     |
+| `SqsDeadLetterTargetMissingError`  | class     |
+| `SqsDelayTooLongError`             | class     |
+| `SqsQueue`                         | class     |
+| `SqsQueueNotConfiguredError`       | class     |
+| `AddJobOptions`                    | interface |
+| `IJob`                             | interface |
+| `IQueue`                           | interface |
+| `ISnsTransport`                    | interface |
+| `ISqsTransport`                    | interface |
+| `ProcessOptions`                   | interface |
+| `QueueDepthDiagnosticsOptions`     | interface |
+| `QueueDepths`                      | interface |
+| `QueueDiagnosticsOptions`          | interface |
+| `QueueLogger`                      | interface |
+| `QueuePluginOptions`               | interface |
+| `QueueProcessorDefinition`         | interface |
+| `RabbitMqQueueOptions`             | interface |
+| `RecurringOptions`                 | interface |
+| `RedisQueueOptions`                | interface |
+| `SnsPublisherOptions`              | interface |
+| `SnsSdkModule`                     | interface |
+| `SqsQueueOptions`                  | interface |
+| `SqsReceivedMessage`               | interface |
+| `SqsSdkModule`                     | interface |
+| `JobProcessor`                     | type      |
+| `QueueAdapterType`                 | type      |
+| `QueueProcessorEntry`              | type      |
+| `SqsDeadLetterTargetMissingReason` | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.

@@ -18,8 +18,10 @@ import { withHttpStatusHint } from '@setu-ts/common';
 /**
  * Thrown when a secret is written through a provider that cannot store.
  *
- * `EnvProvider` is the read-only provider: environment variables are process
- * state, immutable at runtime. `set` is the provider's ONLY write method and
+ * `EnvProvider` and `CredentialsFileProvider` are the read-only providers:
+ * environment variables are process state, immutable at runtime, and the
+ * credentials file changes only through its editing script. `set` is the
+ * provider's ONLY write method and
  * rejects with this class, so both public write operations inherit the
  * refusal from one site — `SecretsService.rotate()` delegates to
  * `provider.set()`. It **rejects**, never throws synchronously: a
@@ -57,7 +59,11 @@ export class ReadOnlySecretProviderError extends Error {
    * @param provider - The name of the read-only provider
    */
   constructor(provider: string) {
-    super(`${provider} is read-only; environment secrets cannot be rotated at runtime`);
+    super(
+      provider === 'EnvProvider'
+        ? `${provider} is read-only; environment secrets cannot be rotated at runtime`
+        : `${provider} is read-only; its secrets cannot be rotated at runtime`,
+    );
     this.provider = provider;
     withHttpStatusHint(this, {
       status: 501,
@@ -69,14 +75,13 @@ export class ReadOnlySecretProviderError extends Error {
 
 /**
  * Thrown when a secrets provider cannot be reached: the request failed on the
- * network, or it did not answer within the provider's bound (M101a V8-4).
+ * network, it answered HTTP 5xx, or it did not answer within the provider's bound.
  *
  * Branded with a `503 Service Unavailable` status hint, so `errorHandler`
  * answers a retryable status with a fixed, caller-safe sentence instead of
  * masking an outage into a `500`. The transport error rides as `cause` for
  * the log and never reaches the response body (the M89b rule). An HTTP
- * error status from a provider that DID answer is not this error: the
- * provider was reachable.
+ * 4xx error status keeps the provider's existing refusal or not-found handling.
  *
  * @example
  * ```typescript
@@ -118,5 +123,49 @@ export class SecretProviderUnavailableError extends Error {
 
 /** Renders a cause for the diagnostic message without trusting its shape. */
 function describe(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
+  if (cause instanceof Error) return cause.message;
+  try {
+    return String(cause);
+  } catch {
+    // An object with no prototype has no text form.
+    return 'a value with no text form';
+  }
+}
+
+/**
+ * Why an encrypted credentials file could not be used.
+ *
+ * - `key` — the key is missing, or is not 32 bytes of base64url.
+ * - `file` — the file cannot be read, or there is no file system to read it from.
+ * - `format` — the file is not a credentials envelope this version writes.
+ * - `decrypt` — the key does not open the file, or the file was altered.
+ * - `value` — the decrypted content is not an object of string values.
+ *
+ * @since 0.14.0
+ */
+export type CredentialsFileErrorReason = 'key' | 'file' | 'format' | 'decrypt' | 'value';
+
+/**
+ * Thrown when the `credentials-file` provider, or `openCredentials`, cannot
+ * use an encrypted credentials file. The message names the cause and the file,
+ * never a key or a value. Thrown from `SecretsPlugin`'s `register()`, so the
+ * application does not start.
+ *
+ * @since 0.14.0
+ */
+export class CredentialsFileError extends Error {
+  /** Discriminant for consumers that cannot use `instanceof` across realms. */
+  override readonly name = 'CredentialsFileError';
+
+  /** Why the file could not be used. */
+  readonly reason: CredentialsFileErrorReason;
+
+  /**
+   * @param reason - Why the file could not be used
+   * @param message - The diagnostic, naming no key or value
+   */
+  constructor(reason: CredentialsFileErrorReason, message: string) {
+    super(message);
+    this.reason = reason;
+  }
 }

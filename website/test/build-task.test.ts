@@ -41,10 +41,13 @@ it('builds the API reference from HEAD, then the site, then grafts and indexes i
     'astro build',
     'node scripts/graft.mjs',
     'pagefind --site dist',
+    'node scripts/llms.mjs',
+    'node scripts/check-links.mjs',
   ].map((step) => build.indexOf(step));
 
   // Every step is present, and each runs after the one before it: the graft copies the
-  // generated reference into Astro's output, and Pagefind indexes the finished `dist`.
+  // generated reference into Astro's output, Pagefind indexes the finished `dist`, the llms
+  // files are generated from the built tree, and the link check walks all of it last.
   expect(steps.every((index) => index >= 0)).toBe(true);
   expect(steps).toEqual([...steps].sort((a, b) => a - b));
 });

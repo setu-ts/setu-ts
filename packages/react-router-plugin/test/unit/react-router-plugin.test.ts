@@ -10,6 +10,7 @@ import { RuntimePlugin } from '@setu-ts/runtime';
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Any = any;
 import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import type { IRequestContext, RouteDefinition, RouteHandler } from '@setu-ts/common';
 import type { SsrRuntime } from '../../src/interfaces/index.ts';
 import { ReactRouterPlugin } from '../../src/plugin/react-router-plugin.ts';
 import { SsrService } from '../../src/services/ssr-service.ts';
@@ -177,7 +178,16 @@ describe('react-router-plugin', () => {
         exit: () => {
           throw new Error('exit');
         },
-        fs: { readFile: () => Promise.resolve(new TextEncoder().encode('asset')) },
+        fs: {
+          readFile: () => Promise.resolve(new TextEncoder().encode('asset')),
+          stat: () =>
+            Promise.resolve({
+              isFile: true,
+              isDirectory: false,
+              size: 5,
+              mtime: new Date('2026-11-01T00:00:00Z'),
+            }),
+        },
       },
       router: routerApi,
       health: {
@@ -309,6 +319,138 @@ describe('react-router-plugin', () => {
     expect(catchAllMethods).toContain('DELETE');
     expect(catchAllMethods).toContain('HEAD');
     expect(catchAllMethods).toContain('OPTIONS');
+  });
+
+  it('HEAD /robots.txt answers the public file headers without a body (M143l §3.11)', async () => {
+    // A router that CAPTURES the registered definitions so the test can drive
+    // the HEAD catch-all directly and see the public-file stage answer.
+    const captured = new Map<string, RouteDefinition>();
+    const capture =
+      (method: string) =>
+      (path: string, route: RouteHandler | RouteDefinition): void => {
+        captured.set(`${method} ${path}`, typeof route === 'function' ? { handler: route } : route);
+      };
+    const handlerResult = { __handlerResult: true };
+    const fakeCtx = buildFakeCtx();
+    fakeCtx.router = {
+      get: capture('GET'),
+      post: capture('POST'),
+      put: capture('PUT'),
+      patch: capture('PATCH'),
+      delete: capture('DELETE'),
+      head: capture('HEAD'),
+      options: capture('OPTIONS'),
+      group() {},
+      listRoutes() {
+        return Array.from(captured.entries());
+      },
+    };
+    // The injected fs serves exactly one file: the public robots.txt.
+    fakeCtx.runtime.fs = {
+      readFile: (p: string) =>
+        p.endsWith('/robots.txt')
+          ? Promise.resolve(new TextEncoder().encode('User-agent: *'))
+          : Promise.reject(new Error('ENOENT')),
+      stat: (p: string) =>
+        p.endsWith('/robots.txt')
+          ? Promise.resolve({
+              isFile: true,
+              isDirectory: false,
+              size: 13,
+              mtime: new Date('2026-11-01T00:00:00Z'),
+            })
+          : Promise.reject(new Error('ENOENT')),
+    } as never;
+
+    const plugin = ReactRouterPlugin({
+      serverBuildPath: './build/server',
+      assetsDir: './build/client/assets',
+      loadRequestHandler: makeLoadRequestHandler(new Response('<html>page</html>')),
+    });
+    await plugin.register(fakeCtx);
+
+    const head = captured.get('HEAD /*');
+    expect(head, 'HEAD must be registered at the catch-all').toBeDefined();
+
+    // Drive the registered HEAD definition: the public-file stage must answer
+    // the file's headers and stop before the render.
+    const headHandler: RouteHandler = head!.handler;
+    const respState: {
+      status: number;
+      headers: Map<string, string>;
+      sentBody: Uint8Array | null;
+      rendered: boolean;
+    } = {
+      status: 200,
+      headers: new Map<string, string>(),
+      sentBody: null,
+      rendered: false,
+    };
+    const headCtx = {
+      id: 'r1',
+      request: {
+        method: 'HEAD' as const,
+        url: 'http://localhost/robots.txt',
+        path: '/robots.txt',
+        headers: new Headers(),
+        json: () => ({}),
+        text: () => '',
+        bytes: () => new Uint8Array(),
+      },
+      response: {
+        status(c: number) {
+          respState.status = c;
+          return this;
+        },
+        header(n: string, v: string) {
+          respState.headers.set(n, v);
+          return this;
+        },
+        appendHeader(n: string, v: string) {
+          respState.headers.set(n, v);
+          return this;
+        },
+        send(b?: Uint8Array | undefined) {
+          respState.sentBody = b ?? null;
+          return handlerResult;
+        },
+        json() {
+          return handlerResult;
+        },
+        text() {
+          return handlerResult;
+        },
+        redirect() {
+          return handlerResult;
+        },
+        stream() {
+          // The SSR render's body is a stream; a file HEAD sends none.
+          respState.rendered = true;
+          return handlerResult;
+        },
+        snapshot() {
+          return { streaming: false, body: null };
+        },
+      } as never,
+      services: {} as never,
+      params: {},
+      query: {},
+      state: new Map(),
+      startTime: 0,
+      signal: new AbortController().signal,
+    } as unknown as IRequestContext;
+
+    await headHandler(headCtx);
+
+    expect(respState.status).toBe(200);
+    expect(respState.headers.get('Content-Type')).toBe('text/plain');
+    expect(respState.headers.get('Cache-Control')).toBe('public, max-age=0, must-revalidate');
+    expect(respState.headers.get('ETag')).toBeDefined();
+    expect(respState.headers.get('Last-Modified')).toBeDefined();
+    // The public-file stage stops before the render: the SSR page is never
+    // produced for a file hit, and a HEAD reads no body from the file.
+    expect(respState.rendered).toBe(false);
+    expect(respState.sentBody).toBeNull();
   });
 
   it('basename /app/ produces /app/* without doubled slash', async () => {

@@ -48,6 +48,11 @@ export type Unsubscribe = () => void;
 /**
  * In-memory publish/subscribe event bus for domain events.
  *
+ * A publish is delivered to the handlers subscribed when it was called;
+ * subscribing or unsubscribing during a dispatch takes effect from the next
+ * publish. The returned function removes only this subscription, and calling
+ * it again does nothing.
+ *
  * @example
  * ```typescript
  * const events = ctx.services.get<IEventBus>(CAPABILITIES.EVENTS);
@@ -73,6 +78,11 @@ export interface IEventBus {
   publishBatch(events: IDomainEvent[]): Promise<void>;
   /**
    * Subscribes to an event type.
+   *
+   * A publish is delivered to the handlers subscribed when it was called;
+   * subscribing or unsubscribing during a dispatch takes effect from the next
+   * publish. The returned function removes only this subscription, and calling
+   * it again does nothing.
    *
    * @typeParam T - The event payload type
    * @param type - Event type name

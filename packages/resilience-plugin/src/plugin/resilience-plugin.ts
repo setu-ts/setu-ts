@@ -7,8 +7,10 @@
  * @module
  */
 import type { IPlugin, IResilienceService } from '@setu-ts/common';
+import { breakerPolicyRangeError } from '@setu-ts/common';
 import type { ResiliencePluginOptions } from '../interfaces/index.ts';
 import { ResilienceService } from '../services/resilience-service.ts';
+import { validateBulkheadPolicy } from '../patterns/bulkhead.ts';
 import { validateRetryPolicy } from '../patterns/retry.ts';
 import { VERSION } from '../version.ts';
 
@@ -17,11 +19,11 @@ import { VERSION } from '../version.ts';
  *
  * The plugin is pure and stateless at the plugin level: it holds no timers,
  * connections, or global state, so it registers no health indicator and no
- * `onClose` hook. Per-`wrap` breaker/bulkhead state lives in the returned
- * closures and is garbage-collected with them.
+ * `onClose` hook. Breaker/bulkhead state lives in each closure `wrap` returns
+ * and each policy `policy` returns, and is garbage-collected with it.
  *
- * @param options - Default policies for `true`-valued `wrap` fields
- * @throws {RangeError} During registration for an invalid defaultRetry limit or delay
+ * @param options - Default policies for `true`-valued `wrap` and `policy` fields
+ * @throws {RangeError} During registration for an invalid defaultBulkhead, defaultRetry or defaultCircuitBreaker
  * @returns A plugin registering an `IResilienceService` under `'resilience'`
  *
  * @example
@@ -42,8 +44,15 @@ export function ResiliencePlugin(options?: ResiliencePluginOptions): IPlugin {
     priority: 500,
 
     register(ctx) {
+      if (options?.defaultCircuitBreaker !== undefined) {
+        const refusal = breakerPolicyRangeError(options.defaultCircuitBreaker);
+        if (refusal !== null) throw refusal;
+      }
       if (options?.defaultRetry !== undefined) {
         validateRetryPolicy(options.defaultRetry, 'ResiliencePlugin.defaultRetry');
+      }
+      if (options?.defaultBulkhead !== undefined) {
+        validateBulkheadPolicy(options.defaultBulkhead, 'ResiliencePlugin.defaultBulkhead');
       }
       const service =
         options === undefined

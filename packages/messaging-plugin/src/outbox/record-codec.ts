@@ -95,6 +95,8 @@ export interface OutboxRecordInput {
   readonly maxEnvelopeBytes: number;
   readonly tenantId?: string;
   readonly traceparent?: string;
+  /** The serialized W3C baggage accepted at write time. */
+  readonly baggage?: string;
 }
 
 /**
@@ -130,6 +132,7 @@ export function encodeOutboxRecord(input: OutboxRecordInput): OutboxRecord {
     ...(orderingKey !== undefined ? { orderingKey } : {}),
     ...(input.tenantId !== undefined ? { tenantId: input.tenantId } : {}),
     ...(input.traceparent !== undefined ? { traceparent: input.traceparent } : {}),
+    ...(input.baggage !== undefined ? { baggage: input.baggage } : {}),
     position: input.position,
     createdAt: input.createdAt,
     status: 'pending',

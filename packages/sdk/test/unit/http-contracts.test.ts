@@ -29,6 +29,19 @@ describe('http/contracts — compile-time type fixture', () => {
     expect(options.baseUrl).toEqual('https://api.example.com');
   });
 
+  it('ClientOptions.circuitBreaker accepts the rate arm', () => {
+    const options: ClientOptions = {
+      baseUrl: 'https://api.example.com',
+      circuitBreaker: {
+        failureRateThreshold: 50,
+        minimumCalls: 20,
+        timeout: 10_000,
+        resetTimeout: 5000,
+      },
+    };
+    expect(options.circuitBreaker?.threshold).toBeUndefined();
+  });
+
   it('ClientRequest is assignable with json body', () => {
     const req: ClientRequest<{ name: string }> = {
       method: 'POST',
@@ -36,6 +49,17 @@ describe('http/contracts — compile-time type fixture', () => {
       json: { name: 'test' },
     };
     expect(req.method).toEqual('POST');
+  });
+
+  it('ClientRequest accepts the keyed-header and binary-response fields', () => {
+    const req: ClientRequest = {
+      method: 'POST',
+      path: 'x',
+      idempotencyHeader: 'Idempotency-Key',
+      binaryResponse: true,
+    };
+    expect(req.idempotencyHeader).toEqual('Idempotency-Key');
+    expect(req.binaryResponse).toBe(true);
   });
 
   it('ClientResponse shape is correct', () => {

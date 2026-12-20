@@ -116,16 +116,18 @@ export class MiddlewarePipeline implements IMiddlewareApi {
    * @param terminal - Called when all middleware have completed
    * @param observer - Optional diagnostics observer, forwarded to the shared
    * chain executor; absent performs no additional work
+   * @param checkResponseShape - Whether any route can leave a failed response shape check
    * @throws {Error} If next() is called multiple times in a single middleware
    */
   execute(
     ctx: IRequestContext,
     terminal: () => Promise<void>,
     observer?: ChainObserver,
+    checkResponseShape = false,
   ): Promise<void> {
     // Returns the chain's own promise: an `async` wrapper here would add a
     // promise and a tick to every request for nothing.
     const chain = this.#compiled ?? this.compile();
-    return executeChain(chain, ctx, terminal, this.compiledNames(), observer);
+    return executeChain(chain, ctx, terminal, this.compiledNames(), observer, checkResponseShape);
   }
 }

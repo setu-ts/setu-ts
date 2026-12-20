@@ -707,6 +707,68 @@ kbd {
   }
 }
 
+/* The page's own contents: a sticky right-hand column on wide screens, an open
+   box above the article between the phone and wide layouts, and the overlay in
+   the controls on a phone. */
+.docs-toc {
+  display: none;
+}
+
+@media (min-width: 80rem) {
+  .docs-shell.has-toc {
+    max-width: 88rem;
+    grid-template-columns: minmax(14rem, 16rem) minmax(0, 1fr) 14rem;
+  }
+
+  .docs-toc {
+    display: block;
+    position: sticky;
+    top: 4rem;
+    align-self: start;
+    max-height: calc(100vh - 4rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 1.5rem 0 2rem 1rem;
+    border-left: 1px solid var(--border);
+  }
+
+  .docs-toc h2 {
+    font-size: 0.8rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    margin: 0 0 0.5rem;
+  }
+
+  .docs-toc ul {
+    display: grid;
+    gap: 0.1rem;
+    padding: 0;
+    margin: 0;
+    list-style: none;
+  }
+
+  .docs-toc a {
+    display: block;
+    padding: 0.25rem 0;
+    color: var(--muted);
+    font-size: 0.85rem;
+    line-height: 1.35;
+  }
+
+  .docs-toc a:hover {
+    color: var(--accent);
+  }
+
+  .docs-toc .toc-level-3 {
+    padding-left: 0.85rem;
+  }
+
+  .page-toc-wide {
+    display: none;
+  }
+}
+
 .docs-sidebar {
   position: sticky;
   top: 4rem;
@@ -768,6 +830,11 @@ kbd {
 @media (max-width: 50rem) {
   .docs-content {
     padding-top: 0;
+  }
+
+  /* A phone has the overlay list in the controls above. */
+  .page-toc-wide {
+    display: none;
   }
 
   .docs-mobile-controls {
@@ -906,6 +973,7 @@ kbd {
 .page-toc summary {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   min-height: 2.8rem;
   padding: 0.55rem 0.85rem;
   cursor: pointer;

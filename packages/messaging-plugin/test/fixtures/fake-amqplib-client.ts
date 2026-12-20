@@ -45,6 +45,13 @@ export interface FakeAmqpOptions {
   withholdConfirms?: boolean;
   /** Return mandatory publishes before confirming, as RabbitMQ does for an absent queue. */
   returnMandatory?: boolean;
+  /**
+   * Hand out a FRESH channel per `createChannel()`/`createConfirmChannel()`
+   * instead of one shared channel (M149 D8): a batch subscription owns a
+   * dedicated channel, and a test that must tell the batch channel apart from
+   * the shared one (its `prefetch`, its `close`) needs distinct objects.
+   */
+  distinctChannels?: boolean;
 }
 
 /**
@@ -131,6 +138,16 @@ export class FakeAmqpChannel {
     for (const listener of [...(this.#listeners.get('close') ?? [])]) {
       listener();
     }
+  }
+
+  /**
+   * Emits `'error'` as an `EventEmitter` does: with no listener the emit
+   * THROWS the error, which amqplib turns into a close of the connection.
+   */
+  emitError(error: Error): void {
+    const listeners = [...(this.#listeners.get('error') ?? [])];
+    if (listeners.length === 0) throw error;
+    for (const listener of listeners) listener(error);
   }
 
   /** Delivers one basic.return to channel observers. */
@@ -284,6 +301,8 @@ export class FakeAmqpChannel {
 export class FakeAmqpConnection {
   #options: FakeAmqpOptions;
   #channel: FakeAmqpChannel | null = null;
+  /** Every channel this connection handed out, in creation order. */
+  #channels: FakeAmqpChannel[] = [];
 
   constructor(options: FakeAmqpOptions = {}) {
     this.#options = options;
@@ -292,6 +311,11 @@ export class FakeAmqpConnection {
       // the way the broker does — a facade that lacks the member.
       Object.defineProperty(this, 'createConfirmChannel', { value: undefined });
     }
+  }
+
+  /** Every channel handed out so far, in creation order (M149 D8). */
+  get channels(): readonly FakeAmqpChannel[] {
+    return [...this.#channels];
   }
 
   /** Opens the (single) channel in publisher-confirm mode. */
@@ -305,8 +329,14 @@ export class FakeAmqpConnection {
     if (this.#options.rejectCreateChannel) {
       throw new Error('createChannel failed');
     }
+    if (this.#options.distinctChannels) {
+      const channel = new FakeAmqpChannel(this.#options);
+      this.#channels.push(channel);
+      return Promise.resolve(channel);
+    }
     if (!this.#channel) {
       this.#channel = new FakeAmqpChannel(this.#options);
+      this.#channels.push(this.#channel);
     }
     return Promise.resolve(this.#channel);
   }

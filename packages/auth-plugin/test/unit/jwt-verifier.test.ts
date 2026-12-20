@@ -14,6 +14,7 @@ import type { Jwk } from '../../src/issuers/key-selection.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 import { generateTestKey, rawToken, signToken } from '../fixtures/issuer-tokens.ts';
 import type { TestKey } from '../fixtures/issuer-tokens.ts';
+import { lenientDecode, spareBitVariants } from '../fixtures/base64url-variants.ts';
 
 const NOW = 1_700_000_000_000;
 
@@ -194,6 +195,29 @@ describe('JwtVerifier', () => {
       ok: false,
       reason: 'bad-signature',
     });
+  });
+
+  it('refuses a spare-bit variant of the signature as malformed-signature', async () => {
+    const key = await generateTestKey('RS256', 'k1');
+    const token = await signed(key, claims());
+    const v = verifier(keySet([key.jwk]));
+    const head = token.slice(0, token.lastIndexOf('.'));
+    const signature = token.slice(token.lastIndexOf('.') + 1);
+    const variants = spareBitVariants(signature);
+    // A 256-byte RSA signature carries 4 spare bits: 15 alternate spellings,
+    // or the loop below is vacuous.
+    expect(variants.length).toBe(15);
+    for (const variant of variants) {
+      // The variant decodes to the same signature bytes, so without the
+      // canonicality check in decodeBase64Url the signature verifies and the
+      // claims come back.
+      expect(lenientDecode(variant), variant).toEqual(lenientDecode(signature));
+      expect(await v.verify(`${head}.${variant}`), variant).toEqual({
+        ok: false,
+        reason: 'malformed-signature',
+      });
+    }
+    expect((await v.verify(token)).ok).toBe(true);
   });
 
   it('refuses a payload that is not a JSON object', async () => {

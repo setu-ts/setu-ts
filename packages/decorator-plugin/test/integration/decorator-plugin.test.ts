@@ -30,6 +30,7 @@ import {
   ValidateBody,
   Version,
 } from '../../src/index.ts';
+import type { SetuClassDecorator } from '../../src/index.ts';
 import { DecoratorPlugin } from '../../src/plugin/decorator-plugin.ts';
 import { metadataStore } from '../../src/metadata/metadata-store.ts';
 import { createApplication } from '@setu-ts/kernel';
@@ -172,10 +173,11 @@ describe('DecoratorPlugin registration (integration)', () => {
     }
     const { ctx, routes } = createFakeContext();
     await DecoratorPlugin({ controllers: [C] }).register(ctx);
-    expect(routes.map((r) => `${r.method} ${r.path}`)).toEqual([
-      'GET /v1/users',
-      'POST /v1/users/:id',
-    ]);
+    // The version is a route property now: the kernel applies the strategy
+    // (under `uri` it registers the same `/v1/...` path), so this fake router
+    // sees the un-prefixed path plus the version.
+    expect(routes.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /users', 'POST /users/:id']);
+    expect(routes.map((r) => (r.route as RouteDefinition).version)).toEqual(['v1', 'v1']);
   });
 
   it('composes class- and method-level middleware in order', async () => {
@@ -221,6 +223,39 @@ describe('DecoratorPlugin registration (integration)', () => {
     expect(schema?.operationId).toBe('createUser');
     expect(schema?.description).toBe('Creates a user.');
     expect(schema?.response?.[201]).toMatchObject({ description: 'Created' });
+  });
+
+  it('passes @ApiResponse content through to schema.response verbatim (M143l X3)', async () => {
+    const content = { 'application/pdf': {} };
+    @Controller('/files')
+    class C {
+      @Get('/download')
+      @ApiResponse({ status: 200, content })
+      download() {
+        return null;
+      }
+    }
+    const { ctx, routes } = createFakeContext();
+    await DecoratorPlugin({ controllers: [C] }).register(ctx);
+    const resp = asRouteDef(routes[0].route).schema?.response?.[200];
+    expect(resp).toEqual({ content });
+    expect((resp as { content?: unknown }).content).toBe(content);
+  });
+
+  it('omits the content key from schema.response when @ApiResponse has no content (M143l X3)', async () => {
+    @Controller('/files')
+    class C {
+      @Get('/download')
+      @ApiResponse({ status: 200, description: 'ok' })
+      download() {
+        return null;
+      }
+    }
+    const { ctx, routes } = createFakeContext();
+    await DecoratorPlugin({ controllers: [C] }).register(ctx);
+    const resp = asRouteDef(routes[0].route).schema?.response?.[200] as Record<string, unknown>;
+    expect(resp.description).toBe('ok');
+    expect('content' in resp).toBe(false);
   });
 
   it('carries schema for operation-id-only and description-only decorators', async () => {
@@ -501,5 +536,40 @@ describe('DecoratorPlugin registration (integration)', () => {
       ctx,
     );
     expect(routes).toEqual([]);
+  });
+
+  it('refuses a method-only route decorator applied at class position, naming the class without the reserved key', async () => {
+    // TypeScript rejects `@Get('/orphan')` on a class; a JavaScript caller can
+    // still apply it there. The record lands under the reserved class-position
+    // key, and the refusal must name the class and the position — never the
+    // reserved key, whose NUL byte a terminal shows invisibly and some log
+    // sinks truncate at.
+    const atClassLevel = (decorator: unknown): SetuClassDecorator =>
+      decorator as SetuClassDecorator;
+
+    @atClassLevel(Get('/orphan'))
+    @Controller('/class-position-route')
+    class ClassPositionRoute {
+      list(): number[] {
+        return [];
+      }
+    }
+
+    const app = createApplication({
+      plugins: [RuntimePlugin(), DecoratorPlugin({ controllers: [ClassPositionRoute] })],
+    });
+    let error: unknown;
+    try {
+      await app.start();
+    } catch (caught) {
+      error = caught;
+    } finally {
+      await app.stop();
+    }
+    expect(error).toBeInstanceOf(Error);
+    const message = error instanceof Error ? error.message : String(error);
+    expect(message).toContain('ClassPositionRoute');
+    expect(message).toContain('class position');
+    expect(message).not.toContain('\u0000');
   });
 });

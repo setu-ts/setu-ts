@@ -47,7 +47,114 @@ Without `requiredBy`, the message says `the package that loads it` generically.
 | Shared types        | `HttpMethod`, `RuntimePlatform`, `LogLevel`, `LifecyclePhase`, `HealthStatus`, `MetricType`, `PLUGIN_PRIORITY`                                                                                                                                                                                                  |
 | Utility types       | `Result<T, E>` (`ok`, `err`, `isOk`, `isErr`, `unwrap`), `Option<T>` (`some`, `none`, `isSome`, `isNone`, `fromNullable`), `PathPattern` (`createPathMatcher`)                                                                                                                                                  |
 
+## Brands for form parts, JSON Schemas and conditional requests (since 0.14.0)
+
+`FORM_JSON_METADATA` (`Symbol.for('setu.form-json.metadata')`), `FormJsonMetadata`
+(`readonly schema?: unknown`), `withFormJsonMetadata(schema, metadata)` and
+`formJsonMetadataOf(value)` brand a schema with the inner schema of a JSON part of a form without a
+Zod dependency. `@setu-ts/validation-plugin`'s `formJson` brands with it, and
+`@setu-ts/openapi-plugin` reads it to splice the inner schema into the document and to add the
+per-part `encoding` to the multipart arm. Branding preserves identity and is non-enumerable; the
+reader rejects foreign brands and a present `schema` key that is not an object or `null`.
+
+`JSON_SCHEMA_BRAND` (`Symbol.for('setu.json-schema')`), `withJsonSchema(schema)` and
+`jsonSchemaOf(value)` mark a plain JSON Schema object that `@setu-ts/openapi-plugin`'s
+`ZodToOpenApi.transform` passes through verbatim (a deep-frozen copy) before its Zod check; nothing
+duck-types `toJSONSchema`. A branded schema that carries `$defs` or `definitions` (anywhere in its
+schema positions) is refused at document build with `OpenApiDocumentOptionsError`, reason
+`json-schema-defs`: its `#/$defs/...` pointers would dangle in an OpenAPI document; register shared
+parts with `addSchema` and reference them as `#/components/schemas/<name>`. The brand's value IS the
+schema object, so the reader hands it back verbatim; a foreign value — including a brand whose value
+is not the branded object — reads as absent rather than being trusted.
+
+`computeETag(stat)`, `shouldReturn304(options)` and `formatHttpDate(date)` (with the
+`ConditionalOptions` type) are the shared conditional-request helpers moved from
+`@setu-ts/static-plugin`, unchanged in behaviour but one: a strong `"size-mtimeMs"` ETag, weak when
+`mtime` is absent (RFC 9110 §13.1.5), If-None-Match before If-Modified-Since (RFC 9110 §13.1.3),
+weak comparison, whole-second precision, and the one change, If-Modified-Since honoured only as an
+HTTP-date (RFC 9110 §5.6.7: IMF-fixdate, or the obsolete RFC 850 and asctime forms) and ignored
+otherwise, an ISO 8601 date included (RFC 9110 §13.1.3); and `Date.toUTCString()` as the HTTP-date
+(RFC 7231). `computeETag` itself yields a weak tag without an `mtime`; `@setu-ts/static-plugin` and
+`@setu-ts/react-router-plugin` read the helpers through `sendStaticFile`, which sends no validator
+then, so the two first-party file servers cannot disagree again.
+
+## Static files, CSP nonces and field keys (since 0.14.0)
+
+Three helpers two or more plugins share, so none imports another:
+
+- `sendStaticFile(ctx, { fs, path, stat, requestPath, … })` answers one resolved file with
+  `ETag`/`Last-Modified` and 304, a single `Range` on `GET`, a `.br`/`.gz` sidecar chosen from
+  `Accept-Encoding` (when a `contains` check is given, only a sidecar it allows; without one, every
+  sidecar), `Vary: Accept-Encoding`, and a stream above `maxBufferBytes` (1 MiB) when
+  `fs.readStream` exists. `static-plugin` and `react-router-plugin` both serve through it.
+- `cspNonceOf(ctx)` returns the Content-Security-Policy nonce `http-security-plugin` published for
+  the request (`CSP_NONCE_STATE_KEY`, a `CspNonceSlot`), or `undefined`. Reading it calls
+  `markPerVisitorResponse(ctx)`: the response is sent `Cache-Control: private, no-store`
+  (`PRIVATE_NO_STORE`) and no in-app cache stores it.
+- `createFieldKeyring(subtle, { current, keys, blindIndex? })` derives non-extractable AES-256-GCM
+  keys per key id, and an HMAC-SHA-256 blind-index key, from secret strings of at least 32 bytes
+  (HKDF-SHA-256). It returns the `IFieldKeyring` that `database-plugin`'s field encryption reads:
+  pass it as `encryption.keyring`, or provide it from a plugin that lists
+  `CAPABILITIES.FIELD_KEYRING` in its `provides` (`SecretsPlugin({ fieldKeys })` does).
+  `assertFieldKeyIds` applies its key-id checks alone.
+
+```typescript
+import { cspNonceOf, type IRequestContext } from '@setu-ts/common';
+
+export function inlineScript(ctx: IRequestContext, code: string): string {
+  const nonce = cspNonceOf(ctx);
+  return `<script${nonce === undefined ? '' : ` nonce="${nonce}"`}>${code}</script>`;
+}
+```
+
+## DNS and unprocessed responses (since 0.14.0)
+
+`DnsResolverOptions` configures the optional `IRuntimeServices.createDnsResolver` with readonly
+IP-literal `servers` and a whole-lookup `timeoutMs`. Node, Bun and Deno implement it; Workers omits
+it. `IDnsResolver.resolveHost` rejects with an `AggregateError` cause holding both family errors in
+A-then-AAAA order when both fail. One successful family is still returned.
+
+The response header `x-setu-unprocessed: shutdown` (`UNPROCESSED_HEADER` and `UNPROCESSED_SHUTDOWN`,
+since 0.14.0) is reserved for the kernel's pre-pipeline shutdown answer. No request lifecycle hook,
+middleware or handler ran; an error responder may format the answer. Its meaning is independent of
+status (503 by default), and covers the Setu server, not work done by a proxy. Compare the value
+exactly; other values are reserved. The kernel does not remove the header from other responses. An
+application that sets it claims the request was not processed, and a client that honours the marker
+may send that request again.
+
+`uploadMetadataOf` treats throwing brand or metadata getters as absent and returns valid metadata by
+identity.
+
+## Retry hints (since 0.14.0)
+
+`withRetryHint(error, { retryable })` brands an error with whether repeating the failed call can
+help, and `retryHintOf(error)` reads the brand back (`RETRY_HINT` is its `Symbol.for` key,
+`RetryHint` the shape). It is the retry counterpart of `withHttpStatusHint`: the status hint decides
+how an error is ANSWERED, the retry hint how it may be REPEATED. The reader is narrow on purpose —
+retry predicates and the gRPC client's preserve-existing-hint check (`@setu-ts/resilience-plugin`'s
+default reads it first, before any status field); the kernel fallback and `errorHandler` never look
+at it, so branding an error never changes the HTTP response a client sees. A malformed or hostile
+brand reads as absent, and the answer is a frozen snapshot. `@setu-ts/grpc-plugin`'s clients brand a
+server's gRPC answer (a wire error) from its code and their own known-final refusals on a unary
+call, or the opening of a streaming call; resets, peer cancels, discovery failures and caller aborts
+stay unmarked. The default retry predicate can then tell a transient `UNAVAILABLE` from a permanent
+`NOT_FOUND` without knowing gRPC's code table.
+
+## Guarded outbound requests (since 0.14.0)
+
+`GuardedFetch` — the `fetch`-compatible function the optional `IRuntimeServices.createGuardedFetch`
+returns on Node, Bun and Deno (Workers omits the member); `GuardedFetchOptions` — its
+`trustedOrigins`, `timeoutMs` (default 30 000), `maxResponseBytes` (default 1 048 576),
+`maxRequestBytes` (default 1 048 576) and `resolver` settings; `OutboundRequestRefusedError` — the
+one named refusal, carrying `origin` (scheme, host and port only, never the path or query) `address`
+for the address reason, and `status` for a redirect or a declared-length size refusal;
+`OutboundRefusalReason` —
+`'protocol' | 'address' | 'redirect' | 'response-too-large' | 'request-too-large' | 'credentials'`,
+the rule the refusal names.
+
 ## Usage
+
+<!-- version:history -->
 
 Since 0.13.0, standard tokens infer their interfaces from the augmentable `CapabilityServices` map.
 `StandardCapabilityToken<K>` carries a standard key; `CapabilityKey` is the plain key union.
@@ -143,6 +250,53 @@ omitted. Classifier strings are capped at 512 Unicode code points, aggregate err
 eight direct members, and the complete serialized tree is bounded to 64 nodes. An aggregate that is
 truncated reports `omittedErrorCount`.
 
+## Cron presets (since 0.14.0)
+
+`CRON_PRESETS` names common 5-field expressions, for the scheduler plugin (`@Cron`, its `jobs`
+option, `IScheduler.cron()`) and for queue recurring jobs. `CronScheduleOptions` is the options type
+of `IScheduler.cron()`: `ScheduleOptions` plus the IANA `timeZone` the expression is read in.
+
+```typescript
+import { CRON_PRESETS, type CronScheduleOptions } from '@setu-ts/common';
+
+const expression: string = CRON_PRESETS.EVERY_DAY_AT_3AM; // '0 3 * * *'
+const options: CronScheduleOptions = { timeZone: 'Europe/Berlin' };
+```
+
+The scheduler plugin's README lists the presets, by name or range, and how daily and sub-daily jobs
+behave on a daylight-saving change. Queue recurring jobs accept the presets too, but read them in
+UTC.
+
+## Circuit-breaker window
+
+`createBreakerWindow(policy, now)` is the circuit-breaker trip rule, written once; the SDK client's
+per-origin breaker and the resilience plugin's breaker both run on it. `CircuitBreakerPolicy` has
+two arms:
+
+- **count** — `{ threshold, timeout, resetTimeout }`: trips when `threshold` failures are less than
+  `timeout` ms old. Failures are timestamped exactly.
+- **rate** — `{ failureRateThreshold, minimumCalls, timeout, resetTimeout }`: trips when the window
+  holds at least `minimumCalls` calls and at least `failureRateThreshold` percent of them failed.
+  The window is ten buckets of `timeout / 10` ms aligned on the clock, so a call counts for between
+  `0.9 · timeout` and `timeout`. Only a failure can trip it.
+
+A success never clears recorded failures. `now` is a monotonic millisecond clock. An invalid policy,
+or one mixing both arms, is refused by `breakerPolicyRangeError` (thrown by `createBreakerWindow`).
+The module imports nothing at run time and is also served alone as `@setu-ts/common/breaker-window`.
+
+```typescript
+import { createBreakerWindow } from '@setu-ts/common/breaker-window';
+
+const window = createBreakerWindow(
+  { failureRateThreshold: 50, minimumCalls: 20, timeout: 10_000, resetTimeout: 5_000 },
+  () => performance.now(),
+);
+window.recordSuccess();
+if (window.recordFailure()) {
+  // open the circuit
+}
+```
+
 ## Redaction
 
 Classification and redaction live in `@setu-ts/common` so every egress plugin shares one policy
@@ -227,31 +381,61 @@ See the repository's
 [`ARCHITECTURE.md`](https://github.com/setu-ts/setu-ts/blob/main/ARCHITECTURE.md) for how this
 package fits the plugin architecture.
 
+## HTTP negotiation, named routes and propagation
+
+Use `parseAcceptHeader` to read media ranges. Invalid quality values remove their range.
+`negotiateMediaType` selects a representation, `acceptsMediaType` tests one representation and
+`respondByAccept` dispatches between handlers and adds `Vary: Accept`. For an explicit HTML
+navigation check use `{ explicit: true }`, which requires an exact range with positive quality.
+
+`IRouteUrls` resolves registered names to origin-relative paths and HTTP methods.
+`IResponseSchemaService` is the kernel's provider port for compiling declared response schemas.
+Named-event clients and servers share `RealtimeEvent`, `parseEventFrame`, `sendEvent` and
+`NO_ACKNOWLEDGEMENT`.
+
+Use the dependency-free `@setu-ts/common/retry-delay` subpath for `retryDelayFor`; the root entry
+continues to export `fullJitterDelay(attempt, initialMs, maxMs, random?)`. The
+`@setu-ts/common/trace-headers` subpath provides the W3C trace and baggage wire codec. Use an
+allowlist for baggage before forwarding it.
+
 ## Exports
+
+### `@setu-ts/common`
 
 | Export                                | Kind      |
 | ------------------------------------- | --------- |
+| `acceptsMediaType`                    | function  |
+| `appendVary`                          | function  |
+| `assertFieldKeyIds`                   | function  |
 | `assertPrimaryKeyUnchanged`           | function  |
 | `assertRealPathContained`             | function  |
+| `assertTransferList`                  | function  |
 | `attachConnectionErrorReporter`       | function  |
 | `attachPoolErrorListener`             | function  |
 | `authorizationFailureInit`            | function  |
 | `brandErrorResponder`                 | function  |
+| `breakerPolicyRangeError`             | function  |
+| `cacheControlDirectives`              | function  |
 | `causeMessage`                        | function  |
 | `checkWritePrecondition`              | function  |
+| `chunkBatch`                          | function  |
 | `compileRealtimeDiagnosticsAlias`     | function  |
 | `composeBehaviorChain`                | function  |
+| `computeETag`                         | function  |
 | `contentTypeFor`                      | function  |
 | `contextToTraceparent`                | function  |
+| `createBreakerWindow`                 | function  |
 | `createCachedProbe`                   | function  |
 | `createCapabilityToken`               | function  |
 | `createConnectionErrorReporter`       | function  |
+| `createFieldKeyring`                  | function  |
 | `createMaskRedactor`                  | function  |
 | `createPathMatcher`                   | function  |
 | `createRealtimeHandlerErrorReporter`  | function  |
 | `createRealtimeObservationCollector`  | function  |
 | `createRedactionService`              | function  |
 | `createToken`                         | function  |
+| `cspNonceOf`                          | function  |
 | `deadlineRangeError`                  | function  |
 | `decodeCursor`                        | function  |
 | `decodeFrameData`                     | function  |
@@ -259,17 +443,21 @@ package fits the plugin architecture.
 | `dispatchRealtimeFrame`               | function  |
 | `encodeCursor`                        | function  |
 | `encodeFrameData`                     | function  |
+| `encodeRedirectLocation`              | function  |
 | `eraseRedactor`                       | function  |
 | `err`                                 | function  |
 | `errorResponderOf`                    | function  |
 | `extractContextFromHeaders`           | function  |
 | `fallbackErrorHint`                   | function  |
 | `fallbackErrorStatus`                 | function  |
+| `formatHttpDate`                      | function  |
 | `formEncodingOf`                      | function  |
 | `formFileMetadataOf`                  | function  |
+| `formJsonMetadataOf`                  | function  |
 | `fromNodeRedis`                       | function  |
 | `fromNullable`                        | function  |
 | `fullJitterDelay`                     | function  |
+| `hasConnectionLinks`                  | function  |
 | `hasForbiddenAliasCharacter`          | function  |
 | `httpStatusHintOf`                    | function  |
 | `idempotencyMetadataOf`               | function  |
@@ -288,14 +476,21 @@ package fits the plugin architecture.
 | `isWorkerReadySignal`                 | function  |
 | `isWorkerTaskReply`                   | function  |
 | `isWorkerTaskRequest`                 | function  |
+| `jsonSchemaOf`                        | function  |
 | `keysetPredicate`                     | function  |
+| `markPerVisitorResponse`              | function  |
 | `maskUrlUserinfo`                     | function  |
 | `mcpToolMetadataOf`                   | function  |
 | `mintNextCursor`                      | function  |
+| `negotiateMediaType`                  | function  |
 | `none`                                | function  |
 | `ok`                                  | function  |
+| `parseAcceptHeader`                   | function  |
+| `parseBaggage`                        | function  |
+| `parseBatchSubscribeOptions`          | function  |
 | `parseCookie`                         | function  |
 | `parseEnv`                            | function  |
+| `parseEventFrame`                     | function  |
 | `parseFormBody`                       | function  |
 | `parseJsonBody`                       | function  |
 | `parsePublishOptions`                 | function  |
@@ -316,9 +511,12 @@ package fits the plugin architecture.
 | `resolveRegistryEntry`                | function  |
 | `resolveRequestService`               | function  |
 | `resolveResponseStatus`               | function  |
+| `resolveViewEngine`                   | function  |
+| `respondByAccept`                     | function  |
 | `respondWithAuthorizationFailure`     | function  |
 | `respondWithError`                    | function  |
 | `responseMetadataOf`                  | function  |
+| `retryHintOf`                         | function  |
 | `routeMiddlewareOf`                   | function  |
 | `scopedPermissionAbility`             | function  |
 | `scopedRoleAbility`                   | function  |
@@ -326,30 +524,41 @@ package fits the plugin architecture.
 | `scopeFromTenant`                     | function  |
 | `sealRequestIdentity`                 | function  |
 | `securityMetadataOf`                  | function  |
+| `sendEvent`                           | function  |
+| `sendStaticFile`                      | function  |
+| `serializeBaggage`                    | function  |
 | `serializeCookie`                     | function  |
 | `serializeError`                      | function  |
 | `serviceToken`                        | function  |
 | `setUpgradeIntent`                    | function  |
+| `shouldReturn304`                     | function  |
 | `some`                                | function  |
 | `sortFingerprint`                     | function  |
 | `splitWorkerEnv`                      | function  |
 | `tenantBindingMismatch`               | function  |
 | `toBackendFault`                      | function  |
+| `traceHeaders`                        | function  |
 | `unwrap`                              | function  |
 | `upgradeIntentOf`                     | function  |
+| `uploadMetadataOf`                    | function  |
 | `validatedStateKey`                   | function  |
 | `validationMetadataOf`                | function  |
 | `vectorRecordKey`                     | function  |
 | `watchConnection`                     | function  |
 | `withDeadline`                        | function  |
 | `withFormFileMetadata`                | function  |
+| `withFormJsonMetadata`                | function  |
 | `withHttpStatusHint`                  | function  |
 | `withIdempotencyMetadata`             | function  |
+| `withJsonSchema`                      | function  |
 | `withMcpToolMetadata`                 | function  |
 | `withRateLimitMetadata`               | function  |
 | `withResponseMetadata`                | function  |
+| `withRetryHint`                       | function  |
 | `withSecurityMetadata`                | function  |
+| `withUploadMetadata`                  | function  |
 | `withValidationMetadata`              | function  |
+| `writeUnshapedJson`                   | function  |
 | `AgentRunApprovalError`               | class     |
 | `AgentRunDefinitionError`             | class     |
 | `AgentRunLeaseLostError`              | class     |
@@ -358,15 +567,26 @@ package fits the plugin architecture.
 | `AgentRunStoreUnavailableError`       | class     |
 | `BackendOutcomeUnknownError`          | class     |
 | `BackendUnavailableError`             | class     |
+| `BatchConsumptionUnsupportedError`    | class     |
 | `DuplicateKeyError`                   | class     |
 | `InvalidCursorError`                  | class     |
 | `InvalidFieldValueError`              | class     |
+| `JobPriorityUnsupportedError`         | class     |
+| `JobStateUnavailableError`            | class     |
+| `JobTimeoutError`                     | class     |
 | `MalformedRequestBodyError`           | class     |
 | `OptionalDependencyUnavailableError`  | class     |
+| `OutboundRequestRefusedError`         | class     |
 | `PrimaryKeyChangeError`               | class     |
+| `QueueRateLimitUnsupportedError`      | class     |
+| `QueueShutdownError`                  | class     |
 | `ReconnectSupervisor`                 | class     |
 | `RequestServiceUnavailableError`      | class     |
+| `ResponseSchemaError`                 | class     |
 | `RouteRegistrationError`              | class     |
+| `ScheduledDeliveryUnsupportedError`   | class     |
+| `StorageObjectNotFoundError`          | class     |
+| `StorageOperationUnsupportedError`    | class     |
 | `UnknownPayloadFieldError`            | class     |
 | `UnsupportedFormEncodingError`        | class     |
 | `VectorCollectionMismatchError`       | class     |
@@ -378,35 +598,54 @@ package fits the plugin architecture.
 | `VectorScopeInvalidError`             | class     |
 | `VectorScopeRequiredError`            | class     |
 | `VectorVersionConflictError`          | class     |
+| `BAGGAGE_HEADER`                      | const     |
+| `BAGGAGE_MAX_BYTES`                   | const     |
+| `BAGGAGE_MAX_MEMBER_BYTES`            | const     |
+| `BAGGAGE_MAX_MEMBERS`                 | const     |
 | `CAPABILITIES`                        | const     |
 | `CLIENT_IP_STATE_KEY`                 | const     |
+| `COOKIE_DEPENDENT_RESPONSE_STATE_KEY` | const     |
 | `CREDENTIAL_SOURCE_STATE_KEY`         | const     |
+| `CRON_PRESETS`                        | const     |
+| `CSP_NONCE_STATE_KEY`                 | const     |
 | `CSRF_EXEMPT_STATE_KEY`               | const     |
+| `CSRF_TOKEN_ACCESS_STATE_KEY`         | const     |
 | `DATA_CLASSIFICATIONS`                | const     |
+| `DATABASE_PROBLEM_TYPES`              | const     |
 | `DEDUPLICATION_ID_HEADER`             | const     |
+| `DEFAULT_BATCH_MAX_SIZE`              | const     |
+| `DEFAULT_BATCH_MAX_WAIT_MS`           | const     |
 | `DEFAULT_SECRET_FIELD_PATTERNS`       | const     |
 | `ERROR_RESPONDER_BRAND`               | const     |
 | `ERROR_RESPONDER_STATE_KEY`           | const     |
+| `ERROR_TYPE_BASE`                     | const     |
 | `FORM_FILE_METADATA`                  | const     |
+| `FORM_JSON_METADATA`                  | const     |
 | `HTTP_STATUS_HINT`                    | const     |
 | `IDEMPOTENCY_METADATA`                | const     |
 | `IDEMPOTENCY_RECORD_KIND`             | const     |
 | `INBOX_RECORD_KIND`                   | const     |
+| `JSON_SCHEMA_BRAND`                   | const     |
 | `MAX_PUBLISH_HEADER_NAME_BYTES`       | const     |
 | `MAX_PUBLISH_HEADER_VALUE_BYTES`      | const     |
 | `MAX_PUBLISH_HEADERS`                 | const     |
 | `MAX_PUBLISH_ID_BYTES`                | const     |
 | `MAX_SCOPE_ID_LENGTH`                 | const     |
 | `MCP_TOOL_METADATA`                   | const     |
+| `NO_ACKNOWLEDGEMENT`                  | const     |
 | `ORDERING_KEY_HEADER`                 | const     |
 | `OUTBOX_RECORD_KIND`                  | const     |
+| `PER_VISITOR_RESPONSE_STATE_KEY`      | const     |
 | `PLUGIN_PRIORITY`                     | const     |
+| `PRIVATE_NO_STORE`                    | const     |
 | `RATE_LIMIT_METADATA`                 | const     |
+| `REALTIME_FRAME_EXCEPT_IDS_LIMIT`     | const     |
 | `REQUEST_ORIGIN_STATE_KEY`            | const     |
 | `REQUIRED_SCOPES_STATE_KEY`           | const     |
 | `RESERVED_HEADER_NAMES`               | const     |
 | `RESERVED_HEADER_PREFIXES`            | const     |
 | `RESPONSE_METADATA`                   | const     |
+| `RETRY_HINT`                          | const     |
 | `SCOPED_RBAC_POLICY`                  | const     |
 | `SECURITY_METADATA`                   | const     |
 | `SESSION_STATE_KEY`                   | const     |
@@ -415,8 +654,13 @@ package fits the plugin architecture.
 | `TELEMETRY_CONTEXT_OPAQUE`            | const     |
 | `TRACEPARENT_HEADER`                  | const     |
 | `TRACESTATE_HEADER`                   | const     |
+| `UNPROCESSED_HEADER`                  | const     |
+| `UNPROCESSED_SHUTDOWN`                | const     |
 | `UPGRADE_INTENT`                      | const     |
+| `UPLOAD_METADATA`                     | const     |
 | `VALIDATION_METADATA`                 | const     |
+| `AcceptMediaRange`                    | interface |
+| `AcceptsMediaTypeOptions`             | interface |
 | `AddJobOptions`                       | interface |
 | `AgentRunApprovalRow`                 | interface |
 | `AgentRunChunkBatch`                  | interface |
@@ -425,9 +669,13 @@ package fits the plugin architecture.
 | `AgentRunSweepReport`                 | interface |
 | `AgentRunView`                        | interface |
 | `AuditEntry`                          | interface |
+| `AuditLogOptions`                     | interface |
+| `AuthenticationEvent`                 | interface |
 | `AuthorizationDecisionObservation`    | interface |
 | `AuthorizationDecisionStep`           | interface |
 | `AuthorizationDiagnosticsBatch`       | interface |
+| `BatchMessage`                        | interface |
+| `BatchSubscribeOptions`               | interface |
 | `BehaviorLike`                        | interface |
 | `BulkheadPolicy`                      | interface |
 | `CacheDiagnosticsRecord`              | interface |
@@ -435,8 +683,10 @@ package fits the plugin architecture.
 | `CacheDiagnosticsSnapshot`            | interface |
 | `CachedProbeOptions`                  | interface |
 | `CapabilityServices`                  | interface |
-| `CircuitBreakerPolicy`                | interface |
+| `CircuitBreakerCountPolicy`           | interface |
+| `CircuitBreakerRatePolicy`            | interface |
 | `ClassProvider`                       | interface |
+| `CompiledResponseSchema`              | interface |
 | `ConfigDiagnosticsSnapshot`           | interface |
 | `ConfigProvenanceEntry`               | interface |
 | `ConnectionErrorReporter`             | interface |
@@ -446,7 +696,11 @@ package fits the plugin architecture.
 | `CqrsCommand`                         | interface |
 | `CqrsQuery`                           | interface |
 | `CqrsRequest`                         | interface |
+| `CronScheduleOptions`                 | interface |
+| `CspNonceSlot`                        | interface |
 | `CursorPayload`                       | interface |
+| `DataChangeEvent`                     | interface |
+| `DataChangeSubscription`              | interface |
 | `DeadlineOptions`                     | interface |
 | `DiagnosticsBatch`                    | interface |
 | `DiagnosticsEdge`                     | interface |
@@ -454,6 +708,7 @@ package fits the plugin architecture.
 | `DiagnosticsNode`                     | interface |
 | `DiagnosticsSnapshot`                 | interface |
 | `DispatchOptions`                     | interface |
+| `DnsResolverOptions`                  | interface |
 | `EncodedPayload`                      | interface |
 | `EnvVarSpec`                          | interface |
 | `Err`                                 | interface |
@@ -463,11 +718,14 @@ package fits the plugin architecture.
 | `EventDiagnosticsResponse`            | interface |
 | `EventDiagnosticsSnapshot`            | interface |
 | `FactoryProvider`                     | interface |
+| `FieldKeyMaterial`                    | interface |
 | `FieldRedaction`                      | interface |
 | `FlagContext`                         | interface |
 | `FormBody`                            | interface |
 | `FormFile`                            | interface |
 | `FormFileMetadata`                    | interface |
+| `FormJsonMetadata`                    | interface |
+| `GetOrSetOptions`                     | interface |
 | `GraphqlConnectionInfo`               | interface |
 | `GraphqlExecutionOutcome`             | interface |
 | `GraphqlExecutionResult`              | interface |
@@ -476,6 +734,7 @@ package fits the plugin architecture.
 | `GraphqlRequestParams`                | interface |
 | `GrpcClientOptions`                   | interface |
 | `GrpcServiceDefinition`               | interface |
+| `GuardedFetchOptions`                 | interface |
 | `HandlerResult`                       | interface |
 | `HealthCheckResult`                   | interface |
 | `HealthDiagnosticsObservation`        | interface |
@@ -483,18 +742,23 @@ package fits the plugin architecture.
 | `HealthIndicatorOptions`              | interface |
 | `HealthReport`                        | interface |
 | `HttpStatusHint`                      | interface |
+| `IAccountFlows`                       | interface |
 | `IAdapterTransaction`                 | interface |
 | `IAgentRunService`                    | interface |
 | `IAgentRunStore`                      | interface |
 | `IApplication`                        | interface |
+| `IAsyncContext`                       | interface |
 | `IAuditLogger`                        | interface |
+| `IAuthEventSource`                    | interface |
 | `IAuthorizationDiagnosticsSource`     | interface |
 | `IAuthorizationPolicyService`         | interface |
 | `IAuthorizationService`               | interface |
 | `IAuthService`                        | interface |
 | `IAuthSessionService`                 | interface |
 | `IAuthStrategy`                       | interface |
+| `IBreakerWindow`                      | interface |
 | `ICacheDiagnosticsSource`             | interface |
+| `ICacheService`                       | interface |
 | `ICacheStore`                         | interface |
 | `ICircuitBreaker`                     | interface |
 | `ICliApi`                             | interface |
@@ -505,7 +769,9 @@ package fits the plugin architecture.
 | `IContainer`                          | interface |
 | `ICounter`                            | interface |
 | `ICqrsFacade`                         | interface |
+| `ICsrfTokenAccess`                    | interface |
 | `IDatabaseAdapter`                    | interface |
+| `IDataChangeSource`                   | interface |
 | `IDataSource`                         | interface |
 | `IDecoratorApi`                       | interface |
 | `IdempotencyClaimRequest`             | interface |
@@ -521,6 +787,7 @@ package fits the plugin architecture.
 | `IEventBus`                           | interface |
 | `IEventDiagnosticsSource`             | interface |
 | `IFeatureFlags`                       | interface |
+| `IFieldKeyring`                       | interface |
 | `IFileSystem`                         | interface |
 | `IGauge`                              | interface |
 | `IGrantSource`                        | interface |
@@ -544,6 +811,7 @@ package fits the plugin architecture.
 | `ILocalizer`                          | interface |
 | `ILogger`                             | interface |
 | `IMailer`                             | interface |
+| `IMailEventSource`                    | interface |
 | `IMessageBroker`                      | interface |
 | `IMetadataStore`                      | interface |
 | `IMetric`                             | interface |
@@ -558,6 +826,7 @@ package fits the plugin architecture.
 | `InboxStoreStats`                     | interface |
 | `IngressContext`                      | interface |
 | `InjectionToken`                      | interface |
+| `INotificationStore`                  | interface |
 | `INotifier`                           | interface |
 | `IOpenApiApi`                         | interface |
 | `IOpenApiService`                     | interface |
@@ -575,15 +844,20 @@ package fits the plugin architecture.
 | `IQueue`                              | interface |
 | `IQueueDiagnosticsSource`             | interface |
 | `IRealtimeBackplane`                  | interface |
+| `IRealtimeConnectionLink`             | interface |
 | `IRealtimeDiagnosticsSource`          | interface |
 | `IRealtimeHandlerErrorReporter`       | interface |
+| `IRealtimeLinkBackplane`              | interface |
 | `IRealtimeObservationCollector`       | interface |
 | `IRedactionService`                   | interface |
 | `IRequest`                            | interface |
 | `IRequestContext`                     | interface |
+| `IResiliencePolicy`                   | interface |
 | `IResilienceService`                  | interface |
 | `IResponse`                           | interface |
+| `IResponseSchemaService`              | interface |
 | `IRouterApi`                          | interface |
+| `IRouteUrls`                          | interface |
 | `IRuntimeServices`                    | interface |
 | `IScheduler`                          | interface |
 | `ISchedulerDiagnosticsSource`         | interface |
@@ -594,6 +868,7 @@ package fits the plugin architecture.
 | `ISession`                            | interface |
 | `ISessionService`                     | interface |
 | `ISessionStore`                       | interface |
+| `ISignedValues`                       | interface |
 | `ISpan`                               | interface |
 | `ISseConnection`                      | interface |
 | `ISseService`                         | interface |
@@ -613,6 +888,8 @@ package fits the plugin architecture.
 | `ITransaction`                        | interface |
 | `ITransactionalIdempotencyStore`      | interface |
 | `ITransactionIsolationSupport`        | interface |
+| `ITransactionRunner`                  | interface |
+| `ITransactionScope`                   | interface |
 | `IValidationService`                  | interface |
 | `IVectorStore`                        | interface |
 | `IVectorStoreAdapter`                 | interface |
@@ -623,9 +900,11 @@ package fits the plugin architecture.
 | `IWorkerHandle`                       | interface |
 | `IWorkerHost`                         | interface |
 | `IWorkerPool`                         | interface |
+| `JobStateRecord`                      | interface |
 | `JwtSignOptions`                      | interface |
 | `LocalDiagnosticsListenerOptions`     | interface |
 | `MailAttachment`                      | interface |
+| `MailEnvelope`                        | interface |
 | `MailMessage`                         | interface |
 | `MaskOptions`                         | interface |
 | `MessageMetadata`                     | interface |
@@ -635,7 +914,9 @@ package fits the plugin architecture.
 | `ModuleFactoryProvider`               | interface |
 | `None`                                | interface |
 | `NormalizedQuery`                     | interface |
+| `NotificationListOptions`             | interface |
 | `NotificationMessage`                 | interface |
+| `NotificationPage`                    | interface |
 | `Ok`                                  | interface |
 | `OutboundHttpDiagnosticsRecord`       | interface |
 | `OutboundHttpDiagnosticsResponse`     | interface |
@@ -644,7 +925,9 @@ package fits the plugin architecture.
 | `OutboxRecord`                        | interface |
 | `OutboxStoreStats`                    | interface |
 | `PageResult`                          | interface |
+| `ParsedBatchBounds`                   | interface |
 | `ParsedPublishOptions`                | interface |
+| `ParsedTraceparent`                   | interface |
 | `PendingSignIn`                       | interface |
 | `PickOptions`                         | interface |
 | `PluralForms`                         | interface |
@@ -661,6 +944,7 @@ package fits the plugin architecture.
 | `QueueDiagnosticsBatch`               | interface |
 | `QueueDiagnosticsSourceBatch`         | interface |
 | `QueueDiagnosticsSourceStatus`        | interface |
+| `QueueRateLimit`                      | interface |
 | `QueueSourceAttemptObservation`       | interface |
 | `QueueSourceDepthObservation`         | interface |
 | `RbacConfig`                          | interface |
@@ -669,6 +953,7 @@ package fits the plugin architecture.
 | `RealtimeDiagnosticsRecord`           | interface |
 | `RealtimeDiagnosticsResponse`         | interface |
 | `RealtimeDiagnosticsSnapshot`         | interface |
+| `RealtimeEvent`                       | interface |
 | `RealtimeFrame`                       | interface |
 | `RealtimeGaugeReading`                | interface |
 | `RealtimeHandlerErrorReporterOptions` | interface |
@@ -680,6 +965,8 @@ package fits the plugin architecture.
 | `RegisterOptions`                     | interface |
 | `RequestBoundService`                 | interface |
 | `RequestOptions`                      | interface |
+| `RespondByAcceptOptions`              | interface |
+| `RetryHint`                           | interface |
 | `RetryOptions`                        | interface |
 | `RetryPolicy`                         | interface |
 | `RoleDefinition`                      | interface |
@@ -688,6 +975,7 @@ package fits the plugin architecture.
 | `RouteIdempotencyMetadata`            | interface |
 | `RouteInfo`                           | interface |
 | `RouteMcpToolMetadata`                | interface |
+| `RouteMediaTypeDocumentation`         | interface |
 | `RouteMiddlewareGroups`               | interface |
 | `RouteRateLimitMetadata`              | interface |
 | `RouteResponseDocumentation`          | interface |
@@ -708,10 +996,16 @@ package fits the plugin architecture.
 | `ScopedRbacTarget`                    | interface |
 | `ScopedRoleDefinition`                | interface |
 | `ScopeRef`                            | interface |
+| `SendStaticFileOptions`               | interface |
 | `SerializedError`                     | interface |
 | `ServiceInstance`                     | interface |
+| `SignedUpload`                        | interface |
+| `SignedUploadUrlOptions`              | interface |
 | `SignedUrlOptions`                    | interface |
 | `SignInOptions`                       | interface |
+| `SignRouteOptions`                    | interface |
+| `SignUrlOptions`                      | interface |
+| `SignValueOptions`                    | interface |
 | `Some`                                | interface |
 | `SpanContext`                         | interface |
 | `SpanOptions`                         | interface |
@@ -724,11 +1018,14 @@ package fits the plugin architecture.
 | `StorageDiagnosticsRecord`            | interface |
 | `StorageDiagnosticsResponse`          | interface |
 | `StorageDiagnosticsSnapshot`          | interface |
+| `StoredNotification`                  | interface |
 | `StreamOptions`                       | interface |
 | `SubscribeOptions`                    | interface |
 | `TaskPoolStats`                       | interface |
 | `TelemetryContext`                    | interface |
+| `TelemetryContextSource`              | interface |
 | `TraceDiagnosticsBatch`               | interface |
+| `TraceHeaderSource`                   | interface |
 | `TraceLinkRelationship`               | interface |
 | `TraceObservation`                    | interface |
 | `TraceparentSource`                   | interface |
@@ -736,6 +1033,7 @@ package fits the plugin architecture.
 | `TransactionalIdempotencyClaim`       | interface |
 | `TransactionalIdempotencyRecord`      | interface |
 | `TransactionOptions`                  | interface |
+| `UploadMetadata`                      | interface |
 | `ValidationIssue`                     | interface |
 | `ValidationMiddlewareOptions`         | interface |
 | `ValueProvider`                       | interface |
@@ -744,6 +1042,8 @@ package fits the plugin architecture.
 | `VectorQuery`                         | interface |
 | `VectorRecord`                        | interface |
 | `VectorReplaceOptions`                | interface |
+| `VerifyUrlOptions`                    | interface |
+| `VerifyValueOptions`                  | interface |
 | `WebSocketCloseEvent`                 | interface |
 | `WebSocketConnectionContext`          | interface |
 | `WebSocketEventSink`                  | interface |
@@ -760,6 +1060,8 @@ package fits the plugin architecture.
 | `AgentRunJson`                        | type      |
 | `AgentRunStatus`                      | type      |
 | `AnonymousPolicyCheck`                | type      |
+| `AuthenticationEventMethod`           | type      |
+| `AuthenticationEventReason`           | type      |
 | `AuthMethod`                          | type      |
 | `AuthorizationCoverage`               | type      |
 | `AuthorizationDecisionOperation`      | type      |
@@ -768,13 +1070,16 @@ package fits the plugin architecture.
 | `AuthorizationSourceState`            | type      |
 | `BackendFault`                        | type      |
 | `BackoffStrategy`                     | type      |
+| `BatchMessageHandler`                 | type      |
 | `CacheDiagnosticsOperation`           | type      |
 | `CapabilityKey`                       | type      |
 | `CapabilityToken`                     | type      |
 | `ChannelSendResult`                   | type      |
+| `CircuitBreakerPolicy`                | type      |
 | `CircuitState`                        | type      |
 | `CliCommandHandler`                   | type      |
 | `Component`                           | type      |
+| `ConditionalOptions`                  | type      |
 | `ConfigProvenanceOrigin`              | type      |
 | `ConfigSchemaEffect`                  | type      |
 | `ConnectionErrorLogger`               | type      |
@@ -791,11 +1096,14 @@ package fits the plugin architecture.
 | `DiagnosticsInspectorState`           | type      |
 | `DiagnosticsNodeKind`                 | type      |
 | `DiagnosticsSnapshotState`            | type      |
+| `EmailVerificationOutcome`            | type      |
+| `EmailVerificationSendOutcome`        | type      |
 | `EntityKey`                           | type      |
 | `EventDiagnosticsCoverage`            | type      |
 | `EventDiagnosticsState`               | type      |
 | `EventHandler`                        | type      |
 | `EventObservationOperation`           | type      |
+| `FatalErrorOrigin`                    | type      |
 | `FilterComparison`                    | type      |
 | `FilterExpression`                    | type      |
 | `FilterOperator`                      | type      |
@@ -804,6 +1112,7 @@ package fits the plugin architecture.
 | `GrantQuery`                          | type      |
 | `GraphqlSubscriptionOutcome`          | type      |
 | `GrpcServingStatus`                   | type      |
+| `GuardedFetch`                        | type      |
 | `HardenedCall`                        | type      |
 | `HealthIndicatorFn`                   | type      |
 | `HealthObservationState`              | type      |
@@ -820,8 +1129,11 @@ package fits the plugin architecture.
 | `IngressIdempotencyKeySource`         | type      |
 | `IngressKind`                         | type      |
 | `InjectEntry`                         | type      |
+| `INotificationInbox`                  | type      |
 | `ITenantIsolationStrategy`            | type      |
 | `JobProcessor`                        | type      |
+| `JobProgress`                         | type      |
+| `JobState`                            | type      |
 | `JsonValue`                           | type      |
 | `KeysAccepting`                       | type      |
 | `KeysServing`                         | type      |
@@ -830,6 +1142,8 @@ package fits the plugin architecture.
 | `LocalizationMessage`                 | type      |
 | `LogLevel`                            | type      |
 | `LogMetadata`                         | type      |
+| `MailEvent`                           | type      |
+| `MailInterceptor`                     | type      |
 | `MessageCatalogue`                    | type      |
 | `MessageHandler`                      | type      |
 | `MetricType`                          | type      |
@@ -842,8 +1156,11 @@ package fits the plugin architecture.
 | `Option`                              | type      |
 | `OrderDirection`                      | type      |
 | `OutboundHttpStatusClass`             | type      |
+| `OutboundRefusalReason`               | type      |
 | `OutboxStatus`                        | type      |
 | `OutboxTransition`                    | type      |
+| `ParsedEventFrame`                    | type      |
+| `PasswordResetOutcome`                | type      |
 | `PathPattern`                         | type      |
 | `PluginPriority`                      | type      |
 | `PolicyAbility`                       | type      |
@@ -889,7 +1206,9 @@ package fits the plugin architecture.
 | `ServiceScope`                        | type      |
 | `ServiceToken`                        | type      |
 | `SessionData`                         | type      |
+| `SessionPersistence`                  | type      |
 | `SessionView`                         | type      |
+| `SignedValueResult`                   | type      |
 | `SignInOutcome`                       | type      |
 | `SpanAttributeValue`                  | type      |
 | `SpanKind`                            | type      |
@@ -912,6 +1231,7 @@ package fits the plugin architecture.
 | `VectorFieldType`                     | type      |
 | `VectorFilter`                        | type      |
 | `VectorMetadataValue`                 | type      |
+| `WebSocketEventHandler`               | type      |
 | `WebSocketGuardDecision`              | type      |
 | `WebSocketReadyState`                 | type      |
 | `WebSocketUpgradeDecision`            | type      |
@@ -919,6 +1239,39 @@ package fits the plugin architecture.
 | `WebSocketUpgradeRouter`              | type      |
 | `WritePrecondition`                   | type      |
 | `WritePreconditionCheck`              | type      |
+
+### `@setu-ts/common/breaker-window`
+
+| Export                    | Kind      |
+| ------------------------- | --------- |
+| `breakerPolicyRangeError` | function  |
+| `createBreakerWindow`     | function  |
+| `IBreakerWindow`          | interface |
+
+### `@setu-ts/common/retry-delay`
+
+| Export          | Kind     |
+| --------------- | -------- |
+| `retryDelayFor` | function |
+
+### `@setu-ts/common/trace-headers`
+
+| Export                     | Kind      |
+| -------------------------- | --------- |
+| `contextToTraceparent`     | function  |
+| `parseBaggage`             | function  |
+| `parseTraceparentValue`    | function  |
+| `serializeBaggage`         | function  |
+| `traceHeaders`             | function  |
+| `BAGGAGE_HEADER`           | const     |
+| `BAGGAGE_MAX_BYTES`        | const     |
+| `BAGGAGE_MAX_MEMBER_BYTES` | const     |
+| `BAGGAGE_MAX_MEMBERS`      | const     |
+| `TRACEPARENT_HEADER`       | const     |
+| `TRACESTATE_HEADER`        | const     |
+| `ParsedTraceparent`        | interface |
+| `TelemetryContextSource`   | interface |
+| `TraceHeaderSource`        | interface |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.

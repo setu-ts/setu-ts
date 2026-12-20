@@ -12,18 +12,28 @@ async function runOrFail(command: string, args: readonly string[]): Promise<void
 }
 
 describe('realtime-clients example', () => {
-  let server: Host;
+  let server: Host | undefined;
+  let ready = false;
   let baseUrl: string;
 
   before(async () => {
+    // The SDK's breaker-window, retry-delay and trace-headers imports resolve
+    // through common's published-style exports to dist/. Build common first
+    // because Node, Bun and the Workers bundle do not map workspace source here.
+    await runOrFail('pnpm', ['--filter', '@setu-ts/common', 'run', 'build']);
     const port = await freePort();
     baseUrl = `http://127.0.0.1:${port}`;
     server = startHost(process.execPath, [...SOURCE_HOST_ARGS, 'main.ts', String(port)]);
     await waitForHttp(`${baseUrl}/resume`, { label: 'Realtime client server' });
+    ready = true;
   });
 
   after(async () => {
-    assert.equal(await stopHost(server), 0, 'the server did not shut down cleanly');
+    // The server is stopped whenever it started; its exit is checked only once
+    // setup finished, so a failed setup reports its own error alone.
+    if (server === undefined) return;
+    const code = await stopHost(server);
+    if (ready) assert.equal(code, 0, 'the server did not shut down cleanly');
   });
 
   it('works from this Node process', async () => {
@@ -39,8 +49,10 @@ describe('realtime-clients example', () => {
   });
 
   it('works from workerd', async () => {
-    // `npx wrangler` downloads Wrangler on first use, which on a cold runner
-    // takes longer than the readiness budget below. Resolve it first.
+    // The example pins its own wrangler (the CLI Workers scaffold's), so `npx`
+    // runs that bin rather than downloading one; without it, npm finds the
+    // cloudflare-plugin's devDependency through the workspace links and then
+    // has no bin to run. Resolve it before the readiness budget below starts.
     await runOrFail('npx', ['--yes', 'wrangler', '--version']);
 
     const workerdPort = await freePort();

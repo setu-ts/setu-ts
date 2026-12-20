@@ -34,15 +34,21 @@ export const secrets = SecretsPlugin({
 - Environment names are uppercased and `/`, `-` and `.` become `_`; the configured prefix is
   prepended first. The example reads database/password from APP_DATABASE_PASSWORD.
 - `get` rejects when absent; `has` returns false. Both successful reads populate the cache.
-- `options.cacheTtl` is seconds, defaults to 300, and `0` disables the read cache.
+- `options.cacheTtl` is seconds (300 default, 0 disables). Env reads fall back to string config
+  values unless `options.configFallback: false`.
 - `rotate` writes through the provider and refreshes the cache. The environment provider refuses
   writes with `ReadOnlySecretProviderError` carrying a 501 hint.
-- Plugin registration logs provider metadata, never secret values.
+- `fieldKeys: { current, keys: { id: secretName }, blindIndex? }` also provides
+  `CAPABILITIES.FIELD_KEYRING` for database field encryption; secrets are read on first use and must
+  be at least 32 bytes. The blind-index secret cannot be rotated.
 
 ## Other options
 
-- `provider` also selects `'aws-kms'`, `'gcp'`, `'azure'` or `'vault'`; cloud providers lazy-load
-  SDKs.
+- `provider` also selects `'aws-kms'`, `'gcp'`, `'azure'`, `'vault'` (SDKs lazy-load) or
+  `'credentials-file'` (encrypted file; key from the environment).
 - Cloud `options.client` injects the provider's facade and bypasses its SDK import.
-- Vault stores the KV v2 `value` field; `requestTimeoutMs` defaults to 5000 milliseconds.
-- `rotate` can create missing Vault and Azure names; AWS and GCP names must already exist.
+- Vault stores the KV v2 `value` field. `requestTimeoutMs` (5000 ms) bounds every remote arm; an
+  outage, including Vault HTTP 5xx, is `SecretProviderUnavailableError` (503). Azure also needs
+  `@azure/identity`.
+- `options.credentialsFile` takes exactly one of path or contents (Workers use contents). It is
+  read-only. The keyName default is SETU_CREDENTIALS_KEY.

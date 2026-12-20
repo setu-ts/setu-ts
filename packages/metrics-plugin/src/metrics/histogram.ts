@@ -104,9 +104,14 @@ export class Histogram extends MetricBase {
     const counts = data.counts;
     let index = 0;
     while (index < bounds.length && !(value <= bounds[index]!)) index++;
+    // The exemplar belongs to the bucket the observation LANDED in — the
+    // first boundary >= the value, or +Inf when it reached none of them — read
+    // before the cumulative run below mutates the cursor.
+    const landed = index < bounds.length ? bounds[index]! : Number.POSITIVE_INFINITY;
     for (; index < bounds.length; index++) counts[index]!++;
     // +Inf always counts the observation.
     counts[bounds.length]!++;
+    this.exemplars?.histogram(this.name, key, landed, value);
   }
 
   /**

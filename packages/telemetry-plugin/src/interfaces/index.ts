@@ -23,6 +23,15 @@ import type {
 export const TELEMETRY_SPAN_KEY = 'telemetry-plugin:span';
 
 /**
+ * The key used to store the request's allowlisted W3C baggage entries on
+ * `ctx.state`. Entries were already filtered through the plugin's
+ * allowlist before they were stored; downstream handlers read them from here.
+ *
+ * @since 0.14.0
+ */
+export const TELEMETRY_BAGGAGE_STATE_KEY = 'telemetry-plugin:baggage';
+
+/**
  * Which span exporter to use.
  *
  * @since 0.2.0
@@ -41,7 +50,8 @@ export type SpanProcessorKind = 'simple' | 'batch';
  *
  * @since 0.2.0
  */
-export type InstrumentationKind = 'http' | 'fetch' | 'ioredis' | 'redis' | 'amqplib' | 'kafkajs';
+export type InstrumentationKind =
+  'http' | 'fetch' | 'ioredis' | 'redis' | 'amqplib' | 'kafkajs' | 'pg' | 'mysql2' | 'mongodb';
 
 /**
  * Sampling configuration.
@@ -49,10 +59,22 @@ export type InstrumentationKind = 'http' | 'fetch' | 'ioredis' | 'redis' | 'amqp
  * @since 0.2.0
  */
 export interface SamplingConfig {
-  /** Currently only `'traceidratio'` is supported. */
+  /** Uses trace-id ratio sampling for root spans by default. */
   type: 'traceidratio';
-  /** Sampling ratio between 0.0 and 1.0 (default: 1.0). */
+  /** Root sampling ratio from 0.0 to 1.0 (default: 1.0). */
   ratio?: number;
+  /**
+   * Wraps the root sampler in OpenTelemetry's `ParentBasedSampler` so a span
+   * inherits the sampled decision of its parent, including a remote parent.
+   * The ratio applies to root spans when this option is enabled.
+   *
+   * `false` restores the bare root sampler, which decides from the ratio (or
+   * always-on) regardless of any parent.
+   *
+   * @default true
+   * @since 0.14.0
+   */
+  parentBased?: boolean;
 }
 
 /**
@@ -76,11 +98,22 @@ export interface TracerHost {
       kind?: number;
       attributes?: Record<string, unknown>;
       parentContext?: TelemetryContext;
+      links?: readonly TelemetryContext[];
       root?: boolean;
     },
   ): unknown;
   /** Runs work with the supplied span as the active OTel span, when supported. */
-  activate?<T>(span: unknown, fn: () => Promise<T>): Promise<T>;
+  activate?<T>(
+    span: unknown,
+    fn: () => Promise<T>,
+    /**
+     * W3C baggage entries to carry on the activated context, so
+     * work running inside the span — and any outbound site reading the active
+     * telemetry context — sees exactly the entries the inbound allowlist
+     * accepted. Absent or empty clears the active baggage for the callback.
+     */
+    baggage?: Readonly<Record<string, string>>,
+  ): Promise<T>;
   /**
    * Reports the identifiers of the span the OTel context currently holds
    * active, or `undefined` when nothing is active.
@@ -99,6 +132,17 @@ export interface TracerHost {
    * @since 0.5.0
    */
   activeSpanContext?(): SpanContext | undefined;
+  /**
+   * Reports the W3C baggage entries carried by the span the OTel context
+   * currently holds active — the entries the middleware accepted against the
+   * allowlist and carried into activation. Optional, and paired with
+   * {@linkcode TracerHost.activate}: a host with no registered context manager
+   * never has an active context to read baggage from, so it omits this member.
+   *
+   * @returns The active baggage entries, or `{}` when none is carried
+   * @since 0.14.0
+   */
+  activeBaggage?(): Readonly<Record<string, string>>;
   /** Extracts a context from incoming headers (for traceparent propagation). */
   extractContext(headers: Headers): TelemetryContext;
   /** Injects a context into outgoing headers. */
@@ -114,6 +158,34 @@ export interface TracerHost {
    * @since 0.2.0
    */
   readonly otelProvider?: unknown;
+}
+
+/**
+ * The W3C baggage configuration. Absent — the default — means no
+ * baggage processing at all: the header is not parsed, nothing is kept, and
+ * nothing is written outbound.
+ *
+ * Baggage crosses trust boundaries and may carry personal data (W3C Baggage,
+ * security considerations), so the default is closed: only keys the
+ * application allows are read inbound, and only those same entries are written
+ * outbound.
+ *
+ * @since 0.14.0
+ */
+export interface BaggageConfig {
+  /**
+   * The allowlist. A list accepts exactly those keys; a predicate answers for
+   * each inbound key and its answer decides. Applied to inbound entries before
+   * anything is kept or recorded, and to outbound propagation.
+   */
+  readonly keys: readonly string[] | ((key: string) => boolean);
+  /**
+   * Copies allowed baggage to request-span attributes through the configured
+   * redaction service. Without redaction, registration warns and skips copying.
+   *
+   * @default false
+   */
+  readonly copyToSpans?: boolean;
 }
 
 /**
@@ -164,7 +236,7 @@ export interface TelemetryPluginOptions {
    * @since 0.2.0
    */
   instrumentations?: InstrumentationsConfig;
-  /** Optional policy or service used to redact retained query parameter values. */
+  /** Policy or service for retained query parameters and baggage span attributes. */
   redaction?: RedactionPolicy | IRedactionService;
   /** Query-string handling for `http.url`; defaults to `'omit'`. */
   queryParameters?: 'omit' | 'redact';
@@ -179,6 +251,18 @@ export interface TelemetryPluginOptions {
    * @since 0.8.0
    */
   diagnostics?: TraceDiagnosticsOptions;
+  /**
+   * W3C baggage propagation. Off by default: absent, the `baggage`
+   * header is never read, never recorded, and never written. Present, inbound
+   * entries outside `keys` are dropped before anything is kept; the surviving
+   * entries are kept on the request (`TELEMETRY_BAGGAGE_STATE_KEY`) and on the
+   * active telemetry context, and every outbound trace site writes them beside
+   * its `traceparent`. `copyToSpans` requires redaction to add span attributes.
+   * Without it, registration warns and baggage continues to propagate without span attributes.
+   *
+   * @since 0.14.0
+   */
+  baggage?: BaggageConfig;
 }
 
 /**
@@ -273,4 +357,41 @@ export interface InstrumentationsConfig {
   readonly amqplib?: true | InstrumentationConfig;
   /** kafkajs via @opentelemetry/instrumentation-kafkajs. Node-only; no-op elsewhere. */
   readonly kafkajs?: true | InstrumentationConfig;
+  /**
+   * node-postgres via @opentelemetry/instrumentation-pg. Node-only; no-op
+   * elsewhere. The instrumentation records no statement parameter values
+   * (`enhancedDatabaseReporting` stays off unless set) and offers no masking:
+   * pass values as query parameters.
+   *
+   * @since 0.14.0
+   */
+  readonly pg?: true | InstrumentationConfig;
+  /**
+   * mysql2 via @opentelemetry/instrumentation-mysql2. Node-only; no-op
+   * elsewhere. Statements are masked by default: quoted strings and numeric
+   * literals, including hex, binary and exponent forms, become `?`. Comment
+   * contents are masked too. A number is masked even when letters follow it, and
+   * an executable comment or hint (`/*!`, `/*M!`, `/*+`), an unclosed quote or
+   * the first non-ASCII character masks the rest of the statement. Under the
+   * `NO_BACKSLASH_ESCAPES` or `ANSI_QUOTES` SQL mode, supply a
+   * `maskStatementHook`. The built-in tracer provider reduces span names
+   * to the leading SQL verb or `mysql` and truncates error messages from their
+   * first quote when masking is enabled. With `tracerProviderFactory`, the
+   * custom provider is responsible for span names and error status messages. Set
+   * `maskStatementHook` in `config` to replace the masker, or
+   * `maskStatement: false` to record statements unmasked.
+   * `enhancedDatabaseReporting` stays off unless set.
+   *
+   * @since 0.14.0
+   */
+  readonly mysql2?: true | InstrumentationConfig;
+  /**
+   * mongodb via @opentelemetry/instrumentation-mongodb. Node-only; no-op
+   * elsewhere. The instrumentation's own default serializer masks command
+   * values, and `enhancedDatabaseReporting` stays off unless an app's `config`
+   * sets it.
+   *
+   * @since 0.14.0
+   */
+  readonly mongodb?: true | InstrumentationConfig;
 }

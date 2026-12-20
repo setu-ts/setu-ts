@@ -180,12 +180,21 @@ describe('cf-runtime | omitted optional services', () => {
     // exactOptionalPropertyTypes on, `dns: undefined` would be a different
     // (and illegal) thing from omitting it.
     expect('dns' in services).toBe(false);
+    expect('createDnsResolver' in services).toBe(false);
   });
 
   it('omits the fs and workers keys entirely', () => {
     const services = createCloudflareRuntimeServices();
     expect('fs' in services).toBe(false);
     expect('workers' in services).toBe(false);
+  });
+
+  it('omits createGuardedFetch entirely — the platform has no socket lookup', () => {
+    const services = createCloudflareRuntimeServices();
+    // Asserted as an ABSENT KEY, not a no-op: the guarded fetch refuses
+    // internal addresses inside `lookup`, and Workers has no hook there.
+    // A silent no-op would look like a working guard that never checks.
+    expect('createGuardedFetch' in services).toBe(false);
   });
 });
 
@@ -201,5 +210,25 @@ describe('cf-runtime | onSignal', () => {
     // caller conclude its shutdown handler runs on Workers, and it never does.
     expect(services.onSignal).toBeUndefined();
     expect('onSignal' in services).toBe(false);
+  });
+});
+
+describe('cf-runtime | waitUntil (V13-200)', () => {
+  it('exposes the injected waitUntil and hands it the promise', () => {
+    const held: Promise<unknown>[] = [];
+    const services = createCloudflareRuntimeServices({
+      waitUntil: (promise) => {
+        held.push(promise);
+      },
+    });
+    const work = Promise.resolve();
+    services.waitUntil?.(work);
+    expect(held).toEqual([work]);
+  });
+
+  it('omits waitUntil entirely without one, and omits onFatalError always', () => {
+    const services = createCloudflareRuntimeServices({ env: {} });
+    expect('waitUntil' in services).toBe(false);
+    expect('onFatalError' in services).toBe(false);
   });
 });

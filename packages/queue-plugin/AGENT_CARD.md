@@ -1,37 +1,32 @@
-# @setu-ts/queue-plugin — background jobs and retries
+# @setu-ts/queue-plugin
 
-**Add it:** `setu add queue` adds it and wires `QueuePlugin()` with its processors seam in a
-recognized functional config. It provides `CAPABILITIES.QUEUE` (`IQueue`).
+**Add it:** `setu add queue` wires `QueuePlugin()`; provides `CAPABILITIES.QUEUE` (`IQueue`).
 
-## Enqueue work from a route
+## Enqueue
 
 ```ts
-import { CAPABILITIES } from '@setu-ts/common';
-import type { IQueue, IRouterApi } from '@setu-ts/common';
+import { CAPABILITIES, type IQueue, type IRouterApi } from '@setu-ts/common';
 
 export function registerReceiptRoutes(router: IRouterApi): void {
   router.post('/orders/:id/receipt', {
     handler: async (ctx) => {
       const queue = ctx.services.get<IQueue>(CAPABILITIES.QUEUE);
-      const id = await queue.add('receipt', { orderId: ctx.params.id! }, {
-        maxAttempts: 3, delayMs: 100,
-      });
+      const id = await queue.add('receipt', { orderId: ctx.params.id! });
       return ctx.response.status(202).json({ id });
     },
   });
 }
 ```
 
-## Process the job
+## Process
 
-`setu g job receipt` writes `src/jobs/receipt.job.ts` and wires it into
-`QueuePlugin({ processors: [...QUEUE_PROCESSORS] })`; fill in its factory:
+`setu g job receipt` writes and wires `src/jobs/receipt.job.ts`; fill its factory:
 
 ```ts
 import type { IServiceRegistry } from '@setu-ts/common';
 import type { QueueProcessorDefinition } from '@setu-ts/queue-plugin';
 
-/** Shared with the routes that read it; both import this module. */
+/** Shared with read-back routes. */
 export const sentReceipts: string[] = [];
 
 export function createReceiptJobProcessor(
@@ -46,22 +41,27 @@ export function createReceiptJobProcessor(
 }
 ```
 
-## Behaviour the types do not show
+## Behaviour
 
-- `add` resolves to the job ID only; the job runs on a later poll (`pollIntervalMs`, default 1000
-  ms), so a test polls its read-back route until the result appears. `delayMs` is milliseconds.
-- Read-back state can live in a module both files import; the factory gets `services` to resolve
-  capabilities at `onInit` (a capability resolved there must be registered, e.g. `LoggerPlugin`).
-- `job.attempts` is 1 on first delivery. Throwing fails an attempt; make effects safe to repeat.
-- `onFailed` runs once after attempts are exhausted, before dead-lettering, not on retries.
-- Default processor concurrency is 1 per name.
-- The default memory adapter is process-local. Processor factories resolve at `onInit`, when
-  capabilities are registered; shutdown stops polling and disconnects the adapter.
+- `add` returns the ID. `delayMs` delays eligibility. `priority` runs higher values first (0–9, SQS,
+  Workers and Redis without scripting refuse positive values).
+- Factories resolve at startup. Set processor `options` for concurrency (default 1), callbacks and
+  limits.
+- `job.attempts` starts at 1. Throws retry; `onFailed` runs only after the last attempt.
+- `retryDelayMs` accepts milliseconds or a function of the failed attempt.
+- `timeoutMs` bounds each attempt. An enqueue override wins. Pass `job.signal` to cancellable work
+  for timeouts and shutdown.
+- Await `job.updateProgress` (0–100 or a JSON object up to 4 KiB). `onProgress(job, progress)`
+  observes it. `onCompleted(job, result)` receives the returned value.
 
-## Other options
+## Options
 
-- `adapter: 'redis'` or `'rabbitmq'` uses `url` (node-redis: `client`); `'sqs'` uses `sqs`.
-- `schedule` registers cron-recurring jobs.
-- `behaviors` wraps processor execution; `diagnostics` observes approved queue names only.
-
-<!-- card-allow: LoggerPlugin -->
+- `adapter`: memory, redis or rabbitmq (`url`), sqs (`sqs`); node-redis uses `client`.
+- SQS consumed names require `deadLetterQueues[name]` (URL or false) or a redrive policy.
+- Memory and Redis with scripting support `limiter: { max, durationMs }` per job name and
+  `getJob(name, id)` for state, progress and bounded JSON results. Records carry no owner: check the
+  caller before serving one.
+- `results` sets maxBytes, retainCompletedMs and retainFailedMs, plus maxRecords for memory. False
+  disables records. RabbitMQ/SQS refuse the option. Unsupported reads throw
+  `JobStateUnavailableError` from @setu-ts/common. RabbitMQ .ready queues need x-max-priority: 9.
+- `schedule` adds recurring jobs; `behaviors` wraps processors.

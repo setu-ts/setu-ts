@@ -111,7 +111,7 @@ describe('scaffold logger choice', () => {
       ).toBe(2);
       expect(h.err.text()).toContain('--logger');
       expect(h.err.text()).toContain(
-        value === undefined ? 'needs a value' : `Unknown --logger "${value}"`,
+        value === undefined ? 'Option --logger needs a value' : `Unknown --logger "${value}"`,
       );
       expect(h.fs.writes).toEqual([]);
     });
@@ -164,7 +164,7 @@ describe('scaffold logger choice', () => {
   });
 
   for (const runtime of ['node', 'deno', 'bun', 'cloudflare-workers']) {
-    it(`asks the logger prompt with the ${runtime} default first`, async () => {
+    it(`uses the ${runtime} logger default and asks only when there is a choice`, async () => {
       const menus = new Map<string, readonly string[]>();
       const resolved = await resolveNewChoices(
         parseArgs(['svc', '--runtime', runtime, '--template', 'full-stack']),
@@ -180,7 +180,7 @@ describe('scaffold logger choice', () => {
         () => {},
       );
       expect(menus.get('Logger?')).toEqual(
-        runtime === 'cloudflare-workers' ? ['console'] : ['pino', 'console'],
+        runtime === 'cloudflare-workers' ? undefined : ['pino', 'console'],
       );
       expect(resolved.kind === 'resolved' && resolved.args.flags['logger']).toBe(
         runtime === 'cloudflare-workers' ? 'console' : 'pino',

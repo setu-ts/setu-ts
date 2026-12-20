@@ -83,7 +83,7 @@ export function Injectable(options?: InjectableOptions): SetuClassDecorator {
  * @Injectable()
  * @Inject(CAPABILITIES.DATABASE, Optional(CAPABILITIES.CACHE))
  * class UserRepository {
- *   constructor(private db: Db, private cache?: ICacheService) {}
+ *   constructor(private db: Db, private cache?: ICacheStore) {}
  * }
  * ```
  * @since 0.1.0
@@ -126,7 +126,7 @@ export function Inject(...tokens: readonly InjectToken[]): SetuClassDecorator {
  * @Injectable()
  * @Inject(CAPABILITIES.DATABASE, Optional(CAPABILITIES.CACHE))
  * class ReportService {
- *   constructor(private db: Db, private cache?: ICacheService) {}
+ *   constructor(private db: Db, private cache?: ICacheStore) {}
  * }
  * ```
  * @since 0.2.0

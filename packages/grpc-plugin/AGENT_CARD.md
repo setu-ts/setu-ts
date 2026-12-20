@@ -1,14 +1,10 @@
-# @setu-ts/grpc-plugin — Connect and gRPC-Web services
+# @setu-ts/grpc-plugin — RPC services
 
-**Add it:** `setu add grpc` adds it with its `@connectrpc/connect` and `@bufbuild/protobuf` peers,
-and prints `GrpcPlugin({ services: [] })` for `setu.config.ts`; an outbound client also needs
-`@connectrpc/connect-node`, and runs on Node and Bun only: on Cloudflare Workers `grpcClient()`
-throws a TypeError, and on Deno the client can crash the process when a peer goes away. It provides
-`CAPABILITIES.GRPC` (`IGrpcService`).
+**Add it:** `setu add grpc` adds Connect and Protobuf peers and prints registration. Provides
+`CAPABILITIES.GRPC` (`IGrpcService`). Outside Workers, outbound clients need
+`@connectrpc/connect-node`. Workers refuse outbound clients.
 
 ## Serve generated service descriptors
-
-Pass your generated descriptor and implementation into this config helper:
 
 ```ts
 import { GrpcPlugin } from '@setu-ts/grpc-plugin';
@@ -23,8 +19,6 @@ export function rpcPlugin(definition: GrpcServiceDefinition, implementation: unk
 ```
 
 ## Add another service after startup
-
-Call from a module initializer once services are available:
 
 ```ts
 import { CAPABILITIES } from '@setu-ts/common';
@@ -41,18 +35,24 @@ export function registerRpcService(
 
 ## Behaviour the types do not show
 
-- `basePath` defaults to `/`; a prefixed deployment needs a matching client base URL.
+- Global client interceptors run first; call overrides replace target lists. Reuse interceptor
+  functions across calls. Register decorated services in the decorator plugin's `ingress`.
+- `basePath` defaults to `/`; a prefix needs a matching client URL.
 - `reflection` and `health` default to `true`.
-- Native `application/grpc` requests are refused with gRPC status 12 (HTTP 200); Connect and
+- Native gRPC needs Node/Bun with `RuntimePlugin({ http2 })`; otherwise status 12. Connect and
   gRPC-Web are served.
-- Registering the same service type name twice throws. Omitting the implementation registers a
-  service for reflection only.
-- The health bridge reports serving without a health capability; an aggregate degraded status is not
-  serving.
+- Duplicate service names throw; omit implementation for reflection only.
+- `grpcClient(services, Definition, target, options)` resolves a typed client by discovery name or
+  absolute URL. Use `grpcClientProvider` for DI.
+- Wire errors carry retry hints. Server answers such as NOT_FOUND are final by default.
+- Stream cancel aborts `ctx.signal`. Pass it to cancellable work.
+- Health works without HealthPlugin; aggregate degraded is not serving.
 
-## Other options
+## Options
 
-- `interceptors` installs application Connect interceptors.
-- `connectModule` injects an already-loaded runtime; `adaptConnectModule` adapts loaded modules.
-- `GrpcRuntimeLoadError` reports a missing runtime; `GrpcDescriptorError` reports invalid
-  descriptors.
+- `interceptors` wraps server calls. Set `serve: false` with no services for clients only. Use
+  `clients` for target defaults and `clientInterceptors` for global client hooks.
+- `connectModule` injects a loaded runtime; `adaptConnectModule` adapts modules.
+- `GrpcClientOptions` from @setu-ts/common includes basePath, protocol, httpVersion, timeoutMs and
+  interceptors. Plugin `readMaxBytes` bounds inbound messages and client replies.
+  `GrpcUnavailableError` signals service unavailability.

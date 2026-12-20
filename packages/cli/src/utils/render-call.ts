@@ -259,6 +259,10 @@ function layout(node: Node, indent: number, column: number, tail: number): strin
         .join(`${operator}\n`);
     }
     case 'spread':
+      // The `...` marks, then the value laid out the way every other value is:
+      // a spread of an object literal that does not fit breaks one property
+      // per line, the way `deno fmt` breaks it. An atom has nothing to break.
+      return `...${layout(node.value, indent, column + 3, tail)}`;
     case 'atom':
       return line;
   }
@@ -285,4 +289,29 @@ export function renderPluginCall(factory: string, args: string, indent: number):
     return `${factory}(${args})`;
   }
   return layout({ kind: 'call', callee: factory, args: [parsed] }, indent, indent, 1);
+}
+
+/**
+ * Lays out a bare argument value — a config property's option literal, with no
+ * factory call around it — at the column it will actually occupy, breaking only
+ * what does not fit before the `tail` characters that follow it. This is the
+ * layout engine {@linkcode renderPluginCall} uses, for a value that is not a
+ * call: the column the value lands in is set by what precedes it on the line
+ * (`parent: `), which the engine cannot derive on its own.
+ *
+ * @param args - The CLI-authored argument expression
+ * @param indent - The indentation of the line the value starts on
+ * @param column - The column the value's first character lands in
+ * @param tail - Characters that follow the value on its last line
+ * @returns The value's text; the input unchanged when it is not a CLI shape
+ */
+export function renderArgument(args: string, indent: number, column: number, tail: number): string {
+  let parsed: Node;
+  try {
+    parsed = parse(args);
+  } catch {
+    // Only `Unparsed` reaches here: the parser throws nothing else.
+    return args;
+  }
+  return layout(parsed, indent, column, tail);
 }

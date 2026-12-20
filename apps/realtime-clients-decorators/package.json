@@ -1,0 +1,24 @@
+{
+  "name": "setu-ts-example-realtime-clients-decorators",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@setu-ts/common": "workspace:^",
+    "@setu-ts/decorator-plugin": "workspace:^",
+    "@setu-ts/kernel": "workspace:^",
+    "@setu-ts/runtime": "workspace:^",
+    "@setu-ts/sdk": "workspace:^",
+    "@setu-ts/sse-plugin": "workspace:^",
+    "@setu-ts/websocket-plugin": "workspace:^",
+    "tsx": "^4.20.6"
+  },
+  "devDependencies": {
+    "wrangler": "~4.153.0"
+  },
+  "scripts": {
+    "start": "tsx main.ts",
+    "smoke": "tsx smoke.ts",
+    "check": "tsc -p tsconfig.json --noEmit"
+  }
+}

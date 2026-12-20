@@ -20,6 +20,9 @@
  */
 
 import type {
+  BatchMessage,
+  BatchMessageHandler,
+  BatchSubscribeOptions,
   IMessageBroker,
   ISubscription,
   MessageHandler,
@@ -27,10 +30,20 @@ import type {
   PublishOptions,
   RequestHandler,
   RequestOptions,
+  ITelemetryService,
   SubscribeOptions,
   TimerHandle,
 } from '@setu-ts/common';
-import { parsePublishOptions } from '@setu-ts/common';
+import {
+  BAGGAGE_HEADER,
+  describeError,
+  parseBatchSubscribeOptions,
+  parseBaggage,
+  parsePublishOptions,
+  parseTraceparentToContext,
+  TRACEPARENT_HEADER,
+  traceHeaders,
+} from '@setu-ts/common';
 
 import type { LoggerSource } from '../background/wait-until.ts';
 import type {
@@ -41,12 +54,15 @@ import type {
 } from '../bindings/facades.ts';
 import { CloudflareUnsupportedError } from '../errors.ts';
 import { runBounded } from '../queues/bounded-map.ts';
+import { chunkBatch } from '@setu-ts/common';
 import type { PublishEnvelope, QueueEnvelope, RequestEnvelope } from './message-envelope.ts';
 import {
   encodePublishEnvelope,
   encodeReplyEnvelope,
   encodeRequestEnvelope,
+  envelopeBaggage,
   envelopeHeaders,
+  envelopeTrace,
   isQueueEnvelope,
   isReplyEnvelope,
   isRequestEnvelope,
@@ -60,8 +76,40 @@ import { SubscriptionTable } from './subscription-table.ts';
 /** How many of one topic's handlers run at a time within a delivered batch. */
 const DISPATCH_CONCURRENCY = 10;
 
+/**
+ * The platform's maximum delivery delay, in seconds: Cloudflare Queues holds
+ * a message for at most 24 hours (`delaySeconds` ≤ 86400).
+ */
+const MAX_DELAY_SECONDS = 86400;
+
+/**
+ * Rounds a `delayMs` request up to whole seconds and refuses anything the
+ * platform cannot hold (M149 D7). A partial second rounds UP — the platform
+ * has no sub-second resolution, so rounding down would deliver early.
+ *
+ * @param delayMs - The validated delay, at least 1 ms (`parsePublishOptions`
+ *   drops 0, so it never arrives here)
+ * @returns The delay in whole seconds
+ * @throws {RangeError} When the rounded delay exceeds the platform ceiling
+ */
+function resolveDelaySeconds(delayMs: number): number {
+  const seconds = Math.ceil(delayMs / 1000);
+  if (seconds > MAX_DELAY_SECONDS) {
+    throw new RangeError(
+      `Cloudflare Queues cannot delay a message more than ${MAX_DELAY_SECONDS} seconds; the requested ${delayMs} ms rounds up to ${seconds}`,
+    );
+  }
+  return seconds;
+}
+
 /** A responder, as `respond` stores it before its payload types are erased. */
 type StoredResponder = RequestHandler<unknown, unknown>;
+
+/** A registered batch subscription (M149 D8). @internal */
+interface BatchSubscription {
+  readonly handler: BatchMessageHandler<unknown>;
+  readonly maxSize: number;
+}
 
 /**
  * The runtime capabilities this broker needs. {@linkcode IRuntimeServices}
@@ -142,6 +190,16 @@ export interface WorkersBrokerOptions {
    * {@linkcode CloudflareUnsupportedError} naming the arm to add.
    */
   readonly replyInbox?: ReplyInboxBinding;
+  /**
+   * Resolves the telemetry service when a trace should cross the queue
+   * (V13-210). A **thunk**, like `logger`. With telemetry, `publish` and
+   * `request` run inside a `producer` span whose `traceparent` rides the
+   * envelope's framework `trace` field, and each subscriber and responder runs
+   * inside a `consumer` span parented from it. Omitted, or answering
+   * `undefined`, nothing is traced and no `trace` field is written.
+   * @since 0.14.0
+   */
+  readonly telemetry?: () => ITelemetryService | undefined;
 }
 
 /**
@@ -178,7 +236,10 @@ export class WorkersBroker implements IMessageBroker {
 
   readonly #subscribers = new SubscriptionTable<MessageHandler<unknown>>();
   readonly #responders = new SubscriptionTable<StoredResponder>();
+  /** Batch subscriptions (M149 D8); a topic listed here is consumed in batch mode. */
+  readonly #batchSubscribers = new SubscriptionTable<BatchSubscription>();
   readonly #correlation: RequestCorrelation;
+  readonly #telemetry: (() => ITelemetryService | undefined) | undefined;
 
   /** The in-flight or settled inbox open, so overlapping requests share one. */
   #inboxInit: Promise<ReplyInbox> | null = null;
@@ -201,6 +262,7 @@ export class WorkersBroker implements IMessageBroker {
     this.#runtime = runtime;
     this.#logger = options.logger;
     this.#replyInbox = options.replyInbox;
+    this.#telemetry = options.telemetry;
     this.#correlation = new RequestCorrelation({
       setTimeout: (fn, ms) => runtime.setTimeout(fn, ms),
       clearTimeout: (handle) => runtime.clearTimeout(handle),
@@ -229,6 +291,7 @@ export class WorkersBroker implements IMessageBroker {
       new Error('The Cloudflare message broker disconnected before a reply was received.'),
     );
     this.#subscribers.clear();
+    this.#batchSubscribers.clear();
     this.#responders.clear();
 
     // Await an in-flight open before tearing down. Reading a resolved handle
@@ -252,21 +315,96 @@ export class WorkersBroker implements IMessageBroker {
    * @typeParam T - The payload type
    * @param topic - Destination topic
    * @param message - The payload, serialized as JSON by the platform
-   * @param options - Ordering and de-duplication options (M106); refused as a
-   *   rejected promise when invalid
+   * @param options - Ordering, de-duplication and delay options (M106, M149
+   *   D7); refused as a rejected promise when invalid
    * @returns Resolves once the platform has accepted the message
+   * @throws {RangeError} As a rejected promise when `delayMs` exceeds the
+   *   platform's 24-hour ceiling once rounded up to whole seconds
    */
   async publish<T>(topic: string, message: T, options?: PublishOptions): Promise<void> {
-    await this.#producer.send(
-      encodePublishEnvelope(topic, this.#runtime.uuid(), message, this.#optionFields(options)),
+    const { delaySeconds, ...fields } = this.#optionFields(options);
+    await this.#produce(`publish ${topic}`, topic, async (propagation) => {
+      const envelope = encodePublishEnvelope(topic, this.#runtime.uuid(), message, {
+        ...fields,
+        ...(propagation?.trace === undefined ? {} : { trace: propagation.trace }),
+        ...(propagation?.baggage === undefined ? {} : { baggage: propagation.baggage }),
+      });
+      if (delaySeconds === undefined) {
+        await this.#producer.send(envelope);
+        return;
+      }
+      // M149 D7: the delay is a SEND option — the platform holds the message
+      // and delivers it no earlier than the scheduled instant. It never rides
+      // the envelope: subscribers must not read it back.
+      await this.#producer.send(envelope, { delaySeconds });
+    });
+  }
+
+  /**
+   * Runs `send` inside a `producer` span when telemetry is registered, handing
+   * it the span's propagation headers — `traceparent` beside the request's
+   * allowlisted `baggage`, from `common`'s `traceHeaders`;
+   * otherwise runs it untraced.
+   */
+  #produce<R>(
+    name: string,
+    topic: string,
+    send: (propagation: { trace?: string; baggage?: string } | undefined) => Promise<R>,
+  ): Promise<R> {
+    const telemetry = this.#telemetry?.();
+    if (telemetry === undefined) return send(undefined);
+    return telemetry.withSpan(
+      name,
+      (span) => {
+        const baggage = this.#activeBaggage();
+        const headers = traceHeaders(span.spanContext(), baggage);
+        return send({
+          ...(headers[TRACEPARENT_HEADER] === undefined
+            ? {}
+            : { trace: headers[TRACEPARENT_HEADER] }),
+          ...(headers[BAGGAGE_HEADER] === undefined ? {} : { baggage: headers[BAGGAGE_HEADER] }),
+        });
+      },
+      { kind: 'producer', attributes: traceAttributes(topic, 'publish') },
     );
+  }
+
+  /** The active telemetry context's allowlisted baggage, when it reports one. */
+  #activeBaggage(): Readonly<Record<string, string>> | undefined {
+    const baggage = this.#telemetry?.()?.activeBaggage?.();
+    return baggage !== undefined && Object.keys(baggage).length > 0 ? baggage : undefined;
+  }
+
+  /**
+   * Runs a subscriber or responder inside a `consumer` span parented from the
+   * envelope's `trace` when telemetry is registered; otherwise runs it as is.
+   * The envelope's `baggage` is decoded and filtered through the
+   * telemetry plugin's allowlist — the one shared gate inbound HTTP uses — so
+   * the consumer span carries only the keys the app allowed. With the baggage
+   * option off, nothing is restored.
+   */
+  #consume<R>(envelope: QueueEnvelope, run: () => Promise<R>): Promise<R> {
+    const telemetry = this.#telemetry?.();
+    if (telemetry === undefined) return run();
+    const parent = parseTraceparentToContext(envelopeTrace(envelope));
+    const baggage =
+      telemetry.filterDeliveredBaggage?.(parseBaggage(envelopeBaggage(envelope))) ?? {};
+    return telemetry.withSpan(`receive ${envelope.topic}`, run, {
+      kind: 'consumer',
+      attributes: {
+        ...traceAttributes(envelope.topic, 'receive'),
+        'messaging.message.id': envelope.id,
+      },
+      parentContext: Object.keys(baggage).length > 0 ? { ...parent, baggage } : parent,
+    });
   }
 
   /**
    * Validates the caller's publish options and reduces them to the envelope
-   * fields a Cloudflare queue can carry (M106 §3.3): the two option ids, and the
+   * fields a Cloudflare queue can carry (M106 §3.3): the two option ids, the
    * caller's headers — which ride the envelope, because a Cloudflare queue has
-   * no transport header channel to carry them.
+   * no transport header channel to carry them — and the send-side delay (M149
+   * D7), which is a `send` option rather than an envelope field.
    *
    * The whole parse is `common`'s `parsePublishOptions`, the one implementation
    * `messaging-plugin` uses too (§11.1): the copy-once read, every rule, the
@@ -278,12 +416,16 @@ export class WorkersBroker implements IMessageBroker {
     orderingKey?: string;
     deduplicationId?: string;
     headers?: Readonly<Record<string, string>>;
+    delaySeconds?: number;
   } {
     const parsed = parsePublishOptions(options);
     return {
       ...(parsed.orderingKey !== undefined ? { orderingKey: parsed.orderingKey } : {}),
       ...(parsed.deduplicationId !== undefined ? { deduplicationId: parsed.deduplicationId } : {}),
       ...(Object.keys(parsed.headers).length > 0 ? { headers: parsed.headers } : {}),
+      ...(parsed.delayMs !== undefined
+        ? { delaySeconds: resolveDelaySeconds(parsed.delayMs) }
+        : {}),
     };
   }
 
@@ -306,6 +448,50 @@ export class WorkersBroker implements IMessageBroker {
   ): Promise<ISubscription> {
     return Promise.resolve(
       this.#register(this.#subscribers, topic, handler as MessageHandler<unknown>, options),
+    );
+  }
+
+  /**
+   * Subscribes to a topic in batches (M149 D8). A Cloudflare queue delivers
+   * one platform batch per dispatch; this broker regroups that batch by
+   * topic and splits each topic's messages into `maxSize` chunks before the
+   * handler runs (R6). Settlement is per chunk: a resolved chunk ACKs every
+   * message of the chunk, and a thrown chunk RETRIES every message of the
+   * chunk, leaving the queue's own `max_retries` and dead-letter
+   * configuration to decide what happens next.
+   *
+   * A topic with batch subscribers is consumed in batch mode: per-message
+   * subscribers on the SAME topic do not receive its messages, because the
+   * batch phase owns the messages' single disposition.
+   *
+   * `maxWaitMs` is advisory here: wrangler's `max_batch_size` (≤ 100) and
+   * `max_batch_timeout` (≤ 60 s) bound how long the platform waits before
+   * delivering a partial batch; the broker cannot shorten that wait and
+   * enforces only `maxSize`, by splitting.
+   *
+   * @typeParam T - The payload type
+   * @param topic - Source topic
+   * @param handler - Invoked per chunk of messages
+   * @param options - `queue` load-balances across members of one group; the
+   *   batch bounds
+   * @returns The active subscription
+   * @throws {RangeError} As a rejected promise when the batch bounds are out
+   *   of range, before anything registers
+   */
+  // Intentionally async: the bounds parse throws synchronously and the
+  // contract requires a rejected promise (M52b); registration is synchronous.
+  // eslint-disable-next-line require-await
+  async subscribeBatch<T>(
+    topic: string,
+    handler: BatchMessageHandler<T>,
+    options?: BatchSubscribeOptions,
+  ): Promise<ISubscription> {
+    const bounds = parseBatchSubscribeOptions(options);
+    return this.#register(
+      this.#batchSubscribers,
+      topic,
+      { handler: handler as BatchMessageHandler<unknown>, maxSize: bounds.maxSize },
+      options,
     );
   }
 
@@ -340,9 +526,19 @@ export class WorkersBroker implements IMessageBroker {
     const reply = this.#correlation.register<TRes>(correlationId, topic, timeoutMs);
 
     try {
-      await this.#producer.send(
-        encodeRequestEnvelope(topic, this.#runtime.uuid(), correlationId, inbox.address, message),
-      );
+      await this.#produce(`publish rr.req.${topic}`, `rr.req.${topic}`, async (propagation) => {
+        await this.#producer.send(
+          encodeRequestEnvelope(
+            topic,
+            this.#runtime.uuid(),
+            correlationId,
+            inbox.address,
+            message,
+            propagation?.trace,
+            propagation?.baggage,
+          ),
+        );
+      });
     } catch (error: unknown) {
       // The caller receives this failure directly, so the pending entry would
       // otherwise hold a timer for a request that never left.
@@ -390,6 +586,10 @@ export class WorkersBroker implements IMessageBroker {
    * - a publish whose topic has **no** subscriber → `ack()`, because publishing
    *   to a topic nobody listens on is ordinary pub/sub, and retrying would burn
    *   the queue's retry budget and dead-letter every fire-and-forget message;
+   * - a publish whose topic has **batch** subscribers → the batch phase: the
+   *   topic's messages regroup, split into `maxSize` chunks, and settle per
+   *   chunk — a resolved chunk acks its messages, a thrown chunk retries its
+   *   messages (M149 D8);
    * - a publish whose handler throws → `retry()`, leaving the queue's own
    *   `max_retries` and dead-letter configuration to decide what happens next;
    * - a request whose topic has no responder, or whose responder throws →
@@ -401,6 +601,11 @@ export class WorkersBroker implements IMessageBroker {
    */
   async dispatch(batch: IQueueMessageBatch): Promise<void> {
     const routable: { readonly message: IQueueMessage; readonly envelope: QueueEnvelope }[] = [];
+    const batched: {
+      readonly topic: string;
+      readonly message: IQueueMessage;
+      readonly envelope: PublishEnvelope;
+    }[] = [];
 
     for (const message of batch.messages) {
       if (!isQueueEnvelope(message.body)) {
@@ -412,14 +617,127 @@ export class WorkersBroker implements IMessageBroker {
         message.retry();
         continue;
       }
-      routable.push({ message, envelope: message.body });
+      const envelope = message.body;
+      // M149 D8: a publish whose topic has batch subscribers goes through the
+      // batch phase, which owns the message's single disposition; a
+      // per-message subscriber on that topic does not receive it. `has` tests
+      // membership without advancing a queue group's round-robin cursor:
+      // `select` runs once per topic chunk at delivery, below.
+      if (!isRequestEnvelope(envelope) && this.#batchSubscribers.has(envelope.topic)) {
+        batched.push({ topic: envelope.topic, message, envelope });
+        continue;
+      }
+      routable.push({ message, envelope });
     }
+
+    await this.#dispatchBatchTopics(batch.queue, batched);
 
     await runBounded(routable, DISPATCH_CONCURRENCY, ({ message, envelope }) =>
       isRequestEnvelope(envelope)
         ? this.#dispatchRequest(batch.queue, message, envelope)
         : this.#dispatchPublish(batch.queue, message, envelope),
     );
+  }
+
+  /**
+   * Delivers one platform batch's publishes of batch-consumed topics
+   * (M149 D8): regroups them by topic (R6), splits each topic's messages
+   * into `maxSize` chunks, and settles per chunk — a resolved chunk ACKs
+   * every message of the chunk, a thrown chunk RETRIES every message of the
+   * chunk (the queue's own `max_retries` and dead-letter configuration
+   * decide what happens next). A message is retried when ANY subscription's
+   * chunk containing it failed, which keeps the disposition consistent when
+   * several batch subscriptions share one topic.
+   *
+   * @param queue - The queue the batch arrived from, for logs
+   * @param batched - The batch's publish entries whose topic has batch subscribers
+   */
+  async #dispatchBatchTopics(
+    queue: string,
+    batched: readonly {
+      readonly topic: string;
+      readonly message: IQueueMessage;
+      readonly envelope: PublishEnvelope;
+    }[],
+  ): Promise<void> {
+    if (batched.length === 0) return;
+    const byTopic = new Map<
+      string,
+      {
+        readonly topic: string;
+        readonly message: IQueueMessage;
+        readonly envelope: PublishEnvelope;
+      }[]
+    >();
+    for (const entry of batched) {
+      const group = byTopic.get(entry.topic);
+      if (group === undefined) byTopic.set(entry.topic, [entry]);
+      else group.push(entry);
+    }
+    for (const [topic, entries] of byTopic) {
+      const selected = this.#batchSubscribers.select(topic);
+      if (selected.length === 0) {
+        // Unsubscribed between selection and dispatch: publishing to a topic
+        // nobody listens on is ordinary pub/sub, not a failure.
+        this.#logger?.()?.debug('cloudflare-messaging: no batch subscriber for topic, acked', {
+          queue,
+          topic,
+          subscribed: this.#batchSubscribers.topics(),
+        });
+        for (const { message } of entries) message.ack();
+        continue;
+      }
+      const items: BatchMessage<unknown>[] = entries.map(({ envelope }) => ({
+        message: envelope.payload,
+        metadata: this.#metadataFor(envelope),
+      }));
+      // Per message: retried when any chunk containing it failed, else acked.
+      const retried = new Set<IQueueMessage>();
+      for (const registration of selected) {
+        const { handler, maxSize } = registration.handler;
+        const chunks = chunkBatch(items, maxSize);
+        for (const [index, chunk] of chunks.entries()) {
+          const chunkStart = index * maxSize;
+          // A chunk is never empty (`chunkBatch` guarantees it) and
+          // `entries` and `items` are the same length, so the slice has one
+          // entry per chunk message and `chunkEntries[0]` cannot be absent.
+          const chunkEntries = entries.slice(chunkStart, chunkStart + chunk.length);
+          const first = chunkEntries[0]!;
+          try {
+            // One consumer span per chunk, parented from the FIRST message's
+            // trace, since a chunk has no single trace of its own. The async
+            // wrapper normalizes the handler's `void | Promise<void>` return.
+            await this.#consume(first.envelope, async () => {
+              await handler(chunk as readonly BatchMessage<unknown>[]);
+            });
+          } catch (error: unknown) {
+            // Fix L8: the log build and the logger call are guarded — a
+            // null-prototype thrown value makes `String(error)` throw, and a
+            // throwing logger would abort the loop BEFORE any message in the
+            // batch is settled, redelivering even the chunks that succeeded.
+            // The retried set is recorded FIRST, so the messages retry even
+            // if the logging throws.
+            for (const { message } of chunkEntries) retried.add(message);
+            try {
+              this.#logger?.()?.error('cloudflare-messaging: batch handler failed, chunk retried', {
+                queue,
+                topic,
+                attempts: first.message.attempts,
+                error: describeError(error),
+              });
+            } catch {
+              // Only the log line is lost; the messages retry either way.
+            }
+          }
+        }
+      }
+      // Settlement is per chunk: every message acked, except those a failed
+      // chunk covers, which retry.
+      for (const { message } of entries) {
+        if (retried.has(message)) message.retry();
+        else message.ack();
+      }
+    }
   }
 
   /**
@@ -461,7 +779,9 @@ export class WorkersBroker implements IMessageBroker {
     const metadata = this.#metadataFor(envelope);
     try {
       for (const subscription of selected) {
-        await subscription.handler(envelope.payload, metadata);
+        await this.#consume(envelope, async () => {
+          await subscription.handler(envelope.payload, metadata);
+        });
       }
     } catch (error: unknown) {
       this.#logger?.()?.error('cloudflare-messaging: subscriber failed, message retried', {
@@ -509,7 +829,10 @@ export class WorkersBroker implements IMessageBroker {
 
     const metadata = this.#metadataFor(envelope);
     try {
-      const result = await responder.handler(envelope.payload, metadata);
+      const result = await this.#consume(
+        envelope,
+        async () => await responder.handler(envelope.payload, metadata),
+      );
       await this.#sendReply(envelope, { ok: true, payload: result });
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -640,4 +963,16 @@ export class WorkersBroker implements IMessageBroker {
 
     return this.#inboxInit;
   }
+}
+
+/** The messaging span attributes, as `messaging-plugin`'s `TracedBroker` writes them. */
+function traceAttributes(
+  topic: string,
+  operation: 'publish' | 'receive',
+): Readonly<Record<string, string>> {
+  return {
+    'messaging.system': 'cloudflare_queues',
+    'messaging.destination.name': topic,
+    'messaging.operation': operation,
+  };
 }

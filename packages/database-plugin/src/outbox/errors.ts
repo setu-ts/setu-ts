@@ -58,7 +58,8 @@ export class OutboxStoreUnavailableError extends Error {
    *   and no GSI `{ partitionKey: 'status', sortKey: 'position' }` is
    *   configured for the outbox entity.
    * - `'mongodb-replica-set'` — the server refused a transaction (code `20`,
-   *   `IllegalOperation`): MongoDB transactions need a replica set.
+   *   `IllegalOperation`; directly on 6.x, or under `originalError` when the
+   *   7.x driver rewraps it): MongoDB transactions need a replica set.
    * - `'entity-unavailable'` — anything else: the outbox entity is missing or
    *   unreadable.
    * - `'conditional-writes-unsupported'` — the source cannot take and guard

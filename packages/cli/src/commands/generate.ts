@@ -4,14 +4,36 @@
  * @module
  */
 
+import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import { reportAgentsHint } from '../utils/agents-hint.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import { moduleRouteBase } from '../schematics/module-route-base.ts';
+import { API_REQUIRES_PAGE } from '../schematics/module-full-stack.ts';
 import type { IFileSystem } from '@setu-ts/common';
-import { diagnoseProject, type ProjectDiagnosis } from '../diagnostics/diagnose.ts';
-import { refuseDuplicateNames, renderGenerateFindings } from '../diagnostics/render.ts';
+import {
+  diagnoseProject,
+  barrelPlanInput,
+  type ProjectDiagnosis,
+} from '../diagnostics/diagnose.ts';
+import {
+  AGGREGATE_MODULE_BARREL,
+  moduleActivationImports,
+  planBarrel,
+  type BarrelPlan,
+} from '../diagnostics/barrel-hold.ts';
+import { MODULE_INDEX_MARKER } from '../seams/modules.ts';
+import { createConfigParseBudget } from '../diagnostics/config-ast.ts';
+import { compareManagedFiles } from '../diagnostics/managed-files.ts';
+import {
+  refuseDuplicateNames,
+  refuseHeldModule,
+  renderEditWarnings,
+  renderGenerateFindings,
+  renderHeldBarrel,
+} from '../diagnostics/render.ts';
 import type { ParsedArgs } from '../args.ts';
 import { stringFlag } from '../args.ts';
+import { refuseSymlinkedMember, type AncestorManifestWarning } from '../utils/symlinked-member.ts';
 import {
   APP_VERB,
   EXIT_ERROR,
@@ -32,9 +54,11 @@ import {
   deriveNames,
   escapeName,
   IDENTIFIER_NAME_RULE,
+  asciiNameHint,
   isIdentifierSafe,
   overlongComponent,
 } from '../utils/names.ts';
+import { parseFields, type Field } from '../utils/fields.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
 import { detectTargetRuntime, RuntimeMarkerUnreadableError } from '../utils/runtime-detector.ts';
 import { readJsonManifest } from '../utils/manifest-reader.ts';
@@ -72,9 +96,16 @@ import {
 import { serviceSeamToken } from '../seams/services.ts';
 import type { AdoptedArtifact } from '../utils/artifact-scanner.ts';
 import { findNameConflict } from '../utils/name-conflicts.ts';
-import { repositoryFileUrl } from '../utils/repository-links.ts';
-import { readMigrationNames } from '../utils/migration-scanner.ts';
-import { interruptionMessage } from '../utils/interruption.ts';
+import { siteUrl } from '../utils/repository-links.ts';
+import { detectPackageManager, installCommand } from '../utils/package-manager.ts';
+import { MIGRATIONS_DIR, readMigrationNames } from '../utils/migration-scanner.ts';
+import { shadowsModuleShapes } from '../schematics/schema.ts';
+import { suggestName } from '../flags.ts';
+import {
+  awaitInterruptibly,
+  interruptionMessage,
+  InterruptedError,
+} from '../utils/interruption.ts';
 
 import { createCommandRunner, type CommandRunner } from '../utils/run-command.ts';
 import { kernelShadows, readPagePaths } from '../utils/react-router-routes.ts';
@@ -84,7 +115,9 @@ import { cliInvocation } from '../templates/project-files.ts';
 /**
  * Everything `runGenerateCommand` reaches the outside world through.
  */
-export interface GenerateDependencies {
+export interface GenerateDependencies extends IProjectLockDependencies {
+  /** Reports skipped ancestor manifests through the current command. */
+  readonly warnAboutAncestorManifest: AncestorManifestWarning;
   /** Creates a fresh secret for a new workspace member. */
   readonly secret?: () => string;
   /** The filesystem to detect plugins on and write generated files through. */
@@ -93,6 +126,12 @@ export interface GenerateDependencies {
   readonly runCommand?: CommandRunner;
   /** The project directory to operate on (absolute). */
   readonly cwd: string;
+  /**
+   * The shell's logical working directory, when it is absolute and resolves to
+   * the same place as the physical `cwd`. Used ONLY to refuse a write through a
+   * symlinked workspace member; it never authorizes one.
+   */
+  readonly logicalCwd?: string;
   /** Wall-clock milliseconds, for timestamped output. */
   readonly now: () => number;
   /** Writes a line of normal output. */
@@ -122,6 +161,10 @@ export function availableSchematics(
   });
 }
 
+/** The sentence after `g middleware` writes: its middleware runs on every request. */
+const MIDDLEWARE_SEAM_NOTE =
+  'The middleware barrel (src/middleware/index.ts) adds this middleware to every request once setu.config.ts walks GENERATED_MIDDLEWARE.';
+
 function printSchematics(installed: ReadonlySet<string>, log: (message: string) => void): void {
   log(`Usage: ${PROGRAM_NAME} generate <schematic> <name> [options]`);
   log('');
@@ -142,6 +185,8 @@ function printSchematics(installed: ReadonlySet<string>, log: (message: string) 
   log(`  ${APP_VERB} <name>  (adds a service to a workspace)`);
   log(`  ${LIBRARY_VERB} <name>  (adds shared code to a workspace)`);
   log('');
+  log('middleware runs on every request; policy is for one route or page (pagePolicies).');
+  log('');
   log('Options:');
   log('  --dry-run          Print what would be created, write nothing');
   log('  --yes, -y          Accepted for scripts; generate never prompts');
@@ -155,8 +200,13 @@ function printSchematics(installed: ReadonlySet<string>, log: (message: string) 
   log('                      required for the first four once the project has modules');
   log('  --adopt-controllers The first module only: move src/controllers/ and src/services/');
   log('                      into it, rewriting imports and keeping their URLs');
-  log('  --page             g module in a full-stack project: also write its page route,');
-  log('                      reading the module service with getService');
+  log(
+    '  --page             g module in a full-stack project: page with loader and action; add --api',
+  );
+  log('  --api              With --page, also write /api routes for callers outside the app');
+  log(
+    '  --fields <list>    g module, g job, g event-handler: name:type[,name:type…] (string|number|boolean, ? optional)',
+  );
 }
 
 /**
@@ -168,14 +218,62 @@ function printSchematics(installed: ReadonlySet<string>, log: (message: string) 
  *
  * @param args - Arguments after the `generate` verb, already parsed
  * @param deps - Filesystem, clock, and output sinks
- * @returns `0` on success — including the bare `generate` listing, which is
- *   informational rather than an error — `1` on a runtime error, `2` on a usage
- *   error
+ * @returns `0` on success or explicit help, `1` on a runtime error,
+ *   or `2` on a usage error, including a missing schematic
+ * @since 0.14.0
  */
 export async function runGenerateCommand(
   args: ParsedArgs,
   deps: GenerateDependencies,
 ): Promise<number> {
+  const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
+  const kind = args.positionals[0];
+  const known =
+    kind === APP_VERB ||
+    kind === LIBRARY_VERB ||
+    kind === CUSTOM_SCHEMATIC ||
+    getSchematic(kind ?? '') !== undefined;
+  const complete = args.positionals.length >= (kind === CUSTOM_SCHEMATIC ? 3 : 2);
+  // A schematic's invalid `--runtime` is a usage error, reported unlocked so a held
+  // lock cannot turn it into a contention refusal; `app` and `library` own theirs.
+  const runtimeValue = args.flags['runtime'];
+  const usableRuntime =
+    kind === APP_VERB ||
+    kind === LIBRARY_VERB ||
+    runtimeValue === undefined ||
+    (typeof runtimeValue === 'string' && isTargetRuntime(runtimeValue));
+  // A member reached through a link refuses before the write lock is taken: the lock
+  // itself is a directory written at the link's target (security audit F2).
+  if (args.flags.help !== true && args.flags.h !== true) {
+    const refusal = await refuseSymlinkedMember(
+      deps.fs,
+      deps.logicalCwd,
+      stringFlag(args.flags, 'dir'),
+      deps.cwd,
+      'setu generate',
+      deps.warnAboutAncestorManifest,
+    );
+    if (refusal !== undefined) {
+      deps.error(refusal);
+      return EXIT_ERROR;
+    }
+  }
+  return await runWithProjectLock(
+    deps,
+    dir,
+    args.flags['dry-run'] !== true &&
+      args.flags.help !== true &&
+      args.flags.h !== true &&
+      known &&
+      complete &&
+      usableRuntime,
+    'generate',
+    () => generateUnlocked(args, deps),
+  );
+}
+
+/** Generates with exactly one acquisition owned by its caller. */
+async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): Promise<number> {
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
 
   // Dispatched FIRST, before `--help` and before the plugin scan: `app` adds a
@@ -186,6 +284,7 @@ export async function runGenerateCommand(
     return await runAppCommand(args, {
       ...(deps.secret === undefined ? {} : { secret: deps.secret }),
       fs: deps.fs,
+      cwd: deps.cwd,
       dir,
       log: deps.log,
       error: deps.error,
@@ -250,6 +349,11 @@ export async function runGenerateCommand(
   const schematicName = args.positionals[0];
   const adoptControllers = args.flags['adopt-controllers'] === true;
   const page = args.flags['page'] === true;
+  const api = args.flags['api'] === true;
+  if (api && !page) {
+    deps.error(API_REQUIRES_PAGE);
+    return EXIT_USAGE;
+  }
   if (page && schematicName !== 'module') {
     deps.error('--page applies only to `g module` in a full-stack project, which adds its page.');
     return EXIT_USAGE;
@@ -260,14 +364,36 @@ export async function runGenerateCommand(
     );
     return EXIT_USAGE;
   }
+  // `--fields` becomes generated source, so it is parsed and refused here —
+  // before any file is planned, dry run included — and only on the schematics
+  // that render it. The first bad entry is the one message a run reports.
+  const fieldsFlag = args.flags['fields'];
+  let fields: readonly Field[] | undefined;
+  if (fieldsFlag !== undefined) {
+    if (
+      schematicName !== 'module' &&
+      schematicName !== 'job' &&
+      schematicName !== 'event-handler'
+    ) {
+      deps.error('--fields applies only to `g module`, `g job` and `g event-handler`.');
+      return EXIT_USAGE;
+    }
+    if (typeof fieldsFlag !== 'string') {
+      deps.error('Option --fields requires a value: name:type[,name:type…].');
+      return EXIT_USAGE;
+    }
+    const parsed = parseFields(fieldsFlag);
+    if ('message' in parsed) {
+      deps.error(parsed.message);
+      return EXIT_USAGE;
+    }
+    fields = parsed.fields;
+  }
   if (schematicName === undefined) {
-    // Informational, exactly like the `--help` branch above: the listing is
-    // ordinary output (identical text, same log sink), so an error exit
-    // contradicted the guidance it carried. Everything that genuinely fails —
-    // an invalid `--runtime` (refused above), a missing name, an unknown
-    // schematic, over-arity — still exits 2.
-    printSchematics(await detectPlugins(deps.fs, dir), deps.log);
-    return EXIT_OK;
+    // A missing schematic is a usage error. Explicit help prints the same
+    // listing on stdout and succeeds.
+    printSchematics(await detectPlugins(deps.fs, dir), deps.error);
+    return EXIT_USAGE;
   }
 
   let schematic: Schematic | undefined;
@@ -293,8 +419,17 @@ export async function runGenerateCommand(
   } else {
     const metadata = getSchematic(schematicName);
     if (metadata === undefined) {
-      deps.error(`Unknown schematic: ${escapeName(schematicName)}`);
-      printSchematics(await detectPlugins(deps.fs, dir), deps.log);
+      const suggestion = suggestName(
+        schematicName,
+        listSchematics().map(({ name }) => name),
+      );
+      deps.error(
+        `Unknown schematic: ${escapeName(schematicName)}.` +
+          (suggestion === undefined ? '' : ` Did you mean \`${suggestion}\`?`),
+      );
+      // The listing follows the bare form's stderr path: a usage error prints
+      // its guidance where the exit code sends it.
+      printSchematics(await detectPlugins(deps.fs, dir), deps.error);
       return EXIT_USAGE;
     }
 
@@ -314,7 +449,9 @@ export async function runGenerateCommand(
     // cannot begin an identifier would emit source that does not parse.
     // Quoting the name back as typed, so through `escapeName`: a control
     // character here would forge a standalone line in the rendered message.
-    deps.error(`Invalid name "${escapeName(name)}": ${IDENTIFIER_NAME_RULE}`);
+    deps.error(
+      `Invalid name "${escapeName(name)}": ${IDENTIFIER_NAME_RULE}${asciiNameHint(name, isIdentifierSafe)}`,
+    );
     return EXIT_USAGE;
   }
 
@@ -356,6 +493,16 @@ export async function runGenerateCommand(
     deps.error(cause.message);
     return EXIT_ERROR;
   }
+  // D1 tables are managed by wrangler, and the generated runner boots the
+  // application in a standalone process that has no Workers bindings. Refused
+  // before the schematic runs, so nothing is written and the wrangler commands
+  // are the whole answer.
+  if (schematicName === 'migration' && runtime === 'cloudflare-workers') {
+    deps.error(
+      `${PROGRAM_NAME} g migration is not available on a cloudflare-workers project: D1 tables are managed by wrangler. Run wrangler d1 migrations create <database> <name>, then wrangler d1 migrations apply <database>.`,
+    );
+    return EXIT_ERROR;
+  }
   const module = typeof moduleFlag === 'string' ? deriveNames(moduleFlag).kebab : undefined;
   if (
     module !== undefined &&
@@ -391,8 +538,19 @@ export async function runGenerateCommand(
   // module can mask the more fundamental wrong-directory refusal.
   if (customName !== undefined) {
     try {
-      schematic = await loadCustomSchematic(dir, customName, deps.load);
+      // The schematic is user code: its import is raced against the interrupt
+      // so a hanging top-level await ends the run instead of pinning it.
+      schematic = await awaitInterruptibly(
+        () => loadCustomSchematic(dir, customName, deps.load),
+        deps.interrupt,
+      );
     } catch (cause) {
+      if (cause instanceof InterruptedError) {
+        // Nothing has been written yet at this point, so the rollback line
+        // ("files were removed") would claim writes that never happened.
+        deps.error('Interrupted; nothing was written.');
+        return EXIT_INTERRUPTED;
+      }
       deps.error(escapeName(cause instanceof Error ? cause.message : String(cause)));
       return EXIT_ERROR;
     }
@@ -455,7 +613,26 @@ export async function runGenerateCommand(
       );
       return EXIT_ERROR;
     }
+    // A module whose recognition evidence is refused stays listed with its
+    // activation unknown, so nothing is written into it and the refusal names
+    // the refused paths in the words the check finding prints.
+    if (refuseHeldModule(diagnosis, module, deps.error)) return EXIT_ERROR;
   }
+  // The aggregate barrel a `g module` run plans is decided by the one shared
+  // hold rule (see planBarrel): the schematic renders it from the planner's
+  // entries — every module `setu sync` would keep, plus this one — so it can
+  // neither drop a listed module nor import an activation this run does not
+  // write. A hold filters the barrel out below and prints why; the new
+  // module's own files are still written. The first module's flat-to-modular
+  // switch plans through here too: its barrel is the schematic's, passed
+  // through the switch unchanged.
+  const aggregatePlan: BarrelPlan | undefined =
+    schematicName === 'module'
+      ? await planBarrel(deps.fs, dir, barrelPlanInput(diagnosis), AGGREGATE_MODULE_BARREL, {
+          planned: new Set(moduleActivationImports(mode, names.kebab)),
+          addModules: [names.kebab],
+        })
+      : undefined;
   const migrations = await readMigrationNames(deps.fs, dir);
   renderGenerateFindings(diagnosis, deps.error);
 
@@ -541,12 +718,17 @@ export async function runGenerateCommand(
       }
     }
     const pages = await readPagePaths(dir, deps.runCommand ?? createCommandRunner(), deps.fs);
+    // A page-only module writes no kernel route, so it has nothing to shadow.
+    const writesController = schematicName !== 'module' || !page || api;
     if (!pages.ok) {
-      deps.error(
-        `Notice: cannot check React Router pages (${escapeName(pages.reason)}); check ${base} and ${base}/:id against app/routes.ts and app/routes/ by hand.`,
-      );
+      if (writesController)
+        deps.error(
+          `Notice: cannot check React Router pages (${escapeName(pages.reason)}); check ${base} and ${base}/:id against app/routes.ts and app/routes/ by hand.`,
+        );
     } else {
-      const shadowed = pages.paths.find((path) => kernelShadows(base, path));
+      const shadowed = writesController
+        ? pages.paths.find((path) => kernelShadows(base, path))
+        : undefined;
       if (shadowed !== undefined) {
         deps.error(
           `Cannot generate ${schematicName} "${names.kebab}": its kernel routes ${base} and ${base}/:id would take precedence over the React Router page ${escapeName(shadowed)} (${escapeName(pages.files.get(shadowed)!)}).`,
@@ -575,16 +757,47 @@ export async function runGenerateCommand(
     }
   }
 
+  // Two migrations with one name differ only by timestamp, and the runner keys
+  // them by the whole filename: the second would silently re-run a name the
+  // first already applied. Refused before any file is planned, dry run included.
+  if (schematicName === 'migration') {
+    const duplicate = migrations.find(
+      (existing) => existing.slice(existing.indexOf('-') + 1) === names.kebab,
+    );
+    if (duplicate !== undefined) {
+      deps.error(
+        `Another migration is already named ${escapeName(names.kebab)}: ${MIGRATIONS_DIR}/${escapeName(duplicate)}.ts. Choose another name.`,
+      );
+      return EXIT_ERROR;
+    }
+  }
+  // The module's own shapes already live in `<m>.schemas.ts`; a schema of the
+  // same name (or its singular/plural pair) would write a second file for one
+  // concept beside it.
+  if (
+    schematicName === 'schema' &&
+    module !== undefined &&
+    shadowsModuleShapes(names.kebab, module)
+  ) {
+    deps.error(
+      `${escapeName(module)}'s shapes live in src/modules/${escapeName(module)}/${escapeName(module)}.schemas.ts; add ${escapeName(names.pascal)} there, or choose a name that is not ${escapeName(module)} or its singular or plural.`,
+    );
+    return EXIT_ERROR;
+  }
+
   const options: SchematicOptions = {
     runtime,
     plugins: installed,
     now: deps.now,
-    modules,
-    legacyModules,
+    modules: aggregatePlan?.kind === 'rewrite-aggregate' ? aggregatePlan.modules : modules,
+    legacyModules:
+      aggregatePlan?.kind === 'rewrite-aggregate' ? aggregatePlan.legacyModules : legacyModules,
     migrations,
     artifacts: scan.artifacts,
     ...(module === undefined ? {} : { targetModule: module, moduleArtifacts: scan.artifacts }),
     ...(page ? { page: true } : {}),
+    ...(api ? { api: true } : {}),
+    ...(fields === undefined ? {} : { fields }),
   };
 
   let generated: readonly GeneratedFile[];
@@ -609,7 +822,7 @@ export async function runGenerateCommand(
       : undefined;
   if (module !== undefined && declaration !== undefined) {
     const path = `src/modules/${module}/${module}.module.ts`;
-    const read = await readBarrel(deps.fs, joinPath(dir, path));
+    const read = await readBarrel(deps.fs, dir, joinPath(dir, path));
     const edit =
       read.kind === 'source'
         ? withModuleDeclarationEntry(
@@ -623,6 +836,45 @@ export async function runGenerateCommand(
       generated = [...generated, { path, contents: edit.source, managed: true }];
     else if (edit.kind === 'unreadable')
       declarationAdvice = `Add ${declaration.symbol} to @Module({ ${declaration.property} }) in ${path}; the CLI edits only a plain array literal there.`;
+  }
+
+  // A module's own index is rewritten through the same shared hold rule: while
+  // a path under the module cannot be read, the rewrite could drop a registrar
+  // `setu sync` keeps, so the index is left byte-for-byte unchanged and the
+  // hold prints. The new controller file itself is still written. Decided
+  // "unchanged" against the file on disk the way `setu sync` compares managed
+  // files — by parsed statements, not bytes: a class-based controller or sse
+  // joins the module's `@Module` declaration, so its re-rendered index —
+  // which lists only function controllers — can be the file on disk modulo
+  // formatting, and formatting is not an edit (Prettier wraps the registrar
+  // signature of a long module name on disk). Then the rewrite changes
+  // nothing structural and can drop nothing a hold would name, and the new
+  // artifact IS active, so neither a hold nor the "not active yet" line is
+  // warranted — and the index leaves the write set entirely, since the only
+  // bytes a write would change are the ones the structural comparison
+  // ignores: a developer comment, whose silent loss is exactly what a hold
+  // prevents. The file on disk keeps its bytes, as a hold keeps them.
+  const moduleIndexPath = module === undefined ? undefined : `src/modules/${module}/index.ts`;
+  const renderedIndex = generated.find((file) => file.path === moduleIndexPath);
+  if (moduleIndexPath !== undefined && renderedIndex !== undefined) {
+    const read = await readBarrel(deps.fs, dir, joinPath(dir, moduleIndexPath));
+    const same =
+      read.kind === 'source' &&
+      (await compareManagedFiles(read.source, renderedIndex.contents, createConfigParseBudget()))
+        .kind === 'same';
+    if (read.kind !== 'source' || !same) {
+      const plan = await planBarrel(deps.fs, dir, barrelPlanInput(diagnosis), moduleIndexPath);
+      if (plan.kind === 'hold') {
+        generated = generated.filter((file) => file.path !== moduleIndexPath);
+        renderHeldBarrel(
+          moduleIndexPath,
+          plan.reasons,
+          { kind: schematicName, name: names.kebab },
+          deps.error,
+        );
+      }
+    }
+    if (same) generated = generated.filter((file) => file.path !== moduleIndexPath);
   }
 
   // The first module switches the project from flat to modular (§4.7): it takes
@@ -665,6 +917,20 @@ export async function runGenerateCommand(
       '--adopt-controllers applies only to the first module, which switches a flat project to modules.',
     );
     return EXIT_USAGE;
+  }
+
+  // The aggregate barrel this run planned is the planner's: a hold filters it
+  // out — the new module's own files are still written — and one line names
+  // the barrel, each blocking path and its reason, that the new module is not
+  // active yet, and the next step. Also printed by `--dry-run`.
+  if (aggregatePlan?.kind === 'hold') {
+    generated = generated.filter((file) => file.path !== AGGREGATE_MODULE_BARREL);
+    renderHeldBarrel(
+      AGGREGATE_MODULE_BARREL,
+      aggregatePlan.reasons,
+      { kind: schematicName, name: names.kebab },
+      deps.error,
+    );
   }
 
   // Root every path at the target directory before touching the filesystem, so
@@ -719,6 +985,18 @@ export async function runGenerateCommand(
     if (existing.length > 0) {
       deps.error('Refusing to overwrite existing files:');
       for (const path of existing) deps.error(`  ${escapeName(path)}`);
+      // A file setu regenerates, found without its marker: the project's own file.
+      const owned = files.filter(
+        (file) => file.ownedMarker !== undefined && existing.includes(file.path),
+      );
+      if (owned.some((file) => file.ownedMarker === MODULE_INDEX_MARKER))
+        deps.error(
+          "  A module index there is the project's own: it does not start with setu's CLI-owned marker line. Restore the marker line and run the command again, or write the file by hand and register it in that index yourself.",
+        );
+      if (owned.some((file) => file.ownedMarker !== MODULE_INDEX_MARKER))
+        deps.error(
+          '  A test support file there is the project\'s own: not a plain text file starting with setu\'s "Regenerated by setu" line. Rename or remove it to let setu write its helper.',
+        );
       return EXIT_ERROR;
     }
   }
@@ -733,6 +1011,12 @@ export async function runGenerateCommand(
       )),
       ...files.filter((file) => verbatim.has(file.path)),
     ];
+    renderEditWarnings(
+      diagnosis.rewriteLosses,
+      dir,
+      formatted.map((file) => file.path),
+      deps.error,
+    );
     if (dryRun) {
       // A move onto an existing file is refused by the real run, so the dry run says so.
       const blocked = new Set(
@@ -749,7 +1033,7 @@ export async function runGenerateCommand(
           deps.log(`would move ${escapeName(move.from)} -> ${escapeName(move.to)}`);
       for (const path of moduleSwitch?.removes ?? []) deps.log(`would remove ${escapeName(path)}`);
       for (const path of blocked) deps.error(`WOULD REFUSE: ${escapeName(path)} already exists`);
-      const planned = await reportDryRunPlan(deps, formatted);
+      const planned = await reportDryRunPlan(deps, formatted, dir);
       const code = blocked.size > 0 ? EXIT_ERROR : planned;
       reportAdoptions(adoptions, 'Would adopt', deps.error);
       renderGenerateFindings(
@@ -782,8 +1066,20 @@ export async function runGenerateCommand(
         `Bind ${file.path}: ${mode === 'class-based' ? `@ValidateBody(${names.pascal})` : `const body = validateBody(${names.pascal}); use body as route middleware and read body.value(ctx)`}.`,
       );
     }
-    if (schematicName === 'job' && !installed.has('queue-plugin'))
-      deps.log(`Install the queue: ${cliInvocation(runtime)} add queue`);
+    if (schematicName === 'middleware')
+      deps.log(
+        `${MIDDLEWARE_SEAM_NOTE} For one route or page (pagePolicies), run ${cliInvocation(runtime)} generate policy <name>.`,
+      );
+    if (schematicName === 'job' && !installed.has('queue-plugin')) {
+      // The same runtime restriction `add queue` would refuse with: a hint that
+      // names a command the project's runtime cannot run is a dead end.
+      const restriction = RUNTIME_RESTRICTIONS.get('queue-plugin');
+      deps.log(
+        restriction !== undefined && !restriction.runtimes.includes(runtime)
+          ? `@setu-ts/queue-plugin is not available on a ${runtime} project: ${restriction.reason}.`
+          : `Install the queue: ${cliInvocation(runtime)} add queue`,
+      );
+    }
     if (schematicName === 'module' && args.flags['page'] === true)
       deps.log(
         `Add { to: '/${names.kebab}', label: '${names.pascal}' } to APP_NAV in app/lib/nav-utils.ts to link the page.`,
@@ -791,7 +1087,7 @@ export async function runGenerateCommand(
     await reportAgentsHint(deps, dir, runtime);
     if (schematicName === 'migration' && customName === undefined) {
       deps.log(
-        `Add readiness: { migrations: MIGRATION_NAMES } from ./src/migrations/index.ts to DatabasePlugin(...) and create the setu_migrations table: ${repositoryFileUrl('packages/database-plugin/README.md#migrations-and-readiness')}`,
+        `Add readiness: { migrations: MIGRATION_NAMES } from ./src/migrations/index.ts to DatabasePlugin(...) and create the setu_migrations table: ${siteUrl('docs/database-errors-health/#migrations-and-readiness')}`,
       );
     }
     if (installed.has('validation-plugin') && ['module', 'schema'].includes(schematicName)) {
@@ -805,10 +1101,10 @@ export async function runGenerateCommand(
             hasZod = true;
         }
       }
-      if (!hasZod)
-        deps.log(
-          `Install Zod: ${runtime === 'deno' ? 'deno add npm:zod@^4.6.6' : runtime === 'bun' ? 'bun add zod@^4.6.6' : 'npm install zod@^4.6.6'}`,
-        );
+      if (!hasZod) {
+        const manager = await detectPackageManager(deps.fs, dir);
+        deps.log(`Install Zod: ${installCommand(runtime, manager, ['zod@^4.6.6'])}`);
+      }
     }
     // After the write, so a refused or failed run never reports a claim it did not
     // make. Reported once — the next scan finds the file in the barrel — because the

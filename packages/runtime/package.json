@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/runtime",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Runtime services and HTTP adapters for Node.js, Deno, Bun, and Cloudflare Workers",
   "repository": {
     "type": "git",
@@ -42,10 +42,11 @@
   },
   "dependencies": {
     "@hono/node-server": "^2.0.0",
-    "@setu-ts/common": "workspace:^"
+    "@setu-ts/common": "workspace:^",
+    "ipaddr.js": "^2.5.0"
   },
   "peerDependencies": {
-    "ws": "^8.18.0"
+    "ws": "^8.23.0"
   },
   "peerDependenciesMeta": {
     "ws": {
@@ -60,8 +61,9 @@
     "@types/deno": "2.7.0",
     "@types/node": "^24",
     "@types/ws": "^8.18.2",
+    "esbuild": "~0.28.0",
     "typescript": "6.0.3",
     "vitest": "5.0.3",
-    "ws": "^8.18.0"
+    "ws": "^8.23.0"
   }
 }

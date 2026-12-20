@@ -5,10 +5,10 @@ import { fileURLToPath } from 'node:url';
 import { workspaceMembers } from '../../../../scripts/lib/workspace.ts';
 import { createFakeFs } from '../fixtures/fake-fs.ts';
 import { DEVTOOL_SOURCES } from '../fixtures/devtool-source-shapes.ts';
+import { FRAMEWORK_PACKAGES } from '../../src/framework-packages.ts';
 import {
   callsIdentifier,
   factoryScope,
-  FRAMEWORK_PACKAGES,
   frameworkImportsRetargeted,
   importMapRetargets,
   maskComments,
@@ -196,6 +196,112 @@ describe('development source policies', () => {
       expect(result.source).toBe(source);
       expect(result.manual).toEqual(['QueuePlugin({ ...options, ...sources.queue })']);
     }
+  });
+
+  // A Deno project is never formatted by the CLI, so the splice renders the
+  // rewritten call the way `deno fmt` keeps it — one property per line once
+  // the one-line form overflows the width the project formats at (this exact
+  // shape checked against the real `deno fmt`). A re-run recognizes the
+  // laid-out call and leaves it alone.
+  it('lays the sources spread of a long call out one property per line', () => {
+    const source =
+      "import { CachePlugin } from '@setu-ts/cache-plugin';\n" +
+      signature +
+      "\n return createApplication({ plugins: [\n  CachePlugin({ store: 'redis', url: process.env.REDIS_URL || 'redis://127.0.0.1:6379' }),\n] });\n}";
+    const wired = withDevtoolSourceWiring(source, new Set(['cache-plugin']));
+    expect(wired.manual).toEqual([]);
+    expect(wired.source).toContain(
+      '  CachePlugin({\n' +
+        "    ...{ store: 'redis', url: process.env.REDIS_URL || 'redis://127.0.0.1:6379' },\n" +
+        '    ...sources.cache,\n' +
+        '  }),',
+    );
+    expect(withDevtoolSourceWiring(wired.source, new Set(['cache-plugin'])).source).toBe(
+      wired.source,
+    );
+  });
+
+  // The renderer's lexer was built for CLI-generated text: it keeps `// comment`
+  // as plain text, so re-laying a call the DEVELOPER wrote across lines would
+  // join the comment onto the call's own tail and swallow the closing brackets
+  // with it — the edited configuration then fails the scope scan and the wiring
+  // throws. A multi-line or commented call is therefore spliced raw, keeping
+  // every character the developer wrote. The same wiring runs under
+  // `devtool enable` on Deno and Node projects alike — the crash reproduced
+  // identically on both — and under `setu add` on a devtool project; this pins
+  // the shared function.
+  it('splices a multi-line call carrying a comment raw and keeps the scope readable', () => {
+    const source =
+      "import { ConfigPlugin } from '@setu-ts/config-plugin';\n" +
+      signature +
+      "\n return createApplication({ plugins: [\n  ConfigPlugin({\n    envFilePath: '.env',\n    envFileOptional: true, // dev only\n  }),\n] });\n}";
+    const wired = withDevtoolSourceWiring(source, new Set(['config-plugin']));
+    expect(wired.manual).toEqual([]);
+    expect(wired.source).toContain('// dev only');
+    expect(wired.source).toContain('...sources.config');
+    // The edited configuration still reads as one scope: the comment did not
+    // swallow the call's closing brackets.
+    expect(factoryScope(wired.source)).toBeDefined();
+    expect(maskSourceCode(wired.source)).toBeDefined();
+    // A re-run recognizes the spliced call and leaves it alone.
+    expect(withDevtoolSourceWiring(wired.source, new Set(['config-plugin'])).source).toBe(
+      wired.source,
+    );
+  });
+
+  // The splice keeps the line's own indentation characters instead of counting
+  // them: a tab-indented call keeps its tab, rather than one column counted per
+  // tab character turning it into a single space.
+  it('keeps the indentation characters of a tab-indented call', () => {
+    const source =
+      "import { CachePlugin } from '@setu-ts/cache-plugin';\n" +
+      signature +
+      "\n return createApplication({ plugins: [\n\tCachePlugin({ store: 'redis' }),\n] });\n}";
+    const wired = withDevtoolSourceWiring(source, new Set(['cache-plugin']));
+    expect(wired.manual).toEqual([]);
+    expect(wired.source).toContain("\tCachePlugin({ ...{ store: 'redis' }, ...sources.cache }),");
+  });
+
+  // The re-laid call keeps the line's own indentation characters on EVERY line:
+  // a tab-indented call's inner lines take that line's whitespace plus one tab,
+  // never spaces counted from the characters — a count indents an inner line
+  // with a fraction of the tab it sits under (five spaces for three tabs). An
+  // all-space call is unchanged: the renderer's own spaces are that file's unit.
+  it("re-indents a tab-indented call's inner lines with the file's own unit", () => {
+    const call =
+      "\t\t\tCachePlugin({ store: 'redis', options: { url: process.env.REDIS_URL || 'redis://127.0.0.1:6379' } }),";
+    const source =
+      "import { CachePlugin } from '@setu-ts/cache-plugin';\n" +
+      signature +
+      `\n return createApplication({ plugins: [\n${call}\n] });\n}`;
+    const wired = withDevtoolSourceWiring(source, new Set(['cache-plugin']));
+    expect(wired.manual).toEqual([]);
+    expect(wired.source).toContain(
+      '\t\t\tCachePlugin({\n' +
+        "\t\t\t\t...{ store: 'redis', options: { url: process.env.REDIS_URL || 'redis://127.0.0.1:6379' } },\n" +
+        '\t\t\t\t...sources.cache,\n' +
+        '\t\t\t}),',
+    );
+    // The all-space form of the same call keeps the renderer's own spaces.
+    const spaced = source.replace(call, `      ${call.slice(3)}`);
+    const relaid = withDevtoolSourceWiring(spaced, new Set(['cache-plugin']));
+    expect(relaid.source).toContain(
+      '      CachePlugin({\n' +
+        "        ...{ store: 'redis', options: { url: process.env.REDIS_URL || 'redis://127.0.0.1:6379' } },\n" +
+        '        ...sources.cache,\n' +
+        '      }),',
+    );
+  });
+
+  // A config with no `createApp` factory has no scope to wire into: nothing is
+  // edited, the source comes back exactly as it was, and every installed row is
+  // named as a manual line.
+  it('returns the source unchanged with manual guidance when the config has no createApp', () => {
+    const source =
+      "import { CachePlugin } from '@setu-ts/cache-plugin';\nCachePlugin({ store: 'redis' }),\n";
+    const wired = withDevtoolSourceWiring(source, new Set(['cache-plugin']));
+    expect(wired.source).toBe(source);
+    expect(wired.manual).toContain('CachePlugin({ ...options, ...sources.cache })');
   });
 
   it('never rewrites plugin examples inside comments, literals or unfamiliar calls', () => {

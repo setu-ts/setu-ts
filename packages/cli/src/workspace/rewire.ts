@@ -7,12 +7,14 @@
  * It sorts every file a change touches into one of four ownership classes and
  * never writes the developer's own source:
  *
- * 1. CLI-owned, rewritten: each member's `src/transport/index.ts`, the manifest,
- *    the Compose stack, the Kubernetes objects, and the README's marked section.
+ * 1. CLI-owned, rewritten: each member's `src/transport/index.ts` and the
+ *    manifest, and on a broker change also the Dockerfile, `.dockerignore`, the
+ *    Compose stack, the Kubernetes objects, and the README's marked section.
  * 2. Merged, never removed: the member manifest gains the packages the new
  *    choice loads (a full-stack member on a broker that backs a queue gains
  *    `@setu-ts/queue-plugin`); packages no longer needed are listed, not deleted.
- * 3. Create-only: the proto toolchain and the node-redis helper.
+ * 3. Create-only: the proto toolchain, the node-redis helper, and (on a broker
+ *    change) each Node member's telemetry preload.
  * 4. User-owned: `setu.config.ts` and all other source. The planner checks the
  *    config CALLS the module, and refuses — writing nothing — when it does not,
  *    printing the lines to add. That refusal is also the migration path for a
@@ -28,7 +30,12 @@ import {
   strictlyReferencedOutsideImports,
 } from '../diagnostics/wiring.ts';
 import { JOBS_SEAM, QUEUE_PROCESSORS_EXPORT } from '../seams/jobs.ts';
-import { maskComments } from '../devtool/sources.ts';
+import {
+  DISCOVERY_MODULE,
+  DISCOVERY_OPTIONS_EXPORT,
+  DISCOVERY_SPECIFIER,
+} from './discovery-module.ts';
+import { maskComments, maskSourceDiagnosis, sourceLine } from '../devtool/sources.ts';
 import { CLIENT_RANGES } from '../templates/client-dependencies.ts';
 import { frameworkSpecifier } from '../templates/framework-specifier.ts';
 import { NODE_REDIS_MODULE_PATH, nodeRedisModuleFile } from '../templates/node-redis.ts';
@@ -37,6 +44,7 @@ import { escapeName } from '../utils/names.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
 import { walkProjectFiles } from './adopt.ts';
+import { lexImportSpecifiers, readValueImports } from '../utils/import-specifiers.ts';
 import { workspaceContainerFiles } from './compose.ts';
 import { workspaceK8sFiles } from './k8s.ts';
 import {
@@ -48,7 +56,8 @@ import {
   type WorkspaceMember,
 } from './manifest.ts';
 import { PROTO_OUT_DIR } from './proto-toolchain.ts';
-import { renderTransportSection, TRANSPORT_README_MARKERS } from './root-files.ts';
+import { type PluginReach, readPluginReach } from './config-graph.ts';
+import { renderTransportSection, replaceTransportSection } from './root-files.ts';
 import { GRPC_CALLER_CLIENTS, GRPC_PLUGIN, grpcTargets, rpcSpec, type RpcStyle } from './rpc.ts';
 import { workspaceProfile } from './runtime-profile.ts';
 import { type BrokerName, brokerSpec } from './transport.ts';
@@ -61,6 +70,9 @@ import {
   type TransportHostKind,
   type TransportModuleInput,
 } from './transport-module.ts';
+
+/** The discovery plugin's exported factory, which a member with gRPC targets registers. */
+const DISCOVERY_PLUGIN_SYMBOL = 'ServiceDiscoveryPlugin';
 
 /** The member config the planner reads, never writes. */
 const CONFIG_FILE = 'setu.config.ts';
@@ -151,6 +163,7 @@ function moduleInput(manifest: WorkspaceManifest, context: MemberContext): Trans
   return {
     broker: brokerSpec(manifest.broker, manifest.redisClient),
     rpc: rpcSpec(context.member.rpc),
+    member: context.member.name,
     grpcTargets: grpcTargets(manifest.members, context.member.name),
     host: context.host,
     profile: workspaceProfile(manifest.runtime),
@@ -181,20 +194,130 @@ export async function memberTransportModule(
   member: WorkspaceMember,
   installed?: ReadonlySet<string>,
 ): Promise<GeneratedFile> {
-  const read = await memberContext(fs, dir, member);
-  const context =
+  // A caller that passes `installed` is already holding the set the module must
+  // reflect — `setu add` passes the set it is installing, and `adopt` passes the
+  // packages it unioned from the project, whose member does not exist on disk yet.
+  // The context read is skipped entirely: it would read a member manifest the
+  // caller deliberately does not want, and its host is derivable from the set.
+  const context: MemberContext =
     installed === undefined
-      ? read
+      ? await memberContext(fs, dir, member)
       : {
-          ...read,
+          member,
+          root: joinPath(MEMBERS_DIR, member.name),
+          host: installed.has('full-stack-starter') ? 'app-factory' : 'plugin-list',
           installed,
-          host: installed.has('full-stack-starter') ? ('app-factory' as const) : read.host,
         };
   return {
     path: joinPath(context.root, TRANSPORT_MODULE),
     contents: renderTransportModule(moduleInput(manifest, context)),
     managed: true,
   };
+}
+
+/**
+ * The transport-module lines a member's config is missing, computed by the same
+ * `missingCalls` the refusal uses, never a second copy of it.
+ *
+ * Read by `adopt`, which prints them once, so the lines an adopted member is
+ * told to add are the lines a later switch would ask for.
+ *
+ * @param fs - The filesystem
+ * @param dir - The workspace root (absolute)
+ * @param manifest - The workspace manifest
+ * @param member - The member to check
+ * @returns The lines to add, in order
+ */
+export async function missingModuleCalls(
+  fs: IFileSystem,
+  dir: string,
+  manifest: WorkspaceManifest,
+  member: WorkspaceMember,
+): Promise<readonly string[]> {
+  const context = await memberContext(fs, dir, member);
+  const config = await readText(fs, joinPath(dir, context.root, CONFIG_FILE));
+  const input = moduleInput(manifest, context);
+  const reach = await discoveryReach(fs, dir, joinPath(dir, context.root), config, input);
+  return missingCalls(config, input, reach).lines;
+}
+
+/**
+ * The name a config already calls an imported value by: its local alias, or
+ * `<namespace>.<symbol>` for a namespace import. `undefined` when the config has
+ * no value import of it, so the suggested lines add one. The repository's import
+ * lexer reads comments, aliases and type imports.
+ *
+ * @param config - The member's `setu.config.ts`
+ * @param symbol - The exported symbol to look for
+ * @param specifier - The import specifier to match
+ * @returns The local name, or `undefined` when there is no value import
+ */
+function importedLocal(
+  config: string | undefined,
+  symbol: string,
+  specifier: string,
+): string | undefined {
+  if (config === undefined) return undefined;
+  const imports = readValueImports(config, specifier);
+  const local = imports?.pairs.find(([imported]) => imported === symbol)?.[1];
+  if (local !== undefined) return local;
+  const namespace = imports?.namespaces[0];
+  return namespace === undefined ? undefined : `${namespace}.${symbol}`;
+}
+
+/**
+ * The line that makes `symbol` a value import.
+ *
+ * A second import of a name the config already binds would not compile
+ * ("Duplicate identifier"), whatever module it came from. So when any import
+ * already binds the name, the line says what to change instead: drop `type`
+ * from a type-only import of it, or import it from `specifier` in place of the
+ * module it comes from now. Otherwise it is a new import line.
+ *
+ * @param config - The member's `setu.config.ts`
+ * @param symbol - The exported symbol
+ * @param specifier - The module it comes from
+ * @returns The suggested line
+ */
+function valueImportLine(config: string | undefined, symbol: string, specifier: string): string {
+  const lexed = config === undefined ? undefined : lexImportSpecifiers(config);
+  const binding =
+    lexed?.kind === 'ok'
+      ? lexed.spans.find(
+          (span) =>
+            span.kind === 'static' &&
+            span.declaration !== undefined &&
+            span.declaration.bindings.includes(symbol),
+        )
+      : undefined;
+  if (binding === undefined) return `import { ${symbol} } from '${specifier}';`;
+  const isValue = binding.declaration?.valuePairs.some(([, local]) => local === symbol) === true;
+  if (!isValue) {
+    return `// drop \`type\` from the existing import of ${symbol} from '${binding.value}', so it imports the value`;
+  }
+  return `// ${symbol} is already imported from '${binding.value}'; import it from '${specifier}' in its place`;
+}
+
+/**
+ * Why the discovery check cannot read a config, or `undefined` when it can.
+ *
+ * Two readers decide it: the import lexer (aliases and namespaces) and the
+ * call scanner (whether the plugin is called). Either failing means the
+ * registration cannot be told apart from its absence. The call scanner records
+ * the construct it stopped at, so its reason names that construct and its line;
+ * the import lexer's reasons name the construct only.
+ *
+ * @param config - The member's `setu.config.ts`
+ * @returns The reason, or `undefined` when both readers classify it
+ */
+function discoveryUnreadableReason(config: string): string | undefined {
+  const lexed = lexImportSpecifiers(config);
+  if (lexed.kind === 'unclassifiable') return lexed.reason;
+  // The call check reads the masked source; it cannot run exactly when the mask stops.
+  const diagnosis = maskSourceDiagnosis(config);
+  return 'stop' in diagnosis
+    ? `${diagnosis.stop.reason} at line ${sourceLine(config, diagnosis.stop.offset)}`
+    : undefined;
 }
 
 /**
@@ -213,16 +336,83 @@ async function readText(fs: IFileSystem, path: string): Promise<string | undefin
 }
 
 /**
- * The lines a config needs so it reads the module, for each call it lacks.
+ * The framework packages that can register `ServiceDiscoveryPlugin` themselves
+ * (the starters' plugin builders take a `serviceDiscovery` option), so a config
+ * that imports one may already register it. A test derives this list from the
+ * packages' manifests: every package that installs the plugin, and its dependents.
+ */
+export const DISCOVERY_REGISTERING_PACKAGES: readonly string[] = [
+  '@setu-ts/full-stack-starter',
+  '@setu-ts/microservice-starter',
+  '@setu-ts/rest-starter',
+];
+
+/**
+ * Whether a member's config reaches the discovery plugin, read with esbuild only
+ * when the check needs it: a plugin-list member with gRPC targets whose config
+ * can be read.
+ *
+ * @param fs - The filesystem
+ * @param root - The workspace root, which no read leaves
+ * @param memberDir - The member directory (absolute)
+ * @param config - The config's source, when it exists
+ * @param input - The member's transport-module input
+ * @returns The reach, or undefined when the check does not need it
+ */
+async function discoveryReach(
+  fs: IFileSystem,
+  root: string,
+  memberDir: string,
+  config: string | undefined,
+  input: TransportModuleInput,
+): Promise<PluginReach | undefined> {
+  if (
+    config === undefined ||
+    (input.grpcTargets ?? []).length === 0 ||
+    input.host === 'app-factory' ||
+    discoveryUnreadableReason(config) !== undefined
+  )
+    return undefined;
+  return await readPluginReach(
+    fs,
+    root,
+    joinPath(memberDir, CONFIG_FILE),
+    `@setu-ts/${DISCOVERY_PACKAGE}`,
+    DISCOVERY_PLUGIN_SYMBOL,
+    DISCOVERY_REGISTERING_PACKAGES,
+  );
+}
+
+/**
+ * The lines a member's config is missing to call the module, and to register the
+ * discovery its gRPC targets need.
+ *
+ * The discovery half is the other half of `withWorkspaceMember`: a member with
+ * gRPC targets but no discovery wiring of its own is a member whose callers
+ * will not reach it, so the config is refused until it registers the discovery
+ * — with the import lines the config is also missing, and without the plugin
+ * import a full-stack starter owns, because the starter is what imports it.
  *
  * @param config - The member's `setu.config.ts`, or `undefined` when unreadable
  * @param input - The module's inputs
- * @returns The lines to add; empty when the config already calls every function
+ * @returns The lines to add, whether the transport half is among them, and why the
+ * discovery registration could not be read, when it could not
  */
-function missingCalls(config: string | undefined, input: TransportModuleInput): readonly string[] {
+function missingCalls(
+  config: string | undefined,
+  input: TransportModuleInput,
+  reach?: PluginReach,
+): {
+  readonly lines: readonly string[];
+  readonly transportMissing: boolean;
+  readonly discoveryUnreadable?: string;
+  /** Imports the config's graph could not read, when no registration was found. */
+  readonly discoveryUnresolved?: readonly string[];
+  readonly discoveryForm: string;
+} {
   const shape = transportModuleShape(input);
   const factory = input.host === 'app-factory';
-  const wanted: readonly (readonly [string, string])[] = [
+  const wantedTransport: readonly (readonly [string, string])[] = [
     [
       TRANSPORT_EXPORTS.runtime,
       factory
@@ -262,15 +452,104 @@ function missingCalls(config: string | undefined, input: TransportModuleInput): 
   // An unreadable or unclassifiable config counts as missing every call: the
   // planner cannot show the module is read, and writing it anyway could leave a
   // member on the old broker with nothing saying so.
-  const missing = wanted.filter(
-    ([symbol]) => config === undefined || strictlyCalledOutsideImports(config, symbol) !== true,
-  );
-  if (missing.length === 0) return [];
-  const imported = wanted.map(([symbol]) => symbol).join(', ');
-  return [
-    `import { ${imported} } from '${TRANSPORT_SPECIFIER}';`,
-    ...missing.map(([, line]) => line),
+  const transportMissing = wantedTransport
+    .filter(
+      ([symbol]) => config === undefined || strictlyCalledOutsideImports(config, symbol) !== true,
+    )
+    .map(([, line]) => line);
+  const importLine =
+    transportMissing.length === 0
+      ? undefined
+      : `import { ${wantedTransport.map(([symbol]) => symbol).join(', ')} } from '${TRANSPORT_SPECIFIER}';`;
+
+  // A member with gRPC targets registers the discovery its callers need, the
+  // way `withWorkspaceMember` wires it. A plugin-list member may register its
+  // own provider (for example consul), so any aliased call satisfies the check;
+  // the generated discoveryOptions import is demanded only when that call is
+  // missing. Merely importing the plugin is not a registration.
+  const discoveryLines: string[] = [];
+  const discoveryImports: string[] = [];
+  let discoveryUnresolved: readonly string[] | undefined;
+  // A config neither reader can classify cannot show the registration is
+  // there or absent. The switch still refuses it, with the reason and without
+  // lines: suggesting a registration it may already have would register the
+  // plugin twice, which throws at startup.
+  const discoveryUnreadable =
+    (input.grpcTargets ?? []).length > 0 && config !== undefined
+      ? discoveryUnreadableReason(config)
+      : undefined;
+  if ((input.grpcTargets ?? []).length > 0 && discoveryUnreadable === undefined) {
+    const options =
+      importedLocal(config, DISCOVERY_OPTIONS_EXPORT, DISCOVERY_SPECIFIER) ??
+      DISCOVERY_OPTIONS_EXPORT;
+    const optionsImport = valueImportLine(config, DISCOVERY_OPTIONS_EXPORT, DISCOVERY_SPECIFIER);
+    if (factory) {
+      if (strictlyReferencedOutsideImports(config ?? '', 'serviceDiscovery') !== true) {
+        discoveryLines.push(`serviceDiscovery: ${options}(),`);
+        if (options === DISCOVERY_OPTIONS_EXPORT && !optionsImported(config)) {
+          discoveryImports.push(optionsImport);
+        }
+      }
+    } else {
+      const pkg = `@setu-ts/${DISCOVERY_PACKAGE}`;
+      // esbuild's answer: code reachable from the config references the plugin,
+      // through any alias, namespace, re-export or spread (a plugin list exported
+      // from `./src/platform.ts` and spread in counts; an unused helper does not).
+      const discoveryRegistered = reach?.reached === true;
+      if (!discoveryRegistered && reach !== undefined && reach.unresolved.length > 0) {
+        // An import the bundle could not read may hold the registration. A second
+        // one would throw at startup, so the refusal names those imports and
+        // offers no lines to paste.
+        discoveryUnresolved = reach.unresolved;
+      } else if (!discoveryRegistered) {
+        // Suggested under the names the config already imports them by, so an
+        // aliased import gets a call that compiles and no second import line.
+        // A config that imports the plugin through `npm:`/`jsr:` never reaches
+        // here: the source mask stops at that import in the config itself, so the
+        // config is refused as unreadable first.
+        const plugin = importedLocal(config, DISCOVERY_PLUGIN_SYMBOL, pkg);
+        discoveryLines.push(`${plugin ?? DISCOVERY_PLUGIN_SYMBOL}(${options}()),`);
+        if (plugin === undefined) {
+          discoveryImports.push(valueImportLine(config, DISCOVERY_PLUGIN_SYMBOL, pkg));
+        }
+        if (options === DISCOVERY_OPTIONS_EXPORT && !optionsImported(config)) {
+          discoveryImports.push(optionsImport);
+        }
+      }
+    }
+  }
+
+  const lines = [
+    ...(importLine === undefined ? [] : [importLine]),
+    ...discoveryImports,
+    ...transportMissing,
+    ...discoveryLines,
   ];
+  return {
+    lines,
+    transportMissing: importLine !== undefined,
+    ...(discoveryUnreadable === undefined ? {} : { discoveryUnreadable }),
+    ...(discoveryUnresolved === undefined ? {} : { discoveryUnresolved }),
+    // How this member's host registers discovery: a full-stack member through the
+    // starter's option, which the starter turns into the plugin.
+    // Any registration passes the check, a provider of the member's own included.
+    discoveryForm: factory
+      ? `the \`serviceDiscovery\` option (\`${DISCOVERY_OPTIONS_EXPORT}()\` or a provider of its own)`
+      : `\`${DISCOVERY_PLUGIN_SYMBOL}(…)\` (with \`${DISCOVERY_OPTIONS_EXPORT}()\` or a provider of its own)`,
+  };
+}
+
+/**
+ * Whether the config already imports `discoveryOptions` under its own name.
+ *
+ * @param config - The member's `setu.config.ts`
+ * @returns `true` when the plain import is there
+ */
+function optionsImported(config: string | undefined): boolean {
+  return (
+    importedLocal(config, DISCOVERY_OPTIONS_EXPORT, DISCOVERY_SPECIFIER) ===
+    DISCOVERY_OPTIONS_EXPORT
+  );
 }
 
 /**
@@ -336,6 +615,112 @@ async function orphans(
 }
 
 /**
+ * The string-literal topics a NATS switch would refuse, warned about, never refused.
+ *
+ * Only messaging positions in files that import `@setu-ts/messaging-plugin` or
+ * reference `CAPABILITIES.MESSAGING`: the first argument of `.publish(`,
+ * `.request(`, `.respond(` and `.subscribe(`, and a `topic:` property (which
+ * covers `defineIntegrationEvent({ topic })`, whose options object is one
+ * argument). In-process event names (`IEventBus.subscribe`) and other
+ * `subscribe(string)` APIs in files without those markers are not read. This is
+ * deliberately a string-literal scan: a topic held in a constant or built at run
+ * time is not read.
+ *
+ * The scan is all-or-nothing per file, and never refuses: a hit is a warning
+ * printed with the switch, because a text scan cannot type its receiver. Files
+ * that cannot be read are skipped — the orphan scan reports those. The module
+ * itself and the proto output are excluded.
+ *
+ * @param fs - The filesystem
+ * @param dir - The workspace root (absolute)
+ * @param context - The member's context
+ * @returns `file:line` warnings for every string-literal topic outside `app.`
+ */
+async function natsTopicWarnings(
+  fs: IFileSystem,
+  dir: string,
+  context: MemberContext,
+): Promise<readonly string[]> {
+  const memberDir = joinPath(dir, context.root);
+  let sources: readonly string[] = [];
+  try {
+    sources = await walkProjectFiles(fs, memberDir, 'src');
+  } catch (cause) {
+    if (isMissingPath(cause)) {
+      // Only an ABSENT `src/` is an empty scan; the config is still read.
+    } else {
+      // Any other failure leaves the scan incomplete; the orphan scan reports it.
+      return [];
+    }
+  }
+  const files = [CONFIG_FILE, ...sources].filter(
+    (path) =>
+      /\.(?:[cm]?[jt]sx?)$/.test(path) &&
+      path !== TRANSPORT_MODULE &&
+      !path.startsWith(`${PROTO_OUT_DIR}/`),
+  );
+  const warnings: string[] = [];
+  // The line a position falls on, from the line starts of the masked text the
+  // patterns read. They are found once per file and binary-searched: slicing and
+  // splitting the text per match is quadratic in a file with one match per line.
+  const lineOf = (starts: readonly number[], index: number): number => {
+    let low = 0;
+    let high = starts.length - 1;
+    while (low < high) {
+      const middle = (low + high + 1) >> 1;
+      if (starts[middle]! <= index) low = middle;
+      else high = middle - 1;
+    }
+    return low + 1;
+  };
+  const report = (
+    path: string,
+    starts: readonly number[],
+    index: number,
+    topic: string,
+    verb: string,
+  ): void => {
+    if (topic.startsWith('app.')) return;
+    warnings.push(
+      `${escapeName(joinPath(context.root, path))}:${lineOf(starts, index)} ${verb} "${escapeName(topic)}", which the NATS stream (subjects app.>) refuses; rename it under app.`,
+    );
+  };
+  const verbByMethod: Readonly<Record<string, string>> = {
+    publish: 'publishes',
+    request: 'requests',
+    respond: 'responds on',
+    subscribe: 'subscribes to',
+  };
+  for (const path of files) {
+    const text = await readText(fs, joinPath(memberDir, path));
+    if (text === undefined) continue;
+    const scanned = maskComments(text) ?? text;
+    // A marker in a comment is not an import; the pattern runs on the scanned text.
+    if (!/['"]@setu-ts\/messaging-plugin['"]|CAPABILITIES\.MESSAGING\b/.test(scanned)) continue;
+    const starts = [0];
+    for (let at = scanned.indexOf('\n'); at !== -1; at = scanned.indexOf('\n', at + 1))
+      starts.push(at + 1);
+    // The first argument of a messaging call, and a `topic:` property. A template
+    // literal with no substitution is a literal too; one with `${` is built at run
+    // time and is not guessed at, so `$` never matches inside the quotes.
+    for (const match of scanned.matchAll(
+      /\.(publish|request|respond|subscribe)\(\s*(['"`])([^'"`$\n]*?)\2/g,
+    )) {
+      const verb = verbByMethod[match[1] ?? ''];
+      const topic = match[3];
+      if (verb === undefined || topic === undefined) continue;
+      report(path, starts, match.index ?? 0, topic, verb);
+    }
+    for (const match of scanned.matchAll(/\btopic\s*:\s*(['"`])([^'"`$\n]*?)\1/g)) {
+      const topic = match[2];
+      if (topic === undefined) continue;
+      report(path, starts, match.index ?? 0, topic, 'declares for');
+    }
+  }
+  return warnings;
+}
+
+/**
  * Merges the packages a member now needs into its own manifest.
  *
  * Additive only. A package already declared in any section is left exactly as it
@@ -395,6 +780,9 @@ function mergeManifest(
 /** The framework package a full-stack member's Redis-backed queue needs. */
 const QUEUE_PACKAGE = 'queue-plugin';
 
+/** The framework package a member with gRPC targets needs to resolve its siblings. */
+const DISCOVERY_PACKAGE = 'service-discovery-plugin';
+
 /**
  * Whether a member under these inputs needs the queue package, as generating it
  * on that broker gives it (`member-host.ts`, M139d V12-33): a full-stack member on
@@ -438,6 +826,10 @@ function neededEntries(
     ...(rpc.plugin === undefined && (input.grpcTargets ?? []).length === 0
       ? []
       : [GRPC_PLUGIN.pkg]),
+    // A member with gRPC targets resolves its siblings through the discovery
+    // map: the package the member's config imports, whether or not the template
+    // already registers the plugin.
+    ...((input.grpcTargets ?? []).length === 0 ? [] : [DISCOVERY_PACKAGE]),
   ];
   if (input.profile.manifestKind === 'deno') {
     return {
@@ -556,6 +948,7 @@ export async function planTransportChange(
   const notes: string[] = [];
   const refusals: string[] = [];
   const orphaned: string[] = [];
+  const natsWarnings: string[] = [];
 
   for (const member of affected) {
     const context = await memberContext(fs, dir, member);
@@ -564,11 +957,33 @@ export async function planTransportChange(
     const memberDir = joinPath(dir, context.root);
 
     const config = await readText(fs, joinPath(memberDir, CONFIG_FILE));
-    const missing = missingCalls(config, input);
-    if (missing.length > 0) {
+    const missing = missingCalls(
+      config,
+      input,
+      await discoveryReach(fs, dir, memberDir, config, input),
+    );
+    if (missing.discoveryUnreadable !== undefined) {
       refusals.push(
-        `${escapeName(joinPath(context.root, CONFIG_FILE))} does not read its CLI-owned transport module, so the change would not reach it. Add these lines (the module is ${escapeName(joinPath(context.root, TRANSPORT_MODULE))}; \`setu sync\` writes it), then run this again:`,
-        ...missing.map((line) => `  ${line}`),
+        `${escapeName(joinPath(context.root, CONFIG_FILE))} cannot be read to check its transport and discovery wiring (${escapeName(missing.discoveryUnreadable)}), so the change is refused for this member. Make sure it registers discovery exactly once, through ${missing.discoveryForm}, then rewrite or move that construct out of the file: the check reads the file again on every run and refuses until it can.`,
+      );
+      continue;
+    }
+    if (missing.lines.length > 0) {
+      // An adopted member's module was just written, so the sync hint would tell
+      // it to re-create a file that exists; it is dropped for an existing module.
+      const transportExists =
+        (await readText(fs, joinPath(memberDir, TRANSPORT_MODULE))) !== undefined;
+      const discoveryExists =
+        (await readText(fs, joinPath(memberDir, DISCOVERY_MODULE))) !== undefined;
+      const intro = missing.transportMissing
+        ? `${escapeName(joinPath(context.root, CONFIG_FILE))} does not read its CLI-owned transport module, so the change would not reach it. Add these lines (the module is ${escapeName(joinPath(context.root, TRANSPORT_MODULE))}${transportExists ? '' : '; `setu sync` writes it'}), then run this again:`
+        : `${escapeName(joinPath(context.root, CONFIG_FILE))} does not register the discovery its gRPC targets need, so the change would not reach it. Add these lines (the module is ${escapeName(joinPath(context.root, DISCOVERY_MODULE))}${discoveryExists ? '' : '; `setu sync` writes it'}), then run this again:`;
+      refusals.push(intro, ...missing.lines.map((line) => `  ${line}`));
+      continue;
+    }
+    if (missing.discoveryUnresolved !== undefined) {
+      refusals.push(
+        `${escapeName(joinPath(context.root, CONFIG_FILE))} registers no ${DISCOVERY_PLUGIN_SYMBOL} that this check can see, which its gRPC targets need, and its imports include some this check does not read: ${missing.discoveryUnresolved.map((entry) => escapeName(entry)).join('; ')}. The registration may be in one of them. If it is, do not add a second one: the app throws at startup on a duplicate plugin; move it into a module this check reads instead (for a starter's \`serviceDiscovery\` option, drop the option and register ${DISCOVERY_PLUGIN_SYMBOL}(discoveryOptions()) in the plugin list). If none of them registers it, register discovery once through ${missing.discoveryForm}. Then run this again.`,
       );
       continue;
     }
@@ -634,7 +1049,14 @@ export async function planTransportChange(
         );
       }
     }
-    orphaned.push(...(await orphans(fs, dir, context, patterns)));
+    // One push per hit: a file with ~130,000 matching lines, or that many files,
+    // gives more hits than a spread call can pass without overflowing the stack.
+    for (const hit of await orphans(fs, dir, context, patterns)) orphaned.push(hit);
+    // NATS refuses a subject outside its stream subjects, so a switch to NATS
+    // warns about every string-literal topic left behind — a warning, never a
+    // refusal: a text scan cannot type its receiver.
+    if (change.kind === 'broker' && next.broker === 'nats')
+      for (const warning of await natsTopicWarnings(fs, dir, context)) natsWarnings.push(warning);
 
     files.push({
       path: joinPath(context.root, TRANSPORT_MODULE),
@@ -692,8 +1114,13 @@ export async function planTransportChange(
     const nowNeeded = new Set(names(neededEntries(input)));
     // The starter registers the queue on every broker, and a jobs seam imports
     // the package, so leaving a broker that backs a queue never orphans it.
+    // The discovery package is likewise never orphaned: the config keeps the
+    // wiring regardless of the targets, so the package is never reported as left.
     const left = names(neededEntries(previousInput)).filter(
-      (name) => !nowNeeded.has(name) && name !== `@setu-ts/${QUEUE_PACKAGE}`,
+      (name) =>
+        !nowNeeded.has(name) &&
+        name !== `@setu-ts/${QUEUE_PACKAGE}` &&
+        name !== `@setu-ts/${DISCOVERY_PACKAGE}`,
     );
     if (left.length > 0) {
       notes.push(
@@ -735,8 +1162,12 @@ export async function planTransportChange(
 
   files.push({ path: WORKSPACE_MANIFEST, contents: renderWorkspaceManifest(next), managed: true });
   if (change.kind === 'broker') {
+    // A create-only file is the developer's to keep: the two flags are exclusive,
+    // so the preload is left as it is rather than marked managed.
     files.push(
-      ...workspaceContainerFiles(next, after, profile).map((file) => ({ ...file, managed: true })),
+      ...workspaceContainerFiles(next, after, profile).map((file) =>
+        file.createOnly === true ? file : { ...file, managed: true },
+      ),
     );
     files.push(...workspaceK8sFiles(next, after).map((file) => ({ ...file, managed: true })));
     const readme = await readText(fs, joinPath(dir, 'README.md'));
@@ -746,21 +1177,11 @@ export async function planTransportChange(
       next.brokerUrl,
       workspaceSecretVariables(next.members),
     );
-    const start = readme?.indexOf(TRANSPORT_README_MARKERS.start) ?? -1;
-    const end = readme?.indexOf(TRANSPORT_README_MARKERS.end) ?? -1;
-    if (readme !== undefined && start >= 0 && end > start) {
-      files.push({
-        path: 'README.md',
-        contents:
-          readme.slice(0, start) +
-          section +
-          readme.slice(end + TRANSPORT_README_MARKERS.end.length),
-        managed: true,
-      });
+    const result = replaceTransportSection(readme, section);
+    if ('contents' in result) {
+      files.push({ path: 'README.md', contents: result.contents, managed: true });
     } else {
-      notes.push(
-        `README.md has no ${TRANSPORT_README_MARKERS.start} section, so it was left as it is. Its transport section now reads:\n${section}`,
-      );
+      notes.push(result.notice);
     }
     if (before.compose?.files !== undefined) {
       const kept = before.compose.files.filter(
@@ -771,12 +1192,17 @@ export async function planTransportChange(
     }
   }
 
+  // The NATS note is printed once, after the switch, however many members
+  // carried a topic the stream will refuse.
+  if (change.kind === 'broker' && next.broker === 'nats' && after.connection?.note !== undefined)
+    notes.push(after.connection.note);
+
   return {
     ok: true,
     manifest: next,
     unchanged: false,
     files,
     notes,
-    warnings: orphaned,
+    warnings: [...orphaned, ...natsWarnings],
   };
 }

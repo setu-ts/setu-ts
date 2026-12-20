@@ -9,8 +9,14 @@ import {
   renderFunctionalModuleIndex,
 } from '../seams/modules.ts';
 import { moduleService, moduleRoutes, moduleSchemas, moduleController } from './module-files.ts';
-import { renderModuleTest, renderModuleE2e, renderTestServer } from './test-harness.ts';
-import { generateFullStackModule } from './module-full-stack.ts';
+import {
+  renderModuleTest,
+  renderModuleE2e,
+  renderTestServer,
+  APP_SUPPORT_PATH,
+  renderTestAppSupport,
+} from './test-harness.ts';
+import { API_REQUIRES_PAGE, generateFullStackModule } from './module-full-stack.ts';
 
 function classModule(names: DerivedNames): string {
   return `import { Module } from '@setu-ts/decorator-plugin';
@@ -43,13 +49,18 @@ export function generateModule(
   options: ModuleOptions,
 ): readonly GeneratedFile[] {
   const classBased = generatorMode(options.plugins) === 'class-based';
-  // M130 §3.6: a full-stack (functional-only) project gets the request-bound
-  // module shape behind /api/<name>, and `--page` adds its React Router page.
+  if (options.api === true && options.page !== true) throw new Error(API_REQUIRES_PAGE);
+  if (options.page === true && (!options.plugins.has('react-router-plugin') || classBased)) {
+    throw new Error('--page needs a functional full-stack project (react-router-plugin).');
+  }
+  // Full-stack pages and optional API controllers share a request-bound service.
   if (options.plugins.has('react-router-plugin') && !classBased)
     return generateFullStackModule(names, {
       runtime: options.runtime,
       ...(options.modules === undefined ? {} : { modules: options.modules }),
       ...(options.page === undefined ? {} : { page: options.page }),
+      ...(options.api === undefined ? {} : { api: options.api }),
+      ...(options.fields === undefined ? {} : { fields: options.fields }),
     });
   const dir = `${MODULES_DIR}/${names.kebab}`;
   const validation = options.plugins.has('validation-plugin');
@@ -83,11 +94,19 @@ export function generateModule(
         : renderFunctionalModuleBarrel([...(options.modules ?? []), names.kebab]),
     },
     ...(validation
-      ? [{ path: `${dir}/${names.kebab}.schemas.ts`, contents: moduleSchemas(names) }]
+      ? [
+          {
+            path: `${dir}/${names.kebab}.schemas.ts`,
+            contents: moduleSchemas(names, options.fields),
+          },
+        ]
       : []),
   ];
   files.push(
-    { path: `${dir}/${names.kebab}.test.ts`, contents: renderModuleTest(names, options.runtime) },
+    {
+      path: `${dir}/${names.kebab}.test.ts`,
+      contents: renderModuleTest(names, options.runtime, options.fields),
+    },
     {
       path: `${dir}/${names.kebab}.e2e.test.ts`,
       contents: renderModuleE2e(
@@ -95,9 +114,16 @@ export function generateModule(
         options.runtime,
         validation,
         options.plugins.has('openapi-plugin'),
+        options.fields,
       ),
     },
     { path: 'test/support/server.ts', managed: true, contents: renderTestServer(options.runtime) },
+    // Written once: the generated module test imports createTestApplication from
+    // it, so a later `setu add` keeps every test offline with one edit (D3).
+    // A Workers project's tests boot the Worker instead and take no such file.
+    ...(options.runtime === 'cloudflare-workers'
+      ? []
+      : [{ path: APP_SUPPORT_PATH, createOnly: true, contents: renderTestAppSupport() }]),
   );
   return files;
 }

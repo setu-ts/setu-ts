@@ -1,7 +1,8 @@
 /**
  * @module
  *
- * Multi-channel notification plugin: email, SMS, push, Slack.
+ * Multi-channel notification plugin: email, SMS, push, Slack, and a store
+ * channel with a read-side inbox.
  *
  * Provides `NotificationPlugin` (factory), `NotificationService` (the `INotifier`
  * implementation), channel factories (`createChannel`), provider factories (`createProvider`),
@@ -10,7 +11,10 @@
  * `INotificationHttp` seam plus its fetch-backed default (`createDefaultNotificationHttp`),
  * and all option/type shapes.
  *
- * The plugin registers an `INotifier` under `CAPABILITIES.NOTIFICATION`.
+ * The plugin registers an `INotifier` under `CAPABILITIES.NOTIFICATION`, and
+ * with a store channel an `INotificationInbox` under
+ * `CAPABILITIES.NOTIFICATION_INBOX` (`StoreChannel`, `NotificationInboxService`,
+ * `MemoryNotificationStore`, `NotificationStoreNotReadyError`).
  *
  * @since 0.1.0
  */
@@ -44,6 +48,33 @@ export { createChannel, createProvider, NotificationPlugin } from './plugin/noti
  */
 export { NotificationService } from './services/notification-service.ts';
 
+/**
+ * `NotificationInboxService` — the {@linkcode INotificationInbox} registered
+ * under `CAPABILITIES.NOTIFICATION_INBOX` when a store channel is configured.
+ *
+ * @since 0.14.0
+ */
+export { NotificationInboxService } from './services/notification-inbox-service.ts';
+
+// ── Stores ──────────────────────────────────────────────────────────────────
+
+/**
+ * `MemoryNotificationStore` — an in-process `INotificationStore`, scoped by
+ * recipient, with a recipient-bound cursor.
+ *
+ * @since 0.14.0
+ */
+export { MemoryNotificationStore } from './stores/memory-notification-store.ts';
+
+/**
+ * `NotificationStoreNotReadyError` — the refusal of an inbox call, or of a
+ * store channel delivery, made before `onInit` resolved a `RegistryFactory`
+ * store; `send` wraps the delivery's refusal in its `AggregateError`.
+ *
+ * @since 0.14.0
+ */
+export { NotificationStoreNotReadyError } from './stores/deferred-notification-store.ts';
+
 // ── Channels ────────────────────────────────────────────────────────────────
 
 /**
@@ -73,6 +104,13 @@ export { PushChannel } from './channels/push-channel.ts';
  * @since 0.1.0
  */
 export { SlackChannel } from './channels/slack-channel.ts';
+
+/**
+ * `StoreChannel` — keeps each notification in an `INotificationStore` for `to.user`.
+ *
+ * @since 0.14.0
+ */
+export { StoreChannel } from './channels/store-channel.ts';
 
 // ── Providers (transports) ──────────────────────────────────────────────────
 
@@ -124,11 +162,12 @@ export type { NotificationPluginOptions } from './interfaces/index.ts';
 /** Per-channel configuration — a union discriminated on `provider`. */
 export type { ChannelConfig } from './interfaces/index.ts';
 
-/** The four `ChannelConfig` arms, one per provider type. */
+/** The five `ChannelConfig` arms, one per provider type. */
 export type {
   FcmChannelConfig,
   MailChannelConfig,
   SlackChannelConfig,
+  StoreChannelConfig,
   TwilioChannelConfig,
 } from './interfaces/index.ts';
 
@@ -178,3 +217,12 @@ export type { SlackMessage } from './interfaces/index.ts';
 
 /** The committed notification contract (`send`) and message shape. */
 export type { INotifier, NotificationMessage } from '@setu-ts/common';
+
+/** The store port, the stored shape and the inbox (`CAPABILITIES.NOTIFICATION_INBOX`). */
+export type {
+  INotificationInbox,
+  INotificationStore,
+  NotificationListOptions,
+  NotificationPage,
+  StoredNotification,
+} from '@setu-ts/common';

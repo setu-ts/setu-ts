@@ -20,11 +20,14 @@ both — `graphql` is an optional peer, loaded on first use, that no package man
 
 ```bash
 # npm
-npm i @setu-ts/graphql-plugin graphql@^16
+npm i @setu-ts/graphql-plugin graphql@^16.6.0
+
 # Bun
-bun add @setu-ts/graphql-plugin graphql@^16
+bun add @setu-ts/graphql-plugin graphql@^16.6.0
+
 # Deno
-deno add npm:@setu-ts/graphql-plugin npm:graphql@^16
+deno add npm:@setu-ts/graphql-plugin npm:graphql@^16.6.0
+
 ```
 
 ## Usage
@@ -99,23 +102,25 @@ GraphqlPlugin({
 
 ## Options
 
-| Option               | Type                 | Default    | Description                                                                                                                                                          |
-| -------------------- | -------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `typeDefs`           | `string`             | -          | SDL schema definition (schema-first mode)                                                                                                                            |
-| `resolvers`          | `ResolverMap`        | -          | Resolver map (schema-first mode)                                                                                                                                     |
-| `schema`             | `GraphqlSchemaLike`  | -          | Pre-built schema (code-first mode)                                                                                                                                   |
-| `path`               | `string`             | `/graphql` | Endpoint path                                                                                                                                                        |
-| `graphiql`           | `boolean`            | `true`     | Enable GraphiQL UI                                                                                                                                                   |
-| `introspection`      | `boolean`            | `true`     | Enable schema introspection                                                                                                                                          |
-| `maxDepth`           | `number`             | `10`       | Maximum query **depth** — nesting only (0 to disable)                                                                                                                |
-| `maxNodes`           | `number`             | `0`        | Maximum fields a document's **largest operation** may resolve, aliases counted separately and fragment spreads expanded at each site. `0` (the default) is unbounded |
-| `validationRules`    | `unknown[]`          | `[]`       | Additional validation rules                                                                                                                                          |
-| `maskInternalErrors` | `boolean`            | `true`     | Mask internal server errors                                                                                                                                          |
-| `formatError`        | `(error) => error`   | -          | Custom error formatter                                                                                                                                               |
-| `documentCacheSize`  | `number`             | `1000`     | Max cached documents (0 to disable)                                                                                                                                  |
-| `buildContext`       | `(input) => context` | -          | Custom context builder                                                                                                                                               |
-| `rootValue`          | `unknown`            | -          | Root value for resolvers                                                                                                                                             |
-| `graphqlModule`      | `GraphqlModuleLike`  | -          | Injected graphql module                                                                                                                                              |
+| Option               | Type                 | Default    | Description                                                                                                                                                                                                                                                                                                                                                                                   |
+| -------------------- | -------------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `typeDefs`           | `string`             | -          | SDL schema definition (schema-first mode)                                                                                                                                                                                                                                                                                                                                                     |
+| `resolvers`          | `ResolverMap`        | -          | Resolver map (schema-first mode)                                                                                                                                                                                                                                                                                                                                                              |
+| `schema`             | `GraphqlSchemaLike`  | -          | Pre-built schema (code-first mode)                                                                                                                                                                                                                                                                                                                                                            |
+| `path`               | `string`             | `/graphql` | Endpoint path                                                                                                                                                                                                                                                                                                                                                                                 |
+| `graphiql`           | `boolean`            | `true`     | Enable GraphiQL UI                                                                                                                                                                                                                                                                                                                                                                            |
+| `introspection`      | `boolean`            | `true`     | Enable schema introspection                                                                                                                                                                                                                                                                                                                                                                   |
+| `maxDepth`           | `number`             | `10`       | Maximum query **depth** — nesting only, counted through fragment spreads; only fields add a level (0 to disable); a value that is not a non-negative integer is refused at registration                                                                                                                                                                                                       |
+| `maxNodes`           | `number`             | `0`        | Maximum fields a document's **largest operation** may resolve, aliases counted separately and fragment spreads expanded at each site. `0` (the default) is unbounded                                                                                                                                                                                                                          |
+| `maxTokens`          | `number`             | `15000`    | Maximum lexical tokens in a document, checked by the parser before validation; over the limit is answered like a parse error (status 400 under `application/graphql-response+json`, 200 with `errors` under `application/json`, an error message over WebSocket and SSE); a value that is not a non-negative integer is refused at registration. `0` disables it. Needs graphql 16.6 or newer |
+| `maxNestingDepth`    | `number`             | `200`      | Maximum nesting of `{` and `[` in a document, and of objects and arrays in `variables` (the variables object itself is level 1), checked before parsing; a deeper request is answered like a parse error; a value that is not a non-negative integer is refused at registration. `0` disables                                                                                                 |
+| `validationRules`    | `unknown[]`          | `[]`       | Additional validation rules                                                                                                                                                                                                                                                                                                                                                                   |
+| `maskInternalErrors` | `boolean`            | `true`     | Mask internal server errors                                                                                                                                                                                                                                                                                                                                                                   |
+| `formatError`        | `(error) => error`   | -          | Custom error formatter                                                                                                                                                                                                                                                                                                                                                                        |
+| `documentCacheSize`  | `number`             | `1000`     | Max cached documents (0 to disable)                                                                                                                                                                                                                                                                                                                                                           |
+| `buildContext`       | `(input) => context` | -          | Custom context builder; gets `services`, plus `requestContext` and its `request` over HTTP and SSE, or `connection` over WebSocket                                                                                                                                                                                                                                                            |
+| `rootValue`          | `unknown`            | -          | Root value for resolvers                                                                                                                                                                                                                                                                                                                                                                      |
+| `graphqlModule`      | `GraphqlModuleLike`  | -          | Injected graphql module; its `parse` must honour `maxTokens` or `maxLexicalTokens` (graphql 16.6+ reads one of them; the plugin passes both)                                                                                                                                                                                                                                                  |
 
 ## Platform Notes
 
@@ -254,7 +259,9 @@ APQ stores documents under an `apq:` prefix in `CAPABILITIES.CACHE` when a cache
 registered, and in a bounded in-process LRU otherwise. A submitted hash is **verified** against the
 submitted document before it is persisted, so a shared store cannot be poisoned with a document
 under another client's hash. Hashing uses `IRuntimeServices.subtle`, so `apq` requires
-`CAPABILITIES.RUNTIME`.
+`CAPABILITIES.RUNTIME`. `ttlSeconds` (default 300) applies to the cache store only, and must be a
+finite number above 0, and `maxEntries` (default 1000, the in-process LRU's bound) a whole number of
+at least 1: any other value of either is refused when the plugin registers.
 
 ## Security
 
@@ -262,7 +269,14 @@ under another client's hash. Hashing uses `IRuntimeServices.subtle`, so `apq` re
   document can be two levels deep and still ask for a hundred thousand fields, because every alias
   is a separate field. `maxNodes` bounds that dimension by counting the fields a document resolves;
   it is **off by default**, so set it from the largest query your own clients issue. Neither option
-  stands in for the other
+  stands in for the other. Depth counts through fragment spreads, so a deep query cannot hide in
+  fragments; inline fragments add no level; top-level `__schema`/`__type` introspection is not
+  counted
+- Documents are bounded at parse by `maxTokens` (15,000 by default) and `maxNestingDepth` (200
+  levels of `{`/`[` by default), so an oversized or deeply nested document is refused before any
+  validation rule runs. A document that still exhausts the engine's call stack during parse or
+  validation is answered with `Document is too complex to process`, never a 500. The plugin needs
+  graphql 16.6 or newer, and an injected `graphqlModule` must honour the parse limits
 - Internal errors are masked by default — including errors raised inside a live subscription, which
   are masked by the same code path the HTTP transport uses
 - Caller errors keep their meaning: a resolver that throws a 4xx `HttpError` (`notFound()`,
@@ -280,12 +294,30 @@ under another client's hash. Hashing uses `IRuntimeServices.subtle`, so `apq` re
 - APQ verifies a submitted hash against the submitted document before persisting it
 - Introspection is enabled by default (disable in production if needed)
 - GraphiQL is enabled by default (disable in production with `graphiql: false`)
+- Under a Content Security Policy with a nonce, the GraphiQL page writes the request's nonce on
+  every `<script>`, `<style>` and stylesheet `<link>`. The nonce alone admits its scripts, with or
+  without `'strict-dynamic'`. Do not add `https://unpkg.com` to `scriptSrc`: the policy covers every
+  response, and unpkg serves any npm package, so an injected `<script src>` from it would then run
+  on every page. The stylesheet also loads from unpkg, so it needs `styleNonce: true` or
+  `https://unpkg.com` in `styleSrc`. Its fonts and images are `data:` URLs, so `fontSrc` and
+  `imgSrc` must allow `data:` (`"'self' data:"`), or the browser refuses them
+- The page loads `graphiql@4.1.2` with `react` and `react-dom@18.3.1`, each with a SHA-384
+  `integrity` hash, so the browser refuses any file that differs from the published one. 4.1.2 is
+  the last stable GraphiQL release with a browser (UMD) build: no stable 5.x or 6.x release
+  publishes `graphiql.min.js`. Before 0.14.0 the page asked for the latest `graphiql`, which now
+  resolves to 6.0.1, and failed to load
 - The request body itself is bounded by `RuntimePlugin({ maxBodyBytes })`, not by this plugin — a
   document large enough to matter is refused before it is parsed, so `maxNodes` never sees it. Both
   HTTP transports report that refusal as **`413`** with `extensions.code: 'REQUEST_BODY_TOO_LARGE'`,
   distinct from the `400 INVALID_JSON` a body that was read and was not JSON still gets: a client
   told its JSON is bad re-sends the same oversized document, where one told its body is too large
   does not
+
+## Response media type
+
+The shared `Accept` parser ignores malformed quality values. The endpoint can send
+`application/graphql-response+json` when the header explicitly names it with positive quality.
+Otherwise it uses `application/json`.
 
 ## License
 

@@ -8,11 +8,16 @@
 import type {
   IStorage,
   PutObjectOptions,
+  SignedUpload,
+  SignedUploadUrlOptions,
   SignedUrlOptions,
   StorageDiagnosticsOperation,
 } from '@setu-ts/common';
+import { StorageObjectNotFoundError, StorageOperationUnsupportedError } from '@setu-ts/common';
+import { assertStorageKey, signedUploadKeyRefusal } from './storage-key.ts';
 import type { StorageProvider } from '../interfaces/index.ts';
 import type { StorageObservationCollector } from '../diagnostics/storage-observations.ts';
+import { assertStreamOptions } from '../providers/upload-options.ts';
 
 /**
  * The M98m collector attachment: a module-local WeakMap keyed by the service
@@ -154,8 +159,9 @@ function observeStorageCall<T>(
  * `IStorage` before the promise exists, where a caller using `.catch()` can
  * never see it. `async` turns it into a rejection.
  *
- * When its StoragePlugin was opted into diagnostics (M98m), each public
- * operation settlement is additionally counted under one approved alias. The
+ * When its StoragePlugin was opted into diagnostics (M98m), the existing
+ * operations are counted under one approved alias. Signed uploads and
+ * streamed writes are excluded. The
  * `getStream` buffered fallback shares the private unobserved buffered read
  * with `get`, so one fallback is exactly ONE `getStream` observation — the
  * internal read is never counted as a second public `get`, and a concurrent
@@ -184,6 +190,7 @@ export class StorageService implements IStorage {
    * provider can tell "no attributes given" from "empty attributes given"
    */
   async put(path: string, data: Uint8Array, options?: PutObjectOptions): Promise<void> {
+    assertStorageKey(path);
     const collector = collectors.get(this);
     if (collector === undefined) {
       if (options === undefined) {
@@ -210,9 +217,10 @@ export class StorageService implements IStorage {
    *
    * @param path - Object path/key
    * @returns The object bytes
-   * @throws {Error} If the object does not exist
+   * @throws {StorageObjectNotFoundError} If the object does not exist (`404`)
    */
   async get(path: string): Promise<Uint8Array> {
+    assertStorageKey(path);
     const collector = collectors.get(this);
     if (collector === undefined) {
       return await this.#readBuffered(path);
@@ -234,6 +242,7 @@ export class StorageService implements IStorage {
    * @returns `true` if an object was deleted
    */
   async delete(path: string): Promise<boolean> {
+    assertStorageKey(path);
     const collector = collectors.get(this);
     if (collector === undefined) {
       return this.#provider.delete(path);
@@ -248,6 +257,7 @@ export class StorageService implements IStorage {
    * @returns `true` if present
    */
   async exists(path: string): Promise<boolean> {
+    assertStorageKey(path);
     const collector = collectors.get(this);
     if (collector === undefined) {
       return this.#provider.exists(path);
@@ -263,6 +273,7 @@ export class StorageService implements IStorage {
    * @returns The signed URL
    */
   async getSignedUrl(path: string, options: SignedUrlOptions): Promise<string> {
+    assertStorageKey(path);
     const collector = collectors.get(this);
     if (collector === undefined) {
       return this.#provider.getSignedUrl(path, options);
@@ -291,16 +302,17 @@ export class StorageService implements IStorage {
    *
    * @param path - Object path/key
    * @returns A `ReadableStream` of object bytes
-   * @throws {Error} If the object does not exist
+   * @throws {StorageObjectNotFoundError} If the object does not exist (`404`)
    */
   async getStream(path: string): Promise<ReadableStream<Uint8Array>> {
+    assertStorageKey(path);
     const collector = collectors.get(this);
     const streamFn = this.#provider.getStream;
     if (collector === undefined) {
       if (streamFn !== undefined) {
         const stream = await streamFn.call(this.#provider, path);
         if (stream === null) {
-          throw new Error(`Storage object not found: ${path}`);
+          throw new StorageObjectNotFoundError(path);
         }
         return stream;
       }
@@ -313,7 +325,7 @@ export class StorageService implements IStorage {
         async () => {
           const stream = await streamFn.call(this.#provider, path);
           if (stream === null) {
-            throw new Error(`Storage object not found: ${path}`);
+            throw new StorageObjectNotFoundError(path);
           }
           return stream;
         },
@@ -332,17 +344,63 @@ export class StorageService implements IStorage {
   }
 
   /**
+   * Creates a direct signed upload, when the selected provider can honour it.
+   * This operation intentionally bypasses storage diagnostics (M149 R11).
+   *
+   * @since 0.14.0
+   */
+  async getSignedUploadUrl(path: string, options: SignedUploadUrlOptions): Promise<SignedUpload> {
+    const refusal = signedUploadKeyRefusal(path);
+    if (refusal !== undefined) throw refusal;
+    const signer = this.#provider.getSignedUploadUrl;
+    if (signer === undefined) {
+      throw new StorageOperationUnsupportedError(
+        this.#provider.providerType ?? 'unknown',
+        'getSignedUploadUrl',
+      );
+    }
+    return await signer.call(this.#provider, path, options);
+  }
+
+  /**
+   * Stores a body stream, when the selected provider can honour it. This
+   * operation intentionally bypasses storage diagnostics (M149 R11).
+   *
+   * @since 0.14.0
+   */
+  async putStream(
+    path: string,
+    body: ReadableStream<Uint8Array>,
+    options?: PutObjectOptions,
+  ): Promise<void> {
+    assertStorageKey(path);
+    assertStreamOptions(options);
+    const putStream = this.#provider.putStream;
+    if (putStream === undefined) {
+      throw new StorageOperationUnsupportedError(
+        this.#provider.providerType ?? 'unknown',
+        'putStream',
+      );
+    }
+    if (options === undefined) {
+      await putStream.call(this.#provider, path, body);
+      return;
+    }
+    await putStream.call(this.#provider, path, body, options);
+  }
+
+  /**
    * The unobserved buffered read: the provider call and the absent→throw
    * conversion, shared by public `get` and the `getStream` fallback.
    *
    * @param path - Object path/key
    * @returns The object bytes
-   * @throws {Error} If the object does not exist
+   * @throws {StorageObjectNotFoundError} If the object does not exist (`404`)
    */
   async #readBuffered(path: string): Promise<Uint8Array> {
     const data = await this.#provider.get(path);
     if (data === null) {
-      throw new Error(`Storage object not found: ${path}`);
+      throw new StorageObjectNotFoundError(path);
     }
     return data;
   }
@@ -353,7 +411,7 @@ export class StorageService implements IStorage {
    *
    * @param path - Object path/key
    * @returns A `ReadableStream` of object bytes
-   * @throws {Error} If the object does not exist
+   * @throws {StorageObjectNotFoundError} If the object does not exist (`404`)
    */
   async #readBufferedStream(path: string): Promise<ReadableStream<Uint8Array>> {
     const data = await this.#readBuffered(path);

@@ -33,19 +33,22 @@ export function registerImportRoutes(router: IRouterApi): void {
 
 ## Behaviour the types do not show
 
-- Security headers are enabled by default: nosniff, frame denial, no-referrer and one year of strict
-  transport security including subdomains. Content security policy is absent by default.
+- Security headers are enabled by default: nosniff, frame denial, no-referrer, a year of strict
+  transport security, and opener policy `same-origin-allow-popups`. No CSP by default.
+- CSP `nonce: true` adds a fresh nonce to `script-src`. Read it with `cspNonceOf(ctx)` from
+  @setu-ts/common.
 - Cross-origin handling is opt-in. With `credentials: true`, an unrestricted origin matcher admits
   every browser origin; use an explicit list.
-- When `allowedHeaders` is omitted, preflight echoes the requested headers.
-- CSRF checks unsafe methods against the request's own origin and `trustedOrigins`; `customHeader`
-  additionally requires that header to be present with a non-empty value.
+- CSRF checks unsafe methods against the request's own origin and `trustedOrigins`. `customHeader`
+  requires a nonempty header. Use `csrf.exclude` for protocol endpoints and
+  `acceptNullOriginSameOrigin: false` to refuse null origins.
 - The size limit is in bytes and defaults to 1048576. It checks the declared content length only:
   absent, negative and non-numeric lengths pass through; oversized declarations return 413.
 
 ## Other options
 
-- `ipSecurity` configures proxy trust; `trustedProxies` and `proxyHops` are mutually exclusive.
+- `ipSecurity`: use `trustProxy` and `trustedProxies` (IPv4/IPv6 CIDR) or `proxyHops`. Select
+  `forwardedHeader` or `ipHeader`.
 - `headers: { enabled: false }` disables all headers; individual header options accept `false`.
-- `corsMiddleware`, `csrfMiddleware`, `securityHeadersMiddleware` and `ipSecurityMiddleware` also
-  support route-level wiring.
+- CSP supports reportOnly, workerSrc, frameAncestors, baseUri, formAction and
+  upgradeInsecureRequests. Configure cross-origin opener/embedder/resource policies under headers.

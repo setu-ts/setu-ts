@@ -36,7 +36,7 @@ jobs:
       # saves a second tag run.
       fail-fast: false
       matrix:
-        shard: [static, cli-1, cli-2, cli-3, messaging, packages, deno-lane, tooling, release-checks]
+        shard: [static, cli-1, cli-2, cli-3, cli-4, messaging, packages, deno-lane, tooling, release-checks]
     # The same backend environment as the `node` job in ci.yml, because the
     # gates below re-run that job's suite and it is not the same suite without
     # them. GitHub sets CI=true in EVERY workflow, so `test/apps-gate.test.ts`
@@ -92,12 +92,26 @@ jobs:
       # refuses transactions, which the outbox needs.
       OUTBOX_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5433/postgres
       AGENT_RUNS_PG_URL: postgres://postgres:postgres@127.0.0.1:5433/postgres
+      # The guarded MySQL cells are required here as in ci.yml.
+      MYSQL_URL: mysql://root:setu@127.0.0.1:3307/setu_test
       MONGODB_RS_URI: mongodb://127.0.0.1:27018/?replicaSet=rs0&directConnection=true
       # M135 §3.15: the vector-store conformance table runs its pgvector and
       # Qdrant arms against these; pgvector shares the postgres service.
       PGVECTOR_URL: postgres://postgres:postgres@127.0.0.1:5433/postgres
       QDRANT_URL: http://127.0.0.1:6333
     services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: setu
+          MYSQL_DATABASE: setu_test
+        ports:
+          - 127.0.0.1:3307:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -psetu"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
       # M107 §6 (C8): PostgreSQL for the outbox real-backend suites, on host port
       # 5433 (see OUTBOX_POSTGRES_URL above).
       # M135 §3.15: pgvector's image is postgres:16 plus the extension.
@@ -241,7 +255,7 @@ jobs:
       # The CLI e2e suites scaffold and run Bun projects (M114), as in ci.yml.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          bun-version: 1.4.0
+          bun-version: 1.4.5
           # A release gate restores no shared Bun binary from the Actions cache.
           no-cache: true
 
@@ -425,13 +439,13 @@ jobs:
 
       # The shard split of ci.yml: `pnpm test:coverage` with no options also runs
       # the tooling target, so each package shard passes `--no-tooling`, and the
-      # CLI's three shards are merged and held to the per-file bar by `cli-coverage`.
+      # CLI's four shards are merged and held to the per-file bar by `cli-coverage`.
       - name: Node package tests with coverage (cli-1)
         if: matrix.shard == 'cli-1'
-        run: pnpm test:coverage --no-tooling cli --shard 1/3
+        run: pnpm test:coverage --no-tooling cli --shard 1/4
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: matrix.shard == 'cli-1'
+        if: always() && matrix.shard == 'cli-1'
         with:
           name: cli-blob-1
           path: .vitest-reports/cli/blob-1.json
@@ -441,10 +455,10 @@ jobs:
 
       - name: Node package tests with coverage (cli-2)
         if: matrix.shard == 'cli-2'
-        run: pnpm test:coverage --no-tooling cli --shard 2/3
+        run: pnpm test:coverage --no-tooling cli --shard 2/4
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: matrix.shard == 'cli-2'
+        if: always() && matrix.shard == 'cli-2'
         with:
           name: cli-blob-2
           path: .vitest-reports/cli/blob-2.json
@@ -454,10 +468,10 @@ jobs:
 
       - name: Node package tests with coverage (cli-3)
         if: matrix.shard == 'cli-3'
-        run: pnpm test:coverage --no-tooling cli --shard 3/3
+        run: pnpm test:coverage --no-tooling cli --shard 3/4
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: matrix.shard == 'cli-3'
+        if: always() && matrix.shard == 'cli-3'
         with:
           name: cli-blob-3
           path: .vitest-reports/cli/blob-3.json
@@ -465,9 +479,26 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Node package tests with coverage (cli-4)
+        if: matrix.shard == 'cli-4'
+        run: pnpm test:coverage --no-tooling cli --shard 4/4
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always() && matrix.shard == 'cli-4'
+        with:
+          name: cli-blob-4
+          path: .vitest-reports/cli/blob-4.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Node package tests with coverage (messaging-plugin)
         if: matrix.shard == 'messaging'
         run: pnpm test:coverage --no-tooling messaging-plugin
+
+      - name: Generate the MySQL Prisma fixture
+        if: matrix.shard == 'packages'
+        run: cd packages/database-plugin/test/fixtures/prisma-mysql && pnpm exec prisma generate --config prisma.config.ts && cd ../prisma-mysql-relation-prisma && pnpm exec prisma generate --config prisma.config.ts
 
       - name: Node package tests with coverage (all other members)
         if: matrix.shard == 'packages'
@@ -525,10 +556,17 @@ jobs:
           path: ${{ runner.temp }}/resolved-set.json
           if-no-files-found: error
 
-  # The CLI's three shards each write a blob; this merges them and enforces the
+  # The CLI's shards each write a blob; this merges them and enforces the
   # per-file coverage bar, as ci.yml's job of the same name does.
+  # `always()` here and on the CLI blob uploads, as in ci.yml: a failed CLI
+  # shard still uploads its Vitest blob, and this job merges them all so the
+  # log names the failing test (the blob reporter prints no per-test failure).
+  # v0.13.0's tag run lost a cli-3 failure without it. It cannot open the way
+  # to publishing: `publish` has no status function in its `if:`, so GitHub
+  # applies `success()` to all of its needs, and a failed gate skips it.
   cli-coverage:
     needs: gates
+    if: always()
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -552,7 +590,7 @@ jobs:
           merge-multiple: true
       - name: Require all CLI blobs and enforce merged coverage
         run: |
-          for i in 1 2 3; do
+          for i in 1 2 3 4; do
             test -f ".vitest-reports/cli/blob-$i.json"
           done
           pnpm test:coverage --no-tooling cli --merge

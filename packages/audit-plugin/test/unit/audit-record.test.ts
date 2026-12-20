@@ -368,3 +368,56 @@ describe('toAuditRow / fromAuditRow', () => {
     expect(entry.result).toBe('failure');
   });
 });
+
+describe('fromAuditRow — the integrity column', () => {
+  /** A row whose only varying field is the `integrity` column. */
+  const baseRow: Record<string, unknown> = {
+    id: '1',
+    timestamp: 100,
+    action: 'a',
+    resource: 'r',
+    resource_id: null,
+    user_id: null,
+    result: 'success',
+    before: null,
+    after: null,
+    metadata: null,
+  };
+
+  it('an absent or null column comes back ABSENT, never a stamp', () => {
+    // The `missing` report of an unstamped entry depends on the stamp being
+    // absent — unchanged behaviour.
+    expect(fromAuditRow({ ...baseRow }).integrity).toBeUndefined();
+    expect(fromAuditRow({ ...baseRow, integrity: null }).integrity).toBeUndefined();
+  });
+
+  it('a real stamp column parses to the stamp, frozen', () => {
+    const mac = 'ab'.repeat(32);
+    const entry = fromAuditRow({
+      ...baseRow,
+      integrity: `{"keyId":"k1","mac":"${mac}"}`,
+    });
+    expect(entry.integrity).toEqual({ keyId: 'k1', mac });
+    expect(Object.isFrozen(entry.integrity)).toBe(true);
+  });
+
+  it('an unparseable column comes back as the unreadable stamp, never a throw', () => {
+    // The column text must not surface anywhere on the entry.
+    const entry = fromAuditRow({ ...baseRow, integrity: '{not json' });
+    expect(entry.integrity).toEqual({ keyId: '', mac: '' });
+    expect(JSON.stringify(entry)).not.toContain('{not json');
+  });
+
+  it('a column that parses to a non-object comes back as the unreadable stamp', () => {
+    for (const column of ['42', '"x"', 'true', 'null', '[1,2]']) {
+      const entry = fromAuditRow({ ...baseRow, integrity: column });
+      expect(entry.integrity, column).toEqual({ keyId: '', mac: '' });
+    }
+  });
+
+  it('leaves metadata parsing as it is', () => {
+    // Only the integrity column changed: a corrupt metadata column still
+    // throws, exactly as before (the corrupt-stamp fix is scoped to `integrity`).
+    expect(() => fromAuditRow({ ...baseRow, metadata: '{not json' })).toThrow(SyntaxError);
+  });
+});

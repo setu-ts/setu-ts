@@ -6,12 +6,18 @@
  * @module
  */
 import * as nodeFs from 'node:fs/promises';
+import { resolve } from 'node:path';
 import { transform } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import { tempDir } from '../../../../../test/node-helpers.ts';
 import {
+  lineLocator,
+  MAX_FINDINGS_PER_SHARED_FILE,
+  BROWSER_SAFE_SUBPATHS,
   globReachesKernel,
+  MAX_SHARED_FILES,
+  sharedBareAllowed,
   kernelTarget,
   scanPageImports,
   scanPageSource,
@@ -19,6 +25,8 @@ import {
   type PageImportReason,
 } from '../../../src/diagnostics/page-imports.ts';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
+import { SOURCE_LEXER_MAX_BYTES } from '../../../src/utils/import-specifiers.ts';
+import { SILENCED_WARNINGS } from '../../../src/utils/esbuild-guard.ts';
 
 // Pass-through, so a test can count how often a scan runs esbuild.
 vi.mock('esbuild', async (importOriginal) => {
@@ -298,6 +306,32 @@ describe('scanPageSource', () => {
     expect(await scanPageSource(PAGE, "import { x } from '~kernel/a.ts")).toBe('unreadable');
   });
 
+  it('passes the silenced warning override to the page transform', async () => {
+    const spy = vi.mocked(transform);
+    spy.mockClear();
+    expect(await scanPageSource(PAGE, 'export default () => <div />;\n')).toEqual([]);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(spy.mock.calls[0]?.[1]?.logOverride).toBe(SILENCED_WARNINGS);
+  });
+
+  it('reads 64 KiB of duplicate JSX attributes on one line without a finding', async () => {
+    const prefix = 'export default () => <a';
+    const suffix = ' />;';
+    const budget = 64 * 1024 - prefix.length - suffix.length;
+    const source = `${prefix}${' b'.repeat(Math.floor(budget / 2))}${suffix}`;
+    const started = performance.now();
+    expect(await scanPageSource(PAGE, source)).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(3_000);
+  });
+
+  it('reports 64 KiB of duplicate declarations as unreadable before esbuild', async () => {
+    const line = 'let a;\n';
+    const source = line.repeat(Math.floor((64 * 1024) / line.length));
+    const started = performance.now();
+    expect(await scanPageSource(PAGE, source)).toBe('unreadable');
+    expect(performance.now() - started).toBeLessThan(3_000);
+  });
+
   it('reports a glob whose pattern it cannot read instead of passing it', async () => {
     const source = "const pattern = '/src/**';\nconst m = import.meta.glob(pattern);";
     expect(await scanPageSource(PAGE, source)).toBe('unreadable');
@@ -427,6 +461,7 @@ describe('scanPageImports', () => {
     expect(scan.unreadable).toEqual(['app/routes/broken.tsx']);
     expect(await scanPageImports(createFakeFs({ '/q/package.json': '{}' }), '/q')).toEqual({
       violations: [],
+      fetches: [],
       unreadable: [],
     });
   });
@@ -514,8 +549,32 @@ describe('scanPageImports bounds', () => {
       return read(path);
     };
     const scan = await scanPageImports(fs, '/p');
-    expect(scan).toEqual({ violations: [], unreadable: ['app/routes/big.tsx'] });
+    expect(scan).toEqual({ violations: [], fetches: [], unreadable: ['app/routes/big.tsx'] });
     expect(opened).toEqual([]);
+  });
+
+  // esbuild's compiled output is already 2.3x its source for ordinary JSX here,
+  // so a page under the source cap compiles past it. The compiled output has its
+  // own cap: reading it at the source cap reported a readable page as unreadable
+  // (E018) for a limit its source never exceeded.
+  it('reads a page whose compiled output is over 1 MiB but whose source is not', async () => {
+    const rows = Array.from({ length: 22_000 }, (_, i) => `      <li>{${i}}</li>`).join('\n');
+    const source = `export default function Page() {\n  return (\n    <ul>\n${rows}\n    </ul>\n  );\n}\n`;
+    const bytes = (text: string): number => new TextEncoder().encode(text).length;
+    expect(bytes(source)).toBeLessThan(SOURCE_LEXER_MAX_BYTES);
+    const emitted = (
+      await transform(source, {
+        loader: 'tsx',
+        format: 'esm',
+        jsx: 'automatic',
+        sourcemap: 'external',
+        tsconfigRaw: { compilerOptions: { verbatimModuleSyntax: true } },
+      })
+    ).code;
+    expect(bytes(emitted)).toBeGreaterThan(SOURCE_LEXER_MAX_BYTES);
+    const scan = await scanPageImports(createFakeFs({ [`/p/${PAGE}`]: source }), '/p');
+    expect(scan.unreadable).toEqual([]);
+    expect(scan.violations).toEqual([]);
   });
 
   it('ends a directory loop at the depth bound and reports where it stopped', async () => {
@@ -571,6 +630,38 @@ describe('scanPageImports bounds', () => {
 });
 
 describe('scanPageImports over real symlinks (review finding 6)', () => {
+  it.each([
+    ['outside', '../project-copy/app', [], ['app']],
+    ['inside', 'web/app', ['app/routes/page.tsx'], []],
+  ] as const)(
+    'checks an app/ symlink pointing %s the project',
+    async (_, target, paths, unreadable) => {
+      const root = await tempDir({ prefix: 'page-app-root-link-' });
+      try {
+        const project = `${root}/project`;
+        const routes = `${project}/${target}/routes`;
+        await nodeFs.mkdir(project);
+        await nodeFs.mkdir(routes, { recursive: true });
+        await nodeFs.writeFile(`${routes}/page.tsx`, "import '~kernel/modules/p/p.service.ts';\n");
+        await nodeFs.symlink(target, `${project}/app`);
+        const fs = createNodeRuntimeServices().fs!;
+        const readFile = vi.spyOn(fs, 'readFile');
+        const readdir = vi.spyOn(fs, 'readdir');
+
+        const scan = await scanPageImports(fs, project);
+
+        expect(scan.violations.map((violation) => violation.path)).toEqual(paths);
+        expect(scan.unreadable).toEqual(unreadable);
+        if (paths.length === 0) {
+          expect(readFile).not.toHaveBeenCalled();
+          expect(readdir).not.toHaveBeenCalled();
+        }
+      } finally {
+        await nodeFs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
   it.each(['file', 'directory'] as const)(
     'refuses a server-only %s symlink escaping app/',
     async (kind) => {
@@ -827,10 +918,44 @@ describe('scanPageImports over real symlinks (review finding 6)', () => {
       );
       await nodeFs.symlink('a.ts', `${root}/app/lib/alias.ts`);
       const scan = await scanPageImports(createNodeRuntimeServices().fs!, root);
-      expect(scan).toEqual({ violations: [], unreadable: ['app/lib/svc.ts', 'app/routes/g.ts'] });
+      expect(scan).toEqual({
+        violations: [],
+        fetches: [],
+        unreadable: ['app/lib/svc.ts', 'app/routes/g.ts'],
+      });
     } finally {
       await nodeFs.rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('reports app/ as unreadable when the project root cannot be resolved', async () => {
+    const fs = createFakeFs({ '/p/app/page.tsx': "import '~kernel/shared/s.ts';\n" });
+    const realPath = fs.realPath!.bind(fs);
+    fs.realPath = (path: string) =>
+      path === '/p' ? Promise.reject(new Error('EACCES')) : realPath(path);
+    const readdir = vi.spyOn(fs, 'readdir');
+    const readFile = vi.spyOn(fs, 'readFile');
+
+    expect(await scanPageImports(fs, '/p')).toEqual({
+      violations: [],
+      fetches: [],
+      unreadable: ['app'],
+    });
+    expect(readdir).not.toHaveBeenCalled();
+    expect(readFile).not.toHaveBeenCalled();
+  });
+
+  it('yields nothing for a project with no app/ even when the project root cannot be resolved', async () => {
+    const fs = createFakeFs({ '/p/src/main.ts': '' });
+    const realPath = fs.realPath!.bind(fs);
+    fs.realPath = (path: string) =>
+      path === '/p' ? Promise.reject(new Error('EACCES')) : realPath(path);
+
+    expect(await scanPageImports(fs, '/p')).toEqual({
+      violations: [],
+      fetches: [],
+      unreadable: [],
+    });
   });
 
   it('reports a page file it cannot resolve', async () => {
@@ -840,7 +965,11 @@ describe('scanPageImports over real symlinks (review finding 6)', () => {
       path === '/p/app/b.tsx'
         ? Promise.reject(Object.assign(new Error('EACCES'), { code: 'EACCES' }))
         : realPath(path);
-    expect(await scanPageImports(fs, '/p')).toEqual({ violations: [], unreadable: ['app/b.tsx'] });
+    expect(await scanPageImports(fs, '/p')).toEqual({
+      violations: [],
+      fetches: [],
+      unreadable: ['app/b.tsx'],
+    });
   });
 
   it('reports an entry whose stat fails instead of throwing', async () => {
@@ -853,7 +982,11 @@ describe('scanPageImports over real symlinks (review finding 6)', () => {
       path === '/p/app/broken'
         ? Promise.reject(Object.assign(new Error('ELOOP'), { code: 'ELOOP' }))
         : stat(path);
-    expect(await scanPageImports(fs, '/p')).toEqual({ violations: [], unreadable: ['app/broken'] });
+    expect(await scanPageImports(fs, '/p')).toEqual({
+      violations: [],
+      fetches: [],
+      unreadable: ['app/broken'],
+    });
   });
 
   it('reports a page it cannot read instead of throwing (PR review)', async () => {
@@ -863,7 +996,11 @@ describe('scanPageImports over real symlinks (review finding 6)', () => {
       path === '/p/app/b.tsx'
         ? Promise.reject(Object.assign(new Error('EACCES'), { code: 'EACCES' }))
         : readFile(path);
-    expect(await scanPageImports(fs, '/p')).toEqual({ violations: [], unreadable: ['app/b.tsx'] });
+    expect(await scanPageImports(fs, '/p')).toEqual({
+      violations: [],
+      fetches: [],
+      unreadable: ['app/b.tsx'],
+    });
   });
 
   it('reports a directory it cannot list instead of throwing', async () => {
@@ -873,7 +1010,11 @@ describe('scanPageImports over real symlinks (review finding 6)', () => {
       path === '/p/app/routes'
         ? Promise.reject(Object.assign(new Error('EACCES'), { code: 'EACCES' }))
         : readdir(path);
-    expect(await scanPageImports(fs, '/p')).toEqual({ violations: [], unreadable: ['app/routes'] });
+    expect(await scanPageImports(fs, '/p')).toEqual({
+      violations: [],
+      fetches: [],
+      unreadable: ['app/routes'],
+    });
   });
 });
 
@@ -922,5 +1063,591 @@ describe('SharedLoads', () => {
     expect(loads.take('ts\0/r', () => 'other')).toBe('ts');
     expect(loads.take('tsx\0/r', () => 'other')).toBe('tsx');
     expect(loads.size).toBe(0);
+  });
+});
+
+describe('src/shared/ data modules a page imports by value', () => {
+  const page = (imports: string): Record<string, string> => ({
+    '/p/package.json': '{}',
+    [`/p/${PAGE}`]: `${imports}\nexport default function Page() { return null; }\n`,
+  });
+  const scan = (files: Record<string, string>) => scanPageImports(createFakeFs(files), '/p');
+
+  it('lets a page import a data-only shared module by value, through either spelling', async () => {
+    for (const spec of [
+      '~kernel/shared/i18n/catalogues.ts',
+      '../../../src/shared/i18n/catalogues.ts',
+    ])
+      expect(
+        (
+          await scan({
+            ...page(`import { catalogues } from '${spec}';\nvoid catalogues;`),
+            '/p/src/shared/i18n/catalogues.ts': 'export const catalogues = { en: { hi: "Hi" } };\n',
+          })
+        ).violations,
+        spec,
+      ).toEqual([]);
+  });
+
+  it('resolves a shared import by stat alone on a filesystem without realPath', async () => {
+    // No link can be resolved, so the lexical stat resolution stays, exactly
+    // as before the containment walk existed.
+    const fs = createFakeFs({
+      ...page("import { t } from '~kernel/shared/t.ts';\nvoid t;"),
+      '/p/src/shared/t.ts': 'export const t = 1;\n',
+    });
+    delete (fs as { realPath?: unknown }).realPath;
+    const result = await scanPageImports(fs, '/p');
+    expect(result.violations).toEqual([]);
+    expect(result.unreadable).toEqual([]);
+  });
+
+  it('still refuses the same value import from outside src/shared/', async () => {
+    const result = await scan({
+      ...page("import { s } from '~kernel/modules/p/p.service.ts';\nvoid s;"),
+      '/p/src/modules/p/p.service.ts': 'export const s = 1;\n',
+    });
+    expect(result.violations.map((v) => v.reason)).toEqual(['value-import']);
+  });
+
+  it('admits the documented browser-safe subpath and npm packages, refuses the rest', async () => {
+    const shared = (body: string) => ({
+      ...page("import { t } from '~kernel/shared/t.ts';\nvoid t;"),
+      '/p/src/shared/t.ts': `${body}\nexport const t = 1;\n`,
+    });
+    for (const ok of [
+      "import { format } from '@setu-ts/localization-plugin/format'; void format;",
+      "import { z } from 'zod'; void z;",
+      "import { d } from '@scope/browser-lib'; void d;",
+      "import type { IRequestContext } from '@setu-ts/common';",
+    ])
+      expect((await scan(shared(ok))).violations, ok).toEqual([]);
+    for (const refused of [
+      "import { L } from '@setu-ts/localization-plugin'; void L;",
+      "import { C } from '@setu-ts/common'; void C;",
+      "import { readFile } from 'node:fs'; void readFile;",
+      "import { readFile } from 'fs'; void readFile;",
+      "import { join } from 'path/posix'; void join;",
+      "import { Database } from 'bun:sqlite'; void Database;",
+      "import x from 'npm:left-pad'; void x;",
+      "import y from 'jsr:@std/path'; void y;",
+      "import { s } from '~kernel/services/x.ts'; void s;",
+      "import { s } from '../modules/p/p.service.ts'; void s;",
+      "import { l } from '~/lib/app-only.ts'; void l;",
+    ]) {
+      const result = await scan(shared(refused));
+      expect(result.violations, refused).toHaveLength(1);
+      expect(result.violations[0], refused).toMatchObject({
+        path: 'src/shared/t.ts',
+        reason: 'shared-import',
+        via: PAGE,
+        line: 1,
+      });
+    }
+  });
+
+  it('follows shared → shared transitively and refuses a builtin two hops away', async () => {
+    const result = await scan({
+      ...page("import { a } from '~kernel/shared/a.ts';\nvoid a;"),
+      '/p/src/shared/a.ts': "export { b as a } from './b.ts';\n",
+      '/p/src/shared/b.ts':
+        "import { readFileSync } from 'node:fs';\nexport const b = readFileSync;\n",
+    });
+    expect(result.violations).toEqual([
+      {
+        path: 'src/shared/b.ts',
+        line: 1,
+        specifier: 'node:fs',
+        reason: 'shared-import',
+        via: PAGE,
+      },
+    ]);
+  });
+
+  it('resolves an extensionless import as the page scan does, and refuses one that resolves to nothing', async () => {
+    expect(
+      (
+        await scan({
+          ...page("import { a } from '~kernel/shared/a';\nvoid a;"),
+          '/p/src/shared/a.ts': 'export const a = 1;\n',
+        })
+      ).violations,
+    ).toEqual([]);
+    expect(
+      (await scan(page("import { a } from '~kernel/shared/missing';\nvoid a;"))).violations,
+    ).toEqual([
+      { path: PAGE, line: 1, specifier: '~kernel/shared/missing', reason: 'unresolved', via: PAGE },
+    ]);
+  });
+
+  it('scans a large shared file of repeated imports in linear time', async () => {
+    // Was one full rescan per import: 75 s at 128 KiB. Linear, it is well under a second.
+    const body = "import 'react';\n".repeat(Math.floor((256 * 1024) / 16));
+    const started = performance.now();
+    const result = await scan({
+      ...page("import { a } from '~kernel/shared/a.ts';\nvoid a;"),
+      '/p/src/shared/a.ts': `${body}export const a = 1;\n`,
+    });
+    expect(result.violations).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(15_000);
+  });
+
+  it('reports a missing shared module once per importing file, and refusals once per specifier', async () => {
+    const result = await scan({
+      ...page(
+        "import { a } from '~kernel/shared/a.ts';\nimport { b } from '~kernel/shared/b.ts';\nvoid a, b;",
+      ),
+      '/p/src/shared/a.ts':
+        "import './gone.ts';\nimport './gone.ts';\nimport 'node:fs';\nimport 'node:fs';\nexport const a = 1;\n",
+      '/p/src/shared/b.ts': "import './gone.ts';\nexport const b = 1;\n",
+    });
+    expect(
+      result.violations.map(({ path, line, specifier, reason }) => [path, line, specifier, reason]),
+    ).toEqual([
+      ['src/shared/a.ts', 3, 'node:fs', 'shared-import'],
+      ['src/shared/a.ts', 1, './gone.ts', 'unresolved'],
+      ['src/shared/b.ts', 1, './gone.ts', 'unresolved'],
+    ]);
+  });
+
+  it('caps the findings one shared file contributes, and the distinct targets the walk follows', async () => {
+    const many = Array.from(
+      { length: MAX_FINDINGS_PER_SHARED_FILE + 50 },
+      (_, index) => `import 'npm:pkg${index}';`,
+    ).join('\n');
+    const capped = await scan({
+      ...page("import { a } from '~kernel/shared/a.ts';\nvoid a;"),
+      '/p/src/shared/a.ts': `${many}\nexport const a = 1;\n`,
+    });
+    expect(capped.violations).toHaveLength(MAX_FINDINGS_PER_SHARED_FILE);
+    // Distinct targets share the file cap: past it, each new target is unreadable (fail closed).
+    const extra = 9;
+    const targets = Array.from(
+      { length: MAX_SHARED_FILES + extra },
+      (_, index) => `import './m${index}.ts';`,
+    ).join('\n');
+    const walked = await scan({
+      ...page("import { hub } from '~kernel/shared/hub.ts';\nvoid hub;"),
+      '/p/src/shared/hub.ts': `${targets}\nexport const hub = 1;\n`,
+    });
+    // The module whose walk stopped is reported once, however many names lie past the cap,
+    // and its missing-import findings count toward its per-module cap.
+    expect(walked.unreadable).toEqual(['src/shared/hub.ts']);
+    expect(walked.violations).toHaveLength(MAX_FINDINGS_PER_SHARED_FILE);
+    expect(walked.violations.every((violation) => violation.reason === 'unresolved')).toBe(true);
+  });
+
+  it('drains a queue fed by many shared files in linear time', async () => {
+    // Was one queue entry per import, drained with shift(): 70 s for 32 files of
+    // 20,000 imports. The queue stays linear if either fix remains (importer/target
+    // pairs queued once, or a cursor drain); the ratio below fails, at about 15,
+    // when both are lost, which is the shape that shipped, or when the per-file
+    // line lookup turns quadratic.
+    // Timed at two sizes in one run, so a slow or loaded machine slows both:
+    // quadrupling the imports takes about 4x as long when linear, 16x when quadratic.
+    const timed = async (imports: number): Promise<number> => {
+      const files: Record<string, string> = {
+        ...page("import { hub } from '~kernel/shared/hub.ts';\nvoid hub;"),
+        '/p/src/shared/z.ts': 'export const z = 1;\n',
+      };
+      const names = Array.from({ length: 32 }, (_, index) => `f${index}`);
+      files['/p/src/shared/hub.ts'] =
+        `${names.map((name) => `import './${name}.ts';`).join('\n')}\nexport const hub = 1;\n`;
+      for (const name of names)
+        files[`/p/src/shared/${name}.ts`] = "import './z.ts';\n".repeat(imports);
+      const started = performance.now();
+      const result = await scan(files);
+      const elapsed = performance.now() - started;
+      expect(result).toMatchObject({ violations: [], unreadable: [] });
+      return elapsed;
+    };
+    await timed(500); // warm-up: esbuild's service and the JIT start outside the timings
+    const small = await timed(5_000);
+    const large = await timed(20_000);
+    expect(large / small).toBeLessThan(8);
+  }, 120_000);
+
+  it('reports reached shared files as unreadable when src/shared/ itself cannot be resolved', async () => {
+    const fs = createFakeFs({
+      ...page("import { a } from '~kernel/shared/a.ts';\nvoid a;"),
+      '/p/src/shared/a.ts': 'export const a = 1;\n',
+    });
+    const realPath = fs.realPath!;
+    fs.realPath = (path: string) =>
+      path === '/p/src/shared' ? Promise.reject(new Error('EACCES')) : realPath(path);
+    const result = await scanPageImports(fs, '/p');
+    expect(result.violations).toEqual([]);
+    expect(result.unreadable).toEqual(['src/shared/a.ts']);
+  });
+
+  it('reads a JSON data file and a directory index under src/shared/ as the bundler does', async () => {
+    const result = await scan({
+      ...page("import { units } from '~kernel/shared/units';\nvoid units;"),
+      '/p/src/shared/units/index.ts':
+        "import en from '../i18n/en.json';\nexport const units = { en };\n",
+      '/p/src/shared/i18n/en.json': '{ "metre": "m" }\n',
+    });
+    expect(result).toMatchObject({ violations: [], unreadable: [] });
+  });
+
+  it('refuses a dynamic import() and an import.meta.glob inside a shared module', async () => {
+    const dynamic = await scan({
+      ...page("import { a } from '~kernel/shared/a.ts';\nvoid a;"),
+      '/p/src/shared/a.ts': "export const a = () => import('./b.ts');\n",
+      '/p/src/shared/b.ts': 'export const b = 1;\n',
+    });
+    expect(dynamic.violations.map((v) => v.reason)).toEqual(['dynamic']);
+    const glob = await scan({
+      ...page("import { a } from '~kernel/shared/a.ts';\nvoid a;"),
+      '/p/src/shared/a.ts': "export const a = import.meta.glob('./*.json');\n",
+    });
+    expect(glob.violations.map((v) => v.reason)).toEqual(['glob']);
+  });
+
+  it('ends a cycle between shared modules', async () => {
+    const result = await scan({
+      ...page("import { a } from '~kernel/shared/a.ts';\nvoid a;"),
+      '/p/src/shared/a.ts': "import { b } from './b.ts';\nexport const a = b;\n",
+      '/p/src/shared/b.ts': "import { a } from './a.ts';\nexport const b = () => a;\n",
+    });
+    expect(result).toMatchObject({ violations: [], unreadable: [] });
+  });
+
+  it('reads at most MAX_SHARED_FILES shared modules and reports the module whose walk stopped', async () => {
+    const files: Record<string, string> = page(
+      "import { m } from '~kernel/shared/m0.ts';\nvoid m;",
+    );
+    for (let i = 0; i <= MAX_SHARED_FILES; i++)
+      files[`/p/src/shared/m${i}.ts`] =
+        i < MAX_SHARED_FILES ? `export { m } from './m${i + 1}.ts';\n` : 'export const m = 1;\n';
+    const result = await scan(files);
+    expect(result.violations).toEqual([]);
+    // m0 … m511 are read; m511's import of m512 is past the cap, so m511 is unreadable.
+    expect(result.unreadable).toEqual([`src/shared/m${MAX_SHARED_FILES - 1}.ts`]);
+  });
+
+  it('judges bare specifiers by the documented rule', () => {
+    expect([...BROWSER_SAFE_SUBPATHS]).toEqual(['@setu-ts/localization-plugin/format']);
+    expect(sharedBareAllowed('react')).toBe(true);
+    expect(sharedBareAllowed('crypto')).toBe(false);
+    expect(sharedBareAllowed('deno:x')).toBe(false);
+  });
+});
+
+describe('src/shared/ over real symlinks', () => {
+  it.each([
+    ['outside', '../../project-copy/shared', [], ['src/shared/s.ts']],
+    ['inside', '../lib/shared', ['node:fs'], []],
+    ['at the root of', '..', ['node:fs'], []],
+  ] as const)(
+    'checks a src/shared/ symlink pointing %s the project',
+    async (_, target, imports, unreadable) => {
+      const root = await tempDir({ prefix: 'page-shared-root-link-' });
+      try {
+        const project = `${root}/project`;
+        const sharedTarget = `${project}/src/${target}`;
+        await nodeFs.mkdir(`${project}/app/routes`, { recursive: true });
+        await nodeFs.mkdir(`${project}/src`);
+        await nodeFs.mkdir(sharedTarget, { recursive: true });
+        await nodeFs.writeFile(`${sharedTarget}/s.ts`, "import 'node:fs';\n");
+        await nodeFs.symlink(target, `${project}/src/shared`);
+        const pagePath = `${project}/app/routes/page.tsx`;
+        await nodeFs.writeFile(pagePath, "import '~kernel/shared/s.ts';\n");
+        const fs = createNodeRuntimeServices().fs!;
+        const readFile = vi.spyOn(fs, 'readFile');
+
+        const scan = await scanPageImports(fs, project);
+
+        expect(scan.violations.map((violation) => violation.specifier)).toEqual(imports);
+        expect(scan.unreadable).toEqual(unreadable);
+        if (imports.length === 0) expect(readFile.mock.calls).toEqual([[pagePath]]);
+      } finally {
+        await nodeFs.rm(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('refuses a shared module a symlink places outside src/shared/, under its lexical path too', async () => {
+    const root = await tempDir({ prefix: 'page-shared-link-' });
+    try {
+      await nodeFs.mkdir(`${root}/app/routes`, { recursive: true });
+      await nodeFs.mkdir(`${root}/src/shared`, { recursive: true });
+      await nodeFs.mkdir(`${root}/src/modules/p`, { recursive: true });
+      await nodeFs.writeFile(`${root}/package.json`, '{}');
+      await nodeFs.writeFile(`${root}/src/modules/p/p.service.ts`, 'export const s = 1;\n');
+      await nodeFs.symlink('../modules/p/p.service.ts', `${root}/src/shared/s.ts`);
+      await nodeFs.writeFile(
+        `${root}/app/routes/page.tsx`,
+        "import { s } from '~kernel/shared/s.ts';\nvoid s;\nexport default function P() { return null; }\n",
+      );
+      const scan = await scanPageImports(createNodeRuntimeServices().fs!, root);
+      expect(scan.violations).toEqual([]);
+      expect(scan.unreadable).toEqual(['src/shared/s.ts']);
+    } finally {
+      await nodeFs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('src/shared/ imports that climb out with ..', () => {
+  it('reports an escaping target and a missing one alike as unresolved, probing nothing outside the project', async () => {
+    const root = await tempDir({ prefix: 'page-shared-escape-' });
+    try {
+      const project = `${root}/project`;
+      await nodeFs.mkdir(`${project}/app/routes`, { recursive: true });
+      await nodeFs.mkdir(`${project}/src/shared`, { recursive: true });
+      await nodeFs.writeFile(`${root}/outside-exists.ts`, 'export const outside = 1;\n');
+      // src/shared/ plus 3 dot segments climbs from <project>/src/shared to
+      // <root>/, so the first import names a file that exists and the second
+      // one that does not, both outside the project.
+      await nodeFs.writeFile(
+        `${project}/app/routes/misses-outside.tsx`,
+        "import '~kernel/shared/../../../outside-missing.ts';\n",
+      );
+      await nodeFs.writeFile(
+        `${project}/app/routes/reaches-outside.tsx`,
+        "import '~kernel/shared/../../../outside-exists.ts';\n",
+      );
+      const fs = createNodeRuntimeServices().fs!;
+      const stat = vi.spyOn(fs, 'stat');
+
+      const scan = await scanPageImports(fs, project);
+
+      expect(scan.violations).toEqual([
+        {
+          path: 'app/routes/misses-outside.tsx',
+          line: 1,
+          specifier: '~kernel/shared/../../../outside-missing.ts',
+          reason: 'unresolved',
+          via: 'app/routes/misses-outside.tsx',
+        },
+        {
+          path: 'app/routes/reaches-outside.tsx',
+          line: 1,
+          specifier: '~kernel/shared/../../../outside-exists.ts',
+          reason: 'unresolved',
+          via: 'app/routes/reaches-outside.tsx',
+        },
+      ]);
+      expect(scan.unreadable).toEqual([]);
+      // resolve() applies the dot segments a stat syscall would, so a probe
+      // that lexically sits under the project but resolves outside it fails
+      // this check.
+      const probed = stat.mock.calls.map(([path]) => resolve(path));
+      expect(probed.filter((path) => !path.startsWith(`${project}/`))).toEqual([]);
+    } finally {
+      await nodeFs.rm(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('src/shared/ cannot leak which outside paths exist', () => {
+  const pageImport = (specifier: string): string => `import '${specifier}';\n`;
+
+  /**
+   * Builds a project with the shared skeleton, scans it, and records every
+   * path the scan asked the filesystem to `stat`, list or read, so a variant
+   * can prove nothing outside the project — and nothing at or below a
+   * committed link — was probed.
+   */
+  const scanVariant = async (
+    prefix: string,
+    page: string,
+    build: (project: string, root: string) => Promise<void>,
+  ) => {
+    const root = await tempDir({ prefix });
+    try {
+      const project = `${root}/project`;
+      await nodeFs.mkdir(`${project}/app/routes`, { recursive: true });
+      await nodeFs.mkdir(`${project}/src/shared`, { recursive: true });
+      await build(project, root);
+      await nodeFs.writeFile(`${project}/app/routes/page.tsx`, page);
+      const fs = createNodeRuntimeServices().fs!;
+      const stat = vi.spyOn(fs, 'stat');
+      const readdir = vi.spyOn(fs, 'readdir');
+      const readFile = vi.spyOn(fs, 'readFile');
+
+      const scan = await scanPageImports(fs, project);
+
+      const probed = [...stat.mock.calls, ...readdir.mock.calls, ...readFile.mock.calls].map(
+        ([path]) => path,
+      );
+      return {
+        project,
+        scan,
+        probed,
+        outsideProbed: probed.filter((path) => !resolve(path).startsWith(`${project}/`)),
+      };
+    } finally {
+      await nodeFs.rm(root, { recursive: true, force: true });
+    }
+  };
+
+  /** The paths the scan probed at, or below, one committed link. */
+  const probedAtOrBelow = (
+    variant: { readonly project: string; readonly probed: readonly string[] },
+    link: string,
+  ): readonly string[] =>
+    variant.probed.filter((path) => {
+      const resolved = resolve(path);
+      return (
+        resolved === `${variant.project}/${link}` ||
+        resolved.startsWith(`${variant.project}/${link}/`)
+      );
+    });
+
+  it('answers a directory link inside src/shared/ alike for an existing and a missing file behind it', async () => {
+    const scans = [];
+    for (const outsideExists of [true, false]) {
+      scans.push(
+        await scanVariant(
+          'page-shared-dir-link-',
+          pageImport(
+            outsideExists
+              ? '~kernel/shared/r/outside/exists.ts'
+              : '~kernel/shared/r/outside/missing.ts',
+          ),
+          async (project, root) => {
+            // A committed directory link to the temp root, outside the
+            // project: one import climbs through it to a file that exists
+            // outside, one to a file that does not. The answers must not
+            // differ, or the scan leaks one bit per import about paths
+            // outside the project.
+            await nodeFs.symlink(root, `${project}/src/shared/r`);
+            await nodeFs.mkdir(`${root}/outside`, { recursive: true });
+            if (outsideExists) {
+              await nodeFs.writeFile(`${root}/outside/exists.ts`, 'export const x = 1;\n');
+              // Positive control: the "existing" variant's target really is
+              // there — without it the pair proves nothing, both variants
+              // would just be answers about a missing file.
+              expect((await nodeFs.stat(`${root}/outside/exists.ts`)).isFile()).toBe(true);
+            }
+          },
+        ),
+      );
+    }
+    const [existing, missing] = scans;
+    expect(existing.scan.violations).toEqual([]);
+    expect(missing.scan.violations).toEqual([]);
+    expect(existing.scan.unreadable).toEqual(['src/shared/r/outside/exists.ts']);
+    expect(missing.scan.unreadable).toEqual(
+      existing.scan.unreadable.map((path) => path.replace('exists.ts', 'missing.ts')),
+    );
+    for (const { outsideProbed } of scans) expect(outsideProbed).toEqual([]);
+    // No stat, listing or read may land on the link itself or below it: the
+    // walk refuses the link's real path before entering it, so probing the
+    // linked name is exactly how the scan would learn what the target holds.
+    for (const variant of scans) expect(probedAtOrBelow(variant, 'src/shared/r')).toEqual([]);
+  });
+
+  it('answers a final-file link alike whether its outside target exists', async () => {
+    const scans = [];
+    for (const outsideExists of [true, false]) {
+      scans.push(
+        await scanVariant(
+          'page-shared-file-link-',
+          pageImport('~kernel/shared/s.ts'),
+          async (project, root) => {
+            // The link is the final segment itself: one whose target exists
+            // outside the project, one dangling. The project's tree never
+            // holds the target, so only the outside filesystem differs.
+            const target = outsideExists ? `${root}/outside-exists.ts` : `${root}/no-such`;
+            if (outsideExists) {
+              await nodeFs.writeFile(`${root}/outside-exists.ts`, 'export const x = 1;\n');
+              // Positive control: the "existing" variant's target really is
+              // there — without it the pair proves nothing, both variants
+              // would just be answers about a missing file.
+              expect((await nodeFs.stat(`${root}/outside-exists.ts`)).isFile()).toBe(true);
+            }
+            await nodeFs.symlink(target, `${project}/src/shared/s.ts`);
+          },
+        ),
+      );
+    }
+    const [existing, missing] = scans;
+    expect(existing.scan).toEqual(missing.scan);
+    expect(existing.scan.violations).toEqual([]);
+    expect(existing.scan.unreadable).toEqual(['src/shared/s.ts']);
+    for (const { outsideProbed } of scans) expect(outsideProbed).toEqual([]);
+    // No stat, listing or read may land on the linked name: refusing it
+    // before any probe is what keeps the answer independent of the target.
+    for (const variant of scans) expect(probedAtOrBelow(variant, 'src/shared/s.ts')).toEqual([]);
+  });
+
+  it('answers a ?-bearing import by its normalized path alone, probing nothing of the raw one', async () => {
+    const scans = [];
+    for (const outsideExists of [true, false]) {
+      scans.push(
+        await scanVariant(
+          'page-shared-query-target-',
+          pageImport('~kernel/shared/../../q?/../src/shared/l/../exists'),
+          async (project, root) => {
+            // The raw target keeps its `?` and dot segments: resolving it
+            // lexically lands inside the project, but the filesystem walks it
+            // through the committed `q?` directory and the link `l` to
+            // <root>/outside/exists, so a stat of the raw spelling would
+            // reveal whether that outside file exists.
+            await nodeFs.mkdir(`${project}/q?`);
+            await nodeFs.symlink('../../outside/sub', `${project}/src/shared/l`);
+            await nodeFs.mkdir(`${root}/outside/sub`, { recursive: true });
+            if (outsideExists) await nodeFs.writeFile(`${root}/outside/exists`, '');
+          },
+        ),
+      );
+    }
+    const [existing, missing] = scans;
+    expect(existing.scan).toEqual(missing.scan);
+    expect(existing.scan.violations).toEqual([
+      {
+        path: 'app/routes/page.tsx',
+        line: 1,
+        specifier: '~kernel/shared/../../q?/../src/shared/l/../exists',
+        reason: 'unresolved',
+        via: 'app/routes/page.tsx',
+      },
+    ]);
+    expect(existing.scan.unreadable).toEqual([]);
+    for (const { probed, outsideProbed } of scans) {
+      expect(outsideProbed).toEqual([]);
+      // The raw target is the only spelling that reaches `q?` and the link:
+      // no probe may name it.
+      expect(probed.filter((path) => path.includes('q?'))).toEqual([]);
+    }
+  });
+});
+
+describe('lineLocator', () => {
+  it('finds each occurrence of a quoted specifier, skipping comments', () => {
+    const lineOf = lineLocator(
+      [
+        "import a from './a.ts';",
+        "// import a from './a.ts';",
+        'import b from "./a.ts";',
+        "import c from './c.ts';",
+        'const t = "x\'";',
+      ].join('\n'),
+    );
+    expect(lineOf('./a.ts', 0)).toBe(1);
+    expect(lineOf('./a.ts', 1)).toBe(3);
+    expect(lineOf('./c.ts', 0)).toBe(4);
+    expect(lineOf("x'", 0)).toBe(5);
+    expect(lineOf('./a.ts', 2)).toBe(1);
+    expect(lineOf('./missing.ts', 0)).toBe(1);
+  });
+
+  it('locates lines in linear time on one long line and with an unclosed quote per line', () => {
+    for (const source of [
+      "'',".repeat(Math.floor((1024 * 1024) / 3)),
+      'const s = "open\n'.repeat(Math.floor((1024 * 1024) / 16)),
+    ]) {
+      const started = performance.now();
+      lineLocator(source)('./a.ts', 0);
+      expect(performance.now() - started).toBeLessThan(5_000);
+    }
+  });
+
+  it('skips a quote that does not close on its line', () => {
+    const lineOf = lineLocator("const s = 'open\nimport a from './a.ts';");
+    expect(lineOf('./a.ts', 0)).toBe(2);
   });
 });

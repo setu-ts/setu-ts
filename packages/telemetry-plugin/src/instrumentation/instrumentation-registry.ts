@@ -14,6 +14,9 @@ import type { IRuntimeServices } from '@setu-ts/common';
 import { loadFetchInstrumentation, loadHttpInstrumentation } from './http-instrumentation.ts';
 import {
   loadIORedisInstrumentation,
+  loadMongoDbInstrumentation,
+  loadMysql2Instrumentation,
+  loadPgInstrumentation,
   loadRedisInstrumentation,
 } from './database-instrumentation.ts';
 import { loadAmqplibInstrumentation, loadKafkaJsInstrumentation } from './queue-instrumentation.ts';
@@ -91,6 +94,9 @@ export interface InstrumentationLoaders {
   readonly redis: InstrumentationLoader;
   readonly amqplib: InstrumentationLoader;
   readonly kafkajs: InstrumentationLoader;
+  readonly pg: InstrumentationLoader;
+  readonly mysql2: InstrumentationLoader;
+  readonly mongodb: InstrumentationLoader;
 }
 
 /** Platform check — all instrumentations target Node internals. */
@@ -131,6 +137,9 @@ export async function buildInstrumentationRegistry(
     redis: loadRedisInstrumentation,
     amqplib: loadAmqplibInstrumentation,
     kafkajs: loadKafkaJsInstrumentation,
+    pg: loadPgInstrumentation,
+    mysql2: loadMysql2Instrumentation,
+    mongodb: loadMongoDbInstrumentation,
   },
 ): Promise<InstrumentationHandle> {
   const outcomes: InstrumentationOutcome[] = [];
@@ -266,6 +275,21 @@ export async function buildInstrumentationRegistry(
   const kafkajsCfg = config?.kafkajs;
   if (kafkajsCfg !== undefined) {
     dispatch('kafkajs', kafkajsCfg, loaders.kafkajs);
+  }
+
+  const pgCfg = config?.pg;
+  if (pgCfg !== undefined) {
+    dispatch('pg', pgCfg, loaders.pg);
+  }
+
+  const mysql2Cfg = config?.mysql2;
+  if (mysql2Cfg !== undefined) {
+    dispatch('mysql2', mysql2Cfg, loaders.mysql2);
+  }
+
+  const mongodbCfg = config?.mongodb;
+  if (mongodbCfg !== undefined) {
+    dispatch('mongodb', mongodbCfg, loaders.mongodb);
   }
 
   // Await all lazy loads before returning — outcomes and enabledInstrumentations

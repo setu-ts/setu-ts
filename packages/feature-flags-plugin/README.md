@@ -4,8 +4,9 @@ Feature flags with pluggable backends. Registers the **synchronous** `IFeatureFl
 `CAPABILITIES.FEATURE_FLAGS` (`'feature-flags'`).
 
 No eager imports, and the built-in providers (`config`, `memory`, `database`) need no npm package at
-all. The `launchdarkly` provider lazy-loads `@launchdarkly/node-server-sdk`, which npm therefore
-installs alongside this package; nothing imports it unless you select that provider. See
+all. The `launchdarkly` provider lazy-loads `@launchdarkly/node-server-sdk`, an optional peer the
+application installs (`npm install @launchdarkly/node-server-sdk`); nothing imports it unless you
+select that provider. See
 [Optional npm drivers](https://setu-ts.dev/docs/plugins/#optional-npm-drivers) for what that means
 on npm versus Deno.
 
@@ -47,6 +48,11 @@ app.router.get('/beta', {
   handler: betaHandler,
 });
 ```
+
+A failed, timed-out or invalid (`valid: false`) startup snapshot leaves LaunchDarkly
+`status().healthy` false with a detail until a successful snapshot refill clears the failure, even
+if SDK initialization succeeded. A refill still running when `stop()` is called writes nothing into
+a later `start()`.
 
 ## Options
 
@@ -90,6 +96,16 @@ is stable across processes and restarts. A partial rollout with **no `userId` ev
 with `statusCode ?? 404`. It never calls `next()`. An unregistered feature-flags capability is
 allowed to propagate rather than silently opening the route.
 
+The flag is evaluated with `isEnabledAsync` when the resolved service exposes it — the async path
+awaits the backing provider, so a flag whose synchronous answer is a cold-context fallback does not
+refuse the request the async evidence would let through — and with `isEnabled` otherwise.
+
+`statusCode` must be an integer from 400 to 599; anything else throws a `RangeError` when the guard
+is created, whether or not `fallback` is set. The refusal title describes the status actually
+served: `Unauthorized` (401), `Forbidden` (403), `Not Found` (404), `Gone` (410),
+`Unavailable For Legal Reasons` (451), `Service Unavailable` (503), and `Error` for any other status
+in the range.
+
 ## LaunchDarkly
 
 Supported through the `'launchdarkly'` arm. The Node server SDK's `variation`/`allFlagsState` are
@@ -101,6 +117,29 @@ A context whose snapshot has not loaded yet returns `fallbackValue` and schedule
 refill, coalesced per key so a hot loop over uncached users does not stampede. `isEnabledAsync`
 carries no such caveat — it awaits the SDK and is the accurate entry point when a cold read matters.
 
+The snapshot cache is keyed by the **whole context** — the user, the tenant and the kept targeting
+attributes — so one tenant's (or one attribute set's) snapshot is never served to another. A caller
+that varies an attribute per request therefore gets a cache miss on the synchronous path — one
+`fallbackValue` per new context, then real state once the refill lands — so use `isEnabledAsync`
+where the attributes vary per request. An attribute value must be a string, number or boolean — any
+other value is dropped with a warning naming the attribute (the first 100 names; one summary warning
+after that); `maxCachedContexts` also caps background refills in flight. The cache stays capped by
+`maxCachedContexts` (default 10,000), and an empty `userId` or `tenantId` counts as absent.
+
+With a `tenantId`, LaunchDarkly receives a multi-context —
+`{ kind: 'multi', user: { key, …attributes }, tenant: { key: tenantId } }` — because LaunchDarkly
+targets an organisation through its own context kind with its own key: target tenants in
+LaunchDarkly with the context kind `tenant`. The attributes named `key`, `kind`, `anonymous` and
+`_meta` are dropped from a caller's `FlagContext.attributes` — the user key, kind and anonymous flag
+always come from the framework context — and the provider logs one warning per name the first time
+it drops it, naming the attribute but never its value. `name` is an ordinary attribute and passes
+through.
+
+`LaunchDarklyContext` is the union `LaunchDarklyUserContext | LaunchDarklyMultiContext`
+(**BREAKING**): code that reads `.key` on it, or checks `.kind === 'user'`, must narrow first — that
+covers callers of `toLaunchDarklyContext` and injected `ILaunchDarklyClient` implementations that
+read context fields. A client that only forwards the context keeps compiling.
+
 Set `maxCachedContexts` alongside `provider` and `options` on the `'launchdarkly'` plugin arm:
 `FeatureFlagsPlugin({ provider: 'launchdarkly', maxCachedContexts: 1_000, options: { sdkKey } })`.
 The default is 10,000 snapshots. A positive integer is required; invalid limits throw a `RangeError`
@@ -109,13 +148,13 @@ evicts the least recently used snapshot. An evicted user behaves like a first-ti
 while a background refill runs. Direct construction accepts the same limit as the third argument:
 `new LaunchDarklyProvider(config, logger, maxCachedContexts)`.
 
-| Option               | Type                      | Default | Description                                                                                  |
-| -------------------- | ------------------------- | ------- | -------------------------------------------------------------------------------------------- |
-| `sdkKey`             | `string`                  | —       | Required unless `client` is injected.                                                        |
-| `client`             | `ILaunchDarklyClient`     | —       | Prebuilt client; the SDK module is never loaded.                                             |
-| `fallbackValue`      | `boolean`                 | `false` | Value for an unloaded context; also the SDK default in `isEnabledAsync`.                     |
-| `initTimeoutSeconds` | `number`                  | `5`     | Initial connection wait. A timeout leaves the provider degraded rather than failing startup. |
-| `ldOptions`          | `Record<string, unknown>` | —       | Forwarded verbatim as the SDK `init()` second argument.                                      |
+| Option               | Type                      | Default | Description                                                                                                                                                                                                                                                                                                                                             |
+| -------------------- | ------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sdkKey`             | `string`                  | —       | Required unless `client` is injected.                                                                                                                                                                                                                                                                                                                   |
+| `client`             | `ILaunchDarklyClient`     | —       | Prebuilt client; the SDK module is never loaded.                                                                                                                                                                                                                                                                                                        |
+| `fallbackValue`      | `boolean`                 | `false` | Value for an unloaded context; also the SDK default in `isEnabledAsync`.                                                                                                                                                                                                                                                                                |
+| `initTimeoutSeconds` | `number`                  | `5`     | Initial connection wait, passed to the SDK as `timeout` and enforced as a deadline on the wait and, separately, on the startup snapshot, so startup can take up to twice the budget and an unreachable LaunchDarkly cannot hold it longer. A timeout leaves the provider degraded rather than failing startup. Must be above `0` and at most `2147483`. |
+| `ldOptions`          | `Record<string, unknown>` | —       | Forwarded verbatim as the SDK `init()` second argument.                                                                                                                                                                                                                                                                                                 |
 
 ## Exports
 
@@ -146,12 +185,14 @@ while a background refill runs. Direct construction accepts the same limit as th
 | `ILaunchDarklyClient`         | interface |
 | `ILaunchDarklyFlagsState`     | interface |
 | `ILaunchDarklyModule`         | interface |
-| `LaunchDarklyContext`         | interface |
+| `LaunchDarklyMultiContext`    | interface |
 | `LaunchDarklyProviderConfig`  | interface |
 | `LaunchDarklyProviderOptions` | interface |
+| `LaunchDarklyUserContext`     | interface |
 | `MemoryProviderOptions`       | interface |
 | `FeatureFlagsPluginOptions`   | type      |
 | `FlagProviderType`            | type      |
+| `LaunchDarklyContext`         | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.

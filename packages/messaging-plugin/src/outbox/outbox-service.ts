@@ -17,7 +17,7 @@ import type {
   IRuntimeServices,
   ITelemetryService,
 } from '@setu-ts/common';
-import { contextToTraceparent, publishIdProblem } from '@setu-ts/common';
+import { publishIdProblem, ScheduledDeliveryUnsupportedError, traceHeaders } from '@setu-ts/common';
 
 import { describeError } from '../brokers/describe-error.ts';
 import type { IntegrationEventDefinition } from '../integration/definition.ts';
@@ -108,8 +108,10 @@ export class OutboxService implements IOutbox {
   #closing = false;
   #inflight: Promise<OutboxSweepResult> | undefined;
   #followUp: Promise<OutboxSweepResult | undefined> | undefined;
+  #cancelFollowUp: (() => void) | undefined;
   #lastSweep: OutboxSweepResult | undefined;
   #lastRelayOverlapAt: number | undefined;
+  #saturated = false;
 
   /**
    * @param deps - Runtime, broker, resolved options and optional hooks
@@ -200,8 +202,31 @@ export class OutboxService implements IOutbox {
       metadata,
       options,
     );
+    // M149 D7: a future-dated row blocks its ordering key — every later row
+    // with that key waits behind it — so a delay through the outbox is
+    // refused at the write, before anything is appended. The remedy is the
+    // one the error names: a delayed queue job that writes the row when due.
+    if (prepared.options.delayMs !== undefined) {
+      throw new ScheduledDeliveryUnsupportedError(
+        'outbox',
+        'a future-dated row would block its ordering key; enqueue a delayed queue job that writes the row instead',
+      );
+    }
+    // The propagation the row carries — `traceparent` beside
+    // the allowlisted `baggage` — is written by `common`'s `traceHeaders` from
+    // the active span context and the active telemetry context's accepted
+    // entries, never hand-built here. The relay restores both.
     const active = telemetry?.activeSpanContext?.();
-    const traceparent = active === undefined ? null : contextToTraceparent(active);
+    const activeBaggage = telemetry?.activeBaggage?.();
+    const propagation =
+      active === undefined
+        ? null
+        : traceHeaders(
+            active,
+            activeBaggage !== undefined && Object.keys(activeBaggage).length > 0
+              ? activeBaggage
+              : undefined,
+          );
     const tenantId = validateTenantId(rawTenantId);
     const store = this.#select(stores, tenantId);
     const now = runtime.now();
@@ -213,7 +238,8 @@ export class OutboxService implements IOutbox {
       createdAt: now,
       maxEnvelopeBytes: this.#deps.options.maxEnvelopeBytes,
       ...(tenantId !== undefined ? { tenantId } : {}),
-      ...(traceparent !== null ? { traceparent } : {}),
+      ...(propagation?.traceparent !== undefined ? { traceparent: propagation.traceparent } : {}),
+      ...(propagation?.baggage !== undefined ? { baggage: propagation.baggage } : {}),
     });
     await store.append(scope, record);
     return record.id;
@@ -225,15 +251,13 @@ export class OutboxService implements IOutbox {
       if (this.#closing || this.#stores === undefined) return;
       let promise: Promise<unknown>;
       const running = this.#inflight;
-      if (running === undefined) {
+      if (this.#followUp !== undefined) {
+        promise = this.#followUp;
+      } else if (running === undefined) {
         promise = this.#start('dispatch');
       } else {
         // One follow-up waits behind the running sweep; further requests join it.
-        promise = this.#followUp ??= running.then(noop, noop).then(() => {
-          this.#followUp = undefined;
-          if (this.#closing) return undefined;
-          return this.#inflight ?? this.#start('dispatch');
-        });
+        promise = this.#queueFollowUp(running);
       }
       const guarded = promise.then(noop, (error: unknown) => this.#logFailure(error));
       const background = this.#deps.options.background;
@@ -309,6 +333,7 @@ export class OutboxService implements IOutbox {
    */
   async close(): Promise<void> {
     this.#closing = true;
+    this.#cancelFollowUp?.();
     await this.#followUp?.then(noop, noop);
     await this.#inflight?.then(noop, noop);
   }
@@ -333,8 +358,58 @@ export class OutboxService implements IOutbox {
     const clear = (): void => {
       if (this.#inflight === sweep) this.#inflight = undefined;
     };
-    sweep.then(clear, clear);
+    sweep.then((result) => {
+      clear();
+      if (result.failures !== 0 || this.#closing) return;
+      if (result.endedBy === 'publish-limit') {
+        if (!this.#saturated) {
+          this.#saturated = true;
+          this.#logSaturation('warn');
+        }
+        void this.#queueFollowUp(sweep).catch((error: unknown) => this.#logFailure(error));
+      } else if (result.endedBy === 'complete' && this.#saturated) {
+        this.#saturated = false;
+        this.#logSaturation('info');
+      }
+    }, clear);
     return sweep;
+  }
+
+  #queueFollowUp(running: Promise<OutboxSweepResult>): Promise<OutboxSweepResult | undefined> {
+    return (this.#followUp ??= running.then(noop, noop).then(() => {
+      if (this.#closing) {
+        this.#followUp = undefined;
+        return undefined;
+      }
+      return new Promise<OutboxSweepResult | undefined>((resolve, reject) => {
+        const handle = this.#deps.runtime.setTimeout(() => {
+          this.#cancelFollowUp = undefined;
+          this.#followUp = undefined;
+          if (this.#closing) resolve(undefined);
+          else (this.#inflight ?? this.#start('dispatch')).then(resolve, reject);
+        }, 0);
+        this.#cancelFollowUp = () => {
+          this.#deps.runtime.clearTimeout(handle);
+          this.#cancelFollowUp = undefined;
+          this.#followUp = undefined;
+          resolve(undefined);
+        };
+      });
+    }));
+  }
+
+  #logSaturation(level: 'warn' | 'info'): void {
+    try {
+      const logger = this.#deps.logger?.();
+      if (level === 'warn')
+        logger?.warn('outbox relay is at its sweep budget', {
+          publishLimit: this.#deps.options.publishLimit,
+          intervalMs: this.#deps.options.intervalMs,
+        });
+      else logger?.info('outbox relay caught up');
+    } catch {
+      /* A diagnostic cannot change relay scheduling. */
+    }
   }
 
   /** One sweep over every store, in rotating order, within one budget. */

@@ -93,6 +93,7 @@ export const MAX_PUBLISH_HEADER_VALUE_BYTES = 1024;
  * Header names a broker or its server ACTS on, compared
  * ASCII-case-insensitively. `x-acquired-count` is measured (2026-10-07): a
  * RabbitMQ 4 quorum-queue redelivery writes it, not `x-delivery-count`.
+ * `x-delay` is read by the archived RabbitMQ delayed-message-exchange plugin.
  *
  * @since 0.9.0
  */
@@ -108,9 +109,18 @@ export const RESERVED_HEADER_NAMES: readonly string[] = Object.freeze([
   'x-delay',
 ]);
 
-/** Reserved header-name PREFIXES, compared ASCII-case-insensitively. @since 0.9.0 */
+/**
+ * Reserved header-name PREFIXES, compared ASCII-case-insensitively. `x-opt-`
+ * (since 0.14.0) is the AMQP message-annotation space: RabbitMQ 4.4 holds a
+ * quorum-queue message carrying `x-opt-delivery-time` back until that epoch
+ * millisecond (measured 2026-12-11), and Azure Service Bus reads
+ * `x-opt-scheduled-enqueue-time`.
+ *
+ * @since 0.9.0
+ */
 export const RESERVED_HEADER_PREFIXES: readonly string[] = Object.freeze([
   'x-first-death-',
+  'x-opt-',
   'x-last-death-',
   'x-setu-',
   'nats-',
@@ -173,7 +183,10 @@ export function publishHeaderValueProblem(
  * An option a broker has no native primitive for is carried as a transport
  * header, never dropped and never refused, so portable producer code behaves
  * the same on every broker and the option stays observable through
- * {@linkcode MessageMetadata.headers}.
+ * {@linkcode MessageMetadata.headers}. The one exception is `delayMs`: a header
+ * cannot hold a message back, so a broker without native delayed delivery
+ * refuses a delay above 0 with a `ScheduledDeliveryUnsupportedError` rather
+ * than deliver early.
  *
  * `orderingKey` decides **placement** — the same key reaches the same
  * partition, retry queue or ordered subscription where the broker has one — and
@@ -217,6 +230,20 @@ export interface PublishOptions {
    * documentation, and the emulator accepts it.
    */
   readonly headers?: Readonly<Record<string, string>>;
+  /**
+   * Holds the message back for this many milliseconds; a whole number from 0
+   * to 9007199254740991, and 0 means no delay. Delivered natively by Azure
+   * Service Bus (`scheduledEnqueueTimeUtc`), NATS JetStream 2.12+
+   * (`Nats-Schedule`, on a stream that allows message schedules), Cloudflare
+   * Queues (`delaySeconds`, rounded up, at most 86400 s) and the in-memory
+   * broker. Kafka, Redis Streams, Pub/Sub, RabbitMQ and the outbox refuse a
+   * delay above 0 with a `ScheduledDeliveryUnsupportedError`. A custom broker
+   * receives the value and must honour it or throw that error — never deliver
+   * early.
+   *
+   * @since 0.14.0
+   */
+  readonly delayMs?: number;
 }
 
 /**
@@ -231,6 +258,8 @@ export interface ParsedPublishOptions {
   readonly deduplicationId?: string;
   /** The caller's headers, `{}` when none were supplied. */
   readonly headers: Readonly<Record<string, string>>;
+  /** The delay, when the caller supplied one above 0. @since 0.14.0 */
+  readonly delayMs?: number;
 }
 
 /**
@@ -274,6 +303,17 @@ function parseId(field: string, value: unknown): string | undefined {
     throw new RangeError(`publish options ${field} ${ID_PROBLEM_TEXT[problem]}`);
   }
   return value as string;
+}
+
+/** A delay of 0 is no delay, so it is dropped and never refused by a broker. */
+function parseDelayMs(raw: unknown): number | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 0) {
+    throw new RangeError(
+      `publish options delayMs must be a whole number from 0 to ${Number.MAX_SAFE_INTEGER}`,
+    );
+  }
+  return raw === 0 ? undefined : raw;
 }
 
 function parseHeaders(raw: unknown): Readonly<Record<string, string>> {
@@ -346,7 +386,7 @@ function parseHeaders(raw: unknown): Readonly<Record<string, string>> {
  * @param options - The caller's options, or `undefined`
  * @returns The frozen validated copy
  * @throws {RangeError} When `options` is not a plain object, cannot be read, or
- *   any member breaks the publish id or header rules
+ *   any member breaks the publish id, header or delay rules
  * @example
  * ```typescript
  * import { parsePublishOptions } from '@setu-ts/common';
@@ -364,20 +404,24 @@ export function parsePublishOptions(options: unknown): ParsedPublishOptions {
   let rawOrderingKey: unknown;
   let rawDeduplicationId: unknown;
   let rawHeaders: unknown;
+  let rawDelayMs: unknown;
   try {
     rawOrderingKey = options.orderingKey;
     rawDeduplicationId = options.deduplicationId;
     rawHeaders = options.headers;
+    rawDelayMs = options.delayMs;
   } catch (error) {
     throw new RangeError('publish options could not be read', { cause: error });
   }
   const orderingKey = parseId('orderingKey', rawOrderingKey);
   const deduplicationId = parseId('deduplicationId', rawDeduplicationId);
   const headers = rawHeaders === undefined ? Object.freeze({}) : parseHeaders(rawHeaders);
+  const delayMs = parseDelayMs(rawDelayMs);
   return Object.freeze({
     ...(orderingKey !== undefined ? { orderingKey } : {}),
     ...(deduplicationId !== undefined ? { deduplicationId } : {}),
     headers,
+    ...(delayMs !== undefined ? { delayMs } : {}),
   });
 }
 
@@ -419,6 +463,14 @@ export type MessageHandler<T = unknown> = (
  * @since 0.1.0
  */
 export interface SubscribeOptions {
+  /**
+   * Requests an independent subscription receiving every new publication.
+   * Mutually exclusive with `queue`. A supporting broker returns `fanOut: true`.
+   * @returns The requested delivery mode
+   * @throws {RangeError} When combined with `queue`
+   * @since 0.14.0
+   */
+  readonly fanOut?: true;
   /** Consumer group / queue name for load-balanced delivery. */
   readonly queue?: string;
 }
@@ -430,8 +482,11 @@ export interface SubscribeOptions {
  */
 export interface RequestOptions {
   /**
-   * Reply wait budget in milliseconds. When no correlated reply arrives within
-   * this window, `request` rejects. Defaults to `5000` when omitted.
+   * Reply budget in milliseconds. When no correlated reply arrives within it,
+   * `request` rejects. The built-in `@setu-ts/messaging-plugin` brokers count it from
+   * the `request` call, so it also covers opening the reply inbox and
+   * publishing; other implementations may start it once their inbox is open.
+   * Defaults to `5000` when omitted.
    */
   readonly timeoutMs?: number;
 }
@@ -458,9 +513,148 @@ export type RequestHandler<TReq = unknown, TRes = unknown> = (
  */
 export interface ISubscription {
   /**
+   * Confirms that this subscription receives publications independently of peers.
+   * Absence does not establish fan-out support.
+   * @returns True when the broker honored the fan-out request
+   * @throws Never
+   * @since 0.14.0
+   */
+  readonly fanOut?: true;
+  /**
    * Cancels the subscription.
    */
   unsubscribe(): Promise<void>;
+}
+
+/**
+ * One message of a batch delivered to a {@linkcode BatchMessageHandler}.
+ *
+ * @typeParam T - The message payload type
+ * @since 0.14.0
+ */
+export interface BatchMessage<T = unknown> {
+  /** The deserialized payload. */
+  readonly message: T;
+  /** Transport metadata, as a per-message handler receives it. */
+  readonly metadata: MessageMetadata;
+}
+
+/**
+ * Handles a batch of messages. Resolving acknowledges every message in the
+ * batch; throwing fails every message, each through its broker's own retry and
+ * dead-letter path.
+ *
+ * @typeParam T - The message payload type
+ * @param messages - At least one and at most `maxSize` messages, in delivery
+ *   order
+ * @since 0.14.0
+ */
+export type BatchMessageHandler<T = unknown> = (
+  messages: readonly BatchMessage<T>[],
+) => void | Promise<void>;
+
+/**
+ * Options accepted by {@linkcode IMessageBroker.subscribeBatch}.
+ *
+ * @since 0.14.0
+ */
+export interface BatchSubscribeOptions extends SubscribeOptions {
+  /** Most messages in one batch: a whole number from 1 to 1000 (default 100). */
+  readonly maxSize?: number;
+  /**
+   * Longest wait, in milliseconds, before a partial batch is delivered: a whole
+   * number from 1 to 60000 (default 1000).
+   */
+  readonly maxWaitMs?: number;
+}
+
+/**
+ * The validated batch bounds {@linkcode parseBatchSubscribeOptions} returns.
+ *
+ * @since 0.14.0
+ */
+export interface ParsedBatchBounds {
+  /** Most messages in one batch. */
+  readonly maxSize: number;
+  /** Longest wait before a partial batch is delivered, in milliseconds. */
+  readonly maxWaitMs: number;
+}
+
+/** Default batch size. @since 0.14.0 */
+export const DEFAULT_BATCH_MAX_SIZE = 100;
+
+/** Default wait before a partial batch is delivered, in milliseconds. @since 0.14.0 */
+export const DEFAULT_BATCH_MAX_WAIT_MS = 1000;
+
+/**
+ * Reads and validates the batch bounds of {@linkcode BatchSubscribeOptions} —
+ * the ONE implementation every broker's `subscribeBatch` uses, in
+ * `messaging-plugin` and `cloudflare-plugin` alike. The other members
+ * (`queue`, `fanOut`) are the broker's own subscribe options and are not read
+ * here.
+ *
+ * @param options - The caller's options, or `undefined`
+ * @returns The bounds, with defaults applied
+ * @throws {RangeError} When `maxSize` or `maxWaitMs` is not a whole number in
+ *   range
+ * @example
+ * ```typescript
+ * import { parseBatchSubscribeOptions } from '@setu-ts/common';
+ *
+ * parseBatchSubscribeOptions({ maxSize: 50 });
+ * // → { maxSize: 50, maxWaitMs: 1000 }
+ * ```
+ * @since 0.14.0
+ */
+export function parseBatchSubscribeOptions(
+  options: BatchSubscribeOptions | undefined,
+): ParsedBatchBounds {
+  // Default only when absent: a JavaScript caller's explicit `null` is not a
+  // whole number and is refused below, as `parsePublishOptions` refuses it.
+  const maxSize = options?.maxSize === undefined ? DEFAULT_BATCH_MAX_SIZE : options.maxSize;
+  const maxWaitMs =
+    options?.maxWaitMs === undefined ? DEFAULT_BATCH_MAX_WAIT_MS : options.maxWaitMs;
+  if (!Number.isSafeInteger(maxSize) || maxSize < 1 || maxSize > 1000) {
+    throw new RangeError('batch subscribe options maxSize must be a whole number from 1 to 1000');
+  }
+  if (!Number.isSafeInteger(maxWaitMs) || maxWaitMs < 1 || maxWaitMs > 60_000) {
+    throw new RangeError(
+      'batch subscribe options maxWaitMs must be a whole number from 1 to 60000',
+    );
+  }
+  return Object.freeze({ maxSize, maxWaitMs });
+}
+
+/**
+ * Splits a delivery into chunks of at most `maxSize` messages, in delivery
+ * order — the ONE batch splitter every broker's `subscribeBatch` routes a
+ * delivery through, in `messaging-plugin` and `cloudflare-plugin` alike
+ * (M149 D8, plan §3.17 R6). A delivery of exactly `maxSize` or fewer is
+ * returned as one chunk; an empty delivery yields no chunks, so the handler is
+ * never invoked with an empty batch.
+ *
+ * @param items - The delivered messages, in order
+ * @param maxSize - The batch ceiling a caller bound with `BatchSubscribeOptions.maxSize`
+ * @returns The chunks, each non-empty, concatenating to `items` in order
+ * @throws {RangeError} When `maxSize` is not a whole number of at least 1
+ * @example
+ * ```typescript
+ * import { chunkBatch } from '@setu-ts/common';
+ *
+ * chunkBatch(Array.from({ length: 250 }, (_, i) => i), 100);
+ * // → [100 items, 100 items, 50 items]
+ * ```
+ * @since 0.14.0
+ */
+export function chunkBatch<T>(items: readonly T[], maxSize: number): T[][] {
+  if (!Number.isSafeInteger(maxSize) || maxSize < 1) {
+    throw new RangeError('chunkBatch maxSize must be a whole number of at least 1');
+  }
+  const chunks: T[][] = [];
+  for (let index = 0; index < items.length; index += maxSize) {
+    chunks.push(items.slice(index, index + maxSize));
+  }
+  return chunks;
 }
 
 /**
@@ -488,8 +682,11 @@ export interface IMessageBroker {
    * @typeParam T - The payload type
    * @param topic - Destination topic
    * @param message - The payload (serialized by the broker adapter)
-   * @param options - Ordering, de-duplication and header options; an option the
-   *   broker has no native primitive for is carried as a transport header
+   * @param options - Ordering, de-duplication, header and delay options; an
+   *   option the broker has no native primitive for is carried as a transport
+   *   header, except a delay, which such a broker refuses
+   * @throws {ScheduledDeliveryUnsupportedError} When `options.delayMs` is above 0
+   *   and the broker has no native delayed delivery
    */
   publish<T>(topic: string, message: T, options?: PublishOptions): Promise<void>;
   /**
@@ -505,6 +702,31 @@ export interface IMessageBroker {
     topic: string,
     handler: MessageHandler<T>,
     options?: SubscribeOptions,
+  ): Promise<ISubscription>;
+  /**
+   * Subscribes to a topic and receives messages in batches of up to
+   * `options.maxSize`, delivering a partial batch after `options.maxWaitMs`.
+   * Settlement is per batch: resolving acknowledges every message and throwing
+   * fails every message.
+   *
+   * Optional: every first-party broker implements it. On a custom broker that
+   * omits it the member is absent, so a direct caller checks
+   * `broker.subscribeBatch === undefined` first, and a `@SubscribeBatch` method
+   * refuses `start()` with `BatchConsumptionUnsupportedError`. The method must
+   * exist when the broker instance is handed to the plugin.
+   *
+   * @typeParam T - The payload type
+   * @param topic - Source topic
+   * @param handler - Invoked per batch
+   * @param options - Batch bounds and consumer group behavior
+   * @returns The active subscription
+   * @throws {RangeError} When the batch bounds are out of range
+   * @since 0.14.0
+   */
+  subscribeBatch?<T>(
+    topic: string,
+    handler: BatchMessageHandler<T>,
+    options?: BatchSubscribeOptions,
   ): Promise<ISubscription>;
   /**
    * Sends a request to a topic and awaits a single correlated reply, providing

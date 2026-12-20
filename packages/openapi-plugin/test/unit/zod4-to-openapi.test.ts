@@ -579,3 +579,34 @@ describe('ZodToOpenApi — unsupported schemas', () => {
     expect(reasons).toEqual(['not a recognized zod schema']);
   });
 });
+
+describe('ZodToOpenApi — a $ref inside instance data is not a pointer (review)', () => {
+  /** Transforms with a definition channel, returning the result and the delivered components. */
+  function transformWithChannel(schema: unknown): {
+    readonly result: OpenApiSchemaObject;
+    readonly components: Record<string, unknown>;
+  } {
+    const components: Record<string, unknown> = {};
+    let next = 0;
+    const transformer = new ZodToOpenApi(undefined, {
+      onDefinitionClaim: (hint) => `${hint}${next++}`,
+      onDefinition: (name, definition) => {
+        components[name] = definition;
+      },
+    });
+    return { result: transformer.transform(schema), components };
+  }
+
+  it('inlines a non-recursive object whose example carries a `$ref` key', () => {
+    const Name = z4.string().min(1);
+    const plain = z4.object({ a: Name, b: z4.object({ x: z4.string() }) });
+    const withExample = plain.meta({ examples: [{ $ref: '#' }] } as Record<string, unknown>);
+    const expected = transformWithChannel(plain).result;
+    const { result, components } = transformWithChannel(withExample);
+    // No spurious root-cycle component: the example's `$ref` is a field name.
+    expect(components).toEqual({});
+    expect(result).not.toHaveProperty('$ref');
+    expect(result.properties).toEqual(expected.properties);
+    expect((result as Record<string, unknown>)['examples']).toEqual([{ $ref: '#' }]);
+  });
+});

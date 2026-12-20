@@ -45,11 +45,30 @@ export interface SpanOptions {
   /**
    * Optional parent context for span parenting.
    *
-   * When set, the real implementation uses this as the OTel parent context.
+   * The built-in telemetry service takes baggage from an explicit parent,
+   * with no entries when that parent carries none. An implicit child inherits
+   * active baggage. A span started with `root: true` starts with empty baggage.
    *
    * @since 0.2.0
    */
   readonly parentContext?: TelemetryContext;
+  /**
+   * Optional linked contexts, each attached to the started span as an
+   * OpenTelemetry span link.
+   *
+   * Use it for a span that summarizes many causally independent inputs — a
+   * batch consumer span linking every message's propagated context, for one —
+   * instead of parenting to one of them. The real implementation converts each
+   * context exactly as it converts {@linkcode SpanOptions.parentContext} and
+   * passes them to the tracer's `startSpan`, skipping an invalid context; an
+   * implementation that ignores them starts the span without links. The
+   * OpenTelemetry SDK keeps at most `linkCountLimit` links per span (128 by
+   * default): each link past the limit drops the OLDEST, so only the last
+   * contexts of a longer list stay linked.
+   *
+   * @since 0.14.0
+   */
+  readonly links?: readonly TelemetryContext[];
   /**
    * Starts the span as the ROOT of a new trace, ignoring both
    * {@linkcode SpanOptions.parentContext} and whatever span is active.
@@ -96,6 +115,16 @@ export interface TelemetryContext {
   readonly traceFlags?: string;
   /** Raw `tracestate` header value, if present. */
   readonly tracestate?: string;
+  /**
+   * The W3C baggage entries this context carries, decoded, each key inside the
+   * telemetry plugin's allowlist. Absent when baggage is not configured, and
+   * always empty of any key the allowlist refused — baggage crosses trust
+   * boundaries, so only the keys the application allowed are ever kept here
+   * (W3C Baggage, security considerations).
+   *
+   * @since 0.14.0
+   */
+  readonly baggage?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -120,6 +149,17 @@ export interface ISpan {
    * @returns This span, for chaining
    */
   setAttributes(attributes: Readonly<Record<string, SpanAttributeValue>>): this;
+
+  /**
+   * Renames the span, e.g. once the matched route template is known.
+   *
+   * Optional: a span without it keeps its start name.
+   *
+   * @param name - The new span name
+   * @returns This span, for chaining
+   * @since 0.14.0
+   */
+  updateName?(name: string): this;
 
   /**
    * Sets the status of the span.
@@ -228,4 +268,44 @@ export interface ITelemetryService {
    * @since 0.5.0
    */
   activeSpanContext?(): SpanContext | undefined;
+
+  /**
+   * Reports the W3C baggage entries carried by the span that is active RIGHT
+   * NOW — the entries the telemetry plugin accepted for this request against
+   * its allowlist — so an outbound call can propagate them beside its
+   * `traceparent` (through `common`'s `traceHeaders`).
+   *
+   * Like {@linkcode ITelemetryService.activeSpanContext}, this is the read a
+   * caller RUNNING INSIDE a span makes from outside the call that created it.
+   * Optional, and implemented unconditionally by the built-in service: an
+   * answer of `{}` means nothing is carried, an omitted member means the
+   * implementation cannot see. Entries were already filtered through the
+   * allowlist when they were accepted inbound; this read never re-checks and
+   * never throws.
+   *
+   * @returns The active, allowlisted baggage entries, or `{}` when none is
+   * active
+   * @since 0.14.0
+   */
+  activeBaggage?(): Readonly<Record<string, string>>;
+
+  /**
+   * Applies the SAME W3C baggage allowlist that gates inbound HTTP to entries
+   * delivered out of band (a queue job's headers, a Workers envelope, an
+   * outbox row) — the one path the framework's consumer hops share, so a key
+   * refused on HTTP is refused here too. When the baggage option is absent the
+   * answer is `{}`: delivered baggage is not restored at all.
+   *
+   * The entries are `{ [key]: value }` as parsed from the delivered header;
+   * the answer keeps only the accepted keys, ready to attach to a parent
+   * context or forward on a re-publish. No-throw by contract.
+   *
+   * @param entries - The delivered baggage entries to filter
+   * @returns The accepted entries, or `{}` when baggage is off or nothing is
+   * accepted
+   * @since 0.14.0
+   */
+  filterDeliveredBaggage?(
+    entries: Readonly<Record<string, string>>,
+  ): Readonly<Record<string, string>>;
 }

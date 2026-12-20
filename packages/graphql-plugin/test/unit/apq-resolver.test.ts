@@ -183,6 +183,115 @@ describe('ApqResolver', () => {
     expect(result.ok).toBe(true);
   });
 
+  it.each([
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['-Infinity', Number.NEGATIVE_INFINITY],
+    ['0', 0],
+    ['a negative number', -1],
+    ['a string', '300' as unknown as number],
+  ])('refuses a ttlSeconds of %s when constructed', (_label, ttlSeconds) => {
+    expect(() => new ApqResolver(createFakeCacheStore(), subtle, { ttlSeconds })).toThrow(
+      new RangeError(
+        `GraphQL APQ: ttlSeconds must be a finite number of seconds above 0, received ` +
+          `${typeof ttlSeconds === 'number' ? String(ttlSeconds) : 'a string'}. ` +
+          `Omit it for the 300-second default.`,
+      ),
+    );
+    // The check does not depend on a cache store being present.
+    expect(() => new ApqResolver(null, subtle, { ttlSeconds })).toThrow(RangeError);
+  });
+
+  it.each([0.5, 1, 300, 86_400])('accepts a ttlSeconds of %s', (ttlSeconds) => {
+    expect(() => new ApqResolver(createFakeCacheStore(), subtle, { ttlSeconds })).not.toThrow();
+  });
+
+  it('passes the 300-second default to the cache store when ttlSeconds is omitted', async () => {
+    let receivedTtl: number | undefined;
+    const cacheStore = createFakeCacheStore();
+    const set = cacheStore.set.bind(cacheStore);
+    cacheStore.set = <T>(key: string, value: T, ttlSeconds?: number) => {
+      receivedTtl = ttlSeconds;
+      return set(key, value, ttlSeconds);
+    };
+    const resolver = new ApqResolver(cacheStore, subtle, {});
+    const query = '{ hello }';
+    const hash = await persistedQueryHash(query, subtle);
+    await resolver.resolve({
+      query,
+      extensions: { persistedQuery: { version: 1, sha256Hash: hash } },
+    });
+    expect(receivedTtl).toBe(300);
+  });
+
+  it.each([
+    ['NaN', Number.NaN],
+    ['Infinity', Number.POSITIVE_INFINITY],
+    ['0', 0],
+    ['a negative number', -1],
+    ['a fraction', 1.5],
+    ['a string', '10' as unknown as number],
+  ])('refuses a maxEntries of %s when constructed', (_label, maxEntries) => {
+    expect(() => new ApqResolver(null, subtle, { maxEntries })).toThrow(
+      new RangeError(
+        `GraphQL APQ: maxEntries must be a whole number of at least 1, received ` +
+          `${typeof maxEntries === 'number' ? String(maxEntries) : 'a string'}. ` +
+          `Omit it for the 1000-entry default.`,
+      ),
+    );
+    // Refused with a cache store too, so a value is not valid on one deployment only.
+    expect(() => new ApqResolver(createFakeCacheStore(), subtle, { maxEntries })).toThrow(
+      RangeError,
+    );
+  });
+
+  it.each([
+    ['10' as unknown, 'a string'],
+    [null, 'null'],
+    [{}, 'an object'],
+    [[], 'an object'],
+    [Object.create(null) as unknown, 'an object'],
+    [true, 'a boolean'],
+    [10n, 'a bigint'],
+    [Symbol('x'), 'a symbol'],
+    [() => 10, 'a function'],
+  ])('names a refused option that is not a number by its type: %s', (value, named) => {
+    expect(() => new ApqResolver(null, subtle, { maxEntries: value as number })).toThrow(
+      new RangeError(
+        `GraphQL APQ: maxEntries must be a whole number of at least 1, received ${named}. ` +
+          'Omit it for the 1000-entry default.',
+      ),
+    );
+    expect(() => new ApqResolver(null, subtle, { ttlSeconds: value as number })).toThrow(
+      new RangeError(
+        `GraphQL APQ: ttlSeconds must be a finite number of seconds above 0, received ${named}. ` +
+          'Omit it for the 300-second default.',
+      ),
+    );
+  });
+
+  it('accepts a whole-number maxEntries above the safe-integer range', () => {
+    expect(() => new ApqResolver(null, subtle, { maxEntries: 2 ** 53 })).not.toThrow();
+  });
+
+  it('accepts a maxEntries of 1 and bounds the fallback to it', async () => {
+    const resolver = new ApqResolver(null, subtle, { maxEntries: 1 });
+    const register = async (query: string): Promise<string> => {
+      const hash = await persistedQueryHash(query, subtle);
+      await resolver.resolve({
+        query,
+        extensions: { persistedQuery: { version: 1, sha256Hash: hash } },
+      });
+      return hash;
+    };
+    const first = await register('{ a }');
+    const second = await register('{ b }');
+    const lookup = (hash: string) =>
+      resolver.resolve({ extensions: { persistedQuery: { version: 1, sha256Hash: hash } } });
+    expect(await lookup(second)).toMatchObject({ ok: true });
+    expect(await lookup(first)).toMatchObject({ ok: false });
+  });
+
   it('passes ttlSeconds to cache store set', async () => {
     let receivedTtl: number | undefined;
     const cacheStore: ICacheStore = {
