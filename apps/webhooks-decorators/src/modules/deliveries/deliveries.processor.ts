@@ -18,8 +18,9 @@ import type { DeliveryDeps, DeliveryJobData } from './deliveries.service.ts';
  * queued delivery through the same {@linkcode runDeliveryJob} the original's
  * `QueuePlugin({ processors })` registered. The class lives beside the module
  * it serves — not under `src/ingress/` — and `setu.config.ts` lists it in
- * `ingress` only when QueuePlugin is registered, because the processor
- * pre-pass requires the queue capability.
+ * `ingress` only when its own QueuePlugin is registered: a test that passes
+ * its own queue (`test/fan-out.test.ts`) runs the job on add, so it needs no
+ * processor.
  *
  * `maxAttempts: 1` is set by every caller of `queue.add`; the job itself never
  * throws, so the queue's own retry never runs.
