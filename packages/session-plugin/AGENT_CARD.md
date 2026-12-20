@@ -62,4 +62,4 @@ export function registerCartFormRoutes(router: IRouterApi): void {
 - Remember-me: `rememberMaxAge` and `setPersistence`.
 - `rolling` renews expiry; `tenantBinding` defaults true; mismatch refuses (403).
 - Per-visitor responses get private, no-store and Vary: Cookie.
-- New visitors' public forms fail CSRF.
+- `public`-cached pages' forms fail CSRF.

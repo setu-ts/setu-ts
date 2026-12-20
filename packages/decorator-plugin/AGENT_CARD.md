@@ -37,8 +37,8 @@ app.register(DecoratorPlugin({ controllers: [OrdersController] }));
   501 on protected routes.
 - Register `McpPlugin({})` from @setu-ts/mcp-plugin for `@McpTool` discovery. Declare security or
   `@Public()`.
-- `Gateway` guards vet handshakes. Class-level `UseGuards`/`UseMiddleware` suit listed ingress
-  classes, not gateways or gRPC.
+- `Gateway` guards vet handshakes. Class-level `UseGuards`/`UseMiddleware` need the class in
+  `controllers` with HTTP routes; not gateway/gRPC.
 
 ## Other options
 
@@ -48,7 +48,7 @@ app.register(DecoratorPlugin({ controllers: [OrdersController] }));
 - `@Processor(job)` handles jobs; `@OnJobEvent` observes progress, completion or failure.
 - `@Subscribe(topic)` consumes (`queue` or fan-out); `@Respond(topic)` replies, no ingress
   behaviors; `@SubscribeBatch(topic, { maxSize, maxWaitMs })` takes batches; `@Subscription()`
-  returns a definition or a services factory.
+  returns a definition or factory.
 - `UseGuards`, `UseInterceptors`, `UseFilters`, `UseMiddleware` (optional
   `{ position: 'after-idempotency' }`): functions, `IMiddleware` classes or capability tokens.
   `HttpCode`, `ResponseHeader`, `Redirect` shape responses.
