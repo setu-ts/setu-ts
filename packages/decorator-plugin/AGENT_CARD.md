@@ -24,13 +24,12 @@ class OrdersController {
 app.register(DecoratorPlugin({ controllers: [OrdersController] }));
 ```
 
-Provide `CAPABILITIES.CONFIG`.
-
 ## Behaviour
 
-- `@RouteName` on one binding; `@GrpcService` classes in `ingress` with `@GrpcMethod()`; one
-  `@OnMessage(name)` per event, bare fallback.
-- `@Retryable()` uses the default policy unless given overrides; no caller signal.
+- Use `@RouteName` on one binding and `@Version` for versioning. Register `@GrpcService` classes in
+  ingress with `@GrpcMethod`. Use one `@OnMessage(event)` per event and a bare fallback.
+- `@Transactional`, `@Cacheable`, `@CacheEvict`, `@Retryable` need plugin-built instances; other
+  calls reject with `DecoratedMethodUnboundError`.
 - `@Params(...)` supplies one source per method argument; constructor injection uses class-level
   `@Inject(...)`; singletons take scoped services via `@Params(Service(token))`.
 - Plain returns serialize as JSON; `Ctx()` supplies the response writer, overriding shaping.
@@ -38,18 +37,16 @@ Provide `CAPABILITIES.CONFIG`.
   501 on protected routes.
 - Register `McpPlugin({})` from @setu-ts/mcp-plugin for `@McpTool` discovery. Declare security or
   `@Public()`.
-- `Gateway` guards vet handshakes. Gateway class-level HTTP auth: listed, with routes+guards; never
-  gRPC. Class-level `UseGuards`/`UseMiddleware`: listed, routed queue/scheduler/event/messaging/CQRS
-  classes only; a gateway or gRPC class refuses; inherited ones name the declaring class.
-
-## Other options
+- `Gateway` guards vet handshakes. Class-level `UseGuards`/`UseMiddleware` suit listed queue,
+  schedu## Other options
 
 - `Body`, `Query`, `Header`, `Cookie`, `CurrentUser`, `Ctx`: `Params` argument sources.
-- `services` lists injectable classes; `modules` expands `Module` definitions; `ingress` lists
-  non-HTTP handlers (HTTP + non-HTTP classes need both lists).
-- `UseGuards`, `UseInterceptors`, `UseFilters`, `UseMiddleware` add route middleware: functions,
-  `IMiddleware` classes or capability tokens; `UseMiddleware` takes optional
-  `{ position: 'after-idempotency' }`. `HttpCode`, `ResponseHeader`, `Redirect` shape responses.
-- `Transactional`/`Cacheable`/`CacheEvict`/`Retryable` work on plugin-built instances; other calls
-  reject with `DecoratedMethodUnboundError`.
-- `autoDiscover` scans `controllersPath`; `policies` register before controllers.
+- Lists: `controllers` (HTTP), `services` (injectable), `modules` (`Module` definitions), `ingress`
+  (non-HTTP); a class with both kinds goes in both. `autoDiscover` scans `controllersPath`.
+- `@Processor(job)` handles jobs; `@OnJobEvent` observes progress, completion or failure.
+- `@Subscribe(topic)` consumes (`queue` or fan-out); `@Respond(topic)` replies, no ingress
+  behaviors; `@SubscribeBatch(topic, { maxSize, maxWaitMs })` takes batches; `@Subscription()`
+  returns a definition or a services factory.
+- `UseGuards`, `UseInterceptors`, `UseFilters`, `UseMiddleware` (optional
+  `{ position: 'after-idempotency' }`): functions, `IMiddleware` classes or capability tokens.
+  `HttpCode`, `ResponseHeader`, `Redirect` shape responses.

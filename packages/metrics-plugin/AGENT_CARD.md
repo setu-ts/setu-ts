@@ -35,9 +35,11 @@ app.register(MetricsPlugin({
 
 ## Behaviour the types do not show
 
-- Push with `export.otlp`. Set `exemplars: true` to record sampled span references for OpenMetrics
-  scrapes. Prometheus text wins Accept ties.
-- `endpoint` defaults to `/metrics`; scrapes default to Prometheus text with version `0.0.4`.
+- Push via `export.otlp` (endpoint, headers, intervalMs, serviceName). Install OpenTelemetry peers
+  `@opentelemetry/sdk-metrics`, `@opentelemetry/exporter-metrics-otlp-http` and
+  `@opentelemetry/resources`. `exemplars: true` links sampled spans in OpenMetrics.
+- `endpoint` defaults to /metrics. Prometheus text wins Accept ties. Malformed quality ranges are
+  ignored.
 - `defaultMetrics` and `httpMetrics` both default to `true`; HTTP collection runs only when both are
   enabled. The scrape endpoint is always excluded from HTTP collection.
 - `excludePaths` replaces the default health/live/ready exclusions rather than extending them.
@@ -45,12 +47,10 @@ app.register(MetricsPlugin({
   requesting another type under that name throws. `get` returns `undefined` when absent.
 - Counters default to incrementing by one and reject negative increments. Record value first,
   optional labels second; when labels are declared, supplied names must match that set.
-- `customMetrics` registers at initialization, so metric declarations appear before recording a
-  sample. Unspecified `help` in factory calls defaults to the metric name.
+- `customMetrics` registers before recording. Give OpenMetrics families and counter _total samples
+  distinct names.
 
 ## Other options
 
 - `endpoint` changes the scrape path; `excludePaths` accepts exact strings or regular expressions.
 - `defaultBuckets` and `defaultQuantiles` set histogram and summary defaults.
-- `MetricOptions` adds per-instrument `labels`, `buckets`, `quantiles` and `maxSamples`;
-  `NamedMetricConfig` types declarative `customMetrics` entries.

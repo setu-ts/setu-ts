@@ -97,7 +97,7 @@ describe('project brief rendering', () => {
   it('describes generation and its opt-in CI drift check', () => {
     const text = renderBrief(agentFacts({ commands: ['client', 'client:check'] }));
     expect(text).toContain(
-      '`npm run client` — generate src/clientsdk/api.ts; boots the app unless --input is supplied',
+      '`npm run client` — generate src/clientsdk/api.ts. Use --document for a named spec or --input to skip boot',
     );
     expect(text).toContain('`npm run client:check` — read-only client drift gate');
   });

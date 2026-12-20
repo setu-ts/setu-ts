@@ -44,7 +44,6 @@ export async function checkMiddleware(middleware: MiddlewareFunction): Promise<v
 - `inject` takes the request `body` (string, bytes, `Blob`, `URLSearchParams`, object — no
   `payload`); `headers` is a web `Headers` (`res.headers.get('x-cache')`), besides `statusCode`,
   `body` (`string | null`), `json<T>()`. `stop()` stops plugin workers.
-- `autoStart: false` adds global middleware or plugins before starting.
 - `without` checks every exact plugin name; an unknown name throws.
 - `overrideCapability` cannot undo the real provider's registration side effects; refuses missing or
   multi-provider capabilities at initialization.
@@ -55,7 +54,8 @@ export async function checkMiddleware(middleware: MiddlewareFunction): Promise<v
 ## Other options
 
 - `createTestApp({ plugins })` builds an isolated composition, not `app`.
-- `overrideProvider` replaces a DI provider; `MockServiceRegistry`/`MockResponse` are doubles.
-- `inject` takes a URL, request options or web request; `collectStream` reads streams.
+- `overrideProvider` replaces a DI provider. `FixtureManager` resets test resources.
+- `inject` takes a URL, request options (including signal and ip) or web request. `collectStream`
+  reads streams.
 
 <!-- card-allow: json stop -->

@@ -41,7 +41,8 @@ app.register(LoggerPlugin({
 - `level` defaults to `"info"` and `transport` to `"console"`; console output is JSON lines unless
   `pretty` is enabled.
 - `requestLogging` defaults to `false`. When enabled, it logs incoming method/path and outgoing
-  status/duration with a request ID; it does not log the thrown error itself.
+  status/duration with a request ID. Accepted WebSocket upgrades log 101. Client disconnects log 499
+  with aborted: true.
 - `slowRequestThreshold` is milliseconds and defaults to `5000`; longer requests emit a warning.
 - `excludePaths` defaults to an empty list; strings match exactly and regular expressions test the
   path.

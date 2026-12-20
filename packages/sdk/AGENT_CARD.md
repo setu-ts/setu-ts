@@ -32,26 +32,27 @@ export function watchUpdates(signal: AbortSignal): ISseClient {
 
 ## Behaviour the types do not show
 
-- Wait for `'open'` before realtime `emit` or `request`; use `on` for pushes. Disconnect rejects
-  pending requests without replay. HTTP retry honors `jitter` and `maxDelay`.
-- `deprecated: true` marks the generated operation `@deprecated`.
+- Once open, `emit` sends without an ack. `request(event, data, options)` awaits one. It rejects
+  with `RealtimeAckError`, `RealtimeAckTimeoutError` or `RealtimeDisconnectedError`. Pending
+  requests are never replayed.
+- `on` handles pushes. `onBinary` receives ArrayBuffers. Without it, binary frames go to `onError`.
 - `request` returns status, headers and parsed data; a Blob when `binaryResponse` is set,
   `undefined` for `204` or an empty body. Non-2xx responses throw `HttpClientError`.
-- `retry.limit` counts total attempts; `delay` is ms. Request interceptors run once.
-- A per-request `idempotencyKey` enables retries on any method and on `409`; client `idempotency`
-  generates one key per request and reuses it across attempts; generated keyed operations supply one
-  unless you pass `request.idempotencyKey`.
-- The bearer interceptor leaves an existing authorization header alone.
+- `retry.limit` counts attempts. Exponential uses full jitter by default. Set `jitter: 'none'`,
+  `maxDelay` or `maxRetryAfterMs` to adjust it.
+- A per-request `idempotencyKey` enables retries on any method and on `409`. Client `idempotency`
+  generates one key per request and reuses it across attempts. Generated keyed operations supply one
+  unless supplied. Regenerate for per-operation `idempotencyHeader`.
 - SSE payloads default to JSON parsing. Reconnects are unlimited unless bounded by `maxAttempts`;
   `client.close()` or the abort signal stops the stream and future reconnects.
-- SSE reconnect delay defaults to 1000 ms, capped at 30000 ms.
+- Realtime and SSE reset their reconnect budget after five seconds open.
 
 ## Other options
 
 - `multipart` sends form fields; generated clients select JSON when listed, else multipart.
-- `fetch` and `timing` inject transport and time; `circuitBreaker` and `rateLimit` add resilience.
+- `circuitBreaker` takes a count or rate arm (failureRateThreshold and minimumCalls for rate).
+  `rateLimit` limits starts.
 - `createBearerAuthInterceptor` and `createApiKeyAuthInterceptor` add credentials;
   `createTraceContextInterceptor` propagates traces.
 - `createRealtimeClient` covers WebSocket; `generateOpenApiClient` generates typed operation
   methods.
-- SSE `parse`, `onError`, `onStateChange` and `reconnect` customize parsing and lifecycle.

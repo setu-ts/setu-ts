@@ -1,7 +1,7 @@
 # @setu-ts/common — routes, context and service contracts
 
-**Add it:** Scaffolds install this package; `setu add common` adds it elsewhere. No plugin or
-capability is provided: import service interfaces and matching `CAPABILITIES` tokens here.
+**Add it:** Scaffolds install this package. `setu add common` adds it elsewhere. Import interfaces
+and `CAPABILITIES` here.
 
 ## Register a module route
 
@@ -23,44 +23,39 @@ export function registerGreetingRoutes(router: IRouterApi): void {
 }
 ```
 
-Register a config provider before using that route.
-
 ## Add middleware around a route
 
 ```ts
-import type { IRouterApi, MiddlewareFunction } from "@setu-ts/common";
+import type { MiddlewareFunction } from "@setu-ts/common";
 
-const audit: MiddlewareFunction = async (ctx, next) => {
+export const audit: MiddlewareFunction = async (ctx, next) => {
   ctx.state.set("audit", ctx.request.headers.get("x-audit"));
   await next();
   ctx.response.header("x-audit", "yes");
 };
-
-export function registerStatusRoutes(router: IRouterApi): void {
-  router.get("/status", {
-    middleware: [audit],
-    handler: (ctx) => ctx.response.json({ ok: true }),
-  });
-}
 ```
 
 ## Behaviour the types do not show
 
-- A capability token does not install its provider. Resolve services in handlers through
-  `ctx.services`; application-level services exist after `app.start()` registers plugins.
+- Resolve capabilities in handlers through `ctx.services`. Application services become available at
+  startup.
 - Path and query values are strings. `ctx.request.json<T>()` parses JSON but its type argument does
   not validate the result.
 - `ctx.state` belongs to one request and carries values between middleware and handlers.
-- Middleware continues with `await next()`; to refuse, return a response without calling it. Code
-  after that await runs as the chain unwinds.
-- `ctx.startTime` is monotonic milliseconds; subtract it from the runtime high-resolution clock,
-  never from a wall-clock timestamp.
+- Middleware continues with `await next()`. Return a response to refuse. Code after next runs as the
+  chain unwinds.
+- `ctx.route` holds the matched pattern, absent before matching or on a miss. Use `ctx.defer` for
+  cleanup and `ctx.slot` for request-local resources when available.
 
 ## Other options
 
-- `IRouterApi` also has `post`, `put`, `patch`, `delete`, `head`, `options` and `group`.
-- `ctx.response.status` and `ctx.response.header` chain; terminals include `json`, `text`, `html`,
-  `redirect` and `send`.
+- Set `RouteDefinition.name` for `router.urlFor(name, params, query)`. Set `version` separately from
+  the route path. `IRouteUrls` exposes URL generation.
+- `respondByAccept` and `negotiateMediaType` negotiate responses. `parseAcceptHeader` ignores
+  malformed quality values.
+- New service contracts include `ICacheService` (getOrSet), `ITransactionRunner`,
+  `IAuthEventSource`, `IDataChangeSource` and `INotificationInbox`.
+- Use optional `IRuntimeServices.createGuardedFetch` for user-supplied URLs.
 - A Zod response schema in `RouteDefinition.schema` is enforced; without a response-schema provider
   the app refuses to start.
 - `IPrincipal` may also carry `scopes` (OAuth 2.0 scopes, not tenant grants) and `actor` (the

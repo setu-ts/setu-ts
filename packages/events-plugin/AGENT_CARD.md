@@ -55,11 +55,11 @@ export function createOrderPlacedEventHandler(): OrderPlacedEventHandler {
   them. With `async: true`, publishing does not await completion. A publish reaches the handlers
   subscribed when it was called; changes during dispatch apply from the next one.
 - Handler failures go to `errorHandler`; by default it logs when a logger exists.
-- The bus is process-local: a restart loses subscriptions, and nothing is persisted.
+- The bus is process-local. Use `@OnEvent(type)` from @setu-ts/decorator-plugin with
+  `DecoratorPlugin({ ingress })` for class-based handlers.
 - A handler factory may take `services`; factories resolve at `onInit`, after capabilities register.
 
 ## Other options
 
 - `publishBatch` publishes events in array order; `subscribe` returns an unsubscribe function.
 - `createDomainEvents` records ordered pending facts locally; it never publishes them.
-- `diagnostics` observes only the event types on its allowlist.

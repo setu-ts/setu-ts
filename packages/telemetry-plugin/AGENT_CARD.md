@@ -40,13 +40,13 @@ export function registerOrderRoutes(router: IRouterApi): void {
 
 ## Behaviour the types do not show
 
-- Sampling ratio applies to roots; children inherit. Public services strip or regenerate inbound
-  `traceparent`. Enable baggage with `baggage.keys`; `copyToSpans` requires redaction. Without it,
-  the plugin warns and only propagates baggage.
+- Sampling honors the parent by default. `sampling.parentBased: false` uses the bare sampler.
+  Allowlist propagation with `baggage.keys`. Read through `telemetry.activeBaggage?.()`.
+  `copyToSpans` needs redaction.
 - No exporter means no SDK load; callbacks still run.
 - `withSpan` always ends its span and marks thrown errors before rethrowing.
 - `serviceName` is required with an exporter; OTLP also needs `endpoint`.
-- `serviceVersion` defaults to `'1.0.0'`; `spanProcessor` defaults to `'simple'`.
+- Pass `links` to `withSpan` for fan-in, such as a broker batch.
 - Request middleware runs at priority 30, propagates W3C traceparent and names server spans
   `{method} {route template}` (bare method if no route matched; HTTP outside the known set), and
   omits query strings from the recorded URL by default.
@@ -58,4 +58,3 @@ export function registerOrderRoutes(router: IRouterApi): void {
   Node apps do this. Options include HTTP, fetch, Redis, brokers and database drivers.
 - `parentContext` or `root: true` controls span ancestry; `contextPropagation: false` disables
   activation.
-- `diagnostics` retains minimized observations only for explicitly approved operations.

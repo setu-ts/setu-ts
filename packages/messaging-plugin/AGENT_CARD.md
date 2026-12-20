@@ -44,21 +44,21 @@ export const messaging = MessagingPlugin({
   entity.
 - Memory is process-local. Shared queues compete; other subscribers get copies. `publish` resolves
   before handlers finish; make consumers idempotent.
-- Factories resolve at `onInit`; this example needs a logger.
 - `name` provides only `messaging.<name>`.
 - Pub/Sub and Service Bus retry by default; `consumerRetry: false` disables.
 - `{ fanOut: true }`: one copy per instance; verify `subscription.fanOut`.
-- Service Bus: `publishTimeoutMs` 15000 (0 unbounded); `maxConcurrentCalls` 1 (1–1000), with
-  reordering above 1. Reply inboxes and fan-out subscriptions expire after 5 min idle. Receive
-  outages affect readiness.
+- `delayMs` schedules on memory, Service Bus, NATS JetStream 2.12+ and Workers Queues. Unsupported
+  brokers and outbox reject positive delays with `ScheduledDeliveryUnsupportedError` from
+  @setu-ts/common. Publishing `x-opt-*` headers throws RangeError.
 - With `errorHandler`, RPC timeout is 504 and remote failure is 502 without remote text.
-- After commit, `outbox.dispatch()` avoids a relay interval of latency. Full successful sweeps
-  yield; one saturation warning, info on recovery.
+- After commit, `outbox.dispatch()` avoids waiting for the relay.
 
 ## Other options
 
 - `broker`: memory, redis-streams, rabbitmq, nats, kafka, pubsub, service-bus or custom.
-- Custom `ICustomMessageBroker`: can support `delayMs` and `subscribeBatch`. Tracing uses
-  `publishWithHeaders`/`requestWithHeaders`. `subscribe` supplies headers and confirms `fanOut`.
-  `isHealthy` feeds reachability.
+- Check `broker.subscribeBatch` before use. Set maxSize and maxWaitMs. The handler settles the batch
+  as a unit.
+- Use `defineIntegrationEvent` with a .v<version> topic, `publishIntegrationEvent` to publish,
+  `onIntegrationEvent` to consume, and `causedBy` to link events. Invalid envelopes can throw
+  `IntegrationEventRejectedError`.
 - RPC: `request`/`respond`; consumer `behaviors`; durable `outbox`/`inbox`.

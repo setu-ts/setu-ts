@@ -43,25 +43,24 @@ export function createReceiptJobProcessor(
 
 ## Behaviour
 
-- Traced queue consumers reapply their telemetry baggage allowlist.
-- `add` returns the ID; a later poll runs it (`pollIntervalMs`: 1000). Memory is process-local.
-  `delayMs` is ms.
-- Factories resolve at `onInit`. Default concurrency is 1 per name.
+- `add` returns the ID. `delayMs` delays eligibility. `priority` runs higher values first (0–9, SQS,
+  Workers and Redis without scripting refuse positive values).
+- Factories resolve at startup. Set processor `options` for concurrency (default 1), callbacks and
+  limits.
 - `job.attempts` starts at 1. Throws retry; `onFailed` runs only after the last attempt.
-- `retryDelayMs`: function of failed attempt or finite non-negative ms; omit for backoff. Invalid
-  options fail construction. Results clamp to 0–2147483647; throws or nonfinite results warn once
-  and retry now.
-- `onStopping` drains for up to `drainTimeoutMs` (10000 ms, 0 skips wait) and aborts idle SQS polls.
-  `onClose` disconnects. Jobs past the bound redeliver except on memory.
-- `health.probeCacheMs`: 5000; `probeTimeoutMs`: 2000. Reserve outages warn once.
+- `retryDelayMs` accepts milliseconds or a function of the failed attempt.
+- `timeoutMs` bounds each attempt. An enqueue override wins. Pass `job.signal` to cancellable work
+  for timeouts and shutdown.
+- Await `job.updateProgress` (0–100 or a JSON object up to 4 KiB). `onProgress(job, progress)`
+  observes it. `onCompleted(job, result)` receives the returned value.
 
 ## Options
 
 - `adapter`: memory, redis or rabbitmq (`url`), sqs (`sqs`); node-redis uses `client`.
-- SQS consumed names need `deadLetterQueues[name]` (URL or false) or a redrive policy.
-  `requestTimeoutMs`: 15000 (0 unbounded); `waitTimeSeconds`: 20 (0–20). Polls run independently per
-  name and abort on disconnect. The QueueArn probe budgets
-  `min(1500, floor(0.75 * health.probeTimeoutMs))` ms; missing queues and outages read down.
-  `SnsPublisher` accepts `requestTimeoutMs`.
-- `schedule` adds recurring jobs; `behaviors` wraps processors; `diagnostics` observes approved
-  names.
+- SQS consumed names require `deadLetterQueues[name]` (URL or false) or a redrive policy.
+- Memory and Redis with scripting support `limiter: { max, durationMs }` per job name and
+  `getJob(name, id)` for state, progress and bounded JSON results.
+- `results` sets maxBytes, retainCompletedMs and retainFailedMs, plus maxRecords for memory. False
+  disables records. RabbitMQ/SQS refuse the option. Unsupported reads throw
+  `JobStateUnavailableError` from @setu-ts/common. RabbitMQ .ready queues need x-max-priority: 9.
+- `schedule` adds recurring jobs; `behaviors` wraps processors.

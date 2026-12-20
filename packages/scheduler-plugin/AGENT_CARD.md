@@ -36,21 +36,20 @@ await scheduler.delay('warmup', 5000, () => { console.log('Warmup due'); });
 
 ## Behaviour the types do not show
 
-- 5-field cron runs in the job's `timeZone`, else the plugin's, else UTC (IANA). On DST days a job
-  whose minute and hour don't start with `*` runs once, a skipped time at the jump; others keep real
-  time (see README).
+- Five-field cron uses the job or plugin `timeZone` (IANA, default UTC). The old timezone spelling
+  throws. Use `CRON_PRESETS.EVERY_DAY_AT_2AM` for a named expression.
 - Jobs are process-local, not durable. Without a distributed lock, each replica runs its own copy.
   On Workers, registration throws `SchedulerUnavailableError`.
-- `every` and `delay` take milliseconds. Recurring intervals align to epoch grid boundaries,
-  including after resume; delayed jobs are removed after their fire completes.
+- `jobs` entries use cron, every or delay triggers. Interval and delay values are milliseconds.
 - Reusing a scheduled name rejects. `pause` preserves configuration; resuming a delayed job re-arms
   its full original delay.
-- Job factories resolve at `onInit`. A timed-out lock acquire skips that fire; `acquireTimeoutMs`
-  defaults to 5000, `0` disables it.
+- Job factories resolve at startup. For classes, use `@Cron`, `@Every` or `@Delay` from
+  @setu-ts/decorator-plugin.
 
 ## Other options
 
-- `every` schedules a fixed interval; `pause`, `resume`, `remove` and `getNextRun` use the job name.
+- Imperative: `scheduler.cron(name, expression, handler)`, `every` or `delay`. `getNextRun` returns
+  epoch milliseconds.
 - `distributedLock: { enabled: true, storage: 'redis', url }` enables cross-process locking;
   `client: nodeRedisClient(url)` in place of `url` uses node-redis.
   `setu add scheduler --lock redis` wires it on the Redis URL through the project's Redis client.

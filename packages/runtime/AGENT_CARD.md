@@ -41,18 +41,17 @@ export const runtimePlugin = RuntimePlugin({ maxBodyBytes: 10 * 1024 * 1024 });
 - A body over the limit rejects with `RequestBodyTooLargeError` (413), its cap Infinity for an
   unknown native bound, with generic detail; native read failures become `RequestBodyReadError`
   (400) with fixed detail and the native cause retained.
-- The kernel honors 4xx hints at warn without errorHandler; 5xx and unhinted failures keep its
-  opaque 500/error fallback; metrics count hinted 4xx without a 5xx increment.
-- `IHttpAdapter.listen` and an injected `NodeServeHost.serve` resolve once bound and reject on
-  failure; the default Node host waits for listening/error.
+- `RuntimePlugin({ http2: true })` adds h2c. Give key and cert for TLS/ALPN. HTTP/1.1 shares the
+  port. Bun uses the Node adapter for HTTP/2. Workers ignore the option.
 - `runtime.hrtime()` and `ctx.startTime` are monotonic milliseconds; `runtime.now()` is epoch time.
 - Fetch a user-supplied URL only through `runtime.createGuardedFetch`.
-- Workers: only string `env` entries fill `runtime.env`; `waitUntil` keeps cleanups alive. Workers
-  omit `fs`, `workers`, `dns`, `createDnsResolver`, `createGuardedFetch`, `onSignal`,
+- Workers: string `env` entries fill `runtime.env`. Pass `RuntimePlugin({ waitUntil })` for cleanup.
+  Workers omit `fs`, `workers`, `dns`, `createDnsResolver`, `createGuardedFetch`, `onSignal`,
   `onFatalError`.
 
 ## Other options
 
 - `platform` selects node, deno, bun or cloudflare-workers; `RuntimePlugin` detects it when omitted.
-- `createRuntimeServices()` builds standalone services before an application exists.
-- `adapters` and `httpAdapters` inject factories for tests.
+- Optional runtime services include `createAsyncContext`, `createDnsResolver`, `onFatalError` and
+  `unrefTimer`.
+- Use `defineWorkerTask` and `transferable` from @setu-ts/runtime/worker for worker-pool tasks.

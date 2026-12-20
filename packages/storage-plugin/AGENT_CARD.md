@@ -1,7 +1,7 @@
 # @setu-ts/storage-plugin — file and object storage
 
-**Add it:** `setu add storage` adds it and wires `StoragePlugin()` in a recognized functional
-config. It provides `CAPABILITIES.STORAGE` (`IStorage`); the default provider is memory.
+**Add it:** `setu add storage` wires `StoragePlugin()` in functional configs. Provides
+`CAPABILITIES.STORAGE` (`IStorage`). Defaults to memory.
 
 ## Accept a multipart upload in a route
 
@@ -42,14 +42,15 @@ const url = await storage.getSignedUrl('avatars/user-1', { expiresIn: 3600 });
   disallowed type answers 415; too many files 400. Outages reject (503/504).
 - Upload field names must match; the default `fieldname` is `'file'`. Non-multipart requests pass
   through without uploading anything.
-- `get` rejects for a missing key. Memory stores bytes only, dropping content type and metadata; its
-  signed URLs are synthetic and cannot be fetched outside the process.
+- Missing reads throw `StorageObjectNotFoundError` (404, @setu-ts/common). Memory download URLs are
+  synthetic.
 - Signed URL `expiresIn` is seconds. Local storage rejects signed URL requests.
-- The capability is ready after startup; inside handlers `ctx.services` is ready.
 
 ## Other options
 
-- `provider` selects `'local'`, `'s3'`, `'b2'`, `'gcs'` or `'azure'` instead of memory.
+- `provider` selects local, s3, b2, gcs or azure. Cloud arms accept requestTimeoutMs.
 - `allowedMimeTypes`, `maxFiles` and `maxBodyBytes` constrain upload parsing.
-- `getStream` streams reads; providers without native streaming wrap buffered bytes.
-- Outages reject (503/504); an S3 HEAD or GCS 404 reads a missing bucket as absent.
+- `getStream` reads. Without native streaming it wraps buffered bytes. `putStream` accepts a
+  ReadableStream. Memory buffers it.
+- `getSignedUploadUrl` creates direct client uploads. Memory/local/R2 refuse. B2/Azure refuse
+  maxBytes, and Azure refuses contentType. Both upload methods are optional on `IStorage`.

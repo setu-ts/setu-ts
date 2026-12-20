@@ -1,14 +1,14 @@
 # @setu-ts/kernel — application lifecycle and routing
 
-**Add it:** scaffolds already use `createApplication()` in `setu.config.ts`; there is no `setu add`
-entry or capability provided by the kernel itself.
+**Add it:** scaffolds use `createApplication()` in `setu.config.ts`. The kernel is installed with
+them.
 
 ## Named routes, API versioning and JSON responses
 
-Declare route names once and give the router the version separately from the route path. Register
-`ValidationPlugin` from `@setu-ts/validation-plugin` for parseable response schemas. The kernel
-applies the parsed value to JSON written at the declared status and excludes framework error
-writers.
+Set `RouteDefinition.name` and `version` from the @setu-ts/common contract. Use `app.router.urlFor`.
+Configure `createApplication({ versioning })`: strategy uri (default), header (header name) or
+media-type (Accept parameter). The latter two accept defaultVersion. Register `ValidationPlugin`
+from @setu-ts/validation-plugin for JSON response shaping.
 
 ## Register a module's routes
 
@@ -44,14 +44,17 @@ try {
 - Plugins register during `app.start()`, in dependency order; their capabilities are absent
   beforehand. Startup requires a provider for `CAPABILITIES.RUNTIME`.
 - Starting without a port does not bind a socket; `app.start({ port: 3000 })` listens.
-- Duplicate method/path registrations throw rather than replace the first route.
+- Duplicate route registrations throw.
 - Injection JSON-serializes plain object bodies; it drops bodies on GET and HEAD.
 - `app.inject` refuses streaming responses (a HEAD answer drops the body and cancels the stream);
   use `app.fetch` and read the response stream.
-- Shutdown hooks run on `app.stop()`; repeated stops share the same shutdown operation.
+- `app.start({ drainTimeoutMs })` sets shutdown drain (default 10000 ms). Stopping during startup
+  rejects start with `StartCancelledError`.
 
 ## Other options
 
-- `createApplication({ plugins })` pre-registers plugins; `app.register` adds one before startup.
-- `app.unregister(name)` removes pending plugins; `app.hasPlugin(name)` checks exact names.
-- `diagnostics: {}` opts into a read-only diagnostic reader; omitted, none is created.
+- GET also answers HEAD with no body. An equally ranked explicit HEAD wins. Middleware and handlers
+  can read `ctx.route`.
+- Environment defaults from `EnvVarSpec` are written at startup and must pass the declared type.
+- All shutdown hooks run. Multiple failures reject with AggregateError.
+- `app.unregister(name)` removes pending plugins. `app.hasPlugin(name)` checks exact names.

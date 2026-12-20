@@ -42,7 +42,7 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     id: 'generate',
     packages: [],
     applies: () => true,
-    text: 'Use setu generate, then edit; follow printed guidance. Never edit CLI-owned index.ts files. Kernel routes live only in *.controller.ts: src/controllers/ (services: src/services/); after the first setu g module, only src/modules/<name>/ (--module). Moved one? setu sync.',
+    text: 'Use setu generate, then edit; follow printed guidance. Use `setu generate policy <name>` for route or page middleware. Never edit CLI-owned index.ts files. Kernel routes live only in *.controller.ts: src/controllers/ (services: src/services/); after the first setu g module, only src/modules/<name>/ (--module). Moved one? setu sync.',
   },
   {
     id: 'services',
@@ -73,7 +73,7 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     id: 'class-based',
     packages: ['decorator-plugin', 'di-plugin'],
     applies: (f) => f.style === 'class-based',
-    text: 'Use `@Controller` and `@Get` on classes and methods. These are TC39 decorators: no parameter decorators. `@Params(Body(), Param("id"))` names method arguments; class-level `@Inject("token")` names constructor dependencies. `@Injectable({ token })` services are built by `DiPlugin`.',
+    text: 'Use `@Controller` and `@Get` on classes and methods. These are TC39 decorators: no parameter decorators. `@Params(Body(), Param("id"))` names method arguments; class-level `@Inject("token")` names constructor dependencies. `@Injectable({ token })` services are built by `DiPlugin`. Use `@Transactional`, `@Cacheable`, `@CacheEvict` and `@UseMiddleware`. Register `@Respond`, `@Subscribe`, `@SubscribeBatch`, `@Processor` and `@Subscription` classes via `DecoratorPlugin({ ingress })`.',
   },
   {
     id: 'time',
@@ -103,25 +103,25 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     id: 'node-tests',
     packages: ['testing'],
     applies: (f) => f.runtime === 'node',
-    text: 'Tests: node:test, node:assert; build the app with `createTestApplication()` from `test/support/app.ts`. Inject requests, check statusCode/body/headers; await app.stop() in finally.',
+    text: 'Tests: node:test, node:assert; build the app with `createTestApplication()` from `test/support/app.ts`. Inject requests, check statusCode/body/headers; await app.stop() in finally. Use `fakeMailer`, `fakeQueue` and `fakeNotifier` from `@setu-ts/testing`.',
   },
   {
     id: 'bun-tests',
     packages: ['testing'],
     applies: (f) => f.runtime === 'bun',
-    text: 'Tests: `bun:test`; build the app with `createTestApplication()` from `test/support/app.ts`. Inject requests; await app.stop() in finally.',
+    text: 'Tests: `bun:test`; build the app with `createTestApplication()` from `test/support/app.ts`. Inject requests; await app.stop() in finally. Use `fakeMailer`, `fakeQueue` and `fakeNotifier` from `@setu-ts/testing`.',
   },
   {
     id: 'deno-tests',
     packages: ['testing'],
     applies: (f) => f.runtime === 'deno',
-    text: 'Tests: `@std/testing/bdd`, `@std/expect`; build the app with `createTestApplication()` from `test/support/app.ts`. Inject requests; await app.stop() in finally.',
+    text: 'Tests: `@std/testing/bdd`, `@std/expect`; build the app with `createTestApplication()` from `test/support/app.ts`. Inject requests; await app.stop() in finally. Use `fakeMailer`, `fakeQueue` and `fakeNotifier` from `@setu-ts/testing`.',
   },
   {
     id: 'workers-tests',
     packages: ['testing'],
     applies: (f) => f.runtime === 'cloudflare-workers',
-    text: 'Tests: node:test, node:assert under `tsx --test`; `startTestServer()` from `test/support/server.ts`, `fetch(server.baseUrl + path)`; `await server.stop()` in finally.',
+    text: 'Tests: node:test, node:assert under `tsx --test`; `startTestServer()` from `test/support/server.ts`, `fetch(server.baseUrl + path)`; `await server.stop()` in finally. Use `fakeMailer`, `fakeQueue` and `fakeNotifier` from `@setu-ts/testing`.',
   },
   {
     id: 'full-stack',
@@ -148,6 +148,6 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     id: 'workers',
     packages: [],
     applies: (f) => f.runtime === 'cloudflare-workers',
-    text: 'Cloudflare Workers: no file system and no timers outliving a request. Bindings come from the fetch argument; scheduler-plugin is unavailable.',
+    text: 'Cloudflare Workers: no file system, no timers outliving a request; bindings come from fetch. `setu add` refuses queue, scheduler, realtime-backplane, cache and storage. Use CloudflarePlugin with Queues, WorkersCron, Durable Objects, KV or R2 respectively. Use D1 for databases.',
   },
 ];

@@ -41,20 +41,20 @@ await notifier.send({
 
 - Channel keys are application-defined dispatch names; the `provider` selects delivery behavior.
   Unknown channels fail.
-- Dispatch runs channels concurrently. `send` waits for all and throws one `AggregateError` if any
-  failed; each member names its channel and preserves the original error as its cause.
+- `send` waits for all channels and throws an `AggregateError` for failures.
 - `sendSettled` returns results in requested channel order without rejecting for channel failures.
   Retry only failed channels.
-- Email requires `CAPABILITIES.MAIL` at registration, reads `to.email` and sends `body` as plain
-  text. An absent subject becomes `(no subject)`; the mailer supplies its configured sender.
-- Slack omits an absent or empty `to.channel` and uses the webhook's default channel.
+- Email uses the mail capability, `to.email` and plain text `body`.
+- Configure one channel with `{ provider: 'store', store }` and send to `to.user`. Use
+  `MemoryNotificationStore` or `createDatabaseNotificationStore` from @setu-ts/database-plugin.
 
 ## Other options
 
 - `'twilio'` reads `to.phone` and requires `accountSid`, `authToken` and `from` in `options`.
 - `'slack'` requires `options.webhookUrl` and bolds `subject` first; `'fcm'` reads `to.token` and
   uses `subject` as its title.
-- FCM accepts `tokenSource` instead of service-account credentials; the default signer requires
-  `CAPABILITIES.RUNTIME`.
+- Resolve `INotificationInbox` from @setu-ts/common for `list(recipient, options)` (unreadOnly,
+  limit, cursor), `countUnread` and `markRead`. Factory stores are ready after startup. Use
+  `fakeNotifier` from @setu-ts/testing in tests.
 
 <!-- card-allow: AggregateError -->

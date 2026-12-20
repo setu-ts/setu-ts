@@ -43,10 +43,9 @@ export function registerCheckoutRoutes(router: IRouterApi): void {
   matching `users` entry overrides even `enabled: false`.
 - Partial percentage rollouts need `userId`; the bucket is deterministic for flag plus user.
   `percentage: 100` needs no user id.
-- `isEnabled` is synchronous; the guard awaits `isEnabledAsync` when the service has it, and derives
-  user and tenant ids from the request unless `context` overrides them. Enabled calls the handler;
-  disabled redirects to `fallback` or answers 404 (or `statusCode`).
-- Missing `CAPABILITIES.FEATURE_FLAGS` propagates the registry error, not a silent allow.
+- Evaluate with `isEnabled` or `isEnabledAsync` when supported. `FlagContext` from @setu-ts/common
+  takes userId, tenantId and attributes. The guard derives IDs unless context overrides them.
+  Disabled redirects to fallback or returns statusCode (404 by default).
 
 ## Other options
 
@@ -54,7 +53,5 @@ export function registerCheckoutRoutes(router: IRouterApi): void {
 - `MemoryProvider` supports `setFlag`, `removeFlag`, `replaceFlags`; config flags stay fixed.
 - `statusCode` overrides the refusal status; `fallback` wins. Integer 400-599 only, else RangeError
   at creation; title names the status served.
-- LaunchDarkly accepts `sdkKey` or injected `client`, `fallbackValue`, `initTimeoutSeconds`,
-  `ldOptions`. A bad startup snapshot stays unhealthy until a valid refill. A `tenantId` targets a
-  `tenant` context kind; `key`, `kind`, `anonymous`, `_meta` drop; `LaunchDarklyContext` is a union;
-  narrow before `.key`.
+- Database uses `options.store` with `IFlagStore.loadFlags`. Custom uses `options.instance`.
+  LaunchDarkly accepts `sdkKey` or injected `client`, plus `fallbackValue`.

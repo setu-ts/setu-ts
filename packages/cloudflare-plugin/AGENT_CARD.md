@@ -1,8 +1,7 @@
 # @setu-ts/cloudflare-plugin — use Workers bindings
 
 **Add it:** on Workers, `setu add cloudflare` registers `CloudflarePlugin({ env })` or prints the
-steps; an older scaffold also gets a `waitUntil` sink and the `_waitUntil` rename. Provides
-`CAPABILITIES.CLOUDFLARE` (`ICloudflareBindings`) and selected arm capabilities.
+steps. Provides `CAPABILITIES.CLOUDFLARE` (`ICloudflareBindings`) and selected arm capabilities.
 
 ## Register platform cache and storage
 
@@ -36,23 +35,25 @@ export function registerCatalogRoutes(router: IRouterApi): void {
 
 ## Behaviour the types do not show
 
-- Workers broker consumers reapply their telemetry baggage allowlist.
 - Missing `requireBindings` entries fail registration; a missing binding throws
   `CloudflareBindingMissingError`.
 - Omitted arms register nothing. Cache supplies `CAPABILITIES.CACHE` (`ICacheStore`), storage
   `CAPABILITIES.STORAGE` (`IStorage`); named arms derive separate tokens.
 - KV and edge TTLs use seconds. KV: omitted means no expiry; nonfinite throws; ≤0 deletes.
 - The edge cache is per datacenter; without one, middleware passes through.
-- Edge hits skip the handler; put per-route caching after guards. Per-visitor responses are never
-  stored; `purgeCacheApi` evicts.
+- Edge hits skip the handler. Put per-route caching after guards. Per-visitor responses are never
+  stored. Pair `cacheApiKey` with `purgeCacheApi` to evict.
 - Pass the platform `waitUntil` so background work outlives the response.
 
 ## Other options
 
-- `queue` supplies `IQueue`; consuming needs `createQueueHandler(app)` and `deadLetterQueue`
-  (producer or `false`).
-- `messaging` supplies `IMessageBroker`; `rpc` replies via a Durable Object.
-- `durableObject` supplies `IRealtimeBackplane` (rooms need it); `WorkersCron` handles cron.
-- `bindings.service('NAME').fetch()` calls a Worker; deploy it first.
+- For jobs, export `createQueueHandler(app)` as queue. Consumed queues need a `deadLetterQueue`
+  (producer or false).
+- For broker consumption, export `createMessagingHandler(app)` as queue. RPC replies via a Durable
+  Object.
+- `durableObject` supplies the rooms backplane. Export `createScheduledHandler(cron)` as scheduled
+  for `WorkersCron`.
+- Wrap and export the configured Durable Object classes using `RealtimeBackplaneObjectCore`,
+  `DistributedLockObjectCore`, `ReplyInboxObjectCore` or `IdempotencyObjectCore`.
 - `VectorizeVectorStore` serves vectors (namespace = scope; no `replaceSource`/`deleteScope`).
-- `D1Adapter`, `KvSessionStore` and `DurableObjectIdempotencyStore` adapt other platform services.
+- R2 supports `putStream`. Missing reads throw `StorageObjectNotFoundError` from @setu-ts/common.

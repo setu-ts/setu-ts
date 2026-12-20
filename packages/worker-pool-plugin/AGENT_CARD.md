@@ -39,22 +39,21 @@ ctx.response.json(pools);
 ## Behaviour the types do not show
 
 - A pool is created on first use of each task-module specifier.
-- Payloads cross by structured clone (no functions); shared memory stays shared.
+- Payloads use structured clone. Pass `transfer` with ArrayBuffers to move ownership instead of
+  copying. Return `transferable(result, buffers)` from @setu-ts/runtime/worker to move them back.
 - `taskTimeoutMs` defaults to 30000 ms; `0` disables it; per-call `timeoutMs` overrides it.
 - Per-call `signal` rejects with `signal.reason`: queued work is withdrawn, a running worker
-  terminated; counted as rejected, reason `aborted`.
+  terminated.
 - `maxQueue` defaults to 1024; `startupTimeoutMs` defaults to 10000 ms and cannot be disabled.
 - Without worker support, `run` rejects with `WorkerPoolUnavailableError`; health is up with
   `available: false`.
-- Shutdown terminates workers and rejects pending tasks.
 
 ## Other options
 
 - `maxWorkers` caps all pools' slots (`Infinity`: no cap); threads may briefly exceed it.
 - `defaultPoolSize` sets per-module sizing; `pools` overrides `size`, `maxQueue` and `taskTimeoutMs`
   by specifier.
-- `host` injects a worker host; `WorkerQueueFullError`/`WorkerTaskTimeoutError` mark overload and
-  deadlines.
+- `WorkerQueueFullError` and `WorkerTaskTimeoutError` mark overload and deadlines.
 
 <!-- card-allow: Infinity -->
 

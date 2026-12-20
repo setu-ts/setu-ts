@@ -34,13 +34,12 @@ export function orderRoutes(router: IRouterApi): void {
 
 - The middleware runs at priority 40, sets `ctx.request.tenant`; a required unresolved tenant
   answers `rejectionStatus` (400) before the handler.
-- `subdomain.baseDomain` constrains hosts; else a multi-label host's first label is used.
 - `getRepository` throws `TenantNotResolvedError` when unresolved.
-- The default store is in-process memory; `createDatabaseTenantDataStore` (@setu-ts/database-plugin)
-  serves all three arms: column stamping, `SET LOCAL search_path` per transaction, a per-tenant pool
-  (`maxOpen` default 16, evicts idle only). Strategy names create no schemas or databases: provision
-  each first, then list it in `tenants`. The schema arm 404s ids that cannot form a lowercase schema
-  name; conform, or map ids to valid names in a strategy.
+- The default store is in-process memory. `createDatabaseTenantDataStore` (@setu-ts/database-plugin)
+  serves column, schema or database isolation. Provision schemas/databases first. Schema names must
+  be lowercase. A second tenant in one transaction throws `TenantSchemaConflictError`. Per-tenant
+  pools use `databases`, `maxOpen` and `acquireTimeoutMs` (503 on expiry). A refused ID gives
+  `TenantIdRefusedError` (404).
 - The JWT resolver reads an unverified claim; bind verified tokens with auth's `tenantClaim`.
 - `getRepositoryFor` trusts its explicit id; HTTP routes use the context.
 - A third `getRepository`/`getRepositoryFor` argument, `db.transaction`'s unit of work, joins it
@@ -49,7 +48,8 @@ export function orderRoutes(router: IRouterApi): void {
 
 ## Other options
 
-- `resolver`: a built-in name, an `ITenantResolver`, or an array of instances.
+- `resolver`: a known name, an object with a resolve method, or an array of resolver objects.
+  Malformed entries refuse registration.
 - `database` selects the arm; `dataStore` takes an instance or factory.
 - `tenants` also takes a registry or factory; `tenantCache` bounds its cache.
-- `prefixCacheKey` keys are `4:acme:<key>`; keep `cache.separator` non-empty, not digit-led.
+- Use `getTenantCachePrefix(ctx)` to read the request cache prefix.
