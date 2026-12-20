@@ -59,7 +59,8 @@ export function createReceiptJobProcessor(
 - `adapter`: memory, redis or rabbitmq (`url`), sqs (`sqs`); node-redis uses `client`.
 - SQS consumed names require `deadLetterQueues[name]` (URL or false) or a redrive policy.
 - Memory and Redis with scripting support `limiter: { max, durationMs }` per job name and
-  `getJob(name, id)` for state, progress and bounded JSON results.
+  `getJob(name, id)` for state, progress and bounded JSON results. Records carry no owner: check the
+  caller before serving one.
 - `results` sets maxBytes, retainCompletedMs and retainFailedMs, plus maxRecords for memory. False
   disables records. RabbitMQ/SQS refuse the option. Unsupported reads throw
   `JobStateUnavailableError` from @setu-ts/common. RabbitMQ .ready queues need x-max-priority: 9.
