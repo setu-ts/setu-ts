@@ -538,7 +538,7 @@ describe('background jobs example', () => {
     await withApp(async (app) => {
       const storage = app.services.get<IStorage>(CAPABILITIES.STORAGE);
       // Out of range, empty, hex, exponent, padded, negative, fractional and
-      // too long for a number: only plain decimal digits from 0 to 9 are a
+      // too large for a number: only plain decimal digits from 0 to 9 are a
       // priority.
       const refused = ['10', '', '0x5', '5e0', ' 5', '-1', '2.5', '9'.repeat(400)];
       for (const [index, priority] of refused.entries()) {
