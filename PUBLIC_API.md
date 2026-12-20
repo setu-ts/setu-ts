@@ -15648,7 +15648,8 @@ still being served. `selfRegistration.drainDelayMs` (default `0`) then holds tha
 `{ httpPath: '/health', intervalSeconds: 10, deregisterAfterSeconds: 60 }`. `onBootstrap` runs
 before the socket binds, so the instance is advertised a moment before it can serve; that window is
 harmless only because Consul marks a newly registered service critical until its first check passes
-and every read here sends `passing=true`.
+and every read here sends `passing=true`. A custom provider's `registerSelf` must apply
+`registration.check` itself for the same guarantee; the plugin does not enforce it.
 
 The Consul default id is `<serviceName>@<address>:<port>`, stable across restarts. An explicit `id`
 wins. Within the service name and address, `%` becomes `%25` and `@` becomes `%40`; other characters

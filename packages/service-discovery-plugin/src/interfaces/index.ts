@@ -48,6 +48,9 @@ export interface DiscoveryProvider {
    *
    * Present on Consul, and on a custom provider that implements it; configuring
    * `selfRegistration` without it throws `SelfRegistrationNotSupportedError`.
+   * The plugin calls it before the socket is bound, so a custom implementation
+   * must apply `registration.check` itself: until that check passes, its
+   * backend must not hand the instance to callers.
    *
    * @param registration - What to advertise
    */
