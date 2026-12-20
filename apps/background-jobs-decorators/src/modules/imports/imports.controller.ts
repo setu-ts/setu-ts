@@ -1,6 +1,6 @@
 /**
  * Import routes: a streamed upload that enqueues the import job, and the job's
- * status.
+ * status for the caller who enqueued it.
  *
  * @module
  */
@@ -18,6 +18,7 @@ import { requireOwner } from '../../identity.ts';
 import { wholeNumber } from '../../query.ts';
 import { IMPORT_JOB } from './imports.job.ts';
 import type { ImportJobData } from './imports.job.ts';
+import { ownsJob, recordJobOwner } from './imports.owners.ts';
 import { IMPORT_KEY_HEADER, importKeyOf, importObjectKey, limitUpload } from './imports.upload.ts';
 
 /** Work time an upload gets when it names none. */
@@ -93,21 +94,30 @@ export class ImportsController {
       priority,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
     });
+    // IQueue assigns the id and has no remove, so the marker can only follow
+    // the add: should this write fail, the job still runs but no caller can
+    // read it, and the upload request fails. The memory storage here cannot fail.
+    await recordJobOwner(this.storage, owner, id);
     return ctx.response.status(202).json({ id, objectKey, bytes: upload.bytes() });
   }
 
   /**
-   * Reads one job's record from `getJob`.
+   * Reads one job's record from `getJob`, for the caller who enqueued it.
    *
    * @param id - The job id from the path
    * @param ctx - Request context
    * @returns 200 with the job record
-   * @throws A `404 Not Found` when the job is unknown
+   * @throws A `404 Not Found` when the job is unknown or another owner's
    */
   @Get('/jobs/:id')
   @Params(Param('id'), Ctx())
   async show(id: string, ctx: IRequestContext): Promise<HandlerResult> {
-    const record = await this.queue.getJob(IMPORT_JOB, id);
+    const owner = requireOwner(ctx);
+    // Another owner's job answers the same 404 as an unknown one: this route
+    // never confirms or serves a job its caller did not enqueue.
+    const record = (await ownsJob(this.storage, owner, id))
+      ? await this.queue.getJob(IMPORT_JOB, id)
+      : null;
     if (record === null) throw notFound(`Job ${id} was not found.`);
     return ctx.response.json(record);
   }

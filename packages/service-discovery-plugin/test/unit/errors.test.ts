@@ -26,6 +26,9 @@ describe('service discovery errors', () => {
     expect(error).toBeInstanceOf(Error);
     expect(error.name).toBe('SelfRegistrationNotSupportedError');
     expect(error.message).toContain("'static'");
-    expect(error.message).toContain('consul');
+    expect(error.message).toContain(
+      "Only 'consul', or a 'custom' provider that implements registerSelf",
+    );
+    expect(error.message).toContain('this provider has no registerSelf');
   });
 });

@@ -17,6 +17,7 @@ import {
   UPLOAD_LIMIT_BYTES,
   importObjectKey,
 } from './src/modules/imports/imports.upload.ts';
+import { wholeNumber } from './src/query.ts';
 
 /** The demo owner every request names in `x-user`. */
 const OWNER = 'ada';
@@ -90,9 +91,13 @@ async function upload(
   return response.json<UploadView>();
 }
 
-/** Reads one job record through its route. */
+/** Reads one job record through its route, as the owner who enqueued it. */
 async function job(app: IKernelApplication, id: string): Promise<JobView> {
-  const response = await app.inject({ method: 'GET', url: `/jobs/${id}` });
+  const response = await app.inject({
+    method: 'GET',
+    url: `/jobs/${id}`,
+    headers: { 'x-user': OWNER },
+  });
   assert.equal(response.statusCode, 200, response.body ?? undefined);
   return response.json<JobView>();
 }
@@ -531,22 +536,59 @@ describe('background jobs example', () => {
 
   it('refuses an invalid priority with 400 and stores nothing', async () => {
     await withApp(async (app) => {
-      const key = 'bad-priority';
-      const response = await app.inject({
-        method: 'POST',
-        url: '/imports?priority=10',
-        headers: {
-          'x-user': OWNER,
-          [IMPORT_KEY_HEADER]: key,
-          'content-type': 'application/octet-stream',
-        },
-        body: bytes('never stored'),
-      });
-
-      assert.equal(response.statusCode, 400, response.body ?? undefined);
-
       const storage = app.services.get<IStorage>(CAPABILITIES.STORAGE);
-      assert.equal(await storage.exists(importObjectKey(OWNER, key)), false);
+      // Out of range, empty, hex, exponent, padded, negative, fractional and
+      // too large for a number: only plain decimal digits from 0 to 9 are a
+      // priority.
+      const refused = ['10', '', '0x5', '5e0', ' 5', '-1', '2.5', '9'.repeat(400)];
+      for (const [index, priority] of refused.entries()) {
+        const key = `bad-priority-${index}`;
+        const response = await app.inject({
+          method: 'POST',
+          url: `/imports?priority=${encodeURIComponent(priority)}`,
+          headers: {
+            'x-user': OWNER,
+            [IMPORT_KEY_HEADER]: key,
+            'content-type': 'application/octet-stream',
+          },
+          body: bytes('never stored'),
+        });
+
+        assert.equal(response.statusCode, 400, `priority=${JSON.stringify(priority)}`);
+        assert.equal(await storage.exists(importObjectKey(OWNER, key)), false);
+      }
+
+      // Leading zeros are still plain decimal digits, however many there are,
+      // and they read as the number they spell.
+      await upload(app, bytes('zero-padded'), { priority: `${'0'.repeat(20)}9`, workMs: '0001' });
+      assert.equal(wholeNumber(`${'0'.repeat(20)}9`, 'priority', 0, 0, 9), 9);
+      assert.equal(wholeNumber('0001', 'workMs', 50, 0, 100), 1);
+    });
+  });
+
+  it('answers GET /jobs/:id only for the owner who enqueued the job', async () => {
+    await withApp(async (app) => {
+      const { id } = await upload(app, bytes('private'), { workMs: 1 });
+      const read = (url: string, headers: Record<string, string>) =>
+        app.inject({ method: 'GET', url, headers });
+
+      assert.equal((await job(app, id)).id, id);
+
+      // Another owner, an unknown id and a malformed id all get the same 404:
+      // the route never confirms a job its caller did not enqueue.
+      const unknown = '00000000-0000-4000-8000-000000000000';
+      for (const [url, owner] of [
+        [`/jobs/${id}`, 'grace'],
+        [`/jobs/${unknown}`, OWNER],
+        ['/jobs/not_a_job', OWNER],
+      ] as const) {
+        const response = await read(url, { 'x-user': owner });
+        assert.equal(response.statusCode, 404, `${url} as ${owner}`);
+        assert.doesNotMatch(response.body ?? '', /"state"/);
+      }
+
+      const anonymous = await read(`/jobs/${id}`, {});
+      assert.equal(anonymous.statusCode, 400, anonymous.body ?? undefined);
     });
   });
 

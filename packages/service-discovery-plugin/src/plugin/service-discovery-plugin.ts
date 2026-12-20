@@ -112,9 +112,10 @@ export function ServiceDiscoveryPlugin(options: ServiceDiscoveryPluginOptions): 
 
       if (registration !== undefined) {
         // Bootstrap runs BEFORE listen(), so the instance is advertised a
-        // moment before its socket is bound. That is safe only because the
-        // mandatory health check keeps the backend reporting it critical, and
-        // every read filters on passing instances.
+        // moment before its socket is bound. On Consul that is safe because the
+        // mandatory health check keeps it critical until the check passes, and
+        // every read filters on passing instances; a custom registerSelf must
+        // apply registration.check itself for the same guarantee.
         ctx.lifecycle.onBootstrap(async () => {
           await provider.registerSelf?.(registration);
         });
