@@ -855,9 +855,8 @@ here.
   `routeMiddlewareOf` for the `requirePolicy` scan; `pageRoutes` from the default loader and the dev
   entry; `setu add` wiring value-free and generated-seam full-stack arms itself) — complete (PR
   #599).
-- **Release `v0.13.0`** — cut 2026-11-17 (PR #600); 55 packages. From this release `plans/` and
-  `ROADMAP.md` stay off `main`; completed plans are archived under `plans/archive/` on `develop` and
-  removed by the release branch.
+- **Release `v0.13.0`** — cut 2026-11-17 (PR #600), with 55 packages. This was the first release to
+  remove `plans/` and `ROADMAP.md` from the tree merged into `main`.
 - **Milestone 142** (`packages/cli` — page actions in the module generator: `g module --page` writes
   a loader, an action and a CSRF form with no `/api` controller, `--page --api` adds the controller,
   and the service's trimming `parse` is the one input rule; widened 2026-11-20 to refusals in pages,
@@ -1051,7 +1050,9 @@ here.
   `IResilienceService.policy(options)` returns an `IResiliencePolicy` whose `execute(fn, signal?)`
   runs calls with per-request arguments through one shared breaker, bulkhead and retry policy, and
   `wrap` runs through the same chain; on a `fix/` branch) — complete (PR #631).
-- **Next milestone** — the `v0.14.0` release.
+- **Release `v0.14.0`** — cut 2026-12-20 (PR pending); 55 packages. From this release each cut
+  deletes `plans/archive/`, `plans/evidence/` and `plans/reviews/` for good.
+- **Next milestone** — not yet chosen.
 
 ## Verification (run before declaring any work done)
 
@@ -1338,21 +1339,23 @@ Passing gates is necessary but NOT sufficient — these misses all passed the ga
   run `git status --short` and `git diff --cached --name-only`; if a transient plan/prompt file is
   staged, `git rm --cached` (or delete) it. **A completed milestone's plan is ARCHIVED** — `git mv`
   it to `plans/archive/` in the same PR that flips the status, so the `plans/` root holds only
-  `TEMPLATE.md` and the plans being built. The archive lives on `develop` only: the release branch
-  removes all of `plans/`, archive included, before it merges into `main` (next bullet).
+  `TEMPLATE.md` and the plans being built. Each release clears `plans/archive/`, `plans/evidence/`
+  and `plans/reviews/`. Completed plans remain available in Git history after the release.
 - **No plan file and no `ROADMAP.md` ever reach `main`.** Both are working documents of `develop`.
   The release branch removes them as its last commit, a release PR into `main` must show
   `git ls-tree -r --name-only HEAD -- plans ROADMAP.md` printing nothing on its head, and the
-  back-merge restores them on `develop`. `docs/releasing.md` ("Keep plans and the roadmap off
-  `main`") has the commands. So no file outside `plans/` and `ROADMAP.md` may link into either — not
-  even to the `develop` copy on GitHub, which `check:docs` resolves locally. Name them in text.
+  back-merge restores only `ROADMAP.md`, `plans/TEMPLATE.md` and any in-flight plans at the `plans/`
+  root on `develop`. `docs/releasing.md` ("Keep plans and the roadmap off `main`") has the commands.
+  So no file outside `plans/` and `ROADMAP.md` may link into either — not even to the `develop` copy
+  on GitHub, which `check:docs` resolves locally. Name them in text.
 
 ## Key conventions
 
 - Plans: one committed plan per milestone (`plans/milestone-<N>-<desc>.md`), archived to
   `plans/archive/` on completion in the milestone's own PR; plans and `ROADMAP.md` live on `develop`
-  only, never on `main`. All other prompts/notes are scratchpad only and never committed (see the
-  plan-cleanup rule in "Before reporting a task done").
+  only, never on `main`, and each release clears `plans/archive/`, `plans/evidence/` and
+  `plans/reviews/` for good. All other prompts/notes are scratchpad only and never committed (see
+  the plan-cleanup rule in "Before reporting a task done").
 - `CHANGELOG.md` is one line per change; `docs/upgrading.md` is one short step per change a reader
   must act on. The reasoning, review findings and row ids go in the PR description.
   `docs/releasing.md` ("Writing the CHANGELOG and the upgrade guide") has the shape, and
