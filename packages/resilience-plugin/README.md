@@ -3,10 +3,10 @@
 Circuit breaker, retry, timeout, and bulkhead. Registers an `IResilienceService` under
 `CAPABILITIES.RESILIENCE` (`'resilience'`).
 
-Zero dependencies. `wrap()` composes the four patterns around any
+Zero dependencies. `wrap()` and `policy()` compose the four patterns around any
 `(signal: AbortSignal) => Promise<T>` in a fixed order — **bulkhead → circuitBreaker → retry →
-timeout → fn** — and builds them once per `wrap` into a state-preserving closure, so the breaker and
-bulkhead accumulate state across calls.
+timeout → fn** — and builds them once per `wrap` or `policy` into a state-preserving chain, so the
+breaker and bulkhead accumulate state across calls.
 
 ## Installation
 
@@ -23,6 +23,7 @@ import { CAPABILITIES, type IResilienceService } from '@setu-ts/common';
 app.register(
   ResiliencePlugin({
     defaultRetry: { limit: 3, delay: 100, backoff: 'exponential' },
+    defaultCircuitBreaker: { threshold: 5, timeout: 10_000, resetTimeout: 30_000 },
   }),
 );
 
@@ -34,24 +35,42 @@ const callApi = resilience.wrap(() => externalApi.call(), { retry: true, timeout
 await callApi();
 ```
 
-> **Hoist the wrapped call.** `wrap()` builds its breaker, bulkhead and retry state ONCE, into the
-> returned closure — so a `wrap()` written inside a handler runs fresh on every request and its
-> circuit breaker can never open (retry and timeout still work, which makes the mistake silent).
-> Wrap at module or plugin scope; call per request.
+A call whose arguments change per request hoists a `policy()` instead — the chain is built once, and
+every request runs its own arguments through it:
+
+```typescript
+declare const billing: {
+  quote(order: { items: number[] }, opts: { signal?: AbortSignal }): Promise<{ total: number }>;
+};
+
+// Hoist the policy once, at module or plugin scope:
+const billingPolicy = resilience.policy({ circuitBreaker: true, retry: true, timeout: 2000 });
+
+// Per request, that request's arguments travel in the closure:
+const items = [1, 2, 3];
+const quote = await billingPolicy.execute((signal) => billing.quote({ items }, { signal }));
+```
+
+> **Hoist the wrapped call — or the policy.** `wrap()` and `policy()` build their breaker, bulkhead
+> and retry state ONCE — so one written inside a handler runs fresh on every request and its circuit
+> breaker can never open (retry and timeout still work, which makes the mistake silent). Hoist at
+> module or plugin scope; call per request. For a call whose arguments change per request, hoist a
+> `policy()` and call `execute` per request with a closure carrying that request's arguments: one
+> policy shares one breaker, bulkhead and retry policy across every call and every result type.
 
 ## Options
 
-| Option                  | Type                   | Description                                                                                                                                                                        |
-| ----------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `defaultCircuitBreaker` | `CircuitBreakerPolicy` | Count or rate policy, consumed when a `wrap` sets `circuitBreaker: true`. Invalid defaults throw `RangeError` at plugin registration; invalid explicit policies throw at `wrap()`. |
-| `defaultRetry`          | `RetryPolicy`          | Used by `retry: true` and as defaults for partial retry policies.                                                                                                                  |
-| `defaultBulkhead`       | `BulkheadPolicy`       | Consumed when a `wrap` sets `bulkhead: true`.                                                                                                                                      |
+| Option                  | Type                   | Description                                                                                                                                                                                                  |
+| ----------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `defaultCircuitBreaker` | `CircuitBreakerPolicy` | Count or rate policy, consumed when a `wrap` or `policy` sets `circuitBreaker: true`. Invalid defaults throw `RangeError` at plugin registration; invalid explicit policies throw at `wrap()` or `policy()`. |
+| `defaultRetry`          | `RetryPolicy`          | Used by `retry: true` and as defaults for partial retry policies.                                                                                                                                            |
+| `defaultBulkhead`       | `BulkheadPolicy`       | Consumed when a `wrap` or `policy` sets `bulkhead: true`.                                                                                                                                                    |
 
 Setting a pattern to `true` with **no matching plugin default throws** — an unconfigured policy is a
 mistake, not a silent no-op. A retry `limit` must be a safe integer at least 1 and `delay` must be
 finite and non-negative. Invalid `defaultRetry` throws `RangeError` during plugin registration; an
-invalid policy selected by `wrap` throws `RangeError` when wrapping, before the function runs.
-`limit: 1` is valid and executes one attempt. Delays are milliseconds.
+invalid policy selected by `wrap` or `policy` throws `RangeError` when it is built, before any
+function runs. `limit: 1` is valid and executes one attempt. Delays are milliseconds.
 
 ## Errors
 
@@ -89,10 +108,11 @@ itself the retryable signal (RFC 9110). The rate limiter's `Retry-After` is the 
   positive safe integers, `failureRateThreshold` is finite from 1 to 100, `timeout` is finite and
   greater than 0 (count) or at least 10 (rate), at most 2147483647; `resetTimeout` is finite from 0
   to 2147483647. Fields of both arms, or neither arm, are refused.
-- `wrap`'s `timeout` is finite, above 0 and at most 2147483647 ms. `BulkheadPolicy.maxConcurrent` is
-  a safe integer of at least 1 and `maxQueue`, when set, a safe integer of at least 0 — `Infinity`
-  still means "no limit" for both. Every violation is a `RangeError`: at `wrap()` for the selected
-  policies, and at plugin registration for `defaultBulkhead`.
+- The `timeout` of `wrap` and `policy` is finite, above 0 and at most 2147483647 ms.
+  `BulkheadPolicy.maxConcurrent` is a safe integer of at least 1 and `maxQueue`, when set, a safe
+  integer of at least 0 — `Infinity` still means "no limit" for both. Every violation is a
+  `RangeError`: at `wrap()` or `policy()` for the selected policies, and at plugin registration for
+  `defaultBulkhead`.
 - **`timeout` cancels the attempt.** The wrapped function receives an `AbortSignal` that the timeout
   aborts when the deadline elapses, with the `TimeoutError` as its `reason`; the timer is cleared in
   a `finally`. Forward the signal to your I/O (`fetch(url, { signal })`) and the call is genuinely
@@ -115,11 +135,11 @@ its `retryable` says so, before any status field is read. Without a hint, the pr
 failures except 408, 425 and 429, retries a 5xx, and retries anything carrying no status at all; the
 `common` status hint gets the same 4xx rule. Set `retryOn: () => true` to restore retrying those
 failures. A throwing predicate ends the sequence with its own error. A caller abort ends retries.
-Invalid backoff, jitter, cap or predicate values raise `RangeError`. A retry object in `wrap` merges
-over `defaultRetry`. Without a default, supply `limit` and `delay`; omitted backoff then means
-fixed. Wire `DeadlineExceeded`, `Unknown`, `Internal` and `DataLoss` from a gRPC call count as
-retryable but can arrive after the server ran the call, so wrap only idempotent calls in `retry`, or
-pass `retryOn` to narrow it.
+Invalid backoff, jitter, cap or predicate values raise `RangeError`. A retry object in `wrap` or
+`policy` merges over `defaultRetry`. Without a default, supply `limit` and `delay`; omitted backoff
+then means fixed. Wire `DeadlineExceeded`, `Unknown`, `Internal` and `DataLoss` from a gRPC call
+count as retryable but can arrive after the server ran the call, so wrap only idempotent calls in
+`retry`, or pass `retryOn` to narrow it.
 
 ## Exports
 

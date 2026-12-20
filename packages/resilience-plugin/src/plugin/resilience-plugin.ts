@@ -19,10 +19,10 @@ import { VERSION } from '../version.ts';
  *
  * The plugin is pure and stateless at the plugin level: it holds no timers,
  * connections, or global state, so it registers no health indicator and no
- * `onClose` hook. Per-`wrap` breaker/bulkhead state lives in the returned
- * closures and is garbage-collected with them.
+ * `onClose` hook. Breaker/bulkhead state lives in each closure `wrap` returns
+ * and each policy `policy` returns, and is garbage-collected with it.
  *
- * @param options - Default policies for `true`-valued `wrap` fields
+ * @param options - Default policies for `true`-valued `wrap` and `policy` fields
  * @throws {RangeError} During registration for an invalid defaultBulkhead, defaultRetry or defaultCircuitBreaker
  * @returns A plugin registering an `IResilienceService` under `'resilience'`
  *

@@ -39,6 +39,7 @@ import type {
   CircuitState,
   HardenedCall,
   ICircuitBreaker,
+  IResiliencePolicy,
   IResilienceService,
   ResilientCall,
   RetryPolicy,
@@ -153,7 +154,11 @@ describe('@setu-ts/common barrel', () => {
         <T>(fn: ResilientCall<T>): HardenedCall<T> =>
         (signal?: AbortSignal) =>
           fn(signal ?? new AbortController().signal),
+      policy: (): IResiliencePolicy => ({
+        execute: <T>(fn: ResilientCall<T>): Promise<T> => fn(new AbortController().signal),
+      }),
     };
+    const _policy: IResiliencePolicy = _service.policy();
     const _state: CircuitState = 'half-open';
     const _breaker: ICircuitBreaker = {
       state: _state,
@@ -170,6 +175,7 @@ describe('@setu-ts/common barrel', () => {
     expect(_bulkhead.maxConcurrent).toBe(10);
     expect(_opts.timeout).toBe(2000);
     expect(_service).toBeDefined();
+    expect(_policy).toBeDefined();
     expect(_legacyAssignable).toBeDefined();
     expect(_breaker.state).toBe('half-open');
     expect(CAPABILITIES.RESILIENCE).toBe('resilience');
