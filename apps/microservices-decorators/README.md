@@ -10,8 +10,8 @@ What the decorators express:
   `@Get`, in place of `app.router.get('/hello', …)`.
 - `src/service-b/greeting.responder.ingress.ts`: B's brokered responder as
   `@Respond(GREETING_TOPIC)`. The method's return value is the reply. In place of calling
-  `broker.respond(…)` and holding the subscription, the decorator plugin registers it at start and
-  releases it when the application stops.
+  `broker.respond(…)` and holding the subscription, the decorator plugin registers it at start, and
+  MessagingPlugin releases it when it disconnects the broker at stop.
 
 The smoke is the original's with one difference: in the Redis case it does not call a responder
 function first, because the `@Respond` handler is already live once service B has started. Without

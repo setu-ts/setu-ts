@@ -37,7 +37,7 @@ const MAY_DIFFER: Readonly<Record<string, string>> = {
   'apps/billing/setu.config.ts':
     'telemetry configured with the exporter the environment chooses — OTLP to OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, the console exporter outside production, none in production without an endpoint — with ratio-1 trace-id-ratio sampling and region-only baggage in every exporter arm, so a caller carries its sampling decision and its allowed keys across the call',
   'apps/orders/setu.config.ts':
-    "as billing's telemetry, plus exemplars on the metrics plugin, so a counter observed under a sampled request keeps its trace for the OpenMetrics scrape",
+    "as billing's telemetry, plus exemplars on the metrics plugin, so a counter observed under a sampled request keeps its trace for the OpenMetrics scrape, and the caller interceptor passed to the billing client through transportPlugins",
   'libs/contracts/package.json':
     'the library owns the contract: @bufbuild/protobuf, check, and proto:gen through a pinned npx buf',
   'apps/billing/tsconfig.json':
@@ -93,13 +93,15 @@ const ADDED: Readonly<Record<string, string>> = {
     'Quote over Connect: a priced SKU, and unknown ones including inherited object names',
   'apps/orders/src/clients/billing.client.ts':
     "billing's typed client, through the GrpcPlugin the generated transport module registers",
+  'apps/orders/src/clients/caller.interceptor.ts':
+    'a Connect client interceptor that stamps every call to billing with x-setu-caller',
   'apps/orders/test/orders.test.ts': 'tests the orders service and routes against a fake billing',
   'apps/orders/test/e2e/orders.e2e.test.ts':
     'creates and reads an order against a fake billing server',
   'apps/orders/test/support/fake-billing.ts':
     'a fake billing server and client for the orders tests; its Quote records the request headers it received',
   'apps/orders/test/billing-call.test.ts':
-    'allowed W3C baggage crosses the call to billing, refused keys do not, and a sampled request carries its traceparent',
+    'allowed W3C baggage crosses the call to billing, refused keys do not, a sampled request carries its traceparent, and the caller interceptor stamps x-setu-caller',
   'apps/orders/test/spans.test.ts':
     "an unsampled parent leaves no counter exemplar while a sampled one carries its trace_id, proved through the member's real console-exporter provider",
   'apps/orders/test/telemetry-config.test.ts':

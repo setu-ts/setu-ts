@@ -57,7 +57,7 @@ describe('standalone examples against packed framework packages', () => {
       expect(checked.code, checked.output).toBe(0);
       const smoke = await npmRun(project, 'smoke');
       if (smoke.code === 77) {
-        expect(['realtime', 'microservices']).toContain(example);
+        expect(['realtime', 'microservices', 'microservices-decorators']).toContain(example);
         context.skip(smoke.output);
       }
       expect(smoke.code, smoke.output).toBe(0);

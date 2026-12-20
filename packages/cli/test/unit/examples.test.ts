@@ -310,6 +310,7 @@ describe('example scaffolding', () => {
       expect(h.fs.mkdirs).toEqual([]);
     }
     expect(exampleTemplate('microservices')).toBe('microservice');
+    expect(exampleTemplate('microservices-decorators')).toBe('microservice');
   });
   it('appends a nested fetch cause and its code, escaped (X93-3)', async () => {
     const nested = Object.assign(new Error('getaddrinfo ENOTFOUND raw.githubusercontent.com'), {
