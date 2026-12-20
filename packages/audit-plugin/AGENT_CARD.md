@@ -53,6 +53,6 @@ export const audit = AuditPlugin({
 
 ## Other options
 
-- `storage: 'log'` uses `options.logger` or the logger capability (`options.level`: info).
+- `storage: 'log'` uses `options.logger` or the logger capability; `options.level` defaults to info.
 - `storage: 'database'` takes an `IAuditDbClient`; `options.table` defaults to `audit_logs`.
 - `AuditQuery`/`StoredAuditEntry` describe storage-class queries.
