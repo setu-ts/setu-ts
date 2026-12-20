@@ -91,11 +91,11 @@ async function upload(
 }
 
 /** Reads one job record through its route, as the owner who enqueued it. */
-async function job(app: IKernelApplication, id: string, owner = OWNER): Promise<JobView> {
+async function job(app: IKernelApplication, id: string): Promise<JobView> {
   const response = await app.inject({
     method: 'GET',
     url: `/jobs/${id}`,
-    headers: { 'x-user': owner },
+    headers: { 'x-user': OWNER },
   });
   assert.equal(response.statusCode, 200, response.body ?? undefined);
   return response.json<JobView>();
@@ -565,8 +565,8 @@ describe('background jobs example', () => {
 
       assert.equal((await job(app, id)).id, id);
 
-      // Another owner, an unknown id and a malformed id all get the same 404,
-      // so a caller cannot tell which job ids exist.
+      // Another owner, an unknown id and a malformed id all get the same 404:
+      // the route never confirms a job its caller did not enqueue.
       const unknown = '00000000-0000-4000-8000-000000000000';
       for (const [url, owner] of [
         [`/jobs/${id}`, 'grace'],

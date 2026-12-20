@@ -1431,7 +1431,7 @@ validates its query controls (`workMs`, `priority`, `timeoutMs`) before the body
 enqueues the `import` job. `GET /jobs/:id` reads `getJob`, so the job is observable as `waiting`,
 `active` with progress, then `completed` with its result — or `failed` with `JobTimeoutError` past
 its `timeoutMs`. It answers only the owner who enqueued the job, through a marker the upload stores
-beside it; anyone else gets the same 404 as an unknown id.
+beside it; any other caller with a valid `x-user` gets the same 404 as an unknown id.
 
 A finished import publishes `imports.completed` and a reminder held back with `delayMs`. The digest
 plugin consumes completions with `subscribeBatch` (up to five per digest, or what arrived within a

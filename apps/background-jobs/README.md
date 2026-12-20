@@ -36,7 +36,8 @@ one the app mints an id.
 - **Job records.** `GET /jobs/:id` reads `IQueue.getJob`, so a job is observable as `waiting`,
   `active` with progress, then `completed` with its result - or `failed` with `JobTimeoutError`. A
   job record carries no owner, so the upload stores a marker under `jobs/<owner>/<id>` and the route
-  answers only the caller who enqueued the job; any other caller gets the same 404 as an unknown id.
+  answers only the caller who enqueued the job; any other caller with a valid `x-user` gets the same
+  404 as an unknown id, and a request without one gets 400.
 - **Completion events.** A finished import publishes `imports.completed` and a reminder with
   `delayMs` on the memory broker. The digest worker consumes completions with `subscribeBatch`
   (`maxSize: 5`, `maxWaitMs: 60_000`) and writes one digest per batch: up to five completions, or

@@ -84,8 +84,8 @@ export function registerImportsRoutes(router: IRouterApi, services?: IServiceReg
     const id = ctx.params['id'] ?? '';
     const storage = services.get(CAPABILITIES.STORAGE);
     const queue = services.get(CAPABILITIES.QUEUE);
-    // Another owner's job answers the same 404 as an unknown one, so a caller
-    // cannot learn which ids exist.
+    // Another owner's job answers the same 404 as an unknown one: this route
+    // never confirms or serves a job its caller did not enqueue.
     const record = (await ownsJob(storage, owner, id)) ? await queue.getJob(IMPORT_JOB, id) : null;
     if (record === null) throw notFound(`Job ${id} was not found.`);
     return ctx.response.json(record);
