@@ -29,10 +29,12 @@ export class DiscoveryUnavailableError extends Error {
 /**
  * `selfRegistration` was configured against a provider that cannot register.
  *
- * Only Consul has an agent API to register against. A static list has nothing
- * to register with, the Kubernetes control plane owns Endpoint membership, and
- * DNS records are zone data — honoring the option on any of them would be a
- * silent no-op, so it fails at `register()` instead.
+ * Self-registration needs a provider with `registerSelf`: Consul, through its
+ * agent API, or a custom provider that implements it. A static list has
+ * nothing to register with, the Kubernetes control plane owns Endpoint
+ * membership, and DNS records are zone data — honoring the option on any of
+ * them, or on a custom provider without `registerSelf`, would be a silent
+ * no-op, so it fails at `register()` instead.
  *
  * @since 0.2.0
  */
@@ -46,8 +48,9 @@ export class SelfRegistrationNotSupportedError extends Error {
   constructor(provider: string) {
     super(
       `selfRegistration is not supported by the '${provider}' discovery provider. ` +
-        "Only 'consul' can register this instance; the other providers have no " +
-        'registration API, so the option would be silently ignored.',
+        "Only 'consul', or a 'custom' provider that implements registerSelf, can " +
+        'register this instance; this provider has no registerSelf, so the option ' +
+        'would be silently ignored.',
     );
   }
 }

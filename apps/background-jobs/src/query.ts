@@ -6,6 +6,13 @@
 import { badRequest } from '@setu-ts/exceptions';
 
 /**
+ * Plain decimal digits only. `Number()` alone would read an empty value as 0,
+ * `0x5` as 5 and `1e3` as 1000, and would ignore surrounding whitespace.
+ * Leading zeros are allowed, and a value too large for a number is refused.
+ */
+const DIGITS = /^[0-9]+$/;
+
+/**
  * Reads a whole-number query parameter.
  *
  * @param value - The raw parameter, or `undefined` when absent
@@ -14,7 +21,7 @@ import { badRequest } from '@setu-ts/exceptions';
  * @param min - The smallest accepted value
  * @param max - The largest accepted value
  * @returns The parsed value
- * @throws {HttpError} 400 when the value is not a whole number in range
+ * @throws {HttpError} 400 when the value is not plain decimal digits, or is out of range
  */
 export function wholeNumber(
   value: string | undefined,
@@ -24,7 +31,7 @@ export function wholeNumber(
   max: number,
 ): number {
   if (value === undefined) return fallback;
-  const parsed = Number(value);
+  const parsed = DIGITS.test(value) ? Number(value) : Number.NaN;
   if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
     throw badRequest(`${name} must be a whole number from ${min} to ${max}.`);
   }
