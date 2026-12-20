@@ -17,6 +17,7 @@ import {
   UPLOAD_LIMIT_BYTES,
   importObjectKey,
 } from './src/modules/imports/imports.upload.ts';
+import { wholeNumber } from './src/query.ts';
 
 /** The demo owner every request names in `x-user`. */
 const OWNER = 'ada';
@@ -557,8 +558,11 @@ describe('background jobs example', () => {
         assert.equal(await storage.exists(importObjectKey(OWNER, key)), false);
       }
 
-      // Leading zeros are still plain decimal digits, however many there are.
+      // Leading zeros are still plain decimal digits, however many there are,
+      // and they read as the number they spell.
       await upload(app, bytes('zero-padded'), { priority: `${'0'.repeat(20)}9`, workMs: '0001' });
+      assert.equal(wholeNumber(`${'0'.repeat(20)}9`, 'priority', 0, 0, 9), 9);
+      assert.equal(wholeNumber('0001', 'workMs', 50, 0, 100), 1);
     });
   });
 
