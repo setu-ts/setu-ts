@@ -11,8 +11,8 @@ remove whom, how an invitation token becomes single-use) is application code in 
 
 ## How it is put together
 
-`setu.config.ts` composes the framework unchanged — the same plugins as `../teams` plus `DiPlugin()`
-and `DecoratorPlugin({ modules })`:
+`setu.config.ts` composes the framework unchanged — the same plugins as the `teams` example plus
+`DiPlugin()` and `DecoratorPlugin({ modules })`:
 
 - `MultiTenancyPlugin({ resolver: 'header' })` — the workspace IS the request tenant, named by
   `x-tenant-id`. `POST /workspaces` is the one excluded route: the bootstrap path names the new
@@ -53,7 +53,7 @@ and `DecoratorPlugin({ modules })`:
 
 ## The rules, and where they live
 
-The rules are the SAME as `../teams` (its README has the full table); here they live in
+The rules are the SAME as the `teams` example's (its README has the full table); here they live in
 `@Injectable` service classes:
 
 | Rule                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Where                                            |
