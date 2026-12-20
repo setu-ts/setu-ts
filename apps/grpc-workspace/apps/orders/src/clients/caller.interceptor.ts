@@ -1,6 +1,10 @@
 import type { Interceptor } from '@connectrpc/connect';
 
-/** The header billing reads to know which member is calling. */
+/**
+ * The header naming the calling member. Billing does not read it; it shows
+ * where a per-call header is set. Any client can send it, so it identifies
+ * nothing: never authorize on it.
+ */
 export const CALLER_HEADER = 'x-setu-caller';
 
 /**

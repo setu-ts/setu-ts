@@ -92,7 +92,8 @@ Orders stamps every call to billing with an `x-setu-caller` header through a Con
 interceptor, `src/clients/caller.interceptor.ts`. It is passed from orders' `setu.config.ts` as
 `transportPlugins({ grpc: { clients: { billing: { interceptors: [stampCaller] } } } })`, not in the
 CLI-owned `src/transport/index.ts`, so `setu sync` never drops it; the member test reads the header
-on the billing side.
+on a fake billing server. Billing itself does not read it. Any client can send that header, so it is
+a label for logs and traces, not authentication.
 
 Retrying the billing call is not shown yet. A hoisted `resilience.wrap()` takes no per-call
 arguments, and each quote carries its own items, so the example waits for that framework change

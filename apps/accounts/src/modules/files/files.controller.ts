@@ -26,7 +26,7 @@ export function registerFilesRoutes(router: IRouterApi, services?: IServiceRegis
   router.group('/files', (routes) => {
     // Signed in: anyone with a session can mint a link, but only for GET.
     routes.post('/:id/link', {
-      middleware: [params, requireAuth()],
+      middleware: [requireAuth(), params],
       handler: async (ctx) => {
         const id = params.value(ctx).id;
         const url = await ctx.services
@@ -40,7 +40,7 @@ export function registerFilesRoutes(router: IRouterApi, services?: IServiceRegis
     // missing signature, an expired one, or a GET link replayed on DELETE is
     // answered 403 before either handler runs.
     routes.get('/:id', {
-      middleware: [params, requireSignedUrl()],
+      middleware: [requireSignedUrl(), params],
       handler: (ctx) => {
         const id = params.value(ctx).id;
         return ctx.response.json({ id, content: `The contents of ${id}.` });
@@ -48,7 +48,7 @@ export function registerFilesRoutes(router: IRouterApi, services?: IServiceRegis
     });
 
     routes.delete('/:id', {
-      middleware: [params, requireSignedUrl()],
+      middleware: [requireSignedUrl(), params],
       handler: (ctx) => ctx.response.json({ deleted: params.value(ctx).id }),
     });
   });

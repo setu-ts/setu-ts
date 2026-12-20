@@ -17,9 +17,9 @@ What the decorators express:
   `@ValidateQuery(LinkQuery)`.
 - `src/modules/files/files.controller.ts` — the guarded file routes: `@UseGuards(requireAuth())` on
   the mint and `@UseGuards(requireSignedUrl())` on the download and the delete, each with
-  `@ValidateParams(FileParams)`. A decorated route runs its guards before validation, while the
-  original lists the id validator first, so a request that fails both (signed out, with a malformed
-  id) gets the guard's `401`/`403` here and the validator's `400` there.
+  `@ValidateParams(FileParams)`. A decorated route runs its guards before validation, as the
+  original's guard-first middleware order does, so a signed-out request with a malformed id gets the
+  guard's `401`/`403`, never the validator's `400`.
 - `src/modules/audit/audit.controller.ts` — `GET /audit/verify` behind `@UseGuards(requireAuth())`,
   serving the unchanged `src/audit/verify.ts` check.
 
