@@ -381,7 +381,9 @@ sealed credentials file; each user's notifications; the people who open an expor
 
 **Attackers.** A holder of a user's old password racing that user's reset; another local user on the
 host reading `.env`; a second concurrent setup run; one signed-in user writing titles another user
-exports; one inbox user presenting another's cursor; any client sending malformed JSON.
+exports; one inbox user presenting another's cursor; any client sending malformed JSON. For the
+twins also: another tenant; a forged webhook sender; a tenant pointing an endpoint at an internal
+address; a caller without the route's scope; a client sending its own caller header.
 
 | Threat                                                                               | Resolution (a claim the audit checks)                                                                                                                                                                                                  |
 | ------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
