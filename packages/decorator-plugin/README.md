@@ -557,6 +557,8 @@ headers are written, answering `500` on every request.
 
 `@HttpCode(204)` serves a bodiless response, which is what a `DELETE` handler wants.
 
+<!-- version:history -->
+
 `@setu-ts/openapi-plugin` derives an operation's success status from `@HttpCode`/`@Redirect` (on by
 default, `deriveResponseStatus`), so a `201` route is documented under `201` rather than the assumed
 `200`. `@ResponseHeader` is deliberately not derived: an OpenAPI response-header entry needs a
@@ -682,6 +684,8 @@ subclass listed in `ingress` inherits the base's handlers and its class-level `@
 refusals.
 
 ## What it exports
+
+<!-- version:history -->
 
 - **Routing** — `@Controller`, `@Version`,
   `@Get`/`@Post`/`@Put`/`@Patch`/`@Delete`/`@Head`/`@Options`

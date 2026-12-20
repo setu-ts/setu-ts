@@ -443,6 +443,8 @@ instance to start another lifecycle.
 
 ## Typed capability registry (`@setu-ts/common`)
 
+<!-- version:history -->
+
 Since 0.13.0, `CAPABILITIES` values are `StandardCapabilityToken<K>` strings carrying their
 capability key. `CapabilityKey` is the plain string union; `StandardCapability` is the branded value
 union. `CapabilityToken` and `createCapabilityToken(name)` remain ordinary strings.
@@ -475,6 +477,8 @@ deliberately accepts partial test doubles without token binding.
 
 Since 0.12.0, common exports the request-bound service helpers that kernel routes and React Router
 loaders share (M130).
+
+<!-- version:history -->
 
 - `ServiceToken<T>` (since 0.13.0: a required unique-symbol brand) — a capability token that carries
   its service type. At run time it is the token string.
@@ -518,6 +522,8 @@ router.get('/api/products', async (ctx) =>
 ```
 
 ## Route middleware chosen per request (`@setu-ts/common` + `@setu-ts/kernel`)
+
+<!-- version:history -->
 
 Since 0.13.0, `RouteDefinition` carries an optional `middlewareGroups?: RouteMiddlewareGroups`:
 
@@ -576,6 +582,8 @@ Since 0.12.0, `CAPABILITIES.AGENT_RUNS` (`'agent-runs'`) binds `IAgentRunService
 persists SDK calls, leases, approvals and replay; applications supply models. The required SDK peer
 is `ai@^7.0.159`, loaded once at registration by guarded dynamic import.
 
+<!-- version:history -->
+
 | Export                                                                                 | Package           | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | -------------------------------------------------------------------------------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `IAgentRunService`                                                                     | common            | `start(ctx, definition, { messages }): Promise<{ runId }>`; `startAs({ tenantId, principalId }, definition, { messages }): Promise<{ runId }>` (0.13.0); `respond(ctx, runId): Promise<HandlerResult>`; `decide(ctx, runId, approvalId, { approved, reason? }): Promise<void>`; `cancel(ctx, runId): Promise<void>`; `get(ctx, runId): Promise<AgentRunView>`; `sweep(): Promise<AgentRunSweepReport>`                                       |
@@ -599,6 +607,8 @@ is `ai@^7.0.159`, loaded once at registration by guarded dynamic import.
 | `AgentRunApprovalOptions`                                                              | agent-runs-plugin | `tools` true/predicate map, `timeoutMs` (86400000, max 2592000000), `canDecide?`                                                                                                                                                                                                                                                                                                                                                             |
 | `VERSION`                                                                              | agent-runs-plugin | Package version constant                                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `createDatabaseAgentRunStore`, `DatabaseAgentRunStore`, `DatabaseAgentRunStoreOptions` | database-plugin   | Factory returning `RegistryFactory<IAgentRunStore>`; class accepts database service and options. `entities: { run?, entry?, chunks?, approval? }`, `database?`; defaults `AgentRun`, `AgentRunEntry`, `AgentRunChunks`, `AgentRunApproval`                                                                                                                                                                                                   |
+
+<!-- version:history -->
 
 `startAs` is a required `IAgentRunService` member since 0.13.0. Custom implementations must add it.
 Identity is server-owned: tenant must be a string (empty means no tenant); principal must be a
@@ -669,6 +679,8 @@ a source with no records keeps no version. An adapter opts in with
 argument; the service refuses a versioned call to any other adapter with
 `VectorOperationUnsupportedError`, so an adapter written before versions can never ignore one.
 
+<!-- version:history -->
+
 | Export                                       | Kind       | Purpose                                                                                                                                                                                                                                                                                                                                                   |
 | -------------------------------------------- | ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `IVectorStore`                               | interface  | The registered service                                                                                                                                                                                                                                                                                                                                    |
@@ -732,6 +744,8 @@ Limits, enforced by the service before any adapter call: `topK` 1–50, 500 reco
 metadata or filter value, 100 values per `in`, `and` depth 4 and 32 clauses per filter.
 `replaceSource` writes the source's new records and then deletes its stale records in the same
 scope.
+
+<!-- version:history -->
 
 From `0.13.0`, `upsert` takes at most 500 records and `replaceSource` at most 5,000. One
 `replaceSource` call replaces the WHOLE source, so a source is never written across calls; an
@@ -868,7 +882,11 @@ The Node adapter reports
 distinct message per handle, then refuses the upgrade with the same `500` and no body as before.
 Deno, Workers and Bun ignore the option; omitted, the refusal is silent.
 
+<!-- version:history -->
+
 ### HTTP/2 (0.13.0)
+
+<!-- version:history -->
 
 `RuntimeOptions.http2?: true | Http2TlsOptions` and `HttpAdapterOptions.http2` (`@since 0.13.0`,
 M139b) serve HTTP/2 beside HTTP/1.1 on one port. `true`: on Node, a shared-port listener classifies
@@ -3962,6 +3980,8 @@ for a string or 32 raw bytes for a byte array (RFC 7518 §3.2). Missing or short
 `AuthPluginConfigurationError` during registration. RS256 keys skip secret lookup. Configure `jwt`
 explicitly to enable self-issued tokens; RBAC alone supplies no passive authentication strategy.
 
+<!-- version:history -->
+
 Since 0.13.0, an API-key validator failure throws exported `AuthenticationUnavailableError(cause)`,
 with stable name, preserved cause, hinted detail `Authentication is temporarily unavailable.`,
 status 503 and title `Service Unavailable`. Its message is that detail followed by the cause's class
@@ -4444,6 +4464,8 @@ Both are inert until configured, and neither changes an existing option.
 
 ### Exports
 
+<!-- version:history -->
+
 | Export                              | File                                          | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ----------------------------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `AuthPlugin`                        | `src/plugin/auth-plugin.ts`                   | Plugin factory                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
@@ -4607,6 +4629,8 @@ the global stage or skips exact/regular-expression paths. No paths are excluded 
 
 ### Login (Issue Token)
 
+<!-- version:history -->
+
 `IAuthService.verifyCredentials({ identifier, secret }, request?)` resolves to an
 `IPrincipal | null` (the optional `request`, 0.13.0, reaches `local.verify` so a multi-tenant lookup
 can scope by `request.tenant`); mint a JWT with the separate `IJwtService` resolved from `'jwt'` (or
@@ -4734,6 +4758,8 @@ Auth-plugin exports `createQuota`, `MemoryQuotaStore`, `RedisQuotaStore`, `Quota
 `QuotaReservation`, `QuotaUsage`, `IQuotaStore`, `IQuotaRedisClient`. They register no plugin or
 capability token.
 
+<!-- version:history -->
+
 ```typescript
 type QuotaReservation = { readonly key: string; readonly windowId: string; readonly amount: number };
 type QuotaOptions = {
@@ -4767,6 +4793,8 @@ interface IQuotaRedisClient {
   quit(): Promise<unknown>;
 }
 ```
+
+<!-- version:history -->
 
 `usage(key)` (since `0.13.0`) reads the current window without charging it, through the same key
 check and limit resolution as `reserve`: `used`, the resolved `limit` and `remaining`
@@ -4804,6 +4832,8 @@ a value-free 503 status hint (detail `Quota storage is temporarily unavailable.`
 the injected client must bound commands, using ioredis `new Redis(url, { commandTimeout: 15_000 })`
 or `fromNodeRedis(createClient({ url }))` (15 seconds by default). An unbounded client lets a
 stalled Redis hold every request. The application owns the injected client's `'error'` listener.
+
+<!-- version:history -->
 
 `new QuotaExceededError(policyName, retryAfterSeconds, message?)` carries the policy in `policyName`
 (`name` is `'QuotaExceededError'`), the whole seconds until reset (reserve clamps to at least one),
@@ -4889,6 +4919,8 @@ with `violated-policies`, and the `default` format is unchanged:
 (`/live`, `/ready`, `/health`, `/metrics`, `/openapi.json`, and `/docs`). A caller list replaces
 those defaults, so spread the constant to extend it; `[]` exempts nothing. Exempt paths do not
 increment a counter or receive `RateLimit`/`RateLimit-Policy` fields.
+
+<!-- version:history -->
 
 **Documented in OpenAPI on a route's own middleware (since 0.13.0):** the returned function carries
 `withRateLimitMetadata(..., { standardHeaders })`, so on a route's `middleware` array
@@ -5235,6 +5267,8 @@ the session plugin's form CSRF.
 
 #### Request Size (`requestSizeMiddleware`)
 
+<!-- version:history -->
+
 Checks `Content-Length` against `maxBodySize` (default 1 MiB). Over limit → 413 short-circuit
 without reading body. A `Content-Length` that is present but not plain decimal digits (empty,
 signed, fractional, exponent, a comma list) → 400 short-circuit (since 0.13.0; earlier it passed
@@ -5271,6 +5305,8 @@ and a boundary with only trusted entries to its right yields no client rather th
 address. In the default family a `proxyHops` header too short for the chain, or a chain of only
 trusted proxies, also resolves `undefined`, never the socket peer. Unknown or obfuscated hops cannot
 match a trusted proxy and are never returned as clients. The two header families are never merged.
+
+<!-- version:history -->
 
 The middleware publishes `{ protocol, host }` under `REQUEST_ORIGIN_STATE_KEY`. Forwarded values are
 believed only with `trustedProxies`, a socket peer present and trusted, and the selected client from
@@ -6156,6 +6192,8 @@ const app = createApplication({
 Its priority is `PLUGIN_PRIORITY.HIGH`, so the transport is connected before either consumer
 registers and subscribes.
 
+<!-- version:history -->
+
 Since 0.14.0 its close hook is registered before connecting. Cancelling application start closes
 pending transport waits and registers no service, health indicator or diagnostics source afterwards.
 An injected Redis pair's connect and first subscribe share `commandTimeoutMs` (default 15000 ms, 0
@@ -6250,6 +6288,8 @@ The memory, messaging, and Redis transports retain the most recent 100 subscribe
 | `encodeFrameData`, `decodeFrameData`, `CAPABILITIES`                                                                               | value (re-export) | From `@setu-ts/common`                                                                                                                            |
 
 ### Notes
+
+<!-- version:history -->
 
 - **Loop prevention is an origin stamp.** Every instance owns an `origin` (a `runtime.uuid()` by
   default); a subscriber drops frames carrying its own. An arriving frame is delivered through the
@@ -6974,6 +7014,8 @@ app.router.post('/thumbnail', async (ctx) => {
 
 ### Options
 
+<!-- version:history -->
+
 | Option             | Type                              | Default                  | Description                                                                                                                                               |
 | ------------------ | --------------------------------- | ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `maxWorkers`       | `number`                          | See budget rule below    | Total worker slots across all modules; `Infinity` disables.                                                                                               |
@@ -7113,6 +7155,8 @@ budget; their per-pool behavior remains unchanged, while independently valid con
 remain usable.
 
 ### Notes
+
+<!-- version:history -->
 
 - **Runtime support.** Threads come from `IRuntimeServices.workers`, implemented on Node
   (`node:worker_threads`), Deno, and Bun (web `Worker`). On **Cloudflare Workers** there are no
@@ -11351,6 +11395,8 @@ health probes retain boolean results and return false on deadline or rejection.
 - `ISmtpTransport`, `ISesClient`, `IMailHttp` — structural injection types.
 - `IMailer`, `MailMessage` — re-exported from `@setu-ts/common`.
 
+<!-- version:history -->
+
 `MailMessage.attachments?: readonly MailAttachment[]` (since `0.13.0`, `MailAttachment` in
 `@setu-ts/common`) takes `{ filename, content: Uint8Array | string, contentType?, contentId? }`;
 string content is UTF-8 text and a `contentId` makes the attachment inline. `MailService` validates
@@ -11831,6 +11877,8 @@ const repo = tenancy.getRepositoryFor<{ id: string }>(payload.tenantId, 'Order')
 await repo.create({ id: 'ord-1' });
 ```
 
+<!-- version:history -->
+
 **Both entry points take an optional unit of work** (since `0.13.0`):
 `getRepository(ctx, entity, unitOfWork?)` and `getRepositoryFor(tenantId, entity, unitOfWork?)`,
 where `ITenantUnitOfWork` (`@setu-ts/common`) is `{ getRepository(entity: string): unknown }`, which
@@ -11901,6 +11949,8 @@ handler that lets it escape answers `503` through `errorHandler`.
 | `tenantCache?`          | `false \| TenantRegistryCacheOptions`                                                             | no       | Cache around an instance or factory registry (since `0.12.0`): hits only, keyed by the requested id and only when the registry's canonical id equals it (under a case-insensitive registry every other spelling costs one lookup), `ttlMs` (default `30_000`; `0` disables) on the monotonic clock, `maxEntries` (`1_000`), `maxBytes` (`1_048_576`, key + tenant JSON in UTF-8). A suspended tenant stays admitted for up to `ttlMs`. Refused with a list or without `tenants` |
 
 ### Exports
+
+<!-- version:history -->
 
 | Symbol                                                                                                                                | Kind        | Description                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------------------------------------------------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -12775,6 +12825,8 @@ app.register(
 
 ### Document metadata, deprecation and per-route exclusion
 
+<!-- version:history -->
+
 Since 0.13.0, `OpenApiGeneratorOptions` (also accepted by `OpenApiPluginOptions` and
 `OpenApiServiceOptions`) includes:
 
@@ -12828,6 +12880,8 @@ remain registered, served, listed in `router.listRoutes()` and discoverable as m
 Neither flag enforces access control or adds `Deprecation`/`Sunset` headers.
 
 ### Derived error responses and declared headers
+
+<!-- version:history -->
 
 Since 0.13.0. `OpenApiGeneratorOptions` (and so `OpenApiPluginOptions` and `OpenApiServiceOptions`)
 adds:
@@ -13430,6 +13484,8 @@ dependency. `--logger pino` on Workers is refused by name before writing. A mini
 workspace root also refuses the flag because it registers no logger. Interactive `new` asks
 `Logger?` only for a host with logging; `--yes` takes the runtime default. `--dry-run` reports the
 selected logger and writes nothing.
+
+<!-- version:history -->
 
 | Export          | Kind      | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | --------------- | --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -14093,6 +14149,8 @@ HTTP member and a gRPC member still reach each other over HTTP through the disco
 | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `http` (default) | Nothing extra. Callers reach it at `discovery.resolveUrl(name)`.                                                                                                                                                                            | Three members, one calling both peers, asserting `200` and the body.                                                                                               |
 | `grpc`           | `GrpcPlugin()` with no `basePath`, co-serving Connect/gRPC at the root on the member's own port alongside HTTP. A full-stack member exempts its proto package, health and reflection paths from form CSRF, leaving its form routes guarded. | Three members, one calling both peers at `/grpc.health.v1.Health/Check`, asserting the decoded `SERVING`; after `workspace rpc billing http`, billing answers 404. |
+
+<!-- version:history -->
 
 Both live in a CLI-owned `src/transport/index.ts` per member, which exports `runtimeOptions()`
 (always: `{ http2: true }` for a member that serves gRPC, `{}` otherwise; since 0.13.0),
@@ -15776,6 +15834,8 @@ grace; the status stays `up`. Visible with `HealthPlugin({ details: true })`. `i
 Consul's `/v1/status/leader` probe, Kubernetes' `limit=1` EndpointSlice LIST, or DNS's last lookup
 outcome. Every provider's `isHealthy()` is read through the same 5 s cache.
 
+<!-- version:history -->
+
 Since 0.13.0 a failing probe logs its reason through the application logger: one `warn` naming the
 cause when the failure starts (a Deno `UnknownIssuer` TLS rejection, an HTTP status), `debug` for
 identical repeats, and one `info` on recovery, under the source `service-discovery-plugin: <kind>`.
@@ -17214,6 +17274,8 @@ about the framework's surface, not a sandbox: application code can still call `s
 `signIn.mfa.pendingTtlMs` (default 300 000 ms) is the single owner of how long a pending record
 survives — `TotpService` has no TTL option of its own.
 
+<!-- version:history -->
+
 **Authorization observation contracts (M98h).** `CAPABILITIES.AUTHORIZATION_DIAGNOSTICS`
 (`'authorization-diagnostics'`) is a SINGLE-provider token: the AuthPlugin always registers one
 `IAuthorizationDiagnosticsSource` (`read(instanceId, after, limit?): AuthorizationDiagnosticsBatch`
@@ -17291,6 +17353,8 @@ identities can collide. The default TTL is 86,400,000 ms, bounded to an integer 
 2,592,000,000 ms. `IdempotentWithinResult<R>` carries `value: R` and `replayed: boolean`; value is
 the JSON round trip on both paths, so dates become strings and JSON-omitted members are absent.
 
+<!-- version:history -->
+
 `IIdempotencyService.transactional: boolean` (required, since `0.13.0`) is `true` exactly when the
 provider was configured with a transactional store. It reports configuration from registration on,
 not readiness; `AgentRunsPlugin` reads it in `register` and refuses to start without it.
@@ -17317,6 +17381,8 @@ its handshake and the first refusal wins.
 ---
 
 ### Route idempotency metadata and scope state
+
+<!-- version:history -->
 
 `IDEMPOTENCY_METADATA` is `Symbol.for('setu.idempotency.metadata')`. `RouteIdempotencyMetadata`
 contains `readonly idempotent: true`, optional `keyHeader: string` (the request header the key is
@@ -17582,6 +17648,8 @@ Per-runtime upgrade seams:
 | `rejectRawUpgrade`                     | function | Writes an HTTP status line (reason phrase from a status table, empty when unknown) to a raw socket and destroys it |
 
 ### Types
+
+<!-- version:history -->
 
 | Export                              | Kind | Purpose                                                                                                                                                                                         |
 | ----------------------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -18090,6 +18158,8 @@ export list (AI_GUIDELINES §10.5). All exports carry full JSDoc.
 
 ### Types
 
+<!-- version:history -->
+
 | Export                                                        | Kind | Purpose                                                                                                                                                                                                                                                                                              |
 | ------------------------------------------------------------- | ---- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `DecoratorPluginOptions`                                      | type | Options for `DecoratorPlugin()` (`autoDiscover?`, `controllersPath?`, `controllers?`, `services?`, `ingress?`, `modules?`, `enforceSchemas?`, `enforceRoles?`, `policies?`)                                                                                                                          |
@@ -18124,6 +18194,8 @@ export list (AI_GUIDELINES §10.5). All exports carry full JSDoc.
 | `CacheEvictMethodDecorator`                                   | type | The decorator type `@CacheEvict` returns: like `InterceptingMethodDecorator`; any resolved type is accepted — an eviction's result is never stored (since 0.14.0)                                                                                                                                    |
 
 Contract notes:
+
+<!-- version:history -->
 
 - **The metadata decorators are inert without the plugin**: they write to the `metadataStore`
   singleton at class-definition time regardless of whether the plugin is registered. Only
@@ -18384,6 +18456,8 @@ builder, request injector, mock request context, service registry double, fixtur
 streaming-response reader, and recording fakes for mail, queues, and notifications.
 
 ### Exports
+
+<!-- version:history -->
 
 | Export                | File                               | Description                                                                                                                        |
 | --------------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
@@ -18682,7 +18756,7 @@ not register a plugin or resolve capability tokens — it is an external-consume
 ### Installation
 
 ```bash
-npm install @setu-ts/sdk@^0.13.0
+npm install @setu-ts/sdk@^0.14.0
 ```
 
 ### createClient()
@@ -19133,6 +19207,8 @@ schema that is both reused (so it becomes that component) and enclosed in an inl
 subset accepted by the generator. They are intentionally different from the openapi-plugin types
 (which have different shapes) and take the `SdkOpenApi*` prefix to avoid a barrel collision.
 
+<!-- version:history -->
+
 `SdkOpenApiOperation.deprecated?: boolean` (since 0.13.0) emits `/** @deprecated */` above the
 generated interface member and a method JSDoc containing the escaped operation id and the sentence
 "Deprecated operation." (not the tag, so the generated module never uses its own deprecated symbol),
@@ -19174,6 +19250,7 @@ gRPC/Connect co-serving on the same port as ordinary Hono routes. Registered und
 ```typescript
 import { GrpcPlugin } from '@setu-ts/grpc-plugin';
 
+// version:history
 GrpcPlugin({
   basePath: '/', // default — the root
   reflection: true, // default — grpc.reflection.v1.ServerReflection
@@ -19214,6 +19291,8 @@ grpc.addService(AnotherDefinition, anotherImpl);
 
 ### Options
 
+<!-- version:history -->
+
 | Option          | Type                                     | Default | Description                                                                                                                                                                                                                                                                  |
 | --------------- | ---------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `basePath`      | `string`                                 | `/`     | URL prefix that marks a request as RPC. Defaults to the root so clients reach procedures without a path prefix; detection stays segment-aware, so prefix-adjacent routes (`/grpcfoo`) are untouched. Requests outside this prefix fall through to Hono.                      |
@@ -19230,6 +19309,8 @@ grpc.addService(AnotherDefinition, anotherImpl);
 > (`grpc-status: 12`). Connect and gRPC-Web are fully supported.
 
 ### Exports
+
+<!-- version:history -->
 
 | Export                        | Kind     | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ----------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -19321,6 +19402,8 @@ values, plus 32 per field. Bun sends UTF-8, so values above U+007F are undercoun
 metadata values are ASCII by spec.
 
 ### Notes
+
+<!-- version:history -->
 
 - **Co-serves with Hono.** gRPC requests are detected by path prefix only (`basePath`, which
   defaults to `/` — the root, so clients reach procedures at the bare method path). Content-type

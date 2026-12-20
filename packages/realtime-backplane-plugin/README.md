@@ -176,6 +176,8 @@ also arrive late: a publish already written to a server that then pauses is exec
 resumes, so the frame arrives up to the length of the pause late (measured up to 20 s), on `'redis'`
 and on `'messaging'` over RabbitMQ alike, while the sender logged the publish as failed.
 
+<!-- version:history -->
+
 **`maxFrameAgeMs` (opt-in).** Since 0.14.0 every frame the `'redis'` and `'messaging'` transports
 send through the plugin carries the sender's wall-clock time (`sentAtMs`, removed before a handler
 sees the frame; a 0.13.0 receiver ignores it). `createBackplane`, `MessagingBackplane` or
@@ -190,6 +192,8 @@ the write) logs one `warn` per failing state saying the frame may still arrive l
 closes before its publish confirm logs no such warning.
 
 On `'redis'`, a frame published while a connection is down is lost:
+
+<!-- version:history -->
 
 - **A dropped connection: the publish is refused at once.** Since 0.13.0 the publisher connection
   this plugin builds has no offline queue (`enableOfflineQueue: false`), so a publish while it is

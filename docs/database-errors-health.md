@@ -212,6 +212,8 @@ deadline by default (`requestTimeoutMs`, below); on node-postgres a query that h
 rejects with the driver's `Query read timeout`, and the timed-out client is released with the error
 and removed from the pool, so the bound does not leak a connection.
 
+<!-- version:history -->
+
 A call that hits the bound is answered `504 Gateway Timeout` with `DatabaseTimeoutError`; the
 statement may have run, so a write's outcome is unknown and a retry of a write must be idempotent. A
 connection lost under a statement is answered the same way for the same reason, but its message says
@@ -279,6 +281,8 @@ carries `reachable` whenever the adapter can probe:
 | omitted                                                            | `up`       | 200      |
 
 The rows are the whole decision. **Since M101a** a saturated pool is not an outage.
+
+<!-- version:history -->
 
 When the Drizzle adapter's capacity snapshot (`poolStats`, or pg-pool's counters by default) reports
 every connection busy with callers waiting (`idle === 0` and `waiting > 0`), the probe queues no

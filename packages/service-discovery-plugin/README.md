@@ -247,6 +247,8 @@ inside the process — point the runtime at the mounted CA bundle:
 
 The `http` option is the alternative: supply your own `IDiscoveryHttp` over a TLS-configured client.
 
+<!-- version:history -->
+
 Without the CA the pod never becomes ready, and since 0.13.0 the readiness probe says why: the first
 failure logs one `warn` under `service-discovery-plugin: kubernetes` naming the cause (Deno's
 `UnknownIssuer`, or the API server's HTTP status), repeats log at `debug`, and the recovery logs one

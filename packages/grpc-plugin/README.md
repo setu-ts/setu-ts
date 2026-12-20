@@ -342,6 +342,8 @@ are left to Connect's automatic `unimplemented` responder.
   client's base URL at `basePath`. Paths outside it — including prefix-adjacent ones like `/grpcfoo`
   — fall through to Hono untouched.
 
+<!-- version:history -->
+
 - **What each runtime serves** (since `0.13.0`):
 
   | Runtime and listener                                             | Connect, gRPC-Web | Server streams as sent | Client and bidi streaming                                    | Native gRPC, reflection via `grpcurl`      |
