@@ -5,6 +5,8 @@ Provides `CAPABILITIES.METADATA_STORE`.
 
 ## Inject config
 
+Needs ConfigPlugin.
+
 ```ts
 import { CAPABILITIES, type IConfig } from "@setu-ts/common";
 import { Controller, DecoratorPlugin, Get, Inject, Param, Params } from "@setu-ts/decorator-plugin";
@@ -32,11 +34,10 @@ app.register(DecoratorPlugin({ controllers: [OrdersController] }));
   calls reject with `DecoratedMethodUnboundError`.
 - `@Params(...)` supplies one source per method argument; constructor injection uses class-level
   `@Inject(...)`; singletons take scoped services via `@Params(Service(token))`.
-- Plain returns serialize as JSON; `Ctx()` supplies the response writer, overriding shaping.
+- Plain returns serialize as JSON; `Ctx()` gives the response writer, overriding shaping.
 - `enforceSchemas` and `enforceRoles` default true: missing validation warns; no authz plugin yields
   501 on protected routes.
-- Register `McpPlugin({})` from @setu-ts/mcp-plugin for `@McpTool` discovery. Declare security or
-  `@Public()`.
+- `McpPlugin({})` from @setu-ts/mcp-plugin discovers `@McpTool`; declare security or `@Public()`.
 - `Gateway` guards vet handshakes. Class-level `UseGuards`/`UseMiddleware` need the class in
   `controllers` with HTTP routes; not gateway/gRPC.
 
@@ -44,7 +45,7 @@ app.register(DecoratorPlugin({ controllers: [OrdersController] }));
 
 - `Body`, `Query`, `Header`, `Cookie`, `CurrentUser`, `Ctx`: `Params` argument sources.
 - Lists: `controllers` (HTTP), `services` (injectable), `modules` (`Module` definitions), `ingress`
-  (non-HTTP); a class with both kinds goes in both. `autoDiscover` scans `controllersPath`.
+  (non-HTTP); a class with both goes in both. `autoDiscover` scans `controllersPath`.
 - `@Processor(job)` handles jobs; `@OnJobEvent` observes progress, completion or failure.
 - `@Subscribe(topic)` consumes (`queue` or fan-out); `@Respond(topic)` replies, no ingress
   behaviors; `@SubscribeBatch(topic, { maxSize, maxWaitMs })` takes batches; `@Subscription()`

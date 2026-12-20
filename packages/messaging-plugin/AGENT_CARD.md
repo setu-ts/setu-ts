@@ -22,6 +22,8 @@ export function registerOrderRoutes(router: IRouterApi): void {
 
 ## Subscribe
 
+Needs LoggerPlugin.
+
 ```ts
 import { MessagingPlugin } from '@setu-ts/messaging-plugin';
 import { CAPABILITIES } from '@setu-ts/common';
@@ -51,14 +53,14 @@ export const messaging = MessagingPlugin({
   brokers and outbox reject positive delays with `ScheduledDeliveryUnsupportedError` from
   @setu-ts/common. Publishing `x-opt-*` headers rejects with RangeError.
 - With `errorHandler`, RPC timeout is 504 and remote failure is 502 without remote text.
-- After commit, `outbox.dispatch()` avoids waiting for the relay.
+- After commit, `outbox.dispatch()` skips the relay wait.
 
 ## Other options
 
 - `broker`: memory, redis-streams, rabbitmq, nats, kafka, pubsub, service-bus or custom.
 - Check `broker.subscribeBatch` before use. Set maxSize and maxWaitMs. The handler settles the batch
   as a unit.
-- Use `defineIntegrationEvent` with a .v<version> topic, `publishIntegrationEvent` to publish,
+- Use `defineIntegrationEvent` with a `.v<version>` topic, `publishIntegrationEvent` to publish,
   `onIntegrationEvent` to consume, and `causedBy` to link events. Invalid envelopes can throw
   `IntegrationEventRejectedError`.
 - RPC: `request`/`respond`; consumer `behaviors`; durable `outbox`/`inbox`.

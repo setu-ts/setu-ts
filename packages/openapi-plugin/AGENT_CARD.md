@@ -33,7 +33,7 @@ export function registerStatusRoutes(router: IRouterApi): void {
 ## Behaviour the types do not show
 
 - `documents[name]` requires prefixes (segment-boundary strings or regex). Endpoint defaults to
-  /openapi/<name>.json. Set apiVersion to select a version over its neutral sibling. Read via
+  `/openapi/<name>.json`. Set apiVersion to select a version over its neutral sibling. Read via
   `IOpenApiService.getDocument(name)`.
 - Duplicate `tags` names or a `license` with both `identifier` and `url` refuse startup.
   `schema.excludeFromDocument` hides an operation; the route is still served.

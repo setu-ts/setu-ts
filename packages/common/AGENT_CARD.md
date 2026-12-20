@@ -23,6 +23,8 @@ export function registerGreetingRoutes(router: IRouterApi): void {
 }
 ```
 
+Needs ConfigPlugin.
+
 ## Add middleware around a route
 
 List it in the route's `middleware` array:

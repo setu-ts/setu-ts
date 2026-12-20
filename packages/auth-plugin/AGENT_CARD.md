@@ -42,15 +42,14 @@ if (principal === null) {
 ## Behaviour
 
 - For signed route links, `ISignedValues.signRoute` binds the method. Sign GET for HEAD callers.
-- Add guards to enforce authentication (401) or authorization (403, or 501 without RBAC).
+- Guards enforce authentication (401) or authorization (403, or 501 without RBAC).
 - API-key `validate`: null = bad; throw → 503.
 - JWT_SECRET: option → secrets → config → env. HS256 needs ≥32 bytes; RS256 skips lookup.
-- Use `requireAuth({ strategies: ['api-key'] })` to accept only API keys. Use the configured
-  strategy names to select others.
+- `requireAuth({ strategies: ['api-key'] })` selects strategies by configured name.
 - Sign-in/MFA clear CSRF. `signIn.sessionStamp` (else `accounts.sessionStamp`) revokes sessions.
   JWTs need non-empty `sub`; scoped tokens fail RBAC guards; `tenantClaim` binds tenants.
-- `requireAuth({ credentials: 'header' })` limits credential kind. `signInPage` redirects with
-  `returnTo` for HTML/XHTML. APIs keep 401.
+- `requireAuth({ credentials: 'header' })` limits credential kind. `signInPage` redirects GET/HEAD
+  navigations (Sec-Fetch-Mode navigate, else an HTML Accept) with `returnTo`; else 401.
 - `requireScopes` is ALL-of; `definePolicy`/`requirePolicy` for policies; `scopedRbac` scopes.
 - `issuers` trusts external JWTs. `resourceServer` sets resourceHosts; top-level
   confineScopedTokens. `signIn` needs SessionPlugin and supplies `CAPABILITIES.AUTH_EVENTS`.

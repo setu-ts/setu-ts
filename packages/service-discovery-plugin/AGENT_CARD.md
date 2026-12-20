@@ -47,7 +47,9 @@ export function registerBillingRoutes(router: IRouterApi): void {
   at expiry; empty results reach watchers unprompted. Nonempty answers/close end it.
 - `watch(name, listener)` resolves an unsubscribe function. Joiners get the cached list first.
 - DNS absent names resolve an empty list. Other errors reject.
-- Consul supports `selfRegistration` with serviceName, address and port. Other providers refuse.
+- Consul, or a custom provider implementing `registerSelf`, supports `selfRegistration` with
+  serviceName, address and port. static, kubernetes and dns refuse with
+  `SelfRegistrationNotSupportedError`.
 - Use `report(instance, outcome)` with success or failure to feed outlier ejection. Tune
   failureThreshold, windowMs, durationMs and maxEjectionPercent in `ejection`.
 
