@@ -442,6 +442,12 @@ describe('accounts example', () => {
     const unsigned = await call('/files/guide');
     assert.equal(unsigned.statusCode, 403);
 
+    // The guards run before the id validator: a malformed id signed out or
+    // unsigned gets the guard's answer, never a validation 400.
+    assert.equal((await call('/files/BAD_ID!/link', { method: 'POST' })).statusCode, 401);
+    assert.equal((await call('/files/BAD_ID!')).statusCode, 403);
+    assert.equal((await call('/files/BAD_ID!', { method: 'DELETE' })).statusCode, 403);
+
     // The link was signed for GET: the DELETE route refuses it.
     const wrongMethod = await call(url, { method: 'DELETE' });
     assert.equal(wrongMethod.statusCode, 403);

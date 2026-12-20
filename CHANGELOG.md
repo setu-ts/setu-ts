@@ -355,8 +355,8 @@ All notable changes to this project are documented here. The format follows
   it refuses internal addresses at connect time and redirects, and bounds time, request size and
   response size. New `common` exports: `GuardedFetch`, `GuardedFetchOptions`,
   `OutboundRequestRefusedError`, `OutboundRefusalReason`.
-- **cli** (#N) — `setu new --example` offers `accounts` and `background-jobs`, the two example apps
-  that need no backing service, for the account flows and the queue-backed import pipeline, and
+- **cli** (#N) — `setu new --example` offers `accounts` and `background-jobs`, two new example apps
+  that run in memory, for the account flows and the queue-backed import pipeline, and
   `rest-api-decorators`, `cqrs-decorators`, `accounts-decorators`, `background-jobs-decorators`,
   `mcp-tools-decorators`, `webhooks-decorators` and `microservices-decorators`, the class-based
   twins.

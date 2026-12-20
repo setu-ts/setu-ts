@@ -181,7 +181,7 @@ reads its port from `PORT`, as that template does.
 | ---- | ------------------------------------------------ | -------------------------------------------------------------------------------------- | ---------------------------------------- |
 | 1    | [minimal](../apps/minimal)                       | Compose a kernel, runtime and one route                                                | —                                        |
 | 2    | [rest-api](../apps/rest-api)                     | Build an authenticated, validated API described by OpenAPI                             | —                                        |
-| 3    | [accounts](../apps/accounts)                     | Build password sign-in, reset and verification mail, signed links and an audited trail | —                                        |
+| 3    | [accounts](../apps/accounts)                     | Build password sign-in, reset and verification mail, signed links and an audited trail | — (run `npm run setup` once)             |
 | 4    | [database](../apps/database)                     | Use repositories and verify transaction rollback                                       | —                                        |
 | 5    | [di-decorators](../apps/di-decorators)           | Inject decorated services and compare request lifetimes                                | —                                        |
 | 6    | [cqrs](../apps/cqrs)                             | Write through a command bus and read through a query bus                               | —                                        |

@@ -82,6 +82,7 @@ the messages from the provider in process; when embedding the app, pass `mailSin
 | `GET /reset-password`            | The form the reset link opens                                                                                  |
 | `POST /accounts/reset-password`  | JSON or the form post: `reset` once; a replay, a short password or an altered token answers `invalid` or `400` |
 | `GET /verify-email`              | The page a verification link opens: `verified` once, `already-verified` after                                  |
+| `POST /accounts/verify-email`    | The same check as JSON: `200` with `verified` or `already-verified`, `400` with the refusal otherwise          |
 | `GET /accounts/me`               | `requireAuth()`: the signed-in profile                                                                         |
 | `POST /token`                    | Exchanges email and password for an access + refresh pair                                                      |
 | `POST /token/refresh`            | Rotates the pair; a password reset changes the session stamp and revokes the whole family with `401`           |
