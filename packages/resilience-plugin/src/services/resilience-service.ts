@@ -155,7 +155,7 @@ export class ResilienceService implements IResilienceService {
    * `execute` of the same policy share their state.
    *
    * @param options - Which patterns to apply and their policies
-   * @param entry - The entry point named in every refusal
+   * @param entry - The entry point named in the timeout, retry and missing-default refusals
    * @returns The resolved chain: it checks the caller's signal before any
    * layer and substitutes its never-aborted stand-in for a missing signal
    * @throws {RangeError} When the selected timeout, retry, circuit-breaker,

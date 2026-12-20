@@ -10738,7 +10738,7 @@ state across instances.
 
 - **`ResiliencePlugin`** — Plugin factory registering the resilience service
 - **`ResiliencePluginOptions`** — Plugin configuration: `defaultCircuitBreaker?`, `defaultRetry?`,
-  `defaultBulkhead?`, each consumed when a `wrap` sets the matching field to `true`
+  `defaultBulkhead?`, each consumed when a `wrap` or `policy` sets the matching field to `true`
 - **`TimeoutError`** — Thrown when a call exceeds its per-attempt timeout deadline; answered
   **`504 Gateway Timeout`** — the framework acted as an intermediary to a protected call that did
   not answer in time
@@ -10767,16 +10767,17 @@ asymmetry: a fixed window genuinely knows when it resets.
   toward `minimumCalls`, then trips on a failure at or above the percentage. Its ten buckets of
   `timeout / 10` ms expire at bucket granularity. Invalid policies throw the shared
   `breakerPolicyRangeError` refusal during plugin registration for `defaultCircuitBreaker` and at
-  `wrap()` for the selected explicit or default policy; fields of both arms are refused.
+  `wrap()` or `policy()` for the selected explicit or default policy; fields of both arms are
+  refused.
 - **`RetryPolicy`** — `limit`, `delay`, `backoff`, `jitter?`, `maxDelay?`, `retryOn?` (re-exported).
   `limit` is a safe integer at least 1 (total attempts); `delay` is finite and non-negative in
   milliseconds. `ResiliencePlugin` registration throws `RangeError` for an invalid `defaultRetry`.
-  `IResilienceService.wrap` throws `RangeError` when the selected per-call/default retry policy is
-  invalid, before calling fn.
+  `IResilienceService.wrap` and `policy` throw `RangeError` when the selected per-call/default retry
+  policy is invalid, before calling fn.
 - **`BulkheadPolicy`** — `maxConcurrent`, `maxQueue?` (re-exported). `maxConcurrent` is a safe
   integer of at least 1 and `maxQueue`, when set, a safe integer of at least 0; `Infinity` means "no
-  limit" for both. Anything else throws `RangeError` at `wrap()` for the selected policy, and at
-  `ResiliencePlugin` registration for `defaultBulkhead`.
+  limit" for both. Anything else throws `RangeError` at `wrap()` or `policy()` for the selected
+  policy, and at `ResiliencePlugin` registration for `defaultBulkhead`.
 - **`BackoffStrategy`** — `'fixed' | 'exponential'` (re-exported)
 
 ### Registration
@@ -10858,12 +10859,14 @@ When multiple patterns are enabled they compose in one fixed order, outermost to
 **bulkhead → circuit breaker → retry → timeout → fn**. A queue-full bulkhead never touches the
 breaker, retry, or `fn`; an open breaker fails fast before any retry attempt; each retry attempt
 gets its own timeout. A field set to `true` with no matching `default*` policy configured throws at
-`wrap` time.
+`wrap` or `policy` time.
 
-> **Hoist the wrapped call.** The state-preserving closure is built once per `wrap` — a `wrap()`
-> written inside a handler constructs a fresh breaker on every request, so the breaker never opens
-> while retry and timeout keep working (the broken shape looks identical to the working one). Wrap
-> at module or plugin scope and call the returned closure per request.
+> **Hoist the wrapped call, or the policy.** The pattern chain is built once per `wrap` or `policy`
+> — a `wrap()` or `policy()` written inside a handler constructs a fresh breaker on every request,
+> so the breaker never opens while retry and timeout keep working (the broken shape looks identical
+> to the working one). Hoist at module or plugin scope and call per request. For a call whose
+> arguments change per request, hoist a `policy()` and call `execute` per request with a closure
+> carrying that request's arguments.
 
 ### Cancellation
 

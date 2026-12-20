@@ -662,7 +662,7 @@ function outcomesFor(
   );
 }
 
-/** A NON-default plugin configuration: the parity cases must honour it. */
+/** A NON-default plugin configuration: the behaviour rows must honour it. */
 const PARITY_PLUGIN_OPTIONS: ResiliencePluginOptions = {
   defaultRetry: { limit: 5, delay: 40, backoff: 'exponential', jitter: 'none' },
 };
@@ -864,10 +864,11 @@ async function runParityCase(usePolicy: boolean, testCase: ParityCase): Promise<
 }
 
 describe('ResilienceService wrap/policy parity', () => {
-  // §3.2: both entry points funnel through ONE chain, so under one table of
-  // option sets and one NON-default plugin configuration they must produce
-  // identical outcomes, identical protected-call counts and identical armed
-  // timer delays (the resolved retry/timeout policy, jitter 'none' included).
+  // §3.2: both entry points funnel through ONE chain, so for each row they
+  // must produce identical outcomes, identical protected-call counts and
+  // identical armed timer delays (the resolved retry/timeout policy, jitter
+  // 'none' included). The behaviour rows share one NON-default plugin
+  // configuration; the refusal rows set the options their refusal needs.
   for (const testCase of PARITY_CASES) {
     it(`runs "${testCase.name}" identically through wrap() and policy().execute()`, async () => {
       const viaWrap = await runParityCase(false, testCase);

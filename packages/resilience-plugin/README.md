@@ -5,8 +5,8 @@ Circuit breaker, retry, timeout, and bulkhead. Registers an `IResilienceService`
 
 Zero dependencies. `wrap()` composes the four patterns around any
 `(signal: AbortSignal) => Promise<T>` in a fixed order — **bulkhead → circuitBreaker → retry →
-timeout → fn** — and builds them once per `wrap` into a state-preserving closure, so the breaker and
-bulkhead accumulate state across calls.
+timeout → fn** — and builds them once per `wrap` or `policy` into a state-preserving chain, so the
+breaker and bulkhead accumulate state across calls.
 
 ## Installation
 
@@ -59,11 +59,11 @@ const quote = await billingPolicy.execute((signal) => billing.quote({ items }, {
 
 ## Options
 
-| Option                  | Type                   | Description                                                                                                                                                                                      |
-| ----------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `defaultCircuitBreaker` | `CircuitBreakerPolicy` | Count or rate policy, consumed when a `wrap` sets `circuitBreaker: true`. Invalid defaults throw `RangeError` at plugin registration; invalid explicit policies throw at `wrap()` or `policy()`. |
-| `defaultRetry`          | `RetryPolicy`          | Used by `retry: true` and as defaults for partial retry policies.                                                                                                                                |
-| `defaultBulkhead`       | `BulkheadPolicy`       | Consumed when a `wrap` sets `bulkhead: true`.                                                                                                                                                    |
+| Option                  | Type                   | Description                                                                                                                                                                                                  |
+| ----------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `defaultCircuitBreaker` | `CircuitBreakerPolicy` | Count or rate policy, consumed when a `wrap` or `policy` sets `circuitBreaker: true`. Invalid defaults throw `RangeError` at plugin registration; invalid explicit policies throw at `wrap()` or `policy()`. |
+| `defaultRetry`          | `RetryPolicy`          | Used by `retry: true` and as defaults for partial retry policies.                                                                                                                                            |
+| `defaultBulkhead`       | `BulkheadPolicy`       | Consumed when a `wrap` or `policy` sets `bulkhead: true`.                                                                                                                                                    |
 
 Setting a pattern to `true` with **no matching plugin default throws** — an unconfigured policy is a
 mistake, not a silent no-op. A retry `limit` must be a safe integer at least 1 and `delay` must be
