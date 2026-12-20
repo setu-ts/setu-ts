@@ -2209,7 +2209,7 @@ const app = await boot().catch((error: unknown) => {
 ```
 
 `describeError` comes from `@setu-ts/common`. The `StartCancelledError` branch a project created now
-also carries is its own Unreleased step,
+also carries is its own 0.14.0 step,
 [`start()` rejects with `StartCancelledError`](#start-rejects-with-startcancellederror).
 
 ### Start scripts carry the runtime's `--env-file` flag

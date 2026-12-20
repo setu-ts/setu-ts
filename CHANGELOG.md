@@ -889,6 +889,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **cli** (#635) — The generated agent brief points `setu check --json` findings at the bundled
+  `setu-check` skill and names `setu generate policy`, the transaction and cache decorators, the
+  ingress decorators registered through `DecoratorPlugin({ ingress })`, the `@setu-ts/testing`
+  fakes, the Workers `setu add` refusals and `setu client --document`.
 - **decorator-plugin** (#630) — Class-level `@UseGuards` and `@UseMiddleware` are accepted on a
   class listed in `controllers` with HTTP routes whose ingress is queue, scheduler, event, messaging
   or CQRS; a gateway class refuses them — the declaration would guard the HTTP routes only, never
