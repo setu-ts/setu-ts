@@ -25,6 +25,8 @@ export function registerGreetingRoutes(router: IRouterApi): void {
 
 ## Add middleware around a route
 
+List it in the route's `middleware` array:
+
 ```ts
 import type { MiddlewareFunction } from "@setu-ts/common";
 
@@ -51,8 +53,8 @@ export const audit: MiddlewareFunction = async (ctx, next) => {
 
 - Set `RouteDefinition.name` for `router.urlFor(name, params, query)`. Set `version` separately from
   the route path. `IRouteUrls` exposes URL generation.
-- `respondByAccept` and `negotiateMediaType` negotiate responses. `parseAcceptHeader` ignores
-  malformed quality values.
+- `respondByAccept` and `negotiateMediaType` negotiate responses. `parseAcceptHeader` drops a range
+  whose q is malformed.
 - New service contracts include `ICacheService` (getOrSet), `ITransactionRunner`,
   `IAuthEventSource`, `IDataChangeSource` and `INotificationInbox`.
 - Use optional `IRuntimeServices.createGuardedFetch` for user-supplied URLs.

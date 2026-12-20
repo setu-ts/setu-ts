@@ -37,8 +37,10 @@ app.register(DecoratorPlugin({ controllers: [OrdersController] }));
   501 on protected routes.
 - Register `McpPlugin({})` from @setu-ts/mcp-plugin for `@McpTool` discovery. Declare security or
   `@Public()`.
-- `Gateway` guards vet handshakes. Class-level `UseGuards`/`UseMiddleware` suit listed queue,
-  schedu## Other options
+- `Gateway` guards vet handshakes. Class-level `UseGuards`/`UseMiddleware` suit listed ingress
+  classes, not gateways or gRPC.
+
+## Other options
 
 - `Body`, `Query`, `Header`, `Cookie`, `CurrentUser`, `Ctx`: `Params` argument sources.
 - Lists: `controllers` (HTTP), `services` (injectable), `modules` (`Module` definitions), `ingress`

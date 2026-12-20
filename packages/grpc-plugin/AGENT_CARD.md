@@ -1,8 +1,8 @@
 # @setu-ts/grpc-plugin — RPC services
 
 **Add it:** `setu add grpc` adds Connect and Protobuf peers and prints registration. Provides
-`CAPABILITIES.GRPC` (`IGrpcService`). On Node/Bun, outbound clients need `@connectrpc/connect-node`.
-Workers refuse outbound clients.
+`CAPABILITIES.GRPC` (`IGrpcService`). Outside Workers, outbound clients need
+`@connectrpc/connect-node`. Workers refuse outbound clients.
 
 ## Serve generated service descriptors
 

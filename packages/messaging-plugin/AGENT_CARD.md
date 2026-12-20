@@ -49,7 +49,7 @@ export const messaging = MessagingPlugin({
 - `{ fanOut: true }`: one copy per instance; verify `subscription.fanOut`.
 - `delayMs` schedules on memory, Service Bus, NATS JetStream 2.12+ and Workers Queues. Unsupported
   brokers and outbox reject positive delays with `ScheduledDeliveryUnsupportedError` from
-  @setu-ts/common. Publishing `x-opt-*` headers throws RangeError.
+  @setu-ts/common. Publishing `x-opt-*` headers rejects with RangeError.
 - With `errorHandler`, RPC timeout is 504 and remote failure is 502 without remote text.
 - After commit, `outbox.dispatch()` avoids waiting for the relay.
 

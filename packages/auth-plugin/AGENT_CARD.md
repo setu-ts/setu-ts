@@ -52,8 +52,8 @@ if (principal === null) {
 - `requireAuth({ credentials: 'header' })` limits credential kind. `signInPage` redirects with
   `returnTo` for HTML/XHTML. APIs keep 401.
 - `requireScopes` is ALL-of; `definePolicy`/`requirePolicy` for policies; `scopedRbac` scopes.
-- `issuers` trusts external JWTs. `resourceServer` sets resourceHosts and confineScopedTokens.
-  `signIn` needs SessionPlugin and supplies `CAPABILITIES.AUTH_EVENTS`.
+- `issuers` trusts external JWTs. `resourceServer` sets resourceHosts; top-level
+  confineScopedTokens. `signIn` needs SessionPlugin and supplies `CAPABILITIES.AUTH_EVENTS`.
 - `RefreshTokenService` requires `resolvePrincipal`. Set sessionStamp for revocation and
   refreshTokenFamilyMaxAge for lifetime.
 - Links: `signedValues`/`requireSignedUrl`, not JWTs; `accounts` reset/verify.
