@@ -365,8 +365,8 @@ All notable changes to this project are documented here. The format follows
   it refuses internal addresses at connect time and redirects, and bounds time, request size and
   response size. New `common` exports: `GuardedFetch`, `GuardedFetchOptions`,
   `OutboundRequestRefusedError`, `OutboundRefusalReason`.
-- **cli** (#633) — `setu new --example` offers `accounts` and `background-jobs`, two new example
-  apps that run in memory, for the account flows and the queue-backed import pipeline, and
+- **cli** (#633, #634) — `setu new --example` offers `accounts` and `background-jobs`, two new
+  example apps that run in memory, for the account flows and the queue-backed import pipeline, and
   `rest-api-decorators`, `cqrs-decorators`, `accounts-decorators`, `background-jobs-decorators`,
   `mcp-tools-decorators`, `webhooks-decorators` and `microservices-decorators`, the class-based
   twins.
@@ -1231,6 +1231,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **service-discovery-plugin** (#634) — `SelfRegistrationNotSupportedError` names a custom provider
+  that implements `registerSelf` as able to self-register, not Consul alone.
 - **decorator-plugin** (#630) — The `@Processor`-option vs `@OnJobEvent` conflict refuses `start()`
   again even when a constructor adds the callback to the shared options object after the pre-pass
   read it: the options builder re-refuses before binding.
