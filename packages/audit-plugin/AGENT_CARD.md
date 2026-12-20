@@ -23,6 +23,8 @@ await audit.log({
 ## Keep events in a file (`setu.config.ts`)
 
 ```ts
+import { AuditPlugin } from '@setu-ts/audit-plugin';
+
 export const audit = AuditPlugin({
   storage: 'file',
   options: { path: './var/log/audit.log' },
@@ -46,12 +48,11 @@ export const audit = AuditPlugin({
   `audit-attribution` middleware; no `createAsyncContext` fails registration with
   `AuditAttributionUnavailableError`; a throwing, invalid, or Promise result fails the write.
 - `bigint` stores as a decimal string, binary as base64; the MAC covers that form.
-- `integrity` HMAC-SHA-256-signs every entry; a key is a string or `Uint8Array` of at least 32 bytes
-  (checked by `AuditPlugin`/`AuditService`). `verifyAuditEntries` reports a damaged or missing
-  stamp, never throws.
+- `integrity` HMAC-SHA-256-signs every entry; a key is a string or `Uint8Array` of at least 32
+  bytes. `verifyAuditEntries` reports a damaged or missing stamp, never throws.
 
 ## Other options
 
-- `storage: 'log'` uses `options.logger` or the logger capability; `options.level` defaults to info.
+- `storage: 'log'` uses `options.logger` or the logger capability (`options.level`: info).
 - `storage: 'database'` takes an `IAuditDbClient`; `options.table` defaults to `audit_logs`.
 - `AuditQuery`/`StoredAuditEntry` describe storage-class queries.

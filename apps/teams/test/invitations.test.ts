@@ -601,23 +601,31 @@ describe('the failure lives in the cause chain, not the response', () => {
   }>;
   let failMail: boolean;
 
-  /** The spy logger's records, narrowed to the cause chain the app logged. */
-  function causeMessages(): string[] {
-    const found: string[] = [];
-    for (const record of spied) {
-      const cause = (record.metadata as { cause?: { message?: string } } | undefined)?.cause;
-      if (cause?.message !== undefined) found.push(cause.message);
-      if (
-        (record.metadata as { cause?: { errors?: Array<{ message?: string }> } } | undefined)?.cause
-          ?.errors !== undefined
-      ) {
-        for (const inner of (record.metadata as { cause: { errors: Array<{ message?: string }> } })
-          .cause.errors) {
-          if (inner.message !== undefined) found.push(inner.message);
-        }
-      }
-    }
-    return found;
+  /** A logged, serialized error: its message and, for an aggregate, its members' messages. */
+  interface LoggedCause {
+    readonly message: string;
+    readonly errors: readonly string[];
+  }
+
+  /** Narrows one serialized error value; anything without a string message is not one. */
+  function asLoggedCause(value: unknown): LoggedCause | undefined {
+    if (typeof value !== 'object' || value === null) return undefined;
+    const message: unknown = Reflect.get(value, 'message');
+    if (typeof message !== 'string') return undefined;
+    const errors: unknown = Reflect.get(value, 'errors');
+    const members = Array.isArray(errors)
+      ? errors
+          .map((member: unknown) => asLoggedCause(member)?.message)
+          .filter((text): text is string => text !== undefined)
+      : [];
+    return { message, errors: members };
+  }
+
+  /** The causes the spy logger recorded since the last `spied.length = 0`. */
+  function loggedCauses(): LoggedCause[] {
+    return spied
+      .map((record) => asLoggedCause(record.metadata?.['cause']))
+      .filter((cause): cause is LoggedCause => cause !== undefined);
   }
 
   before(async () => {
@@ -672,6 +680,7 @@ describe('the failure lives in the cause chain, not the response', () => {
   });
 
   it('the error handler logs the serialized send error', async () => {
+    spied.length = 0;
     failMail = true;
     const failed = await call(spiedBox, 'POST', '/invitations', {
       tenant: 'spied',
@@ -682,10 +691,14 @@ describe('the failure lives in the cause chain, not the response', () => {
     const body = failed.json<Record<string, unknown>>();
     assert.equal('details' in body, false);
     assert.equal('cause' in body, false);
-    assert.equal(causeMessages().includes('the mail provider is down'), true);
+    assert.deepEqual(
+      loggedCauses().map((cause) => cause.message),
+      ['the mail provider is down'],
+    );
   });
 
   it('the double failure logs both errors through the named AggregateError', async () => {
+    spied.length = 0;
     failMail = true;
     failNextRepositoryUpdate(spiedBox, 'Invitation');
     const failed = await call(spiedBox, 'POST', '/invitations', {
@@ -697,10 +710,13 @@ describe('the failure lives in the cause chain, not the response', () => {
     const body = failed.json<Record<string, unknown>>();
     assert.equal('details' in body, false);
     assert.equal('cause' in body, false);
-    const found = causeMessages();
-    assert.equal(found.includes('the mail provider is down'), true);
-    assert.equal(found.includes('boom'), true);
-    assert.equal(found.includes('invitation delivery and revocation both failed'), true);
+    // Only THIS request's record: the aggregate, carrying both failures.
+    assert.deepEqual(loggedCauses(), [
+      {
+        message: 'invitation delivery and revocation both failed',
+        errors: ['the mail provider is down', 'boom'],
+      },
+    ]);
   });
 });
 describe('the fence re-checks the route’s own permission on invite', () => {

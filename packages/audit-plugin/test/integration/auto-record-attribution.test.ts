@@ -21,6 +21,7 @@
  * start with `AuditAttributionUnavailableError`, and a non-function
  * `attribute` refuses when the factory is called.
  */
+import { runInNewContext } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
 import type { IKernelApplication } from '@setu-ts/kernel';
@@ -565,6 +566,35 @@ describe('AuditPlugin record.dataChanges.attribute — a failing hook rolls the 
         'audit record.dataChanges.attribute must return synchronously',
       );
       expect(await harness.audit.query()).toHaveLength(0);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      await harness.app.stop();
+    }
+  });
+
+  it('a then returning a rejected promise from another realm leaves nothing unhandled', async () => {
+    // A GENUINE promise from a `node:vm` context fails `instanceof Promise`
+    // in this realm; its rejection must still be detached.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    const harness = await startHarness({
+      attribute: (() => {
+        const foreign: unknown = runInNewContext("Promise.reject(new Error('cross-realm'))");
+        expect(foreign instanceof Promise).toBe(false);
+        return { then: () => foreign } as unknown as AuditAttributionResult;
+      }) as unknown as AuditAttribution,
+    });
+    try {
+      const orders = harness.db.getRepository<Record<string, unknown>>('orders');
+      await expect(orders.create({ id: 'o1' })).rejects.toThrow(
+        'audit record.dataChanges.attribute must return synchronously',
+      );
+      expect(await orders.findById('o1')).toBeNull();
       await new Promise((resolve) => setTimeout(resolve, 50));
       expect(unhandled).toEqual([]);
     } finally {
