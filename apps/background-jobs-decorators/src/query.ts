@@ -8,8 +8,10 @@ import { badRequest } from '@setu-ts/exceptions';
 /**
  * Plain decimal digits only. `Number()` alone would read an empty value as 0,
  * `0x5` as 5 and `1e3` as 1000, and would ignore surrounding whitespace.
+ * Leading zeros are allowed, and a value too long for a number fails the
+ * range check.
  */
-const DIGITS = /^[0-9]{1,16}$/;
+const DIGITS = /^[0-9]+$/;
 
 /**
  * Reads a whole-number query parameter.
