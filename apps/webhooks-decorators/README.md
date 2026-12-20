@@ -35,6 +35,7 @@ Run from the repository root after installing dependencies:
 
 ```bash
 pnpm --dir apps/webhooks-decorators run smoke   # the end-to-end proof over HTTP
+pnpm --dir apps/webhooks-decorators run test    # the unit tests
 pnpm --dir apps/webhooks-decorators run start   # serves on http://localhost:3000/
 ```
 

@@ -35,7 +35,7 @@ describe('application composition', () => {
     const previous = process.env.MCP_RATE_MAX;
     process.env.MCP_RATE_MAX = '2';
     // Config snapshots the environment when the application is created.
-    const app = await createTestApp({ app: await createApp() }).finally(() => {
+    const app = await (async () => createTestApp({ app: await createApp() }))().finally(() => {
       if (previous === undefined) delete process.env.MCP_RATE_MAX;
       else process.env.MCP_RATE_MAX = previous;
     });

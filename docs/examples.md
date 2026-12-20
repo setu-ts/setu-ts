@@ -595,10 +595,13 @@ twin of [mcp-tools](#mcp-tools): the item routes are a `@Controller` with
 `@UseGuards(requireScopes(…))`, `@Idempotent()` and `@McpTool(…)`. The per-tool rate limit and the
 archive quota are capability tokens each application registers, so two applications in one process
 never share a counter, and the quota runs with `{ position: 'after-idempotency' }` so a replay is
-not charged. Its smoke check is mcp-tools' unchanged.
+not charged. Its smoke check and tests are mcp-tools' unchanged, plus one test that a `HEAD` request
+counts in the `GET` bucket.
 
 ```bash
 pnpm --dir apps/mcp-tools-decorators run smoke
+pnpm --dir apps/mcp-tools-decorators run test
+pnpm --dir apps/mcp-tools-decorators run test:e2e
 ```
 
 **Read, in order:**
@@ -788,11 +791,12 @@ See [Webhooks](./webhooks.md) for both directions in the format, and
 **Concept.** The [webhooks-decorators example](../apps/webhooks-decorators) is the class-based twin
 of [webhooks](#webhooks): the inbox fan-out is a `@Subscription()` method returning the same
 subscription factory, the delivery job is `@Processor` and the retention sweep is `@Every`, in place
-of the `subscriptions`, `processors` and `jobs` plugin options. Its smoke check is webhooks'
-unchanged.
+of the `subscriptions`, `processors` and `jobs` plugin options. Its smoke check and tests are
+webhooks' unchanged.
 
 ```bash
 pnpm --dir apps/webhooks-decorators run smoke
+pnpm --dir apps/webhooks-decorators run test
 ```
 
 **Read, in order:**

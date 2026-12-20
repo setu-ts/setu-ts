@@ -163,7 +163,8 @@ describe('the endpoint secret store', () => {
     adapter = new MemoryAdapter();
     const composed = createApplication({ plugins: [...createPlugins({ adapter })] });
     app = composed;
-    // Routes register before start, exactly as the composition root does.
+    // The decorated routes come from DecoratorPlugin inside createPlugins; the
+    // registrar call (no function controllers here) mirrors the composition root.
     registerModules(composed.router, composed.services);
     await composed.start();
   });

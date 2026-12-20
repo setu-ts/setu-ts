@@ -31,6 +31,8 @@ Run from the repository root after installing dependencies:
 ```bash
 pnpm --dir apps/mcp-tools-decorators run check
 pnpm --dir apps/mcp-tools-decorators run smoke
+pnpm --dir apps/mcp-tools-decorators run test       # the unit tests
+pnpm --dir apps/mcp-tools-decorators run test:e2e   # the end-to-end tests
 ```
 
 Read the [example deep dive](../../docs/examples.md#mcp-tools) for the concept and source
