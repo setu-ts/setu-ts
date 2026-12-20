@@ -82,7 +82,8 @@ it per request), and only A lets several calls to one dependency share one break
 ### 3.2 One chain builder behind both entry points
 
 - **Decision:** `ResilienceService` gets a private `#buildChain(options)` that resolves and
-  validates the policies exactly as `wrap()` does today (same order, same errors, same moment) and
+  validates the policies exactly as `wrap()` does today (same order, same error classes, same
+  moment; each refusal message names its entry point, `resilience.wrap` or `resilience.policy`) and
   returns a generic `<T>(fn: ResilientCall<T>, signal?: AbortSignal) => Promise<T>` with the
   `throwIfAborted` check first. `policy(options)` returns `Object.freeze({ execute })` over it.
   `wrap(fn, options)` builds the chain once and returns `async (signal) => execute(fn, signal)`.

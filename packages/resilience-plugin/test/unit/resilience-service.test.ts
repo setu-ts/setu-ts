@@ -617,7 +617,10 @@ interface ParityCase {
   readonly invocations: number;
   /** How many times the protected call must run. */
   readonly expectedCalls: number;
-  /** The outcome sequence both entry points must produce. */
+  /**
+   * The outcome sequence both entry points must produce. `${ENTRY}` in a
+   * message stands for the entry point the refusal names.
+   */
   readonly expectedOutcomes: readonly ParityOutcome[];
 }
 
@@ -638,6 +641,24 @@ function settle(promise: Promise<string>): Promise<ParityOutcome> {
   return promise.then(
     (value): ParityOutcome => ({ kind: 'value', value }),
     (error: unknown): ParityOutcome => errorOutcome(error),
+  );
+}
+
+/**
+ * Placeholder for the entry point a build-time refusal names:
+ * `resilience.wrap` through `wrap()`, `resilience.policy` through `policy()`.
+ */
+const ENTRY = '<entry>';
+
+/** The expected outcomes with `ENTRY` replaced by the entry point's name. */
+function outcomesFor(
+  outcomes: readonly ParityOutcome[],
+  entry: 'resilience.wrap' | 'resilience.policy',
+): ParityOutcome[] {
+  return outcomes.map((outcome) =>
+    outcome.kind === 'error'
+      ? { ...outcome, message: outcome.message.replaceAll(ENTRY, entry) }
+      : outcome,
   );
 }
 
@@ -666,6 +687,16 @@ const PARITY_CASES: readonly ParityCase[] = [
     name: 'failure retried then success',
     pluginOptions: PARITY_PLUGIN_OPTIONS,
     wrapOptions: { retry: { limit: 3, delay: 1, backoff: 'fixed' } },
+    behaviour: (call) =>
+      call < 3 ? Promise.reject(new Error('transient')) : Promise.resolve('ok'),
+    invocations: 1,
+    expectedCalls: 3,
+    expectedOutcomes: [{ kind: 'value', value: 'ok' }],
+  },
+  {
+    name: 'retry: true takes the plugin defaultRetry',
+    pluginOptions: PARITY_PLUGIN_OPTIONS,
+    wrapOptions: { retry: true },
     behaviour: (call) =>
       call < 3 ? Promise.reject(new Error('transient')) : Promise.resolve('ok'),
     invocations: 1,
@@ -710,6 +741,21 @@ const PARITY_CASES: readonly ParityCase[] = [
     ],
   },
   {
+    name: 'invalid timeout refused, naming the entry point',
+    pluginOptions: PARITY_PLUGIN_OPTIONS,
+    wrapOptions: { timeout: 0 },
+    behaviour: () => Promise.resolve('unused'),
+    invocations: 0,
+    expectedCalls: 0,
+    expectedOutcomes: [
+      {
+        kind: 'error',
+        name: 'RangeError',
+        message: `${ENTRY} timeout: must be a finite number above 0 and at most 2147483647 ms`,
+      },
+    ],
+  },
+  {
     name: 'true with no default refused with an Error',
     pluginOptions: { defaultBulkhead: { maxConcurrent: 3, maxQueue: 2 } },
     wrapOptions: { retry: true },
@@ -720,7 +766,7 @@ const PARITY_CASES: readonly ParityCase[] = [
       {
         kind: 'error',
         name: 'Error',
-        message: 'resilience.wrap: retry: true requires defaultRetry in ResiliencePlugin options',
+        message: `${ENTRY}: retry: true requires defaultRetry in ResiliencePlugin options`,
       },
     ],
   },
@@ -764,8 +810,10 @@ describe('ResilienceService wrap/policy parity', () => {
     it(`runs "${testCase.name}" identically through wrap() and policy().execute()`, async () => {
       const viaWrap = await runParityCase(false, testCase);
       const viaPolicy = await runParityCase(true, testCase);
-      expect(viaWrap.outcomes).toEqual(testCase.expectedOutcomes);
-      expect(viaPolicy.outcomes).toEqual(testCase.expectedOutcomes);
+      expect(viaWrap.outcomes).toEqual(outcomesFor(testCase.expectedOutcomes, 'resilience.wrap'));
+      expect(viaPolicy.outcomes).toEqual(
+        outcomesFor(testCase.expectedOutcomes, 'resilience.policy'),
+      );
       expect(viaWrap.calls).toBe(testCase.expectedCalls);
       expect(viaPolicy.calls).toBe(testCase.expectedCalls);
       expect(viaPolicy.armedDelays).toEqual(viaWrap.armedDelays);

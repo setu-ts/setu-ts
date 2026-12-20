@@ -75,8 +75,8 @@ Replace unknown `backoff` values with `'fixed'` to keep the previous fixed waits
 **Who:** custom `IResilienceService` implementations and hand-built test doubles.
 
 Add `policy(options)` returning `{ execute(fn, signal?) }` that builds the pattern chain once and
-shares it across calls, with the same resolution, validation and errors as `wrap`. Applications
-using `ResiliencePlugin` change nothing.
+shares it across calls, with the same resolution, validation and error classes as `wrap`.
+Applications using `ResiliencePlugin` change nothing.
 
 ### Sync workspace members for `transportPlugins({ grpc })` (`setu sync`)
 

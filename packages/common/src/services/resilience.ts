@@ -341,8 +341,10 @@ export interface IResilienceService {
    * Builds the pattern chain once and returns a reusable
    * {@linkcode IResiliencePolicy}: every `execute` shares ONE breaker,
    * bulkhead and retry policy, the result type is per call, and the call's
-   * arguments travel in its closure. Validation and errors are the same as
-   * {@linkcode IResilienceService.wrap}'s, at `policy()` time.
+   * arguments travel in its closure. Validation and error classes are the
+   * same as {@linkcode IResilienceService.wrap}'s, raised at `policy()` time;
+   * a refusal message names `resilience.policy` where `wrap`'s names
+   * `resilience.wrap`.
    *
    * @example
    * ```typescript

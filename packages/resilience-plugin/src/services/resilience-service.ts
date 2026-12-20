@@ -38,9 +38,10 @@ import { runWithTimeout, validateTimeoutMs } from '../patterns/timeout.ts';
  * never written as `undefined`).
  *
  * @param policy - The merged retry policy `wrap()` resolved
+ * @param entry - The entry point named in a refusal
  * @returns A validated, frozen copy
  */
-function validatedRetryCopy(policy: ResolvedRetryPolicy): ResolvedRetryPolicy {
+function validatedRetryCopy(policy: ResolvedRetryPolicy, entry: ChainEntry): ResolvedRetryPolicy {
   const copy: ResolvedRetryPolicy = Object.freeze({
     limit: policy.limit,
     delay: policy.delay,
@@ -49,7 +50,7 @@ function validatedRetryCopy(policy: ResolvedRetryPolicy): ResolvedRetryPolicy {
     ...(policy.maxDelay === undefined ? {} : { maxDelay: policy.maxDelay }),
     ...(policy.retryOn === undefined ? {} : { retryOn: policy.retryOn }),
   });
-  validateRetryPolicy(copy, 'resilience.wrap retry');
+  validateRetryPolicy(copy, `${entry} retry`);
   return copy;
 }
 
@@ -63,6 +64,13 @@ function validatedRetryCopy(policy: ResolvedRetryPolicy): ResolvedRetryPolicy {
  * never-aborted stand-in is supplied.
  */
 type ChainLayer = <T>(fn: ResilientCall<T>, signal: AbortSignal) => Promise<T>;
+
+/**
+ * The public entry point a chain is built for, named in every refusal the
+ * build raises, so an error from `policy()` names `policy` and one from
+ * `wrap()` names `wrap`.
+ */
+type ChainEntry = 'resilience.wrap' | 'resilience.policy';
 
 /**
  * A resolved pattern chain, as `#buildChain` returns it: the caller's signal
@@ -109,7 +117,7 @@ export class ResilienceService implements IResilienceService {
    * with no `defaultRetry` and without `limit` and `delay` of its own
    */
   wrap<T>(fn: ResilientCall<T>, options: WrapOptions = {}): HardenedCall<T> {
-    const execute = this.#buildChain(options);
+    const execute = this.#buildChain(options, 'resilience.wrap');
     return (signal) => execute(fn, signal);
   }
 
@@ -117,8 +125,9 @@ export class ResilienceService implements IResilienceService {
    * Builds the pattern chain once and returns a reusable policy: every
    * `execute` shares ONE breaker, bulkhead and retry policy, the result type
    * is per call, and the call's arguments travel in its closure. Validation
-   * and errors are the same as {@linkcode ResilienceService.wrap}'s, and
-   * happen here — at `policy()` time, before any call.
+   * and error classes are the same as {@linkcode ResilienceService.wrap}'s,
+   * and happen here — at `policy()` time, before any call — with each refusal
+   * message naming `resilience.policy`.
    *
    * @param options - Which patterns to apply and their policies
    * @returns A frozen policy whose `execute` runs calls through the shared chain
@@ -129,7 +138,7 @@ export class ResilienceService implements IResilienceService {
    * with no `defaultRetry` and without `limit` and `delay` of its own
    */
   policy(options: WrapOptions = {}): IResiliencePolicy {
-    const execute = this.#buildChain(options);
+    const execute = this.#buildChain(options, 'resilience.policy');
     return Object.freeze({
       execute: <T>(fn: ResilientCall<T>, signal?: AbortSignal): Promise<T> => execute(fn, signal),
     });
@@ -137,13 +146,15 @@ export class ResilienceService implements IResilienceService {
 
   /**
    * Resolves and validates the selected policies — in the same order, with
-   * the same errors, at the same moment `wrap` has always thrown them — and
+   * the same error classes, at the same moment `wrap` has always thrown them,
+   * each refusal message naming `entry` — and
    * builds the pattern chain ONCE over them, generic over the call handed to
    * it per invocation. The ONE circuit breaker and ONE bulkhead are created
    * here, never per call, so every invocation of `wrap`'s callable and every
    * `execute` of the same policy share their state.
    *
    * @param options - Which patterns to apply and their policies
+   * @param entry - The entry point named in every refusal
    * @returns The resolved chain: it checks the caller's signal before any
    * layer and substitutes its never-aborted stand-in for a missing signal
    * @throws {RangeError} When the selected timeout, retry, circuit-breaker,
@@ -152,16 +163,16 @@ export class ResilienceService implements IResilienceService {
    * `default*` policy configured on the plugin, or a retry object is given
    * with no `defaultRetry` and without `limit` and `delay` of its own
    */
-  #buildChain(options: WrapOptions): PatternChain {
-    const breakerPolicy = this.#resolveCircuitBreaker(options.circuitBreaker);
-    const retryPolicy = this.#resolveRetry(options.retry);
-    const bulkheadPolicy = this.#resolveBulkhead(options.bulkhead);
+  #buildChain(options: WrapOptions, entry: ChainEntry): PatternChain {
+    const breakerPolicy = this.#resolveCircuitBreaker(options.circuitBreaker, entry);
+    const retryPolicy = this.#resolveRetry(options.retry, entry);
+    const bulkheadPolicy = this.#resolveBulkhead(options.bulkhead, entry);
     // Read once, then check that value before any chain is built: a deadline
     // a runtime timer cannot honour would fire at once, and the call must
     // never reach the chain.
     const timeoutMs = options.timeout;
     if (timeoutMs !== undefined) {
-      validateTimeoutMs(timeoutMs, 'resilience.wrap timeout');
+      validateTimeoutMs(timeoutMs, `${entry} timeout`);
     }
 
     // Built once per chain, not per invocation: the stand-in handed to layers
@@ -215,14 +226,17 @@ export class ResilienceService implements IResilienceService {
   }
 
   /** Resolves the effective circuit-breaker policy, or `undefined` for none. */
-  #resolveCircuitBreaker(value: WrapOptions['circuitBreaker']): CircuitBreakerPolicy | undefined {
+  #resolveCircuitBreaker(
+    value: WrapOptions['circuitBreaker'],
+    entry: ChainEntry,
+  ): CircuitBreakerPolicy | undefined {
     if (value === undefined || value === false) {
       return undefined;
     }
     if (value === true) {
       if (this.#options.defaultCircuitBreaker === undefined) {
         throw new Error(
-          'resilience.wrap: circuitBreaker: true requires defaultCircuitBreaker in ResiliencePlugin options',
+          `${entry}: circuitBreaker: true requires defaultCircuitBreaker in ResiliencePlugin options`,
         );
       }
       return this.#options.defaultCircuitBreaker;
@@ -238,17 +252,15 @@ export class ResilienceService implements IResilienceService {
    * hand-written `wrap` call and `@Retryable` pass through. With no default
    * configured the object must carry `limit` and `delay` itself.
    */
-  #resolveRetry(value: WrapOptions['retry']): ResolvedRetryPolicy | undefined {
+  #resolveRetry(value: WrapOptions['retry'], entry: ChainEntry): ResolvedRetryPolicy | undefined {
     if (value === undefined || value === false) {
       return undefined;
     }
     if (value === true) {
       if (this.#options.defaultRetry === undefined) {
-        throw new Error(
-          'resilience.wrap: retry: true requires defaultRetry in ResiliencePlugin options',
-        );
+        throw new Error(`${entry}: retry: true requires defaultRetry in ResiliencePlugin options`);
       }
-      return validatedRetryCopy(this.#options.defaultRetry);
+      return validatedRetryCopy(this.#options.defaultRetry, entry);
     }
     const defaults = this.#options.defaultRetry;
     const pick = <K extends keyof ResolvedRetryPolicy>(
@@ -261,7 +273,7 @@ export class ResilienceService implements IResilienceService {
     const delay = pick('delay');
     if (limit === undefined || delay === undefined) {
       throw new Error(
-        'resilience.wrap: a retry policy object requires defaultRetry in ResiliencePlugin ' +
+        `${entry}: a retry policy object requires defaultRetry in ResiliencePlugin ` +
           'options, or must carry limit and delay itself',
       );
     }
@@ -269,25 +281,28 @@ export class ResilienceService implements IResilienceService {
     const jitter = pick('jitter');
     const maxDelay = pick('maxDelay');
     const retryOn = pick('retryOn');
-    return validatedRetryCopy({
-      limit,
-      delay,
-      ...(backoff === undefined ? {} : { backoff }),
-      ...(jitter === undefined ? {} : { jitter }),
-      ...(maxDelay === undefined ? {} : { maxDelay }),
-      ...(retryOn === undefined ? {} : { retryOn }),
-    });
+    return validatedRetryCopy(
+      {
+        limit,
+        delay,
+        ...(backoff === undefined ? {} : { backoff }),
+        ...(jitter === undefined ? {} : { jitter }),
+        ...(maxDelay === undefined ? {} : { maxDelay }),
+        ...(retryOn === undefined ? {} : { retryOn }),
+      },
+      entry,
+    );
   }
 
   /** Resolves the effective bulkhead policy, or `undefined` for none. */
-  #resolveBulkhead(value: WrapOptions['bulkhead']): BulkheadPolicy | undefined {
+  #resolveBulkhead(value: WrapOptions['bulkhead'], entry: ChainEntry): BulkheadPolicy | undefined {
     if (value === undefined || value === false) {
       return undefined;
     }
     if (value === true) {
       if (this.#options.defaultBulkhead === undefined) {
         throw new Error(
-          'resilience.wrap: bulkhead: true requires defaultBulkhead in ResiliencePlugin options',
+          `${entry}: bulkhead: true requires defaultBulkhead in ResiliencePlugin options`,
         );
       }
       return this.#options.defaultBulkhead;
