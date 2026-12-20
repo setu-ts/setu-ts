@@ -215,6 +215,15 @@ export interface ConnectRuntime {
 
   /** Whether an error is a Connect error with code `Unavailable`. */
   isUnavailable(error: unknown): boolean;
+  /**
+   * The gRPC code a Connect error carries, or `undefined` for any
+   * non-Connect value — a plain `Error` or a thrown non-object. A Connect
+   * error always carries a code (its constructor defaults it to `Unknown`),
+   * so the answer is never `undefined` for one. The client uses it to mark
+   * its rejections with a retry hint (`withRetryHint` from `@setu-ts/common`)
+   * before a retry predicate reads them.
+   */
+  errorCode(error: unknown): number | undefined;
   /** Response metadata on a Connect error, including non-wire HTTP status errors. */
   errorMetadata(error: unknown): Headers | undefined;
   /** Whether Connect decoded the error from a server answer. */

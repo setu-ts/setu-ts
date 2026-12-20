@@ -18,10 +18,11 @@ The `DecoratorPlugin` reads the metadata and translates it into framework capabi
   four data decorators (`@Transactional`, `@Cacheable`, `@CacheEvict`, `@Retryable`) are not — on an
   instance the plugin never built or bound they reject with `DecoratedMethodUnboundError`.
 - **No framework-shaped guard or interceptor contract**: Setu-TS has no
-  `ExecutionContext`/`CanActivate`/`NestInterceptor` interfaces. Guards and interceptors are bare
-  [`MiddlewareFunction`](../packages/common/src/http.ts)s attached with `@UseGuards` /
-  `@UseInterceptors` (or registered programmatically via `app.middleware.add`). Prose below explains
-  the differences; the copyable Setu-TS blocks never import those names.
+  `ExecutionContext`/`CanActivate`/`NestInterceptor` interfaces. Guards, interceptors and route
+  middleware are bare [`MiddlewareFunction`](../packages/common/src/http.ts)s — or `IMiddleware`
+  classes or capability tokens — attached with `@UseGuards` / `@UseInterceptors` / `@UseMiddleware`
+  (or registered programmatically via `app.middleware.add`). Prose below explains the differences;
+  the copyable Setu-TS blocks never import those names.
 
 ## Setup
 
@@ -149,15 +150,28 @@ class UpdatesGateway {
 
 `@Gateway('/ws', { guards: [guard] })` is what authorizes a WebSocket handshake. `@Roles`,
 `@Permissions`, `@RequirePolicy`, the scoped variants and `@Public` on a gateway's WebSocket handler
-methods fail startup, and so does class-level authorization, unless the class also serves HTTP
-routes and the gateway declares its own handshake guards.
+methods always fail startup. On a gateway class, class-level HTTP authorization is accepted only
+when the class is listed in `controllers`, has HTTP routes and handshake guards; a gRPC class is
+refused. Class-level `@UseGuards` and `@UseMiddleware` are refused on a gateway class — the
+declaration would guard the HTTP routes only, never the handshake, so put the same decorator on each
+HTTP route method instead and guard the upgrade with `@Gateway(path, { guards })` — and on a gRPC
+class. On a class listed in `controllers` with HTTP routes whose ingress is queue, scheduler, event,
+messaging or CQRS they are accepted. A listed class with no HTTP routes is refused too: the
+declaration would guard nothing. For an inherited declaration, the declaring class is the one that
+must be listed with HTTP routes. An accepted class-level declaration guards the HTTP routes only;
+the handshake is guarded by `@Gateway(path, { guards })`.
 
 Register the provider plugins that a class uses (`QueuePlugin`, `SchedulerPlugin`, `EventsPlugin`,
 `MessagingPlugin`, `WebSocketPlugin`, or `CqrsPlugin`) alongside the decorator plugin:
 `DecoratorPlugin({ ingress: [BackgroundWork, UpdatesGateway] })`. `@UseIngressBehaviors(...)` wraps
-queue, scheduler, messaging, and WebSocket handlers; `@UsePipelineBehaviors(...)` wraps only command
-and query handlers. The decorators are deliberately separate because the two public behavior
-contracts take different contexts. Domain events receive no ingress-behavior wrapper.
+queue, scheduler, `@Subscribe`/`@SubscribeBatch`, and WebSocket handlers; `@UseIngressBehaviors` on
+a `@Respond` or `@Subscription` method refuses `start()`, and `@UsePipelineBehaviors(...)` wraps
+only command and query handlers. The decorators are deliberately separate because the two public
+behavior contracts take different contexts. Domain events receive no ingress-behavior wrapper. A
+`@UseIngressBehaviors(...)` entry may also be a behaviour FACTORY — a `RegistryFactory` producing an
+`IIngressBehavior`, such as `idempotentIngress({ topics })` from the idempotency plugin — resolved
+once per method at registration against the service registry; a factory that throws refuses
+`start()` naming the class and method.
 
 ## Controllers
 
@@ -733,8 +747,10 @@ For programmatic (non-decorator) validation, the `@setu-ts/validation-plugin` pa
 ## Guards
 
 Setu-TS has no `CanActivate` interface or `ExecutionContext`. Guards are bare `MiddlewareFunction`s
-(or `IMiddleware` classes) attached with `@UseGuards`, which may short-circuit by responding without
-calling `next()`.
+(or `IMiddleware` classes or capability tokens, resolved once per application at `onInit`) attached
+with `@UseGuards`, which may short-circuit by responding without calling `next()`. The general
+middleware band — the same entries, plus the optional `position: 'after-idempotency'` argument — is
+`@UseMiddleware`, documented in the package README.
 
 ```typescript
 import { Controller, Get, UseGuards } from '@setu-ts/decorator-plugin';
@@ -797,8 +813,9 @@ export class AdminController {
 ## Interceptors
 
 Setu-TS has no `NestInterceptor` interface. Interceptors are bare `MiddlewareFunction`s (or
-`IMiddleware` classes) attached with `@UseInterceptors` that wrap the handler invocation via
-`next()`.
+`IMiddleware` classes or capability tokens, resolved once per application at `onInit`) attached with
+`@UseInterceptors` that wrap the handler invocation via `next()`. The general middleware band —
+`@UseMiddleware`, documented in the package README — takes the same entries.
 
 ```typescript
 import { Controller, Get, UseInterceptors } from '@setu-ts/decorator-plugin';
@@ -828,9 +845,10 @@ export class UserController {
 Setu-TS does not ship a framework-shaped `ExceptionFilter`/`ArgumentsHost` contract. Errors are
 handled by a single global error-handler middleware from `@setu-ts/exceptions`, registered as the
 outermost middleware so it wraps the whole pipeline. The `@UseFilters(...)` decorator attaches
-per-route filter middleware (bare `MiddlewareFunction`s or `IMiddleware` classes) that run after
-guards, authorization checks, interceptors and middleware, and before validation, idempotency and
-the handler, but the canonical, source-valid surface for global error handling is `errorHandler()`:
+per-route filter middleware (bare `MiddlewareFunction`s, `IMiddleware` classes or capability tokens)
+that run after guards, authorization checks, interceptors and middleware, and before validation,
+idempotency, the `@UseMiddleware` `position: 'after-idempotency'` band and the handler, but the
+canonical, source-valid surface for global error handling is `errorHandler()`:
 
 ```typescript
 import { createApplication } from '@setu-ts/kernel';
@@ -1043,14 +1061,15 @@ export class ItemController {
 
 Every decorator has a programmatic equivalent:
 
-| Decorator                       | Programmatic                                            |
-| ------------------------------- | ------------------------------------------------------- |
-| `@Controller('/path')`          | `app.router.get('/path', handler)`                      |
-| `@Injectable()`                 | `ctx.services.register('token', instance)`              |
-| `@Inject('token')`              | N/A (injection configuration)                           |
-| `@UseGuards(Guard)`             | Middleware: `app.middleware.add(guardMiddleware)`       |
-| `@UseInterceptors(Interceptor)` | Middleware: `app.middleware.add(interceptorMiddleware)` |
-| `@UseFilters(Filter)`           | Exception handler: `app.middleware.add(errorHandler)`   |
+| Decorator                       | Programmatic                                                |
+| ------------------------------- | ----------------------------------------------------------- |
+| `@Controller('/path')`          | `app.router.get('/path', handler)`                          |
+| `@Injectable()`                 | `ctx.services.register('token', instance)`                  |
+| `@Inject('token')`              | N/A (injection configuration)                               |
+| `@UseGuards(Guard)`             | Middleware: `app.middleware.add(guardMiddleware)`           |
+| `@UseInterceptors(Interceptor)` | Middleware: `app.middleware.add(interceptorMiddleware)`     |
+| `@UseFilters(Filter)`           | Exception handler: `app.middleware.add(errorHandler)`       |
+| `@UseMiddleware(Middleware)`    | Middleware: `app.router.get(path, { handler, middleware })` |
 
 ## Examples
 

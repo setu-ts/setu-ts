@@ -182,6 +182,12 @@ SessionPlugin({ secret, mode: 'sign', store: 'cache' });
   cookie can read its contents.** Use it with a store, where the cookie carries nothing but an
   opaque id. Do not use it with the cookie strategy for anything you would not put in a URL.
 
+The cookie's base64url segments decode canonically — the alphabet `A-Z a-z 0-9 - _`, no `+`, `/` or
+`=` padding, and the spare bits of the last character zero, exactly the encoding the plugin writes.
+A segment spelled any other way decodes to the same bytes but is refused like a tampered cookie: the
+request gets an empty session, never the value the spelling opens to. The decoder is internal; the
+rule is a behaviour, not an export.
+
 ## Secret rotation
 
 `secret` takes a list. Index 0 seals new cookies; every entry can still open existing ones, so

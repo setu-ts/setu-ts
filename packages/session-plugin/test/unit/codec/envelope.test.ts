@@ -15,6 +15,7 @@ import {
   toBuffer,
   utf8,
 } from '../../../src/codec/envelope.ts';
+import { lenientDecode, spareBitVariants } from '../../fixtures/base64url-variants.ts';
 
 const iv = new Uint8Array(IV_LENGTH).fill(7);
 const sealed = new Uint8Array([1, 2, 3, 4]);
@@ -42,6 +43,28 @@ describe('base64url helpers', () => {
     expect(fromBase64Url('plus+char')).toBe(null);
     expect(fromBase64Url('slash/char')).toBe(null);
     expect(fromBase64Url('pad=ding')).toBe(null);
+  });
+
+  it('rejects a spare-bit variant while the canonical string still decodes', () => {
+    // 32 bytes carry 2 spare bits: every variant decodes to the same bytes,
+    // so without the canonicality check all of them would open alike.
+    const bytes = new Uint8Array(32).map((_v, i) => (i * 7 + 3) % 256);
+    const canonical = toBase64Url(bytes);
+    const variants = spareBitVariants(canonical);
+    expect(variants.length).toBe(3);
+    for (const variant of variants) {
+      expect(lenientDecode(variant), variant).toEqual(bytes);
+      expect(fromBase64Url(variant), variant).toBe(null);
+    }
+    expect(fromBase64Url(canonical)).toEqual(bytes);
+    // The envelope decoder refuses a variant payload segment for the same
+    // reason: both payload segments of the envelope are this canonical text.
+    const envelope = encodeEnvelope('kid1', bytes, bytes);
+    for (const variant of variants) {
+      const tampered = envelope.replace(`.${canonical}`, `.${variant}`);
+      expect(decodeEnvelope(tampered), variant).toBe(null);
+    }
+    expect(decodeEnvelope(envelope)).not.toBe(null);
   });
 
   it('encodes and decodes UTF-8 text', () => {

@@ -502,7 +502,9 @@ describe('runAppCommand', () => {
       expect(config).toContain('for (const plugin of transportPlugins()) app.register(plugin);');
       expect(config).toContain('csrf: { exclude: [...csrfExclusions()] },');
       const module = h.fs.read('/ws/apps/web/src/transport/index.ts');
-      expect(module).toContain("import { GrpcPlugin } from '@setu-ts/grpc-plugin';");
+      expect(module).toContain(
+        "import { GrpcPlugin, type GrpcPluginOptions } from '@setu-ts/grpc-plugin';",
+      );
       expect(module).toContain("new RegExp('^/web\\\\.v1\\\\.[A-Za-z_]\\\\w*/[A-Za-z_]\\\\w*$')");
       expect(h.fs.writes).toContain('/ws/apps/web/setu.config.ts');
     });
@@ -938,8 +940,10 @@ describe('runAppCommand', () => {
       expect(await h.run(['app', 'orders', '--template', 'microservice', '--rpc', 'grpc'])).toBe(0);
       expect(h.fs.read('/ws/apps/orders/setu.config.ts')).toContain('...transportPlugins(),');
       const module = h.fs.read('/ws/apps/orders/src/transport/index.ts');
-      expect(module).toContain("import { GrpcPlugin } from '@setu-ts/grpc-plugin';");
-      expect(module).toContain('GrpcPlugin()');
+      expect(module).toContain(
+        "import { GrpcPlugin, type GrpcPluginOptions } from '@setu-ts/grpc-plugin';",
+      );
+      expect(module).toContain('GrpcPlugin({ ...options.grpc })');
       // …and declares it, or the member imports a package it does not have.
       expect(h.fs.read('/ws/apps/orders/deno.json')).toContain('@setu-ts/grpc-plugin');
     });

@@ -1,6 +1,6 @@
 import { denoBinary, run as runProcess } from '../../../../test/node-helpers.ts';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { CAPABILITIES } from '@setu-ts/common';
+import { BatchConsumptionUnsupportedError, CAPABILITIES } from '@setu-ts/common';
 import type {
   ICommandBus,
   IEventBus,
@@ -8,6 +8,7 @@ import type {
   IQueryBus,
   IQueue,
   IScheduler,
+  ProcessOptions,
 } from '@setu-ts/common';
 import { CqrsPlugin } from '@setu-ts/cqrs-plugin';
 import { EventsPlugin } from '@setu-ts/events-plugin';
@@ -19,16 +20,23 @@ import { SchedulerPlugin } from '@setu-ts/scheduler-plugin';
 
 import {
   CommandHandler,
+  Controller,
   Cron,
   Delay,
   Every,
+  Get,
   OnEvent,
+  OnJobEvent,
   Processor,
   QueryHandler,
   Subscribe,
+  SubscribeBatch,
+  UseGuards,
   UseIngressBehaviors,
+  UseMiddleware,
   UsePipelineBehaviors,
 } from '../../src/index.ts';
+import type { SetuClassDecorator } from '../../src/index.ts';
 import { DecoratorPlugin } from '../../src/plugin/decorator-plugin.ts';
 import { metadataStore } from '../../src/metadata/metadata-store.ts';
 
@@ -144,6 +152,108 @@ describe('decorated non-HTTP ingress through real plugins', () => {
     await app.stop();
   });
 
+  it('refuses @SubscribeBatch through a real custom broker that omits it', async () => {
+    class Ingest {
+      @SubscribeBatch('ingest.events')
+      handle(_messages: readonly unknown[]): void {}
+    }
+    const customBroker: IMessageBroker = {
+      connect: () => Promise.resolve(),
+      disconnect: () => Promise.resolve(),
+      publish: () => Promise.resolve(),
+      subscribe: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+      request: () => Promise.resolve(null as never),
+      respond: () => Promise.resolve({ unsubscribe: () => Promise.resolve() }),
+    };
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MessagingPlugin({ broker: 'custom', instance: customBroker }),
+        DecoratorPlugin({ ingress: [Ingest] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toMatchObject({
+        name: BatchConsumptionUnsupportedError.name,
+        broker: 'configured',
+        message:
+          'The configured broker does not implement subscribeBatch; subscribe per message instead',
+      });
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses a method-only ingress decorator applied at class position, naming the class without the reserved key', async () => {
+    // TypeScript rejects `@Subscribe('t')` on a class; a JavaScript caller can
+    // still apply it there. The record lands under the reserved class-position
+    // key, and the refusal must name the class and the position — never the
+    // reserved key, whose NUL byte a terminal shows invisibly and some log
+    // sinks truncate at.
+    const atClassLevel = (decorator: unknown): SetuClassDecorator =>
+      decorator as SetuClassDecorator;
+
+    @atClassLevel(Subscribe('class-position-topic'))
+    class ClassPositionSubscriber {
+      handle(): void {}
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MessagingPlugin(),
+        DecoratorPlugin({ ingress: [ClassPositionSubscriber] }),
+      ],
+    });
+    let error: unknown;
+    try {
+      await app.start();
+    } catch (caught) {
+      error = caught;
+    } finally {
+      await app.stop();
+    }
+    expect(error).toBeInstanceOf(Error);
+    const message = error instanceof Error ? error.message : String(error);
+    expect(message).toContain('ClassPositionSubscriber');
+    expect(message).toContain('class position');
+    expect(message).not.toContain('\u0000');
+  });
+
+  it('keeps the reserved key out of a start-time check at class position', async () => {
+    // The fanOut-with-queue refusal runs in the pre-pass, before the method is
+    // looked up, so it labels the record itself: the class and the position.
+    const atClassLevel = (decorator: unknown): SetuClassDecorator =>
+      decorator as SetuClassDecorator;
+
+    @atClassLevel(Subscribe('class-position-topic', { fanOut: true, queue: 'workers' }))
+    class ClassPositionFanOut {
+      handle(): void {}
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MessagingPlugin(),
+        DecoratorPlugin({ ingress: [ClassPositionFanOut] }),
+      ],
+    });
+    let error: unknown;
+    try {
+      await app.start();
+    } catch (caught) {
+      error = caught;
+    } finally {
+      await app.stop();
+    }
+    if (!(error instanceof Error)) throw new Error('expected start() to refuse');
+    expect(error.message).toContain(
+      'ClassPositionFanOut (class position) (@Subscribe) declares fanOut',
+    );
+    expect(error.message).not.toContain('\u0000');
+  });
+
   it('delivers a real memory-queue job to an @Processor method', async () => {
     const received: string[] = [];
     class Jobs {
@@ -167,6 +277,359 @@ describe('decorated non-HTTP ingress through real plugins', () => {
     expect(received).toEqual(['message-1']);
     await app.stop();
   });
+
+  it('refuses an undecorated subclass listed in both lists: it registers no routes of its own', async () => {
+    // The docs-claims open point, settled: an undecorated subclass listed in
+    // `controllers` is never a working controller — `registerController` reads
+    // the class's OWN controller record, so Sub registers no routes — so the
+    // base's class-level declaration enforces nothing through it and the
+    // 'unlisted' refusal is correct. The exemption follows the declaring
+    // base's listing (the next test).
+    const order: string[] = [];
+
+    @UseGuards((_ctx, next) => {
+      order.push('guard');
+      return next();
+    })
+    @Controller('/sub-base')
+    class Base {
+      @Get('/')
+      read(): { readonly ok: boolean } {
+        order.push('handler');
+        return { ok: true };
+      }
+
+      @Processor('sub-job')
+      process(): void {}
+    }
+    class Sub extends Base {}
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        QueuePlugin({ adapter: 'memory', pollIntervalMs: 5 }),
+        DecoratorPlugin({ controllers: [Sub], ingress: [Sub] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        'Sub (declared on Base) uses @UseGuards with non-HTTP ingress. Use @UseIngressBehaviors ' +
+          'or @UsePipelineBehaviors for the handler kind instead, or list Base in `controllers` ' +
+          'so its routes, and with them the declaration, register.',
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('starts a subclass whose BASE is listed, and the base class guard runs on the inherited route', async () => {
+    // The exemption follows the declaring base's listing: with Base in
+    // `controllers`, its routes register and enforce the class-level guard;
+    // the subclass's ingress half registers the processor. (The cross-family
+    // warning about Base's ingress is the pre-existing list-overlap warning —
+    // the decorators are registered through the subclass, not ignored.)
+    const order: string[] = [];
+    const received: string[] = [];
+
+    @UseGuards((_ctx, next) => {
+      order.push('guard');
+      return next();
+    })
+    @Controller('/sub-base-listed')
+    class Base {
+      @Get('/')
+      read(): { readonly ok: boolean } {
+        order.push('handler');
+        return { ok: true };
+      }
+
+      @Processor('sub-job-listed')
+      process(job: { readonly data: { readonly id: string } }): void {
+        received.push(job.data.id);
+      }
+    }
+    class Sub extends Base {}
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        QueuePlugin({ adapter: 'memory', pollIntervalMs: 5 }),
+        DecoratorPlugin({ controllers: [Base], ingress: [Sub] }),
+      ],
+    });
+    await app.start();
+    try {
+      const response = await app.inject({
+        method: 'GET',
+        url: 'http://localhost/sub-base-listed',
+      });
+      expect(response.statusCode).toBe(200);
+      expect(order).toEqual(['guard', 'handler']);
+      const queue = app.services.get<IQueue>(CAPABILITIES.QUEUE);
+      await queue.add('sub-job-listed', { id: 'job-1' });
+      await until(() => received.length === 1, 'the subclass-registered processor');
+      expect(received).toEqual(['job-1']);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses a @Processor option callback a constructor adds to the shared options object', async () => {
+    // cr-a11e0ea4: `@Processor` keeps its options by reference, and the
+    // decorator-only pre-pass reads them BEFORE construction — so a
+    // constructor that adds `onCompleted` to the shared object would be
+    // silently replaced by the `@OnJobEvent('completed')` binding built at
+    // registration. The build of the registration's options re-refuses the
+    // conflict: the same "Use one of the two" the pre-pass gives a literal
+    // option.
+    const procOpts: ProcessOptions = {};
+
+    class Jobs {
+      constructor() {
+        (procOpts as { onCompleted?: unknown }).onCompleted = () => {};
+      }
+
+      @Processor('ctor-proc-opts-job', procOpts)
+      process(): void {}
+
+      @OnJobEvent('completed')
+      done(): void {}
+    }
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        QueuePlugin({ adapter: 'memory', pollIntervalMs: 5 }),
+        DecoratorPlugin({ ingress: [Jobs] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(/onCompleted.*Use one of the two/);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('starts a class listed in both lists and runs its class-level guard and middleware on the HTTP route', async () => {
+    // #589: a class in BOTH `controllers` and `ingress` enforces its
+    // class-level pipeline declarations on its HTTP routes, so the
+    // class-level ingress refusal must not fire for it — while the ingress
+    // half still registers.
+    const order: string[] = [];
+    const received: string[] = [];
+
+    @Controller('/mixed')
+    @UseGuards((_ctx, next) => {
+      order.push('guard');
+      return next();
+    })
+    @UseMiddleware((_ctx, next) => {
+      order.push('middleware');
+      return next();
+    })
+    class Mixed {
+      @Get('/')
+      read(): { readonly ok: boolean } {
+        order.push('handler');
+        return { ok: true };
+      }
+
+      @Processor('mixed-job')
+      process(job: { readonly data: { readonly id: string } }): void {
+        received.push(job.data.id);
+      }
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        QueuePlugin({ adapter: 'memory', pollIntervalMs: 5 }),
+        DecoratorPlugin({ controllers: [Mixed], ingress: [Mixed] }),
+      ],
+    });
+    await app.start();
+    try {
+      const response = await app.inject({ method: 'GET', url: 'http://localhost/mixed' });
+      expect(response.statusCode).toBe(200);
+      // Both class-level declarations run on the HTTP route.
+      expect(order).toEqual(['guard', 'middleware', 'handler']);
+
+      const queue = app.services.get<IQueue>(CAPABILITIES.QUEUE);
+      await queue.add('mixed-job', { id: 'job-1' });
+      await until(() => received.length === 1, 'the decorated queue processor');
+      expect(received).toEqual(['job-1']);
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses class-level @UseGuards on a listed class whose @Controller has no HTTP routes', async () => {
+    @Controller('/listed-no-routes')
+    @UseGuards((_ctx, next) => next())
+    class Listed {
+      @Subscribe('listed.no-routes')
+      handle(): void {}
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MessagingPlugin(),
+        DecoratorPlugin({ controllers: [Listed], ingress: [Listed] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        'Listed uses @UseGuards with non-HTTP ingress. Listed registers no HTTP routes, so the ' +
+          'class-level declaration would guard nothing. Use @UseIngressBehaviors or ' +
+          '@UsePipelineBehaviors for the handler kind instead, or register HTTP routes on the class.',
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('refuses class-level @UseGuards on a listed class with no @Controller', async () => {
+    @UseGuards((_ctx, next) => next())
+    class Listed {
+      @Subscribe('listed.no-controller')
+      handle(): void {}
+    }
+
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        MessagingPlugin(),
+        DecoratorPlugin({ controllers: [Listed], ingress: [Listed] }),
+      ],
+    });
+    try {
+      await expect(app.start()).rejects.toThrow(
+        'Listed uses @UseGuards with non-HTTP ingress. Listed registers no HTTP routes, so the ' +
+          'class-level declaration would guard nothing. Use @UseIngressBehaviors or ' +
+          '@UsePipelineBehaviors for the handler kind instead, or register HTTP routes on the class.',
+      );
+    } finally {
+      await app.stop();
+    }
+  });
+
+  // The ingress kinds a listed class may carry with class-level `@UseGuards`:
+  // any kind that is neither a gateway nor gRPC. The docs name this set, so the
+  // test iterates it as data.
+  const listedGuardKinds: readonly {
+    readonly kind: string;
+    readonly build: (guard: () => void) => {
+      readonly target: new () => unknown;
+      readonly provider: ReturnType<typeof QueuePlugin>;
+    };
+  }[] = [
+    {
+      kind: 'queue',
+      build: (guard) => {
+        @Controller('/kind-queue')
+        @UseGuards((_ctx, next) => (guard(), next()))
+        class Target {
+          @Get('/')
+          read(): { readonly ok: boolean } {
+            return { ok: true };
+          }
+          @Processor('kind-queue-job')
+          process(): void {}
+        }
+        return { target: Target, provider: QueuePlugin({ adapter: 'memory', pollIntervalMs: 5 }) };
+      },
+    },
+    {
+      kind: 'scheduler',
+      build: (guard) => {
+        @Controller('/kind-scheduler')
+        @UseGuards((_ctx, next) => (guard(), next()))
+        class Target {
+          @Get('/')
+          read(): { readonly ok: boolean } {
+            return { ok: true };
+          }
+          @Every(3_600_000)
+          tick(): void {}
+        }
+        return { target: Target, provider: SchedulerPlugin() };
+      },
+    },
+    {
+      kind: 'event',
+      build: (guard) => {
+        @Controller('/kind-event')
+        @UseGuards((_ctx, next) => (guard(), next()))
+        class Target {
+          @Get('/')
+          read(): { readonly ok: boolean } {
+            return { ok: true };
+          }
+          @OnEvent('kind.event')
+          handle(): void {}
+        }
+        return { target: Target, provider: EventsPlugin() };
+      },
+    },
+    {
+      kind: 'messaging',
+      build: (guard) => {
+        @Controller('/kind-messaging')
+        @UseGuards((_ctx, next) => (guard(), next()))
+        class Target {
+          @Get('/')
+          read(): { readonly ok: boolean } {
+            return { ok: true };
+          }
+          @Subscribe('kind.messaging')
+          handle(): void {}
+        }
+        return { target: Target, provider: MessagingPlugin() };
+      },
+    },
+    {
+      kind: 'CQRS',
+      build: (guard) => {
+        @Controller('/kind-cqrs')
+        @UseGuards((_ctx, next) => (guard(), next()))
+        class Target {
+          @Get('/')
+          read(): { readonly ok: boolean } {
+            return { ok: true };
+          }
+          @CommandHandler('kind-command')
+          execute(): void {}
+        }
+        return { target: Target, provider: CqrsPlugin() };
+      },
+    },
+  ];
+
+  it.each(listedGuardKinds)(
+    'starts a listed $kind class with a class-level guard and runs the guard on its HTTP route',
+    async ({ kind, build }) => {
+      let guarded = 0;
+      const { target, provider } = build(() => {
+        guarded += 1;
+      });
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          provider,
+          DecoratorPlugin({ controllers: [target], ingress: [target] }),
+        ],
+      });
+      await app.start();
+      try {
+        const path = kind === 'CQRS' ? 'cqrs' : kind;
+        const response = await app.inject({ method: 'GET', url: `http://localhost/kind-${path}` });
+        expect(response.statusCode).toBe(200);
+        expect(guarded).toBe(1);
+      } finally {
+        await app.stop();
+      }
+    },
+  );
 
   it('scopes a short-circuiting ingress behavior to its decorated processor', async () => {
     const phases: string[] = [];

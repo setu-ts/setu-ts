@@ -802,13 +802,22 @@ app.register(DecoratorPlugin({ ingress: [EventsGateway] }));
 
 NestJS's `@UseGuards` has no gateway equivalent: use `@Gateway('/ws', { guards: [guard] })` to
 authorize the handshake. `@Roles`, `@Permissions`, `@RequirePolicy`, the scoped variants and
-`@Public` on a gateway's WebSocket handler methods fail startup, and so does class-level
-authorization, unless the class also serves HTTP routes and the gateway declares its own handshake
-guards.
+`@Public` on a gateway's WebSocket handler methods fail startup. On a gateway class, class-level
+HTTP authorization is accepted only when the class is listed in `controllers`, has HTTP routes and
+handshake guards; a gRPC class is refused. Class-level `@UseGuards` and `@UseMiddleware` are refused
+on a gateway class — the declaration would guard the HTTP routes only, never the handshake, so put
+`@UseGuards` on each HTTP route method instead — and on a gRPC class; a class listed in
+`controllers` with HTTP routes whose ingress is queue, scheduler, event, messaging or CQRS takes
+them. A listed class with no HTTP routes is refused too: the declaration would guard nothing. For an
+inherited declaration, the declaring class is the one that must be listed with HTTP routes. An
+accepted class-level declaration guards the HTTP routes only; the handshake is guarded by
+`@Gateway(path, { guards })`.
 
-A `@Gateway` class is registered through `DecoratorPlugin`'s `ingress` list, not `controllers`. To
-broadcast, resolve `CAPABILITIES.WEBSOCKET` and use `room(name).broadcast(data, { except })`.
-Without decorators, pass the same handlers as `WebSocketPlugin({ routes: [...] })`.
+A `@Gateway` class is registered through `DecoratorPlugin`'s `ingress` list. A gateway class with
+class-level HTTP authorization (`@Roles` and friends) must also be listed in `controllers` with HTTP
+routes and handshake guards; it stays registered through `ingress` as well. To broadcast, resolve
+`CAPABILITIES.WEBSOCKET` and use `room(name).broadcast(data, { except })`. Without decorators, pass
+the same handlers as `WebSocketPlugin({ routes: [...] })`.
 
 ## Testing
 
@@ -954,21 +963,21 @@ app.middleware.add(myMiddleware, { priority: 25 }); // Runs before default
 The `microservice` template adds messaging, queues, resilience, telemetry, service discovery, CQRS
 and events to the REST set. In a class-based microservice, every non-HTTP ingress artifact is
 registered through `DecoratorPlugin`'s `ingress` list, which is the one place each family has a
-registration site — a `@CommandHandler`, `@QueryHandler`, `@OnEvent`, `@Subscribe` or `@Processor`
-class reaches its bus, broker or queue from there. `@OnEvent` is the in-process events bus;
-`@Subscribe` is a broker topic, so it is the match for a NestJS `@EventPattern` that crosses
-services.
+registration site — a `@CommandHandler`, `@QueryHandler`, `@OnEvent`, `@Subscribe`, `@Respond`,
+`@SubscribeBatch`, `@Subscription` or `@Processor` class reaches its bus, broker or queue from
+there. `@OnEvent` is the in-process events bus; `@Subscribe` is a broker topic, so it is the match
+for a NestJS `@EventPattern` that crosses services.
 
-| NestJS                                             | Setu-TS                                                                      |
-| -------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `@MessagePattern('user.lookup')` (RPC)             | `broker.respond('user.lookup', handler)` on the `IMessageBroker` capability  |
-| `@EventPattern('user.created')` (broker pub/sub)   | `@Subscribe('user.created')` on a class in the ingress list (a broker topic) |
-| `@nestjs/event-emitter` `@OnEvent` (in-process)    | `@OnEvent('user.created')` on a class in the ingress list                    |
-| `@nestjs/cqrs` `@CommandHandler` / `@QueryHandler` | `@CommandHandler(TYPE)` / `@QueryHandler(TYPE)` on ingress classes           |
-| `@nestjs/bull` `@Processor`                        | `@Processor('job-name')` on an ingress class                                 |
-| `@nestjs/schedule` `@Cron` / `@Interval`           | `@Cron('0 0 * * *')` / `@Every(60_000)` on an ingress class                  |
-| `@nestjs/schedule` `@Timeout`                      | `@Delay(5_000)` on an ingress class                                          |
-| `@Cron(expr, { timeZone })` / `CronExpression`     | `@Cron(expr, { timeZone: 'Europe/Berlin' })` / `CRON_PRESETS`                |
+| NestJS                                             | Setu-TS                                                                           |
+| -------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `@MessagePattern('user.lookup')` (RPC)             | `@Respond('user.lookup')` on a class in the ingress list (brokered request-reply) |
+| `@EventPattern('user.created')` (broker pub/sub)   | `@Subscribe('user.created')` on a class in the ingress list (a broker topic)      |
+| `@nestjs/event-emitter` `@OnEvent` (in-process)    | `@OnEvent('user.created')` on a class in the ingress list                         |
+| `@nestjs/cqrs` `@CommandHandler` / `@QueryHandler` | `@CommandHandler(TYPE)` / `@QueryHandler(TYPE)` on ingress classes                |
+| `@nestjs/bull` `@Processor`                        | `@Processor('job-name')` on an ingress class                                      |
+| `@nestjs/schedule` `@Cron` / `@Interval`           | `@Cron('0 0 * * *')` / `@Every(60_000)` on an ingress class                       |
+| `@nestjs/schedule` `@Timeout`                      | `@Delay(5_000)` on an ingress class                                               |
+| `@Cron(expr, { timeZone })` / `CronExpression`     | `@Cron(expr, { timeZone: 'Europe/Berlin' })` / `CRON_PRESETS`                     |
 
 ```bash
 setu new my-service --template microservice --style class-based
@@ -982,8 +991,6 @@ npm run start
 
 The generated ingress classes land in `src/ingress/` and are listed in the managed
 `src/ingress/index.ts` barrel, which `setu.config.ts` passes to `DecoratorPlugin({ ingress })`.
-Broker request-reply is imperative — `broker.respond(...)` — because a responder answers a specific
-topic and returns a value, which the decorator ingress list does not model.
 
 ## Migration Checklist
 

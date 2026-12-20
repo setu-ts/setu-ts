@@ -250,9 +250,11 @@ export class PathEscapesProjectError extends Error {
   /**
    * @param message - The single-line, escaped explanation
    * @param path - The path the refusal is about, absolute
+   * @param options - Standard error options; a wrapped filesystem failure
+   *   rides as `cause`, so a caller can rethrow the environment's errno error
    */
-  constructor(message: string, path: string) {
-    super(message);
+  constructor(message: string, path: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'PathEscapesProjectError';
     this.path = path;
   }
@@ -299,9 +301,14 @@ export async function canonicalPath(fs: IFileSystem, path: string): Promise<stri
       return suffix.length === 0 ? real : normalizeAbsolute(`${real}/${suffix.join('/')}`);
     } catch (cause) {
       if (!isMissingPath(cause)) {
+        // The errno failure rides as `cause`: the refusal itself names only
+        // the path, while a caller that must propagate the environment's
+        // failure (an unreadable directory, EACCES for one) reads it there —
+        // matched by code, never by message text.
         throw new PathEscapesProjectError(
           `Cannot resolve ${escapeName(probe)}: ${escapeName(failureMessage(cause))}.`,
           probe,
+          { cause },
         );
       }
       const parent = dirName(probe);

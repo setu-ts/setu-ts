@@ -167,13 +167,19 @@ export interface AuditPluginOptions {
   /**
    * Keyed integrity: every stored entry is signed with an
    * HMAC-SHA-256 over its canonical JSON, and `verifyAuditEntries` checks the
-   * trail against the keys. Refused with a `RangeError` when the factory is
-   * called if `keys` is empty, a key is shorter than 32 bytes, or `current`
-   * names no key.
+   * trail against the keys. An entry is either literal bytes or an
+   * {@linkcode AuditSecretKey} naming a secret read at start — the secrets
+   * manager, then configuration, then the runtime environment. Refused with a
+   * `RangeError` when the factory is called if `keys` is empty, an entry has
+   * a malformed form, a literal key is shorter than 32 bytes, or `current`
+   * names no key. A named key that is not set, or resolves shorter than 32
+   * bytes, refuses the START with a `RangeError` — before any entry is
+   * written. A named value is read once, at start: rotating it needs a
+   * restart.
    *
    * @since 0.14.0
    */
-  integrity?: AuditIntegrityOptions;
+  integrity?: AuditPluginIntegrityOptions;
   /**
    * Automatic recording, opt-in per family: repository writes
    * to the listed entities are recorded inside the write's own transaction,
@@ -200,6 +206,54 @@ export interface AuditPluginOptions {
 export interface AuditIntegrityOptions {
   /** Secret keys by key id; each at least 32 bytes (a string counts as its UTF-8 bytes). */
   readonly keys: Readonly<Record<string, string | Uint8Array>>;
+  /** The key id new entries are signed with; must be a key of `keys`. */
+  readonly current: string;
+}
+
+/**
+ * A key entry that NAMES a secret instead of carrying its bytes: the value
+ * behind the name is read once at start, in this order — the secrets manager
+ * (`CAPABILITIES.SECRETS`), then configuration (`CAPABILITIES.CONFIG`), then
+ * the runtime environment — and must be a string of at least 32 UTF-8 bytes.
+ * The name itself is an identifier the operator chose, never a secret: no
+ * message, log line or error ever contains the value it names, nor a
+ * provider's own error text.
+ *
+ * The value is read once, at start; rotating a named secret needs a restart.
+ *
+ * @since 0.14.0
+ */
+export interface AuditSecretKey {
+  /**
+   * The name the key is read from: the secrets manager first, then
+   * configuration, then the runtime environment. A non-empty string.
+   */
+  readonly secretName: string;
+}
+
+/**
+ * Keyed integrity configuration for the {@linkcode AuditPlugin} factory:
+ * every entry is either a literal key — a `string`, counted as its UTF-8
+ * bytes, or a `Uint8Array` — or an {@linkcode AuditSecretKey} naming a
+ * secret. Literal entries are measured when the factory is called; named
+ * entries are resolved at start, before any entry is written, and the
+ * resolved set passes the SAME validation. Every secret is at least 32 bytes
+ * — a string counts as its UTF-8 bytes — and no message, log line or error
+ * ever contains key bytes.
+ *
+ * This is what the factory takes; the exported `AuditService` constructor
+ * and `verifyAuditEntries` take {@linkcode AuditIntegrityOptions}, whose
+ * entries are literal bytes only.
+ *
+ * @since 0.14.0
+ */
+export interface AuditPluginIntegrityOptions {
+  /**
+   * Secret keys by key id: literal bytes, or a name of a secret holding
+   * them. Each at least 32 bytes once resolved (a string counts as its UTF-8
+   * bytes).
+   */
+  readonly keys: Readonly<Record<string, string | Uint8Array | AuditSecretKey>>;
   /** The key id new entries are signed with; must be a key of `keys`. */
   readonly current: string;
 }

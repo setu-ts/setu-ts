@@ -48,6 +48,8 @@ export type {
   AuditStorageOptions,
   AuditStorageType,
   AuditIntegrityOptions,
+  AuditPluginIntegrityOptions,
+  AuditSecretKey,
   AuditRecordOptions,
   AuditAttribution,
   AuditAttributionResult,

@@ -184,6 +184,9 @@ export function adaptConnectModule(modules: ConnectModuleLike): ConnectRuntime {
     isUnavailable(error: unknown): boolean {
       return error instanceof connect.ConnectError && error.code === connect.Code.Unavailable;
     },
+    errorCode(error: unknown): number | undefined {
+      return error instanceof connect.ConnectError ? error.code : undefined;
+    },
     errorMetadata(error: unknown): Headers | undefined {
       return error instanceof connect.ConnectError ? error.metadata : undefined;
     },

@@ -92,6 +92,10 @@ export {
   withHttpStatusHint,
 } from './errors/status-hint.ts';
 export type { HttpStatusHint } from './errors/status-hint.ts';
+// Retry hint — the symbol-keyed brand a throwing library uses to tell the
+// default retry predicate whether repeating the failed call can help
+export { RETRY_HINT, retryHintOf, withRetryHint } from './errors/retry-hint.ts';
+export type { RetryHint } from './errors/retry-hint.ts';
 
 // Health probe
 export { createCachedProbe, resolveProbeTiming } from './health/probe.ts';
@@ -574,6 +578,7 @@ export type {
   CircuitState,
   HardenedCall,
   ICircuitBreaker,
+  IResiliencePolicy,
   IResilienceService,
   ResilientCall,
   RetryPolicy,

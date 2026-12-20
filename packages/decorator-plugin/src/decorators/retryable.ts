@@ -33,8 +33,10 @@ import { requireDecoratorMetadata } from '../metadata/symbol-metadata.ts';
  * Declares that a method retries failed attempts under the resilience
  * service's retry pattern: the wait between attempts comes from the policy's
  * cap, growth and jitter, and a failed attempt is retried unless the policy's
- * `retryOn` (or the default predicate, which refuses a 4xx other than 408,
- * 425 and 429) says otherwise.
+ * `retryOn` or the default predicate says otherwise. The default reads the
+ * `common` retry hint first — a hinted 503 is not retried, a hinted 404 is —
+ * then a numeric `statusCode`, a numeric `status`, and the `common` status
+ * hint, refusing a 4xx other than 408, 425 and 429.
  *
  * @param policy - The partial retry policy, merged over the plugin's
  *   `defaultRetry`; with no default configured it must carry `limit` and

@@ -114,7 +114,9 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/session-plugin/README.md': 13,
   // M148: +1 for the verifyAuditEntries example in the tamper-evidence section.
   // Recording authentication events: +1 for the AuditPlugin registration example.
-  'packages/audit-plugin/README.md': 8,
+  // Attribution: +1 for the record.dataChanges.attribute example.
+  // Integrity secret names: +1 for the SecretsPlugin credentials-file registration example.
+  'packages/audit-plugin/README.md': 9,
   // M101h: +1 for the Redaction policy-shape example.
   // M117: +1 for the node-redis example; `redis` resolves through the snippet tsconfig to the
   // devDependency `common` already carries, so the fence checks against node-redis's own types.
@@ -128,7 +130,11 @@ const READMES: Readonly<Record<string, number>> = {
   // M110b: +1 for the Scoped roles (@ScopedRoles/@ScopedPermissions) example.
   // Data decorators: +1 for the @Transactional/@Cacheable/@CacheEvict example.
   // M149: +1 for the @OnJobEvent job-event handler example.
-  'packages/decorator-plugin/README.md': 11,
+  // Ingress messaging: +3 for the @Respond, @SubscribeBatch and @Subscription examples.
+  // +1 for the @UseIngressBehaviors behaviour-factory (idempotentIngress) example.
+  // +2 for the @UseMiddleware band/position example and the capability-token
+  // middleware example.
+  'packages/decorator-plugin/README.md': 17,
   // M92: the new package's README is born gated — usage, functional renderView,
   // the @Render decorator and the raw() opt-out.
   'packages/view-plugin/README.md': 6,
@@ -144,7 +150,9 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/sse-plugin/README.md': 6,
   'packages/websocket-plugin/README.md': 11,
   'packages/realtime-backplane-plugin/README.md': 3,
-  'packages/resilience-plugin/README.md': 2,
+  // Resilience policies for per-request arguments: +1 for the policy()/execute
+  // example in Usage.
+  'packages/resilience-plugin/README.md': 3,
   'packages/react-router-plugin/README.md': 9,
   'packages/starters/rest-starter/README.md': 8,
   'packages/starters/microservice-starter/README.md': 6,
@@ -171,7 +179,8 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/http-security-plugin/README.md': 5,
   // M109a: the new package's README is born gated — the usage example and the
   // derived-key forwarding example.
-  'packages/idempotency-plugin/README.md': 3,
+  // +1 for the @UseIngressBehaviors decorator-form example of idempotentIngress.
+  'packages/idempotency-plugin/README.md': 4,
   'packages/mcp-plugin/README.md': 2,
   'packages/vector-store-plugin/README.md': 8,
   'packages/agent-runs-plugin/README.md': 1,

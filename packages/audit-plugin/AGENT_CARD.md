@@ -48,8 +48,8 @@ export const audit = AuditPlugin({
   `audit-attribution` middleware; no `createAsyncContext` fails registration with
   `AuditAttributionUnavailableError`; a throwing, invalid, or Promise result fails the write.
 - `bigint` stores as a decimal string, binary as base64; the MAC covers that form.
-- `integrity` HMAC-SHA-256-signs every entry; a key is a string or `Uint8Array` of at least 32
-  bytes. `verifyAuditEntries` reports a damaged or missing stamp, never throws.
+- `integrity` HMAC-signs each entry; a key is bytes or `{ secretName }` read at start, ≥32 bytes.
+  `verifyAuditEntries` reports a damaged or missing stamp, never throws.
 
 ## Other options
 

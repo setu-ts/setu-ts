@@ -45,14 +45,16 @@ export class ScheduledDeliveryUnsupportedError extends Error {
 }
 
 /**
- * `subscribeBatch` was asked of a custom broker that does not implement it.
+ * Batch consumption was asked of a broker that does not implement
+ * `subscribeBatch` — thrown by the decorator plugin at `start()` for a
+ * `@SubscribeBatch` method whose configured broker has no such method.
  *
  * @example
  * ```typescript
  * import { BatchConsumptionUnsupportedError } from '@setu-ts/common';
  *
- * const error = new BatchConsumptionUnsupportedError('custom');
- * // error.broker → 'custom'
+ * const error = new BatchConsumptionUnsupportedError('configured');
+ * // error.broker → 'configured'
  * ```
  * @since 0.14.0
  */

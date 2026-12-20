@@ -28,6 +28,7 @@
 import type { Constructor } from '@setu-ts/common';
 
 import { className } from '../internal.ts';
+import { CLASS_POSITION_KEY } from '../metadata/context-bridge.ts';
 import type { MethodMeta } from './metadata-store.ts';
 import { metadataStore } from './metadata-store.ts';
 import { carrierOwner } from './pending.ts';
@@ -251,6 +252,10 @@ export function interceptedMethodsOf(target: Constructor): InterceptedMethod[] {
     if (seen.has(owner)) continue;
     seen.add(owner);
     for (const [name, meta] of metadataStore.getMethods(owner)) {
+      // The class-position record (`CLASS_POSITION_KEY`) is not a method:
+      // a class-position `@Retryable` and friends were never resolvable on an
+      // instance, and the reserved key names no member to resolve.
+      if (name === CLASS_POSITION_KEY) continue;
       if (
         meta.transactional !== undefined ||
         meta.cacheable !== undefined ||

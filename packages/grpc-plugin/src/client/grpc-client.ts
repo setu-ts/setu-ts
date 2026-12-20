@@ -12,8 +12,10 @@
 import {
   UNPROCESSED_HEADER,
   UNPROCESSED_SHUTDOWN,
+  retryHintOf,
   traceHeaders,
   withDeadline,
+  withRetryHint,
 } from '@setu-ts/common';
 import type {
   GrpcClientOptions,
@@ -27,7 +29,13 @@ import type {
 import { DEFAULT_READ_MAX_BYTES } from '../interfaces/index.ts';
 import type { ClientTransportLike, ConnectRuntime } from '../interfaces/connect-runtime.ts';
 import type { ConnectNodeModuleLike, Http2SessionLike } from './connect-node-loader.ts';
-import { callOutcome, isExcessiveLoadReset, isRefusedStream } from './call-outcome.ts';
+import {
+  callOutcome,
+  isExcessiveLoadReset,
+  isPreSendFault,
+  isRefusedStream,
+  retryableGrpcCode,
+} from './call-outcome.ts';
 import { GrpcExcessiveLoadError } from '../errors/grpc-errors.ts';
 import { findPeerHeaderListLimitError, guardHeaderList } from './header-list-guard.ts';
 
@@ -375,6 +383,32 @@ function effectiveDeadline(timeoutMs: number | undefined, configured: number): n
 /** connect-node states in which a session holds no connection to close. */
 const ENDED: ReadonlySet<string> = new Set(['closed', 'error']);
 
+/**
+ * Why a closed client refuses a call. `close()` is final — the sessions are
+ * gone — so a refusal raised with this message is one no other attempt can
+ * help, and the rejection carries `retryable: false`.
+ */
+const CLOSED_CLIENT_REFUSAL = 'the gRPC client is closed';
+
+/**
+ * Whether a non-wire Connect rejection is a fault the client itself knows is
+ * final — one no other attempt can help: the excessive-load refusal (whose
+ * message says the call was not resent), or a send-side caller fault
+ * (`writeMaxBytes`, binary serialization, a refused header list — the faults
+ * {@linkcode callOutcome} exempts from instance reporting). The closed-client
+ * refusal is branded where it is thrown, not recognised here: a real
+ * `ConnectError` carries the code in its `message` (`[unavailable] …`), so a
+ * message match made after the fact would never fire. Every other non-wire
+ * fault is left unmarked.
+ *
+ * @param error - The rejected call
+ * @param code - The gRPC code the runtime reported for it
+ * @returns Whether the rejection is known-final
+ */
+function isFinalClientFault(error: unknown, code: number): boolean {
+  return isExcessiveLoadReset(error) || isPreSendFault(error, code);
+}
+
 /** A session's state; one whose `state()` throws reads as still connected. */
 function stateOf(session: Http2SessionLike): string {
   try {
@@ -524,21 +558,24 @@ export class GrpcClients {
           // any instance is picked, so it is never reported against one.
           return Promise.reject(error);
         }
-        return this.#call(
-          target,
-          base,
-          options,
-          true,
-          (transport, timeout, reached) =>
-            transport.unary(
-              method,
-              signal,
-              timeout,
-              traced,
-              input,
-              reached === undefined ? contextValues : attemptContext(contextValues, reached),
-            ),
-          timeoutMs,
+        return this.#markRejection(
+          this.#call(
+            target,
+            base,
+            options,
+            true,
+            (transport, timeout, reached) =>
+              transport.unary(
+                method,
+                signal,
+                timeout,
+                traced,
+                input,
+                reached === undefined ? contextValues : attemptContext(contextValues, reached),
+              ),
+            timeoutMs,
+            signal,
+          ),
           signal,
         );
       },
@@ -551,25 +588,98 @@ export class GrpcClients {
           // any instance is picked, so it is never reported against one.
           return Promise.reject(error);
         }
-        return this.#call(
-          target,
-          base,
-          options,
-          false,
-          (transport, timeout, reached) =>
-            transport.stream(
-              method,
-              signal,
-              timeout,
-              traced,
-              input,
-              reached === undefined ? contextValues : attemptContext(contextValues, reached),
-            ),
-          timeoutMs,
+        return this.#markRejection(
+          this.#call(
+            target,
+            base,
+            options,
+            false,
+            (transport, timeout, reached) =>
+              transport.stream(
+                method,
+                signal,
+                timeout,
+                traced,
+                input,
+                reached === undefined ? contextValues : attemptContext(contextValues, reached),
+              ),
+            timeoutMs,
+            signal,
+          ),
           signal,
         );
       },
     };
+  }
+
+  /**
+   * Marks the error a call rejects with with a retry hint, so a retry
+   * predicate that reads the marker (`retryHintOf` in `@setu-ts/common`) can
+   * answer without knowing the gRPC code table. Applied to the promise
+   * `#call` returns, so it covers errors the client made itself
+   * (`runtime.unavailable(...)`, `runtime.resourceExhausted(...)`) as well as
+   * ones that came back over the wire.
+   *
+   * What is marked, and how:
+   *
+   * - An error already carrying a hint is rethrown unchanged: the code that
+   *   threw it decided, and this client — which only observed the
+   *   rejection — is not that code.
+   * - A wire error (`runtime.isWireError` — the server's own answer) is
+   *   branded from its code through {@linkcode retryableGrpcCode}. The code
+   *   table is about ANSWERS, so it decides only here: connect reuses codes
+   *   for local transport faults with other meanings — a connection reset
+   *   arrives as `Aborted`, a peer stream cancel as `Canceled` — and those
+   *   stay retryable.
+   * - A non-wire Connect error is branded `retryable: false` only when the
+   *   client itself knows the call can never succeed
+   *   ({@linkcode isFinalClientFault}). Every other non-wire fault — the
+   *   commonest being the reset connection above — is left UNMARKED, so a
+   *   retry predicate keeps the answer an unmarked error always got:
+   *   repeat it.
+   * - A call whose caller signal has aborted is left untouched entirely: the
+   *   caller stopped it, and nothing here decides a repeat.
+   *
+   * When the runtime reports no code for the rejection, the error is not a
+   * Connect error and passes through untouched. A frozen error cannot carry
+   * the brand, and marking must never replace or lose the call's own error:
+   * when branding throws, the original is rethrown unmarked.
+   *
+   * Server-streaming errors raised mid-iteration, after `stream()` resolved,
+   * are NOT in scope: only the rejection of the call's own promise is marked.
+   */
+  #markRejection(pending: Promise<unknown>, signal: AbortSignal | undefined): Promise<unknown> {
+    const { runtime } = this.#deps;
+    return pending.catch((error: unknown) => {
+      // The caller stopped the call: nothing here decides a repeat.
+      if (signal?.aborted) throw error;
+      // Already hinted: the code that threw the error decided, and this
+      // client — which only observed the rejection — is not that code.
+      if (retryHintOf(error) !== undefined) throw error;
+      const code = runtime.errorCode(error);
+      if (typeof code !== 'number') throw error;
+      // `errorCode` reports a number only for a Connect error, which is an
+      // `Error` — the same narrowing `#attempt` applies to `isUnavailable`'s
+      // answer before it casts.
+      const branded = error as Error;
+      try {
+        if (runtime.isWireError(error)) {
+          // The server's own answer: the code table decides.
+          withRetryHint(branded, { retryable: retryableGrpcCode(code) });
+        } else if (isFinalClientFault(error, code)) {
+          // The client's own known-final refusals.
+          withRetryHint(branded, { retryable: false });
+        }
+        // Any other non-wire fault — a connection reset arriving as `Aborted`,
+        // a peer stream cancel arriving as `Canceled`, an instance discovery
+        // could not find — stays unmarked, so a retry predicate keeps the
+        // answer an unmarked error always got: repeat it.
+      } catch {
+        // The error is frozen and cannot carry the brand. The call's own
+        // error is the answer: rethrow it unmarked rather than losing it.
+      }
+      throw branded;
+    });
   }
 
   /**
@@ -676,7 +786,12 @@ export class GrpcClients {
     setup?: <T>(pending: Promise<T>) => Promise<T>,
   ): Promise<unknown> {
     const { runtime } = this.#deps;
-    if (this.#closed) throw runtime.unavailable('the gRPC client is closed');
+    // `close()` is final — the sessions are gone — so the refusal carries its
+    // `retryable: false` FROM BIRTH. It cannot be recognised later: a real
+    // `ConnectError` prefixes its message with the code, so no message made
+    // after the fact matches the plain text.
+    if (this.#closed)
+      throw withRetryHint(runtime.unavailable(CLOSED_CLIENT_REFUSAL), { retryable: false });
     let origin = base;
     let instance: ServiceInstance | undefined;
     let discovery: IServiceDiscovery | undefined;
@@ -779,7 +894,12 @@ export class GrpcClients {
     options: ResolvedClient,
   ): ClientTransportLike {
     // Closed while discovery picked: open no session the close cannot reach.
-    if (this.#closed) throw this.#deps.runtime.unavailable('the gRPC client is closed');
+    // The refusal is branded where it is thrown, for the same reason as
+    // `#attempt`'s: a real `ConnectError` message carries the code prefix.
+    if (this.#closed)
+      throw withRetryHint(this.#deps.runtime.unavailable(CLOSED_CLIENT_REFUSAL), {
+        retryable: false,
+      });
     const key = `${options.protocol}|${options.httpVersion}|${options.timeoutMs}|${url}`;
     const hit = this.#origins.get(key);
     if (hit !== undefined) {

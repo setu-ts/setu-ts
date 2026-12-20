@@ -13,7 +13,7 @@ import type { RuntimeOptions } from '@setu-ts/runtime';
 import type { IPlugin } from '@setu-ts/common';
 import type { MessagingPluginOptions } from '@setu-ts/messaging-plugin';
 import type { QueuePluginOptions } from '@setu-ts/queue-plugin';
-import { GrpcPlugin } from '@setu-ts/grpc-plugin';
+import { GrpcPlugin, type GrpcPluginOptions } from '@setu-ts/grpc-plugin';
 
 /**
  * No runtime options: this member does not serve gRPC. `setu workspace rpc`
@@ -45,10 +45,61 @@ export function queueOptions(): QueuePluginOptions {
 }
 
 /**
+ * What this member's config may add to the generated `GrpcPlugin` options.
+ *
+ * `setu sync` rewrites this file, so pass them from `setu.config.ts` —
+ * `...transportPlugins({ grpc: { clients: { billing: { interceptors: [log] } } } })` —
+ * where sync never changes them.
+ *
+ * @since 0.14.0
+ */
+export interface TransportOptions {
+  /**
+   * `GrpcPlugin` options merged over the generated ones: `clientInterceptors`,
+   * `interceptors`, per-target `clients` entries (for example
+   * `clients: { <target>: { interceptors: [...] } }`) and the rest. The type
+   * omits `serve` and `basePath`, and passing either throws a `TypeError`
+   * at start naming `setu.config.ts`: `setu workspace rpc` owns whether a
+   * member serves, and the generated exemptions and callers assume the root
+   * path.
+   */
+  readonly grpc?: Omit<GrpcPluginOptions, 'serve' | 'basePath'>;
+}
+
+/**
  * The plugins this member's RPC style adds: `GrpcPlugin` for calling `billing` only — this member serves no gRPC.
  *
+ * Per-client gRPC options have no place here: `setu sync` rewrites this file,
+ * so pass them from this member's config instead, where sync never changes
+ * them, through the `grpc` option —
+ * `...transportPlugins({ grpc: { clients: { billing: { interceptors: [log] } } } })` —
+ * whose type omits `serve` and `basePath`, and which refuses either at
+ * start with a `TypeError` naming `setu.config.ts`: `setu workspace rpc`
+ * owns whether a member serves, and the generated exemptions and callers
+ * assume the root path.
+ *
+ * @param options - What this member's config adds to the generated `GrpcPlugin` options
  * @returns The plugins to register
+ * @throws {TypeError} When `options.grpc` has a `serve` or `basePath` property
  */
-export function transportPlugins(): readonly IPlugin[] {
-  return [GrpcPlugin({ serve: false, clients: { billing: {} } })];
+export function transportPlugins(options: TransportOptions = {}): readonly IPlugin[] {
+  if (options.grpc !== undefined) {
+    for (const key of ['basePath', 'serve'] as const) {
+      if (Object.hasOwn(options.grpc, key)) {
+        throw new TypeError(
+          'transportPlugins: `grpc.' +
+            key +
+            '` in setu.config.ts is not accepted. The generated CSRF exemptions and ' +
+            'callers assume the root path, and `setu workspace rpc` owns serving.',
+        );
+      }
+    }
+  }
+  return [
+    GrpcPlugin({
+      ...options.grpc,
+      serve: false,
+      clients: { billing: {}, ...options.grpc?.clients },
+    }),
+  ];
 }

@@ -26,12 +26,49 @@ export class TracedBroker implements MessageBrokerAdapter {
   readonly #broker: MessageBrokerAdapter;
   readonly #telemetry: ITelemetryService;
   readonly #system: string;
+  /**
+   * Present only when the wrapped broker implements batch consumption, so a
+   * custom broker without `subscribeBatch` exposes no member and the
+   * `IMessageBroker` capability reports its absence.
+   */
+  declare subscribeBatch?: <T>(
+    topic: string,
+    handler: BatchMessageHandler<T>,
+    options?: BatchSubscribeOptions,
+  ) => Promise<ISubscription>;
 
   constructor(broker: MessageBrokerAdapter, telemetry: ITelemetryService, system: string) {
     this.#broker = broker;
     registerRoutedPublish(this, () => routedPublishAvailable(broker));
     this.#telemetry = telemetry;
     this.#system = system;
+    const subscribeBatch = broker.subscribeBatch;
+    if (subscribeBatch !== undefined) {
+      this.subscribeBatch = <T>(
+        topic: string,
+        handler: BatchMessageHandler<T>,
+        options?: BatchSubscribeOptions,
+      ): Promise<ISubscription> => {
+        return subscribeBatch.call(
+          broker,
+          topic,
+          (messages: readonly BatchMessage<unknown>[]) => {
+            const links = messageContexts(messages);
+            return this.#telemetry.withSpan(
+              `receive ${topic}`,
+              async () => await handler(messages as readonly BatchMessage<T>[]),
+              {
+                kind: 'consumer',
+                attributes: this.#attributes(topic, 'receive'),
+                root: true,
+                ...(links.length > 0 ? { links } : {}),
+              },
+            );
+          },
+          options,
+        );
+      };
+    }
   }
 
   connect(): Promise<void> {
@@ -104,52 +141,6 @@ export class TracedBroker implements MessageBrokerAdapter {
             ),
           },
         ),
-      options,
-    );
-  }
-
-  /**
-   * Forwards {@linkcode IMessageBroker.subscribeBatch} with ONE consumer span
-   * per batch (M149 D8, R5/I5): the span wraps the whole handler invocation,
-   * not one span per message. It has NO parent — it roots its own trace — and
-   * offers one LINK per message's propagated context, so the batch is
-   * summarized by its own trace while staying linked to each message's trace.
-   * The OpenTelemetry SDK keeps at most `linkCountLimit` links per span (128
-   * by default, `OTEL_SPAN_LINK_COUNT_LIMIT` or the tracer provider's
-   * `spanLimits` to change it): each link past the limit drops the OLDEST
-   * one, so a batch larger than that limit (`maxSize` goes up to 1000)
-   * stays linked to its last messages only.
-   *
-   * @typeParam T - The message payload type
-   * @param topic - Source topic
-   * @param handler - Invoked per batch
-   * @param options - Batch bounds and consumer group behavior
-   * @returns The active subscription
-   * @since 0.14.0
-   */
-  subscribeBatch<T>(
-    topic: string,
-    handler: BatchMessageHandler<T>,
-    options?: BatchSubscribeOptions,
-  ): Promise<ISubscription> {
-    return this.#broker.subscribeBatch(
-      topic,
-      (messages: readonly BatchMessage<unknown>[]) => {
-        const links = messageContexts(messages);
-        return this.#telemetry.withSpan(
-          `receive ${topic}`,
-          async () => await handler(messages as readonly BatchMessage<T>[]),
-          {
-            kind: 'consumer',
-            attributes: this.#attributes(topic, 'receive'),
-            // The batch span has NO parent (M149 I5): it summarizes every
-            // message, so it roots its own trace and LINKS each message's
-            // propagated context instead of parenting to the first message.
-            root: true,
-            ...(links.length > 0 ? { links } : {}),
-          },
-        );
-      },
       options,
     );
   }
