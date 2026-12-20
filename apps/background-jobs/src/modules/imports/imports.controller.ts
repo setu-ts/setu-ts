@@ -75,6 +75,9 @@ export function registerImportsRoutes(router: IRouterApi, services?: IServiceReg
       priority,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
     });
+    // IQueue assigns the id and has no remove, so the marker can only follow
+    // the add: should this write fail, the job still runs but no caller can
+    // read it, and the upload request fails. The memory storage here cannot fail.
     await recordJobOwner(storage, owner, id);
     return ctx.response.status(202).json({ id, objectKey, bytes: upload.bytes() });
   });
