@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import type { CircuitBreakerPolicy, IResilienceService } from '@setu-ts/common';
+import type { CircuitBreakerPolicy, IResilienceService, WrapOptions } from '@setu-ts/common';
 import { ResilienceService } from '../../src/services/resilience-service.ts';
 import { BulkheadFullError, CircuitOpenError, TimeoutError } from '../../src/errors.ts';
 import { FakeRuntime } from '../fixtures/fake-runtime.ts';
 import { INVALID_BREAKER_POLICIES } from '../fixtures/breaker-policies.ts';
-import { breakerPolicyRangeError } from '@setu-ts/common';
+import { breakerPolicyRangeError, withRetryHint } from '@setu-ts/common';
 import { ResiliencePlugin } from '../../src/plugin/resilience-plugin.ts';
 import { createFakeContext } from '../fixtures/fake-context.ts';
+import type { ResiliencePluginOptions } from '../../src/interfaces/index.ts';
 
 it.each(INVALID_BREAKER_POLICIES)(
   'refuses invalid explicit breaker %s at wrap',
@@ -544,5 +545,266 @@ describe('ResilienceService hardened callable is promise-returning', () => {
     return Promise.resolve().then(() => {
       expect(settled).toBe('gone');
     });
+  });
+});
+
+describe('ResilienceService.policy', () => {
+  it('returns a frozen policy object', () => {
+    const service = new ResilienceService(new FakeRuntime());
+    const policy = service.policy();
+    expect(Object.isFrozen(policy)).toBe(true);
+    expect(typeof policy.execute).toBe('function');
+  });
+
+  it('refuses an invalid policy at policy() time, before any call is made', () => {
+    const service = new ResilienceService(new FakeRuntime());
+    const invalid: CircuitBreakerPolicy = { threshold: 0, timeout: 1000, resetTimeout: 5000 };
+    // The chain is resolved and validated INSIDE policy(): the refusal is
+    // synchronous there, so no execute — and therefore no protected call —
+    // can ever observe it. (The parity table below asserts the same refusal
+    // for wrap() with the protected-call count at zero.)
+    expect(() => service.policy({ circuitBreaker: invalid })).toThrow(
+      breakerPolicyRangeError(invalid)!,
+    );
+  });
+
+  it('execute honours the retry hint first and the numeric status otherwise', async () => {
+    const retryOptions = { retry: { limit: 3, delay: 1, backoff: 'fixed' } } satisfies WrapOptions;
+
+    /** Runs one erroring call through a fresh policy and counts the attempts. */
+    const attemptsFor = async (error: Error): Promise<number> => {
+      const service = new ResilienceService(new FakeRuntime());
+      let calls = 0;
+      const policy = service.policy(retryOptions);
+      await expectReject(
+        policy.execute(() => {
+          calls++;
+          return Promise.reject(error);
+        }),
+      );
+      return calls;
+    };
+
+    // A hinted 503 that is NOT retryable ends the sequence at one attempt.
+    const hintedFinal = withRetryHint(Object.assign(new Error('x'), { status: 503 }), {
+      retryable: false,
+    });
+    expect(await attemptsFor(hintedFinal)).toBe(1);
+    // A hinted 404 that IS retryable runs to the limit.
+    const hintedRetryable = withRetryHint(Object.assign(new Error('x'), { status: 404 }), {
+      retryable: true,
+    });
+    expect(await attemptsFor(hintedRetryable)).toBe(3);
+    // Without a hint the status decides: a 4xx caller fault runs once...
+    expect(await attemptsFor(Object.assign(new Error('x'), { status: 404 }))).toBe(1);
+    // ...and a 5xx runs to the limit.
+    expect(await attemptsFor(Object.assign(new Error('x'), { status: 503 }))).toBe(3);
+  });
+});
+
+/** One parity case's resolved value or refused error, as class + message. */
+type ParityOutcome =
+  | { readonly kind: 'value'; readonly value: string }
+  | { readonly kind: 'error'; readonly name: string; readonly message: string };
+
+interface ParityCase {
+  readonly name: string;
+  readonly pluginOptions: ResiliencePluginOptions;
+  readonly wrapOptions: WrapOptions;
+  /** The protected call's behaviour, by this call's 1-based invocation count. */
+  readonly behaviour: (call: number) => Promise<string>;
+  /** How many times the hardened call / `execute` is invoked. */
+  readonly invocations: number;
+  /** How many times the protected call must run. */
+  readonly expectedCalls: number;
+  /** The outcome sequence both entry points must produce. */
+  readonly expectedOutcomes: readonly ParityOutcome[];
+}
+
+interface ParityRun {
+  readonly outcomes: readonly ParityOutcome[];
+  readonly calls: number;
+  readonly armedDelays: readonly number[];
+}
+
+/** The class + message a parity outcome pins for a refused value. */
+function errorOutcome(error: unknown): ParityOutcome {
+  return error instanceof Error
+    ? { kind: 'error', name: error.name, message: error.message }
+    : { kind: 'error', name: typeof error, message: String(error) };
+}
+
+function settle(promise: Promise<string>): Promise<ParityOutcome> {
+  return promise.then(
+    (value): ParityOutcome => ({ kind: 'value', value }),
+    (error: unknown): ParityOutcome => errorOutcome(error),
+  );
+}
+
+/** A NON-default plugin configuration: the parity cases must honour it. */
+const PARITY_PLUGIN_OPTIONS: ResiliencePluginOptions = {
+  defaultRetry: { limit: 5, delay: 40, backoff: 'exponential', jitter: 'none' },
+};
+
+const INVALID_PARITY_BREAKER: CircuitBreakerPolicy = {
+  threshold: 0,
+  timeout: 1000,
+  resetTimeout: 5000,
+};
+
+const PARITY_CASES: readonly ParityCase[] = [
+  {
+    name: 'success',
+    pluginOptions: PARITY_PLUGIN_OPTIONS,
+    wrapOptions: {},
+    behaviour: () => Promise.resolve('ok'),
+    invocations: 1,
+    expectedCalls: 1,
+    expectedOutcomes: [{ kind: 'value', value: 'ok' }],
+  },
+  {
+    name: 'failure retried then success',
+    pluginOptions: PARITY_PLUGIN_OPTIONS,
+    wrapOptions: { retry: { limit: 3, delay: 1, backoff: 'fixed' } },
+    behaviour: (call) =>
+      call < 3 ? Promise.reject(new Error('transient')) : Promise.resolve('ok'),
+    invocations: 1,
+    expectedCalls: 3,
+    expectedOutcomes: [{ kind: 'value', value: 'ok' }],
+  },
+  {
+    name: 'timeout',
+    pluginOptions: PARITY_PLUGIN_OPTIONS,
+    wrapOptions: { timeout: 5 },
+    behaviour: () => new Promise<string>(() => {}),
+    invocations: 1,
+    expectedCalls: 1,
+    expectedOutcomes: [{ kind: 'error', name: 'TimeoutError', message: 'Operation timed out' }],
+  },
+  {
+    name: 'breaker open after threshold',
+    pluginOptions: PARITY_PLUGIN_OPTIONS,
+    wrapOptions: { circuitBreaker: { threshold: 2, timeout: 1000, resetTimeout: 5000 } },
+    behaviour: () => Promise.reject(new Error('boom')),
+    invocations: 3,
+    expectedCalls: 2,
+    expectedOutcomes: [
+      { kind: 'error', name: 'Error', message: 'boom' },
+      { kind: 'error', name: 'Error', message: 'boom' },
+      { kind: 'error', name: 'CircuitOpenError', message: 'Circuit breaker is open' },
+    ],
+  },
+  {
+    name: 'invalid policy refused with a RangeError',
+    pluginOptions: PARITY_PLUGIN_OPTIONS,
+    wrapOptions: { circuitBreaker: INVALID_PARITY_BREAKER },
+    behaviour: () => Promise.resolve('unused'),
+    invocations: 0,
+    expectedCalls: 0,
+    expectedOutcomes: [
+      {
+        kind: 'error',
+        name: 'RangeError',
+        message: breakerPolicyRangeError(INVALID_PARITY_BREAKER)!.message,
+      },
+    ],
+  },
+  {
+    name: 'true with no default refused with an Error',
+    pluginOptions: { defaultBulkhead: { maxConcurrent: 3, maxQueue: 2 } },
+    wrapOptions: { retry: true },
+    behaviour: () => Promise.resolve('unused'),
+    invocations: 0,
+    expectedCalls: 0,
+    expectedOutcomes: [
+      {
+        kind: 'error',
+        name: 'Error',
+        message: 'resilience.wrap: retry: true requires defaultRetry in ResiliencePlugin options',
+      },
+    ],
+  },
+];
+
+/** Drives ONE case through `wrap(fn, o)()` or `policy(o).execute(fn)`. */
+async function runParityCase(usePolicy: boolean, testCase: ParityCase): Promise<ParityRun> {
+  const runtime = new FakeRuntime();
+  const service = new ResilienceService(runtime, testCase.pluginOptions);
+  let calls = 0;
+  const fn = (): Promise<string> => {
+    calls++;
+    return testCase.behaviour(calls);
+  };
+  const outcomes: ParityOutcome[] = [];
+  try {
+    if (usePolicy) {
+      const policy = service.policy(testCase.wrapOptions);
+      for (let n = 0; n < testCase.invocations; n++) {
+        outcomes.push(await settle(policy.execute(fn)));
+      }
+    } else {
+      const guarded = service.wrap(fn, testCase.wrapOptions);
+      for (let n = 0; n < testCase.invocations; n++) {
+        outcomes.push(await settle(guarded()));
+      }
+    }
+  } catch (error) {
+    // A build-time refusal: both entry points must throw the same error.
+    outcomes.push(errorOutcome(error));
+  }
+  return { outcomes, calls, armedDelays: [...runtime.armedDelays] };
+}
+
+describe('ResilienceService wrap/policy parity', () => {
+  // §3.2: both entry points funnel through ONE chain, so under one table of
+  // option sets and one NON-default plugin configuration they must produce
+  // identical outcomes, identical protected-call counts and identical armed
+  // timer delays (the resolved retry/timeout policy, jitter 'none' included).
+  for (const testCase of PARITY_CASES) {
+    it(`runs "${testCase.name}" identically through wrap() and policy().execute()`, async () => {
+      const viaWrap = await runParityCase(false, testCase);
+      const viaPolicy = await runParityCase(true, testCase);
+      expect(viaWrap.outcomes).toEqual(testCase.expectedOutcomes);
+      expect(viaPolicy.outcomes).toEqual(testCase.expectedOutcomes);
+      expect(viaWrap.calls).toBe(testCase.expectedCalls);
+      expect(viaPolicy.calls).toBe(testCase.expectedCalls);
+      expect(viaPolicy.armedDelays).toEqual(viaWrap.armedDelays);
+    });
+  }
+});
+
+describe('ResilienceService wrap state isolation', () => {
+  // §3.6 negative: `wrap` keeps its per-callable state. Two wraps with the
+  // same breaker options do NOT share a breaker — opening one leaves the
+  // other closed and still invoking its fn.
+  it('gives each wrap() its own breaker — opening one leaves the other closed', async () => {
+    const service = new ResilienceService(new FakeRuntime());
+    let firstCalls = 0;
+    let secondCalls = 0;
+    const first = service.wrap(
+      () => {
+        firstCalls++;
+        return boom();
+      },
+      { circuitBreaker: CB },
+    );
+    const second = service.wrap(
+      () => {
+        secondCalls++;
+        return boom();
+      },
+      { circuitBreaker: CB },
+    );
+
+    // Drive the FIRST wrap's breaker to open.
+    for (let i = 0; i < 3; i++) await expectReject(first());
+    const err = await expectReject(first());
+    expect(err instanceof CircuitOpenError).toBe(true);
+    expect(firstCalls).toBe(3);
+
+    // The second wrap is unaffected: its own breaker is still closed, so its
+    // fn still runs.
+    await expectReject(second());
+    expect(secondCalls).toBe(1);
   });
 });

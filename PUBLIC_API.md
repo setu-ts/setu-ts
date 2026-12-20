@@ -10728,9 +10728,11 @@ Registers `IResilienceService` under `CAPABILITIES.RESILIENCE` (`'resilience'`).
 The service is stateless at the plugin level: it holds no timers, connections, or global state, so
 it registers **no health indicator and no `onClose` hook**. `wrap` builds the pattern chain once and
 returns a hardened callable; the circuit-breaker and bulkhead state persist across every invocation
-of that callable and are garbage-collected with it. Resilience protects an arbitrary async function
-— it is not HTTP middleware and does not itself retry HTTP requests, talk to Redis, or persist
-breaker state across instances.
+of that callable and are garbage-collected with it. `policy` builds the chain once as well, and
+every `execute` of the returned policy shares its state — one breaker, bulkhead and retry policy
+across calls whose arguments change per request. Resilience protects an arbitrary async function —
+it is not HTTP middleware and does not itself retry HTTP requests, talk to Redis, or persist breaker
+state across instances.
 
 ### Exports
 
@@ -10753,6 +10755,9 @@ itself the retryable signal (RFC 9110). The rate limiter's `Retry-After` is the 
 asymmetry: a fixed window genuinely knows when it resets.
 
 - **`IResilienceService`** — Resilience service interface (re-exported from `@setu-ts/common`)
+- **`IResiliencePolicy`** — returned by `IResilienceService.policy(options?)`;
+  `execute<T>(fn, signal?)` runs a call through the policy's shared breaker, bulkhead, retry and
+  timeout, with the same validation and errors as `wrap` (from `@setu-ts/common`)
 - **`WrapOptions`** — Pattern-selection options for `wrap` (re-exported)
 - **`CircuitBreakerPolicy`** — the count arm `{ threshold, timeout, resetTimeout }` (`threshold`
   failures within the rolling `timeout` window, ms) or the rate arm
@@ -10813,6 +10818,16 @@ try {
     /* attempt exceeded the 2000ms deadline */
   }
 }
+```
+
+A call whose arguments change per request hoists a `policy()` instead — the chain is built once, and
+every request runs its own arguments through it:
+
+```typescript
+const billingPolicy = resilience.policy({ circuitBreaker: true, retry: true, timeout: 2000 });
+
+// per request:
+const quote = await billingPolicy.execute((signal) => billing.quote({ items }, { signal }));
 ```
 
 The `wrap` signature and its options:

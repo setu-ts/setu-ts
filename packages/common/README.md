@@ -850,6 +850,7 @@ allowlist for baggage before forwarding it.
 | `IRedactionService`                   | interface |
 | `IRequest`                            | interface |
 | `IRequestContext`                     | interface |
+| `IResiliencePolicy`                   | interface |
 | `IResilienceService`                  | interface |
 | `IResponse`                           | interface |
 | `IResponseSchemaService`              | interface |

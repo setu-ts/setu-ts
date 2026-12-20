@@ -149,7 +149,9 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/sse-plugin/README.md': 6,
   'packages/websocket-plugin/README.md': 11,
   'packages/realtime-backplane-plugin/README.md': 3,
-  'packages/resilience-plugin/README.md': 2,
+  // Resilience policies for per-request arguments: +1 for the policy()/execute
+  // example in Usage.
+  'packages/resilience-plugin/README.md': 3,
   'packages/react-router-plugin/README.md': 9,
   'packages/starters/rest-starter/README.md': 8,
   'packages/starters/microservice-starter/README.md': 6,

@@ -8,6 +8,7 @@ import type {
   BulkheadPolicy,
   CircuitBreakerPolicy,
   HardenedCall,
+  IResiliencePolicy,
   IResilienceService,
   IRuntimeServices,
   ResilientCall,
@@ -52,6 +53,24 @@ function validatedRetryCopy(policy: ResolvedRetryPolicy): ResolvedRetryPolicy {
   return copy;
 }
 
+/**
+ * One resolved pattern layer: runs a call through the layers beneath it.
+ * Generic over the call's result type and taking the call itself per
+ * invocation, so a chain built once serves many calls — the shape both
+ * `wrap` (one bound call) and `policy` (one call per `execute`) run through.
+ * The signal is REQUIRED at the layers: every layer hands the next one a
+ * live signal, and optionality lives at the chain's boundary, where the
+ * never-aborted stand-in is supplied.
+ */
+type ChainLayer = <T>(fn: ResilientCall<T>, signal: AbortSignal) => Promise<T>;
+
+/**
+ * A resolved pattern chain, as `#buildChain` returns it: the caller's signal
+ * is OPTIONAL, the aborted-signal check runs before any layer, and a missing
+ * signal is replaced by the chain's never-aborted stand-in.
+ */
+type PatternChain = <T>(fn: ResilientCall<T>, signal?: AbortSignal) => Promise<T>;
+
 export class ResilienceService implements IResilienceService {
   readonly #runtime: IRuntimeServices;
   readonly #options: ResiliencePluginOptions;
@@ -90,6 +109,50 @@ export class ResilienceService implements IResilienceService {
    * with no `defaultRetry` and without `limit` and `delay` of its own
    */
   wrap<T>(fn: ResilientCall<T>, options: WrapOptions = {}): HardenedCall<T> {
+    const execute = this.#buildChain(options);
+    return (signal) => execute(fn, signal);
+  }
+
+  /**
+   * Builds the pattern chain once and returns a reusable policy: every
+   * `execute` shares ONE breaker, bulkhead and retry policy, the result type
+   * is per call, and the call's arguments travel in its closure. Validation
+   * and errors are the same as {@linkcode ResilienceService.wrap}'s, and
+   * happen here — at `policy()` time, before any call.
+   *
+   * @param options - Which patterns to apply and their policies
+   * @returns A frozen policy whose `execute` runs calls through the shared chain
+   * @throws {RangeError} When the selected timeout, retry, circuit-breaker,
+   * or bulkhead policy is invalid
+   * @throws {Error} When a pattern is requested as `true` with no matching
+   * `default*` policy configured on the plugin, or a retry object is given
+   * with no `defaultRetry` and without `limit` and `delay` of its own
+   */
+  policy(options: WrapOptions = {}): IResiliencePolicy {
+    const execute = this.#buildChain(options);
+    return Object.freeze({
+      execute: <T>(fn: ResilientCall<T>, signal?: AbortSignal): Promise<T> => execute(fn, signal),
+    });
+  }
+
+  /**
+   * Resolves and validates the selected policies — in the same order, with
+   * the same errors, at the same moment `wrap` has always thrown them — and
+   * builds the pattern chain ONCE over them, generic over the call handed to
+   * it per invocation. The ONE circuit breaker and ONE bulkhead are created
+   * here, never per call, so every invocation of `wrap`'s callable and every
+   * `execute` of the same policy share their state.
+   *
+   * @param options - Which patterns to apply and their policies
+   * @returns The resolved chain: it checks the caller's signal before any
+   * layer and substitutes its never-aborted stand-in for a missing signal
+   * @throws {RangeError} When the selected timeout, retry, circuit-breaker,
+   * or bulkhead policy is invalid
+   * @throws {Error} When a pattern is requested as `true` with no matching
+   * `default*` policy configured on the plugin, or a retry object is given
+   * with no `defaultRetry` and without `limit` and `delay` of its own
+   */
+  #buildChain(options: WrapOptions): PatternChain {
     const breakerPolicy = this.#resolveCircuitBreaker(options.circuitBreaker);
     const retryPolicy = this.#resolveRetry(options.retry);
     const bulkheadPolicy = this.#resolveBulkhead(options.bulkhead);
@@ -101,48 +164,53 @@ export class ResilienceService implements IResilienceService {
       validateTimeoutMs(timeoutMs, 'resilience.wrap timeout');
     }
 
-    // Built once per wrap, not per invocation: the stand-in handed to layers
+    // Built once per chain, not per invocation: the stand-in handed to layers
     // when the caller supplies no signal of their own. It is never aborted, so
     // sharing it across invocations is safe.
     const neverAborted = new AbortController().signal;
 
-    // Innermost first: timeout(fn).
-    let call: ResilientCall<T> = fn;
+    // Innermost first: the bare call. The layers below each take a REQUIRED
+    // signal, because every layer hands the next one a live signal.
+    let call: ChainLayer = (fn, signal) => fn(signal);
 
     if (timeoutMs !== undefined) {
-      const innerCall = call;
-      call = (signal) => runWithTimeout(innerCall, timeoutMs, this.#timers, signal);
+      const inner = call;
+      call = (fn, signal) => runWithTimeout((s) => inner(fn, s), timeoutMs, this.#timers, signal);
     }
 
     if (retryPolicy !== undefined) {
-      const innerCall = call;
-      call = (signal) => runWithRetry(innerCall, retryPolicy, this.#timers, signal);
+      const inner = call;
+      call = (fn, signal) => runWithRetry((s) => inner(fn, s), retryPolicy, this.#timers, signal);
     }
 
     if (breakerPolicy !== undefined) {
+      // Created ONCE per chain, not per invocation: every execution of this
+      // chain shares this breaker's rolling window and state.
       const breaker = new CircuitBreaker(breakerPolicy, () => this.#runtime.hrtime());
-      const innerCall = call;
-      call = (signal) => breaker.execute(innerCall, signal);
+      const inner = call;
+      call = (fn, signal) => breaker.execute((s) => inner(fn, s), signal);
     }
 
     if (bulkheadPolicy !== undefined) {
+      // Created ONCE per chain, not per invocation: every execution of this
+      // chain shares this bulkhead's slots and queue.
       const bulkhead = new Bulkhead(bulkheadPolicy);
-      const innerCall = call;
-      call = (signal) => bulkhead.run(innerCall, signal);
+      const inner = call;
+      call = (fn, signal) => bulkhead.run((s) => inner(fn, s), signal);
     }
 
     const chain = call;
     // `async` is load-bearing: `throwIfAborted` must surface as a REJECTED
-    // promise, never a synchronous throw, or `guarded(sig).catch(...)` would
-    // raise instead of catching and `HardenedCall`'s `Promise<T>` return type
-    // would be a lie.
-    return async (signal?: AbortSignal): Promise<T> => {
+    // promise, never a synchronous throw, or `wrap(fn)(sig).catch(...)` and
+    // `policy().execute(fn, sig).catch(...)` would raise instead of catching
+    // and the chain's `Promise<T>` return type would be a lie.
+    return async <T>(fn: ResilientCall<T>, signal?: AbortSignal): Promise<T> => {
       // Checked here rather than only inside the layers, so EVERY configuration
-      // behaves the same — including a wrap with no layers at all, and the
+      // behaves the same — including a chain with no layers at all, and the
       // timeout-only and breaker-only chains, which would otherwise invoke the
       // call and resolve successfully for a caller that had already cancelled.
       throwIfAborted(signal);
-      return await chain(signal ?? neverAborted);
+      return await chain(fn, signal ?? neverAborted);
     };
   }
 

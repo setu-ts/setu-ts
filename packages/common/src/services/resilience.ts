@@ -51,6 +51,34 @@ export type ResilientCall<T> = (signal: AbortSignal) => Promise<T>;
 export type HardenedCall<T> = (signal?: AbortSignal) => Promise<T>;
 
 /**
+ * A reusable resilience policy returned by {@linkcode IResilienceService.policy}.
+ *
+ * One policy holds one resolved pattern chain — ONE circuit breaker, ONE
+ * bulkhead and ONE retry policy — and every {@linkcode execute} runs its call
+ * through that shared state, so calls with per-request arguments accumulate
+ * breaker and bulkhead state across requests instead of each starting fresh.
+ * Two separate {@linkcode IResilienceService.policy} calls never share state.
+ *
+ * @since 0.14.0
+ */
+export interface IResiliencePolicy {
+  /**
+   * Runs `fn` through this policy's shared pattern chain.
+   *
+   * The result type is per invocation: one policy can guard calls of
+   * different shapes. The call's arguments travel in its closure — hand them
+   * to `fn` — and the optional `signal` cancels the whole call exactly as
+   * {@linkcode HardenedCall}'s does.
+   *
+   * @typeParam T - This call's result type
+   * @param fn - The protected call, handed the current attempt's signal
+   * @param signal - Optional caller-owned signal that cancels the whole call
+   * @returns The call's result
+   */
+  execute<T>(fn: ResilientCall<T>, signal?: AbortSignal): Promise<T>;
+}
+
+/**
  * Circuit breaker protecting calls to an unreliable dependency.
  *
  * @example
@@ -281,6 +309,8 @@ export interface WrapOptions {
  * const controller = new AbortController();
  * const pending = guarded(controller.signal);
  * controller.abort();
+ *
+ * // Per-request arguments: hoist a policy — resilience.policy(options) — and call execute per request.
  * ```
  * @since 0.1.0
  */
@@ -288,7 +318,9 @@ export interface IResilienceService {
   /**
    * Wraps `fn` with the selected patterns and returns a hardened callable that
    * reuses one shared pattern chain across invocations, so circuit-breaker and
-   * bulkhead state persist across calls.
+   * bulkhead state persist across calls. For a call whose arguments change per
+   * request, hoist a {@linkcode IResilienceService.policy} instead and run it
+   * with `execute`.
    *
    * Each attempt is handed an {@linkcode AbortSignal}. The `timeout` layer
    * aborts it with a `TimeoutError` when the deadline elapses, so a call that
@@ -304,4 +336,28 @@ export interface IResilienceService {
    * @returns A hardened callable accepting an optional caller-owned signal
    */
   wrap<T>(fn: ResilientCall<T>, options?: WrapOptions): HardenedCall<T>;
+
+  /**
+   * Builds the pattern chain once and returns a reusable
+   * {@linkcode IResiliencePolicy}: every `execute` shares ONE breaker,
+   * bulkhead and retry policy, the result type is per call, and the call's
+   * arguments travel in its closure. Validation and errors are the same as
+   * {@linkcode IResilienceService.wrap}'s, at `policy()` time.
+   *
+   * @example
+   * ```typescript
+   * const billingPolicy = resilience.policy({ circuitBreaker: true, retry: true, timeout: 2000 });
+   * // per request:
+   * const quote = await billingPolicy.execute((signal) => billing.quote({ items }, { signal }));
+   * ```
+   * @param options - Which patterns to apply and their policies
+   * @returns A policy whose `execute` runs calls through the shared chain
+   * @throws {RangeError} When the selected timeout, retry, circuit-breaker,
+   * or bulkhead policy is invalid
+   * @throws {Error} When a pattern is requested as `true` with no matching
+   * `default*` policy configured on the plugin, or a retry object is given
+   * with no `defaultRetry` and without `limit` and `delay` of its own
+   * @since 0.14.0
+   */
+  policy(options?: WrapOptions): IResiliencePolicy;
 }

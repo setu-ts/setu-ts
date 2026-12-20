@@ -34,10 +34,28 @@ const callApi = resilience.wrap(() => externalApi.call(), { retry: true, timeout
 await callApi();
 ```
 
-> **Hoist the wrapped call.** `wrap()` builds its breaker, bulkhead and retry state ONCE, into the
-> returned closure — so a `wrap()` written inside a handler runs fresh on every request and its
-> circuit breaker can never open (retry and timeout still work, which makes the mistake silent).
-> Wrap at module or plugin scope; call per request.
+A call whose arguments change per request hoists a `policy()` instead — the chain is built once, and
+every request runs its own arguments through it:
+
+```typescript
+declare const billing: {
+  quote(order: { items: number[] }, opts: { signal?: AbortSignal }): Promise<{ total: number }>;
+};
+
+// Hoist the policy once, at module or plugin scope:
+const billingPolicy = resilience.policy({ circuitBreaker: true, retry: true, timeout: 2000 });
+
+// Per request, that request's arguments travel in the closure:
+const items = [1, 2, 3];
+const quote = await billingPolicy.execute((signal) => billing.quote({ items }, { signal }));
+```
+
+> **Hoist the wrapped call — or the policy.** `wrap()` and `policy()` build their breaker, bulkhead
+> and retry state ONCE — so one written inside a handler runs fresh on every request and its circuit
+> breaker can never open (retry and timeout still work, which makes the mistake silent). Hoist at
+> module or plugin scope; call per request. For a call whose arguments change per request, hoist a
+> `policy()` and call `execute` per request with a closure carrying that request's arguments: one
+> policy shares one breaker, bulkhead and retry policy across every call and every result type.
 
 ## Options
 
