@@ -5,7 +5,7 @@ import { workspaceProtocolSpecifiers } from './node-build-gate.ts';
 export const REPOSITORY_URL = 'git+https://github.com/setu-ts/setu-ts.git';
 
 /** The npm `funding` value every published manifest carries; shared with the manifest generator. */
-export const FUNDING = { type: 'github', url: 'https://github.com/sponsors/setu-ts' } as const;
+export const FUNDING = { type: 'github', url: 'https://github.com/sponsors/dkpaul91' } as const;
 
 /** Narrows external JSON objects without trusting their fields. */
 function record(value: unknown): Record<string, unknown> {
