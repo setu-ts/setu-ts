@@ -344,13 +344,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- **audit-plugin** — `record.dataChanges.attribute`: an application hook attributing each recorded
-  change to an actor it decides (`userId`, `metadata`), carried from the request by an async
-  context; new exports `AuditAttribution`, `AuditAttributionResult` and
+- **audit-plugin** (#632) — `record.dataChanges.attribute`: an application hook attributing each
+  recorded change to an actor it decides (`userId`, `metadata`), carried from the request by an
+  async context; new exports `AuditAttribution`, `AuditAttributionResult` and
   `AuditAttributionUnavailableError`.
-- **cli** — `setu new --example teams` and `--example teams-class-based` offer the team-management
-  examples: members, invitations and custom roles over scoped RBAC, each proven by its own tests and
-  smoke run.
+- **cli** (#632) — `setu new --example teams` and `--example teams-class-based` offer the
+  team-management examples: members, invitations and custom roles over scoped RBAC, each proven by
+  its own tests and smoke run.
 - **decorator-plugin** (#630) — `@UseMiddleware(...)` attaches middleware to the
   interceptor/middleware/filter band, or with `UseMiddlewareOptions`
   `{ position: 'after-idempotency' }` after idempotency middleware, so replayed requests skip
