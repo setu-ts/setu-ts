@@ -536,9 +536,11 @@ describe('background jobs example', () => {
   it('refuses an invalid priority with 400 and stores nothing', async () => {
     await withApp(async (app) => {
       const storage = app.services.get<IStorage>(CAPABILITIES.STORAGE);
-      // Out of range, empty, hex, exponent, padded, negative and fractional:
-      // only plain decimal digits from 0 to 9 are a priority.
-      for (const [index, priority] of ['10', '', '0x5', '5e0', ' 5', '-1', '2.5'].entries()) {
+      // Out of range, empty, hex, exponent, padded, negative, fractional and
+      // too long for a number: only plain decimal digits from 0 to 9 are a
+      // priority.
+      const refused = ['10', '', '0x5', '5e0', ' 5', '-1', '2.5', '9'.repeat(400)];
+      for (const [index, priority] of refused.entries()) {
         const key = `bad-priority-${index}`;
         const response = await app.inject({
           method: 'POST',
@@ -554,6 +556,9 @@ describe('background jobs example', () => {
         assert.equal(response.statusCode, 400, `priority=${JSON.stringify(priority)}`);
         assert.equal(await storage.exists(importObjectKey(OWNER, key)), false);
       }
+
+      // Leading zeros are still plain decimal digits, however many there are.
+      await upload(app, bytes('zero-padded'), { priority: `${'0'.repeat(20)}9`, workMs: '0001' });
     });
   });
 
