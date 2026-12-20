@@ -1050,7 +1050,7 @@ here.
 - **Resilience policies for per-request arguments** (`common` + `resilience-plugin` —
   `IResilienceService.policy(options)` returns an `IResiliencePolicy` whose `execute(fn, signal?)`
   runs calls with per-request arguments through one shared breaker, bulkhead and retry policy, and
-  `wrap` runs through the same chain; on a `fix/` branch) — complete (PR pending).
+  `wrap` runs through the same chain; on a `fix/` branch) — complete (PR #631).
 - **Next milestone** — the `v0.14.0` release.
 
 ## Verification (run before declaring any work done)
