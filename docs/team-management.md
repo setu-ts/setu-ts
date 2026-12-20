@@ -189,18 +189,19 @@ provider prints only the envelope, so `main.ts` prints each outgoing letter as a
 line (tests and `createApp` never do).
 
 Accepting (`POST /invitations/accept`, any signed-in user) keeps the order of refusals tight: a
-missing or foreign-tenant row is `400`, the same refusal an invalid token gets; the signed-in user's
-stored email must equal the invited address, or `403`; then, inside the owner fence, the invitation
-must still be pending, the caller must not already be a member, and the invited role must still
-exist — each `409` — before the status write and the `RoleGrant` insert commit together. A replayed
-link fails at the binding: the status it was signed against is gone. `DELETE /invitations/:id`
-(`members:invite`) revokes a pending invitation, stopping its mailed link the same way. A PENDING
-row past its `expiresAt` never blocks a fresh invitation: the invite fence moves it to `revoked`
-(stopping its link the same way) and only an unexpired pending row answers `409` — and the
-role-delete check counts only unexpired pending invitations as "in use". And invitations do not
-outlive the standing of whoever sent them: when a member is removed, leaves, is moved to another
-role, or holds a custom role whose edit removes a permission, every pending invitation **they sent**
-is revoked in the same transaction.
+missing or foreign-tenant row is `400`, the same refusal an invalid token gets; the token is then
+verified against the row's current status (a replayed or tampered link `400`, an expired one `410`);
+the signed-in user's stored email must equal the invited address, or `403`; then, inside the owner
+fence, the invitation must still be pending, the caller must not already be a member, and the
+invited role must still exist — each `409` — before the status write and the `RoleGrant` insert
+commit together. A replayed link fails at the binding: the status it was signed against is gone.
+`DELETE /invitations/:id` (`members:invite`) revokes a pending invitation, stopping its mailed link
+the same way. A PENDING row past its `expiresAt` never blocks a fresh invitation: the invite fence
+moves it to `revoked` (stopping its link the same way) and only an unexpired pending row answers
+`409` — and the role-delete check counts only unexpired pending invitations as "in use". And
+invitations do not outlive the standing of whoever sent them: when a member is removed, leaves, is
+moved to another role, or holds a custom role whose edit removes a permission, every pending
+invitation **they sent** is revoked in the same transaction.
 
 ## Owner rules and the version fence
 
@@ -239,8 +240,8 @@ permissions, no duplicates, any permission outside the catalogue refused (`400`)
 evaluator would grant nothing for it. The name matches `^[a-z][a-z0-9-]{0,39}$`, and a **catalogue
 role name is refused**: the scoped grant resolver silently drops a custom role whose name shadows a
 catalogue role, so such a grant would carry nothing — refusing the name at creation keeps it from
-ever being minted. Deletion is refused with `409` while any member holds the role or any pending
-invitation names it; the catalogue roles themselves are fixed and refuse edit and delete.
+ever being minted. Deletion is refused with `409` while any member holds the role or any unexpired
+pending invitation names it; the catalogue roles themselves are fixed and refuse edit and delete.
 
 ## Audit
 
