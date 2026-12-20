@@ -4,6 +4,9 @@ import { workspaceProtocolSpecifiers } from './node-build-gate.ts';
 /** The provenance repository identity, shared with the manifest generator. */
 export const REPOSITORY_URL = 'git+https://github.com/setu-ts/setu-ts.git';
 
+/** The npm `funding` value every published manifest carries; shared with the manifest generator. */
+export const FUNDING = { type: 'github', url: 'https://github.com/sponsors/setu-ts' } as const;
+
 /** Narrows external JSON objects without trusting their fields. */
 function record(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -33,6 +36,14 @@ export function packedManifestProblems(
     }
   }
   if (record(pkg.repository).url !== REPOSITORY_URL) problems.push('repository.url is incorrect');
+  const funding = record(pkg.funding);
+  if (
+    funding.type !== FUNDING.type ||
+    funding.url !== FUNDING.url ||
+    Object.keys(funding).length !== 2
+  ) {
+    problems.push(`funding must equal ${JSON.stringify(FUNDING)}`);
+  }
   if (record(pkg.publishConfig).access !== 'public') {
     problems.push('publishConfig.access must be public');
   }

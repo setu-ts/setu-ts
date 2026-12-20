@@ -884,6 +884,8 @@ All notable changes to this project are documented here. The format follows
 - **common, resilience-plugin** (#631) — `IResilienceService.policy(options)` returns a reusable
   `IResiliencePolicy` whose `execute(fn, signal?)` runs calls with per-request arguments through one
   shared breaker, bulkhead and retry policy.
+- **every published package** — Manifests carry a `funding` link to the project's GitHub Sponsors
+  page, so `npm fund` lists it.
 
 ### Changed
 

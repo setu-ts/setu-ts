@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import {
   distTagFor,
+  FUNDING,
   npmSupportsTrustedPublishing,
   packedManifestProblems,
   packumentHasVersion,
@@ -29,6 +30,7 @@ const valid = {
   license: 'MIT',
   files: ['dist', 'src', 'AGENT_CARD.md'],
   dependencies: { '@setu-ts/common': '^0.8.0' },
+  funding: FUNDING,
 };
 describe('npm release rules', () => {
   it('stops before registry lookup when the actual library archive excludes its card', async () => {
@@ -91,6 +93,25 @@ describe('npm release rules', () => {
     expect(packedManifestProblems(valid, '0.8.0', true)).toContain(
       'dependencies: @setu-ts/common must equal workspace:^',
     );
+  });
+  it('refuses every funding shape that is not the published value, in both modes', () => {
+    const problem = `funding must equal ${JSON.stringify(FUNDING)}`;
+    const withoutFunding = Object.fromEntries(
+      Object.entries(valid).filter(([key]) => key !== 'funding'),
+    );
+    for (const bad of [
+      withoutFunding,
+      { ...valid, funding: FUNDING.url },
+      { ...valid, funding: { ...FUNDING, type: 'opencollective' } },
+      { ...valid, funding: { ...FUNDING, url: 'https://github.com/sponsors/other' } },
+      { ...valid, funding: { ...FUNDING, extra: 1 } },
+      { ...valid, funding: [FUNDING] },
+    ]) {
+      expect(packedManifestProblems(bad, '0.8.0')).toContain(problem);
+      expect(packedManifestProblems(bad, '0.8.0', true)).toContain(problem);
+    }
+    expect(packedManifestProblems(valid, '0.8.0')).not.toContain(problem);
+    expect(packedManifestProblems(valid, '0.8.0', true)).not.toContain(problem);
   });
   it('uses own registry versions and explicit release tags', () => {
     expect(packumentHasVersion({ versions: { '0.8.0': {} } }, '0.8.0')).toBe(true);

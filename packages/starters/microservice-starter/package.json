@@ -11,6 +11,10 @@
   "bugs": {
     "url": "https://github.com/setu-ts/setu-ts/issues"
   },
+  "funding": {
+    "type": "github",
+    "url": "https://github.com/sponsors/setu-ts"
+  },
   "publishConfig": {
     "access": "public"
   },

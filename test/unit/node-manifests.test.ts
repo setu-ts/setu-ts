@@ -29,6 +29,8 @@ import {
   renderCheckTsconfig,
   runNodeManifests,
 } from '../../scripts/node-manifests.ts';
+import { FUNDING } from '../../scripts/npm-release-gate.ts';
+import { PUBLISHED_PACKAGES } from '../../scripts/release-packages.ts';
 
 /** Builds one member from a map of member-relative paths to source text. */
 function member(
@@ -858,6 +860,20 @@ describe('npm publish metadata', () => {
     expect(() => renderPackageJson(unknown, classifyMember(unknown, new Map()).classified)).toThrow(
       'description',
     );
+  });
+  it('gives every published member the funding link, placed right after bugs', () => {
+    expect(PUBLISHED_PACKAGES).toContain(COMMON.dir);
+    const pkg = JSON.parse(renderPackageJson(COMMON, classifyMember(COMMON, nameToDir).classified));
+    expect(pkg.funding).toEqual(FUNDING);
+    const keys: string[] = Object.keys(pkg);
+    expect(keys[keys.indexOf('bugs') + 1]).toBe('funding');
+  });
+  it('omits funding for a member the release list does not publish', () => {
+    const unpublished = member('packages/not-published', '@setu-ts/common');
+    const pkg = JSON.parse(
+      renderPackageJson(unpublished, classifyMember(unpublished, nameToDir).classified),
+    );
+    expect('funding' in pkg).toBe(false);
   });
 });
 
