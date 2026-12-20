@@ -83,10 +83,11 @@ it per request), and only A lets several calls to one dependency share one break
 
 - **Decision:** `ResilienceService` gets a private `#buildChain(options)` that resolves and
   validates the policies exactly as `wrap()` does today (same order, same error classes, same
-  moment; each refusal message names its entry point, `resilience.wrap` or `resilience.policy`) and
-  returns a generic `<T>(fn: ResilientCall<T>, signal?: AbortSignal) => Promise<T>` with the
-  `throwIfAborted` check first. `policy(options)` returns `Object.freeze({ execute })` over it.
-  `wrap(fn, options)` builds the chain once and returns `async (signal) => execute(fn, signal)`.
+  moment; the timeout, retry and missing-default refusals name their entry point, `resilience.wrap`
+  or `resilience.policy`) and returns a generic
+  `<T>(fn: ResilientCall<T>, signal?: AbortSignal) => Promise<T>` with the `throwIfAborted` check
+  first. `policy(options)` returns `Object.freeze({ execute })` over it. `wrap(fn, options)` builds
+  the chain once and returns `async (signal) => execute(fn, signal)`.
 - **Why:** CLAUDE.md "one capability, one implementation": both entry points funnel through one
   chain, so they cannot drift.
 - **Test home:** `resilience-service.test.ts` — one table of option sets drives `wrap(fn, o)()` and

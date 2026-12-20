@@ -66,9 +66,10 @@ function validatedRetryCopy(policy: ResolvedRetryPolicy, entry: ChainEntry): Res
 type ChainLayer = <T>(fn: ResilientCall<T>, signal: AbortSignal) => Promise<T>;
 
 /**
- * The public entry point a chain is built for, named in every refusal the
- * build raises, so an error from `policy()` names `policy` and one from
- * `wrap()` names `wrap`.
+ * The public entry point a chain is built for, named in the timeout, retry
+ * and missing-default refusals the build raises, so such an error from
+ * `policy()` names `policy` and one from `wrap()` names `wrap`. Bulkhead and
+ * circuit-breaker range errors name only the field.
  */
 type ChainEntry = 'resilience.wrap' | 'resilience.policy';
 
@@ -126,8 +127,8 @@ export class ResilienceService implements IResilienceService {
    * `execute` shares ONE breaker, bulkhead and retry policy, the result type
    * is per call, and the call's arguments travel in its closure. Validation
    * and error classes are the same as {@linkcode ResilienceService.wrap}'s,
-   * and happen here — at `policy()` time, before any call — with each refusal
-   * message naming `resilience.policy`.
+   * and happen here — at `policy()` time, before any call — with the timeout,
+   * retry and missing-default refusals naming `resilience.policy`.
    *
    * @param options - Which patterns to apply and their policies
    * @returns A frozen policy whose `execute` runs calls through the shared chain
@@ -147,7 +148,7 @@ export class ResilienceService implements IResilienceService {
   /**
    * Resolves and validates the selected policies — in the same order, with
    * the same error classes, at the same moment `wrap` has always thrown them,
-   * each refusal message naming `entry` — and
+   * the timeout, retry and missing-default refusals naming `entry` — and
    * builds the pattern chain ONCE over them, generic over the call handed to
    * it per invocation. The ONE circuit breaker and ONE bulkhead are created
    * here, never per call, so every invocation of `wrap`'s callable and every

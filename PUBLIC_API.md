@@ -10757,8 +10757,8 @@ asymmetry: a fixed window genuinely knows when it resets.
 - **`IResilienceService`** — Resilience service interface (re-exported from `@setu-ts/common`)
 - **`IResiliencePolicy`** — returned by `IResilienceService.policy(options?)`;
   `execute<T>(fn, signal?)` runs a call through the policy's shared breaker, bulkhead, retry and
-  timeout, with the same validation and error classes as `wrap`, refusal messages naming
-  `resilience.policy` (from `@setu-ts/common`)
+  timeout, with the same validation and error classes as `wrap`, its timeout, retry and
+  missing-default refusals naming `resilience.policy` (from `@setu-ts/common`)
 - **`WrapOptions`** — Pattern-selection options for `wrap` (re-exported)
 - **`CircuitBreakerPolicy`** — the count arm `{ threshold, timeout, resetTimeout }` (`threshold`
   failures within the rolling `timeout` window, ms) or the rate arm

@@ -36,10 +36,10 @@ export function registerBillingRoutes(router: IRouterApi): void {
   answers first: gRPC clients brand server answers and own final refusals, not resets, cancels,
   discovery misses or aborts. `maxDelay` caps base backoff; `retryOn` filters.
 - Order: bulkhead → breaker → retry → timeout → function.
-- Hoist `wrap`/`policy` (stateful); pass per-call arguments via `execute`.
+- Hoist `wrap`/`policy`; pass per-call arguments via `execute`.
 - A breaker policy is a count or rate arm, not both.
 - `retry.limit` counts total attempts (safe integer ≥1); delay is finite ≥0. Invalid policies throw
-  at registration or wrap. Times are ms; per-attempt timeout >0 and ≤2147483647.
+  at registration, `wrap` or `policy`. Times are ms; per-attempt timeout >0 and ≤2147483647.
 - Breakers skip aborted calls and count final result after retries; an unrecovered timeout fails
   even if the function ignores abort and later resolves.
 - Timeout aborts the attempt signal; I/O ignoring it runs on after rejection. Caller abort stops

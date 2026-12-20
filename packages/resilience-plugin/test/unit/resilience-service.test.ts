@@ -756,6 +756,68 @@ const PARITY_CASES: readonly ParityCase[] = [
     ],
   },
   {
+    name: 'circuitBreaker: true with no default refused, naming the entry point',
+    pluginOptions: {},
+    wrapOptions: { circuitBreaker: true },
+    behaviour: () => Promise.resolve('unused'),
+    invocations: 0,
+    expectedCalls: 0,
+    expectedOutcomes: [
+      {
+        kind: 'error',
+        name: 'Error',
+        message: `${ENTRY}: circuitBreaker: true requires defaultCircuitBreaker in ResiliencePlugin options`,
+      },
+    ],
+  },
+  {
+    name: 'bulkhead: true with no default refused, naming the entry point',
+    pluginOptions: {},
+    wrapOptions: { bulkhead: true },
+    behaviour: () => Promise.resolve('unused'),
+    invocations: 0,
+    expectedCalls: 0,
+    expectedOutcomes: [
+      {
+        kind: 'error',
+        name: 'Error',
+        message: `${ENTRY}: bulkhead: true requires defaultBulkhead in ResiliencePlugin options`,
+      },
+    ],
+  },
+  {
+    name: 'retry object with no default and no limit refused, naming the entry point',
+    pluginOptions: {},
+    wrapOptions: { retry: { backoff: 'fixed' } },
+    behaviour: () => Promise.resolve('unused'),
+    invocations: 0,
+    expectedCalls: 0,
+    expectedOutcomes: [
+      {
+        kind: 'error',
+        name: 'Error',
+        message:
+          `${ENTRY}: a retry policy object requires defaultRetry in ResiliencePlugin ` +
+          'options, or must carry limit and delay itself',
+      },
+    ],
+  },
+  {
+    name: 'invalid retry limit refused, naming the entry point',
+    pluginOptions: {},
+    wrapOptions: { retry: { limit: 0, delay: 1, backoff: 'fixed' } },
+    behaviour: () => Promise.resolve('unused'),
+    invocations: 0,
+    expectedCalls: 0,
+    expectedOutcomes: [
+      {
+        kind: 'error',
+        name: 'RangeError',
+        message: `${ENTRY} retry: limit must be a safe integer greater than or equal to 1`,
+      },
+    ],
+  },
+  {
     name: 'true with no default refused with an Error',
     pluginOptions: { defaultBulkhead: { maxConcurrent: 3, maxQueue: 2 } },
     wrapOptions: { retry: true },

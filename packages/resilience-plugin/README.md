@@ -59,17 +59,17 @@ const quote = await billingPolicy.execute((signal) => billing.quote({ items }, {
 
 ## Options
 
-| Option                  | Type                   | Description                                                                                                                                                                        |
-| ----------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `defaultCircuitBreaker` | `CircuitBreakerPolicy` | Count or rate policy, consumed when a `wrap` sets `circuitBreaker: true`. Invalid defaults throw `RangeError` at plugin registration; invalid explicit policies throw at `wrap()`. |
-| `defaultRetry`          | `RetryPolicy`          | Used by `retry: true` and as defaults for partial retry policies.                                                                                                                  |
-| `defaultBulkhead`       | `BulkheadPolicy`       | Consumed when a `wrap` sets `bulkhead: true`.                                                                                                                                      |
+| Option                  | Type                   | Description                                                                                                                                                                                      |
+| ----------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `defaultCircuitBreaker` | `CircuitBreakerPolicy` | Count or rate policy, consumed when a `wrap` sets `circuitBreaker: true`. Invalid defaults throw `RangeError` at plugin registration; invalid explicit policies throw at `wrap()` or `policy()`. |
+| `defaultRetry`          | `RetryPolicy`          | Used by `retry: true` and as defaults for partial retry policies.                                                                                                                                |
+| `defaultBulkhead`       | `BulkheadPolicy`       | Consumed when a `wrap` sets `bulkhead: true`.                                                                                                                                                    |
 
 Setting a pattern to `true` with **no matching plugin default throws** — an unconfigured policy is a
 mistake, not a silent no-op. A retry `limit` must be a safe integer at least 1 and `delay` must be
 finite and non-negative. Invalid `defaultRetry` throws `RangeError` during plugin registration; an
-invalid policy selected by `wrap` throws `RangeError` when wrapping, before the function runs.
-`limit: 1` is valid and executes one attempt. Delays are milliseconds.
+invalid policy selected by `wrap` or `policy` throws `RangeError` when it is built, before any
+function runs. `limit: 1` is valid and executes one attempt. Delays are milliseconds.
 
 ## Errors
 
