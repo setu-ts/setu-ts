@@ -21,10 +21,13 @@
  * so a concurrent removal of the inviter, role edit or accept cannot commit
  * past a decision made on stale rows.
  *
- * The token never appears in an API response or a problem detail. Its ONE
+ * The token never appears in an API response or a problem detail. Its intended
  * log appearance is the delivery itself: this example runs the `'log'` mail
  * provider (which prints the envelope only), so `main.ts` logs the mailed
- * link as the letter's body — nothing else ever logs the token.
+ * link as the letter's body. The only other path is a failed send: its error
+ * is logged as thrown, so a mail provider or interceptor that puts the letter
+ * into its error would put the link in the log — none of the shipped
+ * providers does, and an interceptor must not.
  *
  * @module
  */
@@ -204,7 +207,9 @@ async function signAndMail(
     // own write) so inviting the address again is not refused with 409 —
     // WHEN the revoke write succeeds. If the revoke also fails, the row
     // stays pending and blocks re-inviting: the answer names the way out
-    // and carries both failures. Neither error ever carries the token.
+    // and carries both failures in its cause, which is logged as thrown:
+    // the token reaches the log only if the provider or an interceptor put
+    // the letter into its error.
     const revocation = deps.db
       .getRepository<Invitation>(INVITATIONS_ENTITY)
       .update(row.id, { status: 'revoked' });

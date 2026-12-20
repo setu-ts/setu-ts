@@ -184,9 +184,11 @@ lifetime is `TEAMS_INVITE_TTL` (default `48h`); on acceptance an expired token a
 `detail` that starts with a named problem (`invitation-token-expired: …`) and a malformed or
 tampered one `400`; the row's own `expiresAt` is the deadline — checked inside the fence, it answers
 the same `410` even while the signer's rounded-up token still verifies — and no response or problem
-detail ever carries the token text. The example's one log appearance is deliberate: the `'log'` mail
-provider prints only the envelope, so `main.ts` prints each outgoing letter as a `[demo mail to …]`
-line (tests and `createApp` never do).
+detail ever carries the token text. The example's intended log appearance is deliberate: the `'log'`
+mail provider prints only the envelope, so `main.ts` prints each outgoing letter as a
+`[demo mail to …]` line (tests and `createApp` never do). A failed send's error is logged as thrown,
+so a mail interceptor must never put the letter into an error it throws: the link would reach the
+log.
 
 Accepting (`POST /invitations/accept`, any signed-in user) keeps the order of refusals tight: a
 missing or foreign-tenant row is `400`, the same refusal an invalid token gets; the token is then
