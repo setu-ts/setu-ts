@@ -246,9 +246,10 @@ export interface AuditRecordOptions {
      * global middleware outside it (the application's error handler at
      * priority 0, both halves) and `onRequest`/`onResponse`/`onError` hooks. A
      * request dispatched in-process from inside another request's handler
-     * inherits that outer request's context and is attributed to its actor.
-     * Its
-     * `userId` (when a string) and `metadata` (when a plain object) are
+     * installs its own context, so its handler's writes are attributed to the
+     * inner request; writes outside the inner priority-15 onion — its
+     * middleware below 15 and its request hooks — still see the outer request
+     * and are attributed to its actor. Its `userId` (when a string) and `metadata` (when a plain object) are
      * merged into the entry; it cannot set or override `action`, `resource`,
      * `resourceId`, `before`, `after` or `result`, which the framework
      * derives from the write itself. A hook that throws — or returns a

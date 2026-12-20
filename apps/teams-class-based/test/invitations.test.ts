@@ -498,7 +498,9 @@ describe('a signing or mailing failure leaves nothing pending', () => {
         failNext = false;
         if (throwNonError) {
           // A non-Error thrown value with a null prototype: String() on it
-          // would throw, so the catch must describe it instead.
+          // would throw, so both catches — the single failure and the
+          // double failure that wraps it in an AggregateError — must
+          // describe it instead.
           const hostile: Error = Object.create(null) as Error;
           throw hostile;
         }
@@ -569,6 +571,22 @@ describe('a signing or mailing failure leaves nothing pending', () => {
       .getRepository<Invitation>(INVITATIONS_ENTITY)
       .findAll({ where: { tenantId: TENANT, email: 'nonerror@acme.test' } });
     assert.equal(rows[0]?.status, 'revoked');
+  });
+  it('answers 503 naming the way out when a null-prototype throw meets a failed revoke', async () => {
+    throwNonError = true;
+    failNext = true;
+    failNextRepositoryUpdate(box, 'Invitation');
+    const failed = await call(box, 'POST', '/invitations', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { email: 'nonerror-stuck@acme.test', role: 'viewer' },
+    });
+    assert.equal(failed.statusCode, 503);
+    assert.match(failed.json<{ detail?: string }>().detail ?? '', /still pending/);
+    const rows = await box.db
+      .getRepository<Invitation>(INVITATIONS_ENTITY)
+      .findAll({ where: { tenantId: TENANT, email: 'nonerror-stuck@acme.test' } });
+    assert.equal(rows[0]?.status, 'pending');
   });
 });
 

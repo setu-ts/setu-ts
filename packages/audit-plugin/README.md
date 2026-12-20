@@ -295,9 +295,10 @@ the middleware onion at priority 15: global middleware OUTSIDE it — the applic
 at priority 0 (its before-`next()` and after-`next()` halves) — and
 `onRequest`/`onResponse`/`onError` hooks run before the context is installed or after it is torn
 down, so writes from there reach the hook with `undefined`. A request dispatched in-process from
-inside another request's handler — `app.dispatch(new Request(...))` in a route — inherits that outer
-request's installed context, so its writes are attributed to the outer request's actor even though
-they sit outside the inner dispatch's own priority-15 onion.
+inside another request's handler — `app.dispatch(new Request(...))` in a route — installs its own
+context, so writes from its handler and its middleware above 15 are attributed to the inner request.
+Writes outside the inner onion — its middleware below 15 and its request hooks — still see the outer
+request's context and are attributed to the outer request's actor.
 
 ## Tamper evidence
 

@@ -404,7 +404,7 @@ export async function updateRole(
 }
 
 /**
- * Deletes a custom role. Refused while any grant or PENDING invitation in
+ * Deletes a custom role. Refused while any grant or UNEXPIRED pending invitation in
  * the workspace names it — deleting an assigned role would strand its
  * members with a name that resolves to nothing. The delete runs inside the
  * owner fence, where the actor's grant, the role's rows, the grants naming
@@ -416,9 +416,9 @@ export async function updateRole(
  * @param name - The role to delete
  * @throws {HttpError} 400 for a catalogue role
  * @throws {HttpError} 404 when the workspace defines no such role
- @throws {HttpError} 409 while the role is assigned, or named by an
- UNEXPIRED pending invitation (an expired one never blocks); the
- actor's access changing concurrently refuses with 403
+ * @throws {HttpError} 409 while the role is assigned, or named by an
+ *   UNEXPIRED pending invitation (an expired one never blocks); the
+ *   actor's access changing concurrently refuses with 403
  */
 export async function deleteRole(
   deps: RolesDeps,

@@ -463,11 +463,10 @@ export async function revokeInvitation(
  *    must name the same row and tenant (`400`);
  * 3. the signed-in user's email must equal the invited email (`403`);
  * 4. in ONE owner-fence transaction, where the state the write depends on
-  *    is re-read through the unit of work: the invitation still pending AND not
-  *    past its `expiresAt` — the ROW is the deadline, checked in the fence
-  *    (`410`); a concurrent or replayed accept → `409`; the caller not ALREADY a
-
- *    (a member holds exactly one grant, so two concurrent accepts cannot
+ *    is re-read through the unit of work: the invitation still pending AND not
+ *    past its `expiresAt` — the ROW is the deadline, checked in the fence
+ *    (`410`); a concurrent or replayed accept → `409`; the caller not ALREADY a
+ *    member (a member holds exactly one grant, so two concurrent accepts cannot
  *    write two → `409`), and the invited role still existing (a
  *    role deleted between the check and the write → `409`); then mark the
  *    invitation accepted and create the `RoleGrant`.

@@ -228,7 +228,8 @@ invite, accept, revoke, change, remove, leave, custom role create/edit/delete â€
 one fence. Two writes sit outside it, both named: the bootstrap (its precondition, an existing
 workspace row, cannot hold before the row exists, so it opens its own serializable transaction and
 re-checks the id), and the compensating revoke after a failed signing or mail send â€” a delivery
-failure must move the stranded row out of `pending` immediately, outside the rolled-back invite.
+failure must move the stranded row out of `pending` immediately, after the invite's transaction has
+committed.
 
 ## Custom roles
 

@@ -288,7 +288,9 @@ export class RolesService {
    * not be able to strip it either. Nothing is written when any permission
    * is missing. Catalogue roles are not editable (400) and an unknown name
    * is a 404. The write runs inside the owner fence, where the actor's grant
-   * and the current definition are re-read.
+   * and the current definition are re-read; an edit that REMOVES a permission
+   * also revokes, in the same transaction, every pending invitation the
+   * role's holders sent — the same rule a re-role applies.
    *
    * @param ctx - The request context (the acting principal)
    * @param tenantId - The workspace
@@ -420,7 +422,7 @@ export class RolesService {
   }
 
   /**
-   * Deletes a custom role. Refused while any grant or PENDING invitation in
+   * Deletes a custom role. Refused while any grant or UNEXPIRED pending invitation in
    * the workspace names it — deleting an assigned role would strand its
    * members with a name that resolves to nothing. The delete runs inside
    * the owner fence, where the actor's grant, the role's rows, the grants
@@ -431,9 +433,9 @@ export class RolesService {
    * @param name - The role to delete
    * @throws {HttpError} 400 for a catalogue role
    * @throws {HttpError} 404 when the workspace defines no such role
-   @throws {HttpError} 409 while the role is assigned, or named by an
-   UNEXPIRED pending invitation (an expired one never blocks); the
-   actor's access changing concurrently refuses with 403
+   * @throws {HttpError} 409 while the role is assigned, or named by an
+   *   UNEXPIRED pending invitation (an expired one never blocks); the
+   *   actor's access changing concurrently refuses with 403
    */
   async deleteRole(ctx: IRequestContext, tenantId: string, name: string): Promise<void> {
     const userId = ctx.request.user?.id;

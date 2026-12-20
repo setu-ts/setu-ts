@@ -40,11 +40,11 @@ export const audit = AuditPlugin({
   storage); others reject a scope with `AuditScopeUnsupportedError`.
 - `record.dataChanges` records listed entities' writes transactionally; needs
   `CAPABILITIES.DATA_CHANGES` and `storage: 'database'`; `connection` picks a named instance;
-  per-tenant services use the default; `before: true` reads one row per watched write. `attribute`
-  (synchronous; the request context, `undefined` outside a request and outside the priority-15 onion
-  — middleware below 15, request hooks; above 15 and the handler see it) adds an `audit-attribution`
-  middleware; no `createAsyncContext` fails registration with `AuditAttributionUnavailableError`; a
-  throwing, invalid, or Promise result fails the write.
+  per-tenant services use the default; `before: true` reads one row per watched update or delete.
+  `attribute` (synchronous; the request context, `undefined` outside a request and outside the
+  priority-15 onion — middleware below 15, request hooks; above 15 and the handler see it) adds an
+  `audit-attribution` middleware; no `createAsyncContext` fails registration with
+  `AuditAttributionUnavailableError`; a throwing, invalid, or Promise result fails the write.
 - `bigint` stores as a decimal string, binary as base64; the MAC covers that form.
 - `integrity` HMAC-SHA-256-signs every entry; a key is a string or `Uint8Array` of at least 32 bytes
   (checked by `AuditPlugin`/`AuditService`). `verifyAuditEntries` reports a damaged or missing

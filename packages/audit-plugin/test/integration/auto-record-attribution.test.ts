@@ -9,7 +9,9 @@
  *
  * Proven here: an authenticated write through a route carries the hook's
  * `userId` and `metadata`; two concurrent requests parked mid-handler each
- * carry their own actor; a write outside a request attributes nothing; the
+ * carry their own actor; a nested in-process dispatch attributes its own
+ * handler's write to itself and a write below its onion to the outer request;
+ * a write outside a request attributes nothing; the
  * hook's extra keys never override the framework's `action`, `resource`,
  * `resourceId`, `before`, `after` or `result`; a throwing or bad-shape hook
  * fails the write exactly like a storage failure — the row rolls back with
@@ -89,6 +91,12 @@ interface Harness {
 interface HarnessOptions {
   readonly attribute?: AuditAttribution;
   readonly integrity?: AuditIntegrityOptions;
+  /**
+   * Adds a global middleware at priority 5 — OUTSIDE the priority-15
+   * `audit-attribution` onion — that writes the order named by
+   * `x-early-order` before calling `next()`.
+   */
+  readonly earlyWrites?: boolean;
 }
 
 /**
@@ -148,6 +156,18 @@ async function startHarness(options: HarnessOptions): Promise<Harness> {
     },
     { priority: 300, name: 'auth' },
   );
+  if (options.earlyWrites === true) {
+    app.middleware.add(
+      async (rctx, next) => {
+        const early = rctx.request.headers.get('x-early-order');
+        if (early !== null) {
+          await db().getRepository<Record<string, unknown>>('orders').create({ id: early });
+        }
+        return next();
+      },
+      { priority: 5, name: 'early-write' },
+    );
+  }
   await app.start();
 
   const gates = new Map<string, Deferred>();
@@ -286,6 +306,50 @@ describe('AuditPlugin record.dataChanges.attribute — through a real kernel app
         }
         expect(principalsByRequestId.get(requestId)).toBe(entry.userId);
       }
+    } finally {
+      await harness.app.stop();
+    }
+  });
+
+  it('a nested in-process dispatch attributes inside its own onion and inherits outside it', async () => {
+    const harness = await startHarness({
+      attribute: (request) => {
+        const userId = request?.request.user?.id;
+        return userId === undefined ? {} : { userId };
+      },
+      earlyWrites: true,
+    });
+    try {
+      // A route that dispatches a second request in-process from its
+      // handler, as a different user, whose priority-5 middleware writes
+      // `n-early` and whose handler writes `n-inner`.
+      harness.app.router.post('/outer', async (rctx) => {
+        if (harness.app.dispatch === undefined) throw new Error('the kernel app has no dispatch');
+        const inner = await harness.app.dispatch(
+          new Request('http://localhost/orders', {
+            method: 'POST',
+            headers: {
+              'x-user-id': 'inner-user',
+              'x-order': 'n-inner',
+              'x-early-order': 'n-early',
+            },
+          }),
+        );
+        return rctx.response.json({ inner: inner.status });
+      });
+      const res = await harness.app.inject({
+        method: 'POST',
+        url: '/outer',
+        headers: { 'x-user-id': 'outer-user' },
+      });
+      expect(res.statusCode).toBe(200);
+      const entries = await harness.audit.query({ resource: 'orders' });
+      const byOrder = new Map(entries.map((entry) => [entry.resourceId, entry]));
+      // Inside the inner dispatch's own onion: its own request and actor.
+      expect(byOrder.get('n-inner')?.userId).toBe('inner-user');
+      // Outside it (priority 5, before the inner context is installed): the
+      // OUTER request's context, still current in the outer handler.
+      expect(byOrder.get('n-early')?.userId).toBe('outer-user');
     } finally {
       await harness.app.stop();
     }
