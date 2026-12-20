@@ -10,7 +10,7 @@ message broker and the notification store are all in-process.
 | Route              | What it does                                                                                         |
 | ------------------ | ---------------------------------------------------------------------------------------------------- |
 | `POST /imports`    | Streams the request body into memory storage with `putStream` and enqueues an `import` job.          |
-| `GET /jobs/:id`    | The job record from `getJob`: state, progress, result or failure.                                    |
+| `GET /jobs/:id`    | The caller's own job record from `getJob`: state, progress, result or failure. Others' jobs are 404. |
 | `GET /digests`     | What the digest worker has seen: settled batches, delivered reminders and forwarded progress values. |
 | `GET /inbox`       | One page of the caller's notifications, newest first, the unread count and `nextCursor` if more.     |
 | `POST /inbox/read` | Marks the given notification ids read for the caller, as `{ "ids": ["…"] }`.                         |
@@ -34,7 +34,9 @@ one the app mints an id.
   `priority` and a per-job `timeoutMs`, a `limiter`, `onProgress` and `onCompleted`. The processor
   calls `job.updateProgress`, passes `job.signal` to its awaited work and returns `{ imported }`.
 - **Job records.** `GET /jobs/:id` reads `IQueue.getJob`, so a job is observable as `waiting`,
-  `active` with progress, then `completed` with its result - or `failed` with `JobTimeoutError`.
+  `active` with progress, then `completed` with its result - or `failed` with `JobTimeoutError`. A
+  job record carries no owner, so the upload stores a marker under `jobs/<owner>/<id>` and the route
+  answers only the caller who enqueued the job; any other caller gets the same 404 as an unknown id.
 - **Completion events.** A finished import publishes `imports.completed` and a reminder with
   `delayMs` on the memory broker. The digest worker consumes completions with `subscribeBatch`
   (`maxSize: 5`, `maxWaitMs: 60_000`) and writes one digest per batch: up to five completions, or

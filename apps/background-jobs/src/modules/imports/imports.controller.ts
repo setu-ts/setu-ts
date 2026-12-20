@@ -1,6 +1,6 @@
 /**
  * Import routes: a streamed upload that enqueues the import job, and the job's
- * status.
+ * status for the caller who enqueued it.
  *
  * @module
  */
@@ -11,6 +11,7 @@ import { requireOwner } from '../../identity.ts';
 import { wholeNumber } from '../../query.ts';
 import { IMPORT_JOB } from './imports.job.ts';
 import type { ImportJobData } from './imports.job.ts';
+import { ownsJob, recordJobOwner } from './imports.owners.ts';
 import { IMPORT_KEY_HEADER, importKeyOf, importObjectKey, limitUpload } from './imports.upload.ts';
 
 /** Work time an upload gets when it names none. */
@@ -74,13 +75,19 @@ export function registerImportsRoutes(router: IRouterApi, services?: IServiceReg
       priority,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
     });
+    await recordJobOwner(storage, owner, id);
     return ctx.response.status(202).json({ id, objectKey, bytes: upload.bytes() });
   });
 
   router.get('/jobs/:id', async (ctx) => {
+    const owner = requireOwner(ctx);
+    const id = ctx.params['id'] ?? '';
+    const storage = services.get(CAPABILITIES.STORAGE);
     const queue = services.get(CAPABILITIES.QUEUE);
-    const record = await queue.getJob(IMPORT_JOB, ctx.params['id']);
-    if (record === null) throw notFound(`Job ${ctx.params['id']} was not found.`);
+    // Another owner's job answers the same 404 as an unknown one, so a caller
+    // cannot learn which ids exist.
+    const record = (await ownsJob(storage, owner, id)) ? await queue.getJob(IMPORT_JOB, id) : null;
+    if (record === null) throw notFound(`Job ${id} was not found.`);
     return ctx.response.json(record);
   });
 }

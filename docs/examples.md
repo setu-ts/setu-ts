@@ -1430,7 +1430,8 @@ transform bounded at 1 MiB — an upload past it answers 413 Problem Details wit
 validates its query controls (`workMs`, `priority`, `timeoutMs`) before the body is touched, and
 enqueues the `import` job. `GET /jobs/:id` reads `getJob`, so the job is observable as `waiting`,
 `active` with progress, then `completed` with its result — or `failed` with `JobTimeoutError` past
-its `timeoutMs`.
+its `timeoutMs`. It answers only the owner who enqueued the job, through a marker the upload stores
+beside it; anyone else gets the same 404 as an unknown id.
 
 A finished import publishes `imports.completed` and a reminder held back with `delayMs`. The digest
 plugin consumes completions with `subscribeBatch` (up to five per digest, or what arrived within a
@@ -1449,7 +1450,9 @@ pnpm --dir apps/background-jobs run smoke
   and notification store, the registered import processor, and the digest plugin.
 - [`src/modules/imports/imports.controller.ts`](../apps/background-jobs/src/modules/imports/imports.controller.ts)
   — `POST /imports` validates the query controls, bounds and stores the stream, and enqueues the
-  job; `GET /jobs/:id` reads it back.
+  job; `GET /jobs/:id` reads it back for its owner.
+- [`src/modules/imports/imports.owners.ts`](../apps/background-jobs/src/modules/imports/imports.owners.ts)
+  — the owner marker recorded at enqueue time and checked before a job record is served.
 - [`src/modules/imports/imports.upload.ts`](../apps/background-jobs/src/modules/imports/imports.upload.ts)
   — the counting transform that bounds the request stream and the `x-import-key` naming rule.
 - [`src/modules/imports/imports.job.ts`](../apps/background-jobs/src/modules/imports/imports.job.ts)
