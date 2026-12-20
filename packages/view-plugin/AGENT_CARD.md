@@ -48,6 +48,7 @@ export function views(view: IViewEngine) {
 
 ## Other options
 
+- `raw` inserts trusted HTML without escaping.
 - `engine: 'hono-html'` selects template authoring in plain TypeScript; both built-in modes use one
   engine.
 - `engine: 'hono-jsx'` selects JSX authoring; configure the application's JSX runtime accordingly.

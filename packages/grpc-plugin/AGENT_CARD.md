@@ -1,8 +1,8 @@
 # @setu-ts/grpc-plugin — RPC services
 
 **Add it:** `setu add grpc` adds Connect and Protobuf peers and prints registration. Provides
-`CAPABILITIES.GRPC` (`IGrpcService`). Clients need `@connectrpc/connect-node` and Node or Bun.
-Workers refuse; on Deno a departing peer may crash the process.
+`CAPABILITIES.GRPC` (`IGrpcService`). Outside Workers, outbound clients need
+`@connectrpc/connect-node`. Workers refuse outbound clients.
 
 ## Serve generated service descriptors
 
@@ -42,18 +42,17 @@ export function registerRpcService(
 - Native gRPC needs Node/Bun with `RuntimePlugin({ http2 })`; otherwise status 12. Connect and
   gRPC-Web are served.
 - Duplicate service names throw; omit implementation for reflection only.
-- Server answers (handler errors) succeed; status Connect cannot decode, no answer, unavailable,
-  unimplemented, deadline and peer cancel fail. Abort, pre-send faults and early ENHANCE_YOUR_CALM
-  resets report nothing, as do headers over a peer's advertised limit and 8 KiB, or over 64 KiB
-  refused on an open session with no known limit; at or under 8 KiB the instance fails.
-- Marked drain 503s resent once; wire errors carry a retry hint from the code; discover pods.
-- Stream cancel aborts `ctx.signal`, then awaits cleanup unbounded.
+- `grpcClient(services, Definition, target, options)` resolves a typed client by discovery name or
+  absolute URL. Use `grpcClientProvider` for DI.
+- Wire errors carry retry hints. Server answers such as NOT_FOUND are final by default.
+- Stream cancel aborts `ctx.signal`. Pass it to cancellable work.
 - Health works without HealthPlugin; aggregate degraded is not serving.
 
 ## Options
 
-- `interceptors` adds Connect interceptors.
+- `interceptors` wraps server calls. Set `serve: false` with no services for clients only. Use
+  `clients` for target defaults and `clientInterceptors` for global client hooks.
 - `connectModule` injects a loaded runtime; `adaptConnectModule` adapts modules.
-- `GrpcRuntimeLoadError`: missing runtime; `GrpcDescriptorError`: bad descriptors;
-  `GrpcHeaderListTooLargeError`: caller headers too large; `GrpcExcessiveLoadError`: an
-  ENHANCE_YOUR_CALM reset, not resent.
+- `GrpcClientOptions` from @setu-ts/common includes basePath, protocol, httpVersion, timeoutMs and
+  interceptors. Plugin `readMaxBytes` bounds inbound messages and client replies.
+  `GrpcUnavailableError` signals service unavailability.

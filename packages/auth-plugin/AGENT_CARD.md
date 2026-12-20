@@ -41,19 +41,19 @@ if (principal === null) {
 
 ## Behaviour
 
-- At start `ISignedValues.signRoute` binds the method. HEAD throws TypeError. Sign GET.
-- Passive auth (300) needs guards: no principal 401, denied 403, no RBAC 501. Scoped grant source
-  errors or limit breaches: 503.
+- For signed route links, `ISignedValues.signRoute` binds the method. Sign GET for HEAD callers.
+- Guards enforce authentication (401) or authorization (403, or 501 without RBAC).
 - API-key `validate`: null = bad; throw → 503.
-- API-key, JWT and issuer headers refuse Cookie.
 - JWT_SECRET: option → secrets → config → env. HS256 needs ≥32 bytes; RS256 skips lookup.
-- Signed links, JWTs (own and outside issuers), refresh tokens, passkey fields take canonical
-  base64url only; other spellings are refused.
+- `requireAuth({ strategies: ['api-key'] })` selects strategies by configured name.
 - Sign-in/MFA clear CSRF. `signIn.sessionStamp` (else `accounts.sessionStamp`) revokes sessions.
   JWTs need non-empty `sub`; scoped tokens fail RBAC guards; `tenantClaim` binds tenants.
-- `requireAuth({ credentials: 'header' })` limits credential kind; `signInPage` redirects with
-  `returnTo`; APIs keep 401. Accept fallback needs HTML/XHTML at positive q.
+- `requireAuth({ credentials: 'header' })` limits credential kind. `signInPage` redirects GET/HEAD
+  navigations (Sec-Fetch-Mode navigate, else an HTML/XHTML Accept; never XHR or its own path) with
+  `returnTo`; else 401.
 - `requireScopes` is ALL-of; `definePolicy`/`requirePolicy` for policies; `scopedRbac` scopes.
-- `createQuota({ message })` sets the 429 detail; `quota.usage(key)` reads budgets.
-- `RefreshTokenService` needs `resolvePrincipal` (rereads the user; `null` refuses).
+- `issuers` trusts external JWTs. `resourceServer` sets resourceHosts; top-level
+  confineScopedTokens. `signIn` needs SessionPlugin and supplies `CAPABILITIES.AUTH_EVENTS`.
+- `RefreshTokenService` requires `resolvePrincipal`. Set sessionStamp for revocation and
+  refreshTokenFamilyMaxAge for lifetime.
 - Links: `signedValues`/`requireSignedUrl`, not JWTs; `accounts` reset/verify.

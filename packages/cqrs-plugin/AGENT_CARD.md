@@ -50,6 +50,9 @@ export function registerEchoRoutes(router: IRouterApi): void {
 
 ## Other options
 
-- `queryHandlers` registers read handlers; execute them through `queryBus.execute`.
+- `queryHandlers` registers read handlers. Execute them through `queryBus.execute`. Scaffold with
+  `setu g command-handler <name>` or `setu g query-handler <name>`.
+- For classes use `@CommandHandler` or `@QueryHandler` from @setu-ts/decorator-plugin and register
+  via `DecoratorPlugin({ ingress })`.
 - `behaviors` accepts instances or factories receiving the service registry.
 - `CommandBus` and `QueryBus` can also be constructed directly without the plugin.

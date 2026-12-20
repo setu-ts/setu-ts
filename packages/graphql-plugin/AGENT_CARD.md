@@ -37,10 +37,8 @@ ctx.response.status(outcome.status).json(outcome.result);
 
 - Opt into `application/graphql-response+json` with an explicit positive-quality Accept range.
 - The HTTP path defaults to `/graphql`; `graphiql` and `introspection` default to `true`.
-- `maxDepth` defaults to 10; `0` disables it; a non-integer or negative value is refused. Depth
-  counts through fragment spreads; only fields add a level. `maxNodes` defaults to `0` (off).
-  `maxTokens` (default 15000) bounds a document at parse; `maxNestingDepth` (default 200) bounds
-  `{`/`[` and `variables` nesting; `0` disables either; invalid values refused.
+- Set maxDepth (10 default), maxNodes (0 default), maxTokens (15000) and maxNestingDepth (200) to
+  bound work. 0 disables a limit.
 - `maskInternalErrors` defaults true.
 - `documentCacheSize` defaults to 1000; `0` disables document caching.
 - Default resolver context contains `services`; HTTP requests also supply `requestContext`, `user`
@@ -49,8 +47,9 @@ ctx.response.status(outcome.status).json(outcome.result);
 ## Other options
 
 - Use `schema` instead of `typeDefs` plus `resolvers` for a pre-built schema.
-- `subscriptions` enables transports; `apq` enables persisted queries; `maxBatchSize` enables
-  batching.
+- `subscriptions` configures websocket/SSE. Resolvers define subscribe and optional resolve. Set
+  onConnect to refuse WebSocket clients by returning false. `apq` takes ttlSeconds and maxEntries.
+  `maxBatchSize` enables batching.
 - `buildContext`, `formatError`, `validationRules` and `rootValue` customize execution.
   `buildContext` gets `services`, plus `requestContext` and `request` over HTTP/SSE or `connection`
   over WebSocket.

@@ -37,23 +37,22 @@ export function registerBillingRoutes(router: IRouterApi): void {
 
 ## Rules
 
-- `resolve` includes ejected instances; `pick` filters with full-pool fallback. `pick`/`resolveUrl`
-  return `null` when empty. Default round-robin.
+- `resolve` includes ejected instances. `pick` filters with full-pool fallback. `pick`/`resolveUrl`
+  return `null` when empty. Default round-robin. A cold outage throws `DiscoveryUnavailableError`
+  (503).
 - Warm reads use cache; a read (watched too) starts background refresh once `cacheTtlMs` old (30000
   ms; `0` every call; bad values refused). Cold reads share `resolveTimeoutMs` (2000 ms; `0`
   unbounded).
-- Failed warm refreshes retry at 1, 2, 4, 8, 16, 30 s; cold failures are unspaced.
 - `emptyAnswerGraceMs` holds warm lists on empty answers (30000 ms; `0` immediate). A timer re-reads
   at expiry; empty results reach watchers unprompted. Nonempty answers/close end it.
-- One provider watch per name; joiners get the cache now; lists may repeat.
-- Data `degraded` (status stays `up`): warm failures/held empties. `staleForMs`: failed-list age.
-  All providers cache health for 5 s; DNS uses its last lookup outcome. DNS absent names resolve
-  `[]`; other errors reject.
-- Warm reporters survive cold failures (256 cold reporters; 20 cold warns/min). At most 256
-  unwatched empty-only names stay cached. Sync/async listener errors are isolated, warn once.
-  Superseded reads open no outage.
-- Consul ids default to `<serviceName>@<address>:<port>`; escape `%`/`@` as `%25`/`%40`.
-- Five failures in 30000 ms eject for 30000 ms, with a 50% pool cap; success clears state.
+- `watch(name, listener)` resolves an unsubscribe function. Joiners get the cached list first.
+- DNS absent names resolve an empty list. Other errors reject.
+- Consul, or a custom provider implementing `registerSelf`, supports `selfRegistration` with
+  serviceName, address and port. static, kubernetes and dns refuse with
+  `SelfRegistrationNotSupportedError`. A custom `registerSelf` must apply `registration.check`.
+- Use `report(instance, outcome)` with success or failure to feed outlier ejection. Tune
+  failureThreshold, windowMs, durationMs and maxEjectionPercent in `ejection`.
 
-Providers: static/consul/kubernetes/dns/custom. Strategies: random/weighted-random.
-`ejection: false` disables ejection. DNS needs runtime `dns` (`servers`: `createDnsResolver`).
+Providers: static/consul/kubernetes/dns/custom. `strategy` or a `pick` override selects round-robin,
+random or weighted-random. `ejection: false` disables ejection. DNS needs runtime `dns` (`servers`:
+`createDnsResolver`).

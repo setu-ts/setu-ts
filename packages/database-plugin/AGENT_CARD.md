@@ -37,25 +37,25 @@ await db.transaction((uow) =>
 
 ## Behaviour
 
-- SQL outboxes need nullable text `baggage` in table and entity.
-- Memory data is lost at exit.
 - `findById`/`findOne` return `null` if absent.
 - Only unit-of-work repositories join the transaction. Nested `db.transaction` joins it too; an
   inner throw marks it rollback-only. Watched outer writes open a transaction or throw
   `OuterWriteInTransactionError` inside one. Ended units and unsupported isolation reject.
-- Watched writes emit via `CAPABILITIES.DATA_CHANGES`; a listener rejection rolls back.
+- Subscribe to watched writes through `CAPABILITIES.DATA_CHANGES` (`IDataChangeSource` from
+  @setu-ts/common). Listener failure rolls back. `CAPABILITIES.TRANSACTION_SCOPE` exposes
+  settlement.
 - `query` rejects on memory; `migrate` everywhere.
-- DynamoDB/Cosmos/Bigtable calls end at `requestTimeoutMs` (15000, `0` off): 504.
-- `/ready`: DynamoDB/Bigtable read `readinessEntity`; Cosmos `database.read()`.
-- Saturated pg pool, no clean release in 10 s: not ready.
+- `updateVersioned` and `deleteVersioned` reject a stale version with `VersionConflictError`.
+  Conditional writes in DynamoDB, Cosmos and Bigtable transactions can reject with
+  `SerializationConflictError`.
 
 ## Other options
 
+- `createDatabaseNotificationStore` backs a durable notification inbox.
 - Other types: prisma, drizzle, mongodb, dynamodb, cosmos, bigtable, custom.
-- `name` names a token; `readiness`: migrations.
-- `createDatabaseTenantRegistry()` feeds multi-tenancy `tenants`.
-- `findAll` filters/orders; `findPage` cursor-pages, by key without `orderBy` (memory: UUIDs;
-  DynamoDB scan: none).
+- Named instances suffix their capability tokens.
+- `createDatabaseTenantRegistry` feeds multi-tenancy.
+- `findPage` cursor-pages.
 - `encryption` encrypts fields; only `blindIndex` equality finds them; change events show
   `'[encrypted]'`.
 - `stamps` stamps `createdAt`/`updatedAt` (+`*By` with `actor`) per listed entity; create overwrites

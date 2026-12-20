@@ -22,11 +22,14 @@ export function registerProductRoutes(router: IRouterApi): void {
 ## Cache a value
 
 ```ts
-import { CAPABILITIES, type ICacheStore } from '@setu-ts/common';
+import { CAPABILITIES, type ICacheService } from '@setu-ts/common';
 
-const cache = ctx.services.get<ICacheStore>(CAPABILITIES.CACHE);
-await cache.set('rates', { eur: 1.1 }, 300);
-const rates = await cache.get<{ eur: number }>('rates');
+const store = ctx.services.get(CAPABILITIES.CACHE);
+if (!('getOrSet' in store) || typeof store.getOrSet !== 'function') {
+  throw new Error('This cache provider does not support getOrSet');
+}
+const cache = store as ICacheService;
+const rates = await cache.getOrSet('rates', async () => ({ eur: 1.1 }), { ttlSeconds: 300 });
 ```
 
 ## Behaviour the types do not show
@@ -45,14 +48,12 @@ const rates = await cache.get<{ eur: number }>('rates');
 
 - `CachePlugin({ store: 'redis', options: { url } })` uses Redis (install `ioredis`); node-redis via
   a helper. `'noop'` disables caching.
-- `cacheMiddleware` also takes `key(ctx)`, `vary(ctx)`, `bypass(ctx)` and a named `store`.
-- `CacheService.getOrSet(key, factory, ttl)` coalesces cold reads; the capability is typed as
-  `ICacheStore`, so narrow with `cache instanceof CacheService`. `staleSeconds` serves a stale value
-  during ONE background refresh, writing only over the stale entry it replaces (a `delete`, `set` or
-  `clear` wins only before its re-read); a plain miss is last-writer-wins. Inside an open
-  transaction a miss runs its loader joined, caches only after commit; a stale hit refreshes after
-  the transaction ends. Token: `transactionScope`, bare by default.
-- `store: 'custom'` wraps an app-built `ICacheStore` (`options.store`, required there, refused
-  elsewhere), same TTL rule; `store.clear()` clears the ENTIRE store, not only plugin keys.
+- Middleware options: `key(ctx)`, `vary(ctx)`, `bypass(ctx)`, named `store` and `credentialCookies`
+  (omitted: any cookie counts).
+- The registry returns `ICacheStore`. Check for `getOrSet` before using `ICacheService` from
+  @setu-ts/common. `CachePlugin` supplies it, while Workers KV supplies a plain store. The third
+  argument is TTL seconds or `GetOrSetOptions`. `staleSeconds` allows one background refresh.
+  Transactional misses cache only after commit. Stale refreshes wait until settlement.
+- `store: 'custom'` wraps an app-built `ICacheStore` supplied as `options.store`.
 
 <!-- card-allow: X MISS HIT COALESCED key vary bypass -->

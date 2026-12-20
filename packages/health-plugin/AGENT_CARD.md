@@ -31,14 +31,16 @@ const report = await health.checkReady();
 
 - Default routes are `/health`, `/live`, `/ready`. `/health` is `503` only for down, `/ready` is
   `200` only when every selected indicator is up, and `/live` always responds `200`.
-- `checkLive` runs only the built-in self indicator; `checkReady` excludes it. `check` runs all.
+- `checkLive` runs self. `checkReady` runs readiness members. `check` runs all. Set
+  `readiness: { include, exclude }` to select names.
 - `details` defaults to `false`: HTTP checks expose only status, while programmatic reports always
   include indicator data and measured latency.
 - Indicators run concurrently, but report checks retain registration order. Duplicate names throw.
 - `indicatorTimeoutMs` defaults to `5000` milliseconds. A timed-out or rejecting callback yields
   down with a fixed reason rather than serializing its thrown error.
-- Indicator factories in `indicators` run at initialization after all plugins register, so they can
-  resolve later capabilities. `createHttpIndicator` accepts HTTP 2xx and 3xx as up.
+- Pass an `IHealthIndicator` (name and check) or a factory in `indicators`. Factories resolve after
+  registration. Scaffold with `setu g health-indicator`. `createHttpIndicator` accepts 2xx/3xx as
+  up.
 
 ## Other options
 

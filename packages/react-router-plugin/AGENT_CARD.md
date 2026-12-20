@@ -6,8 +6,6 @@ Router 8 server build and installs its runtime.
 
 ## Mount a built frontend
 
-Add this to the config's plugins array:
-
 ```ts
 import { ReactRouterPlugin } from '@setu-ts/react-router-plugin';
 
@@ -19,8 +17,6 @@ export const frontend = ReactRouterPlugin({
 ```
 
 ## Read kernel services in a loader
-
-Put this in the frontend route module:
 
 ```ts
 import { requestServiceToken } from '@setu-ts/common';
@@ -48,13 +44,13 @@ export async function loader({ context }: { context: RouterLoadContext }) {
 - `basename` must match the frontend config; specific kernel routes beat the SSR catch-all.
 - Every SSR request sets `servicesContext`, `userContext` and `serviceResolverContext`; anonymous is
   null. `getService` throws `ServiceResolverUnavailableError` outside a request.
-- Route-middleware refusals on document requests render through the error boundary.
+- In a loader, `serviceCall(request, work)` throws a Problem Details Response for a hinted 4xx. In
+  an action, `pageAction(intent, work)` returns an error result with the hint status.
 - Reading `cspNonceContext` marks the page private; if no one read it by the response, null.
 
 ## Other options
 
-- `pagePolicies` runs Setu middleware (`on: 'action'`) for a route id such as `routes/_auth/login`,
-  on `.data` requests too.
+- `pagePolicies` maps route IDs to `PagePolicy` entries with middleware and optional on/intent. For
+  a named action, use `{ middleware, on: 'action', intent }`. Missing or unreadable intent runs the
+  policy. Covers .data requests.
 - `serverBuild` takes the module namespace instead of a path (bundled Workers).
-- `populateLoadContext` adds values; `contextKeyFor` makes keys shared with the frontend build.
-- `loadRequestHandler` injects a dev-server runtime; `publicFiles: false` serves only assets.

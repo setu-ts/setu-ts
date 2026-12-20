@@ -28,7 +28,7 @@ function introduction(version: string, modules = 'node_modules', withIndex = fal
   // The index sentence belongs to project briefs only: a workspace root has no
   // Not installed list, and its rendered text is pinned unchanged.
   const index = withIndex
-    ? ' For packages that are not installed, read https://setu-ts.dev/llms.txt.'
+    ? ` For packages that are not installed, read https://setu-ts.dev/llms.txt. For \`setu check --json\` findings, see \`${modules}/@setu-ts/cli/skills/setu-check/SKILL.md\`.`
     : '';
   return `${BRIEF_BEGIN}\n\n\`setu agents\` reads manifests and overwrites these markers' contents.\n\n# Setu-TS ${version} — agent brief\n\nDo not guess Setu-TS APIs from other frameworks or Hono.\n\n**Rule 0:** For symbols, options or patterns absent here and in project code, read \`${modules}/@setu-ts/<package>/AGENT_CARD.md\` and that package's \`dist/**/*.d.ts\`. What neither documents does not exist.${index}\n`;
 }
@@ -59,7 +59,7 @@ function commandGloss(name: string, facts: ProjectFacts): string {
     case 'db:deploy':
       return 'schema migrations; data migrations use setu g migration and src/migrations/run.ts';
     case 'client':
-      return 'generate src/clientsdk/api.ts; boots the app unless --input is supplied';
+      return 'generate src/clientsdk/api.ts. Use --document for a named spec or --input to skip boot';
     case 'client:check':
       return 'read-only client drift gate';
     case 'dev': {

@@ -32,20 +32,20 @@ export function registerStatusRoutes(router: IRouterApi): void {
 
 ## Behaviour the types do not show
 
-- Set `documents[name].apiVersion` to select the version over its neutral sibling. Read named docs
-  with `IOpenApiService.getDocument(name)`.
+- `documents[name]` requires prefixes (segment-boundary strings or regex). Endpoint defaults to
+  `/openapi/<name>.json`. Set apiVersion to select a version over its neutral sibling. Read via
+  `IOpenApiService.getDocument(name)`.
 - Duplicate `tags` names or a `license` with both `identifier` and `url` refuse startup.
   `schema.excludeFromDocument` hides an operation; the route is still served.
 
-- `endpoint` defaults to `/docs`, `specEndpoint` to `/openapi.json`; docs and asset routes are
-  excluded.
+- Defaults are /docs and /openapi.json.
 - `swagger` defaults to `true` with self-hosted assets: this needs `swagger-ui-dist` and a runtime
   filesystem. Missing assets fail registration. CDN mode needs no filesystem.
-- `title` defaults to `"API"` and `version` to `"1.0.0"`.
+- `specEndpoint: false` needs a named document. Use `swagger.primary` to choose its initial spec.
+  `persistAuthorization` keeps credentials across reloads.
 - `security` describes requirements; it does not enforce authentication. Route `security: []`
   overrides the document default. A required scheme absent from `securitySchemes` refuses startup.
-- `deriveRequestSchemas`, `deriveResponseStatus` and `deriveErrorResponses` default to `true`: route
-  middleware brands supply request schemas, success status and 401/403/415/429 errors.
+- Middleware brands derive request schemas, response status and common error responses by default.
 - `excludeOwners` defaults to the health and metrics plugins; `exclude` matches fully resolved route
   patterns, including group prefixes.
 
@@ -53,7 +53,7 @@ export function registerStatusRoutes(router: IRouterApi): void {
 
 - `swagger: false` disables the UI; `swagger.assets` also accepts a custom `baseUrl` object.
 - `errorSchema: 'rfc9457'` adds a Problem Details error body.
-- `excludeOwners: []` includes infrastructure routes.
 - `deriveSecurity: { scheme }` derives requirements from branded guards; the scheme must be
   declared.
-- `IOpenApiService.getSpec` reads the document and `addSchema` contributes a named schema.
+- Duplicate declared operation IDs throw `OperationIdError`. Upload routes document multipart. Use
+  security schemes to describe Authorization.
