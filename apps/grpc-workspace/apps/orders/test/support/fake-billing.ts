@@ -17,8 +17,8 @@ export interface FakeBilling {
   readonly baseUrl: string;
   /** Makes every `Quote` answer with a Connect `Unavailable` error. */
   setUnavailable(unavailable: boolean): void;
-  /** Makes the next `count` `Quote` calls answer `Unavailable`, then answer normally. */
-  failNextQuotes(count: number): void;
+  /** Makes the next `count` `Quote` calls fail with `code` (default `Unavailable`), then answer normally. */
+  failNextQuotes(count: number, code?: Code): void;
   /** How many `Quote` calls have reached this fake. */
   quoteCount(): number;
   /**
@@ -40,6 +40,7 @@ export interface FakeBilling {
 export async function startFakeBilling(port?: number): Promise<FakeBilling> {
   let unavailable = false;
   let failuresLeft = 0;
+  let failureCode = Code.Unavailable;
   let quotes = 0;
   let lastQuoteHeaders: Record<string, string> | undefined;
   const sessions = new Set<Http2Session>();
@@ -56,7 +57,7 @@ export async function startFakeBilling(port?: number): Promise<FakeBilling> {
             if (unavailable) throw new ConnectError('the fake billing is off', Code.Unavailable);
             if (failuresLeft > 0) {
               failuresLeft -= 1;
-              throw new ConnectError('the fake billing is starting', Code.Unavailable);
+              throw new ConnectError('the fake billing is failing', failureCode);
             }
             let totalCents = 0;
             for (const item of request.items) {
@@ -93,8 +94,9 @@ export async function startFakeBilling(port?: number): Promise<FakeBilling> {
     setUnavailable(value: boolean) {
       unavailable = value;
     },
-    failNextQuotes(count: number) {
+    failNextQuotes(count: number, code: Code = Code.Unavailable) {
       failuresLeft = count;
+      failureCode = code;
     },
     quoteCount: () => quotes,
     lastQuoteHeaders: () => lastQuoteHeaders,

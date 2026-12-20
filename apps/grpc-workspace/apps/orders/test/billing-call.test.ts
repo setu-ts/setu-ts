@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert';
+import { Code } from '@connectrpc/connect';
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IServiceDiscovery } from '@setu-ts/common';
 import { createTestApp, overrideCapability } from '@setu-ts/testing';
@@ -103,7 +104,7 @@ describe('orders call to billing', () => {
     }
   });
 
-  it('retries an Unavailable quote and succeeds, but sends an unknown SKU once', async () => {
+  it('retries an Unavailable quote and succeeds, but sends an unknown SKU or an Internal error once', async () => {
     const fake = await startFakeBilling();
     const app = await createTestApp({
       app: await createApp(),
@@ -127,6 +128,16 @@ describe('orders call to billing', () => {
       assert.deepStrictEqual(rejected.statusCode, 400);
       assert.deepStrictEqual(fake.quoteCount(), 4);
 
+      // Only Unavailable is retried: an Internal answer is sent once.
+      fake.failNextQuotes(1, Code.Internal);
+      const broken = await app.inject({
+        method: 'POST',
+        url: '/orders',
+        body: { items: [...ITEMS] },
+      });
+      assert.deepStrictEqual(broken.statusCode, 500);
+      assert.deepStrictEqual(fake.quoteCount(), 5);
+
       fake.setUnavailable(true);
       const down = await app.inject({
         method: 'POST',
@@ -134,7 +145,7 @@ describe('orders call to billing', () => {
         body: { items: [...ITEMS] },
       });
       assert.deepStrictEqual(down.statusCode, 503);
-      assert.deepStrictEqual(fake.quoteCount(), 7);
+      assert.deepStrictEqual(fake.quoteCount(), 8);
     } finally {
       await app.stop();
       await fake.stop();

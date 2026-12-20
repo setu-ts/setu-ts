@@ -1,4 +1,4 @@
-import type { Client } from '@connectrpc/connect';
+import { Code, ConnectError, type Client } from '@connectrpc/connect';
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IResiliencePolicy, IServiceRegistry } from '@setu-ts/common';
 import { grpcClient } from '@setu-ts/grpc-plugin';
@@ -33,9 +33,10 @@ const policies = new WeakMap<IServiceRegistry, IResiliencePolicy>();
  * on first use and shared by every request after it.
  *
  * `Quote` only prices items, so a repeated call is safe. Three attempts with
- * jittered exponential backoff, capped at one second. The default predicate
- * reads the retry hint the gRPC client sets: an `Unavailable` answer is
- * retried, while `InvalidArgument` (an unknown SKU) fails at once.
+ * jittered exponential backoff. `retryOn` narrows the retry to `Unavailable`:
+ * the default predicate would also retry `DeadlineExceeded`, `Internal` and
+ * other codes the gRPC client marks retryable, and three 5 s deadlines would
+ * hold an order for over 15 s. An unknown SKU (`InvalidArgument`) fails at once.
  *
  * @param services - The application's service registry
  * @returns The application's billing policy
@@ -44,7 +45,12 @@ export function billingPolicy(services: IServiceRegistry): IResiliencePolicy {
   let policy = policies.get(services);
   if (policy === undefined) {
     policy = services.get(CAPABILITIES.RESILIENCE).policy({
-      retry: { limit: 3, delay: 100, backoff: 'exponential', maxDelay: 1000 },
+      retry: {
+        limit: 3,
+        delay: 100,
+        backoff: 'exponential',
+        retryOn: (error) => error instanceof ConnectError && error.code === Code.Unavailable,
+      },
     });
     policies.set(services, policy);
   }

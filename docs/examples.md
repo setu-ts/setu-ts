@@ -989,8 +989,9 @@ built-in provider, that a request carrying `baggage: region=eu,secret=x` reaches
 `region` and without `secret`; that billing receives a `traceparent` for a sampled request; and that
 an inbound `traceparent` flagged `-00` leaves no exemplar on `/metrics` for its trace even at ratio
 1 while a `-01` parent's order does — `GET /metrics` with the OpenMetrics `Accept` ends in `# EOF`
-carrying the order's `trace_id` as an exemplar. Two further 0.14.0 items — a per-client interceptor
-and gRPC retry classification — wait on framework fixes; the README names them.
+carrying the order's `trace_id` as an exemplar. They also prove that orders' client interceptor
+stamps `x-setu-caller` on each call, and that an `Unavailable` quote is retried while an unknown SKU
+or an `Internal` error is not.
 
 **Read, in order:**
 
@@ -1006,17 +1007,18 @@ and gRPC retry classification — wait on framework fixes; the README names them
   and
   [`apps/orders/src/services/orders.service.ts`](../apps/grpc-workspace/apps/orders/src/services/orders.service.ts)
   — billing's client from `grpcClient(services, BillingService, 'billing')`, which the
-  `GrpcPlugin({ serve: false, clients })` in orders' generated `src/transport/index.ts` provides,
-  and the error mapping.
+  `GrpcPlugin({ serve: false, clients })` in orders' generated `src/transport/index.ts` provides;
+  `billingPolicy`, one `resilience.policy()` per application that retries an `Unavailable` quote,
+  run with the request's signal; and the error mapping.
 - [`apps/orders/src/controllers/orders.controller.ts`](../apps/grpc-workspace/apps/orders/src/controllers/orders.controller.ts)
   — the flat function controller: `POST /orders` validates the line items, creates the order and
   observes `orders_created_total` from
   [`src/metrics/orders-created.metric.ts`](../apps/grpc-workspace/apps/orders/src/metrics/orders-created.metric.ts).
 - [`apps/orders/test/billing-call.test.ts`](../apps/grpc-workspace/apps/orders/test/billing-call.test.ts)
   and [`apps/orders/test/spans.test.ts`](../apps/grpc-workspace/apps/orders/test/spans.test.ts) —
-  the baggage crossing, the sampled `traceparent` billing receives, and the exemplar a sampled order
-  leaves on the scrape while an unsampled parent leaves none, all through the member's own
-  `createApp()` and its console-exporter provider.
+  the baggage crossing, the sampled `traceparent` billing receives, the caller header, the retry of
+  an `Unavailable` quote, and the exemplar a sampled order leaves on the scrape while an unsampled
+  parent leaves none, all through the member's own `createApp()` and its console-exporter provider.
 - [`smoke.ts`](../apps/grpc-workspace/smoke.ts) — starts billing and orders as separate processes
   and checks the totals, the `400` paths and the `503` after billing stops.
 

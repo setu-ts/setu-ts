@@ -55,6 +55,7 @@ export function registerOrdersRoutes(router: IRouterApi, services?: IServiceRegi
           createBody.value(ctx),
           billingClient(services),
           billingPolicy(services),
+          ctx.signal,
         );
         // Observed while the request span is active, so with `exemplars: true`
         // the sample carries the trace the order was created under.

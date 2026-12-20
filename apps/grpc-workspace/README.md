@@ -98,9 +98,11 @@ identifies nothing: never authorize on it.
 Each call to billing runs through a retry policy, `billingPolicy` in
 `src/clients/billing.client.ts`. It is a `resilience.policy()` built once per application, and every
 request calls `execute` with a closure carrying its own items. `Quote` only prices items, so
-repeating it is safe: an `Unavailable` answer is retried up to three attempts with jittered backoff,
-while an unknown SKU (`InvalidArgument`) fails at once. The member test fails the first two quotes
-and still gets `201`.
+repeating it is safe: an `Unavailable` answer is retried up to three attempts with jittered backoff.
+Its `retryOn` retries nothing else, so an unknown SKU (`InvalidArgument`) or an `Internal` error
+fails at once, and `DeadlineExceeded` is not retried behind a 5 s deadline. The request's signal
+ends the attempts when the client disconnects. The member test fails the first two quotes and still
+gets `201`.
 
 ## The generated workspace README
 
