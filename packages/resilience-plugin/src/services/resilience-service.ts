@@ -30,14 +30,14 @@ import { runWithTimeout, validateTimeoutMs } from '../patterns/timeout.ts';
  * Copies a resolved retry policy, then validates the COPY, and the caller
  * uses only the copy. Both orders matter: the retry loop reads the policy on
  * every call, so keeping the caller's object would let an edit made after
- * `wrap` bypass the validation done here; and validating the SOURCE before
+ * `wrap` or `policy` bypass the validation done here; and validating the SOURCE before
  * copying would let a getter-backed policy hand validation one `limit` and
  * the copy another. The copy reads every field of the source exactly once,
  * and the validation runs against the frozen plain copy. Optional fields are
  * carried only when present (`exactOptionalPropertyTypes`: a copied key is
  * never written as `undefined`).
  *
- * @param policy - The merged retry policy `wrap()` resolved
+ * @param policy - The merged retry policy `wrap()` or `policy()` resolved
  * @param entry - The entry point named in a refusal
  * @returns A validated, frozen copy
  */
@@ -249,8 +249,8 @@ export class ResilienceService implements IResilienceService {
    * Resolves the effective retry policy, or `undefined` for none.
    *
    * `true` takes the plugin's `defaultRetry` unchanged. An object is a
-   * PARTIAL policy merged over `defaultRetry` — the one merge seam both the
-   * hand-written `wrap` call and `@Retryable` pass through. With no default
+   * PARTIAL policy merged over `defaultRetry` — the one merge seam a
+   * hand-written `wrap` call, a `policy` call and `@Retryable` all pass through. With no default
    * configured the object must carry `limit` and `delay` itself.
    */
   #resolveRetry(value: WrapOptions['retry'], entry: ChainEntry): ResolvedRetryPolicy | undefined {

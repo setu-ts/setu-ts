@@ -22,7 +22,7 @@ import { abortReasonOf, throwIfAborted } from './abort.ts';
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
 
 /**
- * A retry policy as `wrap()` resolves it: the plugin's `defaultRetry` merged
+ * A retry policy as `wrap()` or `policy()` resolves it: the plugin's `defaultRetry` merged
  * with the caller's partial, or the caller's partial alone when no default is
  * configured. `backoff` is absent only in the latter case and only when the
  * partial omits it; an absent backoff behaves like `'fixed'` everywhere a
@@ -36,7 +36,7 @@ export type ResolvedRetryPolicy = Omit<RetryPolicy, 'backoff'> & {
 
 /**
  * Refuses retry policies that cannot execute a finite, positive attempt count.
- * @param policy - Policy selected at registration or wrap time
+ * @param policy - Policy selected at registration, `wrap` or `policy` time
  * @param label - Configuration location for the diagnostic
  * @returns Nothing
  * @throws {RangeError} For an unsafe/nonpositive integer limit, a delay that
@@ -137,7 +137,7 @@ function numericStatusOf(error: unknown): number | undefined {
  *
  * Anything else (5xx, transport rejections, unhinted errors) is retried.
  *
- * The abort rule: only the cancellation signal `wrap` owns counts as an
+ * The abort rule: only the cancellation signal the `wrap` or `policy` chain owns counts as an
  * aborted call — the loop's abort check ends the sequence before this
  * predicate ever runs. An `AbortError` the operation throws on its own is NOT
  * an aborted call: it carries no marker and no 4xx status, so the default
