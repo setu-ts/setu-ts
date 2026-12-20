@@ -314,7 +314,7 @@ at `APP_URL`; `GET /verify-email?token=…` and `GET /reset-password?token=…` 
 The log provider records only from/to/subject, so no console ever shows a link.
 
 ```bash
-pnpm --dir apps/accounts run setup   # once: seals config/credentials.json and writes the keys to .env
+pnpm --dir apps/accounts run setup   # once: seals config/credentials.json and writes the key to .env
 pnpm --dir apps/accounts run start   # serves on http://localhost:3000
 pnpm --dir apps/accounts run smoke   # drives the routes in process; prints no links
 ```

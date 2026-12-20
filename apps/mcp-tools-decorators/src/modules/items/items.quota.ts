@@ -47,7 +47,8 @@ export function archiveQuota(): MiddlewareFunction {
  * Creates the per-application per-tool rate limiter: ONE middleware whose
  * limiters are built lazily — one per tool, keyed by method and route template
  * — so every route that carried the functional `toolRateLimit()` keeps its own
- * bucket, as the original's per-route closures did. Config is available after
+ * bucket, as the original's per-route closures did. A `HEAD` request is served
+ * by the `GET` route, so it shares that route's bucket, as it did there. Config is available after
  * bootstrap, so the first request for a tool builds its limiter from that
  * application's `MCP_RATE_MAX`. The wrapper carries the limiter's brand itself,
  * so the OpenAPI document lists the 429 and its headers (the inner limiter's
@@ -59,7 +60,8 @@ export function toolRateLimit(): MiddlewareFunction {
   const limiters = new Map<string, MiddlewareFunction>();
   return withRateLimitMetadata(
     (ctx, next) => {
-      const key = `${ctx.request.method} ${ctx.route ?? ''}`;
+      const method = ctx.request.method === 'HEAD' ? 'GET' : ctx.request.method;
+      const key = `${method} ${ctx.route ?? ''}`;
       let limiter = limiters.get(key);
       if (limiter === undefined) {
         limiter = rateLimitMiddleware({
