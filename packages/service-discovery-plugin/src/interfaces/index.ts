@@ -46,7 +46,8 @@ export interface DiscoveryProvider {
   /**
    * Registers this application instance with the backend.
    *
-   * Present only on providers with a registration API (Consul).
+   * Present on Consul, and on a custom provider that implements it; configuring
+   * `selfRegistration` without it throws `SelfRegistrationNotSupportedError`.
    *
    * @param registration - What to advertise
    */
