@@ -23,6 +23,7 @@ import { CAPABILITIES, type IResilienceService } from '@setu-ts/common';
 app.register(
   ResiliencePlugin({
     defaultRetry: { limit: 3, delay: 100, backoff: 'exponential' },
+    defaultCircuitBreaker: { threshold: 5, timeout: 10_000, resetTimeout: 30_000 },
   }),
 );
 
