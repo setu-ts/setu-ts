@@ -38,7 +38,7 @@ interface CommonDiscoveryOptions {
   readonly strategy?: LoadBalanceStrategy;
   /** Outlier-ejection tuning, or `false` to disable ejection entirely. */
   readonly ejection?: EjectionOptions | false;
-  /** Advertise this instance to the backend (Consul only). */
+  /** Advertise this instance to the backend (Consul, or a custom provider implementing `registerSelf`). */
   readonly selfRegistration?: SelfRegistration;
 }
 

@@ -49,7 +49,8 @@ if (principal === null) {
 - Sign-in/MFA clear CSRF. `signIn.sessionStamp` (else `accounts.sessionStamp`) revokes sessions.
   JWTs need non-empty `sub`; scoped tokens fail RBAC guards; `tenantClaim` binds tenants.
 - `requireAuth({ credentials: 'header' })` limits credential kind. `signInPage` redirects GET/HEAD
-  navigations (Sec-Fetch-Mode navigate, else an HTML/XHTML Accept) with `returnTo`; else 401.
+  navigations (Sec-Fetch-Mode navigate, else an HTML/XHTML Accept; never XHR or its own path) with
+  `returnTo`; else 401.
 - `requireScopes` is ALL-of; `definePolicy`/`requirePolicy` for policies; `scopedRbac` scopes.
 - `issuers` trusts external JWTs. `resourceServer` sets resourceHosts; top-level
   confineScopedTokens. `signIn` needs SessionPlugin and supplies `CAPABILITIES.AUTH_EVENTS`.
