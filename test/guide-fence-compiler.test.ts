@@ -170,12 +170,13 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     // durable-agent section adds one. The data-retention section adds one.
     // The accounts, background-jobs and webhooks sections add one each.
     // The eight decorator-twin sections add one skipped shell fence each.
-    total: 40,
+    // The teams and teams-class-based sections add two more.
+    total: 42,
     ts: 1,
     compile: 1,
     external: 0,
     pseudocode: 0,
-    skipped: 39,
+    skipped: 41,
   },
   'docs/decorators.md': {
     // 28 at M76. Two blocks left the guide there: the `deno.json` "Enable
@@ -347,6 +348,18 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     pseudocode: 0,
     skipped: 2,
   },
+  // The team-management recipe page: five TypeScript fences, all compiling
+  // (the composition as a fragment, the four application-rule excerpts the
+  // same way through the ctx/app preludes), plus three shell fences for
+  // running the examples by hand.
+  'docs/team-management.md': {
+    total: 8,
+    ts: 5,
+    compile: 5,
+    external: 0,
+    pseudocode: 0,
+    skipped: 3,
+  },
   // M142: +1 compiling fence, the full-stack page's request-bound chat service.
   'docs/ai.md': { total: 11, ts: 10, compile: 10, external: 0, pseudocode: 0, skipped: 1 },
   'docs/mcp.md': { total: 19, ts: 16, compile: 16, external: 0, pseudocode: 0, skipped: 3 },
@@ -416,18 +429,21 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The five shell-only pages (overview, generate, add, check, agents) leave the corpus,
   // which holds guides with TypeScript fences (-18 skipped). The database, messaging and
   // auth READMEs' topic pages join with the fences they carried (+82 total, +63 compiling).
-  // docs/webhooks.md rewritten for both directions in Standard Webhooks
-  // format (+3 compiling fences), and docs/outbound-requests.md joins (+2
-  // compiling). The accounts, background-jobs and webhooks example sections
-  // add three skipped shell fences in docs/examples.md. The three
-  // decorator-twin sections add three more skipped shell fences in the same
-  // page, and the five later twins five more.
-  total: 468,
-  ts: 346,
-  compile: 313,
+  // M151: docs/webhooks.md rewritten for both directions in Standard Webhooks
+  // format (+3 compiling fences), and the webhooks example section adds one
+  // skipped shell fence in docs/examples.md; docs/outbound-requests.md joins
+  // (+2 compiling).
+  // The teams example: docs/team-management.md joins the corpus (+8: five
+  // compiling, three skipped shell fences), and the examples.md sections for
+  // teams and teams-class-based add two skipped shell fences.
+  // The accounts and background-jobs example sections, and the ten decorator-twin
+  // sections, add ten skipped shell fences in docs/examples.md.
+  total: 478,
+  ts: 351,
+  compile: 318,
   external: 33,
   pseudocode: 0,
-  skipped: 122,
+  skipped: 127,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

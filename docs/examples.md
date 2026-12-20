@@ -24,15 +24,16 @@ keys; its smoke seals its own and needs no setup.
 matching the CLI version. GitHub must be reachable when scaffolding; `--dry-run` only lists paths
 and fetches nothing. Offered examples are `minimal`, `rest-api`, `mcp-tools` (from 0.12.0),
 `semantic-search` (from 0.12.0), `durable-agent` (from 0.12.0), `data-retention` (from 0.14.0),
-`webhooks` (from 0.14.0), `rest-api-decorators` (from 0.14.0), `cqrs-decorators` (from 0.14.0),
-`accounts` (from 0.14.0), `background-jobs` (from 0.14.0), `accounts-decorators` (from 0.14.0),
-`background-jobs-decorators` (from 0.14.0), `mcp-tools-decorators` (from 0.14.0),
-`webhooks-decorators` (from 0.14.0), `microservices-decorators` (from 0.14.0), `database`,
-`di-decorators`, `cqrs`, `multi-tenant`, `static-site`, `worker-pool`, `graphql-demo`, `grpc`,
-`microservices` and `realtime`. The Redis-backed smoke checks can exit `77` when Redis is
-unavailable. For `full-stack`, use `--template full-stack`; the other excluded examples, including
-`ai-chat`, need repository scripts or source. See
-[the CLI guide](./cli-scaffolding.md#start-from-an-example) for the flag restrictions.
+`webhooks` (from 0.14.0), `teams` (from 0.14.0), `teams-class-based` (from 0.14.0),
+`rest-api-decorators` (from 0.14.0), `cqrs-decorators` (from 0.14.0), `accounts` (from 0.14.0),
+`background-jobs` (from 0.14.0), `accounts-decorators` (from 0.14.0), `background-jobs-decorators`
+(from 0.14.0), `mcp-tools-decorators` (from 0.14.0), `webhooks-decorators` (from 0.14.0),
+`microservices-decorators` (from 0.14.0), `database`, `di-decorators`, `cqrs`, `multi-tenant`,
+`static-site`, `worker-pool`, `graphql-demo`, `grpc`, `microservices` and `realtime`. The
+Redis-backed smoke checks can exit `77` when Redis is unavailable. For `full-stack`, use
+`--template full-stack`; the other excluded examples, including `ai-chat`, need repository scripts
+or source. See [the CLI guide](./cli-scaffolding.md#start-from-an-example) for the flag
+restrictions.
 
 An example is a teaching project, not a production starting point. Some carry fixed demonstration
 values: `rest-api` signs and verifies its tokens with the fixed `DEMO_JWT_SECRET` in
@@ -67,12 +68,13 @@ so compile them once from the repository root with `pnpm exec tsc -b` in a fresh
 apps' `start` scripts run with `tsx`.
 
 Most apps listen on port `3000` unless you pass a port, but three do not: `graphql-demo` defaults to
-`4000`, `grpc` to `5000`, and `static-site` to `8000` — and eleven others read the `PORT`
+`4000`, `grpc` to `5000`, and `static-site` to `8000` — and thirteen others read the `PORT`
 environment variable instead of the positional port: `accounts`, `accounts-decorators`, `ai-chat`,
 `data-retention`, `durable-agent`, `full-stack`, `mcp-tools`, `mcp-tools-decorators`,
-`semantic-search`, `webhooks` and `webhooks-decorators`. Five apps' `start` scripts do not serve:
-`cqrs`, `cqrs-decorators`, `microservices` and `microservices-decorators` print a result and exit,
-and `cloudflare`'s prints how to run the Worker with Wrangler.
+`semantic-search`, `teams`, `teams-class-based`, `webhooks` and `webhooks-decorators`. Five apps'
+`start` scripts do not serve: `cqrs`, `cqrs-decorators`, `microservices` and
+`microservices-decorators` print a result and exit, and `cloudflare`'s prints how to run the Worker
+with Wrangler.
 
 ## How every example is laid out
 
@@ -804,6 +806,75 @@ pnpm --dir apps/webhooks-decorators run test
 - [`src/ingress/webhook-fanout.ingress.ts`](../apps/webhooks-decorators/src/ingress/webhook-fanout.ingress.ts)
 - [`src/modules/deliveries/deliveries.processor.ts`](../apps/webhooks-decorators/src/modules/deliveries/deliveries.processor.ts)
 - [`src/ingress/retention-sweep.ingress.ts`](../apps/webhooks-decorators/src/ingress/retention-sweep.ingress.ts)
+
+---
+
+### teams
+
+**Concept.** The [teams example](../apps/teams) is team management as application code: members,
+invitations, custom roles and an audit trail over scoped RBAC, with no framework feature behind
+them. The workspace is the request tenant; membership is a `RoleGrant` row the scoped RBAC grant
+source reads, so a role change takes effect on the next request. An invitation token is signed bound
+to the invitation's `id:status`, so accepting or revoking it makes the mailed link stop verifying;
+only the invited address can accept; and the escalation check refuses anyone handing out a role
+whose permissions they do not hold — on invites, role changes, removals and custom-role edits alike.
+Owner rules ride on top: only an owner grants `owner`, the last owner cannot leave or be demoted,
+and every write to a grant, an invitation or a custom-role row runs through a workspace-`version`
+fence that re-reads what the decision rests on and answers `409` to the loser of a race. Every rule
+is a file under `src/` (`modules/`, `shared/access/`, `audit/`) the developer owns, and the README
+maps each rule to its function.
+
+```bash
+pnpm --dir apps/teams run smoke
+```
+
+**Read, in order:**
+
+- [`escalation.ts`](../apps/teams/src/shared/access/escalation.ts) — the escalation check
+  (`assertCanGrant`) and the owner role check (`assertOwner`), on invite, role change, removal and
+  custom-role create/edit.
+- [`invitations.service.ts`](../apps/teams/src/modules/invitations/invitations.service.ts) — the
+  single-use token binding, the invited-email check, and the fence-guarded acceptance.
+- [`workspace.ts`](../apps/teams/src/shared/access/workspace.ts) — the owner fence: the version read
+  on entry, every decisive fact re-read at commit, and why it is not a conditional update. Two
+  writes sit outside it: the bootstrap, and the compensating revoke after a failed sign/mail.
+- [`members.service.ts`](../apps/teams/src/modules/members/members.service.ts) — role change,
+  removal, leave; the last-owner rule and the revocation of invitations the member sent.
+- [`roles.service.ts`](../apps/teams/src/modules/roles/roles.service.ts) — custom roles: the name
+  grammar, catalogue permissions only, deletion refused while assigned or invited.
+- [`catalogue.ts`](../apps/teams/src/modules/catalogue.ts) — the one role catalogue both the plugin
+  and the escalation check read.
+- [`setu.config.ts`](../apps/teams/setu.config.ts) — the composition: the header tenant, the
+  database-backed scoped sources, the mail and audit plugins.
+- [`smoke.ts`](../apps/teams/smoke.ts) — bootstrap, invite, join through the mailed link, and the
+  escalation and last-owner refusals over HTTP.
+
+See [Team management](./team-management.md) for the recipe and every rule, and
+[Scoped Roles](./authorization.md#scoped-roles) for the guards and grant sources it stands on.
+
+### teams-class-based
+
+**Concept.** The [teams-class-based example](../apps/teams-class-based) is the class-based twin of
+[`teams`](#teams): the same routes, the same rules and the same behaviour, written with `DiPlugin()`
+and `DecoratorPlugin({ modules })` — services are `@Injectable` classes, and the route guards become
+`@ScopedPermissions([...])` and `@ScopedRoles(['owner'])` beside `@UseGuards(requireAuth())`. Its
+`test/` is copied verbatim from the functional app, so one suite proves both: if the twins ever
+diverge, the suite names the rule. Its README carries the same rules-to-file table as the functional
+app's.
+
+```bash
+pnpm --dir apps/teams-class-based run smoke
+```
+
+**Read, in order:**
+
+- [`members.controller.ts`](../apps/teams-class-based/src/modules/members/members.controller.ts) —
+  the decorated form of the same guarded routes.
+- [`escalation.ts`](../apps/teams-class-based/src/shared/access/escalation.ts) — the escalation and
+  owner checks as an `@Injectable` service.
+- [`workspace.ts`](../apps/teams-class-based/src/shared/access/workspace.ts) — the same owner fence,
+  injected as `OwnerFenceService` (outside it: the bootstrap, and the compensating revoke after a
+  failed sign/mail).
 
 ### multi-tenant
 

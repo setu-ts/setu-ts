@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  AuditAttributionUnavailableError,
   AuditPlugin,
   AuditRecordingUnavailableError,
   AuditScopeUnsupportedError,
@@ -15,6 +16,8 @@ import {
   verifyAuditEntries,
 } from '../../src/index.ts';
 import type {
+  AuditAttribution,
+  AuditAttributionResult,
   AuditEntry,
   AuditIntegrityOptions,
   AuditPluginOptions,
@@ -37,6 +40,12 @@ describe('barrel exports', () => {
     expect(error).toBeInstanceOf(Error);
     expect(error.name).toBe('AuditRecordingUnavailableError');
     expect(error.message).toBe('needs a source');
+  });
+  it('exports the attribution refusal', () => {
+    const error = new AuditAttributionUnavailableError('needs createAsyncContext');
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe('AuditAttributionUnavailableError');
+    expect(error.message).toBe('needs createAsyncContext');
   });
   it('exports AuditPlugin factory', () => {
     expect(AuditPlugin).toBeDefined();
@@ -136,6 +145,23 @@ describe('barrel exports', () => {
     const opts: AuditPluginOptions = { storage: 'memory', integrity, record };
     expect(opts.integrity).toBe(integrity);
     expect(opts.record).toBe(record);
+  });
+
+  it('AuditAttribution and AuditAttributionResult types compile', () => {
+    // The hook: request context object inside a request, `undefined` outside.
+    const attribute: AuditAttribution = (request) => {
+      const userId = request?.request.user?.id;
+      return {
+        ...(userId === undefined ? {} : { userId }),
+        metadata: { requestId: request?.id ?? 'none' },
+      };
+    };
+    const result: AuditAttributionResult = attribute(undefined);
+    expect(result.userId).toBeUndefined();
+    const record: AuditRecordOptions = {
+      dataChanges: { entities: ['orders'], attribute },
+    };
+    expect(record.dataChanges?.attribute).toBe(attribute);
   });
 
   it('StoredAuditEntry carries the integrity stamp', () => {

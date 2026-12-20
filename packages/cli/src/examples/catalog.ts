@@ -9,6 +9,8 @@ export const EXAMPLES = [
   'accounts',
   'background-jobs',
   'webhooks',
+  'teams',
+  'teams-class-based',
   'rest-api-decorators',
   'cqrs-decorators',
   'accounts-decorators',

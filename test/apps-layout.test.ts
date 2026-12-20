@@ -438,6 +438,15 @@ const SETU_CHECK_SILENCES: Readonly<
     silence: [{ id: 'setu.E005', path: 'src/plugins/webhooks-fetch.plugin.ts' }],
     reason: 'The same hand-registered plugin as webhooks, for the same fake-fetch reason.',
   },
+  teams: {
+    silence: [{ id: 'setu.W006', path: 'setu.config.ts' }],
+    reason:
+      'Its AuditPlugin is built by teamsAuditPlugin in src/audit/recording.ts, which setu check cannot see.',
+  },
+  'teams-class-based': {
+    silence: [{ id: 'setu.W006', path: 'setu.config.ts' }],
+    reason: 'The same teamsAuditPlugin wrapper as teams.',
+  },
 };
 
 /**

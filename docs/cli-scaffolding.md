@@ -48,10 +48,11 @@ same writer used by template scaffolds.
 <!-- version:history -->
 
 Choose `minimal`, `rest-api`, `mcp-tools` (from 0.12.0), `semantic-search` (from 0.12.0),
-`durable-agent` (from 0.12.0), `data-retention` (from 0.14.0), `webhooks` (from 0.14.0),
-`rest-api-decorators` (from 0.14.0), `cqrs-decorators` (from 0.14.0), `accounts` (from 0.14.0),
-`background-jobs` (from 0.14.0), `accounts-decorators` (from 0.14.0), `background-jobs-decorators`
-(from 0.14.0), `mcp-tools-decorators` (from 0.14.0), `webhooks-decorators` (from 0.14.0),
+`durable-agent` (from 0.12.0), `data-retention` (from 0.14.0), `webhooks` (from 0.14.0), `teams`
+(from 0.14.0), `teams-class-based` (from 0.14.0), `rest-api-decorators` (from 0.14.0),
+`cqrs-decorators` (from 0.14.0), `accounts` (from 0.14.0), `background-jobs` (from 0.14.0),
+`accounts-decorators` (from 0.14.0), `background-jobs-decorators` (from 0.14.0),
+`mcp-tools-decorators` (from 0.14.0), `webhooks-decorators` (from 0.14.0),
 `microservices-decorators` (from 0.14.0), `database`, `di-decorators`, `cqrs`, `multi-tenant`,
 `static-site`, `worker-pool`, `graphql-demo`, `grpc`, `microservices` or `realtime`. Unknown names
 list those choices; excluded names explain the repository dependency and an alternative.
