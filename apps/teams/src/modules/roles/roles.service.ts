@@ -275,7 +275,9 @@ export async function createRole(
  * able to strip it either. Nothing is written when any permission is
  * missing. Catalogue roles are not editable (400) and an unknown name is a
  * 404. The write runs inside the owner fence, where the actor's grant and
- * the current definition are re-read.
+ * the current definition are re-read; an edit that REMOVES a permission
+ * also revokes, in the same transaction, every pending invitation the
+ * role's holders sent — the same rule a re-role applies.
  *
  * @param deps - The resolved roles dependencies
  * @param ctx - The request context (the acting principal)
@@ -414,8 +416,9 @@ export async function updateRole(
  * @param name - The role to delete
  * @throws {HttpError} 400 for a catalogue role
  * @throws {HttpError} 404 when the workspace defines no such role
- * @throws {HttpError} 409 while the role is assigned or named by a pending
- *   invitation; the actor's access changing concurrently refuses with 403
+ @throws {HttpError} 409 while the role is assigned, or named by an
+ UNEXPIRED pending invitation (an expired one never blocks); the
+ actor's access changing concurrently refuses with 403
  */
 export async function deleteRole(
   deps: RolesDeps,
@@ -480,7 +483,7 @@ export async function deleteRole(
       if (live.length > 0) {
         throw new HttpError(
           409,
-          `'${name}' is named by ${pending.length} pending invitation(s); revoke them first.`,
+          `'${name}' is named by ${live.length} pending invitation(s); revoke them first.`,
           { refusal: 'role-in-use' },
         );
       }

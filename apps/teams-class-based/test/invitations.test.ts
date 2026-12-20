@@ -5,6 +5,8 @@
 import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { CAPABILITIES } from '@setu-ts/common';
+import type { ILogger, LogMetadata } from '@setu-ts/common';
+import type { createTestApp } from '@setu-ts/testing';
 import type { ISignedValues, MailInterceptor } from '@setu-ts/common';
 import {
   bearer,
@@ -19,8 +21,8 @@ import {
   signIn,
   startApp,
   TENANT,
-  TEAMS_PUBLIC_URL,
   travelInTime,
+  TEAMS_PUBLIC_URL,
   waitForExpiry,
 } from './support/app.ts';
 import type { Harness } from './support/app.ts';
@@ -488,15 +490,23 @@ describe('a signing or mailing failure leaves nothing pending', () => {
   let box: Harness;
   let ownerToken: string;
   let failNext: boolean;
+  let throwNonError: boolean;
 
   before(async () => {
     const flaky: MailInterceptor = (message) => {
       if (failNext) {
         failNext = false;
+        if (throwNonError) {
+          // A non-Error thrown value with a null prototype: String() on it
+          // would throw, so the catch must describe it instead.
+          const hostile: Error = Object.create(null) as Error;
+          throw hostile;
+        }
         throw new Error('the mail provider is down');
       }
       return message;
     };
+    throwNonError = false;
     failNext = true;
     box = await startApp({ interceptors: [flaky] });
     await seedUser(box, 'owner-1', 'owner@acme.test');
@@ -519,6 +529,11 @@ describe('a signing or mailing failure leaves nothing pending', () => {
       body: { email: 'retry@acme.test', role: 'viewer' },
     });
     assert.equal(failed.statusCode, 503);
+    // The failure lives in the error's CAUSE chain, never in the response:
+    // the body carries neither a `details` nor a `cause` member.
+    const failedBody = failed.json<Record<string, unknown>>();
+    assert.equal('details' in failedBody, false);
+    assert.equal('cause' in failedBody, false);
 
     const stranded = await box.db
       .getRepository<Invitation>(INVITATIONS_ENTITY)
@@ -537,8 +552,139 @@ describe('a signing or mailing failure leaves nothing pending', () => {
       .findAll({ where: { tenantId: TENANT, email: 'retry@acme.test', status: 'pending' } });
     assert.equal(pending.length, 1);
   });
+
+  it('answers 503 even when the provider throws a null-prototype object', async () => {
+    throwNonError = true;
+    failNext = true;
+    const failed = await call(box, 'POST', '/invitations', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { email: 'nonerror@acme.test', role: 'viewer' },
+    });
+    assert.equal(failed.statusCode, 503);
+    const body = failed.json<Record<string, unknown>>();
+    assert.equal('details' in body, false);
+    assert.equal('cause' in body, false);
+    const rows = await box.db
+      .getRepository<Invitation>(INVITATIONS_ENTITY)
+      .findAll({ where: { tenantId: TENANT, email: 'nonerror@acme.test' } });
+    assert.equal(rows[0]?.status, 'revoked');
+  });
 });
 
+describe('the failure lives in the cause chain, not the response', () => {
+  let spiedApp: Awaited<ReturnType<typeof createTestApp>>;
+  let spiedBox: Harness;
+  let spiedOwner: string;
+  let spied: Array<{
+    level: string;
+    message: string;
+    metadata?: Readonly<Record<string, unknown>>;
+  }>;
+  let failMail: boolean;
+
+  /** The spy logger's records, narrowed to the cause chain the app logged. */
+  function causeMessages(): string[] {
+    const found: string[] = [];
+    for (const record of spied) {
+      const cause = (record.metadata as { cause?: { message?: string } } | undefined)?.cause;
+      if (cause?.message !== undefined) found.push(cause.message);
+      if (
+        (record.metadata as { cause?: { errors?: Array<{ message?: string }> } } | undefined)?.cause
+          ?.errors !== undefined
+      ) {
+        for (const inner of (record.metadata as { cause: { errors: Array<{ message?: string }> } })
+          .cause.errors) {
+          if (inner.message !== undefined) found.push(inner.message);
+        }
+      }
+    }
+    return found;
+  }
+
+  before(async () => {
+    const flaky: MailInterceptor = (message) => {
+      if (failMail) {
+        failMail = false;
+        throw new Error('the mail provider is down');
+      }
+      return message;
+    };
+    spied = [];
+    const spyLogger: ILogger = {
+      level: 'info' as const,
+      child: () => spyLogger,
+      fatal: (message: string, metadata?: LogMetadata) => {
+        spied.push({ level: 'fatal', message, ...(metadata === undefined ? {} : { metadata }) });
+      },
+      error: (message: string, metadata?: LogMetadata) => {
+        spied.push({ level: 'error', message, ...(metadata === undefined ? {} : { metadata }) });
+      },
+      warn: (message: string, metadata?: LogMetadata) => {
+        spied.push({ level: 'warn', message, ...(metadata === undefined ? {} : { metadata }) });
+      },
+      info: (message: string, metadata?: LogMetadata) => {
+        spied.push({ level: 'info', message, ...(metadata === undefined ? {} : { metadata }) });
+      },
+      debug: () => undefined,
+      trace: () => undefined,
+    };
+    const { createTestApp, overrideCapability } = await import('@setu-ts/testing');
+    const { createApp } = await import('../setu.config.ts');
+    spiedApp = await createTestApp({
+      app: createApp(undefined, undefined, { interceptors: [flaky] }),
+      overrides: [overrideCapability(CAPABILITIES.LOGGER, spyLogger)],
+    });
+    spiedBox = {
+      app: spiedApp,
+      db: spiedApp.services.get(CAPABILITIES.DATABASE),
+      mails: [],
+    } as unknown as Harness;
+    await seedUser(spiedBox, 'owner-1', 'owner@acme.test');
+    spiedOwner = await signIn(spiedBox, 'owner-1');
+    const created = await call(spiedBox, 'POST', '/workspaces', {
+      headers: bearer(spiedOwner),
+      body: { id: 'spied', name: 'Spied' },
+    });
+    assert.equal(created.statusCode, 201);
+  });
+
+  after(async () => {
+    await spiedApp.stop();
+  });
+
+  it('the error handler logs the serialized send error', async () => {
+    failMail = true;
+    const failed = await call(spiedBox, 'POST', '/invitations', {
+      tenant: 'spied',
+      headers: bearer(spiedOwner),
+      body: { email: 'cause@acme.test', role: 'viewer' },
+    });
+    assert.equal(failed.statusCode, 503);
+    const body = failed.json<Record<string, unknown>>();
+    assert.equal('details' in body, false);
+    assert.equal('cause' in body, false);
+    assert.equal(causeMessages().includes('the mail provider is down'), true);
+  });
+
+  it('the double failure logs both errors through the named AggregateError', async () => {
+    failMail = true;
+    failNextRepositoryUpdate(spiedBox, 'Invitation');
+    const failed = await call(spiedBox, 'POST', '/invitations', {
+      tenant: 'spied',
+      headers: bearer(spiedOwner),
+      body: { email: 'cause-two@acme.test', role: 'viewer' },
+    });
+    assert.equal(failed.statusCode, 503);
+    const body = failed.json<Record<string, unknown>>();
+    assert.equal('details' in body, false);
+    assert.equal('cause' in body, false);
+    const found = causeMessages();
+    assert.equal(found.includes('the mail provider is down'), true);
+    assert.equal(found.includes('boom'), true);
+    assert.equal(found.includes('invitation delivery and revocation both failed'), true);
+  });
+});
 describe('the fence re-checks the route’s own permission on invite', () => {
   let box: Harness;
   let ownerToken: string;

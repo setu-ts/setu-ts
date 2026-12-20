@@ -431,8 +431,9 @@ export class RolesService {
    * @param name - The role to delete
    * @throws {HttpError} 400 for a catalogue role
    * @throws {HttpError} 404 when the workspace defines no such role
-   * @throws {HttpError} 409 while the role is assigned or named by a pending
-   *   invitation; the actor's access changing concurrently refuses with 403
+   @throws {HttpError} 409 while the role is assigned, or named by an
+   UNEXPIRED pending invitation (an expired one never blocks); the
+   actor's access changing concurrently refuses with 403
    */
   async deleteRole(ctx: IRequestContext, tenantId: string, name: string): Promise<void> {
     const userId = ctx.request.user?.id;
@@ -499,7 +500,7 @@ export class RolesService {
         if (live.length > 0) {
           throw new HttpError(
             409,
-            `'${name}' is named by ${pending.length} pending invitation(s); revoke them first.`,
+            `'${name}' is named by ${live.length} pending invitation(s); revoke them first.`,
             { refusal: 'role-in-use' },
           );
         }

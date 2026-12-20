@@ -217,21 +217,16 @@ function isThenable(value: object | (() => unknown)): boolean {
     return true;
   }
   // An `async then()` (or one returning a promise) hands back a promise
-  // this call never sees; ITS rejection must be detached too — one level
-  // deep, without awaiting.
-  if ((typeof returned === 'object' && returned !== null) || typeof returned === 'function') {
-    let returnedThen: unknown;
+  // this call never sees; ITS rejection must be detached too. Only a NATIVE
+  // promise is drained — calling an arbitrary returned value's `then` could
+  // CREATE a rejection (an `async then` that throws returns one), and a
+  // thenable nested deeper than this stays the caller's bug, not a leak of
+  // ours.
+  if (returned instanceof Promise) {
     try {
-      returnedThen = (returned as { then?: unknown }).then;
+      Reflect.apply(Promise.prototype.then, returned, [undefined, ignoreRejection]);
     } catch {
-      return true;
-    }
-    if (typeof returnedThen === 'function') {
-      try {
-        Reflect.apply(returnedThen, returned, [undefined, ignoreRejection]);
-      } catch {
-        // Nothing further to detach.
-      }
+      // Nothing further to detach.
     }
   }
   return true;

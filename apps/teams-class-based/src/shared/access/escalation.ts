@@ -56,7 +56,12 @@ export const ESCALATION_SERVICE = 'escalation-service';
  * fence re-decides from the rows.
  */
 export interface ActorRequirement {
-  /** Every permission the operation grants or takes away. */
+  /**
+   * Every permission the operation grants or takes away, PLUS the route's
+   * own permission (`members:invite`, `members:manage`, `roles:manage`) —
+   * a role edit can strip exactly that one permission inside the
+   * guard-to-fence window, so the fence re-checks it with the rest.
+   */
   readonly permissions: readonly string[];
   /** Whether only an `owner` may do it. */
   readonly ownerOnly: boolean;

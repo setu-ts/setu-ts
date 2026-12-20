@@ -152,6 +152,28 @@ export function gateNextTransaction(harness: Harness, interleave: () => Promise<
  * @param interleave - The concurrent request(s) to complete inside the
  *   parked request's decision window
  */
+export function gateNextWorkspaceRead(harness: Harness, interleave: () => Promise<void>): void {
+  const db = harness.db as unknown as {
+    getRepository: (entity: string) => unknown;
+  };
+  const original = db.getRepository.bind(db);
+  let armed = true;
+  db.getRepository = (entity: string) => {
+    const repo = original(entity) as { findById: (id: string) => Promise<unknown> };
+    if (!armed || entity !== 'Workspace') return repo;
+    armed = false;
+    const originalFindById = repo.findById.bind(repo);
+    // The prototype chain keeps every repository member; only the read the
+    // fence bases its version on is gated.
+    const gated = Object.create(repo) as { findById: (id: string) => Promise<unknown> };
+    gated.findById = async (id: string) => {
+      await interleave();
+      return await originalFindById(id);
+    };
+    return gated;
+  };
+}
+
 /**
  * Arms a one-shot clock shift: `runtime.now()` returns the real time plus
  * `offsetMs` until the returned restore function runs. The hook patches the
@@ -197,28 +219,6 @@ export function failNextRepositoryUpdate(harness: Harness, entity: string): void
       return Promise.reject(new Error('boom'));
     };
     return failing;
-  };
-}
-
-export function gateNextWorkspaceRead(harness: Harness, interleave: () => Promise<void>): void {
-  const db = harness.db as unknown as {
-    getRepository: (entity: string) => unknown;
-  };
-  const original = db.getRepository.bind(db);
-  let armed = true;
-  db.getRepository = (entity: string) => {
-    const repo = original(entity) as { findById: (id: string) => Promise<unknown> };
-    if (!armed || entity !== 'Workspace') return repo;
-    armed = false;
-    const originalFindById = repo.findById.bind(repo);
-    // The prototype chain keeps every repository member; only the read the
-    // fence bases its version on is gated.
-    const gated = Object.create(repo) as { findById: (id: string) => Promise<unknown> };
-    gated.findById = async (id: string) => {
-      await interleave();
-      return await originalFindById(id);
-    };
-    return gated;
   };
 }
 

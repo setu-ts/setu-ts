@@ -7747,17 +7747,18 @@ memory until it runs) and is attributed to its actor; `undefined` arrives for wo
 a request (a job armed at startup, a script, a lifecycle-hook write) AND for writes outside the
 middleware onion the priority-15 context encloses — global middleware outside it (the application's
 error handler at priority 0, both halves) and `onRequest`/`onResponse`/`onError` hooks. Its `userId`
-(when a string) and `metadata` (when a plain object) are merged (`AuditAttributionResult`); keys
-beside those two are ignored, so a hook cannot set or override `action`, `resource`, `resourceId`,
-`before`, `after` or `result`. A hook that throws — or returns a non-object, a non-string `userId`,
-or a `metadata` that is not a plain object, or a thenable — an `async` hook — fails the write
-exactly like a storage failure: the rejection propagates and the data change rolls back with its
-audit row; a bad return is a `TypeError` naming the hook and the bad field, never the value. A
-non-function `attribute` throws `TypeError` when `AuditPlugin(...)` is called. Without `attribute`
-nothing changes: no middleware, no async context, and recorded entries carry no `userId` or
-`metadata` of their own. With it, registration refuses with `AuditAttributionUnavailableError` when
-the runtime exposes no `createAsyncContext` (Node, Deno, Bun, and Workers with `nodejs_compat`,
-provide one).
+A request dispatched in-process from inside another request's handler inherits that outer request's
+context and is attributed to its actor. (when a string) and `metadata` (when a plain object) are
+merged (`AuditAttributionResult`); keys beside those two are ignored, so a hook cannot set or
+override `action`, `resource`, `resourceId`, `before`, `after` or `result`. A hook that throws — or
+returns a non-object, a non-string `userId`, or a `metadata` that is not a plain object, or a
+thenable — an `async` hook — fails the write exactly like a storage failure: the rejection
+propagates and the data change rolls back with its audit row; a bad return is a `TypeError` naming
+the hook and the bad field, never the value. A non-function `attribute` throws `TypeError` when
+`AuditPlugin(...)` is called. Without `attribute` nothing changes: no middleware, no async context,
+and recorded entries carry no `userId` or `metadata` of their own. With it, registration refuses
+with `AuditAttributionUnavailableError` when the runtime exposes no `createAsyncContext` (Node,
+Deno, Bun, and Workers with `nodejs_compat`, provide one).
 
 `before`, `after` and `metadata` are normalized before they are frozen and signed, for both `log()`
 and automatic recording: a `bigint` becomes its decimal string and an `ArrayBuffer` or any view over

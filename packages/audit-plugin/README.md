@@ -294,7 +294,10 @@ provided on Node, Deno and Bun, and on Cloudflare Workers (with `nodejs_compat`)
 the middleware onion at priority 15: global middleware OUTSIDE it — the application's error handler
 at priority 0 (its before-`next()` and after-`next()` halves) — and
 `onRequest`/`onResponse`/`onError` hooks run before the context is installed or after it is torn
-down, so writes from there reach the hook with `undefined`.
+down, so writes from there reach the hook with `undefined`. A request dispatched in-process from
+inside another request's handler — `app.dispatch(new Request(...))` in a route — inherits that outer
+request's installed context, so its writes are attributed to the outer request's actor even though
+they sit outside the inner dispatch's own priority-15 onion.
 
 ## Tamper evidence
 

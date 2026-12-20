@@ -1,6 +1,6 @@
 # @setu-ts/audit-plugin — record immutable audit events
 
-**Add it:** `setu add audit` installs and registers `AuditPlugin()` (memory storage), providing
+**Add it:** `setu add audit` registers `AuditPlugin()` (memory storage), providing
 `CAPABILITIES.AUDIT` (`IAuditLogger`).
 
 ## Record a completed operation
@@ -23,8 +23,6 @@ await audit.log({
 ## Keep events in a file (`setu.config.ts`)
 
 ```ts
-import { AuditPlugin } from '@setu-ts/audit-plugin';
-
 export const audit = AuditPlugin({
   storage: 'file',
   options: { path: './var/log/audit.log' },
@@ -33,19 +31,20 @@ export const audit = AuditPlugin({
 
 ## Behaviour the types do not show
 
-- Memory storage is the default, lost on restart; each record gets a runtime id and timestamp,
-  deep-frozen before storage; `log` never silently discards a storage failure.
-- Configured `redaction` filters `before`/`after`/`metadata` before freezing.
+- Memory storage is the default, lost on restart; records get a runtime id and timestamp,
+  deep-frozen before storage; `log` never drops a write silently.
+- Configured `redaction` filters `before`/`after`/`metadata` pre-freeze.
 - File storage needs writable `runtime.fs` (else registration fails); writes serialize.
 - Database storage needs an injected `options.client`; no driver loads.
-- `log(entry, { scope })` inside `db.transaction(...)` writes through that unit of work on database
-  storage; others reject a scope with `AuditScopeUnsupportedError`.
-- `record.dataChanges` records listed entities' writes in their own transaction; needs
+- `log(entry, { scope })` inside `db.transaction(...)` writes through that unit of work (database
+  storage); others reject a scope with `AuditScopeUnsupportedError`.
+- `record.dataChanges` records listed entities' writes transactionally; needs
   `CAPABILITIES.DATA_CHANGES` and `storage: 'database'`; `connection` picks a named instance;
-  per-tenant services record only from the default; `before: true` adds one read per watched
-  update/delete. `attribute` (synchronous; gets the request context, `undefined` beyond priority 15)
-  adds an `audit-attribution` middleware; no `createAsyncContext` fails registration with
-  `AuditAttributionUnavailableError`; a throwing, invalid or Promise result fails the write.
+  per-tenant services use the default; `before: true` reads one row per watched write. `attribute`
+  (synchronous; the request context, `undefined` outside a request and outside the priority-15 onion
+  — middleware below 15, request hooks; above 15 and the handler see it) adds an `audit-attribution`
+  middleware; no `createAsyncContext` fails registration with `AuditAttributionUnavailableError`; a
+  throwing, invalid, or Promise result fails the write.
 - `bigint` stores as a decimal string, binary as base64; the MAC covers that form.
 - `integrity` HMAC-SHA-256-signs every entry; a key is a string or `Uint8Array` of at least 32 bytes
   (checked by `AuditPlugin`/`AuditService`). `verifyAuditEntries` reports a damaged or missing

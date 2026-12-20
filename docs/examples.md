@@ -605,7 +605,8 @@ pnpm --dir apps/teams run smoke
 - [`invitations.service.ts`](../apps/teams/src/modules/invitations/invitations.service.ts) — the
   single-use token binding, the invited-email check, and the fence-guarded acceptance.
 - [`workspace.ts`](../apps/teams/src/shared/access/workspace.ts) — the owner fence: the version read
-  on entry, every decisive fact re-read at commit, and why it is not a conditional update.
+  on entry, every decisive fact re-read at commit, and why it is not a conditional update. Two
+  writes sit outside it: the bootstrap, and the compensating revoke after a failed sign/mail.
 - [`members.service.ts`](../apps/teams/src/modules/members/members.service.ts) — role change,
   removal, leave; the last-owner rule and the revocation of invitations the member sent.
 - [`roles.service.ts`](../apps/teams/src/modules/roles/roles.service.ts) — custom roles: the name
@@ -641,7 +642,8 @@ pnpm --dir apps/teams-class-based run smoke
 - [`escalation.ts`](../apps/teams-class-based/src/shared/access/escalation.ts) — the escalation and
   owner checks as an `@Injectable` service.
 - [`workspace.ts`](../apps/teams-class-based/src/shared/access/workspace.ts) — the same owner fence,
-  injected as `OwnerFenceService`.
+  injected as `OwnerFenceService` (outside it: the bootstrap, and the compensating revoke after a
+  failed sign/mail).
 
 ### multi-tenant
 

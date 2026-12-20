@@ -517,4 +517,33 @@ describe('a role named only by an EXPIRED invitation deletes fine', () => {
       .findAll({ where: { scopeId: TENANT, role: 'ephemeral' } });
     assert.equal(rows.length, 0);
   });
+
+  it('counts only the live invitation when one expired beside a live one', async () => {
+    const created = await call(box, 'POST', '/roles/ephemeral-two', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+      body: { permissions: ['projects:read'] },
+    });
+    assert.equal(created.statusCode, 201);
+    // Two live invitations; the FIRST is then moved into the past directly
+    // (its row still reads `pending` — nothing sweeps it here), so exactly
+    // ONE of the two is live.
+    const first = await invite(box, ownerToken, 'expired-two@acme.test', 'ephemeral-two');
+    assert.equal(first.statusCode, 201);
+    const firstRow = first.json<{ id: string }>();
+    const second = await invite(box, ownerToken, 'live@acme.test', 'ephemeral-two');
+    assert.equal(second.statusCode, 201);
+    const invitations = box.db.getRepository<Invitation>(INVITATIONS_ENTITY);
+    await invitations.update(firstRow.id, { expiresAt: Date.now() - 1_000 });
+
+    // One expired + one live: the delete refuses, and the message counts
+    // ONE pending invitation — the live one.
+    const deleted = await call(box, 'DELETE', '/roles/ephemeral-two', {
+      tenant: TENANT,
+      headers: bearer(ownerToken),
+    });
+    assert.equal(deleted.statusCode, 409);
+    const detail = deleted.json<{ detail?: string }>().detail ?? '';
+    assert.match(detail, /named by 1 pending invitation/);
+  });
 });

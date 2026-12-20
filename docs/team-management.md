@@ -182,9 +182,11 @@ revoke write succeeds — so nothing unreachable is left behind and inviting the
 if the revoke also fails, the answer is `503` naming the still-pending row and its way out. The
 lifetime is `TEAMS_INVITE_TTL` (default `48h`); on acceptance an expired token answers `410` with a
 `detail` that starts with a named problem (`invitation-token-expired: …`) and a malformed or
-tampered one `400` — and no response or problem detail ever carries the token text. The example's
-one log appearance is deliberate: the `'log'` mail provider prints only the envelope, so `main.ts`
-prints each outgoing letter as a `[demo mail to …]` line (tests and `createApp` never do).
+tampered one `400`; the row's own `expiresAt` is the deadline — checked inside the fence, it answers
+the same `410` even while the signer's rounded-up token still verifies — and no response or problem
+detail ever carries the token text. The example's one log appearance is deliberate: the `'log'` mail
+provider prints only the envelope, so `main.ts` prints each outgoing letter as a `[demo mail to …]`
+line (tests and `createApp` never do).
 
 Accepting (`POST /invitations/accept`, any signed-in user) keeps the order of refusals tight: a
 missing or foreign-tenant row is `400`, the same refusal an invalid token gets; the signed-in user's
@@ -223,9 +225,10 @@ decision made on stale rows. The memory adapter runs such transactions one at a 
 database the same isolation option asks the database's serializable isolation, where a conflicting
 commit can fail and the caller retries. Every write to a grant, an invitation or a custom-role row —
 invite, accept, revoke, change, remove, leave, custom role create/edit/delete — goes through this
-one fence; the bootstrap is the one write it cannot carry (its precondition, an existing workspace
-row, cannot hold before the row exists), so it opens its own serializable transaction and re-checks
-the id.
+one fence. Two writes sit outside it, both named: the bootstrap (its precondition, an existing
+workspace row, cannot hold before the row exists, so it opens its own serializable transaction and
+re-checks the id), and the compensating revoke after a failed signing or mail send — a delivery
+failure must move the stranded row out of `pending` immediately, outside the rolled-back invite.
 
 ## Custom roles
 

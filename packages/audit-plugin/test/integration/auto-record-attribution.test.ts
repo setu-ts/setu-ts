@@ -474,6 +474,77 @@ describe('AuditPlugin record.dataChanges.attribute — a failing hook rolls the 
     }
   });
 
+  it('a then whose return value is a non-native thenable is never called', async () => {
+    // `{ then() { return { async then() { throw } } } }`: draining the
+    // returned value's own `then` would CREATE a rejected promise. The
+    // write still fails synchronously and nothing is left unhandled.
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    const harness = await startHarness({
+      attribute: (() => {
+        const returned: Record<string, unknown> = {
+          // The compiled shape of `async then() { throw }`: a `then` that
+          // RETURNS a rejected promise.
+          then(): Promise<void> {
+            return Promise.reject(new Error('nested-then-created-rejection'));
+          },
+        };
+        return { then: () => returned } as unknown as AuditAttributionResult;
+      }) as unknown as AuditAttribution,
+    });
+    try {
+      const orders = harness.db.getRepository<Record<string, unknown>>('orders');
+      await expect(orders.create({ id: 'o-nested' })).rejects.toThrow(
+        'audit record.dataChanges.attribute must return synchronously',
+      );
+      expect(await harness.audit.query()).toHaveLength(0);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      await harness.app.stop();
+    }
+  });
+
+  it('a two-level shape whose inner then returns a rejected promise leaks nothing', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    const harness = await startHarness({
+      attribute: (() => {
+        const inner = {
+          then(_onFulfilled?: unknown, _onRejected?: unknown): Promise<never> {
+            return Promise.reject(new Error('two-level-inner-rejection'));
+          },
+        };
+        return {
+          then: (onFulfilled?: unknown, onRejected?: unknown) =>
+            (inner as { then: (...args: unknown[]) => Promise<never> }).then(
+              onFulfilled,
+              onRejected,
+            ),
+        } as unknown as AuditAttributionResult;
+      }) as unknown as AuditAttribution,
+    });
+    try {
+      const orders = harness.db.getRepository<Record<string, unknown>>('orders');
+      await expect(orders.create({ id: 'o-two-level' })).rejects.toThrow(
+        'audit record.dataChanges.attribute must return synchronously',
+      );
+      expect(await harness.audit.query()).toHaveLength(0);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+      await harness.app.stop();
+    }
+  });
+
   it('an object whose async then throws fails synchronously with nothing unhandled', async () => {
     // The `then` call returns a promise when `then` is `async`; that hidden
     // promise rejects, and the one-level detach must handle it.

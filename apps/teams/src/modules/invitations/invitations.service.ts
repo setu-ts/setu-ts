@@ -149,7 +149,8 @@ function readTokenValue(value: unknown): InvitationTokenValue | undefined {
  *
  * @param reason - Why the signed value did not verify
  * @returns Never; throws the mapped refusal
- * @throws {HttpError} 410 for an expired token, 400 otherwise
+ * @throws {HttpError} 410 for an expired token, or for a row past its `expiresAt`
+ *   (checked inside the fence), 400 otherwise
  */
 function invitationTokenProblem(reason: 'malformed' | 'invalid' | 'expired'): never {
   if (reason === 'expired') {
@@ -213,20 +214,25 @@ async function signAndMail(
       throw new HttpError(
         503,
         `The invitation mail could not be sent and the invitation could not be revoked: it is still pending and must be revoked (DELETE /invitations/${row.id}) before inviting again.`,
-        {
-          cause: new AggregateError([
-            sendError instanceof Error ? sendError : new Error(String(sendError)),
-            revokeError instanceof Error ? revokeError : new Error(String(revokeError)),
-          ]),
-        },
+        // No response details: the failures belong to the CAUSE chain.
+        undefined,
+        new AggregateError(
+          [
+            sendError instanceof Error ? sendError : new Error('a non-Error value was thrown'),
+            revokeError instanceof Error ? revokeError : new Error('a non-Error value was thrown'),
+          ],
+          'invitation delivery and revocation both failed',
+        ),
       );
     }
     throw new HttpError(
       503,
       'The invitation mail could not be sent; nothing is left pending — invite the address again.',
-      {
-        cause: sendError instanceof Error ? sendError : undefined,
-      },
+      // No response details: the failure belongs to the CAUSE chain. A
+      // non-Error thrown value is described, never String()ed (String throws
+      // on a null-prototype object or a throwing toString).
+      undefined,
+      sendError instanceof Error ? sendError : new Error('a non-Error value was thrown'),
     );
   }
 }
@@ -456,9 +462,11 @@ export async function revokeInvitation(
  *    (`400`), a token past its lifetime is `410`, and the verified value
  *    must name the same row and tenant (`400`);
  * 3. the signed-in user's email must equal the invited email (`403`);
- * 4. in ONE owner-fence transaction, where the state the write depends on is
- *    re-read through the unit of work: the invitation still pending (a
- *    concurrent or replayed accept → `409`), the caller not ALREADY a member
+ * 4. in ONE owner-fence transaction, where the state the write depends on
+  *    is re-read through the unit of work: the invitation still pending AND not
+  *    past its `expiresAt` — the ROW is the deadline, checked in the fence
+  *    (`410`); a concurrent or replayed accept → `409`; the caller not ALREADY a
+
  *    (a member holds exactly one grant, so two concurrent accepts cannot
  *    write two → `409`), and the invited role still existing (a
  *    role deleted between the check and the write → `409`); then mark the
