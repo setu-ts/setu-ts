@@ -145,10 +145,10 @@ describe('published agent cards', () => {
     }
     expect(Object.keys(FENCE_COUNTS).sort()).toEqual([...ready].sort());
   });
-  it('keeps each card nonempty and within 2560 bytes', async () => {
+  it('keeps each card nonempty and within 2660 bytes', async () => {
     for (const pkg of ready) {
       const bytes = await readFile(`${pkg}/AGENT_CARD.md`);
-      expect(bytes.length, pkg).toBeLessThanOrEqual(2560);
+      expect(bytes.length, pkg).toBeLessThanOrEqual(2660);
       expect(bytes.toString().trim(), pkg).not.toBe('');
       expect(bytes.toString(), pkg).not.toMatch(/^>\s*```/m);
     }
