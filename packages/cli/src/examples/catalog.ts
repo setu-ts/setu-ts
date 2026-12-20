@@ -7,6 +7,8 @@ export const EXAMPLES = [
   'durable-agent',
   'data-retention',
   'webhooks',
+  'teams',
+  'teams-class-based',
   'database',
   'di-decorators',
   'cqrs',

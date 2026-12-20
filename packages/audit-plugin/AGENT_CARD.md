@@ -1,6 +1,6 @@
 # @setu-ts/audit-plugin — record immutable audit events
 
-**Add it:** `setu add audit` adds and registers `AuditPlugin()` with in-memory storage. It provides
+**Add it:** `setu add audit` registers `AuditPlugin()` (memory storage), providing
 `CAPABILITIES.AUDIT` (`IAuditLogger`).
 
 ## Record a completed operation
@@ -20,9 +20,7 @@ await audit.log({
 });
 ```
 
-## Keep events in a file
-
-Replace the registration in `setu.config.ts`:
+## Keep events in a file (`setu.config.ts`)
 
 ```ts
 import { AuditPlugin } from '@setu-ts/audit-plugin';
@@ -35,27 +33,26 @@ export const audit = AuditPlugin({
 
 ## Behaviour the types do not show
 
-- Memory storage is the default, lost on restart.
-- Each record gets a runtime id and timestamp, deep-frozen before storage.
-- `log` propagates storage failures; it never silently discards a write.
-- Configured `redaction` filters `before`, `after` and `metadata` before freezing.
-- File storage requires writable `runtime.fs`; registration fails when absent, and writes are
-  serialized read-modify-write.
-- Database storage requires an injected `options.client`; no driver loads automatically.
-- `log(entry, { scope })` inside `db.transaction(...)` writes through that unit of work on database
-  storage; memory, log and file storage reject a scope with `AuditScopeUnsupportedError`.
-- `record.dataChanges` records listed entities' writes in their own transaction; needs
-  `CAPABILITIES.DATA_CHANGES` and `storage: 'database'`. `connection` picks a named database plugin
-  instance; per-tenant services record only from the default. `before: true` adds one read per
-  watched update and delete.
-- `bigint` stores as a decimal string, binary as base64, in `before`/`after`/`metadata`; the MAC
-  covers that form.
-- `integrity` HMAC-signs each entry; a key is bytes or `{ secretName }` read at start, ≥32 bytes,
-  checked by `AuditPlugin` and `AuditService`. A forged entry is detected by anyone with the key.
+- Memory storage is the default, lost on restart; records get a runtime id and timestamp,
+  deep-frozen before storage; `log` never drops a write silently.
+- Configured `redaction` filters `before`/`after`/`metadata` pre-freeze.
+- File storage needs writable `runtime.fs` (else registration fails); writes serialize.
+- Database storage needs an injected `options.client`; no driver loads.
+- `log(entry, { scope })` inside `db.transaction(...)` writes through that unit of work (database
+  storage); others reject a scope with `AuditScopeUnsupportedError`.
+- `record.dataChanges` records listed entities' writes transactionally; needs
+  `CAPABILITIES.DATA_CHANGES` and `storage: 'database'`; `connection` picks a named instance;
+  per-tenant services use the default; `before: true` reads one row per watched update or delete.
+  `attribute` (synchronous; the request context, `undefined` outside a request and outside the
+  priority-15 onion — middleware below 15, request hooks; above 15 and the handler see it) adds an
+  `audit-attribution` middleware; no `createAsyncContext` fails registration with
+  `AuditAttributionUnavailableError`; a throwing, invalid, or Promise result fails the write.
+- `bigint` stores as a decimal string, binary as base64; the MAC covers that form.
+- `integrity` HMAC-signs each entry; a key is bytes or `{ secretName }` read at start, ≥32 bytes.
   `verifyAuditEntries` reports a damaged or missing stamp, never throws.
 
 ## Other options
 
 - `storage: 'log'` uses `options.logger` or the logger capability; `options.level` defaults to info.
 - `storage: 'database'` takes an `IAuditDbClient`; `options.table` defaults to `audit_logs`.
-- `AuditQuery` and `StoredAuditEntry` describe queries on the exported storage classes.
+- `AuditQuery`/`StoredAuditEntry` describe storage-class queries.

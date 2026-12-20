@@ -45,12 +45,12 @@ same writer used by template scaffolds.
 <!-- version:history -->
 
 Choose `minimal`, `rest-api`, `mcp-tools` (from 0.12.0), `semantic-search` (from 0.12.0),
-`durable-agent` (from 0.12.0), `data-retention` (from 0.14.0), `webhooks` (from 0.14.0), `database`,
-`di-decorators`, `cqrs`, `multi-tenant`, `static-site`, `worker-pool`, `graphql-demo`, `grpc`,
-`microservices` or `realtime`. Unknown names list those choices; excluded names explain the
-repository dependency and an alternative. `full-stack` uses `--template full-stack`;
-`compiled-binary`, `cloudflare`, `realtime-clients`, `plugin-development` and `ai-chat` need
-repository scripts or source.
+`durable-agent` (from 0.12.0), `data-retention` (from 0.14.0), `webhooks` (from 0.14.0), `teams`
+(from 0.14.0), `teams-class-based` (from 0.14.0), `database`, `di-decorators`, `cqrs`,
+`multi-tenant`, `static-site`, `worker-pool`, `graphql-demo`, `grpc`, `microservices` or `realtime`.
+Unknown names list those choices; excluded names explain the repository dependency and an
+alternative. `full-stack` uses `--template full-stack`; `compiled-binary`, `cloudflare`,
+`realtime-clients`, `plugin-development` and `ai-chat` need repository scripts or source.
 
 Examples keep their own composition: `--template`, `--workspace`, `--style`, `--broker`, `--queue`,
 `--redis-client`, `--devtool`, `--devtool-port`, `--logger`, `--dotenv`, `--transport`,

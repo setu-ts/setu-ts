@@ -108,12 +108,15 @@ function setOwn(target: Record<string, unknown>, key: string, value: unknown): v
 /**
  * Whether `value` is a plain object — an object literal's prototype, or no
  * prototype at all. A `Date`, a `Map`, a class instance and everything else
- * is NOT plain and is left to the existing pipeline.
+ * is NOT plain and is left to the existing pipeline. ONE classifier for the
+ * package: `AuditService` normalizes plain objects with it, and the
+ * recording listener accepts an attribution hook's `metadata` only when it
+ * is one.
  *
  * @param value - The value to classify
  * @returns Whether `value` is a plain object
  */
-function isPlainObject(value: unknown): value is Record<string, unknown> {
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (typeof value !== 'object' || value === null) {
     return false;
   }

@@ -31,3 +31,23 @@ export class AuditRecordingUnavailableError extends Error {
     super(message);
   }
 }
+
+/**
+ * A configured `record.dataChanges.attribute` cannot be carried: the runtime
+ * exposes no `createAsyncContext`, so the plugin could neither install its
+ * attribution middleware nor read the request back at write time. Thrown at
+ * registration — never per request. @since 0.14.0
+ */
+export class AuditAttributionUnavailableError extends Error {
+  /** Stable error discriminant. */
+  override readonly name = 'AuditAttributionUnavailableError';
+
+  /**
+   * Builds the refusal, naming the cause and the remedy.
+   *
+   * @param message - What attribution needs and how to provide it
+   */
+  constructor(message: string) {
+    super(message);
+  }
+}

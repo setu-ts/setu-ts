@@ -61,6 +61,7 @@ export const DOCS_NAV: DocsNavGroup[] = [
       { slug: 'auth-sign-in', label: 'Auth: signing users in' },
       { slug: 'auth-tokens', label: 'Auth: tokens and resource servers' },
       { slug: 'auth-limits-events', label: 'Auth: limits and events' },
+      { slug: 'team-management', label: 'Auth: teams and invitations' },
       { slug: 'mcp', label: 'Tools for AI agents (MCP)' },
       { slug: 'ai', label: 'AI calls and budgets' },
       { slug: 'durable-runs', label: 'Durable agent runs' },
@@ -134,6 +135,8 @@ export const DOCS_DESCRIPTIONS: Readonly<Record<string, string>> = {
     'Tokens from an identity provider, resource-server checks, refresh tokens, and signed values and links.',
   'auth-limits-events':
     'Rate limiting, weighted quotas, authorization diagnostics, guards in OpenAPI and authentication events.',
+  'team-management':
+    'Team management as application code: members, invitations and custom roles over scoped RBAC, with the escalation check, owner rules and single-use invitation tokens.',
   readme: 'The documentation hub: where to start, the core concepts, and a link to every guide.',
   'getting-started':
     'From an empty directory to a running, tested application, then the plugins most applications add.',

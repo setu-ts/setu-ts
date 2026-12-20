@@ -39,6 +39,8 @@ does not have.
 | [`durable-agent`](./durable-agent)           | An agent run that survives reloads and restarts, a refund approval, and a refund written once.                                            |
 | [`data-retention`](./data-retention)         | A nightly purge in Berlin's time zone: expired records deleted with their files, held records kept.                                       |
 | [`webhooks`](./webhooks)                     | Standard Webhooks end to end: delivered over a trusted origin, refused for an untrusted one, rotation verifies, redelivery de-duplicates. |
+| [`teams`](./teams)                           | Team management as application code: a workspace is bootstrapped, an invite is accepted, escalation and last-owner rules refuse.          |
+| [`teams-class-based`](./teams-class-based)   | The `teams` example's rules and routes in the class-based style: one copied test suite proves both apps behave the same.                  |
 | [`ai-chat`](./ai-chat)                       | AI SDK streams, trusted tools, quotas, usage delivery, fallback and OTLP content controls.                                                |
 | [`microservices`](./microservices)           | Service A discovers and calls B, plus brokered request/reply.                                                                             |
 | [`di-decorators`](./di-decorators)           | A decorated route uses `@Inject`; manual scopes distinguish lifetimes.                                                                    |

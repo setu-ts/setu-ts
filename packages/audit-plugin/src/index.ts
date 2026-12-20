@@ -51,6 +51,8 @@ export type {
   AuditPluginIntegrityOptions,
   AuditSecretKey,
   AuditRecordOptions,
+  AuditAttribution,
+  AuditAttributionResult,
 } from './interfaces/index.ts';
 
 // ── Re-exported from @setu-ts/common ────────────────────────────────
@@ -60,3 +62,5 @@ export type { AuditEntry, IAuditLogger } from '@setu-ts/common';
 export { AuditScopeUnsupportedError } from './errors.ts';
 /** Automatic recording refusal. @since 0.14.0 */
 export { AuditRecordingUnavailableError } from './errors.ts';
+/** Attribution refusal — `record.dataChanges.attribute` without `createAsyncContext`. @since 0.14.0 */
+export { AuditAttributionUnavailableError } from './errors.ts';

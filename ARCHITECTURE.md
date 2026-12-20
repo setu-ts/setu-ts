@@ -1928,31 +1928,33 @@ pre-`next()` code runs in ascending priority order, then the route handler (term
 post-`next()` code unwinds in descending order. A LOW priority number is outermost (first inbound,
 last outbound).
 
-| Priority | Middleware                | Purpose                  |
-| -------- | ------------------------- | ------------------------ |
-| 0        | ErrorHandler              | Outermost error handler  |
-| 10       | SecurityHeadersMiddleware | Add security headers     |
-| 20       | MetricsMiddleware         | Record metrics           |
-| 30       | TelemetryMiddleware       | Propagate trace context  |
-| 40       | TenantMiddleware          | Resolve request tenant   |
-| 45       | LocaleMiddleware          | Resolve request locale   |
-| 50       | LoggingMiddleware         | Log incoming request     |
-| 100      | RequestIdMiddleware       | Generate request ID      |
-| 125      | CorsMiddleware            | Handle CORS              |
-| 150      | CorrelationIdMiddleware   | Propagate correlation ID |
-| 260      | SessionMiddleware         | Load/commit the session  |
-| 270      | CsrfMiddleware            | Origin/Referer check     |
-| 300      | AuthMiddleware            | Authenticate request     |
-| 325      | CsrfFormMiddleware        | Synchronizer-token check |
-| 350      | AuthorizationMiddleware   | Check permissions        |
-| 400      | ValidationMiddleware      | Validate request         |
+| Priority | Middleware                | Purpose                                                                                                    |
+| -------- | ------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| 0        | ErrorHandler              | Outermost error handler                                                                                    |
+| 10       | SecurityHeadersMiddleware | Add security headers                                                                                       |
+| 15       | audit-attribution         | Install the request context for audit attribution (only when `record.dataChanges.attribute` is configured) |
+| 20       | MetricsMiddleware         | Record metrics                                                                                             |
+| 30       | TelemetryMiddleware       | Propagate trace context                                                                                    |
+| 40       | TenantMiddleware          | Resolve request tenant                                                                                     |
+| 45       | LocaleMiddleware          | Resolve request locale                                                                                     |
+| 50       | LoggingMiddleware         | Log incoming request                                                                                       |
+| 100      | RequestIdMiddleware       | Generate request ID                                                                                        |
+| 125      | CorsMiddleware            | Handle CORS                                                                                                |
+| 150      | CorrelationIdMiddleware   | Propagate correlation ID                                                                                   |
+| 260      | SessionMiddleware         | Load/commit the session                                                                                    |
+| 270      | CsrfMiddleware            | Origin/Referer check                                                                                       |
+| 300      | AuthMiddleware            | Authenticate request                                                                                       |
+| 325      | CsrfFormMiddleware        | Synchronizer-token check                                                                                   |
+| 350      | AuthorizationMiddleware   | Check permissions                                                                                          |
+| 400      | ValidationMiddleware      | Validate request                                                                                           |
 
 These priorities are conventional bands. Metrics (20), telemetry (30), tenant resolution (40),
 locale resolution (45), HTTP security (10 and 120–270), session (260), authentication (300), and
-form CSRF (325) are self-registered by their own plugins. The application (or a starter) adds the
-error handler and any application middleware. `AuthPluginOptions.middleware` can move
-authentication, exclude selected paths, or disable its global registration when the application
-attaches `authMiddleware()` per route.
+form CSRF (325) are self-registered by their own plugins, as is the audit plugin's
+`audit-attribution` middleware (15, only when `record.dataChanges.attribute` is configured). The
+application (or a starter) adds the error handler and any application middleware.
+`AuthPluginOptions.middleware` can move authentication, exclude selected paths, or disable its
+global registration when the application attaches `authMiddleware()` per route.
 
 The session sits below authentication so an auth strategy can read it — `SessionStrategy`
 (configured by `AuthPluginOptions.session`) is that reader. It opens the cookie through

@@ -212,17 +212,18 @@ are the publisher), and a storage with `appendIn`. Only `storage: 'database'` ha
 `record` on `memory`, `log` or `file` refuses.
 
 Every recorded entry is
-`{ action: operation, resource: entity, resourceId, before, after, result: 'success' }`, written
-through the service's own logging path — redaction and integrity apply exactly as for `log()` — with
-the event's scope, so the audit row commits or rolls back with the change it records: no change
-without its audit row, and a storage failure rolls the change back with it. `resourceId` is the
-event's key when the write carried one — a string or number stringifies, a composite key becomes its
-canonical sorted-key JSON, an absent key is omitted — `before` when the event carries one, and
-`after` on every write but `delete`, which carries none. An entity with field encryption arrives
-masked: every encrypted field present in `before` or `after` is the fixed string `'[encrypted]'`, so
-the trail never stores its plaintext while the write's own return value keeps it. `before: true`
-costs one extra read per watched update and delete, never on `create` — the same read the
-data-change hooks make for their subscribers.
+`{ action: operation, resource: entity, resourceId, before, after, result: 'success' }`, plus the
+`userId` and `metadata` an `attribute` hook returns (see "Attributing changes"), written through the
+service's own logging path — redaction and integrity apply exactly as for `log()` — with the event's
+scope, so the audit row commits or rolls back with the change it records: no change without its
+audit row, and a storage failure rolls the change back with it. `resourceId` is the event's key when
+the write carried one — a string or number stringifies, a composite key becomes its canonical
+sorted-key JSON, an absent key is omitted — `before` when the event carries one, and `after` on
+every write but `delete`, which carries none. An entity with field encryption arrives masked: every
+encrypted field present in `before` or `after` is the fixed string `'[encrypted]'`, so the trail
+never stores its plaintext while the write's own return value keeps it. `before: true` costs one
+extra read per watched update and delete, never on `create` — the same read the data-change hooks
+make for their subscribers.
 
 Per-tenant database services are recorded too, but only under the DEFAULT `connection`: the tenant
 data store builds them with the default instance's data-change registry, so their writes emit
@@ -231,6 +232,73 @@ through its `CAPABILITIES.DATA_CHANGES` subscription inside the tenant's own tra
 database-per-tenant the audit row is written inside the tenant's schema or database, so the audit
 table must exist there or be schema-qualified; otherwise the audit row's write fails and the change
 rolls back with it. The DDL is under [Database row shape](#database-row-shape).
+
+### Attributing changes
+
+By itself the framework records no actor: a recorded entry carries no `userId`, no IP, no user
+agent, no principal — only the write's `action`, `resource`, `resourceId`, `before`, `after` and
+`result`. Configure `attribute` to attribute each recorded row to an actor YOUR application decides,
+so whether personal data enters the trail is the application's choice, not the framework's:
+
+```typescript
+import { AuditPlugin } from '@setu-ts/audit-plugin';
+import type { IRequestContext } from '@setu-ts/common';
+
+app.register(
+  AuditPlugin({
+    storage: 'database',
+    options: { client: myDbClient },
+    record: {
+      dataChanges: {
+        entities: ['Order'],
+        attribute: (request: IRequestContext | undefined) => {
+          // `request.request.user` is the principal the authentication
+          // middleware attached to the request; `request.id` is its request id.
+          const userId = request?.request.user?.id;
+          return {
+            ...(userId === undefined ? {} : { userId }),
+            metadata: { requestId: request?.id },
+          };
+        },
+      },
+    },
+  }),
+);
+```
+
+The hook is synchronous and is called once per recorded row, inside the write's own transaction:
+with the request context object when the write happens inside a request — a principal that
+authentication middleware (priority 300) attaches AFTER the attribution middleware (priority 15)
+installed the context is still visible, because the context object is carried, not a snapshot — and
+with `undefined` for work not started from a request (a job armed at startup, a script). The request
+context travels on the runtime's async context, so work a request schedules — a timer, a
+`scheduler.delay()` job, an un-awaited promise — still sees that request (and keeps it in memory
+until it runs) and is attributed to its actor. Its return is merged: `userId` when the result has a
+string one and `metadata` when it has a plain object; keys beside those two are ignored, so a hook
+cannot set or override `action`, `resource`, `resourceId`, `before`, `after` or `result`, which the
+framework derives from the write itself. A hook that throws — or returns a non-object, a non-string
+`userId`, or a `metadata` that is not a plain object — fails the write exactly like a storage
+failure: the rejection propagates and the data change rolls back with its audit row. A thenable
+return — an `async` hook reached from JavaScript — fails the write the same way (a rejection handler
+is attached through its `then`, so a rejection is never left unhandled), with a `TypeError` naming
+the hook. A bad return is a `TypeError` whose message names the hook and the bad field, never the
+value. Redaction and integrity apply to the attributed entry exactly as for every entry.
+
+Without `attribute` nothing changes: no middleware, no async context, and recorded entries carry no
+`userId` or `metadata` of their own. Configuring it adds one global `audit-attribution` middleware
+that installs the request context into an async context for the middleware onion it encloses — the
+inner middleware and the route handler — and refuses to start with
+`AuditAttributionUnavailableError` when the runtime exposes no `createAsyncContext` — attribution
+cannot silently degrade, because the application asked for it by name. `createAsyncContext` is
+provided on Node, Deno and Bun, and on Cloudflare Workers (with `nodejs_compat`). The boundary is
+the middleware onion at priority 15: global middleware OUTSIDE it — the application's error handler
+at priority 0 (its before-`next()` and after-`next()` halves) — and
+`onRequest`/`onResponse`/`onError` hooks run before the context is installed or after it is torn
+down, so writes from there reach the hook with `undefined`. A request dispatched in-process from
+inside another request's handler — `app.dispatch(new Request(...))` in a route — installs its own
+context, so writes from its handler and its middleware above 15 are attributed to the inner request.
+Writes outside the inner onion — its middleware below 15 and its request hooks — still see the outer
+request's context and are attributed to the outer request's actor.
 
 ## Tamper evidence
 
@@ -409,30 +477,33 @@ MIT
 
 ## Exports
 
-| Export                           | Kind      |
-| -------------------------------- | --------- |
-| `AuditPlugin`                    | function  |
-| `verifyAuditEntries`             | function  |
-| `AuditRecordingUnavailableError` | class     |
-| `AuditScopeUnsupportedError`     | class     |
-| `AuditService`                   | class     |
-| `DatabaseAuditStorage`           | class     |
-| `FileAuditStorage`               | class     |
-| `LogAuditStorage`                | class     |
-| `MemoryAuditStorage`             | class     |
-| `AuditEntry`                     | interface |
-| `AuditIntegrityOptions`          | interface |
-| `AuditPluginIntegrityOptions`    | interface |
-| `AuditPluginOptions`             | interface |
-| `AuditQuery`                     | interface |
-| `AuditRecordOptions`             | interface |
-| `AuditSecretKey`                 | interface |
-| `AuditStorageOptions`            | interface |
-| `AuditVerification`              | interface |
-| `IAuditDbClient`                 | interface |
-| `IAuditLogger`                   | interface |
-| `StoredAuditEntry`               | interface |
-| `AuditStorageType`               | type      |
+| Export                             | Kind      |
+| ---------------------------------- | --------- |
+| `AuditPlugin`                      | function  |
+| `verifyAuditEntries`               | function  |
+| `AuditAttributionUnavailableError` | class     |
+| `AuditRecordingUnavailableError`   | class     |
+| `AuditScopeUnsupportedError`       | class     |
+| `AuditService`                     | class     |
+| `DatabaseAuditStorage`             | class     |
+| `FileAuditStorage`                 | class     |
+| `LogAuditStorage`                  | class     |
+| `MemoryAuditStorage`               | class     |
+| `AuditAttributionResult`           | interface |
+| `AuditEntry`                       | interface |
+| `AuditIntegrityOptions`            | interface |
+| `AuditPluginIntegrityOptions`      | interface |
+| `AuditPluginOptions`               | interface |
+| `AuditQuery`                       | interface |
+| `AuditRecordOptions`               | interface |
+| `AuditSecretKey`                   | interface |
+| `AuditStorageOptions`              | interface |
+| `AuditVerification`                | interface |
+| `IAuditDbClient`                   | interface |
+| `IAuditLogger`                     | interface |
+| `StoredAuditEntry`                 | interface |
+| `AuditAttribution`                 | type      |
+| `AuditStorageType`                 | type      |
 
 Generated from the package barrel by `pnpm run docs:exports`; `pnpm run check:docs` fails when it
 drifts.
