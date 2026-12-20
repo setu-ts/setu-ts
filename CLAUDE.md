@@ -1050,8 +1050,8 @@ here.
   `IResilienceService.policy(options)` returns an `IResiliencePolicy` whose `execute(fn, signal?)`
   runs calls with per-request arguments through one shared breaker, bulkhead and retry policy, and
   `wrap` runs through the same chain; on a `fix/` branch) — complete (PR #631).
-- **Release `v0.14.0`** — cut 2026-12-20 (PR pending); 55 packages. From this release each cut
-  deletes `plans/archive/`, `plans/evidence/` and `plans/reviews/` for good.
+- **Release `v0.14.0`** — cut 2026-12-20 (PR #636); 55 packages. From this release each cut deletes
+  `plans/archive/`, `plans/evidence/` and `plans/reviews/` for good.
 - **Next milestone** — not yet chosen.
 
 ## Verification (run before declaring any work done)
