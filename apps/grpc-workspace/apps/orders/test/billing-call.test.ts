@@ -102,4 +102,42 @@ describe('orders call to billing', () => {
       await fake.stop();
     }
   });
+
+  it('retries an Unavailable quote and succeeds, but sends an unknown SKU once', async () => {
+    const fake = await startFakeBilling();
+    const app = await createTestApp({
+      app: await createApp(),
+      overrides: [overrideCapability(CAPABILITIES.SERVICE_DISCOVERY, fakeDiscovery(fake.baseUrl))],
+    });
+    try {
+      fake.failNextQuotes(2);
+      const created = await app.inject({
+        method: 'POST',
+        url: '/orders',
+        body: { items: [...ITEMS] },
+      });
+      assert.deepStrictEqual(created.statusCode, 201);
+      assert.deepStrictEqual(fake.quoteCount(), 3);
+
+      const rejected = await app.inject({
+        method: 'POST',
+        url: '/orders',
+        body: { items: [{ sku: 'unknown', quantity: 1 }] },
+      });
+      assert.deepStrictEqual(rejected.statusCode, 400);
+      assert.deepStrictEqual(fake.quoteCount(), 4);
+
+      fake.setUnavailable(true);
+      const down = await app.inject({
+        method: 'POST',
+        url: '/orders',
+        body: { items: [...ITEMS] },
+      });
+      assert.deepStrictEqual(down.statusCode, 503);
+      assert.deepStrictEqual(fake.quoteCount(), 7);
+    } finally {
+      await app.stop();
+      await fake.stop();
+    }
+  });
 });

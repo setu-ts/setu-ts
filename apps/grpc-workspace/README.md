@@ -95,9 +95,12 @@ CLI-owned `src/transport/index.ts`, so `setu sync` never drops it; the member te
 on a fake billing server. Billing itself does not read it. Any client can send that header, so it
 identifies nothing: never authorize on it.
 
-Retrying the billing call is not shown yet. A hoisted `resilience.wrap()` takes no per-call
-arguments, and each quote carries its own items, so the example waits for that framework change
-rather than wrapping on every request.
+Each call to billing runs through a retry policy, `billingPolicy` in
+`src/clients/billing.client.ts`. It is a `resilience.policy()` built once per application, and every
+request calls `execute` with a closure carrying its own items. `Quote` only prices items, so
+repeating it is safe: an `Unavailable` answer is retried up to three attempts with jittered backoff,
+while an unknown SKU (`InvalidArgument`) fails at once. The member test fails the first two quotes
+and still gets `201`.
 
 ## The generated workspace README
 

@@ -227,7 +227,8 @@ three clean twins now and the other five after the gaps are fixed.
   waits for a resilience seam. `wrap()` returns a callable that takes only a signal
   (`packages/common/src/services/resilience.ts:51`), so a call with per-request arguments cannot use
   one hoisted wrap. The seam is fixed on its own `fix/` branch first, and the example retries
-  billing's `Quote` through it after that merges.
+  billing's `Quote` through it after that merges. It merged as #631 (`policy()`), and orders now
+  runs `Quote` through a per-application `billingPolicy`.
 - **`setu check` gate (maintainer, 2026-12-19, options A then B):** an agent starting from an
   example runs `setu check` first, and no gate ran it over `apps/`; review found the twins and four
   changed examples failing it while every gate passed. `test/apps-layout.test.ts` runs the CLI's

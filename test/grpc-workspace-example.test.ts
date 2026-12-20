@@ -51,9 +51,9 @@ const MAY_DIFFER: Readonly<Record<string, string>> = {
   'apps/billing/src/plugins/billing.plugin.ts':
     'the generated plugin stub becomes BillingService.Quote, added through IGrpcService.addService',
   'apps/orders/src/controllers/orders.controller.ts':
-    'GET lists and reads orders; POST /orders validates line items, quotes them through billing, and observes the generated orders-created counter',
+    'GET lists and reads orders; POST /orders validates line items, quotes them through billing under its retry policy, and observes the generated orders-created counter',
   'apps/orders/src/services/orders.service.ts':
-    'creating an order calls billing and maps its errors to 400 and 503; describeOrders stays for the services barrel',
+    'creating an order calls billing, through the retry policy when given one, and maps its errors to 400 and 503; describeOrders stays for the services barrel',
   'apps/orders/src/shared/schemas/orders.schemas.ts':
     'an order is a list of line items with a quoted total',
   'libs/contracts/src/index.ts': 're-exports the generated BillingService instead of the stub',
@@ -92,16 +92,16 @@ const ADDED: Readonly<Record<string, string>> = {
   'apps/billing/test/billing.test.ts':
     'Quote over Connect: a priced SKU, and unknown ones including inherited object names',
   'apps/orders/src/clients/billing.client.ts':
-    "billing's typed client, through the GrpcPlugin the generated transport module registers",
+    "billing's typed client, through the GrpcPlugin the generated transport module registers, and its per-application retry policy",
   'apps/orders/src/clients/caller.interceptor.ts':
     'a Connect client interceptor that stamps every call to billing with x-setu-caller',
   'apps/orders/test/orders.test.ts': 'tests the orders service and routes against a fake billing',
   'apps/orders/test/e2e/orders.e2e.test.ts':
     'creates and reads an order against a fake billing server',
   'apps/orders/test/support/fake-billing.ts':
-    'a fake billing server and client for the orders tests; its Quote records the request headers it received',
+    'a fake billing server and client for the orders tests; its Quote records the request headers it received, counts calls, and can fail the next few',
   'apps/orders/test/billing-call.test.ts':
-    'allowed W3C baggage crosses the call to billing, refused keys do not, a sampled request carries its traceparent, and the caller interceptor stamps x-setu-caller',
+    'allowed W3C baggage crosses the call to billing, refused keys do not, a sampled request carries its traceparent, the caller interceptor stamps x-setu-caller, and an Unavailable quote is retried while an unknown SKU is not',
   'apps/orders/test/spans.test.ts':
     "an unsampled parent leaves no counter exemplar while a sampled one carries its trace_id, proved through the member's real console-exporter provider",
   'apps/orders/test/telemetry-config.test.ts':

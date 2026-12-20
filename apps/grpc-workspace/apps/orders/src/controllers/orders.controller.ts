@@ -9,7 +9,7 @@ import {
   OrdersResponse,
 } from '../shared/schemas/orders.schemas.ts';
 
-import { billingClient } from '../clients/billing.client.ts';
+import { billingClient, billingPolicy } from '../clients/billing.client.ts';
 import { createOrders, getOrders, listOrders } from '../services/orders.service.ts';
 import { ordersCreatedCounter } from '../metrics/orders-created.metric.ts';
 
@@ -51,7 +51,11 @@ export function registerOrdersRoutes(router: IRouterApi, services?: IServiceRegi
         if (services === undefined) {
           throw new Error('registerOrdersRoutes needs the service registry.');
         }
-        const record = await createOrders(createBody.value(ctx), billingClient(services));
+        const record = await createOrders(
+          createBody.value(ctx),
+          billingClient(services),
+          billingPolicy(services),
+        );
         // Observed while the request span is active, so with `exemplars: true`
         // the sample carries the trace the order was created under.
         ordersCreatedCounter(services).inc(1, { outcome: 'created' });

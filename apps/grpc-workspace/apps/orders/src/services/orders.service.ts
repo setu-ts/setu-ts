@@ -1,4 +1,5 @@
 import { Code, ConnectError } from '@connectrpc/connect';
+import type { IResiliencePolicy } from '@setu-ts/common';
 import { badRequest, serviceUnavailable } from '@setu-ts/exceptions';
 import type { BillingClient } from '../clients/billing.client.ts';
 import type {
@@ -48,17 +49,23 @@ function isUnreachable(error: unknown): boolean {
  * Creates an order: quotes the line items from billing and stores the result.
  *
  * `billing` is the module's one external dependency — a test injects a fake.
- * Errors map to the workspace's contract: billing's `InvalidArgument` is a
- * `400`, an unreachable billing is a `503`, and anything else is left to the
- * application's error handler (a `500`).
+ * With a `policy` (the route passes the application's `billingPolicy`), the
+ * call runs through it, so an `Unavailable` answer is retried before it
+ * counts. Errors map to the workspace's contract: billing's `InvalidArgument`
+ * is a `400`, an unreachable billing (after the retries) is a `503`, and
+ * anything else is left to the application's error handler (a `500`).
  */
 export async function createOrders(
   body: CreateOrdersBody,
   billing: BillingClient,
+  policy?: IResiliencePolicy,
 ): Promise<OrdersResponse> {
   let totalCents: bigint;
   try {
-    const quote = await billing.quote({ items: body.items });
+    const quote =
+      policy === undefined
+        ? await billing.quote({ items: body.items })
+        : await policy.execute((signal) => billing.quote({ items: body.items }, { signal }));
     totalCents = quote.totalCents;
   } catch (error) {
     if (error instanceof ConnectError && error.code === Code.InvalidArgument) {

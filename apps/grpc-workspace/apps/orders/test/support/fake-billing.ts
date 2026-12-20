@@ -17,6 +17,10 @@ export interface FakeBilling {
   readonly baseUrl: string;
   /** Makes every `Quote` answer with a Connect `Unavailable` error. */
   setUnavailable(unavailable: boolean): void;
+  /** Makes the next `count` `Quote` calls answer `Unavailable`, then answer normally. */
+  failNextQuotes(count: number): void;
+  /** How many `Quote` calls have reached this fake. */
+  quoteCount(): number;
   /**
    * The request headers of the last `Quote` that reached this fake, or
    * `undefined` before one does — how the tests read what orders sent.
@@ -35,6 +39,8 @@ export interface FakeBilling {
  */
 export async function startFakeBilling(port?: number): Promise<FakeBilling> {
   let unavailable = false;
+  let failuresLeft = 0;
+  let quotes = 0;
   let lastQuoteHeaders: Record<string, string> | undefined;
   const sessions = new Set<Http2Session>();
   const server = createServer(
@@ -46,7 +52,12 @@ export async function startFakeBilling(port?: number): Promise<FakeBilling> {
             // The wire the caller put on this request: interceptors, baggage,
             // trace context — whatever reached the fake, exactly as received.
             lastQuoteHeaders = Object.fromEntries(context.requestHeader.entries());
+            quotes += 1;
             if (unavailable) throw new ConnectError('the fake billing is off', Code.Unavailable);
+            if (failuresLeft > 0) {
+              failuresLeft -= 1;
+              throw new ConnectError('the fake billing is starting', Code.Unavailable);
+            }
             let totalCents = 0;
             for (const item of request.items) {
               const priceCents = FAKE_PRICE_CENTS[item.sku];
@@ -82,6 +93,10 @@ export async function startFakeBilling(port?: number): Promise<FakeBilling> {
     setUnavailable(value: boolean) {
       unavailable = value;
     },
+    failNextQuotes(count: number) {
+      failuresLeft = count;
+    },
+    quoteCount: () => quotes,
     lastQuoteHeaders: () => lastQuoteHeaders,
     stop: () =>
       new Promise<void>((resolve, reject) => {
