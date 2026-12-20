@@ -49,7 +49,7 @@ export function registerBillingRoutes(router: IRouterApi): void {
 - DNS absent names resolve an empty list. Other errors reject.
 - Consul, or a custom provider implementing `registerSelf`, supports `selfRegistration` with
   serviceName, address and port. static, kubernetes and dns refuse with
-  `SelfRegistrationNotSupportedError`.
+  `SelfRegistrationNotSupportedError`. A custom `registerSelf` must apply `registration.check`.
 - Use `report(instance, outcome)` with success or failure to feed outlier ejection. Tune
   failureThreshold, windowMs, durationMs and maxEjectionPercent in `ejection`.
 

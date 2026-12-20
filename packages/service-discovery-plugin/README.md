@@ -217,6 +217,10 @@ Configuring `selfRegistration` with static, kubernetes or dns, or with a custom 
 `registerSelf`, throws `SelfRegistrationNotSupportedError` at `register()` rather than silently
 doing nothing.
 
+A custom provider receives the resolved check as `registration.check` and must apply it itself: the
+plugin only verifies that `registerSelf` exists. The pre-bind window above is safe only if the
+provider's backend holds the instance out of rotation until that check passes.
+
 ## Kubernetes RBAC
 
 The `kubernetes` provider reads EndpointSlices with the pod's projected ServiceAccount token, so it
