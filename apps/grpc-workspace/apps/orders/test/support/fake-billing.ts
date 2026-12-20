@@ -1,7 +1,7 @@
 import { createServer } from 'node:http2';
 import type { Http2Session } from 'node:http2';
 import type { AddressInfo } from 'node:net';
-import { Code, ConnectError } from '@connectrpc/connect';
+import { Code, ConnectError, type HandlerContext } from '@connectrpc/connect';
 import { connectNodeAdapter } from '@connectrpc/connect-node';
 import { BillingService } from '@grpc-workspace/contracts';
 
@@ -17,6 +17,15 @@ export interface FakeBilling {
   readonly baseUrl: string;
   /** Makes every `Quote` answer with a Connect `Unavailable` error. */
   setUnavailable(unavailable: boolean): void;
+  /** Makes the next `count` `Quote` calls fail with `code` (default `Unavailable`), then answer normally. */
+  failNextQuotes(count: number, code?: Code): void;
+  /** How many `Quote` calls have reached this fake. */
+  quoteCount(): number;
+  /**
+   * The request headers of the last `Quote` that reached this fake, or
+   * `undefined` before one does — how the tests read what orders sent.
+   */
+  lastQuoteHeaders(): Readonly<Record<string, string>> | undefined;
   /** Stops the fake; resolves once the server has closed. */
   stop(): Promise<void>;
 }
@@ -30,14 +39,26 @@ export interface FakeBilling {
  */
 export async function startFakeBilling(port?: number): Promise<FakeBilling> {
   let unavailable = false;
+  let failuresLeft = 0;
+  let failureCode = Code.Unavailable;
+  let quotes = 0;
+  let lastQuoteHeaders: Record<string, string> | undefined;
   const sessions = new Set<Http2Session>();
   const server = createServer(
     connectNodeAdapter({
       // The real member serves at the root; the fake does the same.
       routes(router) {
         router.service(BillingService, {
-          quote(request: { items: { sku: string; quantity: number }[] }) {
+          quote(request, context: HandlerContext) {
+            // The wire the caller put on this request: interceptors, baggage,
+            // trace context — whatever reached the fake, exactly as received.
+            lastQuoteHeaders = Object.fromEntries(context.requestHeader.entries());
+            quotes += 1;
             if (unavailable) throw new ConnectError('the fake billing is off', Code.Unavailable);
+            if (failuresLeft > 0) {
+              failuresLeft -= 1;
+              throw new ConnectError('the fake billing is failing', failureCode);
+            }
             let totalCents = 0;
             for (const item of request.items) {
               const priceCents = FAKE_PRICE_CENTS[item.sku];
@@ -73,6 +94,12 @@ export async function startFakeBilling(port?: number): Promise<FakeBilling> {
     setUnavailable(value: boolean) {
       unavailable = value;
     },
+    failNextQuotes(count: number, code: Code = Code.Unavailable) {
+      failuresLeft = count;
+      failureCode = code;
+    },
+    quoteCount: () => quotes,
+    lastQuoteHeaders: () => lastQuoteHeaders,
     stop: () =>
       new Promise<void>((resolve, reject) => {
         server.once('error', reject);

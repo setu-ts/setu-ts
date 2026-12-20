@@ -10,7 +10,7 @@ import { createRuntimeServices } from '@setu-ts/runtime';
 import {
   buildGuardedFetch,
   GuardedFetchUnavailableError,
-} from '../src/plugins/guarded-fetch.plugin.ts';
+} from '../src/plugins/webhooks-fetch.plugin.ts';
 import { parseTrustedOrigins } from '../src/modules/config.ts';
 import { verifySignature } from '../src/modules/receiver/receiver.service.ts';
 import { secretOf } from './support/fakes.ts';

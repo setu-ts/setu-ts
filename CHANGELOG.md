@@ -365,6 +365,11 @@ All notable changes to this project are documented here. The format follows
   it refuses internal addresses at connect time and redirects, and bounds time, request size and
   response size. New `common` exports: `GuardedFetch`, `GuardedFetchOptions`,
   `OutboundRequestRefusedError`, `OutboundRefusalReason`.
+- **cli** (#633) — `setu new --example` offers `accounts` and `background-jobs`, two new example
+  apps that run in memory, for the account flows and the queue-backed import pipeline, and
+  `rest-api-decorators`, `cqrs-decorators`, `accounts-decorators`, `background-jobs-decorators`,
+  `mcp-tools-decorators`, `webhooks-decorators` and `microservices-decorators`, the class-based
+  twins.
 - **common** (M150, !37) — `parseAcceptHeader`, `AcceptMediaRange`, `negotiateMediaType`,
   `acceptsMediaType`, `AcceptsMediaTypeOptions`, `respondByAccept`, `RespondByAcceptOptions` and
   `appendVary` share media negotiation across HTTP features.

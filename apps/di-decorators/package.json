@@ -5,11 +5,16 @@
   "type": "module",
   "dependencies": {
     "tsx": "^4.20.6",
+    "@setu-ts/cache-plugin": "workspace:^",
     "@setu-ts/common": "workspace:^",
+    "@setu-ts/database-plugin": "workspace:^",
+    "@setu-ts/decorator-plugin": "workspace:^",
+    "@setu-ts/di-plugin": "workspace:^",
+    "@setu-ts/exceptions": "workspace:^",
     "@setu-ts/kernel": "workspace:^",
     "@setu-ts/runtime": "workspace:^",
-    "@setu-ts/di-plugin": "workspace:^",
-    "@setu-ts/decorator-plugin": "workspace:^"
+    "@setu-ts/validation-plugin": "workspace:^",
+    "zod": "^4.6.6"
   },
   "devDependencies": {},
   "scripts": {

@@ -11,5 +11,7 @@
 
 import type { NamedMetricConfig } from '@setu-ts/metrics-plugin';
 
+import { ORDERS_CREATED_METRIC } from './orders-created.metric.ts';
+
 /** Every generated metric definition, for `MetricsPlugin({ customMetrics })`. */
-export const CUSTOM_METRICS: readonly NamedMetricConfig[] = [];
+export const CUSTOM_METRICS: readonly NamedMetricConfig[] = [ORDERS_CREATED_METRIC];

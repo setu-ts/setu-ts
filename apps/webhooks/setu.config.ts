@@ -24,7 +24,7 @@ import { QueuePlugin } from '@setu-ts/queue-plugin';
 import { IdempotencyPlugin } from '@setu-ts/idempotency-plugin';
 import { createDatabaseIdempotencyStore } from '@setu-ts/database-plugin';
 import { errorHandler } from '@setu-ts/exceptions';
-import { WebhooksFetchPlugin } from './src/plugins/guarded-fetch.plugin.ts';
+import { WebhooksFetchPlugin } from './src/plugins/webhooks-fetch.plugin.ts';
 import { ENDPOINT_FIELD_ENCRYPTION, WEBHOOKS_CONFIG } from './src/modules/config.ts';
 import {
   deliveryProcessor,

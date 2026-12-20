@@ -31,9 +31,13 @@ const MAY_DIFFER: Readonly<Record<string, string>> = {
   'package.json':
     'repository wiring: explicit start, smoke, a check and a test over every member, tsx for the apps gate; the npm-only test script is replaced',
   'apps/billing/package.json':
-    'framework ranges become workspace:^, the contracts library is linked, check is tsc only, lint names lint.config.js, the per-member buf toolchain is removed',
+    'framework ranges become workspace:^, the contracts library is linked, check is tsc only, lint names lint.config.js, the per-member buf toolchain is removed; the OpenTelemetry peers the console and OTLP exporters need, as `setu add telemetry` installs them',
   'apps/orders/package.json':
-    'as billing: framework ranges become workspace:^, the contracts library is linked, check is tsc only, lint names lint.config.js',
+    'as billing: framework ranges become workspace:^, the contracts library is linked, check is tsc only, lint names lint.config.js; the OpenTelemetry peers the console and OTLP exporters need, in dependencies as `setu add telemetry` installs them',
+  'apps/billing/setu.config.ts':
+    'telemetry configured with the exporter the environment chooses — OTLP to OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, the console exporter outside production, none in production without an endpoint — with ratio-1 trace-id-ratio sampling and region-only baggage in every exporter arm, so a caller carries its sampling decision and its allowed keys across the call',
+  'apps/orders/setu.config.ts':
+    "as billing's telemetry, plus exemplars on the metrics plugin, so a counter observed under a sampled request keeps its trace for the OpenMetrics scrape, and the caller interceptor passed to the billing client through transportPlugins",
   'libs/contracts/package.json':
     'the library owns the contract: @bufbuild/protobuf, check, and proto:gen through a pinned npx buf',
   'apps/billing/tsconfig.json':
@@ -47,9 +51,9 @@ const MAY_DIFFER: Readonly<Record<string, string>> = {
   'apps/billing/src/plugins/billing.plugin.ts':
     'the generated plugin stub becomes BillingService.Quote, added through IGrpcService.addService',
   'apps/orders/src/controllers/orders.controller.ts':
-    'GET lists and reads orders; POST /orders validates line items and quotes them through billing',
+    'GET lists and reads orders; POST /orders validates line items, quotes them through billing under its retry policy, and observes the generated orders-created counter',
   'apps/orders/src/services/orders.service.ts':
-    'creating an order calls billing and maps its errors to 400 and 503; describeOrders stays for the services barrel',
+    'creating an order calls billing, through the retry policy when given one, and maps its errors to 400 and 503; describeOrders stays for the services barrel',
   'apps/orders/src/shared/schemas/orders.schemas.ts':
     'an order is a list of line items with a quoted total',
   'libs/contracts/src/index.ts': 're-exports the generated BillingService instead of the stub',
@@ -88,12 +92,20 @@ const ADDED: Readonly<Record<string, string>> = {
   'apps/billing/test/billing.test.ts':
     'Quote over Connect: a priced SKU, and unknown ones including inherited object names',
   'apps/orders/src/clients/billing.client.ts':
-    "billing's typed client, through the GrpcPlugin the generated transport module registers",
+    "billing's typed client, through the GrpcPlugin the generated transport module registers, and its per-application retry policy",
+  'apps/orders/src/clients/caller.interceptor.ts':
+    'a Connect client interceptor that stamps every call to billing with x-setu-caller',
   'apps/orders/test/orders.test.ts': 'tests the orders service and routes against a fake billing',
   'apps/orders/test/e2e/orders.e2e.test.ts':
     'creates and reads an order against a fake billing server',
   'apps/orders/test/support/fake-billing.ts':
-    'a fake billing server and client for the orders tests',
+    'a fake billing server and client for the orders tests; its Quote records the request headers it received, counts calls, and can fail the next few',
+  'apps/orders/test/billing-call.test.ts':
+    'allowed W3C baggage crosses the call to billing, refused keys do not, a sampled request carries its traceparent, the caller interceptor stamps x-setu-caller, and an Unavailable quote is retried while an unknown SKU is not',
+  'apps/orders/test/spans.test.ts':
+    "an unsampled parent leaves no counter exemplar while a sampled one carries its trace_id, proved through the member's real console-exporter provider",
+  'apps/orders/test/telemetry-config.test.ts':
+    'the exporter the config chooses: a production NODE_ENV without an endpoint configures no exporter',
 };
 
 async function cli(args: readonly string[]): Promise<string> {
@@ -188,10 +200,13 @@ describe('apps/grpc-workspace is the scaffold plus the gRPC feature', () => {
       generated,
     ]);
     // Both members have one feature, so both stay flat: billing serves it from a
-    // generated plugin, orders from a controller, a service and a schema.
+    // generated plugin, orders from a controller, a service and a schema. The
+    // metric is generated on both sides too, so the committed counter and its
+    // seam barrel are compared with the generator's own output.
     await cli(['generate', 'plugin', 'billing', '--dir', join(generated, 'apps/billing')]);
-    for (const artifact of ['controller', 'service', 'schema']) {
-      await cli(['generate', artifact, 'orders', '--dir', join(generated, 'apps/orders')]);
+    for (const artifact of ['controller', 'service', 'schema', 'metric']) {
+      const name = artifact === 'metric' ? 'orders-created' : 'orders';
+      await cli(['generate', artifact, name, '--dir', join(generated, 'apps/orders')]);
     }
     // The example side is what git tracks, so a local gitignored file cannot fail the test.
     const tracked = await run('git', ['ls-files', '--', 'apps/grpc-workspace'], {

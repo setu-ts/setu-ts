@@ -111,6 +111,34 @@ describe('example scaffolding', () => {
       [...examplePaths('data-retention')].sort(),
     );
   });
+  it('downloads the accounts example with the auth, mail, secrets and audit ranges', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'demo', '--example', 'accounts']), h.err.text()).toBe(0);
+    const prefix = '/work/demo/';
+    const manifest = JSON.parse(h.fs.read(`${prefix}package.json`));
+    expect(manifest.dependencies['@setu-ts/auth-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/mail-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/secrets-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/audit-plugin']).toBe(`^${VERSION}`);
+    expect(h.fs.read(`${prefix}src/audit/verify.ts`)).toContain('verifyAuditEntries');
+    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+      [...examplePaths('accounts')].sort(),
+    );
+  });
+  it('downloads the background-jobs example with the queue, messaging and notification ranges', async () => {
+    const h = harness();
+    expect(await h.run(['new', 'demo', '--example', 'background-jobs']), h.err.text()).toBe(0);
+    const prefix = '/work/demo/';
+    const manifest = JSON.parse(h.fs.read(`${prefix}package.json`));
+    expect(manifest.dependencies['@setu-ts/storage-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/queue-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/messaging-plugin']).toBe(`^${VERSION}`);
+    expect(manifest.dependencies['@setu-ts/notification-plugin']).toBe(`^${VERSION}`);
+    expect(h.fs.read(`${prefix}src/modules/imports/imports.job.ts`)).toContain('updateProgress');
+    expect(h.fs.writes.map((path) => path.slice(prefix.length)).sort()).toEqual(
+      [...examplePaths('background-jobs')].sort(),
+    );
+  });
   it('downloads the webhooks example with the messaging, queue and signing ranges', async () => {
     const h = harness();
     expect(await h.run(['new', 'demo', '--example', 'webhooks']), h.err.text()).toBe(0);
@@ -312,6 +340,7 @@ describe('example scaffolding', () => {
       expect(h.fs.mkdirs).toEqual([]);
     }
     expect(exampleTemplate('microservices')).toBe('microservice');
+    expect(exampleTemplate('microservices-decorators')).toBe('microservice');
   });
   it('appends a nested fetch cause and its code, escaped (X93-3)', async () => {
     const nested = Object.assign(new Error('getaddrinfo ENOTFOUND raw.githubusercontent.com'), {

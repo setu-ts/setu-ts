@@ -31,6 +31,10 @@ packages/starters/*/pnpm-lock.yaml
 .env
 .env.*
 !.env.example
+# apps/accounts' and its twin's sealed credentials are per-developer here: each clone runs setup
+# with its own key.
+apps/accounts/config/credentials.json
+apps/accounts-decorators/config/credentials.json
 
 # Editor/OS noise
 .DS_Store

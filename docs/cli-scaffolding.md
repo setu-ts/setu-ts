@@ -36,6 +36,9 @@ npm start                                      # serves until stopped
 setu new my-app --example rest-api --dry-run
 ```
 
+`accounts` needs `npm run setup` once before `npm start`, to create its sealed credentials file and
+keys; its smoke seals its own and needs no setup.
+
 This downloads the example from GitHub at `v<CLI version>`, rewrites workspace dependencies to the
 CLI's framework range, and writes a standalone Node project. All downloads finish before writing; a
 failed download leaves the target untouched and names a template alternative. Dry-run lists the
@@ -46,11 +49,15 @@ same writer used by template scaffolds.
 
 Choose `minimal`, `rest-api`, `mcp-tools` (from 0.12.0), `semantic-search` (from 0.12.0),
 `durable-agent` (from 0.12.0), `data-retention` (from 0.14.0), `webhooks` (from 0.14.0), `teams`
-(from 0.14.0), `teams-class-based` (from 0.14.0), `database`, `di-decorators`, `cqrs`,
-`multi-tenant`, `static-site`, `worker-pool`, `graphql-demo`, `grpc`, `microservices` or `realtime`.
-Unknown names list those choices; excluded names explain the repository dependency and an
-alternative. `full-stack` uses `--template full-stack`; `compiled-binary`, `cloudflare`,
-`realtime-clients`, `plugin-development` and `ai-chat` need repository scripts or source.
+(from 0.14.0), `teams-class-based` (from 0.14.0), `rest-api-decorators` (from 0.14.0),
+`cqrs-decorators` (from 0.14.0), `accounts` (from 0.14.0), `background-jobs` (from 0.14.0),
+`accounts-decorators` (from 0.14.0), `background-jobs-decorators` (from 0.14.0),
+`mcp-tools-decorators` (from 0.14.0), `webhooks-decorators` (from 0.14.0),
+`microservices-decorators` (from 0.14.0), `database`, `di-decorators`, `cqrs`, `multi-tenant`,
+`static-site`, `worker-pool`, `graphql-demo`, `grpc`, `microservices` or `realtime`. Unknown names
+list those choices; excluded names explain the repository dependency and an alternative.
+`full-stack` uses `--template full-stack`; `compiled-binary`, `cloudflare`, `realtime-clients`,
+`realtime-clients-decorators`, `plugin-development` and `ai-chat` need repository scripts or source.
 
 Examples keep their own composition: `--template`, `--workspace`, `--style`, `--broker`, `--queue`,
 `--redis-client`, `--devtool`, `--devtool-port`, `--logger`, `--dotenv`, `--transport`,

@@ -21,7 +21,7 @@ import { DELIVERIES_ENTITY, ENDPOINTS_ENTITY } from '../entities.ts';
 import type { WebhookDelivery, WebhookEndpoint } from '../entities.ts';
 import { RETENTION_SWEEP_INTERVAL_MS, WEBHOOKS_CONFIG } from '../config.ts';
 import { orderChanged } from '../orders/orders.service.ts';
-import { WEBHOOKS_FETCH } from '../../plugins/guarded-fetch.plugin.ts';
+import { WEBHOOKS_FETCH } from '../../plugins/webhooks-fetch.plugin.ts';
 import type { DeliveryJobData, DeliveryDeps } from './deliveries.service.ts';
 import {
   enqueueAll,

@@ -21,6 +21,8 @@ npm start       # serves on http://localhost:3000/
 | `setu.config.ts`                                        | The composition: database, storage, audit, scheduler, decorators |
 | `src/audit-db-client.ts`                                | The audit plugin's client over the example's own database        |
 | `src/plugins/serializable-check.plugin.ts`              | Refuses to start without serializable transactions               |
+| `src/plugins/index.ts`                                  | CLI-owned: `GENERATED_PLUGINS`, which the composition spreads    |
+| `src/modules/verifications/verifications.module.ts`     | The module declaration `setu check` requires; it lists nothing   |
 | `src/modules/verifications/verifications.controller.ts` | `POST /verifications`, `GET /verifications/:id`, the hold route  |
 | `src/modules/verifications/verifications.service.ts`    | Writes the files, then the record that lists them                |
 | `src/modules/verifications/verifications.retention.ts`  | The configuration section and the purge                          |

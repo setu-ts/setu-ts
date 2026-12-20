@@ -11,6 +11,7 @@
 
 import type { IPlugin } from '@setu-ts/common';
 
+import { ChatGatewayPlugin } from './chat-gateway.plugin.ts';
 import { IdleSocketPlugin } from './idle-socket.plugin.ts';
 
 /**
@@ -21,4 +22,4 @@ import { IdleSocketPlugin } from './idle-socket.plugin.ts';
  * plugin's file to stop registering it — this barrel is regenerated from the
  * directory, so removing the entry here alone would not survive.
  */
-export const GENERATED_PLUGINS: readonly IPlugin[] = [IdleSocketPlugin()];
+export const GENERATED_PLUGINS: readonly IPlugin[] = [ChatGatewayPlugin(), IdleSocketPlugin()];

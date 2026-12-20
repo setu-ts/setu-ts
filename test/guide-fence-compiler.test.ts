@@ -168,14 +168,15 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     // site/--example adds one shell fence. M135: the semantic-search section
     // adds one shell fence. The realtime-clients section adds one. M136: the
     // durable-agent section adds one. The data-retention section adds one.
-    // M151: the webhooks section adds one. The teams and teams-class-based
-    // sections add two more.
-    total: 32,
+    // The accounts, background-jobs and webhooks sections add one each.
+    // The eight decorator-twin sections add one skipped shell fence each.
+    // The teams and teams-class-based sections add two more.
+    total: 42,
     ts: 1,
     compile: 1,
     external: 0,
     pseudocode: 0,
-    skipped: 31,
+    skipped: 41,
   },
   'docs/decorators.md': {
     // 28 at M76. Two blocks left the guide there: the `deno.json` "Enable
@@ -435,12 +436,14 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The teams example: docs/team-management.md joins the corpus (+8: five
   // compiling, three skipped shell fences), and the examples.md sections for
   // teams and teams-class-based add two skipped shell fences.
-  total: 468,
+  // The accounts and background-jobs example sections, and the ten decorator-twin
+  // sections, add ten skipped shell fences in docs/examples.md.
+  total: 478,
   ts: 351,
   compile: 318,
   external: 33,
   pseudocode: 0,
-  skipped: 117,
+  skipped: 127,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

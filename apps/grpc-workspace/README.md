@@ -27,6 +27,7 @@ cd apps/orders
 setu generate controller orders
 setu generate service orders
 setu generate schema orders
+setu generate metric orders-created
 ```
 
 ## What differs from the generated workspace
@@ -63,6 +64,45 @@ reason). In short:
   `lint.config.js`, each `main.ts` allows `console`, and `.env` is not committed. The root
   `package.json` adds `start`, `smoke` and `check`, replaces the npm-only `test` with one that runs
   every member's tests, and declares `tsx` and `@types/node`.
+
+## What the 0.14.0 additions show
+
+Both members configure the real OpenTelemetry provider, choosing the exporter from the environment:
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` set ships spans to that collector over OTLP; without it,
+`NODE_ENV=production` — which a built member's `npm start` defaults to and the images set —
+configures no exporter, and any other `NODE_ENV`, which dev runs and the member tests use, runs the
+console exporter, which prints every finished span to stdout. Every exporter arm keeps the ratio-1
+trace-id-ratio sampling and the region-only baggage, and each member's `package.json` adds the
+OpenTelemetry peers the plugin lazy-loads in exporter mode, as `setu add telemetry` installs them.
+orders also turns on `MetricsPlugin({ exemplars: true })` with one generated counter,
+`orders_created_total`, observed in the create handler. The member tests
+(`pnpm --dir apps/grpc-workspace run test`) show, against a fake billing server:
+
+- **Baggage** — a request into orders carrying `baggage: region=eu,secret=x` reaches billing with
+  `region` and without `secret`: the allowlist is applied before anything is kept, and the plugin's
+  client carries the accepted entries as the call's `baggage` header.
+- **Parent-based sampling** — an inbound `traceparent` whose flags are `-00` leaves no exemplar on
+  `/metrics` for its trace even at ratio 1, while a sampled request does leave one, and billing
+  receives its `traceparent`.
+- **Exemplars** — after a sampled order, `GET /metrics` with
+  `Accept: application/openmetrics-text;version=1.0.0` ends in `# EOF` and carries the order's
+  `trace_id` as an exemplar on the counter sample.
+
+Orders stamps every call to billing with an `x-setu-caller` header through a Connect client
+interceptor, `src/clients/caller.interceptor.ts`. It is passed from orders' `setu.config.ts` as
+`transportPlugins({ grpc: { clients: { billing: { interceptors: [stampCaller] } } } })`, not in the
+CLI-owned `src/transport/index.ts`, so `setu sync` never drops it; the member test reads the header
+on a fake billing server. Billing itself does not read it. Any client can send that header, so it
+identifies nothing: never authorize on it.
+
+Each call to billing runs through a retry policy, `billingPolicy` in
+`src/clients/billing.client.ts`. It is a `resilience.policy()` built once per application, and every
+request calls `execute` with a closure carrying its own items. `Quote` only prices items, so
+repeating it is safe: an `Unavailable` answer is retried up to three attempts with jittered backoff.
+Its `retryOn` retries nothing else, so an unknown SKU (`InvalidArgument`) or an `Internal` error
+fails at once, and `DeadlineExceeded` is not retried behind a 5 s deadline. The request's signal
+ends the attempts when the client disconnects. The member test fails the first two quotes and still
+gets `201`.
 
 ## The generated workspace README
 

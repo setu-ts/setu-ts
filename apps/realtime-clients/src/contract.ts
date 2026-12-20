@@ -10,3 +10,6 @@ export const SMOKE_TOKEN = 'smoke-token';
 
 /** The WebSocket route the idle-survival check connects to. */
 export const IDLE_SOCKET_PATH = '/ws/idle';
+
+/** The WebSocket route the chat gateway serves named events on. */
+export const CHAT_SOCKET_PATH = '/ws/chat';

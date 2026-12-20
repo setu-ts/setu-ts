@@ -6,9 +6,18 @@ export const EXAMPLES = [
   'semantic-search',
   'durable-agent',
   'data-retention',
+  'accounts',
+  'background-jobs',
   'webhooks',
   'teams',
   'teams-class-based',
+  'rest-api-decorators',
+  'cqrs-decorators',
+  'accounts-decorators',
+  'background-jobs-decorators',
+  'mcp-tools-decorators',
+  'webhooks-decorators',
+  'microservices-decorators',
   'database',
   'di-decorators',
   'cqrs',
@@ -35,6 +44,8 @@ export const EXCLUDED_EXAMPLES: Readonly<Record<string, string>> = {
     'uses repository smoke/build scripts; use --runtime cloudflare-workers or run it in the repository',
   'realtime-clients':
     'imports repository SDK source and scripts; use --template rest or run it in the repository',
+  'realtime-clients-decorators':
+    'imports repository SDK source and scripts; use --template rest or run it in the repository',
   'plugin-development':
     'uses the repository test configuration; use --template rest or run it in the repository',
   'grpc-workspace':
@@ -43,5 +54,7 @@ export const EXCLUDED_EXAMPLES: Readonly<Record<string, string>> = {
 
 /** Selects the nearest built-in template for download-failure guidance. */
 export function exampleTemplate(example: ExampleName): string {
-  return example === 'microservices' ? 'microservice' : 'rest';
+  return example === 'microservices' || example === 'microservices-decorators'
+    ? 'microservice'
+    : 'rest';
 }

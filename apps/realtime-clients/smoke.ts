@@ -12,7 +12,8 @@ async function runOrFail(command: string, args: readonly string[]): Promise<void
 }
 
 describe('realtime-clients example', () => {
-  let server: Host;
+  let server: Host | undefined;
+  let ready = false;
   let baseUrl: string;
 
   before(async () => {
@@ -24,10 +25,15 @@ describe('realtime-clients example', () => {
     baseUrl = `http://127.0.0.1:${port}`;
     server = startHost(process.execPath, [...SOURCE_HOST_ARGS, 'main.ts', String(port)]);
     await waitForHttp(`${baseUrl}/resume`, { label: 'Realtime client server' });
+    ready = true;
   });
 
   after(async () => {
-    assert.equal(await stopHost(server), 0, 'the server did not shut down cleanly');
+    // The server is stopped whenever it started; its exit is checked only once
+    // setup finished, so a failed setup reports its own error alone.
+    if (server === undefined) return;
+    const code = await stopHost(server);
+    if (ready) assert.equal(code, 0, 'the server did not shut down cleanly');
   });
 
   it('works from this Node process', async () => {

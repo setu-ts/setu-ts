@@ -38,7 +38,8 @@ import { TEAMS_CONFIG } from './src/modules/config.ts';
 import { teamsAuditPlugin } from './src/audit/recording.ts';
 import { CATALOGUE_ROLES } from './src/modules/catalogue.ts';
 import { ROLE_GRANTS_ENTITY, TENANT_ROLES_ENTITY } from './src/modules/entities.ts';
-import { MODULES } from './src/modules/index.ts';
+import { MODULES, registerModules } from './src/modules/index.ts';
+import { AccessModule } from './src/shared/access/access.module.ts';
 
 /** The request header that names the workspace (the tenant). */
 export const TENANT_HEADER = 'x-tenant-id';
@@ -139,14 +140,19 @@ export function createApp(
       // inject a framework capability such as CAPABILITIES.DATABASE.
       DiPlugin(),
       // Reads the decorator metadata of every module below and registers
-      // their controllers and providers with the kernel.
-      DecoratorPlugin({ modules: [...MODULES] }),
+      // their controllers and providers with the kernel. AccessModule (the
+      // shared access services) lives under src/shared/, outside the CLI-owned
+      // module list, so it is passed here, first.
+      DecoratorPlugin({ modules: [AccessModule, ...MODULES] }),
       ...(devtool?.plugins ?? []),
     ],
     ...(devtool?.diagnostics !== undefined ? { diagnostics: devtool.diagnostics } : {}),
   });
 
   app.middleware.add(errorHandler({ format: 'rfc9457' }), { priority: 0, name: 'error-handler' });
+
+  // Registers each module's function controllers; this app's routes are all decorated.
+  registerModules(app.router, app.services);
 
   return app;
 }

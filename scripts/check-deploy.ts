@@ -149,9 +149,58 @@ export const EXCLUDED_EXAMPLES: readonly ExcludedExample[] = [
       'Same build shape as rest-api; proves durable runs through a scripted-model smoke and a PostgreSQL restart case.',
   },
   {
+    app: 'accounts',
+    kind: 'redundant',
+    reason:
+      'Same build shape as rest-api; proves the account flows through an HTTP smoke over memory backends.',
+  },
+  {
+    app: 'background-jobs',
+    kind: 'redundant',
+    reason:
+      'Same build shape as rest-api; proves the queue pipeline through an in-process HTTP smoke.',
+  },
+  {
+    app: 'rest-api-decorators',
+    kind: 'redundant',
+    reason: 'Same build shape as rest-api; the class-based twin of rest-api, proved by its smoke.',
+  },
+  {
+    app: 'accounts-decorators',
+    kind: 'redundant',
+    reason: 'Class-based twin of accounts; the same build shape as rest-api, proved by its smoke.',
+  },
+  {
+    app: 'background-jobs-decorators',
+    kind: 'redundant',
+    reason:
+      'Class-based twin of background-jobs; the same build shape as rest-api, proved by its smoke.',
+  },
+  {
+    app: 'mcp-tools-decorators',
+    kind: 'redundant',
+    reason: 'Class-based twin of mcp-tools; the same build shape as rest-api, proved by its smoke.',
+  },
+  {
+    app: 'webhooks-decorators',
+    kind: 'redundant',
+    reason: 'Class-based twin of webhooks; the same build shape as rest-api, proved by its smoke.',
+  },
+  {
+    app: 'microservices-decorators',
+    kind: 'unsupported',
+    reason:
+      'Class-based twin of microservices: its main.ts is the same self-terminating script, not a server, so an image would exit immediately.',
+  },
+  {
     app: 'cqrs',
     kind: 'redundant',
     reason: 'Same build shape as rest-api; differs only in the plugins it imports.',
+  },
+  {
+    app: 'cqrs-decorators',
+    kind: 'redundant',
+    reason: 'Class-based twin of cqrs; the same build shape as rest-api.',
   },
   {
     app: 'database',
@@ -183,6 +232,12 @@ export const EXCLUDED_EXAMPLES: readonly ExcludedExample[] = [
     kind: 'redundant',
     reason:
       'Its smoke harness starts an ephemeral server; it has no long-lived production image to build.',
+  },
+  {
+    app: 'realtime-clients-decorators',
+    kind: 'redundant',
+    reason:
+      'Class-based twin of realtime-clients; its smoke harness starts an ephemeral server, so it has no long-lived production image to build.',
   },
   {
     app: 'static-site',

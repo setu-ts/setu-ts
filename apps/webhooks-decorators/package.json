@@ -1,0 +1,37 @@
+{
+  "name": "setu-ts-example-webhooks-decorators",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@setu-ts/common": "workspace:^",
+    "@setu-ts/config-plugin": "workspace:^",
+    "@setu-ts/database-plugin": "workspace:^",
+    "@setu-ts/decorator-plugin": "workspace:^",
+    "@setu-ts/exceptions": "workspace:^",
+    "@setu-ts/idempotency-plugin": "workspace:^",
+    "@setu-ts/kernel": "workspace:^",
+    "@setu-ts/logger-plugin": "workspace:^",
+    "@setu-ts/messaging-plugin": "workspace:^",
+    "@setu-ts/multi-tenancy-plugin": "workspace:^",
+    "@setu-ts/queue-plugin": "workspace:^",
+    "@setu-ts/runtime": "workspace:^",
+    "@setu-ts/scheduler-plugin": "workspace:^",
+    "@setu-ts/secrets-plugin": "workspace:^",
+    "@setu-ts/validation-plugin": "workspace:^",
+    "pino": "10.x",
+    "standardwebhooks": "1.4.2",
+    "tsx": "^4.20.6",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@setu-ts/testing": "workspace:^",
+    "@types/node": "^24.0.0"
+  },
+  "scripts": {
+    "start": "tsx main.ts",
+    "smoke": "tsx smoke.ts",
+    "test": "tsx --test --test-force-exit 'test/**/*.test.ts'",
+    "check": "tsc -p tsconfig.json --noEmit"
+  }
+}
