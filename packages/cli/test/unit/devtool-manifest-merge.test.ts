@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import { parseArgs } from '../../src/args.ts';
 import { runDevtoolCommand } from '../../src/commands/devtool.ts';
+import { devtoolCheckTask } from '../../src/devtool/planner.ts';
 import {
   renderWorkspaceManifest,
   WORKSPACE_MANIFEST,
@@ -190,9 +191,6 @@ describe('the devtool manifest merge', () => {
               },
               imports: {
                 '@setu-ts/common': `npm:@setu-ts/common@^${VERSION}`,
-                '@setu-ts/cli': check.includes('--no-lock')
-                  ? `npm:@setu-ts/cli@^${VERSION}`
-                  : `npm:@setu-ts/cli@${VERSION}`,
               },
             }),
           ),
@@ -312,13 +310,13 @@ describe('the devtool manifest merge', () => {
   });
 
   it('is a no-op for a member whose manifest already carries the pin and tasks', async () => {
-    const h = harness(LEGACY_DENO_RUN_ALL);
+    const h = harness(workspaceProfile('deno').runAll);
     const memberSource =
       JSON.stringify({
         tasks: {
           start: 'deno run --allow-net --allow-env main.ts',
           dev: 'deno run --allow-net --allow-env main.dev.ts',
-          check: `deno check main.ts setu.config.ts main.dev.ts && deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check`,
+          check: devtoolCheckTask(),
         },
         imports: {
           '@setu-ts/cli': `npm:@setu-ts/cli@${VERSION}`,
@@ -327,8 +325,10 @@ describe('the devtool manifest merge', () => {
         },
       }) + '\n';
     h.fs.writeFile('/ws/apps/orders/deno.json', new TextEncoder().encode(memberSource));
+    const writes = h.fs.writes.length;
     expect(await h.run(['enable', 'orders'])).toBe(0);
     expect(h.fs.read('/ws/apps/orders/deno.json')).toBe(memberSource);
+    expect(h.fs.writes.slice(writes)).not.toContain('/ws/apps/orders/deno.json');
   });
 
   it('keeps the emitted task order instead of sorting it', async () => {

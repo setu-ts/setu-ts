@@ -20,6 +20,8 @@ import { isMissingPath } from './filesystem-errors.ts';
 import { artifactNames } from './artifact-path.ts';
 import { walkArtifactFiles, type IUnreadableDirectory } from './artifact-walk.ts';
 import type { UnreadableReason } from '../diagnostics/barrel-drift.ts';
+import type { AstNode } from '../diagnostics/ast.ts';
+import { loadConfigParser, parseFile } from '../diagnostics/config-ast.ts';
 
 /**
  * A file the barrel is claiming that the CLI did not generate.
@@ -229,16 +231,54 @@ const CONFIG_MODULE = 'setu.config.ts';
 /**
  * Reports whether a source registers a symbol by name.
  *
- * A whole-word match rather than a parse, for the reason `exportsSymbol` gives: this
- * package carries no TypeScript parser. Every symbol passed in is a `deriveNames`
- * identifier, so it contains no regular-expression metacharacter.
+ * A whole-word match over the source with comments blanked by the parser: a
+ * comment naming a symbol is not a registration, while a string stays visible,
+ * and a source the parser cannot parse is matched raw so the check fails toward
+ * "registered". Every symbol passed in is a `deriveNames` identifier, so it
+ * contains no regular-expression metacharacter.
  *
- * @param source - The module's source text
+ * @param source - The module's source text, with comments blanked
  * @param symbol - The identifier to look for
  * @returns True when the identifier appears
  */
 function mentionsSymbol(source: string, symbol: string): boolean {
   return new RegExp(`\\b${symbol}\\b`).test(source);
+}
+
+/**
+ * Replaces every character inside the comments with a space, keeping line
+ * terminators so offsets and line numbers do not move.
+ *
+ * @param source - The module's source text
+ * @param comments - The parsed comment nodes, whose `[start, end)` ranges are blanked
+ * @returns The source with comment ranges blanked, of the same length
+ */
+export function blankComments(source: string, comments: readonly AstNode[]): string {
+  let result = '';
+  let cursor = 0;
+  for (const comment of comments) {
+    const start = comment.start;
+    const end = comment.end;
+    if (typeof start !== 'number' || typeof end !== 'number') continue;
+    if (start < cursor || end < start || start > source.length) continue;
+    const clampedEnd = Math.min(end, source.length);
+    result += source.slice(cursor, start);
+    result += source.slice(start, clampedEnd).replace(/[^\r\n\u2028\u2029]/g, ' ');
+    cursor = clampedEnd;
+  }
+  return result + source.slice(cursor);
+}
+
+/**
+ * Parses the wiring source and blanks its comments, falling back to the raw
+ * source when it does not parse.
+ *
+ * @param source - The wiring module's source text
+ * @returns The source with comments blanked, or the raw source when unparsable
+ */
+async function visibleWiringSource(source: string): Promise<string> {
+  const parsed = parseFile(await loadConfigParser(), source);
+  return parsed === undefined ? source : blankComments(source, parsed.comments);
 }
 
 /**
@@ -454,11 +494,23 @@ export async function scanArtifacts(
   const adopted: AdoptedArtifact[] = [];
   const manual: ManuallyWiredArtifact[] = [];
   const unreadable: UnreadableArtifact[] = [];
-  // Read once for the whole scan: ten families would otherwise re-read one file ten
-  // times against a path that is the same for all of them.
-  const wiring = await readProjectWiring(fs, dir);
+  // Read and blank once for the whole scan: ten families would otherwise re-read and
+  // re-blank one file ten times against a path that is the same for all of them.
+  //
+  // Comments are blanked first with the parser: a comment naming a plugin is not a
+  // registration (setu.E005 held a generated barrel back on one). Strings stay, and
+  // a source that does not parse is matched raw, so the check fails toward
+  // "registered".
+  const read = await readProjectWiring(fs, dir);
+  const visibleWiring =
+    read === undefined
+      ? undefined
+      : {
+          path: read.path,
+          source: await visibleWiringSource(read.source),
+        };
   for (const spec of specs) {
-    const scan = await readArtifactNames(fs, dir, spec, wiring);
+    const scan = await readArtifactNames(fs, dir, spec, visibleWiring);
     artifacts[spec.schematic] = scan.names;
     if (spec.alternative !== undefined && scan.alternativeNames !== undefined)
       artifacts[spec.alternative.artifactsKey] = scan.alternativeNames;

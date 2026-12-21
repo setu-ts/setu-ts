@@ -22,6 +22,15 @@ function policyHint(path: string): readonly string[] {
     : [];
 }
 
+/**
+ * Appended to setu.W001 when the stop is `Object`. The check treats every use of
+ * `Object` as reflection, which can change an options object without the source
+ * showing it, so `Object.freeze` and `Object.assign` stop classification too; a
+ * literal does not.
+ */
+const OBJECT_STOP_HINT =
+  '. setu check treats any use of `Object` as reflection, which can change an object without the source showing it; write the value as a plain literal, such as `{ … } as const`';
+
 function lines(finding: Finding): readonly string[] {
   const f = finding;
   switch (f.kind) {
@@ -96,7 +105,8 @@ function lines(finding: Finding): readonly string[] {
         ];
       if (f.stop !== undefined)
         return [
-          `could not classify setu.config.ts at line ${f.stop.line} (\`${escapeName(f.stop.reason)}\`); setu check cannot tell whether it registers ${escapeName(symbol)}`,
+          `could not classify setu.config.ts at line ${f.stop.line} (\`${escapeName(f.stop.reason)}\`); setu check cannot tell whether it registers ${escapeName(symbol)}` +
+            (f.stop.reason === 'Object' ? OBJECT_STOP_HINT : ''),
         ];
       if (f.unusedImports !== undefined) {
         const unused = f.unusedImports;

@@ -406,29 +406,33 @@ describe('release workflow wiring', () => {
     }
   });
 
-  it("keeps a failed CLI shard's report on the tag path, and still refuses to publish", async () => {
+  it("keeps a failed CLI shard's report on the PR path, and still refuses to publish", async () => {
     // The CLI shards report through Vitest blobs and print no per-test failure,
     // so a failed shard is diagnosable only if its blob is uploaded and merged
-    // anyway. ci.yml does both under `always()`; release.yml did neither, and
-    // v0.13.0's tag run lost a cli-3 failure with no cause in the log.
+    // anyway. ci.yml does both under `always()`; release.yml runs plain tests
+    // without coverage, so it carries no blob uploads or cli-coverage job.
     const blobUploads = (workflow: string): string[] =>
       [...workflow.matchAll(/^ +if: (.*)\n +with:\n +name: cli-blob-\d$/gm)].map(
         (match) => match[1] ?? '',
       );
     const ci = await readFile('.github/workflows/ci.yml', 'utf8');
     const release = await readFile('.github/workflows/release.yml', 'utf8');
-    for (const workflow of [ci, release]) {
-      const conditions = blobUploads(workflow);
-      expect(conditions).toHaveLength(4);
-      for (const condition of conditions) expect(condition).toMatch(/^always\(\) && /);
-      expect(jobBlock(workflow, 'cli-coverage')).toMatch(/^ {4}if: always\(\)/m);
-    }
+    const conditions = blobUploads(ci);
+    expect(conditions).toHaveLength(4);
+    for (const condition of conditions) expect(condition).toMatch(/^always\(\) && /);
+    expect(jobBlock(ci, 'cli-coverage')).toMatch(/^ {4}if: always\(\)/m);
+    expect(ci).toContain('test:coverage');
 
-    // The other half: running the merge after a failure must not open the
-    // way to publishing. `publish` names no status function, so GitHub
+    expect(blobUploads(release)).toEqual([]);
+    expect(release).not.toContain('test:coverage');
+    expect(release).not.toContain('cli-coverage');
+    expect(release).not.toContain('cli-blob-');
+
+    // The other half: a failed gate shard must not open the way to
+    // publishing. `publish` names no status function, so GitHub
     // applies `success()` to every need, and a failed gate skips it.
     const publish = jobBlock(release, 'publish');
-    expect(publish).toMatch(/^ {4}needs: \[gates, cli-coverage\]$/m);
+    expect(publish).toMatch(/^ {4}needs: gates$/m);
     expect(/^ {4}if: (.*)$/m.exec(publish)?.[1]).not.toMatch(
       /always\(\)|failure\(\)|cancelled\(\)/,
     );

@@ -350,6 +350,11 @@ number literal, any `import(`, an import from anything but a relative path or a 
 package, and source the parser cannot read. After a re-exported `createApp`, setu.W006 and setu.E019
 are not checked for that config.
 
+`Object` stops classification wherever it appears in code, `Object.freeze({ … })` included:
+reflection can change what an object holds without the source showing it, so the check does not try
+to tell the safe calls apart. Write the value as a literal, `{ … } as const`; the warning names this
+rewrite when `Object` was the stop.
+
 Do not silence setu.W001 to make the run pass: an unclassifiable config hides every wiring finding
 behind it, and a CI run with `--strict --no-silence` fails on it regardless.
 

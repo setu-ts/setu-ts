@@ -15,6 +15,9 @@ it('repoints the generated CLI executable pin and keeps project-local imports', 
     const pin = 'npm:@setu-ts/cli@0.0.1';
     const tasks = {
       check: 'deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check',
+      build: `deno run -A --no-lock npm:@setu-ts/cli@^${pin.slice('npm:@setu-ts/cli@'.length)} workspace build`,
+      deploy: `deno run -A --no-lock npm:@setu-ts/cli@^${pin.slice('npm:@setu-ts/cli@'.length)} workspace deploy`,
+      custom: 'deno run -A tools/deploy.ts',
     };
     await writeFile(
       manifestPath,
@@ -33,7 +36,11 @@ it('repoints the generated CLI executable pin and keeps project-local imports', 
         '@setu-ts/cli': workspaceEntrypoint('cli'),
         '~/': './app/',
       },
-      tasks,
+      tasks: {
+        ...tasks,
+        build: `deno run --config deno.json -A --no-lock ${REPO_ROOT}/packages/cli/src/bin.ts workspace build`,
+        deploy: `deno run --config deno.json -A --no-lock ${REPO_ROOT}/packages/cli/src/bin.ts workspace deploy`,
+      },
     });
     expect(source.endsWith('\n')).toBe(true);
   } finally {

@@ -32,6 +32,26 @@ export const REPO_ROOT: string = fileURLToPath(new URL('../../../../', import.me
 /** Source entry corresponding to the published `setu` bin. */
 export const WORKSPACE_CLI_BIN: string = `${REPO_ROOT}/packages/cli/src/bin.ts`;
 
+/** The start of a task that runs the published CLI through an inline npm specifier. */
+const CLI_TASK_PREFIX = 'deno run -A --no-lock npm:@setu-ts/cli@';
+
+/**
+ * Repoints a task's inline `npm:@setu-ts/cli` executable pin at this workspace,
+ * keeping the rest of the command. The source entry lives outside the project, so
+ * Deno would not find the project's `deno.json` from it: the rewritten task names
+ * it with `--config`, which is what lets the task run.
+ *
+ * @param command - The task command from a generated `deno.json`
+ * @returns The command with the pin replaced, or the command unchanged
+ */
+function rewriteCliTask(command: string): string {
+  if (!command.startsWith(CLI_TASK_PREFIX)) return command;
+  const remainder = command.slice(CLI_TASK_PREFIX.length);
+  const argument = remainder.search(/\s/);
+  const rest = argument === -1 ? '' : remainder.slice(argument);
+  return `deno run --config deno.json -A --no-lock ${WORKSPACE_CLI_BIN}${rest}`;
+}
+
 /** Starter packages live one directory deeper than every other package. */
 const STARTER_PACKAGES: ReadonlySet<string> = new Set([
   'rest-starter',
@@ -109,7 +129,10 @@ async function frameworkImports(): Promise<Record<string, string>> {
 /**
  * Repoints a scaffolded Deno project's `@setu-ts/*` imports and the task runner's
  * exact `npm:@setu-ts/cli` pin at this workspace. The package import
- * `@setu-ts/cli` uses the library entry and the task's executable uses the bin.
+ * `@setu-ts/cli` uses the library entry and the task's executable uses the bin;
+ * workspace-root `build` and `deploy` tasks invoke that executable through an
+ * inline specifier the import map never reaches, so those tasks are repointed
+ * too.
  *
  * That is both more correct and necessary: drift means "the template disagrees
  * with the framework as it is now", and `setu new` pins generated projects to
@@ -126,6 +149,7 @@ export async function useWorkspacePackages(root: string): Promise<void> {
     imports?: Record<string, string>;
     scopes?: Record<string, Record<string, string>>;
     compilerOptions?: Record<string, unknown>;
+    tasks?: Record<string, string>;
   };
   // The project's own entries win: they are what the CLI emitted.
   const framework = await frameworkImports();
@@ -148,6 +172,11 @@ export async function useWorkspacePackages(root: string): Promise<void> {
     }
   }
   manifest.imports = imports;
+  if (manifest.tasks !== undefined) {
+    manifest.tasks = Object.fromEntries(
+      Object.entries(manifest.tasks).map(([name, command]) => [name, rewriteCliTask(command)]),
+    );
+  }
   manifest.scopes = {
     ...manifest.scopes,
     [new URL('../../../../', import.meta.url).href]: framework,

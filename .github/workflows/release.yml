@@ -25,8 +25,9 @@ jobs:
   gates:
     # Sharded like ci.yml's `node` job: run as one job, these gates took about 75
     # minutes on a tag (v0.11.0), and a flaky test cost the whole run again. Each
-    # shard runs the same backends and setup; `publish` needs every shard and the
-    # merged CLI coverage below.
+    # shard runs the same backends and setup, with plain tests rather than
+    # coverage (coverage is enforced on every PR by ci.yml); `publish` needs
+    # every shard.
     name: Release gates (${{ matrix.shard }})
     permissions:
       contents: read
@@ -437,72 +438,36 @@ jobs:
         if: matrix.shard == 'static'
         run: node scripts/codemods/std-to-vitest.ts --check
 
-      # The shard split of ci.yml: `pnpm test:coverage` with no options also runs
-      # the tooling target, so each package shard passes `--no-tooling`, and the
-      # CLI's four shards are merged and held to the per-file bar by `cli-coverage`.
-      - name: Node package tests with coverage (cli-1)
+      # The shard split of ci.yml, with plain tests: coverage is enforced on
+      # every PR by ci.yml. `pnpm test` with no options also runs the tooling
+      # target, so each package shard passes `--no-tooling`.
+      - name: Node package tests (cli-1)
         if: matrix.shard == 'cli-1'
-        run: pnpm test:coverage --no-tooling cli --shard 1/4
+        run: pnpm test --no-tooling cli --shard 1/4
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always() && matrix.shard == 'cli-1'
-        with:
-          name: cli-blob-1
-          path: .vitest-reports/cli/blob-1.json
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Node package tests with coverage (cli-2)
+      - name: Node package tests (cli-2)
         if: matrix.shard == 'cli-2'
-        run: pnpm test:coverage --no-tooling cli --shard 2/4
+        run: pnpm test --no-tooling cli --shard 2/4
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always() && matrix.shard == 'cli-2'
-        with:
-          name: cli-blob-2
-          path: .vitest-reports/cli/blob-2.json
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Node package tests with coverage (cli-3)
+      - name: Node package tests (cli-3)
         if: matrix.shard == 'cli-3'
-        run: pnpm test:coverage --no-tooling cli --shard 3/4
+        run: pnpm test --no-tooling cli --shard 3/4
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always() && matrix.shard == 'cli-3'
-        with:
-          name: cli-blob-3
-          path: .vitest-reports/cli/blob-3.json
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Node package tests with coverage (cli-4)
+      - name: Node package tests (cli-4)
         if: matrix.shard == 'cli-4'
-        run: pnpm test:coverage --no-tooling cli --shard 4/4
+        run: pnpm test --no-tooling cli --shard 4/4
 
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: always() && matrix.shard == 'cli-4'
-        with:
-          name: cli-blob-4
-          path: .vitest-reports/cli/blob-4.json
-          include-hidden-files: true
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Node package tests with coverage (messaging-plugin)
+      - name: Node package tests (messaging-plugin)
         if: matrix.shard == 'messaging'
-        run: pnpm test:coverage --no-tooling messaging-plugin
+        run: pnpm test --no-tooling messaging-plugin
 
       - name: Generate the MySQL Prisma fixture
         if: matrix.shard == 'packages'
         run: cd packages/database-plugin/test/fixtures/prisma-mysql && pnpm exec prisma generate --config prisma.config.ts && cd ../prisma-mysql-relation-prisma && pnpm exec prisma generate --config prisma.config.ts
 
-      - name: Node package tests with coverage (all other members)
+      - name: Node package tests (all other members)
         if: matrix.shard == 'packages'
-        run: pnpm test:coverage --no-tooling --skip cli --skip messaging-plugin
+        run: pnpm test --no-tooling --skip cli --skip messaging-plugin
 
       - name: Deno runtime proofs with coverage
         if: matrix.shard == 'deno-lane'
@@ -518,9 +483,9 @@ jobs:
         with:
           version: v3.16.3
 
-      - name: Root and script tests with coverage
+      - name: Root and script tests
         if: matrix.shard == 'tooling'
-        run: pnpm run test:tooling:coverage
+        run: pnpm run test:tooling
 
       # ── Consistency ──────────────────────────────────────────────────────
       # The tag and the package versions must agree, or the release notes
@@ -556,47 +521,8 @@ jobs:
           path: ${{ runner.temp }}/resolved-set.json
           if-no-files-found: error
 
-  # The CLI's shards each write a blob; this merges them and enforces the
-  # per-file coverage bar, as ci.yml's job of the same name does.
-  # `always()` here and on the CLI blob uploads, as in ci.yml: a failed CLI
-  # shard still uploads its Vitest blob, and this job merges them all so the
-  # log names the failing test (the blob reporter prints no per-test failure).
-  # v0.13.0's tag run lost a cli-3 failure without it. It cannot open the way
-  # to publishing: `publish` has no status function in its `if:`, so GitHub
-  # applies `success()` to all of its needs, and a failed gate skips it.
-  cli-coverage:
-    needs: gates
-    if: always()
-    permissions:
-      contents: read
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          # Report merging reads local sources and needs no Git credential.
-          persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version: 24
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
-        with:
-          version: 12.11.2
-      - name: Frozen dependency install
-        run: pnpm install --frozen-lockfile
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-        with:
-          pattern: cli-blob-*
-          path: .vitest-reports/cli/
-          merge-multiple: true
-      - name: Require all CLI blobs and enforce merged coverage
-        run: |
-          for i in 1 2 3 4; do
-            test -f ".vitest-reports/cli/blob-$i.json"
-          done
-          pnpm test:coverage --no-tooling cli --merge
-
   publish:
-    needs: [gates, cli-coverage]
+    needs: gates
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     environment: npm
     runs-on: ubuntu-latest

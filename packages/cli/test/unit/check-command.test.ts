@@ -6,6 +6,7 @@ import { findingId } from '../../src/diagnostics/ids.ts';
 import { CHECK_FINDINGS } from '../fixtures/check-findings.ts';
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
 import { CONTROLLERS_SEAM } from '../../src/seams/http.ts';
+import { PLUGINS_SEAM } from '../../src/seams/plugins.ts';
 import { renderModuleBarrel } from '../../src/schematics/module-barrel.ts';
 import { renderBrief } from '../../src/agents/render.ts';
 import { gatherFacts } from '../../src/agents/facts.ts';
@@ -335,6 +336,30 @@ it('X91-3 2b detects a deleted module registrar call through check', async () =>
   expect(h.err.text()).toContain(
     'imports registerInventoryRoutes but never registers it; run setu sync',
   );
+});
+
+it('names the literal rewrite only when Object stopped classification', async () => {
+  const hint =
+    '. setu check treats any use of `Object` as reflection, which can change an object without the source showing it; write the value as a plain literal, such as `{ … } as const`';
+  for (const [construct, label, hinted] of [
+    ['const limits = Object.freeze({ max: 5 });', 'Object', true],
+    ['const limits = Object.assign({}, { max: 5 });', 'Object', true],
+    ['const port = globalThis.PORT;', 'globalThis', false],
+  ] as const) {
+    const h = harness({
+      '/app/package.json': JSON.stringify({
+        dependencies: { '@setu-ts/decorator-plugin': '^0.11.0' },
+      }),
+      '/app/src/controllers/index.ts': CONTROLLERS_SEAM.renderBarrel({}),
+      '/app/src/modules/index.ts': renderModuleBarrel([]),
+      '/app/setu.config.ts': '// line one\n' + construct,
+    });
+    expect(await h.run(['check'])).toBe(0);
+    const warning = h.err.lines[0]!;
+    expect(warning).toContain(`could not classify setu.config.ts at line 2 (\`${label}\`)`);
+    if (hinted) expect(warning.endsWith(hint)).toBe(true);
+    else expect(warning).not.toContain('as const');
+  }
 });
 
 it('V11-8 emits one located config warning and silences it by the config path', async () => {
@@ -1617,5 +1642,52 @@ it('workspace --json lists every member with its name and the root brief entry w
     expect(strict.projects[0]!.findings[0]!.id).toBe('setu.E001');
   } finally {
     spy.mockRestore();
+  }
+});
+
+it('ignores a plugin named only in a setu.config.ts comment when reporting setu.E005', async () => {
+  const pluginPath = 'src/plugins/serializable-check.plugin.ts';
+  const barrel = PLUGINS_SEAM.renderBarrel({ plugin: ['serializable-check'] });
+  expect(barrel).toContain('SerializableCheckPlugin');
+  const seed = {
+    '/app/package.json': '{}',
+    [`/app/${pluginPath}`]: 'export function SerializableCheckPlugin() { return {}; }\n',
+    '/app/src/plugins/index.ts': barrel,
+  };
+  const configWithComment = (comment: string, extra = '') =>
+    "import { GENERATED_PLUGINS } from './src/plugins/index.ts';\n" +
+    extra +
+    `${comment}\n` +
+    'export function createApp() {\n' +
+    '  return { plugins: [...GENERATED_PLUGINS] };\n' +
+    '}\n';
+
+  // A line comment, a block comment or a comment beside a template literal naming
+  // the plugin is not a hand registration: no E005, and the barrel listing it still
+  // matches the scan.
+  for (const config of [
+    configWithComment('// SerializableCheckPlugin is generated; do not register it by hand.'),
+    configWithComment('/* SerializableCheckPlugin is generated; do not register it by hand. */'),
+    configWithComment(
+      '// SerializableCheckPlugin is generated; do not register it by hand.',
+      'const label = `generated`;\n',
+    ),
+  ]) {
+    const h = harness({ ...seed, '/app/setu.config.ts': config });
+    expect(await h.run(['check']), config).toBe(0);
+    expect(h.err.text(), config).not.toContain('setu.E005');
+  }
+
+  // Real code, a string literal and an unparsable source (raw fallback) all still
+  // report E005 and name the artifact.
+  for (const config of [
+    'export function createApp() { app.register(SerializableCheckPlugin()); }\n',
+    "export const label = 'SerializableCheckPlugin';\n",
+    'export const = ;\n// SerializableCheckPlugin\n',
+  ]) {
+    const h = harness({ ...seed, '/app/setu.config.ts': config });
+    expect(await h.run(['check']), config).toBe(1);
+    expect(h.err.text(), config).toContain('setu.E005');
+    expect(h.err.text(), config).toContain(pluginPath);
   }
 });

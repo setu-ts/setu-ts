@@ -13,11 +13,14 @@ import { describe, expect, it } from 'vitest';
 import type { IFileSystem, StatResult } from '@setu-ts/common';
 
 import {
+  blankComments,
   readArtifactNames,
   readProjectWiring,
   scanArtifacts,
 } from '../../../src/utils/artifact-scanner.ts';
+import { loadConfigParser, parseFile } from '../../../src/diagnostics/config-ast.ts';
 import { FUNCTIONAL_CONTROLLERS_SEAM } from '../../../src/seams/http.ts';
+import { PLUGINS_SEAM } from '../../../src/seams/plugins.ts';
 import { FUNCTIONAL_SERVICES_SEAM } from '../../../src/seams/services.ts';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
 
@@ -245,5 +248,149 @@ describe('a barrel that registers nothing', () => {
     // from the artifact module.
     expect(FUNCTIONAL_SERVICES_SEAM.exports).toEqual([]);
     expect(ROUTES.exports.length).toBeGreaterThan(0);
+  });
+});
+
+describe('comment masking for manual registration (setu.E005)', () => {
+  const pluginModule = 'export function SerializableCheckPlugin(): unknown { return {}; }';
+  // Through scanArtifacts, the one path every command takes: it reads setu.config.ts
+  // and blanks its comments before any family looks for a hand registration.
+  const scanPlugin = async (source: string) => {
+    const all = await scanArtifacts(
+      fsWith(['serializable-check.plugin.ts'], {
+        'src/plugins/serializable-check.plugin.ts': pluginModule,
+        'setu.config.ts': source,
+      }),
+      '/app',
+      [PLUGINS_SEAM],
+    );
+    return { names: all.artifacts['plugin'], manual: all.manual };
+  };
+
+  it('ignores a symbol that appears only in a line comment and keeps it in the barrel', async () => {
+    const scan = await scanPlugin(
+      '// SerializableCheckPlugin is generated; do not register it by hand.\n' +
+        'export function createApp() {}\n',
+    );
+
+    expect(scan.manual).toEqual([]);
+    expect(scan.names).toEqual(['serializable-check']);
+    expect(PLUGINS_SEAM.renderBarrel({ plugin: scan.names })).toContain('SerializableCheckPlugin');
+  });
+
+  it('ignores a symbol that appears only in a block comment and keeps it in the barrel', async () => {
+    const scan = await scanPlugin(
+      '/* SerializableCheckPlugin is generated; do not register it by hand. */\n' +
+        'export function createApp() {}\n',
+    );
+
+    expect(scan.manual).toEqual([]);
+    expect(scan.names).toEqual(['serializable-check']);
+    expect(PLUGINS_SEAM.renderBarrel({ plugin: scan.names })).toContain('SerializableCheckPlugin');
+  });
+
+  it('reports a symbol registered in real code as hand-registered', async () => {
+    const scan = await scanPlugin(
+      'export function createApp() { app.register(SerializableCheckPlugin()); }\n',
+    );
+
+    expect(scan.names).toEqual([]);
+    expect(scan.manual).toEqual([
+      {
+        path: 'src/plugins/serializable-check.plugin.ts',
+        symbol: 'SerializableCheckPlugin',
+        wiredIn: 'setu.config.ts',
+      },
+    ]);
+  });
+
+  it('still reports a symbol inside a string literal, because strings are kept', async () => {
+    const scan = await scanPlugin("export const label = 'SerializableCheckPlugin';\n");
+
+    expect(scan.names).toEqual([]);
+    expect(scan.manual).toEqual([
+      {
+        path: 'src/plugins/serializable-check.plugin.ts',
+        symbol: 'SerializableCheckPlugin',
+        wiredIn: 'setu.config.ts',
+      },
+    ]);
+  });
+
+  const expectKeptInBarrel = async (source: string) => {
+    const scan = await scanPlugin(source);
+    expect(scan.manual).toEqual([]);
+    expect(scan.names).toEqual(['serializable-check']);
+    expect(PLUGINS_SEAM.renderBarrel({ plugin: scan.names })).toContain('SerializableCheckPlugin');
+  };
+
+  it('ignores a comment beside a template literal and keeps the plugin in the barrel', async () => {
+    await expectKeptInBarrel(
+      'const label = `generated`;\n' +
+        '// SerializableCheckPlugin is generated; do not register it by hand.\n' +
+        'export function createApp() {}\n',
+    );
+  });
+
+  it('ignores a comment beside a division and keeps the plugin in the barrel', async () => {
+    await expectKeptInBarrel(
+      'const ratio = width / height;\n' +
+        '// SerializableCheckPlugin is generated; do not register it by hand.\n' +
+        'export function createApp() {}\n',
+    );
+  });
+
+  it('ignores a comment beside a string escape and keeps the plugin in the barrel', async () => {
+    await expectKeptInBarrel(
+      "const label = 'line\\nnext';\n" +
+        '// SerializableCheckPlugin is generated; do not register it by hand.\n' +
+        'export function createApp() {}\n',
+    );
+  });
+
+  it('ignores a comment beside Object.freeze and globalThis and keeps the plugin in the barrel', async () => {
+    await expectKeptInBarrel(
+      'const options = Object.freeze({ plugins: [] });\n' +
+        'const scope = globalThis;\n' +
+        '// SerializableCheckPlugin is generated; do not register it by hand.\n' +
+        'export function createApp() {}\n',
+    );
+  });
+
+  it('falls back to raw text when the source does not parse', async () => {
+    // The raw text still names the symbol in a comment, and the fail-safe side
+    // is "registered".
+    const source = 'export const = ;\n// SerializableCheckPlugin\n';
+    expect(parseFile(await loadConfigParser(), source)).toBeUndefined();
+    const scan = await scanPlugin(source);
+
+    expect(scan.names).toEqual([]);
+    expect(scan.manual).toEqual([
+      {
+        path: 'src/plugins/serializable-check.plugin.ts',
+        symbol: 'SerializableCheckPlugin',
+        wiredIn: 'setu.config.ts',
+      },
+    ]);
+  });
+});
+
+describe('blanking parsed comments', () => {
+  it('keeps length and line breaks while blanking line and block comments', async () => {
+    const source =
+      'const a = 1; // SerializableCheckPlugin\n' +
+      '/* block\nSerializableCheckPlugin */\n' +
+      'const b = 2;\r\n';
+    const parsed = parseFile(await loadConfigParser(), source);
+    if (parsed === undefined) throw new Error('expected the source to parse');
+    const blanked = blankComments(source, parsed.comments);
+
+    expect(blanked).toHaveLength(source.length);
+    expect(blanked.replace(/[^\r\n\u2028\u2029]/g, '')).toBe(
+      source.replace(/[^\r\n\u2028\u2029]/g, ''),
+    );
+    expect(blanked).toContain('const a = 1;');
+    expect(blanked).toContain('const b = 2;\r\n');
+    expect(blanked).not.toContain('SerializableCheckPlugin');
   });
 });
