@@ -13,12 +13,12 @@ import { describe, expect, it } from 'vitest';
 import type { IFileSystem, StatResult } from '@setu-ts/common';
 
 import {
+  blankComments,
   readArtifactNames,
   readProjectWiring,
   scanArtifacts,
-  wiringRegisters,
 } from '../../../src/utils/artifact-scanner.ts';
-import { loadConfigParser, parseConfigAst } from '../../../src/diagnostics/config-ast.ts';
+import { loadConfigParser, parseFile } from '../../../src/diagnostics/config-ast.ts';
 import { FUNCTIONAL_CONTROLLERS_SEAM } from '../../../src/seams/http.ts';
 import { PLUGINS_SEAM } from '../../../src/seams/plugins.ts';
 import { FUNCTIONAL_SERVICES_SEAM } from '../../../src/seams/services.ts';
@@ -53,10 +53,6 @@ function fsWith(entries: readonly string[], files: Readonly<Record<string, strin
     mkdir: () => Promise.reject(new Error('unused')),
     rm: () => Promise.reject(new Error('unused')),
   };
-}
-
-async function wiringOf(source: string) {
-  return { path: 'setu.config.ts', source, ast: await parseConfigAst(source) };
 }
 
 /** A module exporting exactly what the routes barrel imports from it. */
@@ -135,10 +131,12 @@ describe('manual-wiring skip', () => {
       }),
       '/app',
       ROUTES,
-      await wiringOf(
-        "import { registerAdminRoutes } from './src/controllers/admin.controller.ts';\n" +
+      {
+        path: 'setu.config.ts',
+        source:
+          "import { registerAdminRoutes } from './src/controllers/admin.controller.ts';\n" +
           'registerAdminRoutes(app.router);',
-      ),
+      },
     );
 
     expect(scan.names).toEqual(['report']);
@@ -158,7 +156,10 @@ describe('manual-wiring skip', () => {
       fsWith(['admin.controller.ts'], { 'src/controllers/admin.controller.ts': adminModule }),
       '/app',
       ROUTES,
-      await wiringOf("import { registerGeneratedRoutes } from './src/controllers/index.ts';"),
+      {
+        path: 'setu.config.ts',
+        source: "import { registerGeneratedRoutes } from './src/controllers/index.ts';",
+      },
     );
 
     expect(scan.names).toEqual(['admin']);
@@ -170,7 +171,7 @@ describe('manual-wiring skip', () => {
       fsWith(['admin.controller.ts'], { 'src/controllers/admin.controller.ts': adminModule }),
       '/app',
       ROUTES,
-      await wiringOf('registerAdminRoutesLegacy(app.router);'),
+      { path: 'setu.config.ts', source: 'registerAdminRoutesLegacy(app.router);' },
     );
 
     expect(scan.names).toEqual(['admin']);
@@ -199,6 +200,30 @@ describe('scanArtifacts aggregation', () => {
     expect(scan.manual).toHaveLength(2);
     expect(scan.adopted).toEqual([]);
   });
+
+  it('parses the same config once across scans and reparses a changed one', async () => {
+    let parses = 0;
+    const loader = async () => {
+      parses++;
+      return await loadConfigParser();
+    };
+    const files = {
+      'src/controllers/admin.controller.ts': adminModule,
+      'setu.config.ts': '// memo probe\nregisterAdminRoutes(app.router);',
+    };
+    await scanArtifacts(fsWith(['admin.controller.ts'], files), '/app', [ROUTES], loader);
+    await scanArtifacts(fsWith(['admin.controller.ts'], files), '/app', [ROUTES], loader);
+    expect(parses).toBe(1);
+
+    const changed = await scanArtifacts(
+      fsWith(['admin.controller.ts'], { ...files, 'setu.config.ts': '// memo probe\n' }),
+      '/app',
+      [ROUTES],
+      loader,
+    );
+    expect(parses).toBe(2);
+    expect(changed.manual).toEqual([]);
+  });
 });
 
 describe('a barrel that registers nothing', () => {
@@ -214,14 +239,11 @@ describe('a barrel that registers nothing', () => {
       'src/services/index.ts': "export { describeWidget } from './widget.service.ts';",
     });
 
-    const scan = await readArtifactNames(
-      fs,
-      '/app',
-      FUNCTIONAL_SERVICES_SEAM,
-      await wiringOf(
+    const scan = await readArtifactNames(fs, '/app', FUNCTIONAL_SERVICES_SEAM, {
+      path: 'setu.config.ts',
+      source:
         "import { describeWidget } from './src/services/index.ts';\nconst x = describeWidget;",
-      ),
-    );
+    });
 
     expect(scan.manual).toEqual([]);
     expect(scan.names).toEqual(['widget']);
@@ -253,10 +275,10 @@ describe('a barrel that registers nothing', () => {
   });
 });
 
-describe('manual registration detection (setu.E005)', () => {
+describe('comment masking for manual registration (setu.E005)', () => {
   const pluginModule = 'export function SerializableCheckPlugin(): unknown { return {}; }';
   // Through scanArtifacts, the one path every command takes: it reads setu.config.ts
-  // and parses its references before any family looks for a hand registration.
+  // and blanks its comments before any family looks for a hand registration.
   const scanPlugin = async (source: string) => {
     const all = await scanArtifacts(
       fsWith(['serializable-check.plugin.ts'], {
@@ -268,92 +290,27 @@ describe('manual registration detection (setu.E005)', () => {
     );
     return { names: all.artifacts['plugin'], manual: all.manual };
   };
-  const expectKeptInBarrel = async (source: string) => {
-    const scan = await scanPlugin(source);
-    expect(scan.manual).toEqual([]);
-    expect(scan.names).toEqual(['serializable-check']);
-    expect(PLUGINS_SEAM.renderBarrel({ plugin: scan.names })).toContain('SerializableCheckPlugin');
-  };
 
   it('ignores a symbol that appears only in a line comment and keeps it in the barrel', async () => {
-    await expectKeptInBarrel(
+    const scan = await scanPlugin(
       '// SerializableCheckPlugin is generated; do not register it by hand.\n' +
         'export function createApp() {}\n',
     );
+
+    expect(scan.manual).toEqual([]);
+    expect(scan.names).toEqual(['serializable-check']);
+    expect(PLUGINS_SEAM.renderBarrel({ plugin: scan.names })).toContain('SerializableCheckPlugin');
   });
 
   it('ignores a symbol that appears only in a block comment and keeps it in the barrel', async () => {
-    await expectKeptInBarrel(
+    const scan = await scanPlugin(
       '/* SerializableCheckPlugin is generated; do not register it by hand. */\n' +
         'export function createApp() {}\n',
     );
-  });
 
-  it('ignores a leftover import beside a commented-out registration and keeps it in the barrel', async () => {
-    await expectKeptInBarrel(
-      "import { SerializableCheckPlugin } from './src/plugins/serializable-check.plugin.ts';\n" +
-        '// app.register(SerializableCheckPlugin());\n' +
-        'export function createApp() {}\n',
-    );
-  });
-
-  it('ignores a type-only import of the plugin and keeps it in the barrel', async () => {
-    await expectKeptInBarrel(
-      "import type { SerializableCheckPlugin } from './src/plugins/serializable-check.plugin.ts';\n" +
-        'export function createApp() {}\n',
-    );
-  });
-
-  it('ignores the plugin name used only as an object key and keeps it in the barrel', async () => {
-    await expectKeptInBarrel('export const options = { SerializableCheckPlugin: false };\n');
-  });
-
-  it('reports an aliased import used in code as hand-registered', async () => {
-    const scan = await scanPlugin(
-      "import { SerializableCheckPlugin as Check } from './src/plugins/serializable-check.plugin.ts';\n" +
-        'export function createApp() { app.register(Check()); }\n',
-    );
-
-    expect(scan.names).toEqual([]);
-    expect(scan.manual).toEqual([
-      {
-        path: 'src/plugins/serializable-check.plugin.ts',
-        symbol: 'SerializableCheckPlugin',
-        wiredIn: 'setu.config.ts',
-      },
-    ]);
-  });
-
-  it('keeps an aliased import that is never used in the barrel', async () => {
-    await expectKeptInBarrel(
-      "import { SerializableCheckPlugin as Check } from './src/plugins/serializable-check.plugin.ts';\n" +
-        'export function createApp() {}\n',
-    );
-  });
-
-  it('keeps a type-only aliased import in the barrel', async () => {
-    await expectKeptInBarrel(
-      "import type { SerializableCheckPlugin as Check } from './src/plugins/serializable-check.plugin.ts';\n" +
-        'export function createApp() {}\n',
-    );
-  });
-
-  it('reports a dynamic import with a renamed destructure as hand-registered', async () => {
-    const scan = await scanPlugin(
-      'export async function createApp() {\n' +
-        "  const { SerializableCheckPlugin: P } = await import('./src/plugins/serializable-check.plugin.ts');\n" +
-        '  app.register(P());\n' +
-        '}\n',
-    );
-
-    expect(scan.names).toEqual([]);
-    expect(scan.manual).toEqual([
-      {
-        path: 'src/plugins/serializable-check.plugin.ts',
-        symbol: 'SerializableCheckPlugin',
-        wiredIn: 'setu.config.ts',
-      },
-    ]);
+    expect(scan.manual).toEqual([]);
+    expect(scan.names).toEqual(['serializable-check']);
+    expect(PLUGINS_SEAM.renderBarrel({ plugin: scan.names })).toContain('SerializableCheckPlugin');
   });
 
   it('reports a symbol registered in real code as hand-registered', async () => {
@@ -371,9 +328,25 @@ describe('manual registration detection (setu.E005)', () => {
     ]);
   });
 
-  it('does not report a symbol inside a string literal and keeps it in the barrel', async () => {
-    await expectKeptInBarrel("export const label = 'SerializableCheckPlugin';\n");
+  it('still reports a symbol inside a string literal, because strings are kept', async () => {
+    const scan = await scanPlugin("export const label = 'SerializableCheckPlugin';\n");
+
+    expect(scan.names).toEqual([]);
+    expect(scan.manual).toEqual([
+      {
+        path: 'src/plugins/serializable-check.plugin.ts',
+        symbol: 'SerializableCheckPlugin',
+        wiredIn: 'setu.config.ts',
+      },
+    ]);
   });
+
+  const expectKeptInBarrel = async (source: string) => {
+    const scan = await scanPlugin(source);
+    expect(scan.manual).toEqual([]);
+    expect(scan.names).toEqual(['serializable-check']);
+    expect(PLUGINS_SEAM.renderBarrel({ plugin: scan.names })).toContain('SerializableCheckPlugin');
+  };
 
   it('ignores a comment beside a template literal and keeps the plugin in the barrel', async () => {
     await expectKeptInBarrel(
@@ -412,7 +385,7 @@ describe('manual registration detection (setu.E005)', () => {
     // The raw text still names the symbol in a comment, and the fail-safe side
     // is "registered".
     const source = 'export const = ;\n// SerializableCheckPlugin\n';
-    expect((await parseConfigAst(source)).undecidable?.reason).toMatch(/^could not parse/);
+    expect(parseFile(await loadConfigParser(), source)).toBeUndefined();
     const scan = await scanPlugin(source);
 
     expect(scan.names).toEqual([]);
@@ -424,95 +397,24 @@ describe('manual registration detection (setu.E005)', () => {
       },
     ]);
   });
-
-  it('parses the same source once across scans and reparses a changed source', async () => {
-    let parses = 0;
-    const loader = async () => {
-      parses++;
-      return await loadConfigParser();
-    };
-    const pluginPath = 'src/plugins/serializable-check.plugin.ts';
-    const files = {
-      [pluginPath]: pluginModule,
-      'setu.config.ts': 'const memoProbe = 1;\n',
-    };
-    await scanArtifacts(
-      fsWith(['serializable-check.plugin.ts'], files),
-      '/app',
-      [PLUGINS_SEAM],
-      loader,
-    );
-    await scanArtifacts(
-      fsWith(['serializable-check.plugin.ts'], files),
-      '/app',
-      [PLUGINS_SEAM],
-      loader,
-    );
-    expect(parses).toBe(1);
-
-    const changed = await scanArtifacts(
-      fsWith(['serializable-check.plugin.ts'], {
-        ...files,
-        'setu.config.ts': 'const memoProbe = 1;\nconst changed = 2;\n',
-      }),
-      '/app',
-      [PLUGINS_SEAM],
-      loader,
-    );
-    expect(parses).toBe(2);
-    expect(changed.artifacts['plugin']).toEqual(['serializable-check']);
-  });
 });
 
-describe('wiring registration rule', () => {
-  it('decides a parsed config from references and value-import aliases', async () => {
-    const imported = await wiringOf(
-      "import { SerializableCheckPlugin } from './src/plugins/serializable-check.plugin.ts';\n" +
-        'export const options = { SerializableCheckPlugin: false };\n',
+describe('blanking parsed comments', () => {
+  it('keeps length and line breaks while blanking line and block comments', async () => {
+    const source =
+      'const a = 1; // SerializableCheckPlugin\n' +
+      '/* block\nSerializableCheckPlugin */\n' +
+      'const b = 2;\r\n';
+    const parsed = parseFile(await loadConfigParser(), source);
+    if (parsed === undefined) throw new Error('expected the source to parse');
+    const blanked = blankComments(source, parsed.comments);
+
+    expect(blanked).toHaveLength(source.length);
+    expect(blanked.replace(/[^\r\n\u2028\u2029]/g, '')).toBe(
+      source.replace(/[^\r\n\u2028\u2029]/g, ''),
     );
-    expect(wiringRegisters(imported, 'SerializableCheckPlugin')).toBe(false);
-
-    const used = await wiringOf('const plugins = [SerializableCheckPlugin];\n');
-    expect(wiringRegisters(used, 'SerializableCheckPlugin')).toBe(true);
-
-    const aliasedUsed = await wiringOf(
-      "import { SerializableCheckPlugin as Check } from './src/plugins/serializable-check.plugin.ts';\n" +
-        'const plugin = Check;\n',
-    );
-    expect(wiringRegisters(aliasedUsed, 'SerializableCheckPlugin')).toBe(true);
-    const aliasedUnused = await wiringOf(
-      "import { SerializableCheckPlugin as Check } from './src/plugins/serializable-check.plugin.ts';\n",
-    );
-    expect(wiringRegisters(aliasedUnused, 'SerializableCheckPlugin')).toBe(false);
-
-    const stopped = await wiringOf('const scope = globalThis; // SerializableCheckPlugin\n');
-    expect(stopped.ast.undecidable?.reason).toBe('globalThis');
-    expect(wiringRegisters(stopped, 'SerializableCheckPlugin')).toBe(false);
-    const stoppedUsed = await wiringOf(
-      'const scope = globalThis; const plugin = SerializableCheckPlugin;\n',
-    );
-    expect(wiringRegisters(stoppedUsed, 'SerializableCheckPlugin')).toBe(true);
-  });
-
-  it('falls back to raw text for failed parses, budget refusals and dynamic imports', async () => {
-    const syntax = await wiringOf('export const = ;\n// SerializableCheckPlugin\n');
-    expect(syntax.ast.undecidable?.reason).toMatch(/^could not parse/);
-    expect(wiringRegisters(syntax, 'SerializableCheckPlugin')).toBe(true);
-
-    const source = 'const SerializableCheckPlugin = true;';
-    const tooLarge = {
-      path: 'setu.config.ts',
-      source,
-      ast: await parseConfigAst(source, { usedBytes: 0, limitBytes: 1 }),
-    };
-    expect(tooLarge.ast.undecidable?.reason).toBe('too-large');
-    expect(wiringRegisters(tooLarge, 'SerializableCheckPlugin')).toBe(true);
-
-    const dynamic = await wiringOf(
-      "const { SerializableCheckPlugin: P } = await import('./src/plugins/serializable-check.plugin.ts');\n" +
-        'app.register(P());\n',
-    );
-    expect(dynamic.ast.undecidable?.reason).toBe('dynamic import(');
-    expect(wiringRegisters(dynamic, 'SerializableCheckPlugin')).toBe(true);
+    expect(blanked).toContain('const a = 1;');
+    expect(blanked).toContain('const b = 2;\r\n');
+    expect(blanked).not.toContain('SerializableCheckPlugin');
   });
 });

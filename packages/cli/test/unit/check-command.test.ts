@@ -1654,17 +1654,17 @@ it('ignores a plugin named only in a setu.config.ts comment when reporting setu.
     [`/app/${pluginPath}`]: 'export function SerializableCheckPlugin() { return {}; }\n',
     '/app/src/plugins/index.ts': barrel,
   };
-  const configWith = (body: string) =>
+  const configWithComment = (comment: string, extra = '') =>
     "import { GENERATED_PLUGINS } from './src/plugins/index.ts';\n" +
-    body +
+    extra +
+    `${comment}\n` +
     'export function createApp() {\n' +
     '  return { plugins: [...GENERATED_PLUGINS] };\n' +
     '}\n';
-  const configWithComment = (comment: string, extra = '') => configWith(extra + `${comment}\n`);
 
-  // A comment, a leftover import beside a commented-out registration, a type-only
-  // import, a string literal or an object key naming the plugin is not a hand
-  // registration: no E005, and the barrel listing it still matches the scan.
+  // A line comment, a block comment or a comment beside a template literal naming
+  // the plugin is not a hand registration: no E005, and the barrel listing it still
+  // matches the scan.
   for (const config of [
     configWithComment('// SerializableCheckPlugin is generated; do not register it by hand.'),
     configWithComment('/* SerializableCheckPlugin is generated; do not register it by hand. */'),
@@ -1672,26 +1672,18 @@ it('ignores a plugin named only in a setu.config.ts comment when reporting setu.
       '// SerializableCheckPlugin is generated; do not register it by hand.',
       'const label = `generated`;\n',
     ),
-    configWithComment(
-      '// app.register(SerializableCheckPlugin());',
-      "import { SerializableCheckPlugin } from './src/plugins/serializable-check.plugin.ts';\n",
-    ),
-    configWithComment(
-      '// SerializableCheckPlugin is generated; do not register it by hand.',
-      "import type { SerializableCheckPlugin } from './src/plugins/serializable-check.plugin.ts';\n",
-    ),
-    configWith("export const label = 'SerializableCheckPlugin';\n"),
-    configWith('export const options = { SerializableCheckPlugin: false };\n'),
   ]) {
     const h = harness({ ...seed, '/app/setu.config.ts': config });
     expect(await h.run(['check']), config).toBe(0);
     expect(h.err.text(), config).not.toContain('setu.E005');
   }
 
-  // Real code, an aliased import and an unparsable source (raw fallback) still
+  // Real code, a string literal, an aliased import and an unparsable source (raw
+  // fallback) all still
   // report E005 and name the artifact.
   for (const config of [
     'export function createApp() { app.register(SerializableCheckPlugin()); }\n',
+    "export const label = 'SerializableCheckPlugin';\n",
     "import { SerializableCheckPlugin as Check } from './src/plugins/serializable-check.plugin.ts';\n" +
       'export function createApp() { app.register(Check()); }\n',
     'export const = ;\n// SerializableCheckPlugin\n',

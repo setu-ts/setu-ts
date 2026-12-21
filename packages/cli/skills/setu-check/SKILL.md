@@ -117,11 +117,10 @@ with `Remove the manual registration to let the barrel own it, or leave it as it
 config, or the wiring file the finding names, registers the symbol itself, so the scan skips the
 artifact instead of letting both paths register it.
 
-Only a use in code counts as a registration, under the imported name or a local alias (a member
-access such as `x.FooPlugin` and a type use count too). A name in a comment, an import the config
-never uses (an `import type` included), a string or an object key is not one: comment out a
-registration and the barrel lists the artifact again. A config the parser cannot read, or one that
-loads modules with `import()`, is matched as plain text, so any mention counts there.
+A name in a comment is not a registration: comment out a registration and the barrel lists the
+artifact again. Any other mention of the name in the wiring file counts, including a leftover
+import, an `import type`, a string or an object key, so delete a leftover import once the
+registration is gone. A config the parser cannot read is matched with its comments left in.
 
 When the file is a middleware under `src/middleware/` used per route or per page (`pagePolicies`),
 the finding also prints
