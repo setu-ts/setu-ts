@@ -191,6 +191,9 @@ describe('the devtool manifest merge', () => {
               },
               imports: {
                 '@setu-ts/common': `npm:@setu-ts/common@^${VERSION}`,
+                '@setu-ts/cli': check.includes('--no-lock')
+                  ? `npm:@setu-ts/cli@^${VERSION}`
+                  : `npm:@setu-ts/cli@${VERSION}`,
               },
             }),
           ),

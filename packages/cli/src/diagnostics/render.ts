@@ -29,7 +29,7 @@ function policyHint(path: string): readonly string[] {
  * literal does not.
  */
 const OBJECT_STOP_HINT =
-  '. setu check treats any use of `Object` as reflection, which can change an object without the source showing it; write the value as a plain literal, such as `{ … } as const`';
+  '. setu check treats the name `Object` in code as reflection, which can change an object without the source showing it; write the value as a plain literal, such as `{ … } as const`, and rename an `Object` key';
 
 function lines(finding: Finding): readonly string[] {
   const f = finding;
