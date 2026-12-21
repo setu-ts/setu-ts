@@ -308,6 +308,54 @@ describe('manual registration detection (setu.E005)', () => {
     await expectKeptInBarrel('export const options = { SerializableCheckPlugin: false };\n');
   });
 
+  it('reports an aliased import used in code as hand-registered', async () => {
+    const scan = await scanPlugin(
+      "import { SerializableCheckPlugin as Check } from './src/plugins/serializable-check.plugin.ts';\n" +
+        'export function createApp() { app.register(Check()); }\n',
+    );
+
+    expect(scan.names).toEqual([]);
+    expect(scan.manual).toEqual([
+      {
+        path: 'src/plugins/serializable-check.plugin.ts',
+        symbol: 'SerializableCheckPlugin',
+        wiredIn: 'setu.config.ts',
+      },
+    ]);
+  });
+
+  it('keeps an aliased import that is never used in the barrel', async () => {
+    await expectKeptInBarrel(
+      "import { SerializableCheckPlugin as Check } from './src/plugins/serializable-check.plugin.ts';\n" +
+        'export function createApp() {}\n',
+    );
+  });
+
+  it('keeps a type-only aliased import in the barrel', async () => {
+    await expectKeptInBarrel(
+      "import type { SerializableCheckPlugin as Check } from './src/plugins/serializable-check.plugin.ts';\n" +
+        'export function createApp() {}\n',
+    );
+  });
+
+  it('reports a dynamic import with a renamed destructure as hand-registered', async () => {
+    const scan = await scanPlugin(
+      'export async function createApp() {\n' +
+        "  const { SerializableCheckPlugin: P } = await import('./src/plugins/serializable-check.plugin.ts');\n" +
+        '  app.register(P());\n' +
+        '}\n',
+    );
+
+    expect(scan.names).toEqual([]);
+    expect(scan.manual).toEqual([
+      {
+        path: 'src/plugins/serializable-check.plugin.ts',
+        symbol: 'SerializableCheckPlugin',
+        wiredIn: 'setu.config.ts',
+      },
+    ]);
+  });
+
   it('reports a symbol registered in real code as hand-registered', async () => {
     const scan = await scanPlugin(
       'export function createApp() { app.register(SerializableCheckPlugin()); }\n',
@@ -417,7 +465,7 @@ describe('manual registration detection (setu.E005)', () => {
 });
 
 describe('wiring registration rule', () => {
-  it('decides a parsed config from references', async () => {
+  it('decides a parsed config from references and value-import aliases', async () => {
     const imported = await wiringOf(
       "import { SerializableCheckPlugin } from './src/plugins/serializable-check.plugin.ts';\n" +
         'export const options = { SerializableCheckPlugin: false };\n',
@@ -426,6 +474,16 @@ describe('wiring registration rule', () => {
 
     const used = await wiringOf('const plugins = [SerializableCheckPlugin];\n');
     expect(wiringRegisters(used, 'SerializableCheckPlugin')).toBe(true);
+
+    const aliasedUsed = await wiringOf(
+      "import { SerializableCheckPlugin as Check } from './src/plugins/serializable-check.plugin.ts';\n" +
+        'const plugin = Check;\n',
+    );
+    expect(wiringRegisters(aliasedUsed, 'SerializableCheckPlugin')).toBe(true);
+    const aliasedUnused = await wiringOf(
+      "import { SerializableCheckPlugin as Check } from './src/plugins/serializable-check.plugin.ts';\n",
+    );
+    expect(wiringRegisters(aliasedUnused, 'SerializableCheckPlugin')).toBe(false);
 
     const stopped = await wiringOf('const scope = globalThis; // SerializableCheckPlugin\n');
     expect(stopped.ast.undecidable?.reason).toBe('globalThis');
@@ -436,7 +494,7 @@ describe('wiring registration rule', () => {
     expect(wiringRegisters(stoppedUsed, 'SerializableCheckPlugin')).toBe(true);
   });
 
-  it('falls back to raw text only when parsing failed or the source was too large', async () => {
+  it('falls back to raw text for failed parses, budget refusals and dynamic imports', async () => {
     const syntax = await wiringOf('export const = ;\n// SerializableCheckPlugin\n');
     expect(syntax.ast.undecidable?.reason).toMatch(/^could not parse/);
     expect(wiringRegisters(syntax, 'SerializableCheckPlugin')).toBe(true);
@@ -449,5 +507,12 @@ describe('wiring registration rule', () => {
     };
     expect(tooLarge.ast.undecidable?.reason).toBe('too-large');
     expect(wiringRegisters(tooLarge, 'SerializableCheckPlugin')).toBe(true);
+
+    const dynamic = await wiringOf(
+      "const { SerializableCheckPlugin: P } = await import('./src/plugins/serializable-check.plugin.ts');\n" +
+        'app.register(P());\n',
+    );
+    expect(dynamic.ast.undecidable?.reason).toBe('dynamic import(');
+    expect(wiringRegisters(dynamic, 'SerializableCheckPlugin')).toBe(true);
   });
 });

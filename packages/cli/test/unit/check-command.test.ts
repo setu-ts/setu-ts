@@ -340,7 +340,7 @@ it('X91-3 2b detects a deleted module registrar call through check', async () =>
 
 it('names the literal rewrite only when Object stopped classification', async () => {
   const hint =
-    '. setu check treats the name `Object` in code as reflection, which can change an object without the source showing it; write the value as a plain literal, such as `{ … } as const`, and rename an `Object` key';
+    '. setu check treats the name `Object` in code as reflection, which can change an object without the source showing it; write an `Object.freeze` or `Object.assign` value as a plain literal, such as `{ … } as const`, and rename a key or member called `Object`';
   for (const [construct, label, hinted] of [
     ['const limits = Object.freeze({ max: 5 });', 'Object', true],
     ['const limits = Object.assign({}, { max: 5 });', 'Object', true],
@@ -1688,10 +1688,12 @@ it('ignores a plugin named only in a setu.config.ts comment when reporting setu.
     expect(h.err.text(), config).not.toContain('setu.E005');
   }
 
-  // Real code and an unparsable source (raw fallback) still report E005 and name
-  // the artifact.
+  // Real code, an aliased import and an unparsable source (raw fallback) still
+  // report E005 and name the artifact.
   for (const config of [
     'export function createApp() { app.register(SerializableCheckPlugin()); }\n',
+    "import { SerializableCheckPlugin as Check } from './src/plugins/serializable-check.plugin.ts';\n" +
+      'export function createApp() { app.register(Check()); }\n',
     'export const = ;\n// SerializableCheckPlugin\n',
   ]) {
     const h = harness({ ...seed, '/app/setu.config.ts': config });

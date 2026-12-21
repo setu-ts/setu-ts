@@ -430,6 +430,36 @@ it('refuses unrecognised imports but accepts relative and known framework import
   expect(classifyWiring(accepted, 'registerModules')).toBe('wired');
 });
 
+it('records value-import local bindings per imported name', async () => {
+  const plain = await parseConfigAst(
+    "import { SerializableCheckPlugin } from './src/plugins/serializable-check.plugin.ts';",
+  );
+  expect(plain.importLocals.get('SerializableCheckPlugin')).toEqual(
+    new Set(['SerializableCheckPlugin']),
+  );
+
+  const alias = await parseConfigAst(
+    "import { SerializableCheckPlugin as Check } from './src/plugins/serializable-check.plugin.ts';",
+  );
+  expect(alias.importLocals.get('SerializableCheckPlugin')).toEqual(new Set(['Check']));
+
+  const aliases = await parseConfigAst(
+    "import { SerializableCheckPlugin as Check, SerializableCheckPlugin as Verify } from './src/plugins/serializable-check.plugin.ts';",
+  );
+  expect(aliases.importLocals.get('SerializableCheckPlugin')).toEqual(new Set(['Check', 'Verify']));
+
+  for (const source of [
+    "import type { SerializableCheckPlugin } from './src/plugins/serializable-check.plugin.ts';",
+    "import { type SerializableCheckPlugin } from './src/plugins/serializable-check.plugin.ts';",
+  ]) {
+    const typeOnly = await parseConfigAst(source);
+    expect(typeOnly.importLocals.has('SerializableCheckPlugin'), source).toBe(false);
+  }
+
+  const namespace = await parseConfigAst("import * as plugins from './src/plugins/index.ts';");
+  expect(namespace.importLocals.size).toBe(0);
+});
+
 it('parses TC39 decorators and source and deferred imports', async () => {
   const parser = await loadConfigParser();
   for (const source of [

@@ -256,23 +256,31 @@ function mentionsSymbol(source: string, symbol: string): boolean {
 /**
  * Reports whether the wiring registers a symbol by hand.
  *
- * A parsed config decides from its value references, so imports, comments,
- * object keys and strings do not count. A config that failed to parse or was
- * over the parse budget has no references; it falls back to a whole-word raw
- * text match, failing toward "registered". Any other undecidable stop still
- * keeps the references collected before it.
+ * A parsed config decides from its value references: either the artifact name
+ * itself or a local name bound from a value import, since an alias is still the
+ * same artifact. Imports, comments, object keys and strings alone do not count.
+ * Another undecidable stop only records the stop and does not end the walk, so
+ * all references in the file are kept; only a parse failure or a budget refusal
+ * has none. A parse failure, a budget refusal, or a dynamic import whose
+ * imports cannot be followed falls back to a whole-word raw text match, failing
+ * toward "registered".
  *
  * @param wiring - The wiring module with its parsed config facts
  * @param symbol - The identifier to look for
  * @returns True when the wiring registers the symbol by hand
  */
 export function wiringRegisters(wiring: ParsedProjectWiring, symbol: string): boolean {
+  const aliases = wiring.ast.importLocals.get(symbol);
+  const aliased =
+    aliases !== undefined && [...aliases].some((local) => wiring.ast.references.has(local));
+  if (wiring.ast.references.has(symbol) || aliased) return true;
+
   const reason = wiring.ast.undecidable?.reason;
   const unparsed =
     wiring.ast.references.size === 0 &&
     reason !== undefined &&
     (reason === 'too-large' || reason.startsWith('could not parse'));
-  return unparsed ? mentionsSymbol(wiring.source, symbol) : wiring.ast.references.has(symbol);
+  return unparsed || reason === 'dynamic import(' ? mentionsSymbol(wiring.source, symbol) : false;
 }
 
 interface CachedWiringAst {
