@@ -434,6 +434,8 @@ before querying. The logged error names only the validator failure's class, neve
 driver error that echoes the key does not write it to the error log; log the fault inside `validate`
 if you need its text.
 
+<!-- version:history -->
+
 **An endpoint with its own browser protection can opt out in-process** (0.13.0). Middleware that
 runs before form CSRF (priority 325) may set `ctx.state.set(CSRF_EXEMPT_STATE_KEY, true)` (from
 `@setu-ts/common`) for a request it owns. Only the boolean `true` exempts. Like the bearer rule, the

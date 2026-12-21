@@ -310,21 +310,30 @@ either path (`git ls-tree -r --name-only HEAD -- plans ROADMAP.md` must print no
 outside them may link into them — `check:docs` resolves even a GitHub URL to this repository locally
 — so name them in text.
 
-**The back-merge restores them.** Merging `main` into `develop` would carry the removal back, so
-take `develop`'s copies before committing the merge. The restore needs a commit `main` cannot hold,
-so open the back-merge from a branch named `chore/back-merge-v<version>`: the changelog PR check
-exempts exactly that name, as it exempts a back-merge from `main`.
+**The back-merge restores the roadmap, the plan template and any in-flight plans.** Open it from
+`chore/back-merge-v<version>`, which the changelog PR check exempts like a back-merge from `main`.
+List the in-flight plans with the first command below. If it lists any, append those paths
+explicitly to both the `git checkout` and `git diff` commands.
 
 ```fish
-git switch -c chore/back-merge-v0.13.0 origin/develop
+git ls-tree --name-only origin/develop plans/ | grep -E '^plans/[^/]+\.md$' | grep -v '^plans/TEMPLATE.md$'
+git switch -c chore/back-merge-v0.14.0 origin/develop
 git merge --no-ff --no-commit origin/main
-git checkout origin/develop -- plans ROADMAP.md
+git checkout origin/develop -- ROADMAP.md plans/TEMPLATE.md
+git rm -r --ignore-unmatch -- plans/archive plans/evidence plans/reviews
 git commit
-git diff origin/develop HEAD -- plans ROADMAP.md
+git diff origin/develop HEAD -- ROADMAP.md plans/TEMPLATE.md
+git ls-tree -r --name-only HEAD -- plans/archive plans/evidence plans/reviews
 ```
 
-The last command must print nothing. If `develop` changed either path after the release was cut, the
-merge reports a modify/delete conflict on it; the `git checkout` line resolves that the same way.
+Both final commands must print nothing. If `develop` changed a restored path after the release was
+cut, the `git checkout` line also resolves its modify/delete conflict. The `git rm` line resolves
+conflicts on archived plans, evidence and reviews by deleting them, and clears files added to those
+directories on `develop` after the cut.
+
+Each release clears `plans/archive/`, `plans/evidence/` and `plans/reviews/` for good: those
+directories stay deleted on `develop` after the back-merge, and a completed plan survives only in
+Git history, on the commits before the release branch's last commit.
 
 ### 2. Verify the committed tree
 

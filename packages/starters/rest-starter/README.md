@@ -131,6 +131,8 @@ defaults, except `runtime` and `httpSecurity`, which carry the body bound below:
 | `openapi`      | `OpenApiPluginOptions`      |
 | `decorators`   | `DecoratorPluginOptions`    |
 
+<!-- version:history -->
+
 **The request body is bounded at 1 MiB by default** (since 0.13.0). `runtime` is spread over
 `{ maxBodyBytes: 1_048_576 }`, which bounds the framework's body readers — chunked bodies included —
 and answers `413` past it (`ctx.request.raw.body`, the undisturbed `Request` stream, is not bounded

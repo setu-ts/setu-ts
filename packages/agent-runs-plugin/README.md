@@ -36,6 +36,8 @@ Scheduled idempotency purging instead needs a scheduler. The run plugin provides
 
 ## Starting from a job or scheduler
 
+<!-- version:history -->
+
 Since 0.13.0, `runs.startAs({ tenantId: 't1', principalId: 'u1' }, 'assistant', { messages: [] })`
 creates a run without retaining a request context. Resolve `runs` from `CAPABILITIES.AGENT_RUNS`.
 The tenant must be a string (empty means no tenant), and the principal must be a non-empty string or

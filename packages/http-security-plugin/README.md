@@ -221,6 +221,8 @@ recipe is `exclude: ['/auth/<provider>/acs']` here AND in the session plugin's f
 | `enabled?`     | `boolean` | `true`      | Toggle size limiting                            |
 | `maxBodySize?` | `number`  | `1_048_576` | Maximum **declared** body size in bytes (1 MiB) |
 
+<!-- version:history -->
+
 A `Content-Length` that is present but not plain decimal digits answers `400` (since 0.13.0; it used
 to pass through unbounded). `maxBodySize` itself must be a non-negative integer; `NaN` or `Infinity`
 throws `RangeError` when the middleware is built.
@@ -232,6 +234,8 @@ and set `maxBodyBytes` to the same value: a higher one admits an undeclared body
 `maxBodySize`. See "Bounding the request body" in `PUBLIC_API.md`.
 
 ### IpSecurityOptions
+
+<!-- version:history -->
 
 | Option                | Type                           | Default           | Description                                                                  |
 | --------------------- | ------------------------------ | ----------------- | ---------------------------------------------------------------------------- |
@@ -287,6 +291,8 @@ from a trusted proxy carrying no forwarding header (or an empty one) in either f
 describes `CLIENT_IP_STATE_KEY` only: `defaultRateLimitKey` in `@setu-ts/auth-plugin` then falls
 back to `IRequest.ip`, the socket peer, so such requests share the proxy's rate-limit bucket.
 `unknown` and obfuscated `for` values stop the trust walk without a client.
+
+<!-- version:history -->
 
 IP security also publishes the public origin for `requestOriginOf(ctx)` and `publicRequestUrl(ctx)`
 from `@setu-ts/common`. Forwarded origin components are believed only in `trustedProxies` mode, when
