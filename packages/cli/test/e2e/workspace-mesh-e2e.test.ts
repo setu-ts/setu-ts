@@ -26,6 +26,7 @@ import { runCli } from '../../src/cli.ts';
 import {
   bootAndProbe,
   denoCheck,
+  quoteTaskPath,
   unusedPortRange,
   useWorkspacePackages,
   WORKSPACE_CLI_BIN,
@@ -392,10 +393,10 @@ describe('a three-service workspace — end to end', () => {
         tasks: Record<string, string>;
       };
       expect(rootManifest.tasks['build']).toBe(
-        `deno run --config deno.json -A --no-lock '${WORKSPACE_CLI_BIN}' workspace build`,
+        `deno run --config deno.json -A --no-lock ${quoteTaskPath(WORKSPACE_CLI_BIN)} workspace build`,
       );
       expect(rootManifest.tasks['deploy']).toBe(
-        `deno run --config deno.json -A --no-lock '${WORKSPACE_CLI_BIN}' workspace deploy`,
+        `deno run --config deno.json -A --no-lock ${quoteTaskPath(WORKSPACE_CLI_BIN)} workspace deploy`,
       );
 
       const installed = await runProcess(denoBinary(), {
