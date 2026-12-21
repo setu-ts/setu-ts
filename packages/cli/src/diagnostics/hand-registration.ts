@@ -7,10 +7,12 @@
  * type operand of `as`, `satisfies` and `<T>`. Every other mention counts,
  * strings and object keys included: a string, or a key read back through
  * `Object.keys`, can select an artifact from any object that holds it
- * (`registry['AuditPlugin']`). A name written with a unicode escape is matched
- * by its decoded value, so an escape cannot hide a use. A shape this walk does
- * not know is therefore counted, so the worst outcome is a false E005 — never a
- * generated barrel registering an artifact a developer already registers.
+ * (`registry['AuditPlugin']`). An identifier, string or template text written
+ * with a unicode escape is matched by its decoded value. A shape this walk does
+ * not know is counted, so an unknown shape gives a false E005 rather than a
+ * second registration. The rule does not see a name the config computes at
+ * run time (`p['Audit' + 'Plugin']`, a regular expression over a namespace's
+ * keys), as the plain text match before it did not.
  *
  * @module
  */
@@ -71,11 +73,11 @@ export function blankComments(source: string, comments: readonly AstNode[]): str
  * when the config loads a module with `import()`. `spans` are the excluded
  * `[start, end)` ranges, sorted by start and merged, and empty when the config
  * falls back to a text match. `aliases` maps a name a value import renames to
- * the local names it is bound to, kept in every case so an escaped imported
- * name is still followed. `escapedNames` holds the decoded identifier names, and
- * `escapedText` the decoded string values joined by line breaks, outside the
- * excluded positions, whose source text uses an escape, so the text match alone
- * cannot see them.
+ * the local names it is bound to, kept whenever the config parses (the
+ * `import()` fallback included) so an escaped imported name is still followed.
+ * `escapedNames` holds the decoded identifier names, and `escapedText` the
+ * decoded string values joined by line breaks, outside the excluded positions,
+ * whose source text uses an escape, so the text match alone cannot see them.
  */
 export interface RegistrationFacts {
   readonly text: string;

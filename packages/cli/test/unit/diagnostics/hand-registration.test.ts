@@ -236,7 +236,7 @@ const SHAPES: readonly ShapeRow[] = [
     registered: true,
   },
   {
-    name: '25i — annotated and optional identifiers are not escapes',
+    name: '25i — annotated and optional parameters are not registrations',
     source: `function f(value: Other, x?: Other) {}\n`,
     registered: false,
   },
