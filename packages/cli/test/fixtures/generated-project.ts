@@ -49,7 +49,7 @@ function rewriteCliTask(command: string): string {
   const remainder = command.slice(CLI_TASK_PREFIX.length);
   const argument = remainder.search(/\s/);
   const rest = argument === -1 ? '' : remainder.slice(argument);
-  return `deno run --config deno.json -A --no-lock ${WORKSPACE_CLI_BIN}${rest}`;
+  return `deno run --config deno.json -A --no-lock "${WORKSPACE_CLI_BIN}"${rest}`;
 }
 
 /** Starter packages live one directory deeper than every other package. */

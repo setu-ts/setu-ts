@@ -236,8 +236,8 @@ const SHAPES: readonly ShapeRow[] = [
     registered: true,
   },
   {
-    name: '25i — annotated and optional parameters are not registrations',
-    source: `function f(value: Other, x?: Other) {}\n`,
+    name: '25i — the artifact as an annotated or optional parameter type is not a registration',
+    source: `function f(value: ${S}, x?: ${S}) {}\n`,
     registered: false,
   },
   {

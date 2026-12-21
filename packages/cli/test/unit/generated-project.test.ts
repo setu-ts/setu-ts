@@ -38,8 +38,8 @@ it('repoints the generated CLI executable pin and keeps project-local imports', 
       },
       tasks: {
         ...tasks,
-        build: `deno run --config deno.json -A --no-lock ${REPO_ROOT}/packages/cli/src/bin.ts workspace build`,
-        deploy: `deno run --config deno.json -A --no-lock ${REPO_ROOT}/packages/cli/src/bin.ts workspace deploy`,
+        build: `deno run --config deno.json -A --no-lock "${REPO_ROOT}/packages/cli/src/bin.ts" workspace build`,
+        deploy: `deno run --config deno.json -A --no-lock "${REPO_ROOT}/packages/cli/src/bin.ts" workspace deploy`,
       },
     });
     expect(source.endsWith('\n')).toBe(true);

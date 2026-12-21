@@ -7,8 +7,9 @@
  * type operand of `as`, `satisfies` and `<T>`. Every other mention counts,
  * strings and object keys included: a string, or a key read back through
  * `Object.keys`, can select an artifact from any object that holds it
- * (`registry['AuditPlugin']`). An identifier, string or template text written
- * with a unicode escape is matched by its decoded value. A shape this walk does
+ * (`registry['AuditPlugin']`). An identifier written with a unicode escape, or
+ * a string or template text written with any escape, is matched by its decoded
+ * value. A shape this walk does
  * not know is counted, so an unknown shape gives a false E005 rather than a
  * second registration. The rule does not see a name the config computes at
  * run time (`p['Audit' + 'Plugin']`, a regular expression over a namespace's
@@ -346,6 +347,7 @@ export function registersIn(facts: RegistrationFacts, symbol: string): boolean {
   if (usedIn(facts, symbol)) return true;
   if (mentionsOutside(facts.escapedText, symbol, [])) return true;
   // A value import can bind the artifact under another local name. Its local
-  // use is the registration; the import declaration itself never counts.
+  // use is the registration; the import declaration itself does not count,
+  // except in the `import()` fallback, which matches the whole text.
   return (facts.aliases.get(symbol) ?? []).some((local) => usedIn(facts, local));
 }
