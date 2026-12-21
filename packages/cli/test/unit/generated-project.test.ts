@@ -4,6 +4,7 @@ import {
   REPO_ROOT,
   useWorkspacePackages,
   workspaceEntrypoint,
+  quoteTaskPath,
 } from '../fixtures/generated-project.ts';
 
 it('repoints the generated CLI executable pin and keeps project-local imports', async () => {
@@ -38,12 +39,19 @@ it('repoints the generated CLI executable pin and keeps project-local imports', 
       },
       tasks: {
         ...tasks,
-        build: `deno run --config deno.json -A --no-lock "${REPO_ROOT}/packages/cli/src/bin.ts" workspace build`,
-        deploy: `deno run --config deno.json -A --no-lock "${REPO_ROOT}/packages/cli/src/bin.ts" workspace deploy`,
+        build: `deno run --config deno.json -A --no-lock '${REPO_ROOT}/packages/cli/src/bin.ts' workspace build`,
+        deploy: `deno run --config deno.json -A --no-lock '${REPO_ROOT}/packages/cli/src/bin.ts' workspace deploy`,
       },
     });
     expect(source.endsWith('\n')).toBe(true);
   } finally {
     await rm(project, { recursive: true, force: true });
   }
+});
+
+it('single-quotes a task path literally and refuses one with a single quote', () => {
+  expect(quoteTaskPath('/work/setu ts/$HOME/bin.ts')).toBe("'/work/setu ts/$HOME/bin.ts'");
+  expect(() => quoteTaskPath("/work/o'brien/bin.ts")).toThrow(
+    "The task shell cannot quote a path containing a single quote: /work/o'brien/bin.ts",
+  );
 });
