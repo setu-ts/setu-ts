@@ -10,7 +10,7 @@
 the scan then leaves it out of the generated barrel so it is not registered twice. Today any
 whole-word mention of the artifact's export outside a comment counts (`readArtifactNames`,
 `packages/cli/src/utils/artifact-scanner.ts:436-439`). So a leftover import, an `import type`, a
-string or an object key raises a false E005 and keeps a wanted artifact out of the barrel.
+string, an object key or a type raises a false E005 and keeps a wanted artifact out of the barrel.
 
 This change removes only the mentions the parser PROVES are not a registration, and counts every
 other mention. An import shape the rule does not know still counts, so the worst outcome is a false
@@ -63,7 +63,6 @@ New internal module `packages/cli/src/diagnostics/hand-registration.ts` exports
    any depth: whole-word match over the source with comments blanked (today's rule).
 3. Otherwise collect EXCLUDED spans `[start, end)`:
    - every comment;
-   - every `StringLiteral` and every `TemplateElement` (a template's `${X}` stays counted);
    - every `ImportDeclaration`, whole (imports are handled by step 5);
    - type-only subtrees: `TSTypeAnnotation`, `TSTypeParameterInstantiation`,
      `TSTypeParameterDeclaration`, `TSTypeAliasDeclaration`, `TSInterfaceDeclaration`, and the
@@ -99,18 +98,32 @@ when any of them is in `ast.calls` (for `registerModules`) or `ast.references` (
 `unusedImports` list in `wiringFinding` is unchanged: an alias imported and never used is still
 reported as an unused import of the imported name.
 
+### 3.4 Amendment after the round-5 review (approved 2026-12-21)
+
+Strings and template text COUNT. A string can read the artifact from any object that holds it: a
+namespace (`p['S']`), an imported registry or default export, a `require`d module, or through a
+variable (`const k = 'S'; p[k]`). No rule about where a string sits is safe, and a list of
+module-loading forms that triggers a text fallback misses the registry and default-export cases. The
+cost is a false E005 for a string that only mentions the artifact, as before this change. The same
+review made the walk iterative (a 5,000-deep member chain overflowed the recursive walk) and proves
+the excluded spans and aliases once per parse (`registrationFacts`), searched by binary search over
+sorted, merged spans (`registersIn`).
+
 ## 4. Exported surface — every symbol names its consumer
 
 All symbols are internal to `packages/cli` (nothing new in `src/index.ts`).
 
 **Breaking for implementors:** none
 
-| Exported symbol          | Kind     | Consumer / real code path that READS it       |
-| ------------------------ | -------- | --------------------------------------------- |
-| `registersByHand`        | function | `wiringFacts` in `artifact-scanner.ts`        |
-| `wiringFacts`            | function | `scanArtifacts`; tests of `readArtifactNames` |
-| `WiringFacts`            | type     | `readArtifactNames`'s `wiring` parameter      |
-| `ConfigAst.importLocals` | field    | `classifyWiring` in `wiring.ts`               |
+| Exported symbol          | Kind     | Consumer / real code path that READS it                |
+| ------------------------ | -------- | ------------------------------------------------------ |
+| `registersByHand`        | function | tests; wraps `registrationFacts` and `registersIn`     |
+| `registrationFacts`      | function | `wiringFacts` in `artifact-scanner.ts`, once per parse |
+| `registersIn`            | function | `WiringFacts.registers`                                |
+| `RegistrationFacts`      | type     | the parse memo in `artifact-scanner.ts`                |
+| `wiringFacts`            | function | `scanArtifacts`; tests of `readArtifactNames`          |
+| `WiringFacts`            | type     | `readArtifactNames`'s `wiring` parameter               |
+| `ConfigAst.importLocals` | field    | `classifyWiring` in `wiring.ts`                        |
 
 ### 4.1 Options — every option names its consumer
 
@@ -160,7 +173,7 @@ otherwise.
 | 21  | `import type { S }` and `import { type S }`                                        | no         |
 | 22  | `import { S as P }` with P never used                                              | no         |
 | 23  | `import { type S as P }` then `let x: P`                                           | no         |
-| 24  | string `'S'` and template text `` `S` ``                                           | no         |
+| 24  | string `'S'` and template text `` `S` `` (amended: counts, see 3.4)                | yes        |
 | 25  | object key `{ S: false }` and method key `{ S() {} }`                              | no         |
 | 26  | `let t: S`, `x as S`, `x satisfies S`, `type T = typeof S`, `interface I { a: S }` | no         |
 | 27  | `import S from '…'` (default) never used                                           | no         |

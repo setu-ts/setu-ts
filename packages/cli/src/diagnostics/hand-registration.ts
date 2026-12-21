@@ -1,11 +1,15 @@
 /**
  * The fail-safe hand-registration decision behind setu.E005.
  *
- * The rule excludes only mentions the parser proves cannot register an artifact:
- * comments, string and template text, whole imports, type-only syntax, and plain
- * object keys. Every other mention counts. A shape this walk does not know is
- * therefore counted, so the worst outcome is a false E005 — never a generated
- * barrel registering an artifact a developer already registers.
+ * The rule excludes only mentions the parser proves cannot name an artifact at
+ * run time: comments, import declarations, plain keys of an object literal, and
+ * these type positions — type annotations, type arguments and parameters, type
+ * aliases, interfaces, and the type operand of `as`, `satisfies` and `<T>`.
+ * Every other mention counts, strings included: a string can read an artifact
+ * from any object that holds it (`registry['AuditPlugin']`). A shape this walk
+ * does not know is therefore counted, so the worst outcome is a false E005 —
+ * never a generated barrel registering an artifact a developer already
+ * registers.
  *
  * @module
  */
@@ -28,7 +32,7 @@ const EXCLUDED_SUBTREES = new Set([
   'TSInterfaceDeclaration',
 ]);
 
-/** The field through which an assertion names its type-only operand. */
+/** Assertion node types whose `typeAnnotation` child is a type-only operand. */
 const TYPE_ASSERTION_PARENTS = new Set([
   'TSAsExpression',
   'TSSatisfiesExpression',
@@ -60,25 +64,56 @@ export function blankComments(source: string, comments: readonly AstNode[]): str
 }
 
 /**
+ * What one walk of one config proves, reused for every artifact symbol.
+ *
+ * `text` is the text to match: the raw source, or the comment-blanked source
+ * when the config loads a module with `import()`. `spans` are the excluded
+ * `[start, end)` ranges, sorted by start and merged, and empty when the config
+ * falls back to a text match. `aliases` maps a value-imported name to the local
+ * names it is bound to.
+ */
+export interface RegistrationFacts {
+  readonly text: string;
+  readonly spans: readonly Span[];
+  readonly aliases: ReadonlyMap<string, readonly string[]>;
+}
+
+/**
+ * Reports whether an offset lies inside one of the sorted, merged spans.
+ *
+ * @param spans - Excluded spans, sorted by start, not overlapping
+ * @param offset - The offset of an occurrence
+ * @returns True when a span covers the offset
+ */
+function insideSpan(spans: readonly Span[], offset: number): boolean {
+  let low = 0;
+  let high = spans.length - 1;
+  while (low <= high) {
+    const middle = (low + high) >> 1;
+    const span = spans[middle]!;
+    if (offset < span.start) high = middle - 1;
+    else if (offset >= span.end) low = middle + 1;
+    else return true;
+  }
+  return false;
+}
+
+/**
  * Reports whether a name occurs as a whole identifier outside the spans.
  *
  * `$` is part of an identifier, so the boundaries are explicit rather than
  * regex word boundaries, and the name is escaped before it enters the pattern.
  *
- * @param source - The source text to scan
+ * @param text - The text to scan
  * @param name - The identifier or imported local name to look for
- * @param excluded - The proven-harmless `[start, end)` spans
+ * @param spans - The excluded spans, sorted and merged
  * @returns True when an occurrence lies outside every span
  */
-function mentionsOutside(source: string, name: string, excluded: readonly Span[]): boolean {
+function mentionsOutside(text: string, name: string, spans: readonly Span[]): boolean {
   const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = new RegExp(`(?<![\\w$])${escaped}(?![\\w$])`, 'g');
-  let match: RegExpExecArray | null = pattern.exec(source);
-  while (match !== null) {
-    const start = match.index;
-    if (!excluded.some((span) => start >= span.start && start < span.end)) return true;
-    match = pattern.exec(source);
-  }
+  for (let match = pattern.exec(text); match !== null; match = pattern.exec(text))
+    if (!insideSpan(spans, match.index)) return true;
   return false;
 }
 
@@ -91,94 +126,164 @@ function spanOf(node: AstNode): Span | undefined {
 }
 
 /**
- * Reads the local name of a value `ImportSpecifier` that renames `symbol`.
+ * Sorts spans by start and merges overlapping or touching ones.
+ *
+ * @param spans - Spans in any order
+ * @returns Sorted spans with no overlap
+ */
+function mergeSpans(spans: readonly Span[]): Span[] {
+  const merged: Span[] = [];
+  for (const span of [...spans].sort((a, b) => a.start - b.start)) {
+    const last = merged[merged.length - 1];
+    if (last !== undefined && span.start <= last.end)
+      merged[merged.length - 1] = { start: last.start, end: Math.max(last.end, span.end) };
+    else merged.push(span);
+  }
+  return merged;
+}
+
+/**
+ * Records the value-import aliases of one import declaration.
  *
  * The imported name may be an identifier or an arbitrary module-namespace
  * string. A plain import binds the same name, so it is not an alias.
  *
  * @param declaration - The import declaration being walked
- * @param symbol - The artifact's exported symbol
- * @returns The renamed local names, in source order
+ * @param aliases - Imported name to local names, filled in place
  */
-function aliasesOfSymbol(declaration: AstNode, symbol: string): readonly string[] {
-  if (declaration.type !== 'ImportDeclaration' || declaration.importKind === 'type') return [];
-  const aliases: string[] = [];
+function recordAliases(declaration: AstNode, aliases: Map<string, string[]>): void {
+  if (declaration.importKind === 'type') return;
   for (const entry of nodeList(declaration.specifiers)) {
     const imported = identifierName(entry.imported) ?? stringLiteral(entry.imported)?.value;
     const local = identifierName(entry.local);
     if (
-      entry.type === 'ImportSpecifier' &&
-      entry.importKind !== 'type' &&
-      imported === symbol &&
-      local !== undefined &&
-      local !== symbol
+      entry.type !== 'ImportSpecifier' ||
+      entry.importKind === 'type' ||
+      imported === undefined ||
+      local === undefined ||
+      local === imported
     )
-      aliases.push(local);
+      continue;
+    const locals = aliases.get(imported) ?? [];
+    locals.push(local);
+    aliases.set(imported, locals);
   }
-  return aliases;
 }
 
-/** Mutable facts gathered by one linear walk of one parsed program. */
-interface RegistrationWalk {
-  readonly excluded: Span[];
-  readonly aliases: Set<string>;
-  readonly symbol: string;
-  dynamicImport: boolean;
+/** One pending node of the walk, with the parent field it was reached through. */
+interface WalkEntry {
+  readonly value: unknown;
+  readonly parent: AstNode | undefined;
+  readonly key: string | undefined;
 }
 
-function walkValue(
-  value: unknown,
-  parent: AstNode | undefined,
-  key: string | undefined,
-  state: RegistrationWalk,
-): void {
-  if (Array.isArray(value)) {
-    for (const entry of value) walkValue(entry, parent, key, state);
-    return;
+/**
+ * Walks one parsed program once, without recursion, so a deeply nested config
+ * cannot overflow the call stack.
+ *
+ * @param program - The parsed program
+ * @returns The excluded spans, the aliases, and whether `import()` occurs
+ */
+function walkProgram(program: AstNode): {
+  readonly spans: Span[];
+  readonly aliases: Map<string, string[]>;
+  readonly dynamicImport: boolean;
+} {
+  const spans: Span[] = [];
+  const aliases = new Map<string, string[]>();
+  let dynamicImport = false;
+  const exclude = (node: AstNode): void => {
+    const span = spanOf(node);
+    if (span !== undefined) spans.push(span);
+  };
+  const pending: WalkEntry[] = [{ value: program, parent: undefined, key: undefined }];
+  for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
+    const { value, parent, key } = entry;
+    if (Array.isArray(value)) {
+      for (const item of value) pending.push({ value: item, parent, key });
+      continue;
+    }
+    if (!isNode(value)) continue;
+
+    // Both Babel shapes name a dynamic import. Its imports cannot be followed, so
+    // the caller falls back to the comment-blinded text rule.
+    if (
+      value.type === 'ImportExpression' ||
+      (value.type === 'CallExpression' && isNode(value.callee) && value.callee.type === 'Import')
+    )
+      dynamicImport = true;
+
+    if (value.type === 'ImportDeclaration') {
+      recordAliases(value, aliases);
+      exclude(value);
+      continue;
+    }
+
+    if (
+      (value.type === 'ObjectProperty' || value.type === 'ObjectMethod') &&
+      parent?.type === 'ObjectExpression' &&
+      value.computed !== true &&
+      value.shorthand !== true &&
+      isNode(value.key)
+    )
+      exclude(value.key);
+
+    if (
+      (parent !== undefined &&
+        TYPE_ASSERTION_PARENTS.has(parent.type) &&
+        key === 'typeAnnotation') ||
+      EXCLUDED_SUBTREES.has(value.type)
+    ) {
+      exclude(value);
+      continue;
+    }
+
+    for (const [field, child] of Object.entries(value))
+      pending.push({ value: child, parent: value, key: field });
   }
-  if (!isNode(value)) return;
+  return { spans, aliases, dynamicImport };
+}
 
-  // Both Babel shapes name a dynamic import. Its imports cannot be followed, so
-  // the caller falls back to the comment-blinded text rule.
-  if (
-    value.type === 'ImportExpression' ||
-    (value.type === 'CallExpression' && isNode(value.callee) && value.callee.type === 'Import')
-  )
-    state.dynamicImport = true;
+/**
+ * Proves, once per parsed config, which mentions cannot be a registration.
+ *
+ * A config that does not parse is matched as raw text, and one that loads a
+ * module with `import()` as text with its comments blanked: neither excludes
+ * anything else.
+ *
+ * @param source - The config's exact source text
+ * @param parsed - The parsed program and comments, or `undefined` when it does not parse
+ * @returns The facts every symbol is decided from
+ */
+export function registrationFacts(
+  source: string,
+  parsed: ParsedFile | undefined,
+): RegistrationFacts {
+  if (parsed === undefined) return { text: source, spans: [], aliases: new Map() };
+  const walk = walkProgram(parsed.program);
+  if (walk.dynamicImport)
+    return { text: blankComments(source, parsed.comments), spans: [], aliases: new Map() };
+  const comments = parsed.comments.flatMap((comment) => {
+    const span = spanOf(comment);
+    return span === undefined ? [] : [span];
+  });
+  return { text: source, spans: mergeSpans([...comments, ...walk.spans]), aliases: walk.aliases };
+}
 
-  if (value.type === 'ImportDeclaration')
-    for (const local of aliasesOfSymbol(value, state.symbol)) state.aliases.add(local);
-
-  if (
-    (value.type === 'ObjectProperty' || value.type === 'ObjectMethod') &&
-    parent?.type === 'ObjectExpression' &&
-    value.computed !== true &&
-    value.shorthand !== true &&
-    isNode(value.key)
-  ) {
-    const span = spanOf(value.key);
-    if (span !== undefined) state.excluded.push(span);
-  }
-
-  if (parent !== undefined && TYPE_ASSERTION_PARENTS.has(parent.type) && key === 'typeAnnotation') {
-    const span = spanOf(value);
-    if (span !== undefined) state.excluded.push(span);
-    return;
-  }
-
-  if (value.type === 'StringLiteral' || value.type === 'TemplateElement') {
-    const span = spanOf(value);
-    if (span !== undefined) state.excluded.push(span);
-    return;
-  }
-
-  if (EXCLUDED_SUBTREES.has(value.type) || value.type === 'ImportDeclaration') {
-    const span = spanOf(value);
-    if (span !== undefined) state.excluded.push(span);
-    return;
-  }
-
-  for (const [field, child] of Object.entries(value)) walkValue(child, value, field, state);
+/**
+ * Reports whether the facts show a hand registration of one artifact symbol.
+ *
+ * @param facts - The facts from {@linkcode registrationFacts}
+ * @param symbol - The artifact's exported symbol
+ * @returns True when the config may register the artifact by hand
+ */
+export function registersIn(facts: RegistrationFacts, symbol: string): boolean {
+  if (mentionsOutside(facts.text, symbol, facts.spans)) return true;
+  // A value import can bind the artifact under another local name. Its local
+  // use is the registration; the import declaration itself never counts.
+  return (facts.aliases.get(symbol) ?? []).some((local) =>
+    mentionsOutside(facts.text, local, facts.spans),
+  );
 }
 
 /**
@@ -199,29 +304,5 @@ export function registersByHand(
   parsed: ParsedFile | undefined,
   symbol: string,
 ): boolean {
-  if (parsed === undefined) return mentionsOutside(source, symbol, []);
-  const walk: RegistrationWalk = {
-    excluded: [],
-    aliases: new Set(),
-    symbol,
-    dynamicImport: false,
-  };
-  walkValue(parsed.program, undefined, undefined, walk);
-  // Only comments are dropped here: a module loaded by `import()` can be read by
-  // a string key (`mod['AuditPlugin']`), so strings and keys keep counting.
-  if (walk.dynamicImport)
-    return mentionsOutside(blankComments(source, parsed.comments), symbol, []);
-
-  const excluded = [
-    ...parsed.comments.flatMap((comment) => {
-      const span = spanOf(comment);
-      return span === undefined ? [] : [span];
-    }),
-    ...walk.excluded,
-  ];
-  if (mentionsOutside(source, symbol, excluded)) return true;
-
-  // A value import can bind the artifact under another local name. Its local
-  // use is the registration; the import declaration itself never counts.
-  return [...walk.aliases].some((local) => mentionsOutside(source, local, excluded));
+  return registersIn(registrationFacts(source, parsed), symbol);
 }

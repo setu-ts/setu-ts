@@ -118,12 +118,15 @@ config, or the wiring file the finding names, registers the symbol itself, so th
 artifact instead of letting both paths register it.
 
 A name in a comment is not a registration: comment out a registration and the barrel lists the
-artifact again. The rule excludes only mentions the parser proves cannot register it: comments,
-string and template text, static import declarations, type-only syntax, and plain non-computed
-object keys. Every other mention counts, including a use through an import alias, a namespace
-member, a computed key, a shorthand property, `typeof`, a regex literal, and an `export … from`. A
-dynamic import falls back to comment-blinded text because its imports cannot be followed; a config
-the parser cannot read is matched raw with its comments left in.
+artifact again. The rule excludes only mentions the parser proves cannot name the artifact at run
+time: comments, static import declarations, plain non-computed keys of an object literal, and these
+type positions — type annotations, type arguments and parameters, type aliases, interfaces, and the
+type operand of `as`, `satisfies` and `<T>`. Every other mention counts: a use through an import
+alias, a namespace member, a computed key, a shorthand property, `typeof` in code, an
+`export … from`, and a string, since a string can read the artifact from any object that holds it
+(`registry['AuditPlugin']`). Rename a string that only mentions the artifact. A config that loads a
+module with `import()` is matched as text with its comments blanked, and a config the parser cannot
+read is matched as raw text.
 
 When the file is a middleware under `src/middleware/` used per route or per page (`pagePolicies`),
 the finding also prints
@@ -313,7 +316,8 @@ the fix lines depend on the site:
   `setu.config.ts does not reference <symbols>; consume the barrel exports:`.
 
 Every case ends with the import line to add. Wiring needs a value use outside import declarations:
-importing a barrel alone does not wire it.
+importing a barrel alone does not wire it. A use under an import alias counts:
+`import { registerModules as rm } …` then `rm(app.router, app.services)` wires the module barrel.
 
 ### setu.E012
 

@@ -1678,9 +1678,6 @@ it('applies hand-registration mention shapes to setu.E005', async () => {
     ),
     configWith(`import { SerializableCheckPlugin as Check } from './${pluginPath}';\n`),
     configWith(
-      `const first = 'SerializableCheckPlugin';\nconst second = \`SerializableCheckPlugin\`;\n`,
-    ),
-    configWith(
       `const value = { SerializableCheckPlugin: false };\n` +
         `const methods = { SerializableCheckPlugin() {} };\n`,
     ),
@@ -1690,8 +1687,9 @@ it('applies hand-registration mention shapes to setu.E005', async () => {
     expect(h.err.text(), config).not.toContain('setu.E005');
   }
 
-  // Real registration shapes and an unparsable source (raw fallback) still
-  // report E005 and name the artifact.
+  // Real registration shapes, a string key read from a module or an imported
+  // object, and an unparsable source (raw fallback) still report E005 and name
+  // the artifact.
   for (const config of [
     'export function createApp() { app.register(SerializableCheckPlugin()); }\n',
     "import { SerializableCheckPlugin as Check } from './src/plugins/serializable-check.plugin.ts';\n" +
@@ -1699,6 +1697,10 @@ it('applies hand-registration mention shapes to setu.E005', async () => {
     'import * as plugins from "./src/plugins/serializable-check.plugin.ts";\n' +
       'const { SerializableCheckPlugin: Check } = plugins;\n' +
       'app.register(Check());\n',
+    'import * as plugins from "./src/plugins/serializable-check.plugin.ts";\n' +
+      "app.register(plugins['SerializableCheckPlugin']());\n",
+    "import { registry } from './src/registry.ts';\n" +
+      "app.register(registry['SerializableCheckPlugin']());\n",
     'export const = ;\n// SerializableCheckPlugin\n',
   ]) {
     const h = harness({ ...seed, '/app/setu.config.ts': config });

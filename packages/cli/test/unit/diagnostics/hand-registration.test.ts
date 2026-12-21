@@ -10,7 +10,12 @@ import { describe, expect, it } from 'vitest';
 import type { AstNode } from '../../../src/diagnostics/ast.ts';
 import { nodeList } from '../../../src/diagnostics/ast.ts';
 import { loadConfigParser, parseFile } from '../../../src/diagnostics/config-ast.ts';
-import { blankComments, registersByHand } from '../../../src/diagnostics/hand-registration.ts';
+import {
+  blankComments,
+  registersByHand,
+  registersIn,
+  registrationFacts,
+} from '../../../src/diagnostics/hand-registration.ts';
 
 const S = 'SerializableCheckPlugin';
 const PLUGIN = './src/plugins/serializable-check.plugin.ts';
@@ -132,9 +137,51 @@ const SHAPES: readonly ShapeRow[] = [
     registered: false,
   },
   {
-    name: '24 — string and template text naming S',
+    name: '24 — string and template text naming S (a string can read it by key)',
     source: `const first = '${S}';\nconst second = \`${S}\`;\n`,
-    registered: false,
+    registered: true,
+  },
+  {
+    name: '24a — namespace import read by a string key',
+    source: `import * as p from '${PLUGIN}';\napp.register(p['${S}']());\n`,
+    registered: true,
+  },
+  {
+    name: '24b — namespace read through a string held in a variable',
+    source: `import * as p from '${PLUGIN}';\nconst k = '${S}';\napp.register(p[k]());\n`,
+    registered: true,
+  },
+  {
+    name: '24c — Reflect.get with a string key',
+    source: `import * as p from '${PLUGIN}';\napp.register(Reflect.get(p, '${S}')());\n`,
+    registered: true,
+  },
+  {
+    name: '24d — string-keyed destructure of a namespace',
+    source: `import * as p from '${PLUGIN}';\nconst { '${S}': P } = p;\napp.register(P());\n`,
+    registered: true,
+  },
+  {
+    name: '24e — imported registry object read by a string key',
+    source: `import { registry } from './src/registry.ts';\napp.register(registry['${S}']());\n`,
+    registered: true,
+  },
+  {
+    name: '24f — default import read by a string key',
+    source: `import all from './src/registry.ts';\napp.register(all['${S}']());\n`,
+    registered: true,
+  },
+  {
+    name: '24g — aliased require read by a string key',
+    source: `const load = require;\napp.register(load('${PLUGIN}')['${S}']());\n`,
+    registered: true,
+  },
+  {
+    name: '24h — createRequire read by a string key',
+    source:
+      `import { createRequire } from 'node:module';\n` +
+      `app.register(createRequire(import.meta.url)('${PLUGIN}')['${S}']());\n`,
+    registered: true,
   },
   {
     name: '25 — object key and method key named S',
@@ -185,8 +232,39 @@ describe('hand-registration mention shapes', () => {
     expect(registersByHand(source, parsed, S)).toBe(true);
   });
 
+  it('walks a deeply nested config without overflowing the stack', async () => {
+    const chain = `const deep = a${'.b'.repeat(5000)};\n`;
+    const parser = await loadConfigParser();
+    for (const [source, registered] of [
+      [chain, false],
+      [`${chain}app.register(${S}());\n`, true],
+    ] as const) {
+      const parsed = parseFile(parser, source);
+      if (parsed === undefined) throw new Error('expected the deep chain to parse');
+      expect(registersByHand(source, parsed, S)).toBe(registered);
+    }
+  });
+
+  it('merges a comment span nested inside an excluded type span', async () => {
+    const parser = await loadConfigParser();
+    for (const [source, registered] of [
+      [`let value: /* ${S} */ ${S};\n`, false],
+      [`let value: /* ${S} */ Other;\napp.register(${S});\n`, true],
+    ] as const) {
+      expect(registersByHand(source, parseFile(parser, source), S), source).toBe(registered);
+    }
+  });
+
+  it('decides every symbol from facts proven once', async () => {
+    const source = `${IMPORT_ALIAS}\napp.register(P());\nconst other = { Unused: 1 };\n`;
+    const facts = registrationFacts(source, parseFile(await loadConfigParser(), source));
+    expect(registersIn(facts, S)).toBe(true);
+    expect(registersIn(facts, 'Unused')).toBe(false);
+    expect(registersIn(facts, 'Missing')).toBe(false);
+  });
+
   it('does not count an alias whose only use is excluded text', async () => {
-    const source = `${IMPORT_ALIAS}\nconst label = 'P';\n`;
+    const source = `${IMPORT_ALIAS}\n// P is the alias\nconst value = { P: false };\n`;
     const parsed = parseFile(await loadConfigParser(), source);
     if (parsed === undefined) throw new Error('expected the alias source to parse');
     expect(registersByHand(source, parsed, S)).toBe(false);

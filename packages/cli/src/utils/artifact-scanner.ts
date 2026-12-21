@@ -21,7 +21,11 @@ import { artifactNames } from './artifact-path.ts';
 import { walkArtifactFiles, type IUnreadableDirectory } from './artifact-walk.ts';
 import type { UnreadableReason } from '../diagnostics/barrel-drift.ts';
 import { loadConfigParser, parseFile, type ConfigParserLoader } from '../diagnostics/config-ast.ts';
-import { registersByHand } from '../diagnostics/hand-registration.ts';
+import {
+  registersIn,
+  registrationFacts,
+  type RegistrationFacts,
+} from '../diagnostics/hand-registration.ts';
 
 /**
  * A file the barrel is claiming that the CLI did not generate.
@@ -264,7 +268,7 @@ function mentionsSymbol(source: string, symbol: string): boolean {
 interface CachedParsedWiring {
   readonly source: string;
   readonly loader: ConfigParserLoader | undefined;
-  readonly parsed: ReturnType<typeof parseFile>;
+  readonly facts: RegistrationFacts;
 }
 
 /** One entry is enough: a module scan passes the same unchanged config in a row. */
@@ -273,8 +277,9 @@ let lastParsedWiring: CachedParsedWiring | undefined;
 /**
  * Parses one wiring module and exposes the fail-safe registration decision.
  *
- * The previous parse is reused for the same source and parser loader, so a
- * scan per module parses the config once. A source that does not parse stays
+ * The previous parse, and the facts proven from it, are reused for the same
+ * source and parser loader, so a scan per module parses and walks the config
+ * once. A source that does not parse stays
  * in the memo too: its raw-text answer is deterministic.
  *
  * @param read - The wiring module read from the project
@@ -290,14 +295,13 @@ export async function wiringFacts(
     parsed = {
       source: read.source,
       loader,
-      parsed: parseFile(await loadConfigParser(loader), read.source),
+      facts: registrationFacts(read.source, parseFile(await loadConfigParser(loader), read.source)),
     };
     lastParsedWiring = parsed;
   }
   const { path } = read;
-  const source = parsed.source;
-  const facts = parsed.parsed;
-  return { path, registers: (symbol: string) => registersByHand(source, facts, symbol) };
+  const { facts } = parsed;
+  return { path, registers: (symbol: string) => registersIn(facts, symbol) };
 }
 
 /**

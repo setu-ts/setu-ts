@@ -6,8 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-- **cli** — `setu check` decides setu.E005 by excluding only proven-harmless config mentions;
-  aliases and every other non-excluded mention still count.
+### Fixed
+
+- **cli** — `setu.E005` no longer counts an artifact named only in a comment, an import, a type
+  position or a plain object key as registered by hand; a string or an aliased import still counts.
+- **cli** — `setu.E006` follows an import alias: `rm(app)` after `import { registerModules as rm }`
+  wires the module barrel.
+- **cli** — `setu.W001` names the literal rewrite when `Object` stopped classification.
 
 ## [0.14.0] — 2026-12-20
 
