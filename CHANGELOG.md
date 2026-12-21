@@ -8,12 +8,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **cli** — `setu.E005` no longer counts an artifact named only in a comment, an import or a type
-  position as registered by hand; a string, an object key or a use through an import alias still
-  counts.
-- **cli** — `setu.E006` follows an import alias: `rm(app.router, app.services)` after
+- **cli** (#638) — `setu.E005` no longer counts an artifact named only in a comment, an import or a
+  type position as registered by hand; a string, an object key or a use through an import alias
+  still counts.
+- **cli** (#638) — `setu.E006` follows an import alias: `rm(app.router, app.services)` after
   `import { registerModules as rm }` wires the module barrel.
-- **cli** — `setu.W001` names the literal rewrite when `Object` stopped classification.
+- **cli** (#638) — `setu.W001` names the literal rewrite when `Object` stopped classification.
 
 ## [0.14.0] — 2026-12-20
 
