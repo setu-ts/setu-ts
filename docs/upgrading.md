@@ -10,7 +10,7 @@ is the union of every section between the version you are on and the one you are
 `## Unreleased` holds entries written as their milestone landed, which is where the knowledge is;
 cutting a release renames that heading to the version and is a rename, not a recall.
 
-## Unreleased
+## 0.14.0
 
 ### Use a non-blank `@Subscribe` topic
 
@@ -244,6 +244,8 @@ New projects get both.
 
 **Who:** projects with the generated `main.ts`, full-stack `dev.ts` or the devtool's `main.dev.ts`
 (`@setu-ts/cli`).
+
+<!-- version:history -->
 
 - Loop over `SIGTERM`, `SIGINT` and `SIGHUP`, and install the loop before `app.start()` so a signal
   during the start can cancel it.
@@ -1505,7 +1507,11 @@ safe to retry); catch `DuplicateKeyError`, `SerializationConflictError` or
 
 ### `setu check` reports new findings
 
+<!-- version:history -->
+
 **Who:** projects upgrading from 0.13.0 (`@setu-ts/cli`).
+
+<!-- version:history -->
 
 `setu check` now parses `setu.config.ts` and compares each CLI-owned file with what `setu sync`
 would write, so a project that passed 0.13.0 can meet new findings:
@@ -1840,6 +1846,8 @@ Class-level `@Roles`, `@Permissions`, `@Public`, `@RequirePolicy` and the scoped
 gateway class now refuse `start()` unless the class is listed in `controllers` (it also needs HTTP
 routes and `@Gateway(path, { guards })`, as before). List the class there, or drop the declaration.
 For an inherited declaration, list the declaring (base) class.
+
+<!-- version:history -->
 
 ## 0.13.0
 
@@ -2201,7 +2209,7 @@ const app = await boot().catch((error: unknown) => {
 ```
 
 `describeError` comes from `@setu-ts/common`. The `StartCancelledError` branch a project created now
-also carries is its own Unreleased step,
+also carries is its own 0.14.0 step,
 [`start()` rejects with `StartCancelledError`](#start-rejects-with-startcancellederror).
 
 ### Start scripts carry the runtime's `--env-file` flag
@@ -2754,7 +2762,7 @@ A Workers project with a build keeps its build first. In a Deno project, add a `
 ```json
 {
   "tasks": {
-    "check": "deno check main.ts setu.config.ts && deno run -A npm:@setu-ts/cli@^0.13.0 check"
+    "check": "deno check main.ts setu.config.ts && deno run -A npm:@setu-ts/cli@^0.14.0 check"
   }
 }
 ```

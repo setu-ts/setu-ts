@@ -781,6 +781,8 @@ ctx.services.register(CAPABILITIES.HEALTH_INDICATOR, {
 const indicators = ctx.services.getAll(CAPABILITIES.HEALTH_INDICATOR);
 ```
 
+<!-- version:history -->
+
 Since 0.13.0, `CapabilityServices` binds standard token values to their interfaces. Plugins augment
 the map from their own interface modules. The registry infers reads and checks writes; an explicit
 type can widen the bound interface, but cannot downcast it. Custom strings and unmapped standard

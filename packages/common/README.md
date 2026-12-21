@@ -154,6 +154,8 @@ the rule the refusal names.
 
 ## Usage
 
+<!-- version:history -->
+
 Since 0.13.0, standard tokens infer their interfaces from the augmentable `CapabilityServices` map.
 `StandardCapabilityToken<K>` carries a standard key; `CapabilityKey` is the plain key union.
 `KeysServing<T>` permits correct explicit types and widening on reads; `KeysAccepting<T>` makes a

@@ -146,6 +146,8 @@ for a hard cap, so active rate limits survive cleanup.
 
 ## Weighted quotas (M134)
 
+<!-- version:history -->
+
 `createQuota({ name, store, limit, window, runtime })` is a standalone reserve-then-settle quota.
 Since 0.13.0, optional `message` sets the 429 Problem `detail`, defaulting to
 `The quota for this request is spent.` Empty or non-string values throw `TypeError` at creation and

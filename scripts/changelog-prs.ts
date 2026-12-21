@@ -135,7 +135,8 @@ const PUBLISHED_SOURCE = /^packages\/(?:starters\/)?[^/]+\/src\//;
 
 /**
  * The branch a `main` → `develop` back-merge is opened from. From `v0.13.0` the
- * back-merge must restore `plans/` and `ROADMAP.md` in its merge commit, which
+ * back-merge must restore `ROADMAP.md`, `plans/TEMPLATE.md` and any in-flight root
+ * plans in its merge commit, which
  * cannot be made on `main` itself (docs/releasing.md, "Keep plans and the
  * roadmap off `main`"). Any version matches: the same PR is checked again at the
  * next release, against that release's version.

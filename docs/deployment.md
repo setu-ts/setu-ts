@@ -635,6 +635,8 @@ addresses are stable; only `trustedProxies` mode with a trusted socket peer publ
 origin. Configure the proxy to overwrite `X-Forwarded-Proto` rather than pass a client's copy
 through, and restrict direct access to the application where possible.
 
+<!-- version:history -->
+
 The public **host** is the `Host` header the proxy sent unless you set
 `ipSecurity: { trustForwardedHost: true }` (since 0.13.0). Set it only when the proxy next to the
 application writes `X-Forwarded-Host` itself; the rightmost entry is then read. A proxy that passes

@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-12-20
+
 ### Breaking changes
 
 - **BREAKING — kernel** (M150, !37) — Route patterns refuse raw `#`. Use `%23` for a literal hash in
@@ -887,6 +889,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **cli** (#635) — The generated agent brief points `setu check --json` findings at the bundled
+  `setu-check` skill and names `setu generate policy`, the transaction and cache decorators, the
+  ingress decorators registered through `DecoratorPlugin({ ingress })`, the `@setu-ts/testing`
+  fakes, the Workers `setu add` refusals and `setu client --document`.
 - **decorator-plugin** (#630) — Class-level `@UseGuards` and `@UseMiddleware` are accepted on a
   class listed in `controllers` with HTTP routes whose ingress is queue, scheduler, event, messaging
   or CQRS; a gateway class refuses them — the declaration would guard the HTTP routes only, never
@@ -7826,7 +7832,8 @@ are never hard dependencies. Each is injected through plugin options or imported
 Milestones 0–33 and 41–46. See `ROADMAP.md` on the `develop` branch for scope per milestone and
 [PUBLIC_API.md](PUBLIC_API.md) for the full exported surface.
 
-[unreleased]: https://github.com/setu-ts/setu-ts/compare/v0.13.0...HEAD
+[unreleased]: https://github.com/setu-ts/setu-ts/compare/v0.14.0...HEAD
+[0.14.0]: https://github.com/setu-ts/setu-ts/releases/tag/v0.14.0
 [0.13.0]: https://github.com/setu-ts/setu-ts/releases/tag/v0.13.0
 [0.12.0]: https://github.com/setu-ts/setu-ts/releases/tag/v0.12.0
 [0.11.0]: https://github.com/setu-ts/setu-ts/releases/tag/v0.11.0

@@ -99,6 +99,8 @@ The middleware runs these steps in this order:
 | capacity exceeded              | `429`  |
 | claim failed / bad record      | `503`  |
 
+<!-- version:history -->
+
 `@setu-ts/openapi-plugin` documents this table for every non-GET/HEAD/OPTIONS route that carries the
 middleware (`deriveErrorResponses`, on by default): `400`, `409`, `422`, `429`, and `401` unless the
 route sets `principal: 'optional'`, plus `Idempotent-Replayed` on its success responses. The brand
