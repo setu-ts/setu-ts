@@ -181,9 +181,10 @@ anything but a relative path or a known `@setu-ts/*` package; and source Babel c
 Automatic edits retain their stricter lexer. An unclassifiable config produces one `W001` on
 `setu.config.ts`, naming the construct, line and affected symbols; the check cannot tell whether it
 registers them. When the construct is the name `Object`, the finding also names the literal rewrite.
-For `E005`, a mention in a comment, an import line or a type position is not a hand registration;
-any other mention is, so delete an import left over after removing a registration (the `setu.E005`
-section of the setu-check skill has the full rule). A plain-function service missing
+For `E005`, a mention in a comment, an import declaration or a type position is not a hand
+registration; any other mention is. A config that uses `import()`, or that the parser cannot read,
+is matched as text, so there an import left over after removing a registration still counts (the
+`setu.E005` section of the setu-check skill has the full rule). A plain-function service missing
 `describe<Name>` receives `W005`: it is not re-exported from `src/services/index.ts`, which is a
 convenience listing rather than a registration.
 

@@ -49,9 +49,7 @@ it('repoints the generated CLI executable pin and keeps project-local imports', 
   }
 });
 
-it('single-quotes a task path literally and refuses one with a single quote', () => {
+it('single-quotes a task path literally, a single quote included', () => {
   expect(quoteTaskPath('/work/setu ts/$HOME/bin.ts')).toBe("'/work/setu ts/$HOME/bin.ts'");
-  expect(() => quoteTaskPath("/work/o'brien/bin.ts")).toThrow(
-    "The task shell cannot quote a path containing a single quote: /work/o'brien/bin.ts",
-  );
+  expect(quoteTaskPath("/work/o'brien/bin.ts")).toBe(`'/work/o'"'"'brien/bin.ts'`);
 });

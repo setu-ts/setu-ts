@@ -348,7 +348,7 @@ export function registersIn(facts: RegistrationFacts, symbol: string): boolean {
   if (mentionsOutside(facts.escapedText, symbol, [])) return true;
   // A value import can bind the artifact under another local name. Its local
   // use is the registration; the import declaration itself does not count,
-  // except in the text fallbacks (a config that loads a module with `import()`,
-  // or one that does not parse), which match the whole text.
+  // except in the `import()` fallback, which matches the whole text. A config
+  // that does not parse has no aliases and is matched as raw text above.
   return (facts.aliases.get(symbol) ?? []).some((local) => usedIn(facts, local));
 }

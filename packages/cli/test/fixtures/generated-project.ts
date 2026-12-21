@@ -40,8 +40,7 @@ const CLI_TASK_PREFIX = 'deno run -A --no-lock npm:@setu-ts/cli@';
  * keeping the rest of the command. The source entry lives outside the project, so
  * Deno would not find the project's `deno.json` from it: the rewritten task names
  * it with `--config`, which is what lets the task run. The path is single-quoted,
- * which Deno's task shell keeps literal (no `$` expansion, no split on spaces); it
- * has no escape for a single quote, so a checkout path containing one is refused.
+ * which Deno's task shell keeps literal (no `$` expansion, no split on spaces).
  *
  * @param command - The task command from a generated `deno.json`
  * @returns The command with the pin replaced, or the command unchanged
@@ -55,17 +54,14 @@ function rewriteCliTask(command: string): string {
 }
 
 /**
- * Single-quotes a path for Deno's task shell.
+ * Single-quotes a path for Deno's task shell. A single quote inside the path
+ * closes the quote, adds a double-quoted `'`, and reopens it.
  *
  * @param path - The path to quote
  * @returns The quoted path
- * @throws {Error} When the path contains a single quote, which the task shell
- *   cannot escape
  */
 export function quoteTaskPath(path: string): string {
-  if (path.includes("'"))
-    throw new Error(`The task shell cannot quote a path containing a single quote: ${path}`);
-  return `'${path}'`;
+  return `'${path.replaceAll("'", `'"'"'`)}'`;
 }
 
 /** Starter packages live one directory deeper than every other package. */
