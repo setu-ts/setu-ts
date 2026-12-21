@@ -118,9 +118,12 @@ config, or the wiring file the finding names, registers the symbol itself, so th
 artifact instead of letting both paths register it.
 
 A name in a comment is not a registration: comment out a registration and the barrel lists the
-artifact again. Any other mention of the name in the wiring file counts, including a leftover
-import, an `import type`, a string or an object key, so delete a leftover import once the
-registration is gone. A config the parser cannot read is matched with its comments left in.
+artifact again. The rule excludes only mentions the parser proves cannot register it: comments,
+string and template text, static import declarations, type-only syntax, and plain non-computed
+object keys. Every other mention counts, including a use through an import alias, a namespace
+member, a computed key, a shorthand property, `typeof`, a regex literal, and an `export … from`. A
+dynamic import falls back to comment-blinded text because its imports cannot be followed; a config
+the parser cannot read is matched raw with its comments left in.
 
 When the file is a middleware under `src/middleware/` used per route or per page (`pagePolicies`),
 the finding also prints

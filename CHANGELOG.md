@@ -6,6 +6,9 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+- **cli** — `setu check` decides setu.E005 by excluding only proven-harmless config mentions;
+  aliases and every other non-excluded mention still count.
+
 ## [0.14.0] — 2026-12-20
 
 ### Breaking changes
