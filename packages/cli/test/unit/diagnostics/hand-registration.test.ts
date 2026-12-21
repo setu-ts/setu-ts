@@ -222,6 +222,25 @@ const SHAPES: readonly ShapeRow[] = [
     registered: true,
   },
   {
+    name: '25g — escaped imported name with an alias, in a config with import()',
+    source:
+      `import { \\u0053erializableCheckPlugin as P } from '${PLUGIN}';\n` +
+      `app.register(P());\nconst other = await import('./other.ts');\n`,
+    registered: true,
+  },
+  {
+    name: '25h — escaped string-named import with an alias, in a config with import()',
+    source:
+      `import { "\\u0053erializableCheckPlugin" as P } from '${PLUGIN}';\n` +
+      `app.register(P());\nconst other = await import('./other.ts');\n`,
+    registered: true,
+  },
+  {
+    name: '25i — annotated and optional identifiers are not escapes',
+    source: `function f(value: Other, x?: Other) {}\n`,
+    registered: false,
+  },
+  {
     name: '25f — escaped name in a type position stays excluded',
     source: `let value: \\u0053erializableCheckPlugin;\n`,
     registered: false,
@@ -293,6 +312,12 @@ describe('hand-registration mention shapes', () => {
     }
   });
 
+  it('records only escaped identifiers, not annotated or optional ones', async () => {
+    const source = `function f(value: Other, x?: Other) {}\nconst \\u0059 = 1;\n`;
+    const facts = registrationFacts(source, parseFile(await loadConfigParser(), source));
+    expect([...facts.escapedNames]).toEqual(['Y']);
+  });
+
   it('decides every symbol from facts proven once', async () => {
     const source = `${IMPORT_ALIAS}\napp.register(P());\nlet other: Unused;\n`;
     const facts = registrationFacts(source, parseFile(await loadConfigParser(), source));
@@ -324,18 +349,7 @@ describe('hand-registration mention shapes', () => {
             },
           ],
         },
-        {
-          type: 'ObjectExpression',
-          properties: [
-            {
-              type: 'ObjectProperty',
-              computed: false,
-              shorthand: false,
-              key: { type: 'Identifier', name: S },
-              value: { type: 'StringLiteral', start: 1, end: 0 },
-            },
-          ],
-        },
+        { type: 'StringLiteral', value: S, start: 1, end: 0 },
         {
           type: 'TSAsExpression',
           expression: { type: 'Identifier', name: 'value' },
@@ -344,7 +358,10 @@ describe('hand-registration mention shapes', () => {
         { type: 'StringLiteral' },
       ],
     };
-    expect(registersByHand(source, { program, comments: [{ type: 'CommentLine' }] }, S)).toBe(true);
+    const facts = registrationFacts(source, { program, comments: [{ type: 'CommentLine' }] });
+    expect(facts.spans).toEqual([]);
+    expect(facts.escapedNames.has(S)).toBe(false);
+    expect(registersIn(facts, S)).toBe(true);
   });
 
   it('treats either Babel dynamic-import shape as a comment-blinded fallback', () => {

@@ -71,16 +71,18 @@ export function blankComments(source: string, comments: readonly AstNode[]): str
  * when the config loads a module with `import()`. `spans` are the excluded
  * `[start, end)` ranges, sorted by start and merged, and empty when the config
  * falls back to a text match. `aliases` maps a name a value import renames to
- * the local names it is bound to. `escapedNames` and `escapedStrings` hold the
- * decoded identifier names and string values, outside the excluded positions,
- * whose source text uses an escape, so the text match alone cannot see them.
+ * the local names it is bound to, kept in every case so an escaped imported
+ * name is still followed. `escapedNames` holds the decoded identifier names, and
+ * `escapedText` the decoded string values joined by line breaks, outside the
+ * excluded positions, whose source text uses an escape, so the text match alone
+ * cannot see them.
  */
 export interface RegistrationFacts {
   readonly text: string;
   readonly spans: readonly Span[];
   readonly aliases: ReadonlyMap<string, readonly string[]>;
   readonly escapedNames: ReadonlySet<string>;
-  readonly escapedStrings: readonly string[];
+  readonly escapedText: string;
 }
 
 /**
@@ -186,8 +188,10 @@ interface WalkEntry {
  * Walks one parsed program once, without recursion, so a deeply nested config
  * cannot overflow the call stack.
  *
+ * @param source - The config's exact source text
  * @param program - The parsed program
- * @returns The excluded spans, the aliases, and whether `import()` occurs
+ * @returns The excluded spans, the aliases, the escaped names and strings, and
+ *   whether `import()` occurs
  */
 function walkProgram(
   source: string,
@@ -246,10 +250,12 @@ function walkProgram(
     }
 
     // An escape hides a name from the text match; the parser has decoded it.
+    // The name is compared at the node's start, since an identifier's span also
+    // covers its type annotation (`value: Foo`) and an optional mark (`x?`).
     if (
       value.type === 'Identifier' &&
       typeof value.name === 'string' &&
-      rawOf(value) !== value.name
+      !(typeof value.start === 'number' && source.startsWith(value.name, value.start))
     )
       escapedNames.add(value.name);
     else if (value.type === 'StringLiteral' && typeof value.value === 'string') {
@@ -283,17 +289,22 @@ export function registrationFacts(
   source: string,
   parsed: ParsedFile | undefined,
 ): RegistrationFacts {
-  const none = { aliases: new Map(), escapedNames: new Set<string>(), escapedStrings: [] };
-  if (parsed === undefined) return { text: source, spans: [], ...none };
-  const walk = walkProgram(source, parsed.program);
-  const escaped = { escapedNames: walk.escapedNames, escapedStrings: walk.escapedStrings };
-  if (walk.dynamicImport)
+  if (parsed === undefined)
     return {
-      text: blankComments(source, parsed.comments),
+      text: source,
       spans: [],
       aliases: new Map(),
-      ...escaped,
+      escapedNames: new Set(),
+      escapedText: '',
     };
+  const walk = walkProgram(source, parsed.program);
+  const escaped = {
+    aliases: walk.aliases,
+    escapedNames: walk.escapedNames,
+    escapedText: walk.escapedStrings.join('\n'),
+  };
+  if (walk.dynamicImport)
+    return { text: blankComments(source, parsed.comments), spans: [], ...escaped };
   const comments = parsed.comments.flatMap((comment) => {
     const span = spanOf(comment);
     return span === undefined ? [] : [span];
@@ -301,7 +312,6 @@ export function registrationFacts(
   return {
     text: source,
     spans: mergeSpans([...comments, ...walk.spans]),
-    aliases: walk.aliases,
     ...escaped,
   };
 }
@@ -332,7 +342,7 @@ function usedIn(facts: RegistrationFacts, name: string): boolean {
  */
 export function registersIn(facts: RegistrationFacts, symbol: string): boolean {
   if (usedIn(facts, symbol)) return true;
-  if (facts.escapedStrings.some((value) => mentionsOutside(value, symbol, []))) return true;
+  if (mentionsOutside(facts.escapedText, symbol, [])) return true;
   // A value import can bind the artifact under another local name. Its local
   // use is the registration; the import declaration itself never counts.
   return (facts.aliases.get(symbol) ?? []).some((local) => usedIn(facts, local));
