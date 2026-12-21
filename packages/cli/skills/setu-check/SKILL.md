@@ -118,15 +118,16 @@ config, or the wiring file the finding names, registers the symbol itself, so th
 artifact instead of letting both paths register it.
 
 A name in a comment is not a registration: comment out a registration and the barrel lists the
-artifact again. The rule excludes only mentions the parser proves cannot name the artifact at run
-time: comments, static import declarations, plain non-computed keys of an object literal, and these
-type positions — type annotations, type arguments and parameters, type aliases, interfaces, and the
-type operand of `as`, `satisfies` and `<T>`. Every other mention counts: a use through an import
-alias, a namespace member, a computed key, a shorthand property, `typeof` in code, an
-`export … from`, and a string, since a string can read the artifact from any object that holds it
-(`registry['AuditPlugin']`). Rename a string that only mentions the artifact. A config that loads a
-module with `import()` is matched as text with its comments blanked, and a config the parser cannot
-read is matched as raw text.
+artifact again. The rule excludes only mentions that never run: comments, static import
+declarations, and these type positions, which TypeScript erases — type annotations, type arguments
+and parameters, type aliases, interfaces, and the type operand of `as`, `satisfies` and `<T>`. Every
+other mention counts: a use through an import alias, a namespace member, a shorthand property,
+`typeof` in code, an `export … from`, a string and an object key, since a string or a key read back
+through `Object.keys` can select the artifact from any object that holds it
+(`registry['AuditPlugin']`). A name written with a unicode escape counts by its decoded value.
+Rename a string or a key that only mentions the artifact. A config that loads a module with
+`import()` is matched as text with its comments blanked, and a config the parser cannot read is
+matched as raw text.
 
 When the file is a middleware under `src/middleware/` used per route or per page (`pagePolicies`),
 the finding also prints

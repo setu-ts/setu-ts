@@ -1677,10 +1677,6 @@ it('applies hand-registration mention shapes to setu.E005', async () => {
         `import { type SerializableCheckPlugin as Value } from './${pluginPath}';\n`,
     ),
     configWith(`import { SerializableCheckPlugin as Check } from './${pluginPath}';\n`),
-    configWith(
-      `const value = { SerializableCheckPlugin: false };\n` +
-        `const methods = { SerializableCheckPlugin() {} };\n`,
-    ),
   ]) {
     const h = harness({ ...seed, '/app/setu.config.ts': config });
     expect(await h.run(['check']), config).toBe(0);
@@ -1701,6 +1697,8 @@ it('applies hand-registration mention shapes to setu.E005', async () => {
       "app.register(plugins['SerializableCheckPlugin']());\n",
     "import { registry } from './src/registry.ts';\n" +
       "app.register(registry['SerializableCheckPlugin']());\n",
+    "import { SerializableCheckPlugin } from './src/plugins/serializable-check.plugin.ts';\n" +
+      'app.register(\\u0053erializableCheckPlugin());\n',
     'export const = ;\n// SerializableCheckPlugin\n',
   ]) {
     const h = harness({ ...seed, '/app/setu.config.ts': config });

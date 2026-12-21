@@ -1,15 +1,16 @@
 /**
  * The fail-safe hand-registration decision behind setu.E005.
  *
- * The rule excludes only mentions the parser proves cannot name an artifact at
- * run time: comments, import declarations, plain keys of an object literal, and
- * these type positions — type annotations, type arguments and parameters, type
- * aliases, interfaces, and the type operand of `as`, `satisfies` and `<T>`.
- * Every other mention counts, strings included: a string can read an artifact
- * from any object that holds it (`registry['AuditPlugin']`). A shape this walk
- * does not know is therefore counted, so the worst outcome is a false E005 —
- * never a generated barrel registering an artifact a developer already
- * registers.
+ * The rule excludes only mentions that never run: comments, import
+ * declarations, and these type positions, which TypeScript erases — type
+ * annotations, type arguments and parameters, type aliases, interfaces, and the
+ * type operand of `as`, `satisfies` and `<T>`. Every other mention counts,
+ * strings and object keys included: a string, or a key read back through
+ * `Object.keys`, can select an artifact from any object that holds it
+ * (`registry['AuditPlugin']`). A name written with a unicode escape is matched
+ * by its decoded value, so an escape cannot hide a use. A shape this walk does
+ * not know is therefore counted, so the worst outcome is a false E005 — never a
+ * generated barrel registering an artifact a developer already registers.
  *
  * @module
  */
@@ -69,13 +70,17 @@ export function blankComments(source: string, comments: readonly AstNode[]): str
  * `text` is the text to match: the raw source, or the comment-blanked source
  * when the config loads a module with `import()`. `spans` are the excluded
  * `[start, end)` ranges, sorted by start and merged, and empty when the config
- * falls back to a text match. `aliases` maps a value-imported name to the local
- * names it is bound to.
+ * falls back to a text match. `aliases` maps a name a value import renames to
+ * the local names it is bound to. `escapedNames` and `escapedStrings` hold the
+ * decoded identifier names and string values, outside the excluded positions,
+ * whose source text uses an escape, so the text match alone cannot see them.
  */
 export interface RegistrationFacts {
   readonly text: string;
   readonly spans: readonly Span[];
   readonly aliases: ReadonlyMap<string, readonly string[]>;
+  readonly escapedNames: ReadonlySet<string>;
+  readonly escapedStrings: readonly string[];
 }
 
 /**
@@ -184,14 +189,25 @@ interface WalkEntry {
  * @param program - The parsed program
  * @returns The excluded spans, the aliases, and whether `import()` occurs
  */
-function walkProgram(program: AstNode): {
+function walkProgram(
+  source: string,
+  program: AstNode,
+): {
   readonly spans: Span[];
   readonly aliases: Map<string, string[]>;
+  readonly escapedNames: Set<string>;
+  readonly escapedStrings: string[];
   readonly dynamicImport: boolean;
 } {
   const spans: Span[] = [];
   const aliases = new Map<string, string[]>();
+  const escapedNames = new Set<string>();
+  const escapedStrings: string[] = [];
   let dynamicImport = false;
+  const rawOf = (node: AstNode): string => {
+    const span = spanOf(node);
+    return span === undefined ? '' : source.slice(span.start, span.end);
+  };
   const exclude = (node: AstNode): void => {
     const span = spanOf(node);
     if (span !== undefined) spans.push(span);
@@ -220,15 +236,6 @@ function walkProgram(program: AstNode): {
     }
 
     if (
-      (value.type === 'ObjectProperty' || value.type === 'ObjectMethod') &&
-      parent?.type === 'ObjectExpression' &&
-      value.computed !== true &&
-      value.shorthand !== true &&
-      isNode(value.key)
-    )
-      exclude(value.key);
-
-    if (
       (parent !== undefined &&
         TYPE_ASSERTION_PARENTS.has(parent.type) &&
         key === 'typeAnnotation') ||
@@ -238,10 +245,27 @@ function walkProgram(program: AstNode): {
       continue;
     }
 
-    for (const [field, child] of Object.entries(value))
-      pending.push({ value: child, parent: value, key: field });
+    // An escape hides a name from the text match; the parser has decoded it.
+    if (
+      value.type === 'Identifier' &&
+      typeof value.name === 'string' &&
+      rawOf(value) !== value.name
+    )
+      escapedNames.add(value.name);
+    else if (value.type === 'StringLiteral' && typeof value.value === 'string') {
+      if (rawOf(value).includes('\\')) escapedStrings.push(value.value);
+    } else if (value.type === 'TemplateElement' && rawOf(value).includes('\\')) {
+      const cooked =
+        typeof value.value === 'object' && value.value !== null
+          ? (value.value as { readonly cooked?: unknown }).cooked
+          : undefined;
+      if (typeof cooked === 'string') escapedStrings.push(cooked);
+    }
+
+    for (const [name, child] of Object.entries(value))
+      pending.push({ value: child, parent: value, key: name });
   }
-  return { spans, aliases, dynamicImport };
+  return { spans, aliases, escapedNames, escapedStrings, dynamicImport };
 }
 
 /**
@@ -259,15 +283,39 @@ export function registrationFacts(
   source: string,
   parsed: ParsedFile | undefined,
 ): RegistrationFacts {
-  if (parsed === undefined) return { text: source, spans: [], aliases: new Map() };
-  const walk = walkProgram(parsed.program);
+  const none = { aliases: new Map(), escapedNames: new Set<string>(), escapedStrings: [] };
+  if (parsed === undefined) return { text: source, spans: [], ...none };
+  const walk = walkProgram(source, parsed.program);
+  const escaped = { escapedNames: walk.escapedNames, escapedStrings: walk.escapedStrings };
   if (walk.dynamicImport)
-    return { text: blankComments(source, parsed.comments), spans: [], aliases: new Map() };
+    return {
+      text: blankComments(source, parsed.comments),
+      spans: [],
+      aliases: new Map(),
+      ...escaped,
+    };
   const comments = parsed.comments.flatMap((comment) => {
     const span = spanOf(comment);
     return span === undefined ? [] : [span];
   });
-  return { text: source, spans: mergeSpans([...comments, ...walk.spans]), aliases: walk.aliases };
+  return {
+    text: source,
+    spans: mergeSpans([...comments, ...walk.spans]),
+    aliases: walk.aliases,
+    ...escaped,
+  };
+}
+
+/**
+ * Reports whether a name is used: in the text outside the excluded spans, or as
+ * an escaped identifier the parser decoded.
+ *
+ * @param facts - The facts from {@linkcode registrationFacts}
+ * @param name - The artifact's symbol or an alias of it
+ * @returns True when the name is used
+ */
+function usedIn(facts: RegistrationFacts, name: string): boolean {
+  return mentionsOutside(facts.text, name, facts.spans) || facts.escapedNames.has(name);
 }
 
 /**
@@ -276,33 +324,16 @@ export function registrationFacts(
  * @param facts - The facts from {@linkcode registrationFacts}
  * @param symbol - The artifact's exported symbol
  * @returns True when the config may register the artifact by hand
- */
-export function registersIn(facts: RegistrationFacts, symbol: string): boolean {
-  if (mentionsOutside(facts.text, symbol, facts.spans)) return true;
-  // A value import can bind the artifact under another local name. Its local
-  // use is the registration; the import declaration itself never counts.
-  return (facts.aliases.get(symbol) ?? []).some((local) =>
-    mentionsOutside(facts.text, local, facts.spans),
-  );
-}
-
-/**
- * Reports whether a parsed config registers an artifact by hand.
- *
- * @param source - The config's exact source text
- * @param parsed - The parsed program and comments, or `undefined` when it does not parse
- * @param symbol - The artifact's exported symbol
- * @returns True when the config may register the artifact by hand
  * @example
  * ```typescript
- * const parsed = parseFile(await loadConfigParser(), source);
- * if (registersByHand(source, parsed, 'AuditPlugin')) skipFromBarrel('audit');
+ * const facts = registrationFacts(source, parseFile(await loadConfigParser(), source));
+ * const registered = registersIn(facts, 'AuditPlugin');
  * ```
  */
-export function registersByHand(
-  source: string,
-  parsed: ParsedFile | undefined,
-  symbol: string,
-): boolean {
-  return registersIn(registrationFacts(source, parsed), symbol);
+export function registersIn(facts: RegistrationFacts, symbol: string): boolean {
+  if (usedIn(facts, symbol)) return true;
+  if (facts.escapedStrings.some((value) => mentionsOutside(value, symbol, []))) return true;
+  // A value import can bind the artifact under another local name. Its local
+  // use is the registration; the import declaration itself never counts.
+  return (facts.aliases.get(symbol) ?? []).some((local) => usedIn(facts, local));
 }

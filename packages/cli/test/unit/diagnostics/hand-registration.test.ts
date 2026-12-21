@@ -1,8 +1,8 @@
 /**
- * The setu.E005 mention-shape rule: exclude only proven-harmless positions.
+ * The setu.E005 mention-shape rule: exclude only positions that never run.
  *
- * Every row is parsed by the real Babel loader; the decision is the public
- * internal rule `registersByHand`, the one function `wiringFacts` calls.
+ * Every row is parsed by the real Babel loader and decided the way
+ * `wiringFacts` decides it: `registersIn` over `registrationFacts`.
  *
  * @module
  */
@@ -12,10 +12,15 @@ import { nodeList } from '../../../src/diagnostics/ast.ts';
 import { loadConfigParser, parseFile } from '../../../src/diagnostics/config-ast.ts';
 import {
   blankComments,
-  registersByHand,
   registersIn,
   registrationFacts,
 } from '../../../src/diagnostics/hand-registration.ts';
+import type { ParsedFile } from '../../../src/diagnostics/config-ast.ts';
+
+/** The decision `wiringFacts` makes for one symbol. */
+function registersByHand(source: string, parsed: ParsedFile | undefined, symbol: string): boolean {
+  return registersIn(registrationFacts(source, parsed), symbol);
+}
 
 const S = 'SerializableCheckPlugin';
 const PLUGIN = './src/plugins/serializable-check.plugin.ts';
@@ -184,8 +189,41 @@ const SHAPES: readonly ShapeRow[] = [
     registered: true,
   },
   {
-    name: '25 — object key and method key named S',
+    name: '25 — object key and method key named S (Object.keys can read them back)',
     source: `const value = { ${S}: false };\nconst methods = { ${S}() {} };\n`,
+    registered: true,
+  },
+  {
+    name: '25a — object key read back through Object.keys',
+    source:
+      `import * as plugins from '${PLUGIN}';\n` +
+      `const enabled = { ${S}: true };\n` +
+      `for (const name of Object.keys(enabled)) app.register(plugins[name]());\n`,
+    registered: true,
+  },
+  {
+    name: '25b — escaped identifier after an import',
+    source: `${IMPORT_S}\napp.register(\\u0053erializableCheckPlugin());\n`,
+    registered: true,
+  },
+  {
+    name: '25c — escaped alias use',
+    source: `${IMPORT_ALIAS}\napp.register(\\u0050());\n`,
+    registered: true,
+  },
+  {
+    name: '25d — escaped string key',
+    source: `import * as p from '${PLUGIN}';\napp.register(p['\\u0053erializableCheckPlugin']());\n`,
+    registered: true,
+  },
+  {
+    name: '25e — escaped template key',
+    source: `import * as p from '${PLUGIN}';\napp.register(p[\`\\u0053erializableCheckPlugin\`]());\n`,
+    registered: true,
+  },
+  {
+    name: '25f — escaped name in a type position stays excluded',
+    source: `let value: \\u0053erializableCheckPlugin;\n`,
     registered: false,
   },
   {
@@ -256,7 +294,7 @@ describe('hand-registration mention shapes', () => {
   });
 
   it('decides every symbol from facts proven once', async () => {
-    const source = `${IMPORT_ALIAS}\napp.register(P());\nconst other = { Unused: 1 };\n`;
+    const source = `${IMPORT_ALIAS}\napp.register(P());\nlet other: Unused;\n`;
     const facts = registrationFacts(source, parseFile(await loadConfigParser(), source));
     expect(registersIn(facts, S)).toBe(true);
     expect(registersIn(facts, 'Unused')).toBe(false);
@@ -264,7 +302,7 @@ describe('hand-registration mention shapes', () => {
   });
 
   it('does not count an alias whose only use is excluded text', async () => {
-    const source = `${IMPORT_ALIAS}\n// P is the alias\nconst value = { P: false };\n`;
+    const source = `${IMPORT_ALIAS}\n// P is the alias\nlet value: P;\n`;
     const parsed = parseFile(await loadConfigParser(), source);
     if (parsed === undefined) throw new Error('expected the alias source to parse');
     expect(registersByHand(source, parsed, S)).toBe(false);

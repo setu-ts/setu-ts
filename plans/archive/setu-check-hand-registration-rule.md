@@ -109,6 +109,16 @@ review made the walk iterative (a 5,000-deep member chain overflowed the recursi
 the excluded spans and aliases once per parse (`registrationFacts`), searched by binary search over
 sorted, merged spans (`registersIn`).
 
+### 3.5 Amendment after the round-6 review (approved 2026-12-21)
+
+Object keys COUNT: a key read back through `Object.keys` or `for…in` selects the artifact as a
+string does. A name written with a unicode escape (`\u0041uditPlugin`) is decided by the value the
+parser decoded: the walk records every identifier and string, outside the excluded positions, whose
+source text differs from its decoded value, and `registersIn` checks those beside the text match.
+The excluded positions are now only those that never run: comments, import declarations and the
+listed type positions. `registersByHand` is removed; `wiringFacts` and the tests call `registersIn`
+over `registrationFacts`.
+
 ## 4. Exported surface — every symbol names its consumer
 
 All symbols are internal to `packages/cli` (nothing new in `src/index.ts`).
@@ -117,7 +127,6 @@ All symbols are internal to `packages/cli` (nothing new in `src/index.ts`).
 
 | Exported symbol          | Kind     | Consumer / real code path that READS it                |
 | ------------------------ | -------- | ------------------------------------------------------ |
-| `registersByHand`        | function | tests; wraps `registrationFacts` and `registersIn`     |
 | `registrationFacts`      | function | `wiringFacts` in `artifact-scanner.ts`, once per parse |
 | `registersIn`            | function | `WiringFacts.registers`                                |
 | `RegistrationFacts`      | type     | the parse memo in `artifact-scanner.ts`                |
@@ -135,7 +144,7 @@ All symbols are internal to `packages/cli` (nothing new in `src/index.ts`).
 
 | File                                                | Purpose                                                       |
 | --------------------------------------------------- | ------------------------------------------------------------- |
-| `packages/cli/src/diagnostics/hand-registration.ts` | New: `registersByHand` (3.1)                                  |
+| `packages/cli/src/diagnostics/hand-registration.ts` | New: `registrationFacts`, `registersIn` (3.1, 3.4, 3.5)       |
 | `packages/cli/src/utils/artifact-scanner.ts`        | `WiringFacts`, `wiringFacts`, memo, `readArtifactNames` (3.2) |
 | `packages/cli/src/diagnostics/config-ast.ts`        | `importLocals` (3.3)                                          |
 | `packages/cli/src/diagnostics/wiring.ts`            | Aliases in `classifyWiring` (3.3)                             |
@@ -174,7 +183,7 @@ otherwise.
 | 22  | `import { S as P }` with P never used                                              | no         |
 | 23  | `import { type S as P }` then `let x: P`                                           | no         |
 | 24  | string `'S'` and template text `` `S` `` (amended: counts, see 3.4)                | yes        |
-| 25  | object key `{ S: false }` and method key `{ S() {} }`                              | no         |
+| 25  | object key `{ S: false }` and method key `{ S() {} }` (amended: count, see 3.5)    | yes        |
 | 26  | `let t: S`, `x as S`, `x satisfies S`, `type T = typeof S`, `interface I { a: S }` | no         |
 | 27  | `import S from '…'` (default) never used                                           | no         |
 

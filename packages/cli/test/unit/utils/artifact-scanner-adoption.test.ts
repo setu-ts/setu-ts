@@ -347,8 +347,8 @@ describe('hand-registration shapes through scanArtifacts (setu.E005)', () => {
     );
   });
 
-  it('keeps plan row 25: object keys and method keys', async () => {
-    await expectKeptInBarrel(
+  it('reports plan row 25: object keys and method keys (Object.keys reads them)', async () => {
+    await expectManual(
       `const value = { ${symbol}: false };\n` + `const methods = { ${symbol}() {} };\n`,
     );
   });
