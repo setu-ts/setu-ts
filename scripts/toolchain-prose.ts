@@ -21,7 +21,8 @@ export interface ToolchainProseFinding {
 export interface ToolchainProseRules {
   readonly allowlist: readonly {
     readonly path: string;
-    readonly category: 'deno-target' | 'legacy-pin' | 'fixture' | 'matcher';
+    /** `jsr-mirror`: the scripts, tests and workflow that publish each release to JSR. */
+    readonly category: 'deno-target' | 'legacy-pin' | 'fixture' | 'matcher' | 'jsr-mirror';
     readonly reason: string;
     /** URL allowances are separate: a legacy pin example does not authorize a stale link. */
     readonly allowJsrUrl?: true;
@@ -107,6 +108,33 @@ export const TOOLCHAIN_PROSE_RULES: ToolchainProseRules = {
       reason: 'Asserts commands rendered for supported Deno application workspaces.',
     },
     {
+      path: 'scripts/jsr-manifests.ts',
+      category: 'jsr-mirror',
+      reason: 'Generates the jsr: import map of each staged package.',
+    },
+    {
+      path: 'scripts/jsr-publish.ts',
+      category: 'jsr-mirror',
+      reason: 'Reads the JSR meta.json of each package to resume a publish.',
+      allowJsrUrl: true,
+    },
+    {
+      path: 'test/unit/jsr-manifests.test.ts',
+      category: 'jsr-mirror',
+      reason: 'Asserts the generated jsr: import map.',
+    },
+    {
+      path: 'test/unit/jsr-publish.test.ts',
+      category: 'jsr-mirror',
+      reason: 'Asserts jsr: dependency order and the meta.json lookups.',
+      allowJsrUrl: true,
+    },
+    {
+      path: '.github/workflows/release.yml',
+      category: 'jsr-mirror',
+      reason: 'The jsr job that mirrors each release to JSR.',
+    },
+    {
       path: 'test/toolchain-prose.test.ts',
       category: 'fixture',
       reason: 'Planted toolchain and JSR reference violations.',
@@ -145,7 +173,7 @@ export const TOOLCHAIN_PROSE_RULES: ToolchainProseRules = {
     {
       path: 'docs/getting-started.md',
       category: 'legacy-pin',
-      reason: 'Recognizes or explains migration of pre-0.9 JSR pins.',
+      reason: 'Explains pre-0.9 JSR pins and installing the JSR mirror.',
     },
     {
       path: 'docs/react-router-dev.md',
@@ -155,7 +183,8 @@ export const TOOLCHAIN_PROSE_RULES: ToolchainProseRules = {
     {
       path: 'docs/releasing.md',
       category: 'legacy-pin',
-      reason: 'Recognizes or explains migration of pre-0.9 JSR pins.',
+      reason: 'Explains pre-0.9 JSR pins and how the JSR mirror publishes and resumes.',
+      allowJsrUrl: true,
     },
     {
       path: 'docs/runtime-deployment.md',
@@ -500,7 +529,9 @@ const DENO_INSTALL = /\bdeno\s+(?:add|install)\b[^\n`<>;|&]*/g;
 const CONTINUED = /\\\s*$/;
 
 function history(path: string): boolean {
-  return /^(?:CHANGELOG\.md$|ROADMAP\.md$|plans\/(?:reviews\/|milestone-[^/]+\.md$))/.test(path);
+  return /^(?:CHANGELOG\.md$|ROADMAP\.md$|plans\/(?:reviews\/|archive\/|milestone-[^/]+\.md$))/.test(
+    path,
+  );
 }
 
 function instructions(path: string): boolean {
@@ -533,7 +564,7 @@ export function scanToolchainProse(
       }
       if (P6.test(line)) {
         if (allowance?.allowJsrUrl) used.add(path);
-        else report('P6', 'Setu-TS JSR URL stops at 0.8.0; link to npm');
+        else report('P6', 'Setu-TS JSR URL outside the release guide; link to npm');
       }
       for (const match of line.matchAll(/\bdeno\s+task\s+([\w:-]+)/gi)) {
         if (

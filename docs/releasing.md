@@ -1,8 +1,9 @@
-# Releasing to npm
+# Releasing to npm and JSR
 
 The npm publisher ships all 55 workspace members as `@setu-ts/*`. M111c builds the machinery; it
 publishes nothing. `v0.9.0` was the first npm release. Existing versions through `0.8.0` remain on
-JSR. npm versions cannot be reused.
+JSR, and every new release is also mirrored to JSR by a job of its own (see
+[The JSR mirror](#the-jsr-mirror)). npm versions cannot be reused.
 
 ## One-time setup — the first npm publish
 
@@ -395,7 +396,7 @@ git tag v0.9.0 <reviewed-main-merge-sha>
 git push origin v0.9.0
 ```
 
-`release.yml` has four jobs. `gates` has `contents: read` and runs as ten parallel shards, split
+`release.yml` has five jobs. `gates` has `contents: read` and runs as ten parallel shards, split
 like ci.yml's `node` job: static checks, four CLI shards, messaging, the other packages, the Deno
 lane, tooling, and the release checks that verify the tag and upload `resolved-set.json`.
 `cli-coverage` merges the four CLI shards' reports and enforces the per-file bar. Sharded, the gates
@@ -404,7 +405,9 @@ failed shard can be re-run alone. `publish` needs every shard and `cli-coverage`
 `npm`, and alone holds `id-token: write` (plus `contents: read`). It checks out without credentials,
 installs with `--ignore-scripts`, builds, packs and publishes with scripts disabled, and runs no
 tests. It uses OIDC alone; there is no npm token. `release` needs publish, holds `contents: write`,
-downloads the resolved-set artifact and creates the GitHub Release. Both `publish` and `release` run
+downloads the resolved-set artifact and creates the GitHub Release. `jsr` needs every shard and
+`cli-coverage` but not `publish`, names environment `jsr`, holds `id-token: write`, and publishes
+the same tree to JSR (see [The JSR mirror](#the-jsr-mirror)). `publish`, `jsr` and `release` run
 only for a pushed `v*` tag. A manual `workflow_dispatch` is always a rehearsal: it runs the gates
 and then the publisher's dry run INSIDE the gates job, which cannot request an OIDC token, and
 neither later job runs. Every action in the workflow is pinned to a full commit SHA, with its
@@ -564,21 +567,76 @@ links and README on npm. The weekly compat suite installs/imports all 55 and ser
 Node/Bun. Before the first publish, its explicit scope probe reports HTTP 404 and skips; HTTP 200
 arms the suite, and any other status fails.
 
-## JSR sunset
+## The JSR mirror
 
-JSR retains 0.8.0 and earlier; nothing new is published there. Published version READMEs are
-immutable. The package description is mutable and leads with the npm migration pointer. The 49-name
-inventory in `scripts/jsr-sunset.ts` excludes the three npm-only additions. Descriptions for npm
-continue to use the original metadata.
+<!-- version:history -->
 
-After this milestone merges, a maintainer performs the one-time metadata update:
+Every release from `0.14.0` is published to JSR as well as npm, under the same `@setu-ts` scope,
+from the same tagged tree. npm stays the primary registry; JSR is the hedge for an npm outage or a
+refused upload (the npm 403 that stopped `0.14.0` after 12 packages). The `jsr` job needs the gates
+but not `publish`, so either registry can fail without holding the other back.
+
+The job runs two scripts. `scripts/jsr-manifests.ts <version>` copies each published package's
+`src/` and its other package.json `files` into `.tmp/jsr/`, which git ignores, and writes a
+`deno.json` there from package.json: `exports` mapped from `dist/*.js` to `src/*.ts`, every
+`@setu-ts/*` dependency as a `jsr:` range on the release version, and every other dependency and
+peer dependency as an `npm:` range. The root `.tmp/jsr/deno.json` lists them as a workspace with the
+compiler options of `tsconfig.base.json`, so Deno's publish-time type check agrees with the
+repository's. Nothing is committed: package.json stays the one source of names, exports and ranges.
+
+`scripts/jsr-publish.ts <version>` publishes one package at a time in dependency order, because JSR
+refuses a package whose `jsr:` dependency version does not exist yet. Before each publish it reads
+`https://jsr.io/@setu-ts/<name>/meta.json` and skips a version already there, so a re-run resumes. A
+package whose source augments a `@setu-ts/*` module (`declare module '@setu-ts/common'`) cannot pass
+JSR's slow-type check and is published with `--allow-slow-types`; today that is `cloudflare-plugin`,
+`database-plugin`, `messaging-plugin` and `static-plugin`. JSR then ships no `.d.ts` for those four
+to Node users of `npm.jsr.io`, and type-checks them more slowly for Deno users. Every other package
+keeps the check.
+
+The `jsr-dry-run` job in `ci.yml` stages the tree at the current version and runs the same
+per-package command with `--dry-run` on every pull request, so a new module augmentation, a
+Deno-only type error or an export JSR cannot map fails on the PR that introduces it. Reproduce it
+locally with Deno 2.9.6:
 
 ```fish
-node scripts/set-jsr-metadata.ts --dry-run
-env JSR_TOKEN=jsrp_… pnpm run release:set-metadata
+node scripts/jsr-manifests.ts (jq -r .version packages/kernel/package.json)
+node scripts/jsr-publish.ts (jq -r .version packages/kernel/package.json) --dry-run
 ```
 
-The dry run lists all 49 descriptions and makes no network requests. The real run needs a maintainer
-personal access token and resumes safely after a partial failure: matching descriptions and runtime
-flags are skipped independently. Do not archive the packages: that would hide the pointer from
-search and block a possible security patch.
+### One-time setup
+
+JSR publishes from GitHub Actions without a token: the job's OIDC identity authenticates, and JSR
+accepts it only for a package that exists and is linked to `setu-ts/setu-ts`. Create the GitHub
+`jsr` environment as for `npm` (the maintainer as required reviewer, deployment tags `v*` only). For
+a new package, create its JSR name and link it before the next tag; both scripts skip what already
+exists, so they can run for the whole set:
+
+```fish
+env JSR_TOKEN=jsrp_… pnpm run release:create-packages
+env JSR_TOKEN=jsrp_… pnpm run release:link-repos
+pnpm run release:verify-repos
+```
+
+The token is a JSR personal access token from https://jsr.io/account/tokens; revoke it afterwards.
+JSR allows 20 new packages per scope a week. `release:verify-repos` must report nothing missing.
+
+### If the JSR job fails
+
+<!-- version:history -->
+
+Re-run the `jsr` job of the same tag run; the publisher skips the packages already published. A tag
+whose own `release.yml` has no working `jsr` job (a tag cut before the mirror, such as `v0.14.0`) is
+published with the **JSR backfill** workflow: dispatch it by hand with the tag as input. It refuses
+a tag that is not in `main`'s history, runs no gates (the tag's own release gates already ran), and
+passes `--no-check`, because an older tree may lack the Deno-only type fixes its `tsc` gates did not
+need. A JSR version can be deleted only within 24 hours and with fewer than 10 downloads; otherwise
+yank it, never reuse it.
+
+### Verifying the JSR release
+
+In an empty directory under `.tmp/`, import `jsr:@setu-ts/kernel` and `jsr:@setu-ts/runtime` at the
+release version from Deno and run `proof.mjs` from
+[Verifying the real npm release](#verifying-the-real-npm-release) with the `jsr:` specifiers. On
+Node, add `@jsr:registry=https://npm.jsr.io` to `.npmrc`, install `@jsr/setu-ts__kernel` and
+`@jsr/setu-ts__runtime`, and run the same proof with those names. Smoke-register rows close only on
+an npm install; the JSR proof shows the mirror works.

@@ -92,8 +92,28 @@ deno add npm:@setu-ts/kernel npm:@setu-ts/runtime npm:@setu-ts/common
 
 `deno add` creates the `deno.json` for you, mapping each `@setu-ts/…` import to its npm package.
 
-Earlier releases were published on JSR (`jsr:@setu-ts/…`). They stay there, but nothing new is
-published to JSR; see the [upgrading guide](upgrading.md) to move an existing project.
+### Also on JSR
+
+<!-- version:history -->
+
+npm is the primary registry. From 0.14.0 every release is mirrored to JSR as well, published from
+the same tagged source, so it stays installable if npm is unavailable. On Deno, import
+`jsr:@setu-ts/<package>` in place of `npm:@setu-ts/<package>`:
+
+```bash
+deno add jsr:@setu-ts/kernel jsr:@setu-ts/runtime jsr:@setu-ts/common
+```
+
+On Node or Bun, add `@jsr:registry=https://npm.jsr.io` to `.npmrc` and install the
+`@jsr/setu-ts__<package>` names, which JSR builds from the same source. Four packages
+(`cloudflare-plugin`, `database-plugin`, `messaging-plugin`, `static-plugin`) are published to JSR
+without type declarations for that route, because they extend `@setu-ts/common`'s types through
+module augmentation; install those from npm for typed Node use.
+
+<!-- version:history -->
+
+Releases 0.9.0 to 0.13.x are on npm only, and releases through 0.8.0 on JSR only — see the
+[upgrading guide](upgrading.md) to move a project from them.
 
 ## Your First Application
 

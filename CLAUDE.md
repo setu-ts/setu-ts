@@ -1052,6 +1052,9 @@ here.
   `wrap` runs through the same chain; on a `fix/` branch) — complete (PR #631).
 - **Release `v0.14.0`** — cut 2026-12-20 (PR #636); 55 packages. From this release each cut deletes
   `plans/archive/`, `plans/evidence/` and `plans/reviews/` for good.
+- **JSR mirror** (`.github/workflows/` + `scripts/` + `runtime` + docs — every release also
+  published to JSR by a `jsr` job beside npm's, staged from package.json, a PR dry-run gate and a
+  manual tag backfill; off-roadmap, `chore/` approved 2026-12-22) — complete (PR pending).
 - **Next milestone** — not yet chosen.
 
 ## Verification (run before declaring any work done)

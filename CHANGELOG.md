@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **every package** (PR pending) — Each release is also published to JSR (`jsr:@setu-ts/*`) by a job
+  independent of the npm publish, with a pull-request dry-run gate and a manual backfill for an
+  existing tag ([The JSR mirror](docs/releasing.md#the-jsr-mirror)).
+
+### Fixed
+
+- **runtime** (PR pending) — The Node adapter's and worker port's types also check under Deno's Node
+  types, which JSR's publish-time type check uses.
+
 ## [0.14.0] — 2026-12-20
 
 ### Breaking changes

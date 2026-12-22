@@ -113,8 +113,8 @@ Or use a starter bundle:
 npm install @setu-ts/rest-starter
 ```
 
-Earlier releases were published on JSR (`jsr:@setu-ts/…`) and stay there; nothing new is published
-to JSR.
+Earlier releases were published on JSR (`jsr:@setu-ts/…`) and stay there. New releases are mirrored
+to JSR as well; npm stays the primary registry.
 
 ---
 

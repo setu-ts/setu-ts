@@ -234,6 +234,7 @@ describe('toolchain prose refusals', () => {
     'ROADMAP.md',
     'plans/reviews/old.md',
     'plans/milestone-111f-docs-jsr-sunset.md',
+    'plans/archive/jsr-mirror.md',
   ])('exempts history %s from every rule', (path) => {
     expect(
       scan(

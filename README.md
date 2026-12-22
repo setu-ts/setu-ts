@@ -25,7 +25,7 @@ Enterprise architecture without the weight. Runtime freedom without the chaos.
 ---
 
 > [!IMPORTANT] **Status: `v0.14.0` publishes 55 packages to npm under `@setu-ts`.** Versions
-> published before the move to npm remain on JSR, and nothing new is published there.
+> published before the move to npm remain on JSR, and each new release is mirrored there as well.
 >
 > <!-- version:history -->
 >
@@ -235,8 +235,9 @@ deno add npm:@setu-ts/kernel@^0.14.0 npm:@setu-ts/runtime@^0.14.0
 **The `@^0.14.0` is recommended, not required.** npm points `latest` at the current release, so a
 bare `npm install @setu-ts/kernel` resolves without a version. Pin anyway if you would rather meet
 the next breaking release as a deliberate upgrade than as a surprise — see
-[Versioning](#versioning). Earlier releases are on JSR only; see the
-[upgrading guide](docs/upgrading.md) to move an existing project to npm.
+[Versioning](#versioning). Releases before the move to npm are on JSR only; see the
+[upgrading guide](docs/upgrading.md) to move an existing project to npm. New releases are mirrored
+to JSR as well — see [Installation](docs/getting-started.md#also-on-jsr).
 
 <!-- version:history -->
 
@@ -377,13 +378,13 @@ graph TB
 <!-- version:history -->
 
 A pnpm workspace. Every package is published independently to npm; releases before `v0.9.0` were
-published to JSR.
+published to JSR, and from `v0.14.0` each release is mirrored there as well.
 
 <!-- version:history -->
 
 ```
 setu-ts/
-├── packages/              # 55 workspace members, published on npm (JSR before v0.9.0)
+├── packages/              # 55 workspace members, on npm (and mirrored to JSR from v0.14.0)
 │   ├── common/            # Shared contracts, capability tokens (no dependencies)
 │   ├── kernel/            # Plugin kernel, middleware pipeline, router
 │   ├── runtime/           # Runtime services and HTTP adapters (Node, Deno, Bun, Workers)

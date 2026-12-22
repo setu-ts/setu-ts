@@ -84,12 +84,13 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
     // showing the portable signal handler was added.
     // M113l: Node and Bun test recipes beside Deno (+2 TS, +4 shell).
     // M119i: the full-stack create recipe adds one shell fence.
-    total: 27,
+    // The JSR mirror: one `deno add jsr:` shell fence in "Also on JSR".
+    total: 28,
     ts: 12,
     compile: 12,
     external: 0,
     pseudocode: 0,
-    skipped: 15,
+    skipped: 16,
   },
   'docs/programmatic-api.md': {
     total: 41,
@@ -438,12 +439,13 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // teams and teams-class-based add two skipped shell fences.
   // The accounts and background-jobs example sections, and the ten decorator-twin
   // sections, add ten skipped shell fences in docs/examples.md.
-  total: 478,
+  // The JSR mirror: +1 skipped shell fence in docs/getting-started.md.
+  total: 479,
   ts: 351,
   compile: 318,
   external: 33,
   pseudocode: 0,
-  skipped: 127,
+  skipped: 128,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {
