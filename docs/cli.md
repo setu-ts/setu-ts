@@ -66,7 +66,7 @@ unregistered.
 | `--module <name>`       | `generate`, `add view`                 | Place the file in this feature module ([modules](./cli-generate.md#place-a-file-in-a-module---module))     |
 | `--page`                | `generate module`                      | Full-stack: write a page with a loader, action and form instead of `/api` routes                           |
 | `--api`                 | `generate module --page`               | Also write the `/api/<name>` controller                                                                    |
-| `--fields name:type…`   | `g module`, `g job`, `g event-handler` | Name the record's fields; since 0.14.0 ([fields](./cli-generate.md#generate-a-module))                    |
+| `--fields name:type…`   | `g module`, `g job`, `g event-handler` | Name the record's fields; since 0.14.0 ([fields](./cli-generate.md#generate-a-module))                     |
 | `--adopt-controllers`   | `generate module`                      | First module only: move the flat controllers and services into it                                          |
 | `--config <path>`       | plugin commands, `client`, `commands`  | Load the app from this file instead of `./setu.config.ts`                                                  |
 | `--help`, `-h`          | every command                          | Print usage                                                                                                |
