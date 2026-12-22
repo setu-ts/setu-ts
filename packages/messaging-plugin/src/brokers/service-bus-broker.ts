@@ -422,7 +422,10 @@ export interface ServiceBusOptions {
   consumerRetry?: false | ConsumerRetryOptions;
   /** Connection string for the Service Bus namespace. Required unless {@link client} is injected. */
   connectionString?: string;
-  /** Connection string for the administration client (reply-subscription creation). Defaults to {@link connectionString}. */
+  /**
+   * Connection string for the administration client (reply-subscription creation and the
+   * `consumerRetry` `maxDeliveryCount` read). Defaults to {@link connectionString}.
+   */
   adminConnectionString?: string;
   /** Injected transport (bypasses lazy SDK load). */
   client?: IServiceBusTransport;

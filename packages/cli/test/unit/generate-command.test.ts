@@ -864,6 +864,26 @@ describe('runGenerateCommand', () => {
     expect(await h.run(['module', 'invoice'])).toBe(0);
     expect(h.out.text()).toContain('Install Zod: deno add npm:zod@^4.6.6');
   });
+
+  it('names add testing when the generated tests import @setu-ts/testing and it is absent', async () => {
+    const h = bareHarness({ '/app/package.json': validationProject });
+    expect(await h.run(['module', 'invoice']), h.err.text()).toBe(0);
+    expect(h.out.text()).toContain(
+      `Install the test helpers the generated tests import: npx @setu-ts/cli@${VERSION} add testing`,
+    );
+  });
+
+  it('prints no add testing line when @setu-ts/testing is installed', async () => {
+    const h = bareHarness({
+      '/app/package.json': JSON.stringify({
+        scripts: { start: 'node main.ts' },
+        dependencies: { '@setu-ts/validation-plugin': '^0.9' },
+        devDependencies: { '@setu-ts/testing': '^0.9' },
+      }),
+    });
+    expect(await h.run(['module', 'invoice']), h.err.text()).toBe(0);
+    expect(h.out.text()).not.toContain('add testing');
+  });
 });
 
 // `app` is dispatched before the schematic registry, exactly as `custom` is,

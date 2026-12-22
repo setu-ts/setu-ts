@@ -796,8 +796,9 @@ An operation naming a scheme the document's `securitySchemes` do not declare fai
 **Who:** projects whose generated client imports document component names
 (`@setu-ts/openapi-plugin`).
 
-- An anonymous definition referenced exactly once is now inlined, and a component nothing references
-  is dropped: a generated client that imported such a type name loses it.
+- An anonymous object or array definition referenced exactly once is now inlined, and an anonymous
+  primitive or enum (a reused date string, for example) is inlined wherever it is used. A component
+  nothing references is dropped, so a generated client that imported such a type name loses it.
 - The way out is `.meta({ id })` on that child, or registering the schema with `addSchema`, which is
   always kept.
 

@@ -180,10 +180,10 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 
 ### Zero-configuration providers
 
-- For generated projects in either style, `setu add` registers the 21 safe zero-configuration
+- For generated projects in either style, `setu add` registers the 22 safe zero-configuration
   providers' defaults for validation, worker-pool, secrets, storage, audit, mail, resilience, view,
   idempotency, cqrs, events, messaging, queue, scheduler, websocket, cache, health, metrics,
-  openapi, sse and realtime-backplane above the emitted development-plugin anchor.
+  openapi, sse, realtime-backplane and logger above the emitted development-plugin anchor.
 - In a functional project, `events`, `cqrs`, `health` and `metrics` are registered with the barrel
   they consume, for example `EventsPlugin({ handlers: EVENT_HANDLERS })`, and an empty barrel is
   created when absent, so a handler a later `setu generate` writes is live. Class-based projects

@@ -1080,6 +1080,14 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
           : `Install the queue: ${cliInvocation(runtime)} add queue`,
       );
     }
+    if (
+      !installed.has('testing') &&
+      generated.some((file) => file.contents.includes('@setu-ts/testing'))
+    ) {
+      deps.log(
+        `Install the test helpers the generated tests import: ${cliInvocation(runtime)} add testing`,
+      );
+    }
     if (schematicName === 'module' && args.flags['page'] === true)
       deps.log(
         `Add { to: '/${names.kebab}', label: '${names.pascal}' } to APP_NAV in app/lib/nav-utils.ts to link the page.`,

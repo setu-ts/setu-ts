@@ -1,11 +1,19 @@
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { createRestApp } from '@setu-ts/rest-starter';
+import type { RestStarterOptions } from '@setu-ts/rest-starter';
 import { DEMO_JWT_SECRET } from './src/auth/demo-token.ts';
 import { registerModules } from './src/modules/index.ts';
 
-/** Builds the todo API on the REST starter, without starting it. */
-export function createApp(): IKernelApplication {
+/**
+ * Builds the todo API on the REST starter, without starting it.
+ *
+ * @param options - Starter overrides; `logger` replaces the starter's logger options
+ */
+export function createApp(
+  options: { readonly logger?: RestStarterOptions['logger'] } = {},
+): IKernelApplication {
   const app = createRestApp({
+    ...(options.logger === undefined ? {} : { logger: options.logger }),
     auth: {
       jwt: { secret: DEMO_JWT_SECRET },
       rbac: { roles: {} },

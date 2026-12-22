@@ -2931,6 +2931,16 @@ describe('resolveAddablePackage', () => {
       expect(h.read('/app/setu.config.ts')).toBe(config);
     });
   }
+  it('registers LoggerPlugin() and imports its package on add logger', async () => {
+    const h = harness({
+      '/app/deno.json': DENO_MANIFEST,
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+    expect(await h.run(['logger'])).toBe(0);
+    const config = h.read('/app/setu.config.ts');
+    expect(config).toContain('LoggerPlugin(),');
+    expect(config).toContain("import { LoggerPlugin } from '@setu-ts/logger-plugin';");
+  });
   for (const [name, line] of [
     ['localization', "LocalizationPlugin({ supportedLocales: ['en'], catalogues: { en: {} } })"],
   ]) {
