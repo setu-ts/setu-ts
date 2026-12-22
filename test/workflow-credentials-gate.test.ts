@@ -156,6 +156,61 @@ async function checkoutSteps(): Promise<readonly CheckoutStep[]> {
   );
 }
 
+/**
+ * Every job that requests an OIDC identity, as `<workflow>:<job>`.
+ *
+ * JSR authorizes a tokenless publish on the linked repository and the scope's
+ * actor rule alone — not on the workflow, ref or environment — so the
+ * repository's own guard is that no other job can mint a token at all.
+ */
+export function oidcJobs(text: string, workflow: string): string[] {
+  const found: string[] = [];
+  let inJobs = false;
+  let job: string | undefined;
+  for (const raw of text.split('\n')) {
+    const line = stripComment(raw);
+    if (/^jobs:\s*$/.test(line)) inJobs = true;
+    else if (/^\S/.test(line)) inJobs = false;
+    const name = inJobs ? /^ {2}([A-Za-z_][\w-]*):\s*$/.exec(line) : null;
+    if (name) job = name[1];
+    if (/^\s*id-token:\s*write\s*$/.test(line))
+      found.push(`${workflow}:${inJobs ? job : '<top level>'}`);
+  }
+  return found;
+}
+
+describe('workflow OIDC identities', () => {
+  it('lets only the two publishing jobs and the JSR backfill mint a token', async () => {
+    const found: string[] = [];
+    for await (const entry of await readdir(WORKFLOW_DIR, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      if (!WORKFLOW_EXTENSIONS.some((extension) => entry.name.endsWith(extension))) continue;
+      found.push(...oidcJobs(await readFile(`${WORKFLOW_DIR}/${entry.name}`, 'utf8'), entry.name));
+    }
+    expect(found.sort()).toEqual([
+      'jsr-backfill.yml:backfill',
+      'release.yml:jsr',
+      'release.yml:publish',
+    ]);
+  });
+
+  it('names the job, a top-level grant, and ignores a commented line', () => {
+    const text = [
+      'permissions:',
+      '  id-token: write',
+      'jobs:',
+      '  build:',
+      '    permissions:',
+      '      # id-token: write',
+      '      contents: read',
+      '  ship:',
+      '    permissions:',
+      '      id-token: write # publish',
+    ].join('\n');
+    expect(oidcJobs(text, 'w.yml')).toEqual(['w.yml:<top level>', 'w.yml:ship']);
+  });
+});
+
 describe('workflow checkout credentials', () => {
   it('finds every checkout step', async () => {
     const steps = await checkoutSteps();

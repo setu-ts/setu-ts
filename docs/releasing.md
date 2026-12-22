@@ -611,9 +611,15 @@ node scripts/jsr-publish.ts (jq -r .version packages/kernel/package.json) --dry-
 ### One-time setup
 
 JSR publishes from GitHub Actions without a token: the job's OIDC identity authenticates, and JSR
-accepts it only for a package that exists and is linked to `setu-ts/setu-ts`. Create the GitHub
-`jsr` environment as for `npm` (the maintainer as required reviewer), with two deployment rules:
-tags `v*` for the release job and the branch `main` for the backfill below. For a new package,
+accepts it only for a package that exists and is linked to `setu-ts/setu-ts`. Unlike npm, JSR does
+not check the workflow, the ref or the environment: any workflow run in this repository that
+requests `id-token: write` could publish. Two controls stand in for that binding. Keep the scope's
+setting that requires the workflow's actor to be a scope member turned on (JSR enables it by
+default), and give write access to this repository only to scope members. The repository's own guard
+is that only `publish`, `jsr` and the backfill request an OIDC identity, which
+`test/workflow-credentials-gate.test.ts` enforces. Create the GitHub `jsr` environment as for `npm`
+(the maintainer as required reviewer), with two deployment rules: tags `v*` for the release job and
+the branch `main` for the backfill below; it gates those jobs, not JSR itself. For a new package,
 create its JSR name and link it before the next tag; both scripts skip what already exists, so they
 can run for the whole set:
 
