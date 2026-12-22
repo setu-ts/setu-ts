@@ -1248,7 +1248,7 @@ export async function registerIngresses(
     for (const entry of entries) {
       if (entry.kind === 'queue') refuseProcessorOptionConflicts(target, entry, jobEventBindings);
     }
-    let firstBatchHandler: string | undefined;
+    let firstBatch: { handler: string; topic: string } | undefined;
     for (const entry of entries) {
       if (
         entry.kind !== 'messaging' &&
@@ -1278,7 +1278,7 @@ export async function registerIngresses(
         );
       }
       if (entry.kind === 'messaging-batch') {
-        firstBatchHandler ??= entry.handler;
+        firstBatch ??= { handler: entry.handler, topic: entry.topic };
         try {
           parseBatchSubscribeOptions(entry.options);
         } catch (cause) {
@@ -1289,19 +1289,22 @@ export async function registerIngresses(
         }
       }
     }
-    if (firstBatchHandler !== undefined) {
+    if (firstBatch !== undefined) {
       // The capability table is complete at `onInit`, so a broker without the
       // optional method — or with no broker at all — refuses here, before
-      // anything subscribes, naming the class and method that need it.
+      // anything subscribes, naming the class, method and topic that need it.
       const broker = requireCapability<IMessageBroker>(
         ctx,
         CAPABILITIES.MESSAGING,
         'MessagingPlugin',
         target,
-        firstBatchHandler,
+        firstBatch.handler,
       );
       if (broker.subscribeBatch === undefined) {
-        throw new BatchConsumptionUnsupportedError('configured');
+        throw new BatchConsumptionUnsupportedError(
+          'configured',
+          `${memberLabel(target, firstBatch.handler)} (@SubscribeBatch '${firstBatch.topic}')`,
+        );
       }
     }
     // The per-kind provider checks: the capability table is complete at

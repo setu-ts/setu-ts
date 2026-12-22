@@ -384,6 +384,21 @@ trail, positive and negative on every rule above.
 
 ## Run it
 
+A project made with `npx @setu-ts/cli new` is a standalone npm project
+(`--example teams-class-based` for the twin):
+
+```bash
+npx @setu-ts/cli new my-teams --example teams
+cd my-teams
+npm install
+cp .env.example .env   # development secrets; a deployment injects its own
+npm run smoke          # the end-to-end pass over real HTTP
+npm test               # the rule tests, positive and negative
+npm start              # the server on :3000, seeding ada, bo and cy once
+```
+
+Inside this repository, run the same steps from the repository root:
+
 ```sh
 pnpm install
 cp apps/teams/.env.example apps/teams/.env  # development secrets; a deployment injects its own
@@ -395,10 +410,11 @@ pnpm --dir apps/teams run start             # the server on :3000, seeding ada, 
 There is no sign-up route: `start` seeds three demo users (`ada`, `bo`, `cy` with `ada@example.com`,
 `bo@example.com`, `cy@example.com`) the first time it runs on an empty database. Print a credential
 for one of them and call the API — `scripts/token.ts` prints ONLY the token on stdout (the app's
-logs go to stderr), so a command substitution captures one line:
+logs go to stderr); `npm run -s` silences npm's banner so a command substitution captures the token
+alone (inside this repository, `pnpm --silent --dir apps/teams run token ada`):
 
 ```sh
-TOKEN=$(pnpm --dir apps/teams run token ada)   # a one-hour JWT for ada
+TOKEN=$(npm run -s token ada)   # a one-hour JWT for ada
 curl -s -X POST localhost:3000/workspaces \
   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"id":"acme","name":"Acme"}'
@@ -414,7 +430,7 @@ and the token; the client URL-DECODES the link's `invitation` value before sendi
 percent-encodes the row id's `:`):
 
 ```sh
-BO_TOKEN=$(pnpm --dir apps/teams run token bo)
+BO_TOKEN=$(npm run -s token bo)
 curl -s -X POST localhost:3000/invitations/accept \
   -H "authorization: Bearer $BO_TOKEN" -H 'x-tenant-id: acme' -H 'content-type: application/json' \
   -d '{"invitationId":"acme:…","token":"sv1.…"}'

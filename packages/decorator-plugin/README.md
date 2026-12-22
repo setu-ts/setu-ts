@@ -100,6 +100,14 @@ app.register(IdempotencyPlugin());
 app.register(DecoratorPlugin({ controllers: [ToolController] }));
 ```
 
+`@Idempotent()` needs an authenticated principal (`ctx.request.user`), so put the application's
+authentication middleware before it (see
+[Placement](https://github.com/setu-ts/setu-ts/blob/main/packages/idempotency-plugin/README.md#placement));
+a route with no authentication answers `401` until it sets `@Idempotent({ principal: 'optional' })`,
+and then read step 4 of
+[The HTTP check order](https://github.com/setu-ts/setu-ts/blob/main/packages/idempotency-plugin/README.md#the-http-check-order)
+first — anonymous callers share one scope.
+
 `@UseGuards`, `@UseInterceptors`, `@UseFilters` and `@UseMiddleware` also accept a capability token
 — the branded string `createCapabilityToken` (or `serviceToken`) returns. A token is resolved ONCE
 PER APPLICATION at `onInit`, after every plugin has registered: the route's middleware slot calls

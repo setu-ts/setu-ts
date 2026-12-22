@@ -62,8 +62,7 @@ it('serializes one finding of every kind to the documented shape, field by field
       expect(serialized.repair).toBe(findingRepairPath(id, false));
       // The message and fix hints are exactly the text path's rendered lines:
       // the first line without its `severity id: ` prefix, then the rest.
-      const base = id.startsWith('setu.E') ? 'error' : 'warning';
-      expect(text[0]).toBe(`${base} ${id}: ${serialized.message}`);
+      expect(text[0]).toBe(`${serialized.severity} ${id}: ${serialized.message}`);
       expect(serialized.lines).toEqual(text.slice(1));
     }
   }

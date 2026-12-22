@@ -423,7 +423,7 @@ export function renderGenerateFindings(
 }
 
 /**
- * One check finding prepared for output: its identity, its id's own severity
+ * One check finding prepared for output: its identity, its effective severity
  * and its rendered lines split into the message and the fix hints. The text
  * and `--json` paths share this preparation, so they sort, count and word
  * every finding identically.
@@ -435,7 +435,7 @@ export interface ICheckFindingView {
   readonly finding: Finding;
   /** The stable identity, for example `setu.E001`. */
   readonly id: string;
-  /** The id's own severity; `--strict` promotes warnings only in the counts. */
+  /** The effective severity; `--strict` promotes warnings to errors. */
   readonly severity: 'error' | 'warning';
   /**
    * The first rendered line, with the ` (<barrel>)` suffix an unwired finding
@@ -472,8 +472,8 @@ export function prepareCheckFindings(
     (a, b) => findingPath(a).localeCompare(findingPath(b)) || a.kind.localeCompare(b.kind),
   )) {
     const id = findingId(finding);
-    const severity = id.startsWith('setu.E') ? 'error' : 'warning';
-    if (severity === 'error' || strict) errors++;
+    const severity = id.startsWith('setu.E') || strict ? 'error' : 'warning';
+    if (severity === 'error') errors++;
     else warnings++;
     const rendered = lines(finding);
     views.push({

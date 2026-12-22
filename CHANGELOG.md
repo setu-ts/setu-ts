@@ -35,6 +35,12 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#638) — `setu.W001` names the literal rewrite when `Object` stopped classification.
 - **database-plugin** (#639) — The `NO_BACKSLASH_ESCAPES` refusal names mysql2 before 3.25.0
   (GHSA-f763-mv98-7rv9) as the driver that ends a literal; the refusal still holds on every version.
+- **kernel** (PR pending) — The raw-`#` route refusal names `%23` as the way to write a literal
+  hash.
+- **cli** (PR pending) — `setu check --strict` labels a warning it counts as an error `error`, as
+  `--json` does.
+- **decorator-plugin, common** (PR pending) — The `@SubscribeBatch` refusal for a broker without
+  `subscribeBatch` names the class, method and topic.
 
 ## [0.14.0] — 2026-12-20
 
@@ -173,9 +179,9 @@ All notable changes to this project are documented here. The format follows
   oversized document gets a parse error, never a 500, and the graphql peer range is now `^16.6.0`
   ([upgrade step](docs/upgrading.md#maxtokens-and-maxnestingdepth-bound-documents)).
 - **BREAKING — sse-plugin, common** (M143u, !15) — A string `data` is split into `data:` lines at
-  every line terminator, and an `id` or `event` holding a line break or NUL, a non-string `id` or
-  `event`, or a bad `retry` is refused: `send`, `publish` and `comment` throw a `TypeError` and
-  write nothing
+  every line terminator, and an `id` holding a line break or NUL, an `event` holding a line break, a
+  non-string `id` or `event`, or a bad `retry` is refused: `send`, `publish` and `comment` throw a
+  `TypeError` and write nothing
   ([upgrade step](docs/upgrading.md#sse-messages-with-line-breaks-in-id-or-event-are-refused)).
 - **BREAKING — graphql-plugin** (M143u, !15) — Depth now counts through fragment spreads, so a deep
   query written with fragments can no longer bypass `maxDepth`; a `maxDepth` that is not a
