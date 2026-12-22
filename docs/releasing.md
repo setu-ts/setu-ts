@@ -624,7 +624,8 @@ pnpm run release:verify-repos
 ```
 
 The token is a JSR personal access token from https://jsr.io/account/tokens; revoke it afterwards.
-JSR allows 20 new packages per scope a week. `release:verify-repos` must report nothing missing.
+JSR allows 20 new packages per scope a week. `release:verify-repos` must print no `MISSING`,
+`UNLINKED` or `WRONG LINK` line.
 
 ### If the JSR job fails
 
