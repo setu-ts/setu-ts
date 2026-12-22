@@ -176,8 +176,10 @@ async function denoManifestIn(fs: IFileSystem, dir: string): Promise<string | un
  * The manifest of the Deno workspace a listed member belongs to, if any.
  *
  * Being listed in `setu.workspace.json` does not make a project a member of a
- * Deno workspace: only a root manifest with a `workspace` key does, and only
- * then does Deno read `nodeModulesDir` from the root rather than the member.
+ * Deno workspace: only a root manifest whose `workspace` (an array, or an
+ * object's `members`) lists it does, and only then does Deno read
+ * `nodeModulesDir` from the root rather than the member. A Deno workspace
+ * above the Setu root is not seen: the search stops at the Setu root.
  *
  * @param fs - The CLI's filesystem
  * @param searchDirs - {@linkcode installSearchDirs} for the project, nearest first
@@ -189,18 +191,33 @@ async function denoWorkspaceRootManifest(
   searchDirs: readonly string[],
   dir: string,
 ): Promise<string | undefined> {
-  const root = searchDirs[searchDirs.length - 1];
-  if (root === undefined || root === dir) return undefined;
+  const root = searchDirs[searchDirs.length - 1]!;
+  if (root === dir) return undefined;
   const manifest = await denoManifestIn(fs, root);
   if (manifest === undefined) return undefined;
+  let parsed: unknown;
   try {
-    const parsed = parseJsonc(new TextDecoder().decode(await fs.readFile(manifest)));
-    return typeof parsed === 'object' && parsed !== null && 'workspace' in parsed
-      ? manifest
-      : undefined;
+    parsed = parseJsonc(new TextDecoder().decode(await fs.readFile(manifest)));
   } catch {
     return undefined;
   }
+  const workspace =
+    typeof parsed === 'object' && parsed !== null ? Reflect.get(parsed, 'workspace') : undefined;
+  const entries: unknown = Array.isArray(workspace)
+    ? workspace
+    : typeof workspace === 'object' && workspace !== null
+      ? Reflect.get(workspace, 'members')
+      : undefined;
+  if (!Array.isArray(entries)) return undefined;
+  // `installSearchDirs` admits only `<root>/apps/<name>`, so the member is
+  // listed by that path or by the `apps/*` glob the CLI writes.
+  const member = dir.slice(root.length + 1).replaceAll('\\', '/');
+  const listed = entries.some((entry) => {
+    if (typeof entry !== 'string') return false;
+    const path = entry.replace(/^\.\//, '').replace(/\/+$/, '');
+    return path === member || path === `${member.slice(0, member.lastIndexOf('/'))}/*`;
+  });
+  return listed ? manifest : undefined;
 }
 
 /** Whether a path exists on the CLI's filesystem. */

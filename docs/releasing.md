@@ -411,8 +411,8 @@ downloads the resolved-set artifact and creates the GitHub Release. `jsr` needs 
 `cli-coverage` but not `publish`, names environment `jsr`, holds `id-token: write`, and publishes
 the same tree to JSR (see [The JSR mirror](#the-jsr-mirror)). `publish`, `jsr` and `release` run
 only for a pushed `v*` tag. A manual `workflow_dispatch` is always a rehearsal: it runs the gates
-and then the publisher's dry run INSIDE the gates job, which cannot request an OIDC token, and
-neither later job runs. Every action in the workflow is pinned to a full commit SHA, with its
+and then the publisher's dry run INSIDE the gates job, which cannot request an OIDC token, and none
+of the three later jobs runs. Every action in the workflow is pinned to a full commit SHA, with its
 version in a comment; update a pin by resolving the new tag to its commit, never by switching back
 to a tag.
 

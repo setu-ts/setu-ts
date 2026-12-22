@@ -310,9 +310,30 @@ describe('denoInstallRefusal', () => {
     );
     expect(deno).toContain('/ws/apps/api/deno.json pins the framework from JSR');
     expect(deno).toContain('"nodeModulesDir": "auto" in /ws/deno.jsonc');
-    // A Setu workspace that is not a Deno workspace (no root manifest, one with
-    // no `workspace` key, or one that does not parse) keeps the member's own.
-    for (const root of [{}, { '/ws/deno.json': '{}' }, { '/ws/deno.json': '{ nope' }]) {
+    // A Setu workspace whose root is not a Deno workspace listing the member (no
+    // root manifest, no `workspace` key, unparseable, or a list without it)
+    // keeps the member's own.
+    expect(
+      await denoInstallRefusal(
+        member({ '/ws/deno.json': '{ "workspace": { "members": ["apps/api/"] } }' }),
+        '/ws/apps/api',
+      ),
+    ).toContain('"nodeModulesDir": "auto" in /ws/deno.json');
+    expect(
+      await denoInstallRefusal(
+        member({ '/ws/deno.json': '{ "workspace": ["./apps/*"] }' }),
+        '/ws/apps/api',
+      ),
+    ).toContain('"nodeModulesDir": "auto" in /ws/deno.json');
+    for (const root of [
+      {},
+      { '/ws/deno.json': '{}' },
+      { '/ws/deno.json': '{ nope' },
+      { '/ws/deno.json': '{ "workspace": ["./apps/other", 7] }' },
+      { '/ws/deno.json': '{ "workspace": { "members": "apps/*" } }' },
+      { '/ws/deno.json': '{ "workspace": null }' },
+      { '/ws/deno.json': '"workspace"' },
+    ]) {
       expect(await denoInstallRefusal(member(root), '/ws/apps/api')).toContain(
         '"nodeModulesDir": "auto" in /ws/apps/api/deno.json',
       );
