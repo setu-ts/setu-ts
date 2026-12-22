@@ -175,7 +175,8 @@ export function oidcJobs(text: string, workflow: string): string[] {
     const value: unknown = Reflect.get(permissions, 'id-token');
     return value !== undefined && value !== 'none' && value !== 'read';
   };
-  const doc: unknown = parseYaml(text);
+  // `merge: true` expands `<<: *anchor`, so a merged grant is seen like any other.
+  const doc: unknown = parseYaml(text, { merge: true });
   const found: string[] = [];
   if (typeof doc !== 'object' || doc === null) return found;
   if (grants(Reflect.get(doc, 'permissions'))) found.push(`${workflow}:<top level>`);
@@ -218,6 +219,12 @@ describe('workflow OIDC identities', () => {
       expect(oidcJobs(job(permissions), 'w.yml'), permissions).toEqual(['w.yml:ship']);
     }
     expect(oidcJobs('permissions: write-all\njobs: {}\n', 'w.yml')).toEqual(['w.yml:<top level>']);
+    expect(
+      oidcJobs(
+        'x-perms: &perms\n  id-token: write\njobs:\n  ship:\n    permissions:\n      <<: *perms\n',
+        'w.yml',
+      ),
+    ).toEqual(['w.yml:ship']);
     expect(
       oidcJobs('jobs:\n    ship:\n        permissions:\n            id-token: write\n', 'w.yml'),
     ).toEqual(['w.yml:ship']);
