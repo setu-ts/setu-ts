@@ -77,11 +77,15 @@ minimumReleaseAge: 1440
 # GHSA-37g9-w4hg-h9qr, and 8.22 and 8.23 add options and fix bugs only. This reaches the repository's
 # own wrangler (apps and cloudflare-plugin's workerd e2e), not a user's project: the scaffold's audit
 # test (packages/cli workers-install-e2e) accepts the advisory there by id instead.
+# prisma 7.10.1 pins mysql2 3.24.4 exactly, inside GHSA-f763-mv98-7rv9 (<=3.24.6); no Prisma 7
+# release requests a patched mysql2. The repository runs the Prisma CLI only for `prisma generate`
+# of its MySQL test clients, and the packages declare mysql2 ^3.25.0 themselves.
 overrides:
   '@azure/msal-node': ^7.1.0
   'cross-spawn@^7': ^7.1.0
   'miniflare>ws': ^8.23.0
   '@prisma/config>effect': ^3.22.1
+  'prisma>mysql2': ^3.25.0
   '@qdrant/js-client-rest>undici': 7.30.1
 
 # Google SDK install scripts are denied: both are transitive deps of

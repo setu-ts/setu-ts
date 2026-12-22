@@ -3042,8 +3042,9 @@ syntax differs per connector and neither library publishes a discriminant the ad
 reliably. Since 0.14.0 Drizzle's `dialect: 'mysql'` also selects MySQL's `contains` form
 (`LIKE … ESCAPE '!'`, the value escaped by `!`) and, for an `offset` with no `limit`,
 `LIMIT 18446744073709551615`. Drizzle on mysql2 does not support `NO_BACKSLASH_ESCAPES`: mysql2
-escapes `'` in a bound string as `\'`, which that mode does not honour, so a bound value could end
-its literal. Since 0.14.0 it is refused: `connect()` throws `UnsupportedSqlModeError` (`name`
+before 3.25.0 escapes `'` in a bound string as `\'`, which that mode does not honour, so a bound
+value could end its literal. The application supplies mysql2, so the refusal holds on every version.
+Since 0.14.0 it is refused: `connect()` throws `UnsupportedSqlModeError` (`name`
 `'UnsupportedSqlModeError'`, `mode` `'NO_BACKSLASH_ESCAPES'`, no HTTP hint, so a masked `500`) when
 `@@SESSION.sql_mode` includes it on the primary or on any `withReplicas()` replica, or when a read
 fails or gets no answer within a fixed 2000 ms (the readiness probe's default bound;
