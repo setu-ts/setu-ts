@@ -114,8 +114,8 @@ them on that route, or replace the affected types with `any`.
 The `setu` CLI loads a project's packages from npm, so it refuses plugin commands in a Deno project
 that imports the framework from `jsr:` and has no `node_modules/@setu-ts/kernel`. Keep `npm:`
 imports in a project you run the CLI in: replace `jsr:` with `npm:` at the same version, set
-`"nodeModulesDir": "auto"` in `deno.json` (the workspace root's, for a workspace member) and run
-`deno install`.
+`"nodeModulesDir": "auto"` in the Deno manifest (the root's, for a member of a Deno workspace) and
+run `deno install`.
 
 <!-- version:history -->
 

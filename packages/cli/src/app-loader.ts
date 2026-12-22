@@ -13,6 +13,7 @@ import type { IApplication } from '@setu-ts/common';
 import { CONFIG_EXPORT, CONFIG_MODULE } from './constants.ts';
 import { joinPath, toFileUrl } from './utils/file-writer.ts';
 import { escapeName } from './utils/names.ts';
+import { parseJsonc } from './utils/manifest-reader.ts';
 import { memberPath } from './utils/member-path.ts';
 import {
   MEMBERS_DIR,
@@ -169,6 +170,37 @@ async function denoManifestIn(fs: IFileSystem, dir: string): Promise<string | un
     if (await exists(fs, joinPath(dir, name))) return joinPath(dir, name);
   }
   return undefined;
+}
+
+/**
+ * The manifest of the Deno workspace a listed member belongs to, if any.
+ *
+ * Being listed in `setu.workspace.json` does not make a project a member of a
+ * Deno workspace: only a root manifest with a `workspace` key does, and only
+ * then does Deno read `nodeModulesDir` from the root rather than the member.
+ *
+ * @param fs - The CLI's filesystem
+ * @param searchDirs - {@linkcode installSearchDirs} for the project, nearest first
+ * @param dir - The project root (absolute)
+ * @returns The root's manifest path, or `undefined` outside a Deno workspace
+ */
+async function denoWorkspaceRootManifest(
+  fs: IFileSystem,
+  searchDirs: readonly string[],
+  dir: string,
+): Promise<string | undefined> {
+  const root = searchDirs[searchDirs.length - 1];
+  if (root === undefined || root === dir) return undefined;
+  const manifest = await denoManifestIn(fs, root);
+  if (manifest === undefined) return undefined;
+  try {
+    const parsed = parseJsonc(new TextDecoder().decode(await fs.readFile(manifest)));
+    return typeof parsed === 'object' && parsed !== null && 'workspace' in parsed
+      ? manifest
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Whether a path exists on the CLI's filesystem. */
@@ -410,11 +442,9 @@ export async function denoInstallRefusal(
 
   const text = new TextDecoder().decode(await fs.readFile(manifest));
   if (text.includes('jsr:@setu-ts/')) {
-    // Deno reads `nodeModulesDir` only from the workspace root's manifest, so a
-    // listed member is told to set it there (the last directory searched).
-    const root = searchDirs[searchDirs.length - 1]!;
-    const rootManifest =
-      root === dir ? manifest : ((await denoManifestIn(fs, root)) ?? joinPath(root, 'deno.json'));
+    // Inside a Deno workspace, Deno reads `nodeModulesDir` only from the root's
+    // manifest, so a member of one is told to set it there.
+    const rootManifest = (await denoWorkspaceRootManifest(fs, searchDirs, dir)) ?? manifest;
     return (
       `${escapeName(manifest)} pins the framework from JSR, which this CLI cannot load. ` +
       `Import each package from npm at the same version (npm:@setu-ts/<pkg>@<version>), set ` +
@@ -424,7 +454,7 @@ export async function denoInstallRefusal(
   }
   return (
     `This Deno project's packages are not installed where Node can import them. ` +
-    `Run \`deno install\` in ${escapeName(dir)} (its manifest sets nodeModulesDir: "auto"), ` +
+    `Run \`deno install\` in ${escapeName(dir)}, ` +
     `then run this command again.`
   );
 }

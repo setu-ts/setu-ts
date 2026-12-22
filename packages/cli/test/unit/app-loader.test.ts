@@ -296,24 +296,27 @@ describe('denoInstallRefusal', () => {
     expect(await denoInstallRefusal(fs, '/tmp/app')).toContain('deno install');
   });
 
-  it('tells a JSR-pinned workspace member to set nodeModulesDir in the root manifest', async () => {
+  it('tells a member of a Deno workspace to set nodeModulesDir in the root manifest', async () => {
     const jsr = '{ "imports": { "@setu-ts/kernel": "jsr:@setu-ts/kernel@^0.8.0" } }';
-    const withRoot = createFakeFs({
-      '/ws/setu.workspace.json': workspace('api'),
-      '/ws/deno.jsonc': '{}',
-      '/ws/apps/api/deno.json': jsr,
-    });
-    const refusal = await denoInstallRefusal(withRoot, '/ws/apps/api');
-    expect(refusal).toContain('/ws/apps/api/deno.json pins the framework from JSR');
-    expect(refusal).toContain('"nodeModulesDir": "auto" in /ws/deno.jsonc');
-    // A root with no Deno manifest yet is told to create `deno.json`.
-    const noRoot = createFakeFs({
-      '/ws/setu.workspace.json': workspace('api'),
-      '/ws/apps/api/deno.json': jsr,
-    });
-    expect(await denoInstallRefusal(noRoot, '/ws/apps/api')).toContain(
-      '"nodeModulesDir": "auto" in /ws/deno.json',
+    const member = (root: Record<string, string>) =>
+      createFakeFs({
+        '/ws/setu.workspace.json': workspace('api'),
+        '/ws/apps/api/deno.json': jsr,
+        ...root,
+      });
+    const deno = await denoInstallRefusal(
+      member({ '/ws/deno.jsonc': '{ "workspace": ["./apps/api"], // members\n }' }),
+      '/ws/apps/api',
     );
+    expect(deno).toContain('/ws/apps/api/deno.json pins the framework from JSR');
+    expect(deno).toContain('"nodeModulesDir": "auto" in /ws/deno.jsonc');
+    // A Setu workspace that is not a Deno workspace (no root manifest, one with
+    // no `workspace` key, or one that does not parse) keeps the member's own.
+    for (const root of [{}, { '/ws/deno.json': '{}' }, { '/ws/deno.json': '{ nope' }]) {
+      expect(await denoInstallRefusal(member(root), '/ws/apps/api')).toContain(
+        '"nodeModulesDir": "auto" in /ws/apps/api/deno.json',
+      );
+    }
   });
 
   it('names deno.json, the manifest Deno reads, when deno.jsonc is also present', async () => {

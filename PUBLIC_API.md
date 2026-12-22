@@ -13471,8 +13471,8 @@ through `tsx`, from the project's own `node_modules`. A Deno project sets `nodeM
 so `deno install` creates that directory; until it has, plugin commands refuse by name and name the
 command that fixes it. A Deno project pinning the framework from JSR (`jsr:@setu-ts/…`) with no
 `node_modules/@setu-ts/kernel` is refused the same way: the message says to import each package from
-`npm:` at the same version, set `"nodeModulesDir": "auto"` (in the workspace root's manifest, for a
-listed member) and run `deno install`, and points a pre-npm project at the upgrade guide.
+`npm:` at the same version, set `"nodeModulesDir": "auto"` (in the root's manifest, for a member of
+a Deno workspace) and run `deno install`, and points a pre-npm project at the upgrade guide.
 
 ### `@setu-ts/cli/main` — the process boundary
 
