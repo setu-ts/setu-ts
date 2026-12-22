@@ -15,6 +15,10 @@ name: JSR backfill
 # history, so only a reviewed release merge can be published from here. The
 # scripts come from this workflow's own commit; the packages from the tag.
 #
+# The `--allow-slow-types` list (SLOW_TYPE_PACKAGES) comes from this commit,
+# not from the tag: a package that stopped declaring an ambient module after
+# the tag would be published without the flag, and JSR would refuse it.
+#
 # `--no-check` skips Deno's type check: a tag cut before the Deno-only type
 # fixes (runtime's task port and Node types) would fail it although its own
 # `tsc` gates passed. Slow-type, specifier and export checks still run.

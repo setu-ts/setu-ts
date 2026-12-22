@@ -1131,15 +1131,17 @@ passed over, each of which would have stopped the package being published. Each 
   published. Only `release:verify` looks for this.
 - **A README suppressed on jsr.io.** A description-first module JSDoc replaced the README on the JSR
   page. npm always renders `README.md`, so M111c retired that check (`release:verify` check 5) in
-  favour of "the README exists and is non-empty"; it still applies to versions on JSR.
+  favour of "the README exists and is non-empty"; it still applies to versions on JSR, the JSR
+  mirror included, where no gate checks it.
 
-Run both on a committed tree. M111c replaces the JSR publish dry run: `tsc -b` with
-`isolatedDeclarations` covers its slow-type rule; non-empty README validation replaces JSR's
-`@module`-first rendering rule. The publisher checks the exact tarball it hands to npm, including
-internal dependency ranges, repository metadata, public access, and shipped sources and licence. Its
-dry run also performs the packument lookup: the old dry run skipped it, which hid the missing
-network permission that stopped `v0.1.0-alpha.2`. A green dry run still cannot prove OIDC or live
-provenance; that proof belongs to the first npm cut after M111d.
+Run both on a committed tree. M111c replaces the JSR publish dry run for npm: `tsc -b` with
+`isolatedDeclarations` covers its slow-type rule (the JSR mirror's `jsr-dry-run` CI job runs the JSR
+dry run itself); non-empty README validation replaces JSR's `@module`-first rendering rule. The
+publisher checks the exact tarball it hands to npm, including internal dependency ranges, repository
+metadata, public access, and shipped sources and licence. Its dry run also performs the packument
+lookup: the old dry run skipped it, which hid the missing network permission that stopped
+`v0.1.0-alpha.2`. A green dry run still cannot prove OIDC or live provenance; that proof belongs to
+the first npm cut after M111d.
 
 **A milestone whose plan names a committed-tree security audit — or whose diff crosses a trust
 boundary — is ALSO security-audited before it merges**, following

@@ -361,10 +361,12 @@ released heading and an `[unreleased]` that compares from the newest release, so
 either to a hand edit. The changelog PR check exempts the release PR for the version being verified
 (`release/v<version>`): its source changes are the version bump, and the section it would have to
 name is the release itself. Without the exemption the check passes on the release PR, which is not
-merged yet, and fails on the tag (#452). JSR's slow-type dry run is replaced by `tsc -b` with
-`isolatedDeclarations`; the `@module`-first rule is retired because npm renders README.md. The
-`@since` gate reads JSR through 0.8.x and later claims from npm tarball `package/src/` sources.
-`check:versions` still catches stale specifiers outside manifests; fixtures remain data.
+merged yet, and fails on the tag (#452). For npm, `tsc -b` with `isolatedDeclarations` stands in for
+JSR's slow-type dry run; the JSR mirror runs that dry run itself in the `jsr-dry-run` job. The
+`@module`-first rule is retired because npm renders README.md; on JSR pages a description-first
+module JSDoc still hides the README, and no gate checks for it. The `@since` gate reads JSR through
+0.8.x and later claims from npm tarball `package/src/` sources. `check:versions` still catches stale
+specifiers outside manifests; fixtures remain data.
 
 `check:third-party` also runs in CI's static shard, so `ci:local` runs it too. It scans every
 tracked text file in a published package's directory, except its top-level `test/` folder and its
@@ -571,10 +573,11 @@ arms the suite, and any other status fails.
 
 <!-- version:history -->
 
-Every release from `0.14.0` is published to JSR as well as npm, under the same `@setu-ts` scope,
-from the same tagged tree. npm stays the primary registry; JSR is the hedge for an npm outage or a
-refused upload (the npm 403 that stopped `0.14.0` after 12 packages). The `jsr` job needs the gates
-but not `publish`, so either registry can fail without holding the other back.
+Every release tagged after the mirror merged is published to JSR as well as npm, under the same
+`@setu-ts` scope, from the same tagged tree; `0.14.0`, tagged before it, reaches JSR through the
+backfill below. npm stays the primary registry; JSR is the hedge for an npm outage or a refused
+upload (the npm 403 that stopped `0.14.0` after 12 packages). The `jsr` job needs the gates but not
+`publish`, so either registry can fail without holding the other back.
 
 The job runs two scripts. `scripts/jsr-manifests.ts <version>` copies each published package's
 `src/` and its other package.json `files` into `.tmp/jsr/`, which git ignores, and writes a
@@ -588,17 +591,17 @@ package.json stays the one source of names, exports and ranges.
 `scripts/jsr-publish.ts <version>` publishes one package at a time in dependency order, because JSR
 refuses a package whose `jsr:` dependency version does not exist yet. Before each publish it reads
 `https://jsr.io/@setu-ts/<name>/meta.json` and skips a version already there, so a re-run resumes. A
-package whose source augments a `@setu-ts/*` module (`declare module '@setu-ts/common'`) cannot pass
-JSR's slow-type check and is published with `--allow-slow-types`; today that is `cloudflare-plugin`,
-`database-plugin`, `messaging-plugin` and `static-plugin`, listed in `SLOW_TYPE_PACKAGES` in
-`scripts/jsr-publish.ts`, which a test keeps equal to the source. JSR then may generate no type
-declarations for those four on `npm.jsr.io`, or replace the affected types with `any`, and
-type-checks them more slowly for Deno users. Every other package keeps the check.
+package whose source declares an ambient module (as `declare module '@setu-ts/common'` does) or a
+global cannot pass JSR's slow-type check and is published with `--allow-slow-types`; today that is
+`cloudflare-plugin`, `database-plugin`, `messaging-plugin` and `static-plugin`, listed in
+`SLOW_TYPE_PACKAGES` in `scripts/jsr-publish.ts`, which a test keeps equal to the source. JSR then
+may generate no type declarations for those four on `npm.jsr.io`, or replace the affected types with
+`any`, and type-checks them more slowly for Deno users. Every other package keeps the check.
 
 The `jsr-dry-run` job in `ci.yml` stages the tree at the current version and runs the same
-per-package command with `--dry-run` on every pull request, so a new module augmentation, a
-Deno-only type error or an export JSR cannot map fails on the PR that introduces it. Reproduce it
-locally with Deno 2.9.6:
+per-package command with `--dry-run` on every pull request from this repository (a fork's PR skips
+it, as it skips the npm dry run), so a new module augmentation, a Deno-only type error or an export
+JSR cannot map fails on the PR that introduces it. Reproduce it locally with Deno 2.9.6:
 
 ```fish
 node scripts/jsr-manifests.ts (jq -r .version packages/kernel/package.json)
@@ -633,9 +636,10 @@ published with the **JSR backfill** workflow: dispatch it by hand from `main` wi
 GitHub offers a manual run only for a workflow on the default branch, so it can run once a release
 has carried it to `main`. It refuses a dispatch from any other branch, a tag that is not in `main`'s
 history, runs no gates (the tag's own release gates already ran), and passes `--no-check`, because
-an older tree may lack the Deno-only type fixes its `tsc` gates did not need. A JSR version can be
-deleted only within 24 hours, with fewer than 10 downloads, and while no published package depends
-on it; its number stays reserved afterwards. Otherwise yank it.
+an older tree may lack the Deno-only type fixes its `tsc` gates did not need. It reads the
+`--allow-slow-types` list from `main`, not from the tag. A JSR version can be deleted only within 24
+hours, with fewer than 10 downloads, and while no published package depends on it; its number stays
+reserved afterwards. Otherwise yank it.
 
 ### Verifying the JSR release
 

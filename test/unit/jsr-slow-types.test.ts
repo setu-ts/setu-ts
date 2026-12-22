@@ -9,17 +9,18 @@ import { PUBLISHED_PACKAGES } from '../../scripts/release-packages.ts';
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 
 /**
- * The `@setu-ts/*` modules a source file augments: top-level
- * `declare module '<name>'` statements with a string-literal name, read from
- * the syntax tree, so the same text inside a string or a template is not one.
+ * The ambient declarations JSR's slow-type check refuses in a source file:
+ * top-level `declare module '<name>'` statements with a string-literal name
+ * (`unsupported-ambient-module`) and `declare global` (`unsupported-global-module`),
+ * read from the syntax tree, so the same text inside a string or a template is
+ * not one.
  */
 function augmentedModules(fileName: string, text: string): string[] {
   const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, false);
-  return source.statements
-    .filter(ts.isModuleDeclaration)
-    .filter((statement) => ts.isStringLiteral(statement.name))
-    .map((statement) => (statement.name as ts.StringLiteral).text)
-    .filter((name) => name.startsWith('@setu-ts/'));
+  return source.statements.filter(ts.isModuleDeclaration).flatMap((statement) => {
+    if (ts.isStringLiteral(statement.name)) return [statement.name.text];
+    return statement.name.text === 'global' ? ['global'] : [];
+  });
 }
 
 async function augmentingPackages(): Promise<string[]> {
@@ -47,7 +48,8 @@ describe('SLOW_TYPE_PACKAGES', () => {
     expect(augmentedModules('a.ts', "export {};\ndeclare module '@setu-ts/common' {\n}\n")).toEqual(
       ['@setu-ts/common'],
     );
-    expect(augmentedModules('b.ts', "declare module 'hono' {}\n")).toEqual([]);
+    expect(augmentedModules('b.ts', "declare module 'hono' {}\n")).toEqual(['hono']);
+    expect(augmentedModules('g.ts', 'export {};\ndeclare global {\n}\n')).toEqual(['global']);
     expect(
       augmentedModules(
         'c.ts',
@@ -57,9 +59,10 @@ describe('SLOW_TYPE_PACKAGES', () => {
     expect(augmentedModules('d.ts', 'declare namespace Setu {}\n')).toEqual([]);
   });
 
-  it('lists exactly the published packages that augment a @setu-ts module', async () => {
-    // A new augmentation needs `--allow-slow-types` on JSR; add it to the list
-    // in scripts/jsr-publish.ts and to the four named in docs/releasing.md.
+  it('lists exactly the published packages with an ambient module or global declaration', async () => {
+    // A new ambient declaration needs `--allow-slow-types` on JSR; add the
+    // package to the list in scripts/jsr-publish.ts and to the four named in
+    // docs/releasing.md.
     expect(await augmentingPackages()).toEqual([...SLOW_TYPE_PACKAGES].sort());
   }, 60_000);
 });

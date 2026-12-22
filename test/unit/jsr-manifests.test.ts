@@ -7,6 +7,7 @@ import {
   DENO_NODE_TYPES,
   JsrManifestError,
   SHARED_COMPILER_OPTIONS,
+  STAGING_MARKER,
   clearStagingTree,
   generateJsrTree,
   jsrCompilerOptions,
@@ -199,7 +200,7 @@ describe('generateJsrTree', () => {
     // An earlier staging tree is replaced, stale files included.
     await mkdir(join(out, 'stale'), { recursive: true });
     await writeFile(join(out, 'stale/x'), 'old');
-    await writeFile(join(out, 'deno.json'), JSON.stringify({ workspace: ['./stale'] }));
+    await writeFile(join(out, STAGING_MARKER), '');
     const members = await generateJsrTree(root, '0.14.0', out, [
       'packages/common',
       'packages/kernel',
@@ -238,6 +239,23 @@ describe('generateJsrTree', () => {
     await expect(readFile(join(out, 'stale/x'), 'utf8')).rejects.toThrow();
   });
 
+  it('replaces the partial tree a failed run left behind', async () => {
+    const root = await fixture();
+    const out = join(root, '.tmp/jsr');
+    const extra = join(root, 'packages/common/src/sub/extra.ts');
+    const source = await readFile(extra, 'utf8');
+    await rm(extra);
+    const members = ['packages/kernel', 'packages/common'];
+    await expect(generateJsrTree(root, '0.14.0', out, members)).rejects.toThrow(
+      'export source ./src/sub/extra.ts does not exist',
+    );
+    // kernel was staged before common failed, and no root deno.json was written.
+    expect(await readFile(join(out, 'packages/kernel/deno.json'), 'utf8')).toContain('kernel');
+    await expect(readFile(join(out, 'deno.json'), 'utf8')).rejects.toThrow();
+    await writeFile(extra, source);
+    expect(await generateJsrTree(root, '0.14.0', out, members)).toEqual(members);
+  });
+
   it('refuses an export whose source file does not exist, and a bad version', async () => {
     const root = await fixture();
     await rm(join(root, 'packages/common/src/sub/extra.ts'));
@@ -269,8 +287,8 @@ describe('clearStagingTree', () => {
     await clearStagingTree(join(dir, 'empty'));
     for (const [name, manifest] of [
       ['checkout', undefined],
-      ['broken', '{not json'],
-      ['other', JSON.stringify({ name: '@x/y' })],
+      // Another Deno workspace root is not this script's output.
+      ['workspace', JSON.stringify({ workspace: ['./a'] })],
     ] as const) {
       const target = join(dir, name);
       await mkdir(target);

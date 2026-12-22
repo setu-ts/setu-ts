@@ -1,8 +1,8 @@
 /**
  * Per-package settings: the one-line description every package manifest
  * carries (`scripts/node-manifests.ts` writes it into each package.json, and
- * npm shows it), and the runtime-compat flags, a JSR package-page setting that
- * nothing applies since the JSR mirror publishes without page settings.
+ * npm shows it), and the runtime-compat flags, which `scripts/check-docs.ts`
+ * checks the runtime table in `docs/runtime-deployment.md` against.
  *
  * WHY THIS IS DATA AND NOT DERIVED. The descriptions started as the README
  * feature-table cells, which are already reviewed prose, but they are frozen

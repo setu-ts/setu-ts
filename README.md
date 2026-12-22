@@ -378,13 +378,13 @@ graph TB
 <!-- version:history -->
 
 A pnpm workspace. Every package is published independently to npm; releases before `v0.9.0` were
-published to JSR, and from `v0.14.0` each release is mirrored there as well.
+published to JSR, and new releases are mirrored there as well.
 
 <!-- version:history -->
 
 ```
 setu-ts/
-├── packages/              # 55 workspace members, on npm (and mirrored to JSR from v0.14.0)
+├── packages/              # 55 workspace members, on npm (and mirrored to JSR)
 │   ├── common/            # Shared contracts, capability tokens (no dependencies)
 │   ├── kernel/            # Plugin kernel, middleware pipeline, router
 │   ├── runtime/           # Runtime services and HTTP adapters (Node, Deno, Bun, Workers)

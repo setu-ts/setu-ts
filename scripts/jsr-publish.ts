@@ -15,8 +15,8 @@
  *   listed (yanked included) is skipped, so a re-run after a failure continues
  *   where the last one stopped. A 404 means the package has no versions yet;
  *   any other failure stops the run.
- * - **Slow types.** A member whose source augments a `@setu-ts/*` module
- *   (`declare module '@setu-ts/…'`) cannot pass JSR's slow-type check, so the
+ * - **Slow types.** A member whose source declares an ambient module (such as
+ *   `declare module '@setu-ts/…'`) or a global cannot pass JSR's slow-type check, so the
  *   members in {@link SLOW_TYPE_PACKAGES} alone are published with
  *   `--allow-slow-types`; every other member keeps the check. JSR then may
  *   generate no type declarations for those on `npm.jsr.io`, or replace the
@@ -70,10 +70,12 @@ export interface JsrPublishResult {
 }
 
 /**
- * The JSR names published with `--allow-slow-types`: each augments a
- * `@setu-ts/*` module, which JSR's slow-type check refuses
- * (`unsupported-ambient-module`). Kept equal to the source by
- * `test/unit/jsr-slow-types.test.ts`.
+ * The JSR names published with `--allow-slow-types`: each declares an ambient
+ * module (today, an augmentation of a `@setu-ts/*` module) or a global, which
+ * JSR's slow-type check refuses (`unsupported-ambient-module`,
+ * `unsupported-global-module`). Kept equal to the source by
+ * `test/unit/jsr-slow-types.test.ts`. The backfill reads this list from
+ * `main`, not from the tag it publishes.
  */
 export const SLOW_TYPE_PACKAGES: ReadonlySet<string> = new Set([
   '@setu-ts/cloudflare-plugin',
