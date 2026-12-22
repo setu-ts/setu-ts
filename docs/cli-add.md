@@ -1,229 +1,332 @@
 # CLI: Adding packages (`setu add`)
 
-`setu add` installs a Setu-TS package into the project and wires it: it records the package, writes
-its registration into `setu.config.ts` where it can build a complete call, and adds the files the
-backend needs. This page covers the common commands first; the rules for edge cases and refusals are
-under [Details](#details).
+`setu add` installs a Setu-TS package and wires it into the project: it records the package, writes
+the registration into `setu.config.ts` when it can build a complete call, and adds any local service
+the backend needs.
 
-## Adding a package
+## Quick reference
+
+| Task                              | Command                                                                      |
+| --------------------------------- | ---------------------------------------------------------------------------- |
+| Add a package                     | `setu add validation`                                                        |
+| Add several at once               | `setu add mail database --provider smtp --type drizzle --dialect postgresql` |
+| Pick a backend                    | `setu add cache --store redis`                                               |
+| Preview without writing           | `setu add database --type prisma --dry-run`                                  |
+| Add server-rendered, styled views | `setu add view`                                                              |
+| Add the view engine only          | `setu add view --plugin-only`                                                |
+
+## Add a package
 
 ```bash
 setu add validation
-setu add mail database --provider smtp --type drizzle --dialect postgresql
 setu add messaging --broker redis
-setu add cache --store redis
-setu add database --type prisma --dry-run
 ```
 
-`setu add mail database --provider smtp --type drizzle --dialect postgresql` validates every name,
-alias, runtime and applicable flag before writing, then adds packages in order. An I/O failure stops
-at that package and lists the packages already added and those not attempted. There is one install
-command and one brief reminder. A flag must apply to at least one listed package; `--dry-run`
-previews each against the current disk.
+- The package is installed as a dependency of the project, and its registration goes into
+  `setu.config.ts`.
+- When the CLI cannot build a complete call (application-owned options, a secret it cannot read), it
+  prints the registration with its imports for you to paste.
+- The install command it prints matches your package manager; a Deno project gets `deno add`.
+- Several packages in one call are checked first and installed in order. If one fails, the output
+  lists what was added and what was not attempted.
 
-The install command names the project's package manager, not just its runtime: the `packageManager`
-field first, then the first lockfile present — pnpm, yarn, bun, npm in that order — then a workspace
-marker (`pnpm-workspace.yaml` or `.yarnrc.yml`), checked in each folder from the project upward to
-the first folder holding `.git`, the nearest folder that answers winning, with npm as the fallback
-and Bun on a Bun runtime; a Deno project keeps the `deno add` and `deno install` commands. Commands
-written into generated files — Dockerfiles and scripts — do not change.
+## Choose a backend
 
-## Choosing a backend
+| Package            | Flag          | Values                                                                     | Default      |
+| ------------------ | ------------- | -------------------------------------------------------------------------- | ------------ |
+| mail               | `--provider`  | `log`, `smtp`, `ses`, `sendgrid`                                           | `log`        |
+| database           | `--type`      | `memory`, `drizzle`, `prisma`, `mongodb`, `dynamodb`, `cosmos`, `bigtable` | `memory`     |
+| database (Drizzle) | `--dialect`   | `postgresql`, `sqlite`                                                     | `postgresql` |
+| vector-store       | `--adapter`   | `memory`, `pgvector`, `qdrant`                                             | `memory`     |
+| messaging          | `--broker`    | see [Scaffolding](./cli-scaffolding.md)                                    | `memory`     |
+| queue              | `--queue`     | see [Scaffolding](./cli-scaffolding.md)                                    | `memory`     |
+| cache, idempotency | `--store`     | `memory`, `redis`                                                          | `memory`     |
+| scheduler          | `--lock`      | `memory`, `redis`                                                          | `memory`     |
+| realtime-backplane | `--backplane` | `memory`, `redis`, `messaging`                                             | `memory`     |
 
-Backend choices are `--provider log|smtp|ses|sendgrid` for mail,
-`--type memory|drizzle|prisma|mongodb|dynamodb|cosmos|bigtable` for database, and
-`--adapter memory|pgvector|qdrant` for vector-store. `--dialect postgresql|sqlite` follows
-`--type drizzle`. Transport backends are `--broker` for messaging, `--queue` for queue,
-`--store memory|redis` for cache and idempotency, `--lock memory|redis` for scheduler and
-`--backplane memory|redis|messaging` for realtime-backplane.
+At a terminal, `setu add` asks for any of these you leave out, and it only offers answers that would
+succeed. `--yes`, or a run outside a terminal, takes the defaults.
 
-At a terminal, every one of these left out is asked, default first, and a flag two listed packages
-share is asked once; `--dialect` is asked only after Drizzle is chosen. A workspace member and a
-Workers project are not asked for a transport backend, because the command refuses one there. A
-given flag that works with only one value has its value applied without a question:
-`--dialect sqlite` applies `--type drizzle`, and `--redis-client` applies `redis` backends. `--yes`
-or a non-terminal takes the defaults: `log` for mail, `postgresql` for the dialect and `memory` for
-everything else.
+## What you get
 
-Before asking, the command dry-runs every combination of the offered answers, asks nothing when none
-would succeed, and offers each question only the answers some succeeding combination holds, so a
-question is never followed by a refusal no answer could avoid. Past 32 combinations only the
-defaults are dry-run: nothing is asked when they would be refused, and no question is narrowed.
+| Command                                   | Writes                                                                                                        |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `add database --type memory`              | `DatabasePlugin({ type: 'memory' })`                                                                          |
+| `add database --type drizzle` or `prisma` | `db:*` scripts, the schema tool's config, and a `postgres` Compose service on PostgreSQL (port 5432)          |
+| `add mail --provider smtp`                | `MailPlugin` reading `SMTP_HOST` and `SMTP_PORT`, plus a local Mailpit (inbox at `http://localhost:8025`)     |
+| `add mail --provider ses`                 | `MailPlugin` with `{}`; the AWS SDK reads region and credentials itself                                       |
+| `add mail --provider sendgrid`            | `SENDGRID_API_KEY` in the dotenv file; the registration is printed, not written                               |
+| `add auth`                                | `AuthPlugin({ jwt: {}, rbac: { roles: {} } })` when the dotenv file holds a usable `JWT_SECRET`, else printed |
+| `add websocket`                           | `WebSocketPlugin({ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 })`                      |
+| `add telemetry`                           | `TelemetryPlugin()`                                                                                           |
+| `add vector-store --adapter qdrant`       | `src/vector-store.ts`, `QDRANT_URL` in the dotenv pair, and a Qdrant Compose service                          |
+| `add vector-store --adapter pgvector`     | `src/vector-store.ts`, `PGVECTOR_URL` in the dotenv pair, and a pgvector Compose service on port 5433         |
+| `add messaging --broker custom`           | the package only; the custom-arm registration is printed with its docs link                                   |
+| `add mcp`                                 | nothing in `setu.config.ts`; prints `McpPlugin({})` and what it needs before the app boots                    |
 
-## What it writes
+Every Compose service it adds also gets a line in the README's "Local transport services" section.
 
-Only plugin peers are recorded. App-owned clients such as `pg`, `@prisma/client` and
-`@prisma/adapter-pg` appear in the install guidance. Backend configuration remains
-application-owned, but `add` writes the complete call wherever it can build one:
-`DatabasePlugin({ type: 'memory' })`, `AuthPlugin({ jwt: {}, rbac: { roles: {} } })` — only when the
-dotenv file holds a single `JWT_SECRET` assignment of at least 32 bytes as both `@setu-ts/common`'s
-and Node's dotenv parsers read it, with no `${` and, off Node, no `$` at all, since Bun and Deno
-expand `$` their own way, in a file with no line ending in a bare carriage return; it is printed
-with the reason otherwise — `MailPlugin` for the `smtp` and `ses` providers, and a bare
-`TelemetryPlugin()`. Every printed registration names its imports.
+## Auth and session secrets
 
-The written `smtp` call reads `SMTP_HOST` and `SMTP_PORT`; `ses` passes `{}`, since the AWS SDK
-reads `AWS_REGION` and credentials from its own default chain; `sendgrid` stays printed, reading
-`SENDGRID_API_KEY`, which `add` writes to the dotenv file and its example (on Workers it writes
-nothing, so supply the value as a Workers var or secret). `smtp` also gets a local Mailpit in
-`docker/compose.yaml` (`SMTP_PORT=1025`, inbox at `http://localhost:8025`) and the `createTestApp`
-override that keeps generated tests offline.
+```bash
+setu add auth --signed-values
+setu add session --remember 2592000
+```
 
-`setu add websocket` writes
-`WebSocketPlugin({ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 })`, and says
-the idle timeout closes a client that does not answer the server's `ping`. Beside `AgentRunsPlugin`,
-`setu add idempotency` writes the transactional option that plugin requires at startup —
-`transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }` — merged
-into the call beside the `store` the `--store` flag selects, with the
-`createDatabaseIdempotencyStore` import it reads. `--backplane messaging` writes
-`RealtimeBackplanePlugin({ transport: 'messaging' })`; `setu add messaging --broker custom` installs
-the package, registers nothing, and prints the custom-arm registration with its docs link.
-
-The `qdrant` and `pgvector` vector-store adapters get a CLI-written `src/vector-store.ts` that
-builds the adapter on its application-owned client, so `setu.config.ts` keeps only framework and
-relative imports and stays readable to `setu check`; `QDRANT_URL` or `PGVECTOR_URL` in the dotenv
-pair (pgvector's own variable, so an application database on `DATABASE_URL` is left alone); a
-Compose service — pgvector's on host port 5433 (`${PGVECTOR_PORT:-5433}`), leaving 5432 to the
-`postgres` service `add database` writes; and the printed call
-`VectorStorePlugin({ adapter: vectorStoreAdapter(), … })` with its imports. Mailpit, Qdrant,
-pgvector and the `postgres` service also get the README's "Local transport services" section, as a
-broker does.
-
-`setu add view --plugin-only` installs and wires the view capability and compatible JSX settings
-without examples, controllers, Tailwind or StaticPlugin. It cannot be combined with `--module`. This
-is the default on full-stack, where React Router owns pages. On a modular project `--module <name>`
-places the views controller in that module.
-
-`setu add mcp` leaves `setu.config.ts` unchanged and prints `McpPlugin({})` with the note that the
-app boots with it only once at least one route is marked with `mcpTool()` or `@McpTool()`, and that
-each marked route also needs a security guard (`publicRoute()` or `requireAuth()`, or `@Public()`)
-or `schema.security`. Zero-config plugins a full-stack starter does not own are registered above the
-managed plugin loop; starter-provided plugins are configured through their starter option.
+- `setu add auth` and `setu add session` write a random 64-hex `JWT_SECRET` or `SESSION_SECRET` into
+  the env file and add that file to `.gitignore`.
+- `--signed-values` also writes a `SIGNING_SECRET` and adds `signedValues: {}` to the `AuthPlugin`
+  call.
+- `--remember <seconds>` writes `SessionPlugin({ rememberMaxAge: <seconds> })` for "remember me"
+  sessions. It must be at least the session's own `maxAge` (7200 unless set).
+- `setu add auth` prints the
+  [password-reset and email-verification](https://setu-ts.dev/docs/auth-sign-in/#password-reset-and-email-verification)
+  recipe; the CLI generates no accounts, because the directory is the application's user table.
 
 ## Styled views (`setu add view`)
 
-`setu add view` adds `hono`, hono JSX compiler options, Tailwind 4's CLI and neutral shadcn tokens,
-view files, a function controller serving `/ui` (`src/controllers/views.controller.ts`, or
-`src/modules/<module>/views.controller.ts` with `--module`, which a project with modules requires),
-CSS build/watch scripts, and `StaticPlugin` serving `build/assets/app.css`. A `build` or `start:dev`
-script it creates or prefixes runs CSS first (one that already called `css` is left as it was); run
-`npm run css:watch`, `bun run css:watch` or `deno task css:watch` separately while editing. Existing
-files, pins and settings are preserved and reported; an unfamiliar config receives manual
-registration instructions. `--dry-run` lists all planned changes and writes nothing. Workers gets
-dependencies, JSX and example view files only; CSS there belongs to Wrangler static assets. See
-[the MVC guide](https://github.com/setu-ts/setu-ts/blob/main/docs/mvc.md#styling-server-rendered-views).
+```bash
+setu add view
+setu add view --module orders
+```
 
-The full-stack template includes Tailwind through Vite, copied shadcn Button/Card, a fixed app shell
-and a light/dark/system toggle. Run `npx shadcn add <component>` to add more components.
+You get `hono` with JSX compiler settings, Tailwind 4 with neutral shadcn tokens, example views, a
+controller serving `/ui`, CSS `build`/`watch` scripts and `StaticPlugin` serving
+`build/assets/app.css`. Run `npm run css:watch` (or `bun run` / `deno task`) while you edit styles.
+
+- `--module <name>` puts the views controller in that module. A project with modules requires it.
+- `--plugin-only` installs the view engine and JSX settings only. It is the default on full-stack,
+  where React Router owns the pages, and it cannot be combined with `--module`.
+- Existing files, pins and settings are kept and reported.
+
+See [the MVC guide](./mvc.md#styling-server-rendered-views) for styling.
 
 ## Database schema tools
 
-On Node and Bun, `add database --type drizzle` adds `db:generate` / `db:migrate`, drizzle-kit and a
-create-only `drizzle.config.ts` (`--dialect postgresql|sqlite`, default postgresql). `--type prisma`
-adds `db:generate`, `db:migrate`, `db:deploy`, Prisma 7 and `prisma.config.ts`. The PostgreSQL arms
-add a `postgres` Compose service on host port 5432 (`${POSTGRES_PORT:-5432}`) that `DATABASE_URL`
-points at, and pin `@types/pg` at `^8.23.1` beside the schema tool. Existing scripts and configs are
-preserved. Create the schema at `src/database/schema.ts` or `prisma/schema.prisma` yourself; see the
-[database setup](../packages/database-plugin/README.md#prisma-7-setup). Deno prints the commands;
-Workers adds no schema scripts. Schema migrations are separate from `setu g migration` data
-migrations in `src/migrations/run.ts`.
+```bash
+setu add database --type drizzle --dialect sqlite
+setu add database --type prisma
+```
 
-Both configs read `DATABASE_URL` from `.env` and leave the check to the tool: with no URL, the
-commands that never connect run (`generate`, `validate` and `format` for Prisma; `generate` and
-`check` for Drizzle), so a CI job that only generates need not set it, and the tool refuses a
-command that connects (Prisma names the command, drizzle-kit the missing `url`; Prisma's
-`generate --sql` connects).
+On Node and Bun, Drizzle adds `db:generate` and `db:migrate` with drizzle-kit and
+`drizzle.config.ts`; Prisma adds `db:generate`, `db:migrate` and `db:deploy` with Prisma 7 and
+`prisma.config.ts`. You write the schema yourself, at `src/database/schema.ts` or
+`prisma/schema.prisma`; see the
+[database setup](../packages/database-plugin/README.md#prisma-7-setup). Deno prints the commands;
+Workers adds no schema scripts.
+
+These are schema migrations. Data migrations come from `setu g migration` and live in
+`src/migrations/run.ts`.
 
 ## On Cloudflare Workers
 
-On Cloudflare Workers, `setu add queue`, `scheduler`, `realtime-backplane`, `cache` and `storage`
-are refused — each refusal names the Workers replacement: `CloudflarePlugin`'s queue export,
-`WorkersCron` through a `scheduled` export and `[triggers] crons`, the Durable Object backplane arm,
-the KV cache arm and the R2 storage arm. `setu add database` prints the D1 registration — the
-adapter, its imports, the commented `[[d1_databases]]` block in `wrangler.toml` and
-`wrangler d1 migrations` — and a socket `--type` is refused; `setu add idempotency` and
-`setu add messaging` install the package and print what to register, the Durable Object idempotency
-store and `CloudflarePlugin`'s messaging arm.
-
-The `smtp`, `ses` and `sendgrid` mail arms print there too: `smtp` needs a socket the isolate cannot
-hold open, `sendgrid` prints on every runtime because its empty `SENDGRID_API_KEY` stops the app at
-registration, and `ses`'s reachability probe cannot answer without AWS credentials, so writing it
-would report the application unhealthy on `/health`. `setu g migration` is refused there, naming
-`wrangler d1 migrations create` and `apply`. The vector-store adapter is not asked on Workers, and
-`--adapter qdrant` or `pgvector` is refused there in favour of `VectorizeVectorStore`.
-
-In a generated minimal, `rest` or class-based Workers config, `setu add cloudflare` inserts
-`CloudflarePlugin({ env })`, because `RuntimePlugin` already passes the platform's `waitUntil`. A
-config scaffolded before that, whose factory names the parameter `_waitUntil` and never reads it,
-gets `CloudflarePlugin({ env, ...(waitUntil ? { waitUntil } : {}) })` and the parameter renamed to
-`waitUntil` in the same edit; any other config that does not already call `CloudflarePlugin` gets
-the steps printed.
-
-<!-- version:history -->
-
-A config scaffolded before 0.10.0 has no such parameter and its entry does not pass one; the command
-points at [the upgrade guide](./upgrading.md) for both edits.
+| Command                                         | On Workers                                                                |
+| ----------------------------------------------- | ------------------------------------------------------------------------- |
+| `add queue`                                     | refused: use `CloudflarePlugin`'s queue export                            |
+| `add scheduler`                                 | refused: use `WorkersCron` through a `scheduled` export                   |
+| `add realtime-backplane`                        | refused: use the Durable Object backplane arm                             |
+| `add cache`                                     | refused: use the KV cache arm                                             |
+| `add storage`                                   | refused: use the R2 storage arm                                           |
+| `add database`                                  | prints the D1 registration and `wrangler d1 migrations`                   |
+| `add idempotency`, `add messaging`              | installs, then prints the Durable Object store or the messaging arm       |
+| `add mail --provider smtp`, `ses` or `sendgrid` | prints the registration instead of writing it                             |
+| `add vector-store`                              | not asked; `qdrant` and `pgvector` are refused for `VectorizeVectorStore` |
+| `add cloudflare`                                | inserts `CloudflarePlugin({ env })` in a generated config                 |
 
 ## Details
 
-### An existing registration
+### Prompts and defaults
 
-A transport's options merge into an existing call's object literal — the imports the merged text
-reads go in with them — and a spread, a non-literal or a conflicting key keeps the call and prints
-the merged literal; on a full-stack project the cache, scheduler and realtime-backplane transport
-arms are written as the starter's own options. Several packages in one call are wired in one batch:
-one Compose plan carries every selected backing service.
+- At a terminal, each backend flag you leave out is asked, default first. A flag two listed packages
+  share is asked once, and `--dialect` is asked only after Drizzle is chosen.
+- A question offers only the answers that some successful run would accept. When no answer would
+  succeed, nothing is asked and the refusal is printed.
+- A workspace member and a Workers project are not asked for a transport backend, because the
+  command refuses one there.
+- A flag that works with only one value applies it: `--dialect sqlite` applies `--type drizzle`, and
+  `--redis-client` applies `redis` backends.
+- A flag must apply to at least one listed package. `--dry-run` previews each package against the
+  current disk.
+- The printed install command follows the project's package manager, read from `packageManager`, a
+  lockfile or a workspace marker in the project or a folder above it (up to the one holding `.git`);
+  npm otherwise, and Bun on a Bun runtime. Commands in generated Dockerfiles and scripts do not
+  change.
 
-Re-running `setu add` with a different backend than the existing call already names leaves that call
-unchanged and exits 0 — other files the new backend needs may still be written (a transport's
-variables go only into a dotenv file `setu.config.ts` already loads; a missing one is named, not
-created), and a database `--type` of the other schema tool is refused (exit 1) as below — printing
-the call to set, or saying `setu.config.ts` already passes those options; a transport call that
-names no backend takes the transport's options by the merge above, and any other call with the
-application's own arguments is kept and the full call printed, except the transactional option
-beside agent-runs, merged as below. The bare calls `add mail`, `add websocket` and — beside
-agent-runs — `add idempotency` wrote earlier are the exception, upgraded to the call this run
-writes.
+### What is recorded and written
+
+- Only plugin peers are recorded. App-owned clients such as `pg`, `@prisma/client` and
+  `@prisma/adapter-pg` appear in the install guidance. Every printed registration names its imports.
+- `AuthPlugin` is written only when the dotenv file holds one `JWT_SECRET` of at least 32 bytes with
+  no `${` (and, off Node, no `$`). Otherwise the call is printed with the reason.
+- `smtp`'s Mailpit runs in `docker/compose.yaml` with `SMTP_PORT=1025`, and `smtp` also gets the
+  `createTestApp` override that keeps generated tests offline.
+- `sendgrid` stays printed on every runtime, because an empty `SENDGRID_API_KEY` stops the app at
+  registration. On Workers no dotenv entry is written: supply it as a Workers var or secret.
+- `add websocket` says the idle timeout closes a client that does not answer the server's `ping`.
+- Beside `AgentRunsPlugin`, `add idempotency` writes the transactional option that plugin requires
+  at startup —
+  `transactional: { store: createDatabaseIdempotencyStore(), purge: { schedule: false } }` — beside
+  the `store` that `--store` selects.
+- `--backplane messaging` writes `RealtimeBackplanePlugin({ transport: 'messaging' })`.
+- The `qdrant` and `pgvector` adapters are built in `src/vector-store.ts`, so `setu.config.ts` keeps
+  only framework and relative imports and stays readable to `setu check`. The printed call is
+  `VectorStorePlugin({ adapter: vectorStoreAdapter(), … })`. pgvector's Compose port
+  (`${PGVECTOR_PORT:-5433}`) leaves 5432 to the `postgres` service.
+- `add mcp` notes that the app boots with `McpPlugin` only once a route is marked with `mcpTool()`
+  or `@McpTool()`, and that each marked route needs a guard (`publicRoute()`, `requireAuth()` or
+  `@Public()`) or `schema.security`.
+- On full-stack, plugins the starter does not own are registered above the managed plugin loop;
+  starter-provided plugins are configured through their starter option.
+
+### Zero-configuration providers
+
+- For generated projects in either style, `setu add` registers the 21 safe zero-configuration
+  providers' defaults for validation, worker-pool, secrets, storage, audit, mail, resilience, view,
+  idempotency, cqrs, events, messaging, queue, scheduler, websocket, cache, health, metrics,
+  openapi, sse and realtime-backplane above the emitted development-plugin anchor.
+- In a functional project, `events`, `cqrs`, `health` and `metrics` are registered with the barrel
+  they consume, for example `EventsPlugin({ handlers: EVENT_HANDLERS })`, and an empty barrel is
+  created when absent, so a handler a later `setu generate` writes is live. Class-based projects
+  keep the bare call; their handlers arrive through the ingress barrel.
+- Other shapes get registration guidance. Starter compositions get their named option arm and a link
+  to the starter README; configure that arm rather than registering the plugin twice.
+- `setu add vector-store` prints a registration with one `documents` collection and never inserts
+  the call, because the collections are the application's. See
+  [Retrieval (vector search)](./retrieval.md).
+
+### Secrets, `--signed-values` and `--remember`
+
+- With `jwt: {}`, `JWT_SECRET` is resolved from a secrets provider, then configuration, then the
+  environment, and a value shorter than 32 bytes is refused.
+- A secret's env file already in `.gitignore` gets a `git rm --cached` hint. A custom env path is
+  appended to an existing `.dockerignore`.
+- For a project at or under `apps/<name>`, a `setu.workspace.json` above it that cannot be read or
+  is invalid refuses the command (exit 1, nothing written); a project elsewhere under that manifest
+  keeps the standalone behaviour.
+- `SIGNING_SECRET` is never equal to `JWT_SECRET` (a generated one is drawn again while it matches).
+  `--signed-values` is a plain flag: `--signed-values=yes` is refused with exit 2.
+- `signedValues: {}` is written only when the env file holds both secrets at the 32-byte floor. A
+  comma-separated rotation is measured entry by entry, and a bad entry is named by position, never
+  by value. Otherwise the call is written or printed as without the flag, with one line naming the
+  variable that stopped it.
+- Into a configured `AuthPlugin({ … })` call, `signedValues` merges beside your keys, once. A call
+  that already sets it is left as it is, silently. A bare call, or one with a trailing `as`, is told
+  the key to add. A starter's readable `auth` arm is told to add `signedValues: {}` inside it.
+- `--remember` takes a positive whole number of seconds (exit 2 otherwise), and is refused with exit
+  1 before any write when shorter than the session's `maxAge` (from the call or the starter's
+  `session` arm), naming both numbers. A `maxAge` the CLI cannot read is not refused: the run prints
+  "Could not confirm maxAge", because SessionPlugin checks the pair at boot.
+- A `SessionPlugin` call that already sets `rememberMaxAge` keeps it; a different value is named and
+  left. A starter `session` arm is told, inside the arm, to add `rememberMaxAge: <seconds>`; an arm
+  written as `undefined`, `null` or `false` counts as not set. Every printed registration carries
+  the lifetime.
+- The CLI reads a registration only when it is written directly and inline: the starter's arm, an
+  element of a `plugins: [ … ]` list, or the argument of `app.register( … )`. One reached through a
+  helper, a binding, a spread or a factory, with a computed key, beside another registration, or in
+  a config that cannot be parsed is left as it is, with one line:
+  `Could not confirm signedValues in setu.config.ts; check the AuthPlugin registration.` or
+  `Could not confirm rememberMaxAge in setu.config.ts; check the SessionPlugin registration, and if it does not set rememberMaxAge, add: rememberMaxAge: <seconds>.`
+- A direct `AuthPlugin` or `SessionPlugin` call beside a starter is the registration. A plain first
+  `setu add auth` or `setu add session` says so in one line (or that it could not be confirmed); a
+  run with `--signed-values` or `--remember` prints its own line on every run. With no registration,
+  every run names the starter's arm or the call to add, with the option in it.
+- The interactive prompt offers `--signed-values` as yes/no and `--remember` as `unset` plus one,
+  seven and thirty days at or above a readable `maxAge` (all three otherwise; with a `maxAge` above
+  thirty days the question is not asked). `--yes` takes no and unset.
+
+### Views
+
+- The controller lands at `src/controllers/views.controller.ts`, or
+  `src/modules/<module>/views.controller.ts` with `--module`.
+- A `build` or `start:dev` script it creates or prefixes runs CSS first. An unfamiliar config gets
+  manual registration steps. `--dry-run` lists every planned change.
+- Workers gets dependencies, JSX and example view files only; CSS there belongs to Wrangler static
+  assets.
+- With `--module`, a module whose recognition is refused (`setu.E013`) is refused. If a file under
+  the module cannot be read and the rewrite would change it, its `index.ts` is left unchanged and a
+  `Held …` line says the new view is not active yet; the controller is still written.
+
+### Database schema tools
+
+- The PostgreSQL arms add a `postgres` Compose service on host port 5432 (`${POSTGRES_PORT:-5432}`)
+  that `DATABASE_URL` points at, and pin `@types/pg` at `^8.23.1`. Existing scripts and configs are
+  kept.
+- Both configs read `DATABASE_URL` from `.env`. Commands that never connect run without it
+  (`generate`, `validate` and `format` for Prisma; `generate` and `check` for Drizzle), so a CI job
+  that only generates need not set it.
+- A SQLite database file is added to `.gitignore` and `.dockerignore`, and Drizzle's `drizzle/`
+  output to `.prettierignore`.
+- An existing `drizzle.config.ts` is kept, and its dialect, not the flag, decides the driver and the
+  Compose service. When the dialect cannot be read, `add` exits 1 unless `--dialect` names it. A
+  kept dialect it does not scaffold, such as `mysql`, exits 1.
+
+### Running it again
+
+- A transport's options merge into an existing call's object literal. A spread, a non-literal or a
+  conflicting key keeps the call and prints the merged literal. On full-stack, the cache, scheduler
+  and realtime-backplane transport arms are written as the starter's own options.
+- A different backend than the existing call names leaves the call unchanged, exits 0 and prints the
+  call to set. A transport's variables go only into a dotenv file `setu.config.ts` already loads; a
+  missing one is named, not created.
+- The bare calls `add mail`, `add websocket` and (beside agent-runs) `add idempotency` wrote earlier
+  are upgraded to the call this run writes.
 
 ### Refusals
 
-`setu add` reads a `setu.config.ts` of at most 64 KiB (65,536 bytes). A larger one is refused before
-any write, with exit 1 and a message naming the file and its size; move code out of it into a module
-it imports. Each package of a `setu add a b` checks the config as it stands then, so if adding `a`
-grows the config past the cap, `a` stays added and the command stops at `b` with exit 1. A
-`setu g module` that switches a flat project to modules refuses such a config too, with exit 1,
-before moving anything, when the config names `controllers`, `services` or a file it moves.
+| Situation                                                            | Exit | What to do                                                                      |
+| -------------------------------------------------------------------- | ---- | ------------------------------------------------------------------------------- |
+| `setu.config.ts` is over 64 KiB                                      | 1    | Move code out of it into a module it imports                                    |
+| `--backplane messaging` with no broker installed or in the same call | 1    | Add `messaging` first, or in the same call                                      |
+| `add decorator` on a functional project                              | 1    | Start a class-based `rest` or `microservice` project with `--style class-based` |
+| A second schema tool                                                 | 1    | Keep the one you have; re-adding the same tool exits 0                          |
+| `--type prisma --dialect` other than `postgresql`                    | 2    | Register by hand per the database-plugin README's Prisma 7 setup                |
+| `--type drizzle --dialect mysql`                                     | 2    | Not scaffolded yet                                                              |
+| A socket `--type` on Workers                                         | 1    | Use the printed D1 registration                                                 |
 
-`--backplane messaging` is refused (exit 1) when no message broker is installed or in the same call.
-`setu add decorator` refuses a functional project, because the installed plugin is what switches
-`generate` and `setu check` to class-based rules; start a class-based `rest` or `microservice`
-project with `--style class-based` (full-stack has no class-based variant).
+- The 64 KiB and second-schema-tool refusals come before any write. In `setu add a b`, a package
+  that grows the config past 64 KiB stays added and the command stops at the next one. An I/O
+  failure stops at that package and lists what was added and what was not attempted.
+- `add decorator` refuses a functional project because the installed plugin is what switches
+  `generate` and `setu check` to class-based rules. Full-stack has no class-based variant.
+- The second-schema-tool refusal names every trace it found: a config file, a dependency, or a `db:`
+  script.
 
-A second schema tool is refused before any edit — exit 1, naming every trace found (its config file,
-its package in any dependency field, a `db:` script or task whose command names its binary as a
-whitespace-separated word, so `echo prisma` counts too) — while re-adding the tool the project
-already uses exits 0, reporting the schema config and any kept script as left unchanged.
-`--type prisma --dialect` with anything but `postgresql` is refused (exit 2): the Prisma arm
-scaffolds PostgreSQL only, and another dialect is registered by hand per the database-plugin
-README's Prisma 7 setup (the refusal names `@prisma/adapter-mariadb` for `mysql` and
-`@prisma/adapter-better-sqlite3` (`@prisma/adapter-libsql` on Bun) for `sqlite`);
-`--type drizzle --dialect mysql` is refused (exit 2): the CLI does not scaffold MySQL yet.
+### Optional peers in a workspace
 
-### Drizzle dialects and ignore files
+<!-- version:history -->
 
-A SQLite database file is added to `.gitignore` and `.dockerignore`, and Drizzle's `drizzle/` output
-to `.prettierignore`. An existing `drizzle.config.ts` is left as it is, and `add` says so. A dialect
-it can read, not the flag, decides the driver and the Compose service, and `add` names it when it
-differs from the one chosen. When it cannot read the dialect, `add` exits 1 before writing anything
-unless `--dialect postgresql` or `--dialect sqlite` names it, and then follows the flag. A kept
-dialect it does not scaffold, such as `mysql`, exits 1 the same way, whatever the flag.
+- `setu add <plugin> --dir apps/<member>` in a listed Node or Bun Setu workspace records its
+  optional peers in the member's `package.json` `dependencies` and, when the workspace root has a
+  `package.json`, in the root's as well (since 0.11.0). Run the install command from the root, where
+  hoisted framework packages resolve their peers.
+- A peer already declared in `dependencies`, `optionalDependencies` or a non-optional
+  `peerDependencies` is left as it is (a peer marked optional in `peerDependenciesMeta` installs
+  nothing, so it is added to `dependencies` at its own spec). One declared only in `devDependencies`
+  is moved to `dependencies` with its pin unchanged, because `npm install --omit=dev` would drop it.
+- A peer the root's `overrides` pins (a string value, or an object's `"."` entry) is recorded at the
+  override's own spec, because npm refuses a direct dependency whose spec differs from its override.
+  A `$name` reference, or a conditional override (a key with a version selector such as `ioredis@5`,
+  or several rules for one package), is left to you and printed.
+- When a member already pins the peer at a different spec, the root entry is still written at the
+  CLI's range, and a note names the member and its pin, since npm may install a second copy for it.
+- Every edited path is printed. A root `package.json` that is JSONC or not valid JSON is refused by
+  name, and a workspace with no root `package.json` gets the member entry only. Deno workspaces and
+  standalone projects are unaffected. See
+  [Optional peers in a workspace](./plugins.md#optional-peers-in-a-workspace).
 
-### A view in a module whose files cannot be read
+### Workers specifics
 
-With `--module <name>`, the command refuses a module whose recognition evidence is refused
-(`setu.E013`), since its activation is unknown. While a path under the module cannot be read and the
-rewrite would change the file — decided by the same structural comparison `setu sync` makes — the
-module's `index.ts` is left unchanged (the rewrite would drop a registrar `setu sync` keeps) and one
-`Held …` line names the barrel, the refused path and why, and says the new view is not active yet; a
-rewrite that would change nothing structural writes nothing and prints no line, so a comment on the
-index survives. The views controller itself is still written.
+- The mail arms print on Workers: `smtp` needs a socket the isolate cannot hold open, and `ses`'s
+  reachability probe cannot answer without AWS credentials.
+- `add database` prints the adapter, its imports and a commented `[[d1_databases]]` block for
+  `wrangler.toml`. `setu g migration` is refused there, naming `wrangler d1 migrations create` and
+  `apply`.
+- A config whose factory names the parameter `_waitUntil` gets
+  `CloudflarePlugin({ env, ...(waitUntil ? { waitUntil } : {}) })` and the parameter renamed to
+  `waitUntil`. Any other config that does not already call `CloudflarePlugin` gets the steps
+  printed.
+
+<!-- version:history -->
+
+- A config scaffolded before 0.10.0 has no `waitUntil` parameter; the command points at
+  [the upgrade guide](./upgrading.md) for both edits.
