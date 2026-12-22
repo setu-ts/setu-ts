@@ -41,6 +41,7 @@
  */
 
 import { readdir, readFile, mkdir, mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { parse as parseYaml } from 'yaml';
 
 import { describe, expect, it } from 'vitest';
 
@@ -157,24 +158,34 @@ async function checkoutSteps(): Promise<readonly CheckoutStep[]> {
 }
 
 /**
- * Every job that requests an OIDC identity, as `<workflow>:<job>`.
+ * Every place a workflow grants an OIDC identity, as `<workflow>:<job>` (or
+ * `<workflow>:<top level>`), from the parsed YAML.
  *
  * JSR authorizes a tokenless publish on the linked repository and the scope's
  * actor rule alone — not on the workflow, ref or environment — so the
- * repository's own guard is that no other job can mint a token at all.
+ * repository's own guard is that no other job can mint a token at all. It fails
+ * closed: `write-all`, `id-token: write` in any spelling, and any `permissions`
+ * value it does not understand all count as a grant.
  */
 export function oidcJobs(text: string, workflow: string): string[] {
+  const grants = (permissions: unknown): boolean => {
+    if (permissions === undefined || permissions === null || permissions === 'read-all')
+      return false;
+    if (typeof permissions !== 'object' || Array.isArray(permissions)) return true;
+    const value: unknown = Reflect.get(permissions, 'id-token');
+    return value !== undefined && value !== 'none' && value !== 'read';
+  };
+  const doc: unknown = parseYaml(text);
   const found: string[] = [];
-  let inJobs = false;
-  let job: string | undefined;
-  for (const raw of text.split('\n')) {
-    const line = stripComment(raw);
-    if (/^jobs:\s*$/.test(line)) inJobs = true;
-    else if (/^\S/.test(line)) inJobs = false;
-    const name = inJobs ? /^ {2}([A-Za-z_][\w-]*):\s*$/.exec(line) : null;
-    if (name) job = name[1];
-    if (/^\s*id-token:\s*write\s*$/.test(line))
-      found.push(`${workflow}:${inJobs ? job : '<top level>'}`);
+  if (typeof doc !== 'object' || doc === null) return found;
+  if (grants(Reflect.get(doc, 'permissions'))) found.push(`${workflow}:<top level>`);
+  const jobs: unknown = Reflect.get(doc, 'jobs');
+  if (typeof jobs === 'object' && jobs !== null) {
+    for (const [name, job] of Object.entries(jobs)) {
+      const permissions: unknown =
+        typeof job === 'object' && job !== null ? Reflect.get(job, 'permissions') : undefined;
+      if (grants(permissions)) found.push(`${workflow}:${name}`);
+    }
   }
   return found;
 }
@@ -194,20 +205,39 @@ describe('workflow OIDC identities', () => {
     ]);
   });
 
-  it('names the job, a top-level grant, and ignores a commented line', () => {
-    const text = [
-      'permissions:',
-      '  id-token: write',
-      'jobs:',
-      '  build:',
-      '    permissions:',
-      '      # id-token: write',
-      '      contents: read',
-      '  ship:',
-      '    permissions:',
-      '      id-token: write # publish',
-    ].join('\n');
-    expect(oidcJobs(text, 'w.yml')).toEqual(['w.yml:<top level>', 'w.yml:ship']);
+  it('fails closed on every spelling of the grant', () => {
+    const job = (permissions: string) => `jobs:\n  ship:\n    permissions: ${permissions}\n`;
+    for (const permissions of [
+      'write-all',
+      '{ id-token: write }',
+      "{ id-token: 'write' }",
+      '{ "id-token": write }',
+      'something-else',
+      '[id-token]',
+    ]) {
+      expect(oidcJobs(job(permissions), 'w.yml'), permissions).toEqual(['w.yml:ship']);
+    }
+    expect(oidcJobs('permissions: write-all\njobs: {}\n', 'w.yml')).toEqual(['w.yml:<top level>']);
+    expect(
+      oidcJobs('jobs:\n    ship:\n        permissions:\n            id-token: write\n', 'w.yml'),
+    ).toEqual(['w.yml:ship']);
+    for (const permissions of [
+      'read-all',
+      '{ contents: read }',
+      '{ id-token: none }',
+      '{ id-token: read }',
+      '{}',
+    ]) {
+      expect(oidcJobs(job(permissions), 'w.yml'), permissions).toEqual([]);
+    }
+    expect(
+      oidcJobs(
+        'jobs:\n  build:\n    permissions:\n      # id-token: write\n      contents: read\n',
+        'w.yml',
+      ),
+    ).toEqual([]);
+    expect(oidcJobs('just a string', 'w.yml')).toEqual([]);
+    expect(oidcJobs('jobs:\n  odd: 1\n', 'w.yml')).toEqual([]);
   });
 });
 

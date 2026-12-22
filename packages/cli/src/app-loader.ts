@@ -216,10 +216,17 @@ async function nodeModulesDirTarget(
   }
   const rootManifest = await denoManifestIn(fs, root);
   if (rootManifest === undefined) return own;
-  let parsed: unknown;
+  let text: string;
   try {
     // Bounded like every developer file the CLI only inspects (1 MiB, regular).
-    parsed = parseJsonc((await readExistingText(fs, rootManifest)) ?? '');
+    text = (await readExistingText(fs, rootManifest)) ?? '';
+  } catch {
+    // Unread (a link, too large, not UTF-8) is not "no workspace": Deno may read it.
+    return conditional(rootManifest);
+  }
+  let parsed: unknown;
+  try {
+    parsed = parseJsonc(text);
   } catch {
     return own;
   }

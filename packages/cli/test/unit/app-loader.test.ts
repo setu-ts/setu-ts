@@ -396,7 +396,7 @@ describe('denoInstallRefusal', () => {
     );
   });
 
-  it('keeps the member manifest when the root manifest is over the inspection bound', async () => {
+  it('names both manifests when the root manifest is over the inspection bound', async () => {
     const fs = createFakeFs({
       '/ws/setu.workspace.json': workspace('api'),
       '/ws/deno.json': `{ "workspace": ["./apps/*"], "pad": "${'x'.repeat(1024 * 1024)}" }`,
@@ -404,7 +404,8 @@ describe('denoInstallRefusal', () => {
         '{ "imports": { "@setu-ts/kernel": "jsr:@setu-ts/kernel@^0.8.0" } }',
     });
     expect(await denoInstallRefusal(fs, '/ws/apps/api')).toContain(
-      '"nodeModulesDir": "auto" in /ws/apps/api/deno.json and run',
+      '"nodeModulesDir": "auto" in /ws/deno.json if its "workspace" includes this project, ' +
+        'otherwise in /ws/apps/api/deno.json and run',
     );
   });
 
