@@ -14,7 +14,7 @@ export interface RunnerArgs {
   selection: string[];
   /** Members to leave out — how CI gives each shard its own slice of the workspace. */
   skip: string[];
-  /** One Vitest shard, with partial coverage recorded as a blob. */
+  /** One Vitest shard; with `--coverage`, partial coverage is recorded as a blob. */
   shard?: string;
   /** Merge a member's blobs and enforce its complete coverage. */
   merge?: boolean;
@@ -54,14 +54,14 @@ export function validateRunnerArgs(args: RunnerArgs, members: readonly string[])
   if (args.shard === undefined && !args.merge) return;
   if (args.shard !== undefined && args.merge)
     throw new Error('--shard and --merge are mutually exclusive');
-  if (!args.coverage) throw new Error('--shard and --merge require --coverage');
+  if (args.merge && !args.coverage) throw new Error('--merge requires --coverage');
   if (members.length !== 1 || args.selection.length === 0)
     throw new Error('--shard and --merge require exactly one selected member');
   if (args.tooling)
     throw new Error('--shard and --merge refuse the tooling target; pass --no-tooling');
 }
 
-/** Build the Vitest invocation; shard output directories contain blobs only. A shard also prints its own results. */
+/** Build the Vitest invocation; a coverage shard writes a blob and prints its own results. */
 export function vitestArgs(args: RunnerArgs, target: string): string[] {
   return [
     'exec',
@@ -71,20 +71,22 @@ export function vitestArgs(args: RunnerArgs, target: string): string[] {
     ...(args.coverage ? ['--coverage'] : []),
     ...(args.shard === undefined
       ? []
-      : [
-          `--shard=${args.shard}`,
-          // Both: `blob` alone prints nothing, so a failed shard's log named no test and
-          // the failure could only be read in the job that merges the blobs.
-          '--reporter=default',
-          '--reporter=blob',
-          // The blob test reporter does not suppress Vitest's partial coverage table.
-          '--coverage.reporter=json-summary',
-          '--coverage.reporter=json',
-          // Its own subdirectory: Vitest empties the reports directory first, and
-          // shards sharing one checkout (ci:local) must not empty each other's.
-          `--coverage.reportsDirectory=coverage-node/${target}/shard-${args.shard.split('/')[0]}`,
-          `--outputFile.blob=.vitest-reports/${target}/blob-${args.shard.split('/')[0]}.json`,
-        ]),
+      : args.coverage
+        ? [
+            `--shard=${args.shard}`,
+            // Both: `blob` alone prints nothing, so a failed shard's log named no test and
+            // the failure could only be read in the job that merges the blobs.
+            '--reporter=default',
+            '--reporter=blob',
+            // The blob test reporter does not suppress Vitest's partial coverage table.
+            '--coverage.reporter=json-summary',
+            '--coverage.reporter=json',
+            // Its own subdirectory: Vitest empties the reports directory first, and
+            // shards sharing one checkout (ci:local) must not empty each other's.
+            `--coverage.reportsDirectory=coverage-node/${target}/shard-${args.shard.split('/')[0]}`,
+            `--outputFile.blob=.vitest-reports/${target}/blob-${args.shard.split('/')[0]}.json`,
+          ]
+        : [`--shard=${args.shard}`]),
   ];
 }
 

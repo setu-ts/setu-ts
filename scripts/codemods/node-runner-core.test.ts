@@ -65,9 +65,6 @@ describe('Per-member Node test runner', () => {
     for (const mode of [['--shard', '1/3'], ['--merge']]) {
       const valid = parseRunnerArgs(['--coverage', '--no-tooling', 'cli', ...mode]);
       expect(() => validateRunnerArgs(valid, ['packages/cli'])).not.toThrow();
-      expect(() => validateRunnerArgs({ ...valid, coverage: false }, ['packages/cli'])).toThrow(
-        'require --coverage',
-      );
       expect(() => validateRunnerArgs(valid, ['packages/cli', 'packages/common'])).toThrow(
         'exactly one',
       );
@@ -79,6 +76,25 @@ describe('Per-member Node test runner', () => {
         'refuse the tooling',
       );
     }
+    // A shard without coverage is allowed, and keeps the single-member and
+    // no-tooling rules.
+    const plainShard = parseRunnerArgs(['--no-tooling', 'cli', '--shard', '1/4']);
+    expect(() => validateRunnerArgs(plainShard, ['packages/cli'])).not.toThrow();
+    expect(() => validateRunnerArgs(plainShard, ['packages/cli', 'packages/common'])).toThrow(
+      'exactly one',
+    );
+    expect(() => validateRunnerArgs(plainShard, [])).toThrow('exactly one');
+    expect(() => validateRunnerArgs({ ...plainShard, selection: [] }, ['packages/cli'])).toThrow(
+      'exactly one',
+    );
+    expect(() => validateRunnerArgs({ ...plainShard, tooling: true }, ['packages/cli'])).toThrow(
+      'refuse the tooling',
+    );
+    // `--merge` still requires coverage.
+    const plainMerge = parseRunnerArgs(['--no-tooling', 'cli', '--merge']);
+    expect(() => validateRunnerArgs(plainMerge, ['packages/cli'])).toThrow(
+      '--merge requires --coverage',
+    );
     expect(() =>
       validateRunnerArgs(parseRunnerArgs(['--coverage', '--shard', '1/3', '--merge']), ['cli']),
     ).toThrow('mutually exclusive');
@@ -92,6 +108,12 @@ describe('Per-member Node test runner', () => {
       'vitest',
       'run',
       '--coverage',
+    ]);
+    expect(vitestArgs(parseRunnerArgs(['--shard', '1/4']), 'cli')).toEqual([
+      'exec',
+      'vitest',
+      'run',
+      '--shard=1/4',
     ]);
     expect(vitestArgs(parseRunnerArgs(['--coverage', '--shard', '2/3']), 'cli')).toEqual([
       'exec',

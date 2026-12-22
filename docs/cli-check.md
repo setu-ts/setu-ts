@@ -169,18 +169,25 @@ import line: in a module call or the flat barrel's registrar array. An imported 
 such reference is E003; run `setu sync` to restore its registration.
 
 Config wiring requires a value use outside import declarations; importing a barrel alone is `E006`,
-and `registerModules` must be called. The check parses `setu.config.ts` with `@babel/parser`, so
-template literals, regex literals, computed object keys (`{ [ROUTE_ID]: policy }`) and member access
-through a namespace import all classify. These still stop classification: the names `Object`,
-`Reflect`, `Proxy`, `constructor`, `prototype`, `__proto__`, `setPrototypeOf`, `defineProperty`,
-`defineProperties`, the four `__define…`/`__lookup…` accessors, `globalThis`, `self`, `window`,
-`eval`, `Function` and `require`; a computed member access whose key is not a string or number
-literal; any `import(`; an import from anything but a relative path or a known `@setu-ts/*` package;
-and source Babel cannot parse. Automatic edits retain their stricter lexer. An unclassifiable config
-produces one `W001` on `setu.config.ts`, naming the construct, line and affected symbols; the check
-cannot tell whether it registers them. A plain-function service missing `describe<Name>` receives
-`W005`: it is not re-exported from `src/services/index.ts`, which is a convenience listing rather
-than a registration.
+and `registerModules` must be called, under its own name or a name an import gives it
+(`import { registerModules as rm }`, then `rm(app.router, app.services)`). The check parses
+`setu.config.ts` with `@babel/parser`, so template literals, regex literals, computed object keys
+(`{ [ROUTE_ID]: policy }`) and member access through a namespace import all classify. These still
+stop classification: the names `Object`, `Reflect`, `Proxy`, `constructor`, `prototype`,
+`__proto__`, `setPrototypeOf`, `defineProperty`, `defineProperties`, the four
+`__define…`/`__lookup…` accessors, `globalThis`, `self`, `window`, `eval`, `Function` and `require`;
+a computed member access whose key is not a string or number literal; any `import(`; an import from
+anything but a relative path or a known `@setu-ts/*` package; and source Babel cannot parse.
+Automatic edits retain their stricter lexer. An unclassifiable config produces one `W001` on
+`setu.config.ts`, naming the construct, line and affected symbols; the check cannot tell whether it
+registers them. When the construct is the name `Object`, the finding also names the literal rewrite.
+For `E005`, a mention in a comment, an import declaration or a type position is not a hand
+registration; any other mention is. A config that uses `import()` is matched as text with only its
+comments excluded, and one the parser cannot read as raw text, so there a leftover import or a
+type-position mention still counts, and in the unreadable config a comment does too (the `setu.E005`
+section of the setu-check skill has the full rule). A plain-function service missing
+`describe<Name>` receives `W005`: it is not re-exported from `src/services/index.ts`, which is a
+convenience listing rather than a registration.
 
 Inside a project, `setu sync` rewrites the managed barrels — each seam family's `index.ts`,
 `src/modules/index.ts`, each module `index.ts` that starts with the CLI's marker line, and a
