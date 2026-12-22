@@ -352,13 +352,15 @@ describe('denoInstallRefusal', () => {
     expect(refusal).not.toContain('upgrading');
   });
 
-  it('refuses a JSR-pinned project, naming the upgrade guide', async () => {
+  it('refuses a JSR-pinned project, naming the same-version npm swap and the upgrade guide', async () => {
     const fs = createFakeFs({
       '/app/deno.json': '{ "imports": { "@setu-ts/kernel": "jsr:@setu-ts/kernel@^0.8.0" } }',
     });
     const refusal = await denoInstallRefusal(fs, '/app');
+    expect(refusal).toContain('pins the framework from JSR');
+    expect(refusal).toContain('npm:@setu-ts/<pkg>@<version>');
+    expect(refusal).toContain('`deno install`');
     expect(refusal).toContain('docs/upgrading.md');
-    expect(refusal).not.toContain('deno install');
   });
 });
 
