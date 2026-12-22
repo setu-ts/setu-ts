@@ -88,16 +88,12 @@ describe('metaHasVersion and publishArgs', () => {
   });
 
   it('adds --allow-slow-types only for a listed member, and forwards the flags', () => {
-    expect(publishArgs(member('k'), { dryRun: false, noCheck: false })).toEqual([
-      'publish',
-      '--allow-dirty',
-    ]);
+    expect(publishArgs(member('k'), { dryRun: false })).toEqual(['publish', '--allow-dirty']);
     expect(SLOW_TYPE_PACKAGES.has('@setu-ts/database-plugin')).toBe(true);
-    expect(publishArgs(member('database-plugin'), { dryRun: true, noCheck: true })).toEqual([
+    expect(publishArgs(member('database-plugin'), { dryRun: true })).toEqual([
       'publish',
       '--allow-dirty',
       '--allow-slow-types',
-      '--no-check',
       '--dry-run',
     ]);
   });
@@ -121,7 +117,6 @@ describe('runJsrPublish', () => {
       out: '/stage',
       version: '1.0.0',
       dryRun: false,
-      noCheck: false,
       load,
       fetchImpl,
       command: (cmd, args, cwd) => {
@@ -151,7 +146,6 @@ describe('runJsrPublish', () => {
       out: '/stage',
       version: '1.0.0',
       dryRun: true,
-      noCheck: true,
       load,
       fetchImpl,
       command: (_cmd, args) => {
@@ -161,11 +155,11 @@ describe('runJsrPublish', () => {
     });
     expect(result.performed).toHaveLength(3);
     expect(fetchImpl).not.toHaveBeenCalled();
-    expect(calls[0]).toBe('publish --allow-dirty --no-check --dry-run');
+    expect(calls[0]).toBe('publish --allow-dirty --dry-run');
   });
 
   it('stops on a registry error and on the first failed publish, naming it', async () => {
-    const base = { out: '/stage', version: '1.0.0', dryRun: false, noCheck: false, load };
+    const base = { out: '/stage', version: '1.0.0', dryRun: false, load };
     await expect(
       runJsrPublish({
         ...base,
@@ -185,7 +179,7 @@ describe('runJsrPublish', () => {
   });
 
   it('refuses an empty tree and a tree staged at another version', async () => {
-    const base = { out: '/stage', version: '2.0.0', dryRun: true, noCheck: false };
+    const base = { out: '/stage', version: '2.0.0', dryRun: true };
     await expect(runJsrPublish({ ...base, load: () => Promise.resolve([]) })).rejects.toThrow(
       'No staged packages in /stage',
     );
@@ -243,7 +237,7 @@ describe('main', () => {
 
   it('resolves --out against cwd, forwards flags and reports failure as exit 1', async () => {
     const seen: string[] = [];
-    const ok = await main(['--out', 'stage', '1.0.0', '--dry-run', '--no-check'], '/repo', {
+    const ok = await main(['--out', 'stage', '1.0.0', '--dry-run'], '/repo', {
       load: (out) => {
         seen.push(out);
         return Promise.resolve([member('common')]);
@@ -254,7 +248,7 @@ describe('main', () => {
       },
     });
     expect(ok).toBe(0);
-    expect(seen).toEqual(['/repo/stage', 'publish --allow-dirty --no-check --dry-run']);
+    expect(seen).toEqual(['/repo/stage', 'publish --allow-dirty --dry-run']);
     const defaults: string[] = [];
     expect(
       await main(['1.0.0'], '/repo', {

@@ -81,7 +81,8 @@ recommended option is the one this plan is written against.
   `needs: [gates, cli-coverage]` only, in parallel with `publish`, as Hono and Valibot do; B — after
   `publish`, as Zod does.
 - **D3 First JSR version:** A (recommended; approved 2026-12-22) — 0.14.0 (or the next tag if D9 is
-  B); 0.9–0.13 stay missing, as Hono started at 4.4.0-rc.1.
+  B); 0.9–0.13 stay missing. With D9 revised to C, the first JSR version is the first tag after this
+  merges, as Hono started at 4.4.0-rc.1.
 - **D4 CLI install source:** A (recommended; approved 2026-12-22) — none; scaffolds keep `npm:`; B —
   a `--registry jsr` choice.
 - **D5 Smoke closure:** A (recommended; approved 2026-12-22) — only an npm install closes a smoke
@@ -123,14 +124,13 @@ recommended option is the one this plan is written against.
 
 ### 3.2 Publish order, resume and flags
 
-- **Decision:** `scripts/jsr-publish.ts <version> [--dry-run] [--no-check]` computes a topological
-  order from the `@setu-ts/*` edges, then for each member: reads
-  `https://jsr.io/@setu-ts/<n>/meta.json`, skips the member if `<version>` is listed, else runs
-  `deno publish` in that member's staging directory, adding `--allow-slow-types` for a member named
-  in the committed `SLOW_TYPE_PACKAGES` list, which `test/unit/jsr-slow-types.test.ts` keeps equal
-  to the packages whose syntax tree holds a top-level `declare module '@setu-ts/…'` (D8) and
-  `--no-check` only when passed (D9's backfill), and always `--allow-dirty` (the staging tree is
-  generated under the ignored `.tmp/`; without it `deno publish` refuses whenever the repository has
+- **Decision:** `scripts/jsr-publish.ts <version> [--dry-run]` computes a topological order from the
+  `@setu-ts/*` edges, then for each member: reads `https://jsr.io/@setu-ts/<n>/meta.json`, skips the
+  member if `<version>` is listed, else runs `deno publish` in that member's staging directory,
+  adding `--allow-slow-types` for a member named in the committed `SLOW_TYPE_PACKAGES` list, which
+  `test/unit/jsr-slow-types.test.ts` keeps equal to the packages whose syntax tree holds a top-level
+  `declare module '@setu-ts/…'` (D8), and always `--allow-dirty` (the staging tree is generated
+  under the ignored `.tmp/`; without it `deno publish` refuses whenever the repository has
   uncommitted files). It stops on the first failure with the member's name. `--dry-run` runs the
   same per-member command with `--dry-run` and reads no registry (the PR gate: members resolve each
   other inside the staging workspace, so unpublished versions do not fail it; measured about 3 s a
@@ -193,9 +193,10 @@ recommended option is the one this plan is written against.
 - **Decision:** `.github/workflows/jsr-backfill.yml`, `workflow_dispatch` only, input `tag`;
   environment `jsr`; checks out the workflow's own commit for `scripts/` and the tag's tree into a
   subdirectory, refuses unless the tag is an ancestor of `origin/main`, then runs the generator over
-  the tag's packages and `jsr-publish.ts <v> --no-check` (the `v0.14.0` tree predates §3.5; its
-  release gates passed in run 50671546418). Not run for `v0.14.0` (D9 revised to C); kept for a tag
-  whose `jsr` job fails and cannot be re-run.
+  the tag's packages and `jsr-publish.ts <v>`, with every check the tag's own `jsr` job runs (an
+  earlier `--no-check`, for the `v0.14.0` tree that predates §3.5, was removed with D9's revision).
+  Not run for `v0.14.0` (D9 revised to C); kept for a tag whose `jsr` job fails and cannot be
+  re-run.
 - **Why:** a re-run of a tag's workflow uses that tag's `release.yml`, so a broken or expired `jsr`
   job needs a dispatch that brings its own scripts.
 - **Test home:** `test/apps-gate.test.ts` (dispatch-only trigger, ancestor check, environment `jsr`,
@@ -233,7 +234,6 @@ type only.
 | Option                         | Consumer               | Behavior (per implementation)                          |
 | ------------------------------ | ---------------------- | ------------------------------------------------------ |
 | `jsr-publish.ts --dry-run`     | `ci.yml` `jsr-dry-run` | per-member dry runs, no registry reads or writes       |
-| `jsr-publish.ts --no-check`    | `jsr-backfill.yml`     | passed through to `deno publish`                       |
 | `jsr-backfill.yml` input `tag` | the backfill job       | checked out and ancestor-checked against `origin/main` |
 
 ## 5. Implementation files
@@ -245,7 +245,7 @@ type only.
 | `scripts/script-targets.ts`                                                                       | add the two scripts to the measured inventory                               |
 | `.github/workflows/release.yml`                                                                   | `jsr` job (§3.3)                                                            |
 | `.github/workflows/ci.yml`                                                                        | `jsr-dry-run` job (§3.4)                                                    |
-| `.github/workflows/jsr-backfill.yml`                                                              | one-time/outage backfill (§3.7)                                             |
+| `.github/workflows/jsr-backfill.yml`                                                              | backfill for a failed `jsr` job (§3.7)                                      |
 | `packages/runtime/src/worker/task-port.ts`                                                        | Deno type fix (§3.5)                                                        |
 | `package.json`                                                                                    | `release:jsr-manifests`, `release:jsr-publish`; drop `release:set-metadata` |
 | `scripts/jsr-sunset.ts`, `scripts/set-jsr-metadata.ts` (+3 tests)                                 | removed (§3.8)                                                              |
@@ -256,7 +256,7 @@ type only.
 | Test file                         | src covered                                         | Key assertions (and the signature each call type-checks against)                                                                                                                                                                                                                                                                                                                                                      |
 | --------------------------------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test/unit/jsr-manifests.test.ts` | `scripts/jsr-manifests.ts`                          | a fixture workspace → exact `deno.json` per member (subpath map, collapsed `.`, `jsr:` for `@setu-ts/*`, `npm:` for deps AND peers, version argument); root `compilerOptions` equal the fields read from a fixture `tsconfig.base.json`; refusals for an unmappable export, a non-semver range, an unlisted member; and one test over the REAL repository asserting every `PUBLISHED_PACKAGES` member gets a manifest |
-| `test/unit/jsr-publish.test.ts`   | `scripts/jsr-publish.ts`                            | topological order (common first, a cycle refused); a version present in `meta.json` skipped; the flag set per member taken from a table of fixture sources (with and without `declare module '@setu-ts/`); `--no-check` forwarded only when passed; first failure stops and names the member; `--dry-run` runs one workspace command; a non-200 `meta.json` other than 404 fails                                      |
+| `test/unit/jsr-publish.test.ts`   | `scripts/jsr-publish.ts`                            | topological order (common first, a cycle refused); a version present in `meta.json` skipped; the flag set per member taken from a table of fixture sources (with and without `declare module '@setu-ts/`); first failure stops and names the member; `--dry-run` runs one workspace command; a non-200 `meta.json` other than 404 fails                                                                               |
 | `test/apps-gate.test.ts`          | `release.yml`, `ci.yml`, `jsr-backfill.yml` (shape) | §3.3, §3.4, §3.7 assertions                                                                                                                                                                                                                                                                                                                                                                                           |
 | existing runtime worker tests     | `packages/runtime/src/worker/task-port.ts`          | unchanged behaviour; the file stays ≥90%                                                                                                                                                                                                                                                                                                                                                                              |
 

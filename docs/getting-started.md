@@ -111,11 +111,15 @@ packages (`cloudflare-plugin`, `database-plugin`, `messaging-plugin`, `static-pl
 `@setu-ts/common`'s types through module augmentation, so JSR may generate no type declarations for
 them on that route, or replace the affected types with `any`.
 
+The `setu` CLI loads a project's packages from npm, so it refuses plugin commands in a Deno project
+that imports the framework from `jsr:` and has no `node_modules/@setu-ts/kernel`. Keep `npm:`
+imports in a project you run the CLI in.
+
 <!-- version:history -->
 
-Releases 0.9.0 to 0.14.0 are on npm only and releases through 0.8.0 on JSR only; JSR has every
-release tagged after the mirror — see the [upgrading guide](upgrading.md) to move a project from
-them.
+JSR has every release tagged after the mirror began. The releases between 0.9.0 and the mirror are
+on npm only. Releases through 0.8.0 are on JSR only; the [upgrading guide](upgrading.md) moves a
+project from them to npm.
 
 ## Your First Application
 

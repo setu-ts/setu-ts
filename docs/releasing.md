@@ -636,8 +636,8 @@ whose `jsr` job cannot be re-run (its run expired, or the job is broken in that 
 is published with the **JSR backfill** workflow: dispatch it by hand from `main` with the tag as
 input. GitHub offers a manual run only for a workflow on the default branch, so it can run once a
 release has carried it to `main`. It refuses a dispatch from any other branch, a tag that is not in
-`main`'s history, runs no gates (the tag's own release gates already ran), and passes `--no-check`,
-because an older tree may lack the Deno-only type fixes its `tsc` gates did not need. It reads the
+`main`'s history, runs no gates (the tag's own release gates already ran), and skips none of the
+checks the tag's `jsr` job runs, so a tag that failed one there fails it again here. It reads the
 `--allow-slow-types` list from `main`, not from the tag. A JSR version can be deleted only within 24
 hours, with fewer than 10 downloads, and while no published package depends on it; its number stays
 reserved afterwards. Otherwise yank it.

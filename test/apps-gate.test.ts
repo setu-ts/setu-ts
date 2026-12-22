@@ -941,10 +941,12 @@ describe('M111c npm workflow boundaries', () => {
       '[ "$GITHUB_REF" = refs/heads/main ]',
       'git merge-base --is-ancestor',
       'origin/main',
-      '--no-check',
+      'run: node scripts/jsr-publish.ts "${TAG#v}"',
     ])
       expect(text).toContain(fragment);
     expect(text.match(/id-token: write/g)).toHaveLength(1);
+    // The same checks as the tag's own `jsr` job: no flag skips one.
+    expect(text).not.toContain('--no-check');
     // The tag arrives as an input; it reaches the shell only through `env`.
     expect(text).not.toMatch(/run:[^\n]*\$\{\{\s*inputs\./);
     const uses = [...text.matchAll(/^\s*-?\s*uses:\s*(\S+)(.*)$/gm)];

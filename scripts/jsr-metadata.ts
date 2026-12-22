@@ -7,9 +7,9 @@
  * WHY THIS IS DATA AND NOT DERIVED. The descriptions started as the README
  * feature-table cells, which are already reviewed prose, but they are frozen
  * here rather than scraped: a README cell is written for a table that names the
- * package in an adjacent column, while a JSR description is read standalone.
- * Scraping would also make a README formatting change silently rewrite 47 public
- * package pages.
+ * package in an adjacent column, while a package description is read standalone.
+ * Scraping would also make a README formatting change silently rewrite every
+ * package's npm description.
  *
  * WHAT THE COMPAT FLAGS CLAIM. A flag is `true` when the package is usable on
  * that runtime through its default, zero-dependency path — not when every

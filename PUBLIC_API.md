@@ -13469,8 +13469,8 @@ target installs with its own package manager: `npm install` (Node, Workers), `bu
 The CLI loads a project's TypeScript — `setu.config.ts` for plugin commands, a custom schematic —
 through `tsx`, from the project's own `node_modules`. A Deno project sets `nodeModulesDir: "auto"`,
 so `deno install` creates that directory; until it has, plugin commands refuse by name and name the
-command that fixes it. A Deno project pinning the framework from JSR (`jsr:@setu-ts/…`, 0.8 and
-earlier) is refused the same way, pointing at the upgrade guide.
+command that fixes it. A Deno project pinning the framework from JSR (`jsr:@setu-ts/…`) with no
+`node_modules/@setu-ts/kernel` is refused the same way, pointing at the upgrade guide.
 
 ### `@setu-ts/cli/main` — the process boundary
 

@@ -19,9 +19,8 @@ name: JSR backfill
 # not from the tag: a package that stopped declaring an ambient module after
 # the tag would be published without the flag, and JSR would refuse it.
 #
-# `--no-check` skips Deno's type check: a tag cut before the Deno-only type
-# fixes (runtime's task port and Node types) would fail it although its own
-# `tsc` gates passed. Slow-type, specifier and export checks still run.
+# The publisher runs every check the tag's own `jsr` job runs; no flag skips
+# one, so a tag that failed a check there fails it here too.
 #
 # Every action is pinned to a full commit SHA: this job can mint a JSR OIDC
 # token.
@@ -75,4 +74,4 @@ jobs:
       - name: Stage the JSR tree from the tag
         run: node scripts/jsr-manifests.ts "${TAG#v}" --root "$RUNNER_TEMP/release"
       - name: Publish to JSR
-        run: node scripts/jsr-publish.ts "${TAG#v}" --no-check
+        run: node scripts/jsr-publish.ts "${TAG#v}"

@@ -4,7 +4,7 @@
  * package at a time in dependency order.
  *
  * ```
- * node scripts/jsr-publish.ts <version> [--dry-run] [--no-check] [--out <dir>]
+ * node scripts/jsr-publish.ts <version> [--dry-run] [--out <dir>]
  * ```
  *
  * - **Order.** JSR refuses a package whose `jsr:` dependency version does not
@@ -26,8 +26,6 @@
  * - **Dry run.** `--dry-run` runs the same per-member command with
  *   `--dry-run` and reads no registry: members resolve each other inside the
  *   staging workspace, so it needs nothing on JSR.
- * - **`--no-check`** is forwarded to `deno publish`; only the backfill of a
- *   tag that predates a Deno-only type fix passes it.
  *
  * Every publish passes `--allow-dirty`: the staging tree lives under the
  * git-ignored `.tmp/`, and the files it publishes are generated, not the
@@ -57,7 +55,6 @@ export interface JsrPublishOptions {
   readonly out: string;
   readonly version: string;
   readonly dryRun: boolean;
-  readonly noCheck: boolean;
   readonly command?: (cmd: string, args: readonly string[], cwd: string) => Promise<void>;
   readonly fetchImpl?: typeof fetch;
   readonly load?: (out: string) => Promise<readonly StagedMember[]>;
@@ -144,16 +141,12 @@ export function metaHasVersion(meta: unknown, version: string): boolean {
  * The `deno publish` arguments for one member.
  *
  * @param member - The staged member
- * @param options - Whether this is a dry run and whether type checking is skipped
+ * @param options - Whether this is a dry run
  * @returns The arguments after `deno`
  */
-export function publishArgs(
-  member: StagedMember,
-  options: { readonly dryRun: boolean; readonly noCheck: boolean },
-): string[] {
+export function publishArgs(member: StagedMember, options: { readonly dryRun: boolean }): string[] {
   const args = ['publish', '--allow-dirty'];
   if (SLOW_TYPE_PACKAGES.has(member.manifest.name)) args.push('--allow-slow-types');
-  if (options.noCheck) args.push('--no-check');
   if (options.dryRun) args.push('--dry-run');
   return args;
 }
@@ -242,7 +235,7 @@ export async function runJsrPublish(options: JsrPublishOptions): Promise<JsrPubl
 }
 
 /**
- * The command: `node scripts/jsr-publish.ts <version> [--dry-run] [--no-check] [--out <dir>]`.
+ * The command: `node scripts/jsr-publish.ts <version> [--dry-run] [--out <dir>]`.
  *
  * @param argv - The arguments after the script path
  * @param cwd - The directory `--out` resolves against
@@ -255,19 +248,15 @@ export async function main(
   options: Pick<JsrPublishOptions, 'command' | 'fetchImpl' | 'load'> = {},
 ): Promise<number> {
   const usage = (): number => {
-    console.error(
-      'Usage: node scripts/jsr-publish.ts <version> [--dry-run] [--no-check] [--out <dir>]',
-    );
+    console.error('Usage: node scripts/jsr-publish.ts <version> [--dry-run] [--out <dir>]');
     return 2;
   };
   let version: string | undefined;
   let out = '.tmp/jsr';
   let dryRun = false;
-  let noCheck = false;
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
     if (arg === '--dry-run') dryRun = true;
-    else if (arg === '--no-check') noCheck = true;
     else if (arg === '--out') {
       const value = argv[(index += 1)];
       if (value === undefined) return usage();
@@ -284,7 +273,6 @@ export async function main(
       out: resolve(cwd, out),
       version,
       dryRun,
-      noCheck,
     });
     return 0;
   } catch (error) {
