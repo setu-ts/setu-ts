@@ -183,11 +183,12 @@ async function denoManifestIn(fs: IFileSystem, dir: string): Promise<string | un
  * own; a list holding `apps/<name>` or `apps/*` and no `!` exclusion → the
  * root (the CLI's own `["./apps/*", "./libs/*"]` included); a list of
  * lower-case literal paths (letters, digits, `._@+-`) without the member → the
- * member's own. Any other
- * list (another glob, `?`, an exclusion, a `..` segment) is matched by Deno's
- * own rules, which the CLI does not reimplement, so both files are named with
- * the condition. A Deno workspace above the Setu root is not seen: the search
- * stops at the Setu root.
+ * member's own. Any other list (another glob, `?`, an exclusion, a `.`, `..`
+ * or empty segment, an upper-case or whitespace character) is matched by
+ * Deno's own rules, which the CLI does not reimplement, so both files are
+ * named with the condition; so is a Deno manifest found between the project
+ * and the Setu root. A Deno workspace above the Setu root is not seen: the
+ * search stops at the Setu root.
  *
  * @param fs - The CLI's filesystem
  * @param searchDirs - {@linkcode installSearchDirs} for the project, nearest first
@@ -204,6 +205,14 @@ async function nodeModulesDirTarget(
   const own = escapeName(manifest);
   const root = searchDirs[searchDirs.length - 1]!;
   if (root === dir) return own;
+  const conditional = (workspaceManifest: string): string =>
+    `${escapeName(workspaceManifest)} if its "workspace" includes this project, otherwise in ${own}`;
+  // A hand-written Deno manifest between the project and the Setu root may be
+  // the Deno workspace instead; the CLI does not decide that.
+  for (const between of searchDirs.slice(1, -1)) {
+    const found = await denoManifestIn(fs, between);
+    if (found !== undefined) return conditional(found);
+  }
   const rootManifest = await denoManifestIn(fs, root);
   if (rootManifest === undefined) return own;
   let parsed: unknown;
@@ -225,7 +234,9 @@ async function nodeModulesDirTarget(
   const member = dir.slice(root.replace(/[\\/]+$/, '').length + 1).replaceAll('\\', '/');
   const paths = entries
     .filter((entry): entry is string => typeof entry === 'string')
-    .map((entry) => entry.replace(/^\.\//, '').replace(/\/+$/, ''));
+    // One trailing slash is Deno's directory form; a second leaves an empty
+    // segment, which Deno refuses and the allowlist below does not admit.
+    .map((entry) => entry.replace(/^\.\//, '').replace(/\/$/, ''));
   // Only what is certain is decided: listed with no exclusion → the root;
   // every entry a normalized literal and none of them the member → its own.
   // Globs, exclusions and unnormalized paths are Deno's to match.
@@ -241,7 +252,7 @@ async function nodeModulesDirTarget(
       .split('/')
       .every((segment) => /^[a-z0-9._@+-]+$/.test(segment) && segment !== '.' && segment !== '..');
   if (paths.every(literal)) return own;
-  return `${escapeName(rootManifest)} if its "workspace" includes this project, otherwise in ${own}`;
+  return conditional(rootManifest);
 }
 
 /** Whether a path exists on the CLI's filesystem. */

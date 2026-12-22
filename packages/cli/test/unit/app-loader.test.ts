@@ -353,6 +353,8 @@ describe('denoInstallRefusal', () => {
       '[" ./apps/api"]',
       '["./apps/a\\tpi"]',
       '["./Apps/api"]',
+      '["./apps/api//"]',
+      '["./apps/*//"]',
     ]) {
       const fs = createFakeFs({
         '/ws/setu.workspace.json': workspace('api'),
@@ -377,6 +379,19 @@ describe('denoInstallRefusal', () => {
     });
     expect(await denoInstallRefusal(fs, '/ws/apps/api')).toContain(
       '"nodeModulesDir": "auto" in /ws/deno.json and run',
+    );
+  });
+
+  it('names both when a Deno manifest sits between the project and the Setu root', async () => {
+    const fs = createFakeFs({
+      '/ws/setu.workspace.json': workspace('api'),
+      '/ws/apps/deno.json': '{ "workspace": ["./api"] }',
+      '/ws/apps/api/deno.json':
+        '{ "imports": { "@setu-ts/kernel": "jsr:@setu-ts/kernel@^0.8.0" } }',
+    });
+    expect(await denoInstallRefusal(fs, '/ws/apps/api')).toContain(
+      '"nodeModulesDir": "auto" in /ws/apps/deno.json if its "workspace" includes this project, ' +
+        'otherwise in /ws/apps/api/deno.json and run',
     );
   });
 
