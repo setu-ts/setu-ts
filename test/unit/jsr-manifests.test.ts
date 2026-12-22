@@ -7,6 +7,7 @@ import {
   DENO_NODE_TYPES,
   JsrManifestError,
   SHARED_COMPILER_OPTIONS,
+  clearStagingTree,
   generateJsrTree,
   jsrCompilerOptions,
   jsrExports,
@@ -195,7 +196,10 @@ describe('generateJsrTree', () => {
   it('stages each member with its manifest and writes the workspace root', async () => {
     const root = await fixture();
     const out = join(root, '.tmp/jsr');
+    // An earlier staging tree is replaced, stale files included.
     await mkdir(join(out, 'stale'), { recursive: true });
+    await writeFile(join(out, 'stale/x'), 'old');
+    await writeFile(join(out, 'deno.json'), JSON.stringify({ workspace: ['./stale'] }));
     const members = await generateJsrTree(root, '0.14.0', out, [
       'packages/common',
       'packages/kernel',
@@ -257,18 +261,57 @@ describe('generateJsrTree', () => {
   }, 60_000);
 });
 
+describe('clearStagingTree', () => {
+  it('accepts an absent or empty directory and refuses one that is not a staging tree', async () => {
+    const dir = await temp();
+    await clearStagingTree(join(dir, 'absent'));
+    await mkdir(join(dir, 'empty'));
+    await clearStagingTree(join(dir, 'empty'));
+    for (const [name, manifest] of [
+      ['checkout', undefined],
+      ['broken', '{not json'],
+      ['other', JSON.stringify({ name: '@x/y' })],
+    ] as const) {
+      const target = join(dir, name);
+      await mkdir(target);
+      await writeFile(join(target, 'keep.txt'), 'work');
+      if (manifest !== undefined) await writeFile(join(target, 'deno.json'), manifest);
+      await expect(clearStagingTree(target)).rejects.toThrow(
+        `Refusing to replace ${target}: it is not empty and not a JSR staging tree`,
+      );
+      expect(await readFile(join(target, 'keep.txt'), 'utf8')).toBe('work');
+    }
+  });
+});
+
 describe('main', () => {
-  it('prints usage without a version and fails on a refused tree', async () => {
-    expect(await main([], ROOT)).toBe(2);
-    expect(await main(['--out', 'x'], ROOT)).toBe(2);
+  it('prints usage for a missing version, a missing value, or an unknown argument', async () => {
+    for (const argv of [
+      [],
+      ['--out', 'x'],
+      ['1.0.0', '--out'],
+      ['1.0.0', '--root'],
+      ['1.0.0', '--dry_run'],
+      ['1.0.0', '2.0.0'],
+    ]) {
+      expect(await main(argv, ROOT), argv.join(' ')).toBe(2);
+    }
+  });
+
+  it('fails on a tree it cannot stage', async () => {
     const root = await temp();
     expect(await main(['1.0.0', '--root', root, '--out', join(root, 'o')], ROOT)).toBe(1);
   });
 
-  it('stages the fixture through the command', async () => {
-    const root = await fixture();
-    const code = await main(['0.1.0', '--root', root, '--out', join(root, 'o')], ROOT);
-    // The real PUBLISHED_PACKAGES list is used, and the fixture lacks most members.
-    expect(code).toBe(1);
-  });
+  it('stages a tree given by --root, relative to the working directory', async () => {
+    // The backfill stages a tag's tree this way; the real list needs a real tree.
+    const out = await temp();
+    const code = await main(['9.9.8', '--root', '.', '--out', join(out, 'jsr')], ROOT);
+    expect(code).toBe(0);
+    const kernel = JSON.parse(await readFile(join(out, 'jsr/packages/kernel/deno.json'), 'utf8'));
+    expect(kernel.version).toBe('9.9.8');
+    expect(kernel.imports['@setu-ts/common']).toBe('jsr:@setu-ts/common@^9.9.8');
+    const workspace = JSON.parse(await readFile(join(out, 'jsr/deno.json'), 'utf8'));
+    expect(workspace.workspace).toEqual(PUBLISHED_PACKAGES.map((dir) => `./${dir}`));
+  }, 60_000);
 });

@@ -16,10 +16,13 @@
  *   where the last one stopped. A 404 means the package has no versions yet;
  *   any other failure stops the run.
  * - **Slow types.** A member whose source augments a `@setu-ts/*` module
- *   (`declare module '@setu-ts/…'`) cannot pass JSR's slow-type check, so it
- *   alone is published with `--allow-slow-types`; every other member keeps the
- *   check. JSR then ships no `.d.ts` for that package to Node users of
- *   `npm.jsr.io`.
+ *   (`declare module '@setu-ts/…'`) cannot pass JSR's slow-type check, so the
+ *   members in {@link SLOW_TYPE_PACKAGES} alone are published with
+ *   `--allow-slow-types`; every other member keeps the check. JSR then may
+ *   generate no type declarations for those on `npm.jsr.io`, or replace the
+ *   affected types with `any`. The list is committed rather than scanned, so
+ *   the release job needs no parser; `test/unit/jsr-slow-types.test.ts`
+ *   rebuilds it from each package's syntax tree and fails when they differ.
  * - **Dry run.** `--dry-run` runs the same per-member command with
  *   `--dry-run` and reads no registry: members resolve each other inside the
  *   staging workspace, so it needs nothing on JSR.
@@ -32,7 +35,7 @@
  *
  * @module
  */
-import { readFile, readdir } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { run as runProcess } from './lib/run.ts';
 
@@ -47,8 +50,6 @@ export interface StagedManifest {
 export interface StagedMember {
   readonly dir: string;
   readonly manifest: StagedManifest;
-  /** Every `.ts` source of the member, for the augmentation scan. */
-  readonly sources: readonly string[];
 }
 
 /** Process and network seams; tests observe the exact command and lookup order. */
@@ -68,18 +69,18 @@ export interface JsrPublishResult {
   readonly skipped: readonly string[];
 }
 
-const AUGMENTATION = /^\s*declare\s+module\s+['"]@setu-ts\//m;
-
 /**
- * Whether any source augments a `@setu-ts/*` module, which JSR's slow-type
- * check refuses (`unsupported-ambient-module`).
- *
- * @param sources - The member's source texts
- * @returns `true` when the member needs `--allow-slow-types`
+ * The JSR names published with `--allow-slow-types`: each augments a
+ * `@setu-ts/*` module, which JSR's slow-type check refuses
+ * (`unsupported-ambient-module`). Kept equal to the source by
+ * `test/unit/jsr-slow-types.test.ts`.
  */
-export function needsSlowTypes(sources: readonly string[]): boolean {
-  return sources.some((text) => AUGMENTATION.test(text));
-}
+export const SLOW_TYPE_PACKAGES: ReadonlySet<string> = new Set([
+  '@setu-ts/cloudflare-plugin',
+  '@setu-ts/database-plugin',
+  '@setu-ts/messaging-plugin',
+  '@setu-ts/static-plugin',
+]);
 
 /**
  * The `@setu-ts/*` package names a staged manifest imports through `jsr:`.
@@ -149,24 +150,15 @@ export function publishArgs(
   options: { readonly dryRun: boolean; readonly noCheck: boolean },
 ): string[] {
   const args = ['publish', '--allow-dirty'];
-  if (needsSlowTypes(member.sources)) args.push('--allow-slow-types');
+  if (SLOW_TYPE_PACKAGES.has(member.manifest.name)) args.push('--allow-slow-types');
   if (options.noCheck) args.push('--no-check');
   if (options.dryRun) args.push('--dry-run');
   return args;
 }
 
-async function sourcesUnder(dir: string): Promise<string[]> {
-  const entries = await readdir(dir, { recursive: true, withFileTypes: true });
-  const files = entries
-    .filter((entry) => entry.isFile() && entry.name.endsWith('.ts'))
-    .map((entry) => join(entry.parentPath, entry.name))
-    .sort();
-  return Promise.all(files.map((file) => readFile(file, 'utf8')));
-}
-
 /**
- * Reads the staging tree: the root `deno.json` workspace list, each member's
- * `deno.json`, and its `src/` sources.
+ * Reads the staging tree: the root `deno.json` workspace list and each
+ * member's `deno.json`.
  *
  * @param out - The staging directory
  * @returns The members, in workspace order
@@ -179,7 +171,7 @@ export async function loadStagedMembers(out: string): Promise<readonly StagedMem
   for (const entry of root.workspace ?? []) {
     const dir = join(out, entry);
     const manifest = JSON.parse(await readFile(join(dir, 'deno.json'), 'utf8')) as StagedManifest;
-    members.push({ dir, manifest, sources: await sourcesUnder(join(dir, 'src')) });
+    members.push({ dir, manifest });
   }
   return members;
 }
@@ -260,23 +252,37 @@ export async function main(
   cwd: string,
   options: Pick<JsrPublishOptions, 'command' | 'fetchImpl' | 'load'> = {},
 ): Promise<number> {
-  const outIndex = argv.indexOf('--out');
-  const version = argv.find(
-    (arg, index) => !arg.startsWith('--') && (outIndex < 0 || index !== outIndex + 1),
-  );
-  if (!version || (outIndex >= 0 && argv[outIndex + 1] === undefined)) {
+  const usage = (): number => {
     console.error(
       'Usage: node scripts/jsr-publish.ts <version> [--dry-run] [--no-check] [--out <dir>]',
     );
     return 2;
+  };
+  let version: string | undefined;
+  let out = '.tmp/jsr';
+  let dryRun = false;
+  let noCheck = false;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index]!;
+    if (arg === '--dry-run') dryRun = true;
+    else if (arg === '--no-check') noCheck = true;
+    else if (arg === '--out') {
+      const value = argv[(index += 1)];
+      if (value === undefined) return usage();
+      out = value;
+    } else if (arg.startsWith('-') || version !== undefined) {
+      // An unknown flag (`--dry_run`) must never fall through to a real publish.
+      return usage();
+    } else version = arg;
   }
+  if (version === undefined) return usage();
   try {
     await runJsrPublish({
       ...options,
-      out: resolve(cwd, outIndex >= 0 ? argv[outIndex + 1]! : '.tmp/jsr'),
+      out: resolve(cwd, out),
       version,
-      dryRun: argv.includes('--dry-run'),
-      noCheck: argv.includes('--no-check'),
+      dryRun,
+      noCheck,
     });
     return 0;
   } catch (error) {

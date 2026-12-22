@@ -5,6 +5,11 @@ name: JSR backfill
 # before the JSR mirror existed (v0.14.0), or one whose `jsr` job cannot be
 # re-run, has no other way onto JSR.
 #
+# GitHub offers a manual run only for a workflow on the default branch, `main`,
+# so this file is dispatchable once a release has carried it there. It runs
+# from `main` only (checked below), and the `jsr` environment therefore allows
+# the `main` branch as well as `v*` tags (docs/releasing.md, "One-time setup").
+#
 # What it trusts: the tag's release gates already ran on the tag; this job runs
 # none. It refuses any input that is not a release tag already in main's
 # history, so only a reviewed release merge can be published from here. The
@@ -48,9 +53,11 @@ jobs:
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:
           deno-version: 2.9.6
-      - name: Refuse anything but a reviewed release tag in main
+      - name: Refuse anything but a reviewed release tag in main, dispatched from main
         run: |
           set -euo pipefail
+          [ "$GITHUB_REF" = refs/heads/main ] \
+            || { echo "::error::dispatch from main, not $GITHUB_REF"; exit 1; }
           case "$TAG" in
             v[0-9]*.[0-9]*.[0-9]*) ;;
             *) echo "::error::'$TAG' is not a release tag"; exit 1 ;;

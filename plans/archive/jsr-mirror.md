@@ -122,14 +122,16 @@ recommended option is the one this plan is written against.
 - **Decision:** `scripts/jsr-publish.ts <version> [--dry-run] [--no-check]` computes a topological
   order from the `@setu-ts/*` edges, then for each member: reads
   `https://jsr.io/@setu-ts/<n>/meta.json`, skips the member if `<version>` is listed, else runs
-  `deno publish` in that member's staging directory, adding `--allow-slow-types` when the member's
-  source contains `declare module '@setu-ts/` (D8) and `--no-check` only when passed (D9's
-  backfill), and always `--allow-dirty` (the staging tree is generated under the ignored `.tmp/`;
-  without it `deno publish` refuses whenever the repository has uncommitted files). It stops on the
-  first failure with the member's name. `--dry-run` runs the same per-member command with
-  `--dry-run` and reads no registry (the PR gate: members resolve each other inside the staging
-  workspace, so unpublished versions do not fail it; measured about 3 s a member). Every spawned
-  command and URL goes through an injected runner and fetcher so the tests drive all branches.
+  `deno publish` in that member's staging directory, adding `--allow-slow-types` for a member named
+  in the committed `SLOW_TYPE_PACKAGES` list, which `test/unit/jsr-slow-types.test.ts` keeps equal
+  to the packages whose syntax tree holds a top-level `declare module '@setu-ts/…'` (D8) and
+  `--no-check` only when passed (D9's backfill), and always `--allow-dirty` (the staging tree is
+  generated under the ignored `.tmp/`; without it `deno publish` refuses whenever the repository has
+  uncommitted files). It stops on the first failure with the member's name. `--dry-run` runs the
+  same per-member command with `--dry-run` and reads no registry (the PR gate: members resolve each
+  other inside the staging workspace, so unpublished versions do not fail it; measured about 3 s a
+  member). Every spawned command and URL goes through an injected runner and fetcher so the tests
+  drive all branches.
 - **Why:** the v0.8.0 workflow recorded that JSR rejects a missing dependency version and that a
   re-run must skip what already published; per-member runs are what let the slow-type bypass stay
   per package.

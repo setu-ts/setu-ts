@@ -938,6 +938,7 @@ describe('M111c npm workflow boundaries', () => {
       'environment: jsr',
       'id-token: write',
       'persist-credentials: false',
+      '[ "$GITHUB_REF" = refs/heads/main ]',
       'git merge-base --is-ancestor',
       'origin/main',
       '--no-check',

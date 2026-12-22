@@ -8,11 +8,11 @@ import {
   loadStagedMembers,
   main,
   metaHasVersion,
-  needsSlowTypes,
   publishArgs,
   publishOrder,
   runCommand,
   runJsrPublish,
+  SLOW_TYPE_PACKAGES,
 } from '../../scripts/jsr-publish.ts';
 
 const temps: string[] = [];
@@ -22,11 +22,7 @@ afterEach(async () => {
   await Promise.all(temps.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-function member(
-  name: string,
-  deps: readonly string[] = [],
-  sources: readonly string[] = [],
-): StagedMember {
+function member(name: string, deps: readonly string[] = []): StagedMember {
   return {
     dir: `/stage/packages/${name}`,
     manifest: {
@@ -37,7 +33,6 @@ function member(
         ['hono', 'npm:hono@^4.0.0'],
       ]),
     },
-    sources,
   };
 }
 
@@ -49,26 +44,6 @@ function registry(answers: Record<string, Response>): typeof fetch {
     return Promise.resolve(answers[name] ?? new Response('not found', { status: 404 }));
   }) as unknown as typeof fetch;
 }
-
-const AUGMENTS =
-  "export {};\ndeclare module '@setu-ts/common' {\n  interface CapabilityServices {}\n}\n";
-
-describe('needsSlowTypes', () => {
-  it.each([
-    [AUGMENTS, true],
-    ['  declare module "@setu-ts/kernel" {}', true],
-    ["declare module 'hono' {}", false],
-    ["// mentions declare module '@setu-ts/common' only inline: x = 1; declare module", false],
-    ['export const a = 1;', false],
-  ])('%j → %s', (text, expected) => {
-    expect(needsSlowTypes([text])).toBe(expected);
-  });
-
-  it('is true when any one source augments', () => {
-    expect(needsSlowTypes(['export {};', AUGMENTS])).toBe(true);
-    expect(needsSlowTypes([])).toBe(false);
-  });
-});
 
 describe('jsrDependencies and publishOrder', () => {
   it('reads only @setu-ts jsr: imports', () => {
@@ -112,12 +87,13 @@ describe('metaHasVersion and publishArgs', () => {
     expect(metaHasVersion(null, '1.0.0')).toBe(false);
   });
 
-  it('adds --allow-slow-types only for an augmenting member, and forwards the flags', () => {
+  it('adds --allow-slow-types only for a listed member, and forwards the flags', () => {
     expect(publishArgs(member('k'), { dryRun: false, noCheck: false })).toEqual([
       'publish',
       '--allow-dirty',
     ]);
-    expect(publishArgs(member('d', [], [AUGMENTS]), { dryRun: true, noCheck: true })).toEqual([
+    expect(SLOW_TYPE_PACKAGES.has('@setu-ts/database-plugin')).toBe(true);
+    expect(publishArgs(member('database-plugin'), { dryRun: true, noCheck: true })).toEqual([
       'publish',
       '--allow-dirty',
       '--allow-slow-types',
@@ -131,7 +107,7 @@ describe('runJsrPublish', () => {
   const members = [
     member('kernel', ['common']),
     member('common'),
-    member('db', ['common'], [AUGMENTS]),
+    member('database-plugin', ['common']),
   ];
   const load = (): Promise<readonly StagedMember[]> => Promise.resolve(members);
 
@@ -154,17 +130,17 @@ describe('runJsrPublish', () => {
       },
     });
     expect(result).toEqual({
-      performed: ['@setu-ts/kernel', '@setu-ts/db'],
+      performed: ['@setu-ts/kernel', '@setu-ts/database-plugin'],
       skipped: ['@setu-ts/common'],
     });
     expect(calls).toEqual([
       '/stage/packages/kernel: deno publish --allow-dirty',
-      '/stage/packages/db: deno publish --allow-dirty --allow-slow-types',
+      '/stage/packages/database-plugin: deno publish --allow-dirty --allow-slow-types',
     ]);
     expect(vi.mocked(fetchImpl).mock.calls.map((call) => String(call[0]))).toEqual([
       'https://jsr.io/@setu-ts/common/meta.json',
       'https://jsr.io/@setu-ts/kernel/meta.json',
-      'https://jsr.io/@setu-ts/db/meta.json',
+      'https://jsr.io/@setu-ts/database-plugin/meta.json',
     ]);
   });
 
@@ -231,7 +207,7 @@ describe('runJsrPublish', () => {
 });
 
 describe('loadStagedMembers', () => {
-  it('reads the workspace list, each manifest and its sources', async () => {
+  it('reads the workspace list and each manifest', async () => {
     const out = await mkdtemp(join(tmpdir(), 'jsr-stage-'));
     temps.push(out);
     await writeFile(join(out, 'deno.json'), JSON.stringify({ workspace: ['./packages/a'] }));
@@ -240,23 +216,29 @@ describe('loadStagedMembers', () => {
       join(out, 'packages/a/deno.json'),
       JSON.stringify({ name: '@setu-ts/a', version: '1.0.0' }),
     );
-    await writeFile(join(out, 'packages/a/src/index.ts'), 'export {};\n');
-    await writeFile(join(out, 'packages/a/src/sub/aug.ts'), AUGMENTS);
-    await writeFile(join(out, 'packages/a/src/notes.md'), 'not source');
     const [loaded, ...rest] = await loadStagedMembers(out);
     expect(rest).toEqual([]);
     expect(loaded!.dir).toBe(join(out, 'packages/a'));
     expect(loaded!.manifest.name).toBe('@setu-ts/a');
-    expect(loaded!.sources).toEqual(['export {};\n', AUGMENTS]);
     await writeFile(join(out, 'deno.json'), '{}');
     expect(await loadStagedMembers(out)).toEqual([]);
   });
 });
 
 describe('main', () => {
-  it('prints usage without a version or with a dangling --out', async () => {
-    expect(await main([], '/')).toBe(2);
-    expect(await main(['1.0.0', '--out'], '/')).toBe(2);
+  it('prints usage for a missing version, a dangling --out, or an unknown argument', async () => {
+    const command = vi.fn(() => Promise.resolve());
+    for (const argv of [
+      [],
+      ['1.0.0', '--out'],
+      // A typo must never fall through to a real publish.
+      ['1.0.0', '--dry_run'],
+      ['1.0.0', '-n'],
+      ['1.0.0', '2.0.0'],
+    ]) {
+      expect(await main(argv, '/', { command }), argv.join(' ')).toBe(2);
+    }
+    expect(command).not.toHaveBeenCalled();
   });
 
   it('resolves --out against cwd, forwards flags and reports failure as exit 1', async () => {

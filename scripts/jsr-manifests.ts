@@ -29,7 +29,7 @@
  *
  * @module
  */
-import { cp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { PUBLISHED_PACKAGES } from './release-packages.ts';
 
@@ -267,7 +267,7 @@ export async function generateJsrTree(
   const tsconfig = JSON.parse(await readFile(join(root, 'tsconfig.base.json'), 'utf8')) as {
     compilerOptions?: Record<string, unknown>;
   };
-  await rm(out, { recursive: true, force: true });
+  await clearStagingTree(out);
   await mkdir(out, { recursive: true });
   for (const dir of members) {
     const source = join(root, dir);
@@ -313,6 +313,25 @@ export async function generateJsrTree(
 }
 
 /**
+ * Empties `out` for a fresh staging tree, refusing anything that is neither
+ * absent, empty, nor an earlier staging tree (a root `deno.json` with a
+ * `workspace` list), so a mistyped `--out .` cannot delete a checkout.
+ *
+ * @param out - The staging directory
+ */
+export async function clearStagingTree(out: string): Promise<void> {
+  const entries = await readdir(out).catch(() => undefined);
+  if (entries === undefined || entries.length === 0) return;
+  const manifest = await readFile(join(out, 'deno.json'), 'utf8')
+    .then((text) => JSON.parse(text) as { workspace?: unknown })
+    .catch(() => undefined);
+  if (!Array.isArray(manifest?.workspace)) {
+    throw new Error(`Refusing to replace ${out}: it is not empty and not a JSR staging tree`);
+  }
+  await rm(out, { recursive: true, force: true });
+}
+
+/**
  * The command: `node scripts/jsr-manifests.ts <version> [--out <dir>] [--root <dir>]`.
  *
  * @param argv - The arguments after the script path
@@ -320,19 +339,24 @@ export async function generateJsrTree(
  * @returns The exit code
  */
 export async function main(argv: readonly string[], cwd: string): Promise<number> {
-  const option = (flag: string): string | undefined => {
-    const index = argv.indexOf(flag);
-    return index >= 0 ? argv[index + 1] : undefined;
-  };
-  const version = argv.find(
-    (arg, index) => !arg.startsWith('--') && !argv[index - 1]?.startsWith('--'),
-  );
-  if (!version) {
+  const usage = (): number => {
     console.error('Usage: node scripts/jsr-manifests.ts <version> [--out <dir>] [--root <dir>]');
     return 2;
+  };
+  const values: Record<'--out' | '--root', string> = { '--out': '.tmp/jsr', '--root': '.' };
+  let version: string | undefined;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index]!;
+    if (arg === '--out' || arg === '--root') {
+      const value = argv[(index += 1)];
+      if (value === undefined) return usage();
+      values[arg] = value;
+    } else if (arg.startsWith('-') || version !== undefined) return usage();
+    else version = arg;
   }
-  const root = resolve(cwd, option('--root') ?? '.');
-  const out = resolve(cwd, option('--out') ?? '.tmp/jsr');
+  if (version === undefined) return usage();
+  const root = resolve(cwd, values['--root']);
+  const out = resolve(cwd, values['--out']);
   try {
     const members = await generateJsrTree(root, version, out);
     console.log(`Staged ${members.length} packages at ${version} in ${out}`);

@@ -581,17 +581,19 @@ The job runs two scripts. `scripts/jsr-manifests.ts <version>` copies each publi
 `deno.json` there from package.json: `exports` mapped from `dist/*.js` to `src/*.ts`, every
 `@setu-ts/*` dependency as a `jsr:` range on the release version, and every other dependency and
 peer dependency as an `npm:` range. The root `.tmp/jsr/deno.json` lists them as a workspace with the
-compiler options of `tsconfig.base.json`, so Deno's publish-time type check agrees with the
-repository's. Nothing is committed: package.json stays the one source of names, exports and ranges.
+subset of `tsconfig.base.json`'s compiler options that a type check shares (with `deno.ns` added to
+`lib`), so Deno's publish-time type check agrees with the repository's. Nothing is committed:
+package.json stays the one source of names, exports and ranges.
 
 `scripts/jsr-publish.ts <version>` publishes one package at a time in dependency order, because JSR
 refuses a package whose `jsr:` dependency version does not exist yet. Before each publish it reads
 `https://jsr.io/@setu-ts/<name>/meta.json` and skips a version already there, so a re-run resumes. A
 package whose source augments a `@setu-ts/*` module (`declare module '@setu-ts/common'`) cannot pass
 JSR's slow-type check and is published with `--allow-slow-types`; today that is `cloudflare-plugin`,
-`database-plugin`, `messaging-plugin` and `static-plugin`. JSR then ships no `.d.ts` for those four
-to Node users of `npm.jsr.io`, and type-checks them more slowly for Deno users. Every other package
-keeps the check.
+`database-plugin`, `messaging-plugin` and `static-plugin`, listed in `SLOW_TYPE_PACKAGES` in
+`scripts/jsr-publish.ts`, which a test keeps equal to the source. JSR then may generate no type
+declarations for those four on `npm.jsr.io`, or replace the affected types with `any`, and
+type-checks them more slowly for Deno users. Every other package keeps the check.
 
 The `jsr-dry-run` job in `ci.yml` stages the tree at the current version and runs the same
 per-package command with `--dry-run` on every pull request, so a new module augmentation, a
@@ -607,9 +609,10 @@ node scripts/jsr-publish.ts (jq -r .version packages/kernel/package.json) --dry-
 
 JSR publishes from GitHub Actions without a token: the job's OIDC identity authenticates, and JSR
 accepts it only for a package that exists and is linked to `setu-ts/setu-ts`. Create the GitHub
-`jsr` environment as for `npm` (the maintainer as required reviewer, deployment tags `v*` only). For
-a new package, create its JSR name and link it before the next tag; both scripts skip what already
-exists, so they can run for the whole set:
+`jsr` environment as for `npm` (the maintainer as required reviewer), with two deployment rules:
+tags `v*` for the release job and the branch `main` for the backfill below. For a new package,
+create its JSR name and link it before the next tag; both scripts skip what already exists, so they
+can run for the whole set:
 
 ```fish
 env JSR_TOKEN=jsrp_… pnpm run release:create-packages
@@ -626,11 +629,13 @@ JSR allows 20 new packages per scope a week. `release:verify-repos` must report 
 
 Re-run the `jsr` job of the same tag run; the publisher skips the packages already published. A tag
 whose own `release.yml` has no working `jsr` job (a tag cut before the mirror, such as `v0.14.0`) is
-published with the **JSR backfill** workflow: dispatch it by hand with the tag as input. It refuses
-a tag that is not in `main`'s history, runs no gates (the tag's own release gates already ran), and
-passes `--no-check`, because an older tree may lack the Deno-only type fixes its `tsc` gates did not
-need. A JSR version can be deleted only within 24 hours and with fewer than 10 downloads; otherwise
-yank it, never reuse it.
+published with the **JSR backfill** workflow: dispatch it by hand from `main` with the tag as input.
+GitHub offers a manual run only for a workflow on the default branch, so it can run once a release
+has carried it to `main`. It refuses a dispatch from any other branch, a tag that is not in `main`'s
+history, runs no gates (the tag's own release gates already ran), and passes `--no-check`, because
+an older tree may lack the Deno-only type fixes its `tsc` gates did not need. A JSR version can be
+deleted only within 24 hours, with fewer than 10 downloads, and while no published package depends
+on it; its number stays reserved afterwards. Otherwise yank it.
 
 ### Verifying the JSR release
 

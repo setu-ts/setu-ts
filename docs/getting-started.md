@@ -104,11 +104,12 @@ the same tagged source, so it stays installable if npm is unavailable. On Deno, 
 deno add jsr:@setu-ts/kernel jsr:@setu-ts/runtime jsr:@setu-ts/common
 ```
 
-On Node or Bun, add `@jsr:registry=https://npm.jsr.io` to `.npmrc` and install the
-`@jsr/setu-ts__<package>` names, which JSR builds from the same source. Four packages
-(`cloudflare-plugin`, `database-plugin`, `messaging-plugin`, `static-plugin`) are published to JSR
-without type declarations for that route, because they extend `@setu-ts/common`'s types through
-module augmentation; install those from npm for typed Node use.
+On Node and Bun, install from npm. JSR's npm route (`@jsr:registry=https://npm.jsr.io` in `.npmrc`,
+then the `@jsr/setu-ts__<package>` names) works, with two costs. Every optional peer becomes a
+required dependency, so `@jsr/setu-ts__database-plugin` installs every database driver. And four
+packages (`cloudflare-plugin`, `database-plugin`, `messaging-plugin`, `static-plugin`) extend
+`@setu-ts/common`'s types through module augmentation, so JSR may generate no type declarations for
+them on that route, or replace the affected types with `any`.
 
 <!-- version:history -->
 
