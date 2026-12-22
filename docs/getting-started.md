@@ -113,8 +113,8 @@ them on that route, or replace the affected types with `any`.
 
 <!-- version:history -->
 
-Releases 0.9.0 to 0.13.x are on npm only, releases through 0.8.0 on JSR only, and 0.14.0 reaches JSR
-through a backfill after its tag — see the [upgrading guide](upgrading.md) to move a project from
+Releases 0.9.0 to 0.14.0 are on npm only and releases through 0.8.0 on JSR only; JSR has every
+release tagged after the mirror — see the [upgrading guide](upgrading.md) to move a project from
 them.
 
 ## Your First Application

@@ -93,7 +93,11 @@ recommended option is the one this plan is written against.
 - **D8 Slow types:** A (recommended; approved 2026-12-22) — `--allow-slow-types` only for the
   members that contain a `declare module '@setu-ts/…'` augmentation, detected from source.
 - **D9 0.14.0 on JSR now:** A (recommended; approved 2026-12-22) — yes, through a one-time
-  `jsr-backfill.yml` dispatch against the existing `v0.14.0` tag.
+  `jsr-backfill.yml` dispatch against the existing `v0.14.0` tag. Revised to C by the maintainer on
+  2026-12-22 after implementation showed GitHub runs a manual dispatch only from the default branch
+  (`main`), so the backfill could not run before a release carried it there: `0.14.0` is not
+  mirrored, `0.14.1` is released to npm in parallel, and JSR starts at the first tag after this
+  merges. The backfill workflow stays for a tag whose `jsr` job fails.
 
 ### 3.1 Manifest generation (D1 A)
 
@@ -184,15 +188,16 @@ recommended option is the one this plan is written against.
 - **Why:** 6 is under the 20-a-week quota; the scripts already iterate `PUBLISHED_PACKAGES`.
 - **Test home:** existing script tests; a manual step recorded in the PR.
 
-### 3.7 Backfill of 0.14.0 (D9 A)
+### 3.7 Backfill workflow (D9, revised to C)
 
 - **Decision:** `.github/workflows/jsr-backfill.yml`, `workflow_dispatch` only, input `tag`;
   environment `jsr`; checks out the workflow's own commit for `scripts/` and the tag's tree into a
   subdirectory, refuses unless the tag is an ancestor of `origin/main`, then runs the generator over
   the tag's packages and `jsr-publish.ts <v> --no-check` (the `v0.14.0` tree predates §3.5; its
-  release gates passed in run 50671546418). Run once for `v0.14.0` after merge; kept for a future
-  npm-only outage.
-- **Why:** a re-run of the tag's workflow uses the tag's `release.yml`, which has no JSR job.
+  release gates passed in run 50671546418). Not run for `v0.14.0` (D9 revised to C); kept for a tag
+  whose `jsr` job fails and cannot be re-run.
+- **Why:** a re-run of a tag's workflow uses that tag's `release.yml`, so a broken or expired `jsr`
+  job needs a dispatch that brings its own scripts.
 - **Test home:** `test/apps-gate.test.ts` (dispatch-only trigger, ancestor check, environment `jsr`,
   the tag reaching the shell only through `env`, SHA-pinned actions).
 

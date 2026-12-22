@@ -574,10 +574,10 @@ arms the suite, and any other status fails.
 <!-- version:history -->
 
 Every release tagged after the mirror merged is published to JSR as well as npm, under the same
-`@setu-ts` scope, from the same tagged tree; `0.14.0`, tagged before it, reaches JSR through the
-backfill below. npm stays the primary registry; JSR is the hedge for an npm outage or a refused
-upload (the npm 403 that stopped `0.14.0` after 12 packages). The `jsr` job needs the gates but not
-`publish`, so either registry can fail without holding the other back.
+`@setu-ts` scope, from the same tagged tree. Earlier tags, `0.14.0` included, are not mirrored. npm
+stays the primary registry; JSR is the hedge for an npm outage or a refused upload (the npm 403 that
+stopped `0.14.0` after 12 packages). The `jsr` job needs the gates but not `publish`, so either
+registry can fail without holding the other back.
 
 The job runs two scripts. `scripts/jsr-manifests.ts <version>` copies each published package's
 `src/` and its other package.json `files` into `.tmp/jsr/`, which git ignores, and writes a
@@ -632,12 +632,12 @@ JSR allows 20 new packages per scope a week. `release:verify-repos` must print n
 <!-- version:history -->
 
 Re-run the `jsr` job of the same tag run; the publisher skips the packages already published. A tag
-whose own `release.yml` has no working `jsr` job (a tag cut before the mirror, such as `v0.14.0`) is
-published with the **JSR backfill** workflow: dispatch it by hand from `main` with the tag as input.
-GitHub offers a manual run only for a workflow on the default branch, so it can run once a release
-has carried it to `main`. It refuses a dispatch from any other branch, a tag that is not in `main`'s
-history, runs no gates (the tag's own release gates already ran), and passes `--no-check`, because
-an older tree may lack the Deno-only type fixes its `tsc` gates did not need. It reads the
+whose `jsr` job cannot be re-run (its run expired, or the job is broken in that tag's `release.yml`)
+is published with the **JSR backfill** workflow: dispatch it by hand from `main` with the tag as
+input. GitHub offers a manual run only for a workflow on the default branch, so it can run once a
+release has carried it to `main`. It refuses a dispatch from any other branch, a tag that is not in
+`main`'s history, runs no gates (the tag's own release gates already ran), and passes `--no-check`,
+because an older tree may lack the Deno-only type fixes its `tsc` gates did not need. It reads the
 `--allow-slow-types` list from `main`, not from the tag. A JSR version can be deleted only within 24
 hours, with fewer than 10 downloads, and while no published package depends on it; its number stays
 reserved afterwards. Otherwise yank it.

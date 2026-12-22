@@ -1,9 +1,9 @@
 name: JSR backfill
 
 # Publishes an EXISTING, reviewed release tag to JSR, by hand. Re-running a
-# tag's own Release workflow uses that tag's copy of release.yml, so a tag cut
-# before the JSR mirror existed (v0.14.0), or one whose `jsr` job cannot be
-# re-run, has no other way onto JSR.
+# tag's own Release workflow uses that tag's copy of release.yml, so a tag whose
+# `jsr` job cannot be re-run (an expired run, or a job broken in that tag's
+# release.yml) has no other way onto JSR.
 #
 # GitHub offers a manual run only for a workflow on the default branch, `main`,
 # so this file is dispatchable once a release has carried it there. It runs
@@ -29,7 +29,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'A reviewed release tag already in main, e.g. v0.14.0'
+        description: 'A reviewed release tag already in main, e.g. v1.2.3'
         required: true
         type: string
 

@@ -9,8 +9,8 @@ All notable changes to this project are documented here. The format follows
 ### Added
 
 - **every package** (PR pending) — Each release is also published to JSR (`jsr:@setu-ts/*`) by a job
-  independent of the npm publish, with a pull-request dry-run gate and a manual backfill for an
-  existing tag ([The JSR mirror](docs/releasing.md#the-jsr-mirror)).
+  independent of the npm publish, with a pull-request dry-run gate and a manual backfill for a tag
+  whose JSR job failed ([The JSR mirror](docs/releasing.md#the-jsr-mirror)).
 
 ### Fixed
 
