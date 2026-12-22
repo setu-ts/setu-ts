@@ -3159,6 +3159,10 @@ class Application implements IKernelApplication {
    * than the literal zero. A missing or itself-broken logger degrades silently:
    * it must never turn a successful start into a failure.
    *
+   * The bind address is logged under `host`, not `hostname`: the logger adds its
+   * own `hostname` field carrying the machine name, so reusing `hostname` here
+   * would put two `hostname` keys on one record.
+   *
    * @param port - The port `adapter.listen` was asked for
    * @param hostname - The configured hostname, absent when none was supplied
    */
@@ -3172,7 +3176,7 @@ class Application implements IKernelApplication {
         logger.info('Server listening on an ephemeral port');
         return;
       }
-      logger.info('Server listening', hostname === undefined ? { port } : { port, hostname });
+      logger.info('Server listening', hostname === undefined ? { port } : { port, host: hostname });
     } catch {
       // The logger itself failed or none is resolvable — no safe channel
       // remains without violating the no-console rule; degrade silently.

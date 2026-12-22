@@ -976,7 +976,7 @@ describe('sync restores and rewrites CLI-owned module files', () => {
     const before = h.err.lines.length;
     expect(await h.run(['sync'])).toBe(0);
     const warning = h.err.lines.slice(before);
-    expect(warning).toContain('    /* keep me */');
+    expect(warning).toContain('    // keep me');
     expect(warning.some((line) => line.includes('registerZetaRoutes'))).toBe(false);
     expect(warning.some((line) => line.includes('registerOrdersRoutes'))).toBe(false);
   });
@@ -992,7 +992,7 @@ describe('sync restores and rewrites CLI-owned module files', () => {
     expect(await h.run(['check'])).toBe(0);
     const before = h.err.lines.length;
     expect(await h.run(['sync'])).toBe(0);
-    expect(h.err.lines.slice(before)).toContain('    /* TODO-free note: wire billing next */');
+    expect(h.err.lines.slice(before)).toContain('    // TODO-free note: wire billing next');
   });
 
   it('gives no warning when the edit only removed statements the rewrite restores', async () => {

@@ -85,13 +85,15 @@ describe('the kernel startup line', () => {
     }
   });
 
-  it('includes the hostname only when one was supplied', async () => {
+  it('includes the bind address as host only when one was supplied', async () => {
     const calls: InfoCall[] = [];
     const port = await unusedPort();
     const app = createApplication({ plugins: [RuntimePlugin(), capturingLogger(calls)] });
     try {
       await app.start({ port, hostname: '127.0.0.1' });
-      expect(calls).toContainEqual(['Server listening', { port, hostname: '127.0.0.1' }]);
+      expect(calls).toContainEqual(['Server listening', { port, host: '127.0.0.1' }]);
+      const line = calls.find(([message]) => message === 'Server listening');
+      expect(line?.[1]).not.toHaveProperty('hostname');
     } finally {
       await app.stop();
     }

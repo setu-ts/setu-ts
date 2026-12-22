@@ -41,12 +41,12 @@ async function loadIoredis(): Promise<typeof import('ioredis').Redis> {
 }
 
 /**
- * Default bound on one Redis command, in milliseconds (M101a V8-5).
+ * Default bound on one Redis command, in milliseconds.
  *
- * Above the ~10 s `maxRetriesPerRequest` budget that already covers a STOPPED
- * server, so it bounds only the open-but-silent connection (a paused or
- * partitioned server) and never rejects a command a reconnect was about to
- * deliver — the M98l backplane reasoning, unchanged.
+ * When Redis stops, the first requests fail within the ~10 s
+ * `maxRetriesPerRequest` budget, but later requests each wait the full command
+ * timeout (15 s by default) until Redis is back. Set `commandTimeoutMs` lower
+ * (for example 1000) to fail faster.
  */
 export const DEFAULT_REDIS_COMMAND_TIMEOUT_MS = 15_000;
 

@@ -508,7 +508,10 @@ describe('M113g driver timeout interception', () => {
       expect(httpStatusHintOf(error)).toEqual({
         status: 504,
         title: 'Gateway Timeout',
-        detail: 'The database did not answer in time.',
+        detail:
+          cause === 'Query read timeout'
+            ? 'The database did not answer in time.'
+            : 'The database connection closed before the call completed.',
         problem:
           cause === 'Query read timeout'
             ? { type: 'https://setu-ts.dev/errors/database-timeout', title: 'Database Timeout' }

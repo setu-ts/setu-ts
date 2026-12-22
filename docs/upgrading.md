@@ -10,6 +10,14 @@ is the union of every section between the version you are on and the one you are
 `## Unreleased` holds entries written as their milestone landed, which is where the knowledge is;
 cutting a release renames that heading to the version and is a rename, not a recall.
 
+## Unreleased
+
+### The "Server listening" log line names the bind address `host`
+
+**Who:** log pipelines that read the bind address from that line (`@setu-ts/kernel`).
+
+Read `host` instead of `hostname`; `hostname` is now only the logger's machine name.
+
 ## 0.14.0
 
 ### Use a non-blank `@Subscribe` topic
@@ -1552,9 +1560,12 @@ deleted module index is `setu.E007`, and `setu sync` writes it again.
 
 **Who:** existing workspaces (`@setu-ts/cli`).
 
-The workspace Compose file, local image tags and the deploy step's image regex now carry the
-workspace's slug. After regeneration, `docker compose -f docker/compose.yaml up` starts under a new
-project name while the old `setu-workspace` containers still hold the published ports — run
+The workspace Compose file and the Kubernetes dev manifests now tag images
+`<workspace>-<member>:dev`, and the deploy step's image regex matches that line.
+`setu workspace deploy` still builds, loads and pushes `<member>:<commit>`, so two workspaces with a
+member of the same name share image names in one cluster or registry. After regeneration,
+`docker compose -f docker/compose.yaml up` starts under a new project name while the old
+`setu-workspace` containers still hold the published ports — run
 `docker compose -p setu-workspace down --remove-orphans` first.
 
 ### `GrpcPlugin` serves at the root, not `/grpc`

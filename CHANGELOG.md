@@ -6,8 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **kernel** (PR pending) — The "Server listening" log line names the bind address `host`, so it no
+  longer repeats the logger's own `hostname` field.
+
 ### Fixed
 
+- **database-plugin** (PR pending) — A lost-connection `504` (`database-connection-lost`) now says
+  the connection closed, instead of the timeout's detail.
+- **cli** (PR pending) — `setu sync`'s "rewriting it removes" warning prints each removed comment as
+  the file writes it, one line per source line, instead of one escaped line.
+- **cli** (PR pending) — `setu add database --type drizzle` and `--type prisma` say the client goes
+  in its own module that `setu.config.ts` imports.
 - **cli** (#638) — `setu.E005` no longer counts an artifact named only in a comment, an import or a
   type position as registered by hand; a string, an object key or a use through an import alias
   still counts.

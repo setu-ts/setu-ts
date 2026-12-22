@@ -98,21 +98,32 @@ message naming only the name and code; the original query and payload are discar
 
 ### Drizzle pool setup
 
-The application owns the pool and should report its idle-client errors:
+The application owns the pool and should report its idle-client errors. The pool and the driver
+imports go in a module of their own that `setu.config.ts` imports, because `setu check` refuses a
+`pg` or `drizzle-orm` import in `setu.config.ts` (`setu.W001`):
 
 ```typescript
+// src/database.ts
 import { Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { describeError } from '@setu-ts/common';
-import { createDrizzleDatabase, DatabasePlugin } from '@setu-ts/database-plugin';
+import { createDrizzleDatabase } from '@setu-ts/database-plugin';
 
-const pool = new Pool({ connectionString: process.env['DATABASE_URL']! });
+export const pool = new Pool({ connectionString: process.env['DATABASE_URL']! });
 pool.on('error', (error: Error) => logger.warn('Database pool error', { error: describeError(error) }));
 const database = drizzle(pool);
+export const drizzleInstance = createDrizzleDatabase(database, (db, work) => db.transaction(work));
+```
+
+```typescript
+// setu.config.ts
+import { DatabasePlugin } from '@setu-ts/database-plugin';
+import { drizzleInstance } from './src/database.ts';
+
 const plugin = DatabasePlugin({
   type: 'drizzle',
   options: {
-    drizzleInstance: createDrizzleDatabase(database, (db, work) => db.transaction(work)),
+    drizzleInstance,
     drizzleTables: { User: users },
   },
 });

@@ -96,6 +96,6 @@ export const errorProblems = [
     'Gateway Timeout',
     'database-connection-lost',
     'Database Connection Lost',
-    'The database did not answer in time.',
+    'The database connection closed before the call completed.',
   ],
 ] as const;

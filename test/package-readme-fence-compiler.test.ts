@@ -219,7 +219,8 @@ const READMES: Readonly<Record<string, number>> = {
   // M143n: +1 for the DynamoDB backend example (V13-250 moved the arm section
   // into the README; the fence keeps the PUBLIC_API wording).
   // M143n: topic sections move to docs/database-*.md, gated as guides.
-  'packages/database-plugin/README.md': 10,
+  // Drizzle pool setup: the pool module and the setu.config.ts import are two fences.
+  'packages/database-plugin/README.md': 11,
   // M149: +1 for the store-channel and inbox example.
   'packages/notification-plugin/README.md': 4,
   // M143l: +1 for the `documents` + `swagger` (urls/primaryName/persistAuthorization) example.

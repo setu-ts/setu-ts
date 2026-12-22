@@ -131,7 +131,13 @@ export const RETRY_AFTER_CAP_MS = 24 * 3_600_000;
 /** How long a rotated-out secret keeps signing (and verifying). */
 export const ROTATION_WINDOW_MS = 24 * 3_600_000;
 
-/** Consecutive failures that disable an endpoint (`disabledReason: 'failing'`). */
+/**
+ * Consecutive failed attempts — counted across all of the endpoint's
+ * deliveries, not per message — that disable it (`disabledReason: 'failing'`).
+ * At volume the limit is reached in under a second, so a receiver outage of a
+ * few seconds disables the endpoint, and the example ships no route that
+ * re-enables it.
+ */
 export const FAILURE_LIMIT = 20;
 
 /** The cleanup job's cadence. */

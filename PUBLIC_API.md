@@ -314,8 +314,9 @@ This is the MCP tool-call entry.
 ### Startup logging
 
 After `adapter.listen` succeeds, the kernel logs one `info` record through `CAPABILITIES.LOGGER`
-when one is registered: `Server listening` with the `port`, and `hostname` only when one was
-supplied. A `port: 0` start logs `Server listening on an ephemeral port` with no port field. With no
+when one is registered: `Server listening` with the `port`, and the bind address as `host` only when
+one was supplied — `host`, not `hostname`, because the logger's own `hostname` field is the machine
+name. A `port: 0` start logs `Server listening on an ephemeral port` with no port field. With no
 logger, nothing is logged; a logger that throws never fails `start()`. Deno also keeps its own
 native listening banner, so a Deno start shows both lines.
 
@@ -3688,8 +3689,9 @@ Structured database signals are checked before a generic name: an outer bare Tim
 `P1008`/`SocketTimeout` and MongoDB network/operation timeout classes select `bound`.
 `P1017`/`ConnectionClosed`, `PROTOCOL_CONNECTION_LOST`, namespaced mariadb `45009`, the pg
 terminated-connection message and TimeoutError with `ECONNRESET`/`EPIPE` select `connection-lost`.
-Portable Prisma kinds are read even without originalCode. Both 504 reasons have the fixed detail
-"The database did not answer in time." A write may have run: retry only idempotently.
+Portable Prisma kinds are read even without originalCode. The `bound` reason serves the fixed detail
+"The database did not answer in time."; `connection-lost` serves "The database connection closed
+before the call completed." A write may have run: retry only idempotently.
 
 Bare `ECONNRESET`/`EPIPE`/`MongoNetworkError` still map to 503 even during an in-flight write,
 including bare Cosmos socket errors. That is a known limitation of the not-applied detail.

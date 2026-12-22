@@ -645,7 +645,10 @@ export function renderHeldBarrel(
  * statements and comments the rewrite removes (plan §3.6): each statement on disk
  * that appears nowhere in the render, then each comment the render lacks. A file
  * whose rewrite only restores or reorders statements gets no warning: nothing of
- * the developer's is lost.
+ * the developer's is lost. A multi-line entry prints one indented line per source
+ * line, so a removed block comment stays readable instead of escaping its
+ * newlines; every piece still passes `escapeName`, which escapes the other
+ * control characters (terminal escape injection from file contents).
  *
  * @param losses - The diagnosis's `rewriteLosses`, by project-relative path
  * @param dir - The project root the planned paths are under
@@ -666,7 +669,8 @@ export function renderEditWarnings(
     sink(
       `warning: ${escapeName(relative)} differs from what setu sync writes; rewriting it removes:`,
     );
-    for (const line of removed) sink(`    ${escapeName(line)}`);
+    for (const entry of removed)
+      for (const piece of entry.split(/\r?\n/)) sink(`    ${escapeName(piece)}`);
   }
 }
 

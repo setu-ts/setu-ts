@@ -3234,7 +3234,9 @@ const ARM_PLUGINS: Readonly<Record<string, string>> = {
  * detection). The DynamoDB and Bigtable arms name the readiness probe they
  * have only once an entity or table exists, because `readinessEntity`
  * defaults to the first entry of `entities`/`tables` and with neither the
- * adapter has no probe.
+ * adapter has no probe. The Drizzle and Prisma arms name where the client
+ * belongs: `setu check` refuses a driver import in `setu.config.ts`
+ * (setu.W001), so the pool or client goes in a module of its own.
  *
  * @param arm - The `--type` arm the request selected
  * @returns The lines to print under the registration, in print order
@@ -3248,6 +3250,14 @@ function backendArmNotes(arm: string): readonly string[] {
     return [
       "  Set apiEndpoint from BIGTABLE_EMULATOR_HOST when it is set (127.0.0.1:8086 for cbtemulator); an endpoint turns the SDK's client-side metrics off, so a project on the emulator does not exit after 60 s on a host without Google credentials.",
       '  With tables: {} empty, /ready has no probe: name readinessEntity or register the first entity.',
+    ];
+  if (arm === 'drizzle')
+    return [
+      '  Create the pool and drizzleInstance in a module of their own (for example src/database.ts) and import them into setu.config.ts: setu check refuses a pg or drizzle-orm import in setu.config.ts (setu.W001).',
+    ];
+  if (arm === 'prisma')
+    return [
+      '  Create prismaClient in a module of its own (for example src/database.ts) and import it into setu.config.ts: setu check refuses a @prisma/client import in setu.config.ts (setu.W001).',
     ];
   return [];
 }
