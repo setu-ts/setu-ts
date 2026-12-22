@@ -245,7 +245,8 @@ entry, and every finding carries both pointers:
 ### How `setu.config.ts` is read
 
 - Wiring requires a value use outside import declarations: importing a barrel alone is `E006`, and
-  `registerModules` must be called.
+  `registerModules` must be called, under its own name or a name an import gives it
+  (`import { registerModules as rm }`, then `rm(app.router, app.services)`).
 - The config is parsed with `@babel/parser`, so template literals, regex literals, computed keys
   (`{ [ROUTE_ID]: policy }`) and member access through a namespace import all classify.
 - These stop classification: the names `Object`, `Reflect`, `Proxy`, `constructor`, `prototype`,
@@ -255,7 +256,13 @@ entry, and every finding carries both pointers:
   import from anything but a relative path or a known `@setu-ts/*` package; and source Babel cannot
   parse. Automatic edits keep their stricter lexer.
 - An unclassifiable config produces one `W001` on `setu.config.ts`, naming the construct, line and
-  affected symbols.
+  affected symbols; the check cannot tell whether it registers them. When the construct is the name
+  `Object`, the finding also names the literal rewrite.
+- For `E005`, a mention in a comment, an import declaration or a type position is not a hand
+  registration; any other mention is. A config that uses `import()` is matched as text with only its
+  comments excluded, and one the parser cannot read as raw text, so there a leftover import or a
+  type-position mention still counts, and in the unreadable config a comment does too (the
+  `setu.E005` section of the setu-check skill has the full rule).
 - A plain-function service missing `describe<Name>` gets `W005`: it is not re-exported from
   `src/services/index.ts`, which is a convenience listing rather than a registration.
 

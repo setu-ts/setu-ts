@@ -117,6 +117,20 @@ with `Remove the manual registration to let the barrel own it, or leave it as it
 config, or the wiring file the finding names, registers the symbol itself, so the scan skips the
 artifact instead of letting both paths register it.
 
+A name in a comment is not a registration: comment out a registration and the barrel lists the
+artifact again. The rule excludes only mentions that never run: comments, static import
+declarations, and these type positions, which TypeScript erases — type annotations, type arguments
+and parameters, type aliases, interfaces, and the type operand of `as`, `satisfies` and `<T>`. Every
+other mention counts: a use through an import alias, a namespace member, a shorthand property,
+`typeof` in code, an `export … from`, a string and an object key, since a string or a key read back
+through `Object.keys` can select the artifact from any object that holds it
+(`registry['AuditPlugin']`). An identifier written with a unicode escape, or a string or template
+text written with any escape, counts by its decoded value. A name the config computes at run time
+(`p['Audit' + 'Plugin']`) is not seen, so register such an artifact under its name or keep it out of
+the scanned folder. Rename a string or a key that only mentions the artifact. A config that loads a
+module with `import()` is matched as text with its comments blanked, and a config the parser cannot
+read is matched as raw text.
+
 When the file is a middleware under `src/middleware/` used per route or per page (`pagePolicies`),
 the finding also prints
 `A middleware used per route or per page (pagePolicies) belongs in src/policies/: run setu generate policy <name>.`
@@ -305,7 +319,8 @@ the fix lines depend on the site:
   `setu.config.ts does not reference <symbols>; consume the barrel exports:`.
 
 Every case ends with the import line to add. Wiring needs a value use outside import declarations:
-importing a barrel alone does not wire it.
+importing a barrel alone does not wire it. A use under an import alias counts:
+`import { registerModules as rm } …` then `rm(app.router, app.services)` wires the module barrel.
 
 ### setu.E012
 
@@ -349,6 +364,12 @@ Constructs that stop classification include the guarded names (`Object`, `global
 number literal, any `import(`, an import from anything but a relative path or a `@setu-ts/*`
 package, and source the parser cannot read. After a re-exported `createApp`, setu.W006 and setu.E019
 are not checked for that config.
+
+`Object` stops classification wherever it appears in code, `Object.freeze({ … })` included:
+reflection can change what an object holds without the source showing it, so the check does not try
+to tell the safe calls apart. Write the value as a literal, `{ … } as const`; the warning names this
+rewrite when `Object` was the stop. A key or member named `Object` (`{ Object: 1 }`, `x.Object`)
+stops it too, and needs renaming.
 
 Do not silence setu.W001 to make the run pass: an unclassifiable config hides every wiring finding
 behind it, and a CI run with `--strict --no-silence` fails on it regardless.

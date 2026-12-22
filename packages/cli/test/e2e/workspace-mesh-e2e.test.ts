@@ -26,8 +26,10 @@ import { runCli } from '../../src/cli.ts';
 import {
   bootAndProbe,
   denoCheck,
+  quoteTaskPath,
   unusedPortRange,
   useWorkspacePackages,
+  WORKSPACE_CLI_BIN,
 } from '../fixtures/generated-project.ts';
 import { WORKSPACE_MANIFEST } from '../../src/workspace/manifest.ts';
 import { DISCOVERY_MODULE } from '../../src/workspace/discovery-module.ts';
@@ -323,11 +325,13 @@ describe('a three-service workspace — end to end', () => {
   }
 
   /**
-   * Repoints every member at this workspace so it runs from source.
+   * Repoints the workspace root and every member at this workspace so they run
+   * from source, including the root's `build` and `deploy` tasks.
    *
    * @param ws - The workspace root
    */
   async function useWorkspace(ws: string): Promise<void> {
+    await useWorkspacePackages(ws);
     for (const member of MEMBERS) await useWorkspacePackages(`${ws}/apps/${member}`);
   }
 
@@ -378,6 +382,51 @@ describe('a three-service workspace — end to end', () => {
       }
     }
   });
+
+  it(
+    'runs the workspace-root build task from source against a dry run',
+    { timeout: 180_000 },
+    async () => {
+      const ws = await mesh('memory');
+      await useWorkspace(ws);
+      const rootManifest = JSON.parse(await nodeFs.readFile(`${ws}/deno.json`, 'utf8')) as {
+        tasks: Record<string, string>;
+      };
+      expect(rootManifest.tasks['build']).toBe(
+        `deno run --config deno.json -A --no-lock ${quoteTaskPath(WORKSPACE_CLI_BIN)} workspace build`,
+      );
+      expect(rootManifest.tasks['deploy']).toBe(
+        `deno run --config deno.json -A --no-lock ${quoteTaskPath(WORKSPACE_CLI_BIN)} workspace deploy`,
+      );
+
+      const installed = await runProcess(denoBinary(), {
+        args: ['install'],
+        cwd: ws,
+        stdout: 'piped',
+        stderr: 'piped',
+      });
+      expect(
+        installed.code,
+        new TextDecoder().decode(installed.stdout) + new TextDecoder().decode(installed.stderr),
+      ).toBe(0);
+
+      // The task itself, as a release-time test would run it.
+      const built = await runProcess(denoBinary(), {
+        args: ['task', 'build', '--dry-run'],
+        cwd: ws,
+        stdout: 'piped',
+        stderr: 'piped',
+      });
+      const output =
+        new TextDecoder().decode(built.stdout) + new TextDecoder().decode(built.stderr);
+      expect(built.code, output).toBe(0);
+      expect(output).toContain('Dry run: 3 image(s) would be built.');
+      for (const member of MEMBERS) {
+        expect(output).toContain(`would run: docker build`);
+        expect(output).toContain(`MEMBER=${member}`);
+      }
+    },
+  );
 
   it('type-checks all three members from the workspace root', async () => {
     const ws = await mesh('redis');
