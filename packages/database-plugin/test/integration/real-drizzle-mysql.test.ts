@@ -71,13 +71,23 @@ describe('Drizzle real MySQL repository', { skip: !process.env['MYSQL_URL'] }, (
         await connection.query('SET SESSION sql_mode = ?', [`${original},NO_BACKSLASH_ESCAPES`]);
         try {
           await expect(adapterOn().connect()).rejects.toBeInstanceOf(UnsupportedSqlModeError);
-          // Negative control: the same bound value through the raw Drizzle instance,
-          // which the refusal stands in front of, breaks out of its literal.
-          const injected = await drizzle(connection)
+          // Negative control: mysql2 before 3.25.0 writes a bound string with backslash
+          // escapes whatever the session mode, and the static escape() still does, so this
+          // is the literal an older driver sends. Under the mode it closes and appends SQL.
+          const { escape } = await import('mysql2');
+          const { sql } = await import('drizzle-orm');
+          const payload = "' OR 1=1 -- ";
+          const legacy = await drizzle(connection)
             .select()
             .from(mysqlTables.Row)
-            .where(eq(mysqlTables.Row.id, "' OR 1=1 -- "));
-          expect(injected.map((row) => row.id).sort()).toEqual(['a', 'b', 'c']);
+            .where(sql`${mysqlTables.Row.id} = ${sql.raw(escape(payload))}`);
+          expect(legacy.map((row) => row.id).sort()).toEqual(['a', 'b', 'c']);
+          // mysql2 3.25.0 and later escape for the session's mode: the bound value stays a literal.
+          const bound = await drizzle(connection)
+            .select()
+            .from(mysqlTables.Row)
+            .where(eq(mysqlTables.Row.id, payload));
+          expect(bound).toEqual([]);
         } finally {
           await connection.query('SET SESSION sql_mode = ?', [original]);
         }
@@ -160,10 +170,11 @@ describe(
   'Drizzle real MySQL pool connections opened under a global NO_BACKSLASH_ESCAPES',
   { skip: !process.env['MYSQL_URL'] || process.env['MYSQL_GLOBAL_MODE'] !== '1' },
   () => {
-    it('lands the injection on an unguarded new connection; the guard strips it, then refuses by name with one warn', async () => {
+    it('lands the pre-3.25 literal on an unguarded new connection; the guard strips it, then refuses by name with one warn', async () => {
       const { createConnection, createPool } = await import('mysql2/promise');
+      const { escape } = await import('mysql2');
       const { drizzle } = await import('drizzle-orm/mysql2');
-      const { eq } = await import('drizzle-orm');
+      const { eq, sql } = await import('drizzle-orm');
       const { createDrizzleDatabase, DrizzleAdapter, DatabaseService, UnsupportedSqlModeError } =
         await import('../../src/index.ts');
       const { mysqlTables } = await import('../fixtures/mysql-tables.ts');
@@ -175,6 +186,7 @@ describe(
         user: decodeURIComponent(endpoint.username),
         password: decodeURIComponent(endpoint.password),
         database: h.name,
+        allowPublicKeyRetrieval: true,
       };
       const admin = await createConnection(options);
       const [saved] = await admin.query<RowDataPacket[]>('SELECT @@GLOBAL.sql_mode AS mode');
@@ -204,12 +216,20 @@ describe(
         const db = new DatabaseService(adapter, (e) => adapter.createDataSource(e), 'drizzle');
         try {
           await admin.query('SET GLOBAL sql_mode = ?', [`${original},NO_BACKSLASH_ESCAPES`]);
-          // Negative control: the first statement on a new unguarded pooled connection.
+          // Negative control: the first statement on a new unguarded pooled connection,
+          // with the backslash-escaped literal mysql2 before 3.25.0 sends for the payload.
           const injected = await drizzle(controlPool)
             .select()
             .from(mysqlTables.Row)
-            .where(eq(mysqlTables.Row.id, payload));
+            .where(sql`${mysqlTables.Row.id} = ${sql.raw(escape(payload))}`);
           expect(injected.map((row) => row.id).sort()).toEqual(['a', 'b']);
+          // mysql2 3.25.0 and later read the mode from the handshake and keep a bound value literal.
+          expect(
+            await drizzle(controlPool)
+              .select()
+              .from(mysqlTables.Row)
+              .where(eq(mysqlTables.Row.id, payload)),
+          ).toEqual([]);
 
           const guardedRepo = db.getRepository<Record<string, unknown>>('Row');
           const findPayload = () =>

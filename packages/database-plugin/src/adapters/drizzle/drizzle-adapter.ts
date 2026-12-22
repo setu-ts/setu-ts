@@ -1680,8 +1680,8 @@ function containsExpression(
   // mysql2.query interpolates bound strings into the query text with
   // backslash escapes, so a backslash in the value is sent as char(92),
   // outside any literal. That does not make NO_BACKSLASH_ESCAPES supported:
-  // mysql2 escapes a quote as \', which does not parse under that mode, so
-  // the adapter refuses the mode on mysql2 (`mysql2-escape-guard.ts`).
+  // mysql2 before 3.25.0 escapes a quote as \', which does not parse under
+  // that mode, so the adapter refuses the mode on mysql2 (`mysql2-escape-guard.ts`).
   const segments = pattern.split('\\');
   if (segments.length === 1) return sql`${column} like ${pattern} escape '!'`;
   // One flat `concat(seg, char(92), seg, …)` with every segment bound. Nesting

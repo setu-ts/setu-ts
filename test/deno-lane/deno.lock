@@ -3993,7 +3993,7 @@
           "npm:@prisma/client@^7.10.0",
           "npm:drizzle-orm@0.45.2",
           "npm:mongodb@^7.8.0",
-          "npm:mysql2@^3.24.4",
+          "npm:mysql2@^3.25.0",
           "npm:pg@8",
           "npm:vitest@5.0.3"
         ]
@@ -4276,7 +4276,7 @@
           "npm:@opentelemetry/resources@^3.1.2",
           "npm:@opentelemetry/sdk-trace@^3.1.2",
           "npm:mongodb@^7.8.0",
-          "npm:mysql2@^3.24.4",
+          "npm:mysql2@^3.25.0",
           "npm:redis@6",
           "npm:vitest@5.0.3"
         ]

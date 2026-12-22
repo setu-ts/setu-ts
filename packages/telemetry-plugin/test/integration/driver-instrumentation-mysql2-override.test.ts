@@ -51,7 +51,7 @@ describe('REAL mysql2 maskStatement override', () => {
         'mysql2/promise',
         () => createRequire(import.meta.url)('mysql2/promise') as typeof import('mysql2/promise'),
       );
-      connection = await mysql.createConnection(url);
+      connection = await mysql.createConnection({ uri: url, allowPublicKeyRetrieval: true });
       // The app switched masking off: the RAW statement — the inlined literal
       // included — is what the span records.
       await connection.query('SELECT 42 AS answer');

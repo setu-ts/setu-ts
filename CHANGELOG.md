@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#638) — `setu.E006` follows an import alias: `rm(app.router, app.services)` after
   `import { registerModules as rm }` wires the module barrel.
 - **cli** (#638) — `setu.W001` names the literal rewrite when `Object` stopped classification.
+- **database-plugin** (#639) — The `NO_BACKSLASH_ESCAPES` refusal names mysql2 before 3.25.0
+  (GHSA-f763-mv98-7rv9) as the driver that ends a literal; the refusal still holds on every version.
 
 ## [0.14.0] — 2026-12-20
 
