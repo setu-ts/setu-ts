@@ -113,12 +113,13 @@ them on that route, or replace the affected types with `any`.
 
 The `setu` CLI loads a project's packages from npm, so it refuses plugin commands in a Deno project
 that imports the framework from `jsr:` and has no `node_modules/@setu-ts/kernel`. Keep `npm:`
-imports in a project you run the CLI in.
+imports in a project you run the CLI in: replace `jsr:` with `npm:` at the same version and run
+`deno install`.
 
 <!-- version:history -->
 
-JSR has every release tagged after the mirror began. The releases between 0.9.0 and the mirror are
-on npm only. Releases through 0.8.0 are on JSR only; the [upgrading guide](upgrading.md) moves a
+JSR has every release tagged after the mirror began. The releases from 0.9.0 until the mirror began
+are on npm only. Releases through 0.8.0 are on JSR only; the [upgrading guide](upgrading.md) moves a
 project from them to npm.
 
 ## Your First Application

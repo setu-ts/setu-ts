@@ -19,8 +19,8 @@ name: JSR backfill
 # not from the tag: a package that stopped declaring an ambient module after
 # the tag would be published without the flag, and JSR would refuse it.
 #
-# The publisher runs every check the tag's own `jsr` job runs; no flag skips
-# one, so a tag that failed a check there fails it here too.
+# Deno's type check is not skipped: it runs as it did in the tag's own `jsr`
+# job; only the scripts and the slow-type list are this commit's.
 #
 # Every action is pinned to a full commit SHA: this job can mint a JSR OIDC
 # token.
