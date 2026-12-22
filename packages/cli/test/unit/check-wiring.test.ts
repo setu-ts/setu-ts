@@ -60,6 +60,24 @@ it('V12-59 reports installed uncalled providers once and respects starter owners
   expect(await unregistered('', new Set())).toEqual([]);
 });
 
+it('reports an installed logger nothing registers, but not under a starter that registers it', async () => {
+  const installed = new Set(['logger-plugin']);
+  expect(await unregistered('', installed)).toEqual([
+    { kind: 'plugin-unregistered', pkg: 'logger-plugin', symbol: 'LoggerPlugin' },
+  ]);
+  expect(await unregistered('app.register(LoggerPlugin());', installed)).toEqual([]);
+  for (const [pkg, symbol] of [
+    ['rest-starter', 'createRestApp'],
+    ['microservice-starter', 'createMicroserviceApp'],
+    ['full-stack-starter', 'createFullStackAppFromConfig'],
+  ]) {
+    expect(
+      await unregistered(`import { ${symbol} } from '@setu-ts/${pkg}';\n${symbol}({});`, installed),
+      pkg,
+    ).toEqual([]);
+  }
+});
+
 it('V12-59 recognises a provider called through an aliased import', async () => {
   const installed = new Set(['queue-plugin']);
   const aliased = "import { QueuePlugin as queue } from '@setu-ts/queue-plugin';";
