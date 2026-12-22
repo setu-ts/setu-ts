@@ -156,6 +156,21 @@ function isApplication(value: unknown): value is IApplication {
 /** The Deno manifests whose presence marks a project as a Deno target. */
 const DENO_MANIFESTS = ['deno.json', 'deno.jsonc'] as const;
 
+/**
+ * The Deno manifest Deno itself reads in a directory: the first of
+ * {@linkcode DENO_MANIFESTS} present, so `deno.json` wins over `deno.jsonc`.
+ *
+ * @param fs - The CLI's filesystem
+ * @param dir - The directory (absolute)
+ * @returns Its manifest path, or `undefined` when it has none
+ */
+async function denoManifestIn(fs: IFileSystem, dir: string): Promise<string | undefined> {
+  for (const name of DENO_MANIFESTS) {
+    if (await exists(fs, joinPath(dir, name))) return joinPath(dir, name);
+  }
+  return undefined;
+}
+
 /** Whether a path exists on the CLI's filesystem. */
 async function exists(fs: IFileSystem, path: string): Promise<boolean> {
   try {
@@ -383,13 +398,11 @@ export async function denoInstallRefusal(
   fs: IFileSystem,
   dir: string,
 ): Promise<string | undefined> {
-  let manifest: string | undefined;
-  for (const name of DENO_MANIFESTS) {
-    if (await exists(fs, joinPath(dir, name))) manifest = joinPath(dir, name);
-  }
+  const manifest = await denoManifestIn(fs, dir);
   if (manifest === undefined) return undefined;
 
-  for (const current of await installSearchDirs(fs, dir)) {
+  const searchDirs = await installSearchDirs(fs, dir);
+  for (const current of searchDirs) {
     if (await exists(fs, joinPath(current, 'node_modules', '@setu-ts', 'kernel'))) {
       return undefined;
     }
@@ -397,10 +410,15 @@ export async function denoInstallRefusal(
 
   const text = new TextDecoder().decode(await fs.readFile(manifest));
   if (text.includes('jsr:@setu-ts/')) {
+    // Deno reads `nodeModulesDir` only from the workspace root's manifest, so a
+    // listed member is told to set it there (the last directory searched).
+    const root = searchDirs[searchDirs.length - 1]!;
+    const rootManifest =
+      root === dir ? manifest : ((await denoManifestIn(fs, root)) ?? joinPath(root, 'deno.json'));
     return (
       `${escapeName(manifest)} pins the framework from JSR, which this CLI cannot load. ` +
       `Import each package from npm at the same version (npm:@setu-ts/<pkg>@<version>), set ` +
-      `"nodeModulesDir": "auto" in ${escapeName(manifest)} and run \`deno install\`; ` +
+      `"nodeModulesDir": "auto" in ${escapeName(rootManifest)} and run \`deno install\`; ` +
       `for 0.8.0 and earlier, which are not on npm, follow docs/upgrading.md.`
     );
   }
