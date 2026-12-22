@@ -182,7 +182,8 @@ async function denoManifestIn(fs: IFileSystem, dir: string): Promise<string | un
  * the certain cases: no root manifest or no `workspace` list → the member's
  * own; a list holding `apps/<name>` or `apps/*` and no `!` exclusion → the
  * root (the CLI's own `["./apps/*", "./libs/*"]` included); a list of
- * normalized literal paths without the member → the member's own. Any other
+ * lower-case literal paths (letters, digits, `._@+-`) without the member → the
+ * member's own. Any other
  * list (another glob, `?`, an exclusion, a `..` segment) is matched by Deno's
  * own rules, which the CLI does not reimplement, so both files are named with
  * the condition. A Deno workspace above the Setu root is not seen: the search
@@ -232,9 +233,13 @@ async function nodeModulesDirTarget(
   if (!excludes && (paths.includes(member) || paths.includes('apps/*'))) {
     return escapeName(rootManifest);
   }
+  // An allowlist, not a denylist: Deno resolves entries as URLs (dropping
+  // whitespace) and globs, and a case-insensitive filesystem matches `Apps/api`,
+  // so only lower-case path characters count as certainly literal.
   const literal = (path: string): boolean =>
-    /^[^*?!\\]+$/.test(path) &&
-    path.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
+    path
+      .split('/')
+      .every((segment) => /^[a-z0-9._@+-]+$/.test(segment) && segment !== '.' && segment !== '..');
   if (paths.every(literal)) return own;
   return `${escapeName(rootManifest)} if its "workspace" includes this project, otherwise in ${own}`;
 }
