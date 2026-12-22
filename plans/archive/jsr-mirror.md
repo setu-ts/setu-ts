@@ -1,11 +1,11 @@
 # JSR mirror — every release published to JSR as well as npm
 
-> **Status:** Planning — decisions D1–D9 held for the maintainer. Branch: `chore/jsr-mirror`
-> (off-roadmap, no milestone number; `chore/` approved by the maintainer 2026-12-22 for this
-> cross-cutting release concern). `develop` and `main` are protected — all work (implementation +
-> fixes) stays on this one branch until it merges via a single PR. This plan is off-roadmap, so it
-> lives at `plans/archive/jsr-mirror.md` from the start (`scripts/plan-lint.ts:50` admits only
-> numbered plans at `plans/` root) and is linted by path:
+> **Status:** Planning — decisions D1–D9 approved as recommended by the maintainer 2026-12-22.
+> Branch: `chore/jsr-mirror` (off-roadmap, no milestone number; `chore/` approved by the maintainer
+> 2026-12-22 for this cross-cutting release concern). `develop` and `main` are protected — all work
+> (implementation + fixes) stays on this one branch until it merges via a single PR. This plan is
+> off-roadmap, so it lives at `plans/archive/jsr-mirror.md` from the start
+> (`scripts/plan-lint.ts:50` admits only numbered plans at `plans/` root) and is linted by path:
 > `node scripts/plan-lint.ts plans/archive/jsr-mirror.md`.
 
 ## 0. Objective & scope
@@ -69,30 +69,31 @@ Probe evidence: a staging tree of all 55 members with generated `deno.json` file
 
 ## 3. Design decisions
 
-### 3.0 Decisions held for the maintainer (D1–D9)
+### 3.0 Decisions approved by the maintainer (D1–D9)
 
-Each is presented with its comparison table in the PR's planning message and summarized here; the
-recommended option is the one this plan is written against, and nothing is built until the
-maintainer answers. If an answer differs, §3–§6 are amended first.
+Each was presented with its comparison table and approved as recommended on 2026-12-22; the
+recommended option is the one this plan is written against.
 
-- **D1 Manifests:** A (recommended, held) — generated at publish time from package.json into
-  `.tmp/jsr/`; B — committed per-package `jsr.json` with version `0.0.0`, as Hono does.
-- **D2 Job relation:** A (recommended, held) — `jsr` job `needs: [gates, cli-coverage]` only, in
-  parallel with `publish`, as Hono and Valibot do; B — after `publish`, as Zod does.
-- **D3 First JSR version:** A (recommended, held) — 0.14.0 (or the next tag if D9 is B); 0.9–0.13
-  stay missing, as Hono started at 4.4.0-rc.1.
-- **D4 CLI install source:** A (recommended, held) — none; scaffolds keep `npm:`; B — a
-  `--registry jsr` choice.
-- **D5 Smoke closure:** A (recommended, held) — only an npm install closes a smoke row; JSR gets its
-  own release install proof.
-- **D6 Sunset reversal:** A (recommended, held) — releasing guide, getting-started and website
-  install page gain JSR; package READMEs and the upgrade guide unchanged.
-- **D7 PR gate:** A (recommended, held) — a `jsr-dry-run` CI job on every PR, as Hono's
-  `jsr-dry-run`.
-- **D8 Slow types:** A (recommended, held) — `--allow-slow-types` only for the members that contain
-  a `declare module '@setu-ts/…'` augmentation, detected from source.
-- **D9 0.14.0 on JSR now:** A (recommended, held) — yes, through a one-time `jsr-backfill.yml`
-  dispatch against the existing `v0.14.0` tag.
+- **D1 Manifests:** A (recommended; approved 2026-12-22) — generated at publish time from
+  package.json into `.tmp/jsr/`; B — committed per-package `jsr.json` with version `0.0.0`, as Hono
+  does.
+- **D2 Job relation:** A (recommended; approved 2026-12-22) — `jsr` job
+  `needs: [gates, cli-coverage]` only, in parallel with `publish`, as Hono and Valibot do; B — after
+  `publish`, as Zod does.
+- **D3 First JSR version:** A (recommended; approved 2026-12-22) — 0.14.0 (or the next tag if D9 is
+  B); 0.9–0.13 stay missing, as Hono started at 4.4.0-rc.1.
+- **D4 CLI install source:** A (recommended; approved 2026-12-22) — none; scaffolds keep `npm:`; B —
+  a `--registry jsr` choice.
+- **D5 Smoke closure:** A (recommended; approved 2026-12-22) — only an npm install closes a smoke
+  row; JSR gets its own release install proof.
+- **D6 Sunset reversal:** A (recommended; approved 2026-12-22) — releasing guide, getting-started
+  and website install page gain JSR; package READMEs and the upgrade guide unchanged.
+- **D7 PR gate:** A (recommended; approved 2026-12-22) — a `jsr-dry-run` CI job on every PR, as
+  Hono's `jsr-dry-run`.
+- **D8 Slow types:** A (recommended; approved 2026-12-22) — `--allow-slow-types` only for the
+  members that contain a `declare module '@setu-ts/…'` augmentation, detected from source.
+- **D9 0.14.0 on JSR now:** A (recommended; approved 2026-12-22) — yes, through a one-time
+  `jsr-backfill.yml` dispatch against the existing `v0.14.0` tag.
 
 ### 3.1 Manifest generation (D1 A)
 
