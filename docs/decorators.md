@@ -85,7 +85,7 @@ flag has been removed. `--style` is its own axis on the styleable templates (`re
 `microservice`), and `--template class-based` is a byte-identical alias of
 `--template rest --style class-based`. An older project may hold `DecoratorPlugin` alone, and it
 keeps working — that is the container-less path described above. See the
-[CLI Guide](./cli-scaffolding.md#style-is-its-own-axis-decorators-and-di-are-one-choice-and-functional-is-the-default).
+[CLI Guide](./cli-scaffolding.md#pick-a-style).
 
 ## Non-HTTP ingress
 

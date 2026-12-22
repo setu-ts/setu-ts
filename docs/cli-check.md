@@ -1,7 +1,18 @@
 # CLI: Wiring check
 
-`setu check` is the read-only gate that finds code nothing registers; `setu sync` rewrites the files
-the CLI owns. The [finding table](#findings) on this page lists every id `setu check` reports.
+`setu check` finds code that nothing registers, without running the app; `setu sync` rewrites the
+files the CLI owns. The [finding table](#findings) lists every id `setu check` reports.
+
+## Quick reference
+
+| Task                                       | Command                            |
+| ------------------------------------------ | ---------------------------------- |
+| Check the project (or every member)        | `setu check`                       |
+| Fail on warnings too                       | `setu check --strict`              |
+| Get findings as JSON                       | `setu check --json`                |
+| Rewrite the CLI-owned barrels              | `setu sync`                        |
+| See what `sync` would write                | `setu sync --dry-run`              |
+| Check a pull request you have not reviewed | `setu check --strict --no-silence` |
 
 ## Wiring check (`setu check` and `setu sync`)
 
@@ -18,12 +29,10 @@ setu sync                        # rewrite managed barrels; at a workspace root 
 setu sync --dry-run              # print every managed file it would write
 ```
 
-`setu check` reads the project's files and writes nothing. It does not load or start the
-application, so it needs no database or broker. Wiring the DI container validates at boot
-(`ContainerValidationError`) stays where it is, in `DiPlugin`.
-
-It exits `0` with no errors (warnings print but pass), `1` with any error, and `2` on a usage error.
-Each finding prints with its id, followed by how to fix it, and a summary line ends the run:
+- It reads files and writes nothing. It does not start the app, so it needs no database or broker.
+- It exits `0` with no errors (warnings print but pass), `1` with any error, and `2` on a usage
+  error.
+- Each finding prints its id and how to fix it, and a summary line ends the run:
 
 ```text
 error setu.E003: src/controllers/index.ts has barrel drift: unlisted src/controllers/admin.controller.ts; stale (none).
@@ -31,99 +40,16 @@ error setu.E003: src/controllers/index.ts has barrel drift: unlisted src/control
 setu check: 1 error(s), 0 warning(s), 0 silenced in /work/shop.
 ```
 
-The first finding of each id in one run also prints two indented pointer lines, so an unfamiliar id
-leads straight to its repair; `setu build` prints them through the same check, and `setu sync`
-prints them the same way for the findings it leaves:
+The first finding of each id also prints where its repair is documented, on the website and in the
+installed package:
 
 ```text
   Docs: https://setu-ts.dev/packages/cli/check-repairs/#setue003
   Repair: node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue003
 ```
 
-`Docs:` names the id's section on the repair page the site renders from the skill `@setu-ts/cli`
-ships; `Repair:` names the same section in the installed copy,
-`node_modules/@setu-ts/cli/skills/setu-check/SKILL.md` — in a workspace member the path starts
-`../../node_modules/` and is relative to the member's directory, also on a run started at the
-workspace root. The pair prints once per id per run, across every workspace member and the root
-brief, and a silenced finding prints nothing, so it does not use up its id's pair. Beside the skill
-the package ships `findings.json`, a generated catalog of every id with its severity, trigger,
-one-sentence repair and `docsUrl`, generated from the skill and the finding table below.
-
-With `--json` the command prints nothing but one JSON document on stdout, written at the end of the
-run: no per-finding text, no summary line, and no `No CLI-owned seams` line. Each checked project
-becomes one entry, and every finding carries both pointers as data:
-
-```json
-{
-  "version": 1,
-  "projects": [
-    {
-      "dir": "/work/shop",
-      "errors": 1,
-      "warnings": 0,
-      "silenced": 0,
-      "findings": [
-        {
-          "id": "setu.E003",
-          "severity": "error",
-          "path": "src/controllers/index.ts",
-          "message": "src/controllers/index.ts has barrel drift: unlisted src/controllers/admin.controller.ts; stale (none).",
-          "lines": [
-            "  Run `setu sync` to rewrite src/controllers/index.ts from src/controllers."
-          ],
-          "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue003",
-          "repair": "node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue003"
-        }
-      ]
-    }
-  ]
-}
-```
-
-`message` is the finding's first printed line and `lines` the fix hints that follow it; `severity`
-is the effective one, so every finding reads `error` under `--strict`. A workspace run orders the
-entries as it checked them — one per member with its `member` name, then the root brief when the run
-targets the root and the brief is stale. Refusals that stop a member before it is checked — a linked
-member, an unreadable manifest — stay as text on stderr, and the exit status is the same as the
-run's without `--json`, so read it: a non-zero exit with no error findings means a refusal on
-stderr, as for a member whose `.env` is a link, which is still checked. Stdout holds exactly one
-parseable document (with an empty `projects` list when no project was checked), except when the run
-ends before the document is written, leaving stdout empty with exit status 1: a `--dir` that names a
-file. An unreadable `setu.workspace.json`, `package.json`, `deno.json` or `AGENTS.md` is a refusal
-like the others: its error goes to stderr and the document is still written. A project or member
-whose `AGENTS.md` is unreadable is still checked and keeps its entry; an unreadable `AGENTS.md` of
-the workspace root itself adds no entry. The flag takes no value: `--json=x`, like `--no-silence=x`,
-is refused on stderr with exit 2 and nothing on stdout. `--help`, with or without `--json`, prints
-the usage text and exits 0: `setu check --help` prints
-`Usage: setu check [--dir <path>] [--strict] [--no-silence] [--json]`.
-
 From a workspace root it checks every `apps/<member>`, prefixing each line with the member's name,
-and exits with the worst result; a run that targets the root also checks the root's own `AGENTS.md`
-brief. A member that is a symbolic link, or that is reached through a linked `apps/` directory, is
-refused by name and fails the run, so neither command reaches files outside the workspace through
-it. Inside a project, `sync` also refuses to write through a link, and `check` refuses to read
-`setu.config.ts` or a CLI-owned barrel behind an existing link, reporting it unreadable (`setu.E012`
-for the config, `setu.E004` for a barrel) without comparing it; a dangling `setu.config.ts` link
-reads as absent, while a dangling barrel link is skipped by the artifact walk (`setu.E013`); an
-outside or dangling target is never opened by their scans, and a link that resolves to a file inside
-the project is reported unreadable while its adoption evidence may still be read. The `setu.E017`
-page and shared-module scans follow a link only when its target stays inside `app/` or
-`src/shared/`, respectively. If either directory itself resolves outside the project, `check`
-reports `app/` or the affected shared imports as unreadable (`setu.E018`) without reading files
-there. A project with no seam directories (one that has never generated anything) prints
-`No CLI-owned seams in <dir>; nothing to check.` and exits `0` — the line prints only when the run
-has no findings at all, so a stale brief (`setu.W008`) or an unreadable `AGENTS.md` suppresses it.
-An `AGENTS.md` that the filesystem refuses to read (permission denied, for example) is reported as
-`Cannot read <path>: <reason>` on stderr and fails the run with exit status `1`; the rest of that
-project is still checked.
-
-A `.server` module is confirmed only when both the path the page is reached by and its real path are
-server-only, so a file or directory symlink cannot move a page out of the check. Where the file
-system cannot resolve real paths, nothing is confirmed and `.server` modules are scanned like any
-page. Every path a symlink gives a page directory is scanned, each resolving its relative imports
-from where it sits, as Vite does under `resolve.preserveSymlinks`, and each path's findings are
-reported (and silenced) separately; only a link back to one of its own parent directories is
-skipped.
+and exits with the worst result.
 
 ### Findings
 
@@ -158,110 +84,18 @@ skipped.
 | `setu.W007` | warning  | A module under `app/` (except React Router `.server` files and `.server/` directories) calls `fetch` with a string or template literal starting `/api/` (bare, or through `window`, `globalThis` or `self`). A page writes through its action and reads through its loader; silence it for a page that calls an API it also publishes on purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `setu.W008` | warning  | An `AGENTS.md` holds a `setu agents` section that differs from what this CLI renders; run `setu agents` to rewrite it. A difference only in the heading's version stamp passes. Checked only when the brief's markers are present; the workspace root's own brief only when the run targets the root                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 
-Barrels are compared as **sets of names**, read from their import and export declarations, so a
-barrel your formatter rewrote, reordered or re-quoted still passes. When those sets agree, each
-CLI-owned file is then compared with what `setu sync` would write, by parsed statements: formatting,
-quotes, parentheses and import order still pass, but a removed, added or reordered statement —
-including two calls swapped inside a registrar — is E003 listing each line. A module `index.ts`
-without the CLI's marker line is the project's own and is not compared. Ids are never reused: a
-retired check keeps its number. Imported route registrars must also be referenced outside their
-import line: in a module call or the flat barrel's registrar array. An imported registrar with no
-such reference is E003; run `setu sync` to restore its registration.
+## Fix findings with `setu sync`
 
-Config wiring requires a value use outside import declarations; importing a barrel alone is `E006`,
-and `registerModules` must be called. The check parses `setu.config.ts` with `@babel/parser`, so
-template literals, regex literals, computed object keys (`{ [ROUTE_ID]: policy }`) and member access
-through a namespace import all classify. These still stop classification: the names `Object`,
-`Reflect`, `Proxy`, `constructor`, `prototype`, `__proto__`, `setPrototypeOf`, `defineProperty`,
-`defineProperties`, the four `__define…`/`__lookup…` accessors, `globalThis`, `self`, `window`,
-`eval`, `Function` and `require`; a computed member access whose key is not a string or number
-literal; any `import(`; an import from anything but a relative path or a known `@setu-ts/*` package;
-and source Babel cannot parse. Automatic edits retain their stricter lexer. An unclassifiable config
-produces one `W001` on `setu.config.ts`, naming the construct, line and affected symbols; the check
-cannot tell whether it registers them. A plain-function service missing `describe<Name>` receives
-`W005`: it is not re-exported from `src/services/index.ts`, which is a convenience listing rather
-than a registration.
-
-Inside a project, `setu sync` rewrites the managed barrels — each seam family's `index.ts`,
+`setu sync` rewrites every managed barrel from the files on disk — each seam family's `index.ts`,
 `src/modules/index.ts`, each module `index.ts` that starts with the CLI's marker line, and a
-workspace member's `src/transport/index.ts` — with the same renderer `setu generate` uses, so a
-synced barrel is byte-identical to the one the next `generate` would write. It restores a deleted
-module `index.ts`. Before it rewrites a file `setu check` finds hand-edited, it prints
-`warning: <file> differs from what setu sync writes; rewriting it removes:` and each statement it
-removes (a statement it only moves is not listed), then each comment it drops, in a dry run too;
-`setu generate` does the same. It writes a barrel only when it exists or its family has an artifact,
-and never touches `setu.config.ts`, a manifest, an artifact, or a module `index.ts` without the
-marker line. It cannot fix a finding that is not a barrel (a skipped artifact, an unwired config),
-so afterwards it prints whatever remains and exits `1` if an error does. A barrel whose family holds
-an artifact it cannot read (`setu.E013`) is left as it is rather than rewritten without that
-artifact's import. The aggregate `src/modules/index.ts` is held back while a module it lists is
-activated by nothing this run can vouch for: its recognition evidence is refused, its index is
-missing and not restored in the same run, or the module entry itself cannot be verified — a planned
-barrel never imports an index that neither exists nor is written in the same run.
+workspace member's `src/transport/index.ts`. It restores a deleted module `index.ts`, and prints
+what it would remove from a file edited by hand before rewriting it. Afterwards it prints whatever
+findings remain, and exits `1` if an error does.
 
-At a workspace root, `setu sync` also regenerates, from the manifest, every member's discovery and
-transport modules, the Dockerfile, Compose stack, `.dockerignore`, `k8s/members.yaml` and
-`k8s/README.md`. Node's `instrumentation.mjs` files are create-only. Member source and `main.dev.ts`
-stay developer-owned. Run it after editing the manifest, including a member's `deploy.readiness` or
-`deploy.liveness` probe settings; deploy refuses a `k8s/members.yaml` that no longer matches the
-manifest's render.
+At a workspace root, `setu sync` also regenerates the workspace files from `setu.workspace.json`.
+Run it after editing the manifest.
 
-**Run `setu check` on code you have not reviewed; do not run `setu sync` or `setu generate` on it.**
-`check` executes nothing from the project, and it never reads or prints the content of a file
-outside the project, including through a committed link. A link to a file inside the project is read
-only for artifact files, a module's `index.ts` or `.module.ts`, and the page and shared-module scans
-when the target stays inside `app/` or `src/shared/` (`setu.E017`; if either directory itself
-resolves outside the project, `check` reports `app/` or the affected shared imports as unreadable,
-`setu.E018`, without reading files there) — and, as adoption evidence only, `setu.config.ts` and a
-CLI-owned barrel that a link resolves to a regular file inside the project, both of which the check
-reports unreadable without comparing. `setu.config.ts` and a CLI-owned barrel refuse an existing
-link whatever it points at, reported unreadable without being compared; a dangling `setu.config.ts`
-link reads as absent, while a dangling barrel link is skipped by the artifact walk (`setu.E013`); an
-outside or dangling target is never opened by their scans. The artifact and module scans refuse
-every linked directory, and a module's recognition evidence that is refused — a link that does not
-resolve to a regular file inside the project (one that leaves the project, points at a directory, or
-dangles, reported the same way whatever it points at), a path containing a backslash, a non-regular
-file, a walk past its depth limit, or a directory that cannot be read — is reported unreadable
-without being read. A pull request controls the files `check` reads, so a CI job checking untrusted
-pull requests should run `check` in a container or sandbox that holds nothing else — a run can still
-learn whether a path outside the project exists and whether it is a file or a directory, never its
-content or the names in it — which is why that sandbox should hold nothing whose existence is worth
-hiding. Its parsers (`@babel/parser`, esbuild and the CLI's own import lexer, all from the CLI's own
-install) read at most 1 MiB of source per file (the import lexer reads `setu.config.ts` at up to 64
-KiB and a page's compiled output at up to 16 MiB). `@babel/parser` reads at most 16 MiB per project
-(each workspace member has its own allowance) across `setu.config.ts`, each CLI-owned file it
-compares together with its render, and the controller files it scans for unlisted registrars. The
-import lexer reads the imports of `setu.config.ts`, the CLI-owned barrels, every module's `index.ts`
-(and class-based `.module.ts`) and each page's compiled output. esbuild reads only pages, over at
-most 4096 page directories, and at most 512 `src/shared/` modules. So `setu check` stays safe as a
-CI step on a pull request from anyone — it reads and prints the content of no file outside the
-project, and prints no name from a directory outside it — with a time and memory limit on the step
-(a crafted file can still make a parser slow or memory-heavy), on one condition. On a pull request
-you have not reviewed, the project's own `check` script, the CLI version its lockfile resolves, and
-`.npmrc` are the author's to change; `.npmrc` can point `@setu-ts` at a registry the author
-controls. The author can also change `.setu-ts/check.json` to silence findings. Run a CLI your CI
-pins, from a working directory outside the checkout and before its dependencies are installed, pass
-the checkout with `--dir`, and use `--strict --no-silence` so silences are ignored and an
-unclassifiable configuration fails:
-
-```bash
-cd "$RUNNER_TEMP" && npx --yes @setu-ts/cli@<version> check --strict --no-silence --dir "$CHECKOUT"
-```
-
-`RUNNER_TEMP` is any directory outside the checkout; `CHECKOUT` is the checkout's absolute path.
-
-`generate` (including `g app` and `g library`), `add`, `adopt`, `sync`, `workspace broker`,
-`workspace rpc`, `workspace ports --reallocate` and `workspace deploy`'s comparison of the files it
-renders — including with `--dry-run` — format what they plan with the project's own Prettier
-configuration, and loading that configuration runs the project's `prettier.config.*` and any plugin
-it names. Only a configuration inside the project is loaded; otherwise the scaffold's options apply.
-A Deno project's configuration is never loaded: its source is written in the layout `deno fmt`
-produces, and its YAML files are formatted with the scaffold's options. `setu client` formats with
-the project's own installed `prettier`, and with the CLI's copy only when the project has none.
-
-### Silencing a finding
-
-A finding you accept can be silenced in `.setu-ts/check.json`, beside `.setu-ts/schematics/`:
+## Silence a finding
 
 ```json
 {
@@ -272,22 +106,13 @@ A finding you accept can be silenced in `.setu-ts/check.json`, beside `.setu-ts/
 }
 ```
 
-A bare id silences every instance. The object form silences that id only for one project-relative
-path: the artifact for `E001`, `E002` and `E005`, the barrel for `E003`, `E004` and `E006`, and
-`src/modules/<name>` for `E009`, `setu.config.ts` for `W001`, the service file for `W005`, and the
-class's file for `E020`. Silenced findings do not print or fail the run; the summary counts them. If
-the file is invalid — bad JSON, a key other than `silence`, an unknown id, a malformed path — the
-run reports `setu.E011` and silences nothing, so a typo cannot switch the gate off. `E011` and
-`W004` cannot be silenced. In a workspace, each member reads its own file. Use
-`setu check --strict --no-silence` in CI for an unreviewed checkout: it ignores the file entirely,
-including invalid-file diagnostics, so a finding the checkout silences still fails the run. The flag
-takes no value: `--no-silence=true` is refused with exit 2, so no spelling of it can keep the
-silences.
+Put this in `.setu-ts/check.json`. A bare id silences every instance; the object form silences one
+path. Silenced findings do not print or fail the run, and the summary counts them. An invalid file
+reports `setu.E011` and silences nothing.
 
-### Generated projects run it
+## Run it in CI
 
-A scaffolded project carries the CLI as a pinned development dependency and runs `setu check` from
-its `check` script, after the type check:
+A scaffolded project runs `setu check` from its `check` script, after the type check:
 
 | Target               | `check`                                                                                                                 |
 | -------------------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -296,13 +121,217 @@ its `check` script, after the type check:
 | Workers with a build | `npm run build && tsc --noEmit && setu check`                                                                           |
 | Deno                 | `deno check main.ts setu.config.ts && deno run --allow-read --allow-env --allow-run --allow-sys npm:@setu-ts/cli check` |
 
-Deno full-stack prefixes its check task with `deno task build && `. The Deno command names no
-version: the project's `deno.json` imports `@setu-ts/cli` at the exact version under both keys
-`@setu-ts/cli` and `npm:@setu-ts/cli`, and the run resolves through the second. The generated
-`start:dev`, `start:debug` and `start` scripts do not run the wiring gate, so the edit loop is never
-blocked. The CLI generates no CI workflow; in your own, run `npm run check` (or `deno task check`).
-A project scaffolded before this change gets the script from
-[the upgrade guide](./upgrading.md#setu-check-in-the-generated-check-script).
+In your CI, run `npm run check` (or `deno task check`). The CLI generates no CI workflow, and the
+`start:dev`, `start:debug` and `start` scripts do not run the check.
 
-`check` and `sync` are built-in verbs, so they take precedence over a plugin command of the same
-name.
+**Run `setu check` on code you have not reviewed; do not run `setu sync` or `setu generate` on it.**
+For a pull request from anyone, run a CLI version your CI pins, from outside the checkout, before
+its dependencies are installed:
+
+```bash
+cd "$RUNNER_TEMP" && npx --yes @setu-ts/cli@<version> check --strict --no-silence --dir "$CHECKOUT"
+```
+
+`RUNNER_TEMP` is any directory outside the checkout; `CHECKOUT` is the checkout's absolute path.
+
+## Details
+
+### Output and pointers
+
+- `Docs:` names the id's section on the repair page the site renders from the skill `@setu-ts/cli`
+  ships; `Repair:` names the same section in `node_modules/@setu-ts/cli/skills/setu-check/SKILL.md`.
+  In a workspace member the path starts `../../node_modules/` and is relative to the member's
+  directory, also on a run from the root.
+- The pair prints once per id per run, across every workspace member and the root brief. A silenced
+  finding prints nothing and does not use up its id's pair. `setu build` prints the pair through the
+  same check, and `setu sync` for the findings it leaves.
+- Beside the skill, the package ships `findings.json`, a generated catalog of every id with its
+  severity, trigger, one-sentence repair and `docsUrl`, generated from the skill and the finding
+  table above.
+- A project with no seam directories prints `No CLI-owned seams in <dir>; nothing to check.` and
+  exits `0`; the line prints only when the run has no findings at all, so a stale brief
+  (`setu.W008`) or an unreadable `AGENTS.md` suppresses it.
+- Wiring the DI container is validated at boot (`ContainerValidationError`) by `DiPlugin`, not by
+  `setu check`.
+- `check` and `sync` are built-in verbs, so they take precedence over a plugin command of the same
+  name.
+
+### JSON output
+
+With `--json` the command prints only one JSON document on stdout, at the end of the run: no
+per-finding text, no summary line, and no `No CLI-owned seams` line. Each checked project is one
+entry, and every finding carries both pointers:
+
+```json
+{
+  "version": 1,
+  "projects": [
+    {
+      "dir": "/work/shop",
+      "errors": 1,
+      "warnings": 0,
+      "silenced": 0,
+      "findings": [
+        {
+          "id": "setu.E003",
+          "severity": "error",
+          "path": "src/controllers/index.ts",
+          "message": "src/controllers/index.ts has barrel drift: unlisted src/controllers/admin.controller.ts; stale (none).",
+          "lines": [
+            "  Run `setu sync` to rewrite src/controllers/index.ts from src/controllers."
+          ],
+          "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue003",
+          "repair": "node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue003"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `message` is the finding's first printed line and `lines` the fix hints after it. `severity` is
+  the effective one, so every finding reads `error` under `--strict`.
+- A workspace run lists one entry per member with its `member` name, in check order, then the root
+  brief when the run targets the root and the brief is stale.
+- Refusals that stop a member before it is checked — a linked member, an unreadable manifest — stay
+  as text on stderr, and the exit status is the same as without `--json`. A non-zero exit with no
+  error findings means a refusal on stderr, as for a member whose `.env` is a link, which is still
+  checked.
+- Stdout holds exactly one parseable document (with an empty `projects` list when nothing was
+  checked), except when the run ends before writing it — a `--dir` that names a file — leaving
+  stdout empty with exit 1.
+- An unreadable `setu.workspace.json`, `package.json`, `deno.json` or `AGENTS.md` is a refusal on
+  stderr and the document is still written. A project whose `AGENTS.md` is unreadable keeps its
+  entry; an unreadable root `AGENTS.md` adds no entry.
+- The flag takes no value: `--json=x`, like `--no-silence=x`, is refused on stderr with exit 2 and
+  nothing on stdout. `setu check --help` prints
+  `Usage: setu check [--dir <path>] [--strict] [--no-silence] [--json]` and exits 0.
+
+### Workspaces and links
+
+- A run that targets the workspace root also checks the root's own `AGENTS.md` brief.
+- A member that is a symbolic link, or reached through a linked `apps/` directory, is refused by
+  name and fails the run.
+- Inside a project, `sync` refuses to write through a link. `check` refuses to read `setu.config.ts`
+  or a CLI-owned barrel behind an existing link, reporting it unreadable (`setu.E012` for the
+  config, `setu.E004` for a barrel) without comparing it. A dangling `setu.config.ts` link reads as
+  absent; a dangling barrel link is skipped by the artifact walk (`setu.E013`). An outside or
+  dangling target is never opened. A link resolving to a file inside the project is reported
+  unreadable, while its adoption evidence may still be read.
+- The `setu.E017` page and shared-module scans follow a link only when its target stays inside
+  `app/` or `src/shared/`. If either directory resolves outside the project, `check` reports it as
+  unreadable (`setu.E018`) without reading files there.
+- A `.server` module is confirmed only when both the path the page reaches it by and its real path
+  are server-only, so a symlink cannot move a page out of the check. Where real paths cannot be
+  resolved, `.server` modules are scanned like any page. Every path a symlink gives a page directory
+  is scanned, resolving relative imports from where it sits (as Vite does under
+  `resolve.preserveSymlinks`), with findings reported and silenced per path; only a link back to its
+  own parent is skipped.
+- An `AGENTS.md` the filesystem refuses to read is reported as `Cannot read <path>: <reason>` on
+  stderr and fails the run with exit `1`; the rest of that project is still checked.
+
+### How files are compared
+
+- Barrels are compared as **sets of names**, read from their import and export declarations, so a
+  barrel your formatter rewrote, reordered or re-quoted still passes.
+- When the sets agree, each CLI-owned file is compared with what `setu sync` would write, by parsed
+  statements: formatting, quotes, parentheses and import order pass, but a removed, added or
+  reordered statement — including two calls swapped inside a registrar — is `E003`, listing each
+  line. A module `index.ts` without the CLI's marker line is the project's own and is not compared.
+- Imported route registrars must be referenced outside their import line, in a module call or the
+  flat barrel's registrar array; one with no such reference is `E003`.
+- Ids are never reused: a retired check keeps its number.
+
+### How `setu.config.ts` is read
+
+- Wiring requires a value use outside import declarations: importing a barrel alone is `E006`, and
+  `registerModules` must be called.
+- The config is parsed with `@babel/parser`, so template literals, regex literals, computed keys
+  (`{ [ROUTE_ID]: policy }`) and member access through a namespace import all classify.
+- These stop classification: the names `Object`, `Reflect`, `Proxy`, `constructor`, `prototype`,
+  `__proto__`, `setPrototypeOf`, `defineProperty`, `defineProperties`, the four
+  `__define…`/`__lookup…` accessors, `globalThis`, `self`, `window`, `eval`, `Function` and
+  `require`; a computed member access whose key is not a string or number literal; any `import(`; an
+  import from anything but a relative path or a known `@setu-ts/*` package; and source Babel cannot
+  parse. Automatic edits keep their stricter lexer.
+- An unclassifiable config produces one `W001` on `setu.config.ts`, naming the construct, line and
+  affected symbols.
+- A plain-function service missing `describe<Name>` gets `W005`: it is not re-exported from
+  `src/services/index.ts`, which is a convenience listing rather than a registration.
+
+### What `setu sync` writes
+
+- Its renderer is the one `setu generate` uses, so a synced barrel is byte-identical to the one the
+  next `generate` would write.
+- Before rewriting a file `setu check` finds hand-edited, it prints
+  `warning: <file> differs from what setu sync writes; rewriting it removes:` and each statement it
+  removes (a moved statement is not listed), then each comment it drops, in a dry run too.
+  `setu generate` does the same.
+- It writes a barrel only when it exists or its family has an artifact, and never touches
+  `setu.config.ts`, a manifest, an artifact, or a module `index.ts` without the marker line. It
+  cannot fix a finding that is not a barrel (a skipped artifact, an unwired config).
+- A barrel whose family holds an artifact it cannot read (`setu.E013`) is left as it is. The
+  aggregate `src/modules/index.ts` is held back while a module it lists is activated by nothing this
+  run can vouch for: refused recognition evidence, a missing index not restored in the same run, or
+  a module entry that cannot be verified.
+- At a workspace root it regenerates every member's discovery and transport modules, the Dockerfile,
+  Compose stack, `.dockerignore`, `k8s/members.yaml` and `k8s/README.md`. Node's
+  `instrumentation.mjs` files are create-only; member source and `main.dev.ts` stay developer-owned.
+  Run it after editing a member's `deploy.readiness` or `deploy.liveness` probe settings too: deploy
+  refuses a `k8s/members.yaml` that no longer matches the manifest's render.
+
+### Checking untrusted code
+
+- `check` executes nothing from the project, and never reads or prints the content of a file outside
+  the project, including through a committed link. A run can still learn whether a path outside the
+  project exists and whether it is a file or a directory, never its content or the names in it, so
+  run untrusted pull requests in a container or sandbox that holds nothing else.
+- A link to a file inside the project is read only for artifact files, a module's `index.ts` or
+  `.module.ts`, the page and shared-module scans when the target stays inside `app/` or
+  `src/shared/`, and — as adoption evidence only — `setu.config.ts` and a CLI-owned barrel, both
+  reported unreadable without comparing.
+- The artifact and module scans refuse every linked directory. Refused recognition evidence — a link
+  that does not resolve to a regular file inside the project, a path containing a backslash, a
+  non-regular file, a walk past its depth limit, or an unreadable directory — is reported unreadable
+  without being read.
+- Its parsers (`@babel/parser`, esbuild and the CLI's own import lexer, all from the CLI's own
+  install) read at most 1 MiB of source per file (the lexer reads `setu.config.ts` at up to 64 KiB
+  and a page's compiled output at up to 16 MiB). `@babel/parser` reads at most 16 MiB per project
+  (each workspace member has its own allowance). esbuild reads only pages, over at most 4096 page
+  directories, and at most 512 `src/shared/` modules. Give the CI step a time and memory limit: a
+  crafted file can still make a parser slow or memory-heavy.
+- On an unreviewed pull request, the project's own `check` script, the CLI version its lockfile
+  resolves, `.npmrc` (which can point `@setu-ts` at a registry the author controls) and
+  `.setu-ts/check.json` are the author's to change. That is why the CI command above runs a pinned
+  CLI from outside the checkout with `--strict --no-silence`.
+
+### Formatting with the project's Prettier
+
+- `generate` (including `g app` and `g library`), `add`, `adopt`, `sync`, `workspace broker`,
+  `workspace rpc`, `workspace ports --reallocate` and `workspace deploy`'s comparison of the files
+  it renders — including with `--dry-run` — format with the project's own Prettier configuration,
+  which runs the project's `prettier.config.*` and any plugin it names. Only a configuration inside
+  the project is loaded; otherwise the scaffold's options apply.
+- A Deno project's configuration is never loaded: its source is written in `deno fmt`'s layout, and
+  its YAML files with the scaffold's options.
+- `setu client` formats with the project's own installed `prettier`, and with the CLI's copy only
+  when the project has none.
+
+### Silencing rules
+
+- The object form's path is the artifact for `E001`, `E002` and `E005`, the barrel for `E003`,
+  `E004` and `E006`, `src/modules/<name>` for `E009`, `setu.config.ts` for `W001`, the service file
+  for `W005`, and the class's file for `E020`.
+- An invalid file — bad JSON, a key other than `silence`, an unknown id, a malformed path — reports
+  `setu.E011` and silences nothing, so a typo cannot switch the gate off. `E011` and `W004` cannot
+  be silenced.
+- In a workspace, each member reads its own file. `--no-silence` ignores the file entirely,
+  including invalid-file diagnostics. It takes no value: `--no-silence=true` is refused with exit 2.
+
+### The generated `check` script
+
+- Deno full-stack prefixes its check task with `deno task build && `. The Deno command names no
+  version: `deno.json` imports `@setu-ts/cli` at the exact version under both `@setu-ts/cli` and
+  `npm:@setu-ts/cli`, and the run resolves through the second.
+- A project scaffolded before this change gets the script from
+  [the upgrade guide](./upgrading.md#setu-check-in-the-generated-check-script).

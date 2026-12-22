@@ -2616,8 +2616,7 @@ RateLimit: "default";r=99;t=60
 **Who:** projects that register routes (`@setu-ts/cli`).
 
 A project that followed the guide without this change fails `setu check` (E014, E006, E003); the
-layout is in [the CLI guide](cli-generate.md#controllers-and-domain-modules). A flat project
-switches once:
+layout is in [the CLI guide](cli-generate.md#where-files-go). A flat project switches once:
 
 ```bash
 setu g module orders --adopt-controllers
