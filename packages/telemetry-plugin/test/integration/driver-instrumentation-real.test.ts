@@ -140,7 +140,7 @@ describe('REAL mysql2 instrumentation', () => {
         'mysql2/promise',
         () => requireDriver('mysql2/promise') as typeof import('mysql2/promise'),
       );
-      connection = await mysql.createConnection(url);
+      connection = await mysql.createConnection({ uri: url, allowPublicKeyRetrieval: true });
       // The inlined literal must NOT survive: masking is on by default.
       await connection.query(
         "SELECT\n'private literal' AS marker, 42 AS answer, 0xDEADBEEF AS token",
@@ -197,7 +197,7 @@ describe('REAL mysql2 instrumentation', () => {
       'mysql2/promise',
       () => requireDriver('mysql2/promise') as typeof import('mysql2/promise'),
     );
-    const connection = await mysql.createConnection(url);
+    const connection = await mysql.createConnection({ uri: url, allowPublicKeyRetrieval: true });
     try {
       const [rows] = await connection.query(query);
       expect(JSON.stringify(rows)).toMatch(/secret|"id`x"/);
@@ -227,7 +227,7 @@ describe('REAL mysql2 instrumentation', () => {
         'mysql2/promise',
         () => requireDriver('mysql2/promise') as typeof import('mysql2/promise'),
       );
-      const connection = await mysql.createConnection(url);
+      const connection = await mysql.createConnection({ uri: url, allowPublicKeyRetrieval: true });
       try {
         await connection.query(query);
       } finally {
@@ -237,30 +237,62 @@ describe('REAL mysql2 instrumentation', () => {
     },
   );
 
-  // On a latin1 connection mysql2 sends only the low byte of each character,
-  // so the server reads U+0127 as a quote and U+00A0 after `--` as a space.
-  it.for([
-    ['SELECT \u0127ZQXSECRET987654321\u0127 AS v', 'ZQXSECRET987654321'],
-    ["SELECT 1 --\u00a0it's\n, 'ZQXSECRET' AS v", 'ZQXSECRET'],
-  ] as const)('masks a latin1 statement in %j (guarded)', async ([query, secret], ctx) => {
+  // latin1 encodes U+00A0, and the server reads it after `--` as a space.
+  it('masks a latin1 statement whose comment ends at U+00A0 (guarded)', async (ctx) => {
     const url = process.env['MYSQL_URL'];
     if (url === undefined) {
       ctx.skip();
       return;
     }
+    const query = "SELECT 1 --\u00a0it's\n, 'ZQXSECRET' AS v";
     const mysql = await loadOptionalProbePackage(
       ctx,
       'mysql2/promise',
       () => requireDriver('mysql2/promise') as typeof import('mysql2/promise'),
     );
-    const connection = await mysql.createConnection({ uri: url, charset: 'LATIN1_SWEDISH_CI' });
+    const connection = await mysql.createConnection({
+      uri: url,
+      charset: 'LATIN1_SWEDISH_CI',
+      allowPublicKeyRetrieval: true,
+    });
     try {
       const [rows] = await connection.query(query);
-      expect(JSON.stringify(rows)).toContain(secret);
+      expect(JSON.stringify(rows)).toContain('ZQXSECRET');
     } finally {
       await connection.end();
     }
-    expect(mysql2StatementMasker(undefined)!(query)).not.toContain(secret);
+    expect(mysql2StatementMasker(undefined)!(query)).not.toContain('ZQXSECRET');
+  });
+
+  // latin1 cannot encode U+0127. mysql2 before 3.26.0 sent only its low byte, which
+  // the server read as a quote; 3.26.0 and later send `?`, so the statement fails to
+  // parse. The masker still masks it, for applications on an older driver.
+  it('masks a latin1 statement with a character latin1 cannot encode (guarded)', async (ctx) => {
+    const url = process.env['MYSQL_URL'];
+    if (url === undefined) {
+      ctx.skip();
+      return;
+    }
+    const query = 'SELECT \u0127ZQXSECRET987654321\u0127 AS v';
+    const mysql = await loadOptionalProbePackage(
+      ctx,
+      'mysql2/promise',
+      () => requireDriver('mysql2/promise') as typeof import('mysql2/promise'),
+    );
+    const connection = await mysql.createConnection({
+      uri: url,
+      charset: 'LATIN1_SWEDISH_CI',
+      allowPublicKeyRetrieval: true,
+    });
+    try {
+      await expect(connection.query(query)).rejects.toMatchObject({
+        code: 'ER_PARSE_ERROR',
+        sqlMessage: expect.stringContaining('?ZQXSECRET987654321?'),
+      });
+    } finally {
+      await connection.end();
+    }
+    expect(mysql2StatementMasker(undefined)!(query)).not.toContain('ZQXSECRET987654321');
   });
 
   // The `maskStatement: false` override has its own file

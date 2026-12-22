@@ -379,8 +379,9 @@ cannot name it, or a `contains` keeps the backslash form and an `offset` with no
 invalid MySQL.
 
 **`NO_BACKSLASH_ESCAPES` is refused on mysql2.** Drizzle on mysql2 does not support it for bound
-values: mysql2 writes each bound string into the query text, escaping `'` as `\'`, and under that
-mode the quote ends the literal, so a value such as `' OR 1=1 -- ` changes the statement. Since
+values: mysql2 before 3.25.0 writes each bound string into the query text, escaping `'` as `\'`, and
+under that mode the quote ends the literal, so a value such as `' OR 1=1 -- ` changes the statement
+(GHSA-f763-mv98-7rv9). The application supplies mysql2, so the refusal holds on every version. Since
 0.14.0 the adapter refuses it. `connect()` reads `@@SESSION.sql_mode`, on the primary and on every
 replica of a `withReplicas()` instance, and throws `UnsupportedSqlModeError` when any of them
 reports the mode. It also throws `UnsupportedSqlModeError` when a read fails or gets no answer
@@ -409,9 +410,9 @@ Three cases are not covered:
   holds no connection to read the mode from.
 
 Turn `NO_BACKSLASH_ESCAPES` off for the application's sessions (the global `sql_mode`,
-`init_connect`, the application's own `SET SESSION`). A mysql2 release containing
-sidorares/node-mysql2#4684 fixes the escaping once it is stable, but this refusal does not read the
-mysql2 version.
+`init_connect`, the application's own `SET SESSION`). mysql2 3.25.0 and later
+(sidorares/node-mysql2#4684) escape bound values for the mode the server reports, but this refusal
+does not read the mysql2 version.
 
 **mysql-proxy.** Drizzle's `drizzle-orm/mysql-proxy` driver refuses `transaction()`, so on it the
 write and its read-back run unwrapped. The outcome is still decided by the write's count, but the
