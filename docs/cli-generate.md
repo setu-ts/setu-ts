@@ -24,8 +24,9 @@ setu g service billing            # alias
 setu g service billing --dry-run  # print the plan, write nothing
 ```
 
-- The file lands in a barrel `setu.config.ts` already imports, so it is live with no edit to a file
-  you own.
+- A file that registers something (a controller, a handler, a job) lands in a barrel
+  `setu.config.ts` already imports, so it is wired with no edit to a file you own. A functional
+  service or a schema registers nothing: import it where you use it.
 - Nothing is ever overwritten. If any planned file exists, the whole generate writes nothing.
 - Any casing of the name gives the same output: `user-profile` and `UserProfile` are one name.
 - A schematic that needs a plugin you don't have refuses and names the `setu add` command:
@@ -192,8 +193,9 @@ I/O itself, so `--dry-run` is exact.
 - A dry run loads the project's own Prettier config to format those bytes (see
   [the wiring check](./cli-check.md#wiring-check-setu-check-and-setu-sync) for which configuration),
   so run it only in a project you would run the real command in.
-- Every planned path is checked before the first write, so a multi-file schematic cannot leave a
-  half-written tree.
+- Every planned path is checked before the first write, and if a later write fails the files already
+  written are restored. A tree can still be left half-written when that restore fails (the error
+  says `rollback incomplete`) or when the process is killed outright (SIGKILL, power loss).
 - `generate` reads installed `@setu-ts` packages from `deno.json` `imports`, falling back to
   `package.json` `dependencies` + `devDependencies`. It never imports or boots your project, and
   `setu generate --help` lists only what is available there. `g` is an alias of `generate`, and `n`

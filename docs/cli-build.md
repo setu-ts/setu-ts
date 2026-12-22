@@ -73,8 +73,9 @@ setu credentials init --dir apps/api --dry-run
 
 - It creates the encrypted file `SecretsPlugin({ provider: 'credentials-file' })` reads, at `--file`
   (default `config/credentials.json`), and prints the `SecretsPlugin` registration line.
-- The key goes into the project's dotenv file and is never printed. Set it in your production secret
-  store too.
+- The key goes into the project's dotenv file and is not printed, except in a project that loads no
+  dotenv file (a Deno one with no `envFilePath`), where it is printed once; keep that output out of
+  shared logs. Set the key in your production secret store too.
 - It never replaces a key or a file. To change values, use the editing script in the secrets-plugin
   README.
 
@@ -238,5 +239,6 @@ setu db:migrate -- --verbose --dry
   bytes that are not UTF-8 — or whose real location is outside the project, is named once on stderr
   and skipped. A filesystem failure, such as a permission error, still fails the command.
 - Built-in verbs (`new`, `generate`, `commands`, `help`) match **first**, so a plugin cannot shadow
-  them, and those paths never import your project. Only an unmatched first positional boots it.
+  them. Apart from `setu commands`, which starts the app to list plugin commands, those paths never
+  import your project; otherwise only an unmatched first positional boots it.
 - Two plugins registering the same name is refused rather than resolved by load order.
