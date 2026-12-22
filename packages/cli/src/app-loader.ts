@@ -178,12 +178,14 @@ async function denoManifestIn(fs: IFileSystem, dir: string): Promise<string | un
  * Being listed in `setu.workspace.json` does not make a project a member of a
  * Deno workspace: only a root manifest whose `workspace` (an array, or an
  * object's `members`) matches it does, and only then does Deno read
- * `nodeModulesDir` from the root rather than the member. The CLI decides the
- * plain cases: no root manifest or no `workspace` list → the member's own; a
- * list naming `apps/<name>` or `apps/*`, with no `!` exclusion → the root.
- * Any other list (another glob, an exclusion) is matched by Deno's own glob
- * rules, which the CLI does not reimplement, so both files are named with the
- * condition. A Deno workspace above the Setu root is not seen: the search
+ * `nodeModulesDir` from the root rather than the member. The CLI decides only
+ * the certain cases: no root manifest or no `workspace` list → the member's
+ * own; a list holding `apps/<name>` or `apps/*` and no `!` exclusion → the
+ * root (the CLI's own `["./apps/*", "./libs/*"]` included); a list of
+ * normalized literal paths without the member → the member's own. Any other
+ * list (another glob, `?`, an exclusion, a `..` segment) is matched by Deno's
+ * own rules, which the CLI does not reimplement, so both files are named with
+ * the condition. A Deno workspace above the Setu root is not seen: the search
  * stops at the Setu root.
  *
  * @param fs - The CLI's filesystem
@@ -223,12 +225,17 @@ async function nodeModulesDirTarget(
   const paths = entries
     .filter((entry): entry is string => typeof entry === 'string')
     .map((entry) => entry.replace(/^\.\//, '').replace(/\/+$/, ''));
-  const plain = paths.every(
-    (path) => !path.startsWith('!') && (!path.includes('*') || path === 'apps/*'),
-  );
-  if (plain) {
-    return paths.includes(member) || paths.includes('apps/*') ? escapeName(rootManifest) : own;
+  // Only what is certain is decided: listed with no exclusion → the root;
+  // every entry a normalized literal and none of them the member → its own.
+  // Globs, exclusions and unnormalized paths are Deno's to match.
+  const excludes = paths.some((path) => path.startsWith('!'));
+  if (!excludes && (paths.includes(member) || paths.includes('apps/*'))) {
+    return escapeName(rootManifest);
   }
+  const literal = (path: string): boolean =>
+    /^[^*?!\\]+$/.test(path) &&
+    path.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
+  if (paths.every(literal)) return own;
   return `${escapeName(rootManifest)} if its "workspace" includes this project, otherwise in ${own}`;
 }
 
