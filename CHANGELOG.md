@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **database-plugin** (PR pending) — The `NO_BACKSLASH_ESCAPES` refusal names mysql2 before 3.25.0
+- **database-plugin** (#639) — The `NO_BACKSLASH_ESCAPES` refusal names mysql2 before 3.25.0
   (GHSA-f763-mv98-7rv9) as the driver that ends a literal; the refusal still holds on every version.
 
 ## [0.14.0] — 2026-12-20
