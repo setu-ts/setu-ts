@@ -267,6 +267,18 @@ describe('generateJsrTree', () => {
     );
   });
 
+  it('refuses a files entry that leaves its package, copying nothing outside', async () => {
+    const root = await fixture();
+    const path = join(root, 'packages/common/package.json');
+    const manifest = JSON.parse(await readFile(path, 'utf8')) as { files: string[] };
+    for (const entry of ['../../secret', '/etc', 'src\\..\\..\\x']) {
+      await writeFile(path, JSON.stringify({ ...manifest, files: ['src', entry] }));
+      await expect(
+        generateJsrTree(root, '0.14.0', join(root, 'out'), ['packages/common']),
+      ).rejects.toThrow(`packages/common: files entry ${entry} leaves the package`);
+    }
+  });
+
   it('stages every published package of the real repository', async () => {
     const out = await temp();
     const members = await generateJsrTree(ROOT, '9.9.9', out);

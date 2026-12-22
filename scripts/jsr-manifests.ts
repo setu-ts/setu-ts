@@ -30,7 +30,7 @@
  * @module
  */
 import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { PUBLISHED_PACKAGES } from './release-packages.ts';
 
 /** The package.json fields the generator reads. */
@@ -276,6 +276,12 @@ export async function generateJsrTree(
       await readFile(join(source, 'package.json'), 'utf8'),
     ) as SourceManifest;
     const files = manifest.files ?? ['src'];
+    for (const entry of files) {
+      // A `files` entry is copied as is, so it must stay inside its package.
+      if (isAbsolute(entry) || entry.split(/[\\/]/).includes('..')) {
+        throw new JsrManifestError(dir, `files entry ${entry} leaves the package`);
+      }
+    }
     const kinds = new Map<string, boolean>();
     for (const entry of files) {
       const info = await stat(join(source, entry)).catch(() => undefined);

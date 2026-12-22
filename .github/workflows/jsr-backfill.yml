@@ -62,16 +62,22 @@ jobs:
           set -euo pipefail
           [ "$GITHUB_REF" = refs/heads/main ] \
             || { echo "::error::dispatch from main, not $GITHUB_REF"; exit 1; }
-          case "$TAG" in
-            v[0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "::error::'$TAG' is not a release tag"; exit 1 ;;
-          esac
+          # The input is echoed only after it matched: an unmatched value (a
+          # newline, a `::` line) never reaches the log as a workflow command.
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] \
+            || { echo "::error::the tag input is not a release tag (vX.Y.Z)"; exit 1; }
           git rev-parse --verify --quiet "refs/tags/$TAG^{commit}" >/dev/null \
             || { echo "::error::no tag $TAG"; exit 1; }
           git merge-base --is-ancestor "refs/tags/$TAG" origin/main \
             || { echo "::error::$TAG is not in main's history"; exit 1; }
       - name: Check out the tag's packages
-        run: git worktree add --detach "$RUNNER_TEMP/release" "refs/tags/$TAG"
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/release" "refs/tags/$TAG"
+          # The tag must name the version its tree carries.
+          version="$(jq -r .version "$RUNNER_TEMP/release/packages/kernel/package.json")"
+          [ "v$version" = "$TAG" ] \
+            || { echo "::error::$TAG's packages carry version $version"; exit 1; }
       - name: Stage the JSR tree from the tag
         run: node scripts/jsr-manifests.ts "${TAG#v}" --root "$RUNNER_TEMP/release"
       - name: Publish to JSR

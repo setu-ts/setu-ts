@@ -942,8 +942,14 @@ describe('M111c npm workflow boundaries', () => {
       'git merge-base --is-ancestor',
       'origin/main',
       'run: node scripts/jsr-publish.ts "${TAG#v}"',
+      // Security audit (backfill tag): a strict release pattern, the tag
+      // echoed only after it matched, and the tree's version equal to the tag.
+      '[[ "$TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]',
+      '::error::the tag input is not a release tag (vX.Y.Z)',
+      '[ "v$version" = "$TAG" ]',
     ])
       expect(text).toContain(fragment);
+    expect(text).not.toContain("'$TAG' is not a release tag");
     expect(text.match(/id-token: write/g)).toHaveLength(1);
     // The same checks as the tag's own `jsr` job: no flag skips one.
     expect(text).not.toContain('--no-check');

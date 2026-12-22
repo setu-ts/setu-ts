@@ -11,7 +11,7 @@
 
 import type { IApplication } from '@setu-ts/common';
 import { CONFIG_EXPORT, CONFIG_MODULE } from './constants.ts';
-import { joinPath, toFileUrl } from './utils/file-writer.ts';
+import { joinPath, readExistingText, toFileUrl } from './utils/file-writer.ts';
 import { escapeName } from './utils/names.ts';
 import { parseJsonc } from './utils/manifest-reader.ts';
 import { memberPath } from './utils/member-path.ts';
@@ -218,7 +218,8 @@ async function nodeModulesDirTarget(
   if (rootManifest === undefined) return own;
   let parsed: unknown;
   try {
-    parsed = parseJsonc(new TextDecoder().decode(await fs.readFile(rootManifest)));
+    // Bounded like every developer file the CLI only inspects (1 MiB, regular).
+    parsed = parseJsonc((await readExistingText(fs, rootManifest)) ?? '');
   } catch {
     return own;
   }
