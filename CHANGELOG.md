@@ -15,7 +15,8 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - **cli** (PR pending) — The refusal for a Deno project importing the framework from JSR says to
-  import the same version from npm, instead of sending every such project to the 0.9.0 upgrade step.
+  import the same version from npm with `nodeModulesDir: "auto"`, instead of sending every such
+  project to the 0.9.0 upgrade step.
 - **runtime** (PR pending) — The Node adapter's and worker port's types also check under Deno's Node
   types, which JSR's publish-time type check uses.
 

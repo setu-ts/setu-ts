@@ -20,7 +20,8 @@ name: JSR backfill
 # the tag would be published without the flag, and JSR would refuse it.
 #
 # Deno's type check is not skipped: it runs as it did in the tag's own `jsr`
-# job; only the scripts and the slow-type list are this commit's.
+# job, but under this commit's Deno pin; the scripts and the slow-type list
+# are this commit's too.
 #
 # Every action is pinned to a full commit SHA: this job can mint a JSR OIDC
 # token.

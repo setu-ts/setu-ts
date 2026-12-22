@@ -359,6 +359,7 @@ describe('denoInstallRefusal', () => {
     const refusal = await denoInstallRefusal(fs, '/app');
     expect(refusal).toContain('pins the framework from JSR');
     expect(refusal).toContain('npm:@setu-ts/<pkg>@<version>');
+    expect(refusal).toContain('"nodeModulesDir": "auto" in /app/deno.json');
     expect(refusal).toContain('`deno install`');
     expect(refusal).toContain('docs/upgrading.md');
   });

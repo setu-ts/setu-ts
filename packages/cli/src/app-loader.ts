@@ -399,8 +399,9 @@ export async function denoInstallRefusal(
   if (text.includes('jsr:@setu-ts/')) {
     return (
       `${escapeName(manifest)} pins the framework from JSR, which this CLI cannot load. ` +
-      `Import each package from npm at the same version (npm:@setu-ts/<pkg>@<version>) and run ` +
-      `\`deno install\`; for 0.8.0 and earlier, which are not on npm, follow docs/upgrading.md.`
+      `Import each package from npm at the same version (npm:@setu-ts/<pkg>@<version>), set ` +
+      `"nodeModulesDir": "auto" in ${escapeName(manifest)} and run \`deno install\`; ` +
+      `for 0.8.0 and earlier, which are not on npm, follow docs/upgrading.md.`
     );
   }
   return (
