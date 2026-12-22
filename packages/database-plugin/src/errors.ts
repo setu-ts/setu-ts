@@ -1039,12 +1039,12 @@ export class TenantColumnUnresolvedError extends Error {
 
 /** Why `NO_BACKSLASH_ESCAPES` is refused, shared by both refusal messages. */
 const SQL_MODE_HAZARD =
-  ": mysql2 escapes a quote in a bound string as \\', which that mode does not honour, so a value holding ' could end its literal and change the statement.";
+  ": mysql2 before 3.25.0 escapes a quote in a bound string as \\', which that mode does not honour, so a value holding ' could end its literal and change the statement.";
 
 /**
  * Drizzle over mysql2 refuses a MySQL session whose `sql_mode` includes
- * `NO_BACKSLASH_ESCAPES`: mysql2 writes bound strings into the statement
- * text escaping `'` as `\'`, which that mode does not honour, so a bound
+ * `NO_BACKSLASH_ESCAPES`: mysql2 before 3.25.0 writes bound strings into the
+ * statement text escaping `'` as `\'`, which that mode does not honour, so a bound
  * value could end its literal and append SQL. Thrown by `connect()` when a
  * session (the primary's or a `withReplicas()` replica's) reports the mode,
  * or when the mode cannot be read (a fixed 2000 ms bound, the readiness
@@ -1078,7 +1078,7 @@ export class UnsupportedSqlModeError extends Error {
       unread === undefined
         ? 'Drizzle over mysql2 refuses a MySQL session whose sql_mode includes NO_BACKSLASH_ESCAPES' +
             SQL_MODE_HAZARD +
-            " Turn NO_BACKSLASH_ESCAPES off for the application's sessions (the global sql_mode, init_connect, or the application's own SET SESSION), or keep the mode and wait for a stable mysql2 release containing sidorares/node-mysql2#4684 and a Setu release that accepts it (this refusal does not read the mysql2 version)."
+            " Turn NO_BACKSLASH_ESCAPES off for the application's sessions (the global sql_mode, init_connect, or the application's own SET SESSION), or keep the mode once a Setu release accepts it: mysql2 3.25.0 and later (sidorares/node-mysql2#4684) escape bound values for the mode the server reports, but this refusal does not read the mysql2 version."
         : `Drizzle over mysql2 could not read @@SESSION.sql_mode (${unread.reason}), so it cannot rule out NO_BACKSLASH_ESCAPES` +
             SQL_MODE_HAZARD +
             (unread.cause === undefined

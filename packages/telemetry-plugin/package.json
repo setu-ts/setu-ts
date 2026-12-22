@@ -120,7 +120,7 @@
     "@setu-ts/runtime": "workspace:^",
     "@types/node": "^24",
     "mongodb": "^7.8.0",
-    "mysql2": "^3.24.4",
+    "mysql2": "^3.25.0",
     "redis": "6.x",
     "typescript": "6.0.3",
     "vitest": "5.0.3"
