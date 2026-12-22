@@ -186,8 +186,9 @@ async function denoManifestIn(fs: IFileSystem, dir: string): Promise<string | un
  * member's own. Any other list (another glob, `?`, an exclusion, a `.`, `..`
  * or empty segment, an upper-case or whitespace character) is matched by
  * Deno's own rules, which the CLI does not reimplement, so both files are
- * named with the condition; so is a Deno manifest found between the project
- * and the Setu root. A Deno workspace above the Setu root is not seen: the
+ * named with the condition. A Deno manifest found between the project and the
+ * Setu root is named instead of the root's (nearest first), with the same
+ * condition. A Deno workspace above the Setu root is not seen: the
  * search stops at the Setu root.
  *
  * @param fs - The CLI's filesystem
@@ -235,7 +236,8 @@ async function nodeModulesDirTarget(
   const paths = entries
     .filter((entry): entry is string => typeof entry === 'string')
     // One trailing slash is Deno's directory form; a second leaves an empty
-    // segment, which Deno refuses and the allowlist below does not admit.
+    // segment, which Deno does not match to the member (it warns and ignores
+    // the root), and the allowlist below leaves it to the conditional answer.
     .map((entry) => entry.replace(/^\.\//, '').replace(/\/$/, ''));
   // Only what is certain is decided: listed with no exclusion → the root;
   // every entry a normalized literal and none of them the member → its own.

@@ -385,6 +385,7 @@ describe('denoInstallRefusal', () => {
   it('names both when a Deno manifest sits between the project and the Setu root', async () => {
     const fs = createFakeFs({
       '/ws/setu.workspace.json': workspace('api'),
+      '/ws/deno.json': '{ "workspace": ["./apps/*"] }',
       '/ws/apps/deno.json': '{ "workspace": ["./api"] }',
       '/ws/apps/api/deno.json':
         '{ "imports": { "@setu-ts/kernel": "jsr:@setu-ts/kernel@^0.8.0" } }',
