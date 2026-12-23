@@ -184,9 +184,10 @@ describe('classifyMember — the committed overrides', () => {
   });
 
   it('makes @hono/node-server a regular dependency of runtime, not a peer', () => {
-    expect(classified.dependencies.get('@hono/node-server')).toBe(
-      EXTERNAL_RANGES['@hono/node-server'],
-    );
+    // 2.1.13 is the first release whose Host check a Host cannot get past
+    // (GHSA-9p9w-j23h-x3px); the runtime promises it as the floor.
+    expect(classified.dependencies.get('@hono/node-server')).toBe('^2.1.13');
+    expect(EXTERNAL_RANGES['@hono/node-server']).toBe('^2.1.13');
     expect(classified.peerDependencies.has('@hono/node-server')).toBe(false);
     expect(classified.devDependencies.has('@hono/node-server')).toBe(false);
   });

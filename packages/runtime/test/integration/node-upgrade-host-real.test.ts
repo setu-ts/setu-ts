@@ -133,6 +133,7 @@ describe('an upgrade to another protocol on Node', () => {
 
   const withBody: readonly { name: string; framing: string }[] = [
     { name: 'a Content-Length', framing: 'Content-Length: 5\r\n\r\nhello' },
+    { name: 'a zero-padded Content-Length', framing: 'Content-Length: 05\r\n\r\nhello' },
     {
       name: 'chunked framing',
       framing: 'Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n',

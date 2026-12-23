@@ -400,6 +400,9 @@ function validateRequestTarget(target: string): void {
  * target that does not start with `/`. An empty `Host` is refused too; the
  * plain path reads one as the listen hostname, when the server has one.
  *
+ * The copy is of 2.1.13 only: `node-ws-upgrader-upstream.test.ts` fingerprints
+ * the installed release's rules and fails when a newer one changes them.
+ *
  * @param host - The `Host` value
  * @param target - The request-target
  * @returns The URL

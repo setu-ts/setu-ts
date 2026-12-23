@@ -300,7 +300,7 @@ type ServeOptions = Omit<Parameters<NodeServeHost['serve']>[0], 'http2'>;
 function hasBody(headers: Readonly<Record<string, string | string[] | undefined>>): boolean {
   if (headers['transfer-encoding'] !== undefined) return true;
   const length = headers['content-length'];
-  return length !== undefined && String(length).trim() !== '0';
+  return length !== undefined && !/^\s*0+\s*$/.test(String(length));
 }
 
 /**
