@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { IRequest, IResponse } from '@setu-ts/common';
 
 import { NodeHttpAdapter } from '../../src/index.ts';
-import type { NodeServer } from '../../src/adapters/node/node-http-adapter.ts';
+import type { ServerHandle } from '@setu-ts/common';
 import { unusedPort } from '../../../../test/node-helpers.ts';
 
 /** Sends raw bytes and collects the reply until the server closes. */
@@ -53,7 +53,7 @@ function statusOf(reply: string): number | undefined {
 }
 
 let adapter: NodeHttpAdapter;
-let handle: NodeServer;
+let handle: ServerHandle;
 let port: number;
 /** The path of every request the framework handler saw. */
 let seen: string[];
