@@ -575,8 +575,9 @@ export class DrizzleAdapter implements IDatabaseAdapter {
    * - When the capacity snapshot (`poolStats`, or pg-pool's counters) reports every connection busy with callers waiting
    *   (`idle === 0 && waiting > 0`), no `SELECT 1` is queued at all — a
    *   queued probe is one more waiter on the pool it is measuring.
-   * - A pool-wait, new-connection or query-read timeout is rethrown,
-   *   since the database never answered either way.
+   * - A pool-wait, new-connection or query-read timeout, or a mysql2 pool
+   *   refusal (`POOL_ENQUEUELIMIT`, `POOL_CONNLIMIT`), is rethrown, since the
+   *   database never answered either way.
    *
    * The `database` indicator then reads the capacity snapshot to tell a
    * saturated pool (`up`, `reachable: 'unknown'`) from an unanswered probe.

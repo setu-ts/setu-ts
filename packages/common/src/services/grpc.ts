@@ -170,7 +170,11 @@ export interface GrpcClientOptions {
   readonly timeoutMs?: number;
   /**
    * Connect-es interceptors for this client, run on every call AFTER the
-   * plugin's `clientInterceptors` option. Typed as `readonly unknown[]` here
+   * plugin's `clientInterceptors` option. They run once per attempt: a unary
+   * call resent after a pre-processing refusal runs them twice, and on a
+   * refused HTTP/2 stream they see connect-node's own error (usually
+   * `Internal`), which the plugin turns into `Unavailable` only for the
+   * caller. Typed as `readonly unknown[]` here
    * AND at the grpc-plugin's own surface (neither package names a Connect
    * type); the value reaches connect-node's transports, which type it
    * as connect-es `Interceptor[]`. A client whose interceptors differ from

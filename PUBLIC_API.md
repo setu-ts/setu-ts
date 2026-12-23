@@ -2074,8 +2074,10 @@ enabled fields mapping to one column. A `create` sets every enabled field, OVERW
 caller-supplied values; an `update`/`updateWhere` sets the update fields and removes caller-supplied
 creation attribution at the ENABLED fields' names only — a disabled field's value passes through,
 because the application owns that column. `actor()` is read at most once per write; an `undefined`
-answer leaves the `*By` fields unset rather than forged. The caller's data object is never mutated:
-the layer stamps a copy.
+answer leaves the `*By` fields unset rather than forged. It takes no arguments: to stamp the
+signed-in user, keep the current request in an async context of your own (see
+`docs/database-transactions.md`, "Write stamps"). The caller's data object is never mutated: the
+layer stamps a copy.
 
 `value` is the form a timestamp is written in: `'date'` (a `Date`, the default), `'iso-string'` or
 `'epoch-ms'`. D1's `bind()` takes primitives, so a D1 deployment needs `'iso-string'` or
@@ -2488,20 +2490,25 @@ numeric public pg-pool counters (`totalCount`, `idleCount`, `waitingCount` on `$
 poolStats wins; mysql2 and Prisma expose no matching counters. Without either source, capacity is
 omitted. A throwing callback or malformed snapshot is not published.
 
-When capacity shows `idle === 0 && waiting > 0`, or the probe hit pg-pool's acquire timeout, the
-probe queues no further query behind the callers. The indicator is `up` with `reachable: 'unknown'`
-while progress was observed within 10 seconds; otherwise it is `degraded`. On pg-pool, error-free
-client releases count as progress, so native Drizzle handles and the application's own queries are
-seen. Other clients count adapter-call completions only, and once a native handle is taken their
-progress is unobservable: a saturated pool then stays `up` with `reachable: 'unknown'`. The
-indicator samples on each poll, so detecting a hang can lag one poll interval plus the window. A
-busy pool with releases stays ready; a hung pool without them fails `/ready`.
+When capacity shows `idle === 0 && waiting > 0`, or the probe hit pg-pool's acquire timeout or a
+mysql2 pool refusal (`POOL_ENQUEUELIMIT`/`POOL_CONNLIMIT`), the probe queues no further query behind
+the callers. The indicator is `up` with `reachable: 'unknown'` while progress was observed within 10
+seconds; otherwise it is `degraded`. On pg-pool, error-free client releases count as progress, so
+native Drizzle handles and the application's own queries are seen. Other clients count adapter-call
+completions only, and once a native handle is taken their progress is unobservable: a saturated pool
+then stays `up` with `reachable: 'unknown'`. The indicator samples on each poll, so detecting a hang
+can lag one poll interval plus the window. A busy pool with releases stays ready; a hung pool
+without them fails `/ready`.
 
 The exact acquire-timeout message is `timeout exceeded when trying to connect`. pg-pool drops the
 waiter before rejecting it, so waiting may already be zero. A new-connection handshake timeout is
-not saturation. Without a readable capacity snapshot, an unanswered probe is degraded. The
-vector-store plugin owns another pool and adds `totalCount >= options.max` to its saturation rule;
-it counts its own statements and reports stale progress as down rather than degraded.
+not saturation. mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals are saturation the same
+way: with a `poolStats` callback and recent progress the indicator is `up` with
+`reachable: 'unknown'`; without one (mysql2 exposes no default counters) it is `degraded` and
+`/ready` stays 503, where the refusal used to read `down`. Without a readable capacity snapshot, an
+unanswered probe is degraded. The vector-store plugin owns another pool and adds
+`totalCount >= options.max` to its saturation rule; it counts its own statements and reports stale
+progress as down rather than degraded.
 
 **Since M95b** the payload also carries `reachable` whenever the adapter carries a liveness probe
 (the optional `IDatabaseAdapter.isHealthy?()`): `true` — the backend answered; `false` — `down`; a
@@ -3679,10 +3686,10 @@ and the SQLite/D1 unique anchors.
 
 **Unavailable versus unknown outcome.** Connection limits (`53300`, `P2037`, kind
 `TooManyConnections`, `ER_CON_COUNT_ERROR`, `ER_TOO_MANY_USER_CONNECTIONS`) map to 503. Only
-pg-pool's exact acquire-timeout message and the per-tenant pool's bounded `acquireTimeoutMs` wait
-select `pool-saturated`; mariadb `45028` remains `unreachable`. `P1001`, `P2028`, kind
-`DatabaseNotReachable`, server/closed-connection refusals and MongoDB pool-cleared subclasses
-remain 503.
+pg-pool's exact acquire-timeout message, mysql2's `POOL_ENQUEUELIMIT`/`POOL_CONNLIMIT` pool refusals
+and the per-tenant pool's bounded `acquireTimeoutMs` wait select `pool-saturated`; mariadb `45028`
+remains `unreachable`. `P1001`, `P2028`, kind `DatabaseNotReachable`, server/closed-connection
+refusals and MongoDB pool-cleared subclasses remain 503.
 
 `TimeoutError` now maps to 504, including on a member with `ETIMEDOUT`, `ECONNRESET` or `EPIPE`.
 Structured database signals are checked before a generic name: an outer bare TimeoutError over
@@ -3716,8 +3723,9 @@ atomic primitive rejected the write.
 
 **Refused values.** Repository calls map `22001` (length), `22003` (range), `22P02`, `22007`,
 `22008`, mysql2
-`ER_DATA_TOO_LONG`/`ER_WARN_DATA_OUT_OF_RANGE`/`ER_TRUNCATED_WRONG_VALUE_FOR_FIELD`/`WARN_DATA_TRUNCATED`,
-kinds `LengthMismatch`/`ValueOutOfRange`, Prisma client validation and known-request
+`ER_DATA_TOO_LONG`/`ER_WARN_DATA_OUT_OF_RANGE`/`ER_TRUNCATED_WRONG_VALUE_FOR_FIELD`/`ER_TRUNCATED_WRONG_VALUE`/`WARN_DATA_TRUNCATED`,
+mariadb `1366`/`1292` read only from Prisma's `kind: 'mysql'` adapter cause, kinds
+`LengthMismatch`/`ValueOutOfRange`, Prisma client validation and known-request
 `P2000`/`P2007`/`P2020` to `InvalidFieldValueError`. The mapping requires an entity, so raw
 `query()` and native transaction work do not apply it. Unknown payload fields remain
 `UnknownPayloadFieldError`, a separate 400 refusal.
@@ -18242,7 +18250,9 @@ Contract notes:
   bound. Startup also refuses a repeated interceptor decorator on one method, `@CacheEvict` with
   both or neither of `key` and `allEntries`, and a non-function `key`. Inherited decorations are
   checked, and errors identify the declaring class. `@Cacheable` refuses resolved types admitting
-  `undefined` at compile time. A `null` result is a miss and re-runs the method.
+  `undefined` at compile time. A `null` result is a miss and re-runs the method. The `key` of
+  `@Cacheable` and `@CacheEvict` must declare every decorated-method parameter in order, used or
+  not; omitting one fails to compile with TS1241, whose message does not mention `key`.
 - **Modules are activation groups, not DI boundaries**: `DecoratorPlugin({ modules })` flattens
   `imports` depth-first, registers imported providers before the importing module's controllers, and
   deduplicates classes by identity. A class passed as a module without `@Module` metadata logs a
@@ -19242,7 +19252,10 @@ Register `DecoratorPlugin` and `GrpcPlugin` to consume `@GrpcService(descriptor)
 `GrpcClientOptions.interceptors` supplies the target list. Both are typed `readonly unknown[]` and
 receive Connect client interceptors. Global interceptors run first. A per-call client list replaces
 the configured target's list. Define the interceptor functions once and reuse their references for
-client and transport reuse.
+client and transport reuse. Interceptors run once per attempt: a unary call resent after a
+pre-processing refusal runs them twice, and on a refused HTTP/2 stream they see connect-node's own
+error (usually `Internal`), which the plugin turns into `Unavailable` only for the caller — wrap the
+client method to count or time a whole call.
 
 gRPC/Connect co-serving on the same port as ordinary Hono routes. Registered under
 `CAPABILITIES.GRPC`. Added in Milestone 49.

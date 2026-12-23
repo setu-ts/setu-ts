@@ -192,9 +192,12 @@ describe('driver condition signals', () => {
       'ER_DATA_TOO_LONG',
       'ER_WARN_DATA_OUT_OF_RANGE',
       'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
+      'ER_TRUNCATED_WRONG_VALUE',
       'WARN_DATA_TRUNCATED',
     ].map((code) => [code, { code }, { code: code + 'x' }] as const),
     ['adapter originalCode', adapterCause('postgres', '22001'), adapterCause('postgres', '22012')],
+    ['mariadb 1366', adapterCause('mysql', '1366'), adapterCause('postgres', '1366')],
+    ['mariadb 1292', adapterCause('mysql', '1292'), adapterCause('postgres', '1292')],
   ] as const) {
     it(`value refusal ${label} with a negative control`, () => {
       expect(refusedInputOf(input)).toEqual({ kind: 'value' });
@@ -203,6 +206,13 @@ describe('driver condition signals', () => {
       expect(isValueTypeRefusal(negative)).toBe(false);
     });
   }
+
+  it('reads mariadb value-refusal codes only from the MySQL adapter cause', () => {
+    for (const code of ['1366', '1292']) {
+      expect(isValueTypeRefusal({ code })).toBe(false);
+      expect(refusedInputOf({ code })).toBeNull();
+    }
+  });
 });
 
 describe('MySQL driver signals', () => {
@@ -921,5 +931,30 @@ describe('isPoolAcquireTimeout (M139f V8-3)', () => {
         Object.assign(new Error('timeout exceeded when trying to connect'), { code: 'XX000' }),
       ),
     ).toBe(false);
+  });
+});
+
+describe('mysql2 pool refusals are saturation', () => {
+  for (const [code, message] of [
+    ['POOL_ENQUEUELIMIT', 'Queue limit reached.'],
+    ['POOL_CONNLIMIT', 'No connections available.'],
+  ] as const) {
+    for (const [shape, error] of [
+      ['bare', Object.assign(new Error(message), { code })],
+      ['drizzleWrapped', drizzleWrapped(Object.assign(new Error(message), { code }))],
+    ] as const) {
+      it(`${code} ${shape} is unavailable saturation the probe rethrows`, () => {
+        expect(classifyDriverError(error, 'drizzle')).toBe('unavailable');
+        expect(isPoolAcquireTimeout(error)).toBe(true);
+        expect(isUnansweredConnect(error)).toBe(true);
+      });
+    }
+  }
+
+  it('leaves another POOL_ code alone', () => {
+    const error = { code: 'POOL_OTHER' };
+    expect(classifyDriverError(error)).toBeNull();
+    expect(isPoolAcquireTimeout(error)).toBe(false);
+    expect(isUnansweredConnect(error)).toBe(false);
   });
 });

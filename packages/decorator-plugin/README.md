@@ -686,6 +686,32 @@ tenant in its key. A hit returns the stored value without running the method bod
 include every identity the result depends on, and a per-caller check belongs before the cached call
 or in a route guard, never inside the cached method.
 
+**Caching `key` parameters.** The `key` of `@Cacheable` and `@CacheEvict` must declare exactly the
+decorated method's parameters, in order, including ones it does not use. Leaving one out fails to
+compile with TS1241 (`Unable to resolve signature of method decorator…`), whose message does not
+mention `key`. Declare the unused parameter too — an underscore prefix marks it intentional:
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IDatabaseService } from '@setu-ts/database-plugin';
+import { CacheEvict, Inject, Injectable } from '@setu-ts/decorator-plugin';
+
+interface Report {
+  readonly id: string;
+}
+
+@Injectable()
+@Inject(CAPABILITIES.DATABASE)
+class ReportService {
+  constructor(readonly db: IDatabaseService) {}
+
+  @CacheEvict({ key: (id: string, _next: Report) => `report:${id}` })
+  async replace(id: string, next: Report): Promise<Report | null> {
+    return this.db.getRepository<Report>('Report').update(id, next);
+  }
+}
+```
+
 **Inheritance.** An undecorated subclass inherits its base's decorated methods; a subclass override
 WITHOUT the decorator is not intercepted (the base's replacement stays reachable through `super`). A
 subclass listed in `ingress` inherits the base's handlers and its class-level `@Roles`/ `@UseGuards`

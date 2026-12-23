@@ -375,6 +375,42 @@ background job — leaves the `*By` fields unset rather than forged. Time is rea
 the runtime's clock. The caller's data object is never mutated: the layer stamps a copy. Stamped
 values reach the data-change hooks' `after`.
 
+`actor()` takes no arguments, so to stamp the signed-in user the application keeps the current
+request in an async context of its own:
+
+```typescript
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { IRequestContext } from '@setu-ts/common';
+import { DatabasePlugin } from '@setu-ts/database-plugin';
+import { createApplication } from '@setu-ts/kernel';
+import { RuntimePlugin } from '@setu-ts/runtime';
+
+const currentRequest = new AsyncLocalStorage<IRequestContext>();
+
+const app = createApplication({
+  plugins: [
+    RuntimePlugin(),
+    DatabasePlugin({
+      type: 'memory',
+      stamps: {
+        entities: ['Post'],
+        actor: () => currentRequest.getStore()?.request.user?.id,
+      },
+    }),
+  ],
+});
+
+app.middleware.add((ctx, next) => currentRequest.run(ctx, next), {
+  priority: 15,
+  name: 'current-request',
+});
+```
+
+The context holds the request itself, so a user that authentication sets later is seen when the
+write runs. Priority 15 is inside the error handler (0) and outside authentication (300). A write
+outside a request — a job, a consumer — or with no signed-in user gets `undefined`, so the `*By`
+fields stay unset. Return a fixed id there instead if jobs should be named.
+
 `value` is the form a timestamp is written in: `'date'` (a `Date`, the default), `'iso-string'` or
 `'epoch-ms'`. D1's `bind()` takes primitives, so a D1 deployment needs `'iso-string'` or
 `'epoch-ms'`.

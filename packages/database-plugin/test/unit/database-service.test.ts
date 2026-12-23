@@ -17,7 +17,11 @@ import { DatabaseService } from '../../src/services/database-service.ts';
 import { httpStatusHintOf } from '@setu-ts/common';
 import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
 import type { IDatabaseAdapter, NormalizedQuery, PageResult } from '@setu-ts/common';
-import { DatabaseTimeoutError, UnsupportedQueryFeatureError } from '../../src/errors.ts';
+import {
+  DatabaseTimeoutError,
+  DatabaseUnavailableError,
+  UnsupportedQueryFeatureError,
+} from '../../src/errors.ts';
 import type { DataSource } from '../../src/repositories/base-repository.ts';
 import { DrizzleAdapter } from '../../src/adapters/drizzle/drizzle-adapter.ts';
 import {
@@ -620,6 +624,11 @@ describe('refused MySQL input through the service', () => {
       1366,
       "Incorrect integer value: 'private-canary' for column 'value' at row 1",
     ],
+    [
+      'ER_TRUNCATED_WRONG_VALUE',
+      1292,
+      "Incorrect datetime value: 'private-canary' for column 'value' at row 1",
+    ],
     ['WARN_DATA_TRUNCATED', 1265, "Data truncated for column 'value' at row 1"],
   ] as const) {
     it(`${code} answers 400 invalid-field-value`, async () => {
@@ -713,6 +722,129 @@ describe('refused MySQL input through the service', () => {
     expect(serialized).toContain('users.email');
     expect(serialized).not.toContain('private-canary');
   });
+});
+
+describe('refused MySQL values through Prisma', () => {
+  const originalMessage = "Incorrect integer value: 'private-canary' for column 'value' at row 1";
+  const prismaError = (prismaCode: string, originalCode: string): Error =>
+    Object.assign(
+      new Error(
+        '\nInvalid `prisma.user.create()` invocation:\n\n' +
+          `Database error. Code: \`${originalCode}\`. Message: \`${originalMessage}\``,
+      ),
+      {
+        name: 'PrismaClientKnownRequestError',
+        code: prismaCode,
+        meta: {
+          driverAdapterError: { cause: { kind: 'mysql', originalCode, originalMessage } },
+        },
+      },
+    );
+  const failingSource = (error: Error): DataSource => {
+    const fail = (): Promise<never> => Promise.reject(error);
+    return {
+      findById: fail,
+      findAll: fail,
+      create: fail,
+      update: fail,
+      delete: fail,
+      count: fail,
+      updateWhere: fail,
+      deleteWhere: fail,
+    };
+  };
+
+  for (const originalCode of ['1366', '1292']) {
+    it(`P2039 over mariadb ${originalCode} answers 400 invalid-field-value without the value`, async () => {
+      const { InvalidFieldValueError } = await import('@setu-ts/common');
+      const source = failingSource(prismaError('P2039', originalCode));
+      const service = new DatabaseService(new MemoryAdapter(), () => source, 'prisma');
+      const error: unknown = await service
+        .getRepository('User')
+        .create({ value: 'x' })
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(InvalidFieldValueError);
+      expect(httpStatusHintOf(error)).toEqual({
+        status: 400,
+        title: 'Bad Request',
+        detail: 'A supplied value does not fit the type of its field.',
+        problem: {
+          type: 'https://setu-ts.dev/errors/invalid-field-value',
+          title: 'Invalid Field Value',
+        },
+      });
+      expect(JSON.stringify(error)).not.toContain('private-canary');
+      expect(((error as Error).cause as Error).message).not.toContain('private-canary');
+    });
+  }
+
+  it('the same P2010 error through query() does not become InvalidFieldValueError', async () => {
+    const { InvalidFieldValueError } = await import('@setu-ts/common');
+    const driver = prismaError('P2010', '1366');
+    const adapter: IDatabaseAdapter = {
+      connect: () => Promise.resolve(),
+      disconnect: () => Promise.resolve(),
+      isReady: () => true,
+      createDataSource: () => failingSource(driver),
+      rawQuery: () => Promise.reject(driver),
+      beginTransaction: () => Promise.reject(new Error('unused')),
+    };
+    const service = new DatabaseService(adapter, () => failingSource(driver), 'prisma');
+    const error: unknown = await service.query('select 1').catch((caught: unknown) => caught);
+    expect(error).not.toBeInstanceOf(InvalidFieldValueError);
+    expect((error as Error).message).toBe(
+      'Raw query failed (P2010): Refused value (MySQL ER_TRUNCATED_WRONG_VALUE_FOR_FIELD)',
+    );
+    expect(JSON.stringify(error)).not.toContain('private-canary');
+  });
+});
+
+describe('mysql2 pool refusals through the service', () => {
+  for (const [code, message] of [
+    ['POOL_ENQUEUELIMIT', 'Queue limit reached.'],
+    ['POOL_CONNLIMIT', 'No connections available.'],
+  ] as const) {
+    it(`${code} answers 503 database-pool-saturated`, async () => {
+      const driver = Object.assign(new Error(message), { code });
+      const fail = (): Promise<never> => Promise.reject(driver);
+      const source: DataSource = {
+        findById: fail,
+        findAll: fail,
+        create: fail,
+        update: fail,
+        delete: fail,
+        count: fail,
+        updateWhere: fail,
+        deleteWhere: fail,
+      };
+      const adapter: IDatabaseAdapter = {
+        connect: () => Promise.resolve(),
+        disconnect: () => Promise.resolve(),
+        isReady: () => true,
+        createDataSource: () => source,
+        rawQuery: () => Promise.reject(driver),
+        beginTransaction: () => Promise.reject(new Error('unused')),
+      };
+      const service = new DatabaseService(adapter, () => source, 'drizzle');
+      for (const call of [
+        () => service.query('select 1'),
+        () => service.getRepository('User').create({ value: 'x' }),
+      ]) {
+        const error: unknown = await call().catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(DatabaseUnavailableError);
+        expect(error).toHaveProperty('reason', 'pool-saturated');
+        expect(httpStatusHintOf(error)).toEqual({
+          status: 503,
+          title: 'Service Unavailable',
+          detail: 'The database connection pool is busy. The request was not applied.',
+          problem: {
+            type: 'https://setu-ts.dev/errors/database-pool-saturated',
+            title: 'Database Pool Saturated',
+          },
+        });
+      }
+    });
+  }
 });
 
 describe('M119e Prisma refusal diagnostics contain no supplied values', () => {

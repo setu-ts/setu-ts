@@ -69,7 +69,11 @@ export interface GrpcPluginOptions {
    * builds (`grpcClient()` and `IGrpcService.client()`), threaded into the
    * connect-node transports' `interceptors` option. Plugin-wide interceptors
    * run first, then a client's own `GrpcClientOptions.interceptors`. Absent:
-   * no plugin-wide client interceptors are installed.
+   * no plugin-wide client interceptors are installed. They run once per
+   * attempt: a unary call resent after a pre-processing refusal runs them
+   * twice, and on a refused HTTP/2 stream they see connect-node's own error
+   * (usually `Internal`), which the plugin turns into `Unavailable` only for
+   * the caller.
    *
    * @since 0.14.0
    */

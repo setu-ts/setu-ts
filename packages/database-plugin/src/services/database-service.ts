@@ -227,7 +227,7 @@ function hasAccessPathReporter(dataSource: DataSource): boolean {
 /** Scrubs a rejection, keeping the status hint on a scrubbed copy. */
 function scrubKeepingHint(error: unknown): unknown {
   // A tagged driver error (a `Failed query:` wrapper, a pg 22xxx, a MySQL
-  // 1366/1062, a Prisma `P2010`/`P2039`, a frozen wrapper whose cause is
+  // 1366/1292/1062, a Prisma `P2010`/`P2039`, a frozen wrapper whose cause is
   // relinked) is replaced by a scrubbed copy; the copy carries the tag, so its
   // status survives.
   const hint = httpStatusHintOf(error);

@@ -265,6 +265,27 @@ describe('scrubDriverError — MySQL messages that quote the input', () => {
     expect(Object.hasOwn(cause, 'sqlMessage')).toBe(false);
   });
 
+  for (const [form, message] of [
+    ['datetime', "Incorrect datetime value: 'private-canary' for column 'd' at row 1"],
+    ['double', "Truncated incorrect DOUBLE value: 'private-canary'"],
+  ] as const) {
+    it(`rebuilds a 1292 truncated-value error (${form}) without the quoted value`, () => {
+      const original = drizzleError(mysqlError('ER_TRUNCATED_WRONG_VALUE', 1292, message));
+      expect(everything(original)).toContain('private-canary');
+      const clean = scrubDriverError(original) as Error;
+      expect(everything(clean)).not.toContain('private-canary');
+      const cause = clean.cause as Error & { code?: string; errno?: number };
+      expect(cause.message).toBe('Refused value (MySQL ER_TRUNCATED_WRONG_VALUE)');
+      expect(cause.stack).toBe(
+        'Refused value (MySQL ER_TRUNCATED_WRONG_VALUE)\n    at PromisePool.query (mysql2.js:1:2)',
+      );
+      expect(cause.code).toBe('ER_TRUNCATED_WRONG_VALUE');
+      expect(cause.errno).toBe(1292);
+      expect(Object.hasOwn(cause, 'sql')).toBe(false);
+      expect(Object.hasOwn(cause, 'sqlMessage')).toBe(false);
+    });
+  }
+
   it('rebuilds a 1062 duplicate entry keeping the key name but not the value', () => {
     const original = drizzleError(
       mysqlError('ER_DUP_ENTRY', 1062, "Duplicate entry 'private-canary' for key 'users.email'"),
@@ -362,6 +383,13 @@ describe('scrubDriverError — Prisma errors that embed the driver message', () 
         null,
       ],
       [
+        '1292',
+        'mysql',
+        "Incorrect datetime value: 'private-canary' for column 'd' at row 1",
+        'Raw query failed (P2010): Refused value (MySQL ER_TRUNCATED_WRONG_VALUE)',
+        null,
+      ],
+      [
         '22003',
         'ValueOutOfRange',
         'value "private-canary" is out of range for type integer',
@@ -426,6 +454,24 @@ describe('scrubDriverError — Prisma errors that embed the driver message', () 
     expect(everything(clean)).not.toContain('private-canary');
     expect(clean.message).toBe(
       'Database error (P2039): Refused value (MySQL ER_TRUNCATED_WRONG_VALUE_FOR_FIELD)',
+    );
+    expect(clean.code).toBe('P2039');
+  });
+
+  it('rebuilds a P2039 model-query error over a 1292 truncated value', () => {
+    const original = rawStatementError(
+      '1292',
+      'mysql',
+      "Truncated incorrect DOUBLE value: 'private-canary'",
+    );
+    original.code = 'P2039';
+    original.message = original.message.replace('Raw query failed.', 'Database error.');
+    original.stack = `PrismaClientKnownRequestError: ${original.message}\n    at handleRequestError (runtime.js:1:2)`;
+    expect(everything(original)).toContain('private-canary');
+    const clean = scrubDriverError(original) as Error & { code?: string };
+    expect(everything(clean)).not.toContain('private-canary');
+    expect(clean.message).toBe(
+      'Database error (P2039): Refused value (MySQL ER_TRUNCATED_WRONG_VALUE)',
     );
     expect(clean.code).toBe('P2039');
   });

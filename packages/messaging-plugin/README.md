@@ -236,9 +236,11 @@ handler. With no behaviours configured, no `PipelinedBroker` decorator is applie
 
 With `TelemetryPlugin` registered and tracing enabled, every first-party broker sends W3C
 `traceparent` with published messages and reads it on delivery. The plugin creates `publish <topic>`
-producer and `receive <topic>` consumer spans. `MessageMetadata.headers` is always an object for the
-first-party transports (`{}` when the message has no headers); custom brokers retain their own
-metadata behavior. An injected NATS client must supply `headersFactory` to construct NATS headers.
+producer and `receive <topic>` consumer spans. A batch delivery opens one consumer span carrying
+`messaging.batch.message_count`, the number of messages in the batch; single-message spans do not
+carry it. `MessageMetadata.headers` is always an object for the first-party transports (`{}` when
+the message has no headers); custom brokers retain their own metadata behavior. An injected NATS
+client must supply `headersFactory` to construct NATS headers.
 
 ## Message identity
 

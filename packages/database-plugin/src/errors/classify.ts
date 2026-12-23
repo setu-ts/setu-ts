@@ -118,6 +118,17 @@ const PG_NEW_CONNECTION_TIMEOUT_ANCHOR = 'Connection terminated due to connectio
 const PG_QUERY_TIMEOUT_ANCHOR = 'Query read timeout';
 
 /**
+ * mysql2's pool refusals, raised before anything is sent: `POOL_ENQUEUELIMIT`
+ * when the queue is full (`Queue limit reached.`) and `POOL_CONNLIMIT` when
+ * `waitForConnections: false` and every connection is busy (`No connections
+ * available.`). Both are saturation, not an outage.
+ */
+const MYSQL2_POOL_SATURATION_CODES: ReadonlySet<string> = new Set([
+  'POOL_ENQUEUELIMIT',
+  'POOL_CONNLIMIT',
+]);
+
+/**
  * The connection-loss signals measured during the X94 outage cells (M128,
  * plan §3.2), each with the status rule that picks its class: a server
  * verdict that the statement did not run, or a refusal before anything was
@@ -312,37 +323,58 @@ export function prismaAdapterCause(node: object): DriverErrorMembers | undefined
 
 /**
  * Whether node-postgres timed out waiting for a pool client, a new
- * connection handshake, or a query answer.
+ * connection handshake, or a query answer, or mysql2's pool refused the call
+ * (`POOL_ENQUEUELIMIT`, `POOL_CONNLIMIT`).
  *
  * Internal. The Drizzle reachability probe uses it to tell "every connection
- * is unanswered" from "the database refused": timeouts are rethrown, so the
- * service reports `undefined` rather than `false`. It matches the same
- * message anchors {@linkcode classifyDriverError} uses, over the same bounded,
- * cycle-safe cause walk, so the two cannot disagree about an unanswered call.
+ * is unanswered" from "the database refused": timeouts and mysql2 pool
+ * refusals are rethrown, so the service reports `undefined` rather than
+ * `false`. It matches the same message anchors and mysql2 pool codes
+ * {@linkcode classifyDriverError} uses, over the same bounded, cycle-safe
+ * cause walk, so the two cannot disagree about an unanswered call.
  *
  * @param error - The thrown value
  * @returns `true` when any error in the cause chain carries a timeout anchor
+ *   or a mysql2 pool-refusal code
  */
 export function isUnansweredConnect(error: unknown): boolean {
   const candidates = causeChainMembers(error);
+  if (
+    candidates.some(
+      ({ code }) => typeof code === 'string' && MYSQL2_POOL_SATURATION_CODES.has(code),
+    )
+  ) {
+    return true;
+  }
   const hasStringCode = candidates.some(({ code }) => typeof code === 'string');
   return candidates.some(({ message }) => classifyPgTimeout(message, hasStringCode) !== null);
 }
 
 /**
- * Whether node-postgres's pool timed out waiting for a busy client.
+ * Whether node-postgres's pool timed out waiting for a busy client, or
+ * mysql2's pool refused the call (`POOL_ENQUEUELIMIT`, `POOL_CONNLIMIT`).
  *
  * Internal (M139f V8-3). pg-pool raises this exact text only on the checkout
  * branch that waits for an existing client — the pool is full — and removes
  * the waiter before rejecting, so `waitingCount` already reads 0. The message
  * is therefore the saturation evidence the pool counters no longer show. A
  * new-connection handshake timeout is a different text and does not count.
+ * mysql2's two pool-refusal codes are the same evidence, code-carried: the
+ * pool refused before anything was sent.
  *
  * @param error - The thrown value
- * @returns `true` when a chain with no string code carries the pool anchor
+ * @returns `true` when a chain with no string code carries the pool anchor,
+ *   or any member carries a mysql2 pool-refusal code
  */
 export function isPoolAcquireTimeout(error: unknown, site?: 'transaction-work'): boolean {
   const candidates = membersAtSite(error, site);
+  if (
+    candidates.some(
+      ({ code }) => typeof code === 'string' && MYSQL2_POOL_SATURATION_CODES.has(code),
+    )
+  ) {
+    return true;
+  }
   if (candidates.some(({ code }) => typeof code === 'string')) return false;
   return candidates.some(({ message }) => message === PG_POOL_TIMEOUT_ANCHOR);
 }
@@ -392,13 +424,25 @@ const VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set([
   'ER_DATA_TOO_LONG',
   'ER_WARN_DATA_OUT_OF_RANGE',
   'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
+  'ER_TRUNCATED_WRONG_VALUE',
   'WARN_DATA_TRUNCATED',
 ]);
 
+/**
+ * The numeric strings Prisma's MySQL adapter reports for a refused value
+ * (`1366` wrong type for a column, `1292` truncated wrong value), read only
+ * from that adapter's cause (`namespace === 'mysql-adapter'`): a bare numeric
+ * string is not a value-refusal signal in any other namespace.
+ */
+const MARIADB_VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set(['1366', '1292']);
+
 /** One value-refusal vocabulary for repositories and keyset cursors. */
-function isValueRefusal({ code, name, kind }: DriverErrorMembers): boolean {
+function isValueRefusal({ code, name, kind, namespace }: DriverErrorMembers): boolean {
   return (
     (typeof code === 'string' && VALUE_REFUSAL_CODES.has(code)) ||
+    (namespace === 'mysql-adapter' &&
+      typeof code === 'string' &&
+      MARIADB_VALUE_REFUSAL_CODES.has(code)) ||
     name === 'PrismaClientValidationError' ||
     (name === 'PrismaClientKnownRequestError' &&
       (code === 'P2000' || code === 'P2020' || code === 'P2007')) ||
@@ -433,7 +477,8 @@ export function isLockTimeout(
  * `22P02` invalid text representation, `22003` numeric value out of range,
  * `22007` invalid datetime format, `22008` datetime field overflow) anywhere
  * in the cause chain, Prisma's input errors and adapter kinds, or mysql2's
- * length, range and wrong-type codes. Prisma client validation runs before any SQL.
+ * length, range and wrong-type codes (`1366`/`1292` are read only from
+ * Prisma's MySQL adapter cause). Prisma client validation runs before any SQL.
  * Other class 22 codes (division by zero, `22012`) are data faults the server
  * computes, not a refused input (M113g audit round 3, L5).
  *
@@ -636,6 +681,7 @@ function classifyStructured(
     if (code === 'P1017' || code === 'P1008' || code === 'TimeoutError') return 'timeout';
     if (code === '55P03' || code === 'ER_LOCK_WAIT_TIMEOUT') return 'conflict';
     if (UNAVAILABLE_CODES.has(code)) return 'unavailable';
+    if (MYSQL2_POOL_SATURATION_CODES.has(code)) return 'unavailable';
     if (code === MYSQL_CONNECTION_LOST) return 'timeout';
     if (code === PG_CANNOT_CONNECT_NOW) return 'unavailable';
     if (code === PRISMA_WRITE_CONFLICT) return 'conflict';

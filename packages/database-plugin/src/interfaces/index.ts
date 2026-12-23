@@ -437,7 +437,9 @@ export interface WriteStampOptions {
    * The current actor, read once per write for the `*By` fields: its value
    * is what they carry. `undefined` — no signed-in user, a background job —
    * leaves the fields unset and removes any caller-supplied value, so
-   * attribution is never forged.
+   * attribution is never forged. It takes no arguments: to stamp the
+   * signed-in user, keep the current request in an async context of your own
+   * (see `docs/database-transactions.md`, "Write stamps").
    */
   readonly actor?: () => string | number | undefined;
   /**

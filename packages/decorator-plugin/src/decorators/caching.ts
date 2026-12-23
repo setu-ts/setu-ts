@@ -86,7 +86,8 @@ export interface CacheableOptions<A extends unknown[]> {
 export interface CacheEvictByKeyOptions<A extends unknown[]> {
   /**
    * Builds the key to delete from the method's arguments, the same way
-   * {@linkcode CacheableOptions.key} does.
+   * {@linkcode CacheableOptions.key} does. Every parameter of the decorated
+   * method must be declared, in order, used or not.
    */
   readonly key: (...args: A) => string;
   /** Never set on this arm: a declaration names `key` or `allEntries`, not both. */
