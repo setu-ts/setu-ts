@@ -243,6 +243,8 @@ The decision table is DATA in `test/unit/utils/artifact-scanner-module-rule.test
 | M38 | namespace of the artifact file used only for a helper: `import * as p …; use(p.SERIALIZABLE_DEFAULTS)` (namespace counts on any use)                                          | no      | E005 |
 | M39 | direct default import of the artifact after a namespace of a 300-name barrel that uses up the 256 visits                                                                      | no      | E005 |
 | M40 | `export *` into an artifact file that re-exports its own symbol, reached through a renamed hop                                                                                | no      | E005 |
+| M41 | `export *` of the artifact hidden by the module declaring the same name                                                                                                       | no      | none |
+| M42 | `export *` of the artifact hidden by a named re-export of the same name                                                                                                       | no      | none |
 
 Every row of the existing `SHAPES` table (`hand-registration.test.ts`, rows 1–29 with lettered rows)
 also runs through `scanArtifacts` with the artifact file present and must give the same answer as

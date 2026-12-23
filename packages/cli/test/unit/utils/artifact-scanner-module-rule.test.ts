@@ -340,6 +340,25 @@ const ROWS: readonly ModuleRuleRow[] = [
     config: "import { Check as C } from './src/lib/top.ts';\napp.register(C());\n",
     registered: true,
   },
+  {
+    name: 'M41 — a star re-export hidden by the module declaring the name itself',
+    files: {
+      'src/all.ts': `export { ${S} as Check } from './plugins/serializable-check.plugin.ts';\n`,
+      'src/lib.ts': "export function Check() { return {}; }\nexport * from './all.ts';\n",
+    },
+    config: "import { Check } from './src/lib.ts';\napp.register(Check());\n",
+    registered: false,
+  },
+  {
+    name: 'M42 — a star re-export hidden by a named re-export of the name',
+    files: {
+      'src/all.ts': `export { ${S} as Check } from './plugins/serializable-check.plugin.ts';\n`,
+      'src/wrapper.ts': 'export function Check() { return {}; }\n',
+      'src/lib.ts': "export { Check } from './wrapper.ts';\nexport * from './all.ts';\n",
+    },
+    config: "import { Check } from './src/lib.ts';\napp.register(Check());\n",
+    registered: false,
+  },
 ];
 
 function seedFor(files: Readonly<Record<string, string>>, config: string) {

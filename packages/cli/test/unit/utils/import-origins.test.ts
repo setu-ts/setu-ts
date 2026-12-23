@@ -68,6 +68,17 @@ describe('importOrigins', () => {
     );
   });
 
+  it('never follows export star for a name the module exports itself', async () => {
+    const origins = await originsFor(
+      {
+        'src/lib.ts': "export const X = 1;\nexport * from './hidden.ts';\n",
+        'src/hidden.ts': 'export const X = 2;\n',
+      },
+      "import { X } from './src/lib.ts';\nX();\n",
+    );
+    expect(origins).toEqual(new Map([['src/lib.ts', origin(['X'])]]));
+  });
+
   it('never follows export star for a default import', async () => {
     const origins = await originsFor(
       {

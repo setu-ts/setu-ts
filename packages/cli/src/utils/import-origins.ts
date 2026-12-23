@@ -208,7 +208,8 @@ async function follow(
       continue;
     }
     if (reExport.exported === undefined) {
-      if (name === 'default') continue;
+      // A module's own export of the name hides every star re-export of it.
+      if (name === 'default' || providesName(exports, name)) continue;
       const target = await resolveModuleFile(state, file, reExport.specifier);
       if (target === undefined) continue;
       const targetExports = await readModule(state, target);
