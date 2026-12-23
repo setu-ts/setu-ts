@@ -93,9 +93,12 @@ const TYPE_ONLY_DECLARATIONS = new Set(['TSInterfaceDeclaration', 'TSTypeAliasDe
 
 /**
  * Whether one statement in a namespace body makes the namespace emit code, as
- * esbuild decides it: an exported declaration other than a type counts even
- * when it is `declare`; a non-exported `declare`, a type, a non-exported
- * import alias and a nested namespace that emits nothing do not.
+ * esbuild decides it. An exported `const`, `let`, `var`, function, class or
+ * enum counts even when it is `declare`, an exported import alias counts, and
+ * an exported namespace counts only when it emits itself. A type, an overload
+ * signature (a function without a body and without `declare`), a non-exported
+ * `declare`, a non-exported import alias and a nested namespace that emits
+ * nothing do not.
  *
  * @param statement - One statement of the namespace body
  * @returns True when the statement makes the namespace emit code
@@ -104,11 +107,15 @@ function emitsInNamespace(statement: AstNode): boolean {
   if (statement.type === 'ExportNamedDeclaration') {
     const declaration = statement.declaration;
     if (!isNode(declaration) || TYPE_ONLY_DECLARATIONS.has(declaration.type)) return false;
+    // A function signature without a body: `declare` makes it emit, nothing else does.
+    if (declaration.type === 'TSDeclareFunction') return declaration.declare === true;
     if (declaration.type === 'TSModuleDeclaration') return namespaceInstantiated(declaration);
     return true;
   }
   if (statement.type === 'TSImportEqualsDeclaration') return statement.isExport === true;
-  if (TYPE_ONLY_DECLARATIONS.has(statement.type) || statement.declare === true) return false;
+  if (TYPE_ONLY_DECLARATIONS.has(statement.type) || statement.type === 'TSDeclareFunction')
+    return false;
+  if (statement.declare === true) return false;
   if (statement.type === 'TSModuleDeclaration') return namespaceInstantiated(statement);
   return true;
 }
@@ -116,8 +123,8 @@ function emitsInNamespace(statement: AstNode): boolean {
 /**
  * Whether a TypeScript namespace emits a runtime object, as esbuild decides
  * it: the namespace is not `declare` and one of its statements emits code.
- * Where esbuild and tsc disagree (a body of only non-exported `declare`
- * statements, which tsc emits), esbuild's answer is the one kept.
+ * Where esbuild and tsc disagree (for example, a body of only non-exported
+ * `declare` statements, which tsc emits), esbuild's answer is the one kept.
  *
  * @param declaration - The `TSModuleDeclaration` node
  * @returns True when esbuild emits the namespace

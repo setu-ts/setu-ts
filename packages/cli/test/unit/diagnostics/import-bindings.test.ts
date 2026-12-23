@@ -84,6 +84,26 @@ const NAMESPACE_SHAPES: readonly { name: string; source: string; emits: boolean 
   },
   { name: 'an empty body', source: 'export namespace X {}', emits: false },
   {
+    name: 'an exported function signature without a body',
+    source: 'export namespace X { export function f(): void; }',
+    emits: false,
+  },
+  {
+    name: 'a local function signature without a body',
+    source: 'export namespace X { function f(): void; }',
+    emits: false,
+  },
+  {
+    name: 'a local nested namespace of types',
+    source: 'export namespace X { namespace I { interface J {} } }',
+    emits: false,
+  },
+  {
+    name: 'a local nested namespace with a value',
+    source: 'export namespace X { namespace I { export const y = 1; } }',
+    emits: true,
+  },
+  {
     name: 'a declare namespace',
     source: 'export declare namespace X { const w: number; }',
     emits: false,
