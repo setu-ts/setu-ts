@@ -972,6 +972,7 @@ describe('isStatementRefusal: the server answered with its own refusal', () => {
     '23502',
     '23514',
     '23P01',
+    '54000',
     'P0001',
     // mysql2
     'ER_DUP_ENTRY',
@@ -987,6 +988,8 @@ describe('isStatementRefusal: the server answered with its own refusal', () => {
     'ER_NO_PARTITION_FOR_GIVEN_VALUE',
     'ER_DATA_OUT_OF_RANGE',
     'ER_CANNOT_CONVERT_STRING',
+    'ER_INVALID_JSON_TEXT',
+    'ER_JSON_DOCUMENT_TOO_DEEP',
     'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
     'ER_TRUNCATED_WRONG_VALUE',
     'ER_WRONG_VALUE',
@@ -1002,6 +1005,9 @@ describe('isStatementRefusal: the server answered with its own refusal', () => {
 
   for (const [reason, error] of [
     ['a pool refusal', { code: 'POOL_CONNLIMIT' }],
+    ["a trigger's own SQLSTATE", { code: 'PX001' }],
+    ['a cancelled statement', { code: '57014' }],
+    ['MariaDB error 4025', { code: 'ER_INNODB_AUTOEXTEND_SIZE_OUT_OF_RANGE' }],
     ['a full pool queue', { code: 'POOL_ENQUEUELIMIT' }],
     ['a pg-pool acquire timeout', new Error('timeout exceeded when trying to connect')],
     ['a pg client read timeout', new Error('Query read timeout')],

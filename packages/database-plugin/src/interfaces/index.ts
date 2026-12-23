@@ -1057,9 +1057,10 @@ export interface DrizzleAdapterOptions extends DatabaseAdapterOptions {
    * either source the indicator carries no capacity fields. Error-free pg-pool
    * `release` events report progress, including queries through a native
    * Drizzle handle; other clients count adapter calls only, so queries through a
-   * native handle are not seen there. An adapter call the database refuses
-   * itself (a duplicate, a refused value, a constraint) counts too. Without a
-   * callback, callers queueing in a mysql2 pool show that it is full.
+   * native handle are not seen there. An adapter call counts too when it fails
+   * with a recognized code for a statement the database refused itself (a
+   * duplicate, a refused value, a constraint). Without a callback, callers
+   * queueing in a mysql2 pool show that it is full.
    *
    * @example
    * ```typescript

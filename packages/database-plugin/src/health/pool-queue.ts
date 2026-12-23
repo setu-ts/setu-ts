@@ -22,11 +22,12 @@ interface QueueingPool {
  * Watches a mysql2 pool for callers queueing behind busy connections.
  *
  * mysql2 publishes no pool counters. It emits `enqueue` when every connection
- * is busy and a caller has to wait. None of its events says that the queue has
- * emptied: a freed connection goes to the next waiter silently, and `acquire`
- * also fires for a newly opened connection while others still wait. So the
- * reading is cleared when a reachability probe starts, and any `enqueue` until
- * the next probe, the probe's own included, says the pool was full.
+ * is busy and a caller has to wait. A freed connection goes to the next waiter
+ * silently, and `acquire` also fires for a newly opened connection while others
+ * still wait. `release` does mean that nobody waits now, but the question is
+ * whether the pool was full since the probe started. So neither clears the
+ * reading: a starting reachability probe does, and any `enqueue` until the next
+ * probe, the probe's own included, says the pool was full.
  *
  * This says the pool was full, not why: a hung database fills it too, so the
  * indicator must also see queries complete. It cannot say how many callers

@@ -15,7 +15,8 @@
  * with the real HealthPlugin. Once the test saturates it, the transport BLOCKS
  * every query, so a probe that is run at all never answers: the saturated cell
  * can only pass because no `SELECT 1` was queued. Without `poolStats` only a
- * refused probe shows saturation: one that is never answered stays `degraded`.
+ * refused probe shows saturation: one that is never answered stays `degraded`,
+ * unless a caller queued in a mysql2 pool since the probe started.
  *
  * @module
  */

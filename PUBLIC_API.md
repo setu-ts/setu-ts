@@ -2497,13 +2497,14 @@ goes unanswered with a caller queued since it started is saturation too. The ind
 `reachable: 'unknown'` while progress was observed within 10 seconds; otherwise it is `degraded`. On
 pg-pool, error-free client releases count as progress, so native Drizzle handles and the
 application's own queries are seen. Other clients count adapter calls only. On every client an
-adapter call counts when it succeeds or when the database refuses the statement itself (a duplicate,
-a refused value, another constraint, a trigger's own error). So on those other clients queries
-through a native handle are not seen: once one is taken, with a valid snapshot a saturated pool or a
-refused probe stays `up` with `reachable: 'unknown'` for as long as it lasts, and without a snapshot
-a refused or queued probe is `up` only while adapter calls count. The indicator samples on each
-poll, so detecting a hang can lag one poll interval plus the window. A busy pool with releases stays
-ready; a hung pool without them fails `/ready`.
+adapter call counts when it succeeds or when it fails with a recognized code for a statement the
+database refused itself (a duplicate, a refused value, another constraint;
+`docs/database-errors-health.md` lists them). So on those other clients queries through a native
+handle are not seen: once one is taken, with a valid snapshot a saturated pool or a refused probe
+stays `up` with `reachable: 'unknown'` for as long as it lasts, and without a snapshot a refused or
+queued probe is `up` only while adapter calls count. The indicator samples on each poll, so
+detecting a hang can lag one poll interval plus the window. A busy pool with releases stays ready; a
+hung pool without them fails `/ready`.
 
 The exact acquire-timeout message is `timeout exceeded when trying to connect`. pg-pool drops the
 waiter before rejecting it, so waiting may already be zero. A new-connection handshake timeout is

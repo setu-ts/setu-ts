@@ -131,17 +131,18 @@ value), wrong-value (1525, and 1411 for a function), no-partition (1526), out-of
 code, without mysql2's `sqlMessage` and `sql`; a duplicate entry keeps the name of the key it hit. A
 PostgreSQL data exception (SQLSTATE class 22) is rebuilt from its code too, and so is MongoDB's
 duplicate key (11000), which keeps the index name and loses `keyValue`. An input Prisma refuses
-itself gets a fixed message. Any other driver error keeps the driver's message, on every database,
-and that message can itself quote a value: a trigger's own error text (`RAISE EXCEPTION`, `SIGNAL`),
-a PostgreSQL cast such as `$1::regclass`, or a MySQL syntax error, which quotes the statement near
-the fault. Drizzle's wrapper around such an error still loses its bound values. The driver's own
-fields, such as mysql2's `sql` and `sqlMessage` or PostgreSQL's `detail`, also stay on that `cause`:
-the framework's logger does not write them, so do not log the raw `cause` yourself. On Prisma, a
-`P2010` (raw statement) or `P2039` (model query) error, whose message embeds the driver's, is
-rebuilt when the driver error is one of the listed codes or a PostgreSQL data exception (SQLSTATE
-class 22). Prisma's own duplicate error, `P2002`, is not rebuilt: on MySQL its
-`meta.driverAdapterError` keeps the server's `Duplicate entry '<value>' …` text, which the
-framework's logger does not write either.
+itself gets a fixed message on a repository call; a native Prisma call inside `db.transaction` keeps
+Prisma's own message, which prints the call's arguments, so that value reaches the log. Any other
+driver error keeps the driver's message, on every database, and that message can itself quote a
+value: a trigger's own error text (`RAISE EXCEPTION`, `SIGNAL`), a PostgreSQL cast such as
+`$1::regclass`, or a MySQL syntax error, which quotes the statement near the fault. Drizzle's
+wrapper around such an error still loses its bound values. The driver's own fields, such as mysql2's
+`sql` and `sqlMessage` or PostgreSQL's `detail`, also stay on that `cause`: the framework's logger
+does not write them, so do not log the raw `cause` yourself. On Prisma, a `P2010` (raw statement) or
+`P2039` (model query) error, whose message embeds the driver's, is rebuilt when the driver error is
+one of the listed codes or a PostgreSQL data exception (SQLSTATE class 22). Prisma's own duplicate
+error, `P2002`, is not rebuilt: on MySQL its `meta.driverAdapterError` keeps the server's
+`Duplicate entry '<value>' …` text, which the framework's logger does not write either.
 
 A database reports a refused input and bad stored data with the same codes. On a repository call, a
 refused-value code that comes from a stored row or from a trigger therefore also answers `400`
@@ -348,17 +349,19 @@ saturation `degraded`, with `/ready` 503. Detection lags by one poll interval pl
 by longer while transactions that were in flight when the database stopped answering are still
 ending. A busy pool that keeps releasing clients stays `up` with `reachable: 'unknown'`. Other
 clients (mysql2, with or without `poolStats`) count adapter calls only. On every client an adapter
-call counts when it succeeds or when the database refuses the statement itself (a duplicate, a
-refused value, another constraint, a trigger's own error), because a database that has stopped
-answering cannot refuse. PostgreSQL's and MySQL's codes for these are recognized; a refusal from
-SQLite, or MariaDB's CHECK failure (4025), does not count. A timeout, a lost connection or a pool
-refusal does not count. Once such an application takes a native handle, its queries through that
-handle are not counted. With a valid `poolStats` snapshot, a saturated pool or a refused probe then
-stays `up` with `reachable: 'unknown'` for as long as it lasts, even if the database has stopped
-answering. Without `poolStats`, a refused or queued probe is `up` only while adapter calls count, so
-a busy replica whose traffic is mostly native reads `degraded`. To keep it ready, set `poolStats`
-and return `total`, `idle: 0` and the number of queued callers as `waiting`; mysql2 has no public
-counters for them, so count them yourself.
+call counts when it succeeds or when it fails with a code that shows the database refused the
+statement itself, because a database that has stopped answering cannot refuse. Those codes are
+PostgreSQL's classes 22, 23 and 54 and `P0001`, and MySQL's for a duplicate, a violated constraint,
+a refused value and a trigger's plain `SIGNAL`. Nothing else counts: not a timeout, a lost
+connection or a pool refusal, and not a refusal with another code, such as a trigger that sets its
+own SQLSTATE or error number, SQLite's constraint errors or MariaDB's CHECK failure (4025). A
+saturated pool whose only traffic is such refusals reads `degraded`. Once such an application takes
+a native handle, its queries through that handle are not counted. With a valid `poolStats` snapshot,
+a saturated pool or a refused probe then stays `up` with `reachable: 'unknown'` for as long as it
+lasts, even if the database has stopped answering. Without `poolStats`, a refused or queued probe is
+`up` only while adapter calls count, so a busy replica whose traffic is mostly native can read
+`degraded`. To keep it ready, set `poolStats` and return `total`, `idle: 0` and the number of queued
+callers as `waiting`; mysql2 has no public counters for them, so count them yourself.
 
 The vector-store plugin owns a different pool/probe. Its pgvector arm also treats `idle === 0` and
 `totalCount >= options.max` as saturation, and counts its own statement completions. DatabasePlugin

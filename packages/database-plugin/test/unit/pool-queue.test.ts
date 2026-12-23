@@ -81,7 +81,8 @@ describe('observePoolQueue', () => {
     observePoolQueue({ $client: pool }, adapter);
 
     pool.emit('enqueue');
-    // mysql2 emits both while other callers can still be waiting.
+    // `acquire` can fire while others wait, and `release` says the queue is
+    // empty now, not that it was never full.
     pool.emit('acquire');
     pool.emit('release');
     expect(hasQueuedCallers(adapter)).toBe(true);

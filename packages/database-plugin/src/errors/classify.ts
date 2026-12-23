@@ -497,14 +497,15 @@ export function isValueTypeRefusal(error: unknown): boolean {
 }
 
 /**
- * Every PostgreSQL data exception (class 22) and integrity violation (class
- * 23), and a trigger's `RAISE EXCEPTION` (`P0001`).
+ * Every PostgreSQL data exception (class 22), integrity violation (class 23)
+ * and exceeded limit (class 54, such as a value too long for an index), and a
+ * trigger's `RAISE EXCEPTION` with the default SQLSTATE (`P0001`).
  */
-const PG_STATEMENT_REFUSAL = /^(?:2[23][0-9A-Z]{3}|P0001)$/;
+const PG_STATEMENT_REFUSAL = /^(?:(?:22|23|54)[0-9A-Z]{3}|P0001)$/;
 
 /**
  * The mysql2 codes for a duplicate, a foreign key, a NOT NULL column, a CHECK
- * constraint, a trigger's own refusal, and the refused values that
+ * constraint, a trigger's plain `SIGNAL`, and the refused values that
  * {@link isValueRefusal} leaves out because they do not always blame the
  * caller. MariaDB's CHECK failure (4025) is not counted: mysql2 names it after
  * an unrelated MySQL error.
@@ -523,6 +524,8 @@ const MYSQL_STATEMENT_REFUSALS: ReadonlySet<string> = new Set([
   'ER_NO_PARTITION_FOR_GIVEN_VALUE',
   'ER_DATA_OUT_OF_RANGE',
   'ER_CANNOT_CONVERT_STRING',
+  'ER_INVALID_JSON_TEXT',
+  'ER_JSON_DOCUMENT_TOO_DEEP',
 ]);
 
 /**
@@ -530,7 +533,8 @@ const MYSQL_STATEMENT_REFUSALS: ReadonlySet<string> = new Set([
  * a refused value or another constraint. A database that has stopped answering
  * cannot send one, so the Drizzle adapter counts it as progress beside the
  * calls that resolve. Timeouts, lost connections and pool refusals carry other
- * codes and are not one.
+ * codes and are not one. A refusal with a code outside the two lists, such as a
+ * trigger's own SQLSTATE, is not counted, which errs towards not ready.
  *
  * Internal.
  *

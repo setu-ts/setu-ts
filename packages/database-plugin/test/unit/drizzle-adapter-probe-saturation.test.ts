@@ -253,6 +253,18 @@ describe('DrizzleAdapter completed-query count (M101a V8-3)', () => {
     await expect(adapter.createDataSource('Tenant').count({})).rejects.toThrow();
     expect(readQueryProgress(adapter)).toBe(0);
   });
+
+  it('counts a statement the server refused, raw and through a data source', async () => {
+    const { adapter } = makeAdapter(
+      () => Promise.reject(Object.assign(new Error('refused'), { code: '23505' })),
+      saturated,
+    );
+    await adapter.connect();
+    await expect(adapter.rawQuery('SELECT 1')).rejects.toThrow();
+    expect(readQueryProgress(adapter)).toBe(1);
+    await expect(adapter.createDataSource('Tenant').count({})).rejects.toThrow();
+    expect(readQueryProgress(adapter)).toBe(2);
+  });
 });
 
 describe('readQueryProgress', () => {
