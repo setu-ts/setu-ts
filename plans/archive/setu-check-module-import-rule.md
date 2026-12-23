@@ -288,10 +288,67 @@ module-rule test file, record which rows fail (exactly those whose columns diffe
   reach, through the same capped, link-checked read as every other scanner read, within depth, file
   and byte limits.
 - **Slower scans.** Mitigation: each specifier is resolved and each file parsed at most once per
-  scan, within the 256-visit budget.
+  scan, within the 256-visit and 1,024-lookup budgets, and one diagnosis runs the pass once.
 
 ## 9. Out of scope
 
 - tsconfig `paths` and package `imports` specifiers: unresolved, name rule only (documented).
 - Assignment re-exports (`export const X = Imported`) and `import()` targets.
 - W001 alias handling in `wiring.ts`.
+
+## 10. Design security review
+
+Added after the first committed-tree audit (on `58ceeb059`) found this plan had none; the maintainer
+chose to add it here and re-audit the fix head (2026-12-24). It records the review the audit checks
+against.
+
+**Reviewed flow.** `setu check`, `setu sync` and every generator that plans a barrel call
+`diagnoseProject`, which scans the artifact folders and module indexes. For E005 the scan parses
+`setu.config.ts`, takes each value import the config uses under a registration-relevant name,
+resolves its relative specifier to a project file, and follows that file's re-exports
+(`export { … } from`, `export *`, `export * as`, an imported binding exported again) through further
+project files. Each followed file is read, parsed with the loaded config parser, and reduced to its
+declared and re-exported names. The only output is a set of origins (file and names) that decides
+whether an artifact counts as registered by hand: an E005 finding, and the barrel `setu sync`
+writes. No followed file's text appears in any finding, log or written file.
+
+**Assets.** The machine running the CLI: files outside the project, CPU, memory and wall time of a
+`setu check` run in CI. The barrel the CLI writes: a wrong origin drops a registration (false E005)
+or keeps a double registration (missed E005).
+
+**Attackers.** The author of a pull request against a project that runs `setu check` in CI: they
+control every file in the tree, including `setu.config.ts`, symlinks, special files and any number
+of re-export chains, but not the CLI or the machine. Not in scope: a local user who can already run
+code as the CI user, and a process rewriting the tree during the run (reduced, below, where the
+filesystem allows it).
+
+**Approved budgets, per follow pass.** 8 re-export levels; 32 parsed files; 4 MiB of parsed source;
+1 MiB per file; 256 follow visits; 1,024 distinct filesystem lookups (each `stat` and each real-path
+resolution of a distinct path counts once). One pass per diagnosis when the scans share a filesystem
+view (`shareImportOrigins`); a filesystem that is not shared recomputes per call.
+
+**Obligations the implementation audit must meet.**
+
+1. No read outside the project: absolute, `file:`, `..`-climbing, NUL-bearing and bare specifiers; a
+   symlinked file, intermediate file or directory pointing outside; a link to `/dev/zero` or a FIFO.
+   Each is refused with nothing recorded and nothing quoted.
+2. Every budget above stops the pass when reached, each shown with a negative control (raising or
+   removing it makes the probe exceed it).
+3. A hostile tree (many missing star targets, many spellings of one path, deep nesting, a parser
+   blow-up input) stays within the lookup and parse budgets, and a diagnosis with several modules
+   runs the pass once.
+4. Where the filesystem offers `readRegularFile`, a followed file is opened without following a
+   link, with the size checked on the open handle, so a swap between check and read is refused.
+5. Names taken from followed files (`__proto__`, `constructor`) cannot change any object the scanner
+   reads, and no followed text reaches a finding.
+
+**Findings table.**
+
+| Threat                                                      | Resolution                                                                                                                     |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Path escape through a specifier or link                     | Relative specifiers only; `assertRealPathInside` on every resolved file, memoized per path; failure records nothing            |
+| Lookup amplification (missing star targets, path spellings) | 1,024-lookup cap per pass; resolution and real path memoized per path; direct imports resolved before any chain                |
+| Repetition per module scan                                  | `shareImportOrigins` on the diagnosis's scan view; one pass per root and config source                                         |
+| Parse cost                                                  | 32 files, 4 MiB and 1 MiB per file, through the shared config parse budget                                                     |
+| Check-then-read swap                                        | `readRegularFile` (no-follow open, handle size check) on the real path when available; else the checked `readTextOrEmpty` read |
+| Prototype keys in names                                     | Names held in `Set` and `Map`, never as object keys                                                                            |

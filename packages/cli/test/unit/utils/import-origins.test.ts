@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 import type { IFileSystem } from '@setu-ts/common';
 import { loadConfigParser, parseFile } from '../../../src/diagnostics/config-ast.ts';
 import { registrationFacts } from '../../../src/diagnostics/hand-registration.ts';
-import { importOrigins } from '../../../src/utils/import-origins.ts';
+import { importOrigins, shareImportOrigins } from '../../../src/utils/import-origins.ts';
 import type { ImportOrigin } from '../../../src/utils/import-origins.ts';
 import { MAX_EXISTING_FILE_BYTES } from '../../../src/utils/file-writer.ts';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
@@ -32,7 +32,7 @@ async function originsFor(
   const parser = await loadConfigParser();
   const parsed = parseFile(parser, config);
   const facts = registrationFacts(config, parsed);
-  return importOrigins(fs, DIR, parsed, facts, parser);
+  return importOrigins(fs, DIR, config, parsed, facts, parser);
 }
 
 describe('importOrigins', () => {
@@ -163,9 +163,9 @@ describe('importOrigins', () => {
     const parser = await loadConfigParser();
     const config = "import Check from './src/plugin.ts';\nCheck();\nexport const = ;\n";
     const facts = registrationFacts(config, undefined);
-    expect(await importOrigins(createFakeFs(seed({})), DIR, undefined, facts, parser)).toEqual(
-      new Map(),
-    );
+    expect(
+      await importOrigins(createFakeFs(seed({})), DIR, config, undefined, facts, parser),
+    ).toEqual(new Map());
   });
 
   it('takes the first existing candidate: x.ts wins over x/index.ts', async () => {
@@ -450,5 +450,141 @@ describe('importOrigins', () => {
     }
     const origins = await originsFor(files, "import { X } from './src/entry.ts';\nX();\n");
     expect(origins.get('src/artifact.ts')).toEqual(origin(['X']));
+  });
+
+  it('stops after 1,024 filesystem lookups and resolves every direct import first', async () => {
+    const stars = Array.from(
+      { length: 2000 },
+      (_, index) => `export * from './gone${index}.ts';\n`,
+    );
+    const base = createFakeFs(
+      seed({
+        'src/all.ts': stars.join(''),
+        'src/late.ts': 'export default function Late() {}\n',
+      }),
+    );
+    let stats = 0;
+    const fs: IFileSystem = {
+      ...base,
+      stat: (path: string) => {
+        stats++;
+        return base.stat(path);
+      },
+    };
+    const origins = await originsFor(
+      {},
+      "import { X } from './src/all.ts';\nimport Late from './src/late.ts';\nX();\nLate();\n",
+      fs,
+    );
+    expect(origins.get('src/late.ts')).toEqual(origin(['default']));
+    // Lookups are capped at 1,024; the bounded read of each parsed file stats it once more.
+    expect(stats).toBeLessThanOrEqual(1024 + 2);
+  }, 20_000);
+
+  it('resolves each real path once however many specifiers spell the file', async () => {
+    const spellings = Array.from(
+      { length: 50 },
+      (_, index) => `export { X as Y${index} } from './${'sub/../'.repeat(index % 5)}leaf.ts';\n`,
+    );
+    const base = createFakeFs(
+      seed({ 'src/all.ts': spellings.join(''), 'src/leaf.ts': 'export const X = 1;\n' }),
+    );
+    const realPaths = new Map<string, number>();
+    const fs: IFileSystem = {
+      ...base,
+      realPath: (path: string) => {
+        realPaths.set(path, (realPaths.get(path) ?? 0) + 1);
+        return base.realPath!(path);
+      },
+    };
+    await originsFor({}, "import * as all from './src/all.ts';\nObject.values(all);\n", fs);
+    // Without the memo the 50 spellings cost two calls each (root and target). With it:
+    // the root and each of the two files once at resolution, and once more in the bounded
+    // read of each parsed file, which this fake (with no readRegularFile) goes through.
+    const total = [...realPaths.values()].reduce((sum, count) => sum + count, 0);
+    expect(total).toBeLessThanOrEqual(8);
+    expect(realPaths.get('/app/src/leaf.ts')).toBeLessThanOrEqual(2);
+  });
+
+  it('reads a followed file through readRegularFile at its real path, refusing on failure', async () => {
+    const base = createFakeFs(
+      seed({
+        'src/all.ts': "export { X } from './leaf.ts';\n",
+        'src/leaf.ts': 'export const X = 1;\n',
+      }),
+    );
+    const opened: [string, number][] = [];
+    const fs = {
+      ...base,
+      readFile: () => Promise.reject(new Error('readFile must not be used')),
+      readRegularFile: async (path: string, maxBytes: number) => {
+        opened.push([path, maxBytes]);
+        if (path.endsWith('/leaf.ts')) throw new Error('is a symbolic link');
+        return await base.readFile(path);
+      },
+    };
+    const origins = await originsFor({}, "import { X } from './src/all.ts';\nX();\n", fs);
+    expect(opened).toEqual([
+      ['/app/src/all.ts', MAX_EXISTING_FILE_BYTES],
+      ['/app/src/leaf.ts', MAX_EXISTING_FILE_BYTES],
+    ]);
+    expect(origins.get('src/leaf.ts')).toEqual(origin(['X']));
+    expect(origins.get('src/all.ts')).toEqual(origin(['X']));
+  });
+
+  it('reuses one pass per root and config source on a shared filesystem only', async () => {
+    const base = createFakeFs(
+      seed({
+        'src/all.ts': "export { X } from './leaf.ts';\n",
+        'src/leaf.ts': 'export const X = 1;\n',
+      }),
+    );
+    let reads = 0;
+    const fs: IFileSystem = {
+      ...base,
+      readFile: (path: string) => {
+        reads++;
+        return base.readFile(path);
+      },
+    };
+    const config = "import { X } from './src/all.ts';\nX();\n";
+    await originsFor({}, config, fs);
+    await originsFor({}, config, fs);
+    expect(reads).toBe(4);
+    shareImportOrigins(fs);
+    shareImportOrigins(fs);
+    reads = 0;
+    const first = await originsFor({}, config, fs);
+    expect(await originsFor({}, config, fs)).toBe(first);
+    expect(reads).toBe(2);
+    await originsFor({}, `${config}// changed\n`, fs);
+    expect(reads).toBe(4);
+  });
+
+  it.each([
+    ['its stat', 1024],
+    ['its real-path check', 1023],
+  ])(
+    'leaves a direct import unresolved once the lookups run out before %s',
+    async (_label, missing) => {
+      const lines = Array.from(
+        { length: missing },
+        (_, index) => `import * as g${index} from './gone${index}.ts';\nuse(g${index});\n`,
+      );
+      const origins = await originsFor(
+        { 'src/real.ts': 'export const X = 1;\n' },
+        `${lines.join('')}import { X } from './src/real.ts';\nX();\n`,
+      );
+      expect(origins.has('src/real.ts')).toBe(false);
+    },
+    20_000,
+  );
+
+  it('adds nothing for a missing namespace re-export target', async () => {
+    const origins = await originsFor(
+      { 'src/all.ts': "export * from './gone.ts';\n" },
+      "import * as all from './src/all.ts';\nObject.values(all);\n",
+    );
+    expect(origins).toEqual(new Map([['src/all.ts', origin([], true)]]));
   });
 });

@@ -273,8 +273,10 @@ let lastParsedWiring: CachedParsedWiring | undefined;
  * source and parser loader, so a scan per module parses and walks the config
  * once. A source that does not parse stays in the memo too: its raw-text
  * answer is deterministic. When `files` is supplied, the module rule's import
- * origins are computed per call rather than memoized, because intermediate
- * files may change between scans.
+ * origins are computed per call, because intermediate files may change between
+ * scans, unless the filesystem was registered with `shareImportOrigins`: a
+ * diagnosis registers the one view it scans through, so its module scans reuse
+ * one pass.
  *
  * @param read - The wiring module read from the project
  * @param loader - Internal parser-loader seam for tests
@@ -304,7 +306,7 @@ export async function wiringFacts(
   const origins =
     files === undefined || cached.parsed === undefined
       ? undefined
-      : await importOrigins(files.fs, files.dir, cached.parsed, facts, cached.parser);
+      : await importOrigins(files.fs, files.dir, read.source, cached.parsed, facts, cached.parser);
   return {
     path,
     registers: (symbol: string) => registersIn(facts, symbol),

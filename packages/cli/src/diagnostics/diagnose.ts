@@ -32,6 +32,7 @@ import {
 } from '../seams/http.ts';
 import { legacyRegistrarNotice, readLegacyHttpFiles } from '../utils/legacy-layout.ts';
 import { joinPath } from '../utils/file-writer.ts';
+import { shareImportOrigins } from '../utils/import-origins.ts';
 import { diagnoseBarrels, readBarrel, type UnreadableReason } from './barrel-drift.ts';
 import { moduleActive, moduleDeclarationFindings, moduleSymbol } from './modules.ts';
 import {
@@ -260,6 +261,9 @@ export async function diagnoseProject(
         : fs.stat(path),
     readFile: (path) => (path === configPath ? Promise.resolve(configBytes) : fs.readFile(path)),
   };
+  // Every scan of this diagnosis goes through this one view, so the module rule follows the
+  // config's imports once instead of once per module scan.
+  shareImportOrigins(scanFs);
   const parseBudget = options?.parseBudget ?? createConfigParseBudget();
   const configAst = await parseConfigAst(config, parseBudget);
   const mode = generatorMode(installed);

@@ -107,6 +107,32 @@ it('opens the capped config only once across every family and module scan', asyn
   expect(reads).toBe(1);
 });
 
+it('follows the config imports once across every family and module scan', async () => {
+  const fs = createFakeFs({
+    '/app/setu.config.ts':
+      "import * as lib from './src/lib.ts';\nregisterModules;\nObject.values(lib);\n",
+    '/app/src/lib.ts': "export * from './plugins/audit.plugin.ts';\n",
+    '/app/src/plugins/audit.plugin.ts': 'export function AuditPlugin() {}',
+    '/app/src/modules/orders/orders.controller.ts': 'export function registerOrdersRoutes() {}',
+    '/app/src/modules/orders/index.ts': 'export function registerOrdersModule() {}',
+    '/app/src/modules/users/users.controller.ts': 'export function registerUsersRoutes() {}',
+    '/app/src/modules/users/index.ts': 'export function registerUsersModule() {}',
+  });
+  let reads = 0;
+  await diagnoseProject(
+    {
+      ...fs,
+      readFile: (path) => {
+        if (path === '/app/src/lib.ts') reads++;
+        return fs.readFile(path);
+      },
+    },
+    '/app',
+    new Set(),
+  );
+  expect(reads).toBe(1);
+});
+
 it('diagnoses inactive and internally broken functional modules, including a targeted scan', async () => {
   const fs = createFakeFs({ '/app/package.json': '{}' });
   const run = (args: readonly string[]) =>
