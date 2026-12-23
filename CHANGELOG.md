@@ -14,6 +14,8 @@ All notable changes to this project are documented here. The format follows
 
 - **database-plugin** — The README no longer quotes an SQL injection string, which made the
   registry's firewall refuse the package's publish request.
+- **runtime** — On Node, a malformed WebSocket upgrade request (a `Host` that is not a plain host,
+  or a method other than GET) is refused with 400 instead of ending the process.
 
 ## [0.14.0] — 2026-12-20
 

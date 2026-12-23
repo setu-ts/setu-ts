@@ -364,15 +364,75 @@ export interface NodeIncomingMessage {
   readonly headers: Record<string, string | string[] | undefined>;
 }
 
+/** A lowercase host name, with a port in the range the fast path accepts. */
+const PLAIN_HOST = /^[a-z0-9._-]+(?::(?:[1-5]\d{3,4}|[6-9]\d{3}))?$/;
+/** An origin-form target the fast path keeps as written. */
+const PLAIN_TARGET = /^\/[!#$&-;=?-[\]_a-z~]*$/;
+/** A `.` or `..` path segment, which `URL` would resolve. */
+const DOT_SEGMENT = /\/\.\.?(?:[/?#]|$)/;
+
+/**
+ * Refuses a backslash in a target's path, which `URL` would read as `/`.
+ *
+ * @param target - The request-target
+ */
+function refuseBackslashPath(target: string): void {
+  const backslash = target.indexOf('\\');
+  if (backslash === -1) return;
+  const query = target.indexOf('?');
+  if (query === -1 || backslash < query) {
+    throw new TypeError('Backslash in request path');
+  }
+}
+
+/**
+ * Builds an upgrade request's URL from its `Host` and request-target, refusing
+ * what the plain HTTP path (`@hono/node-server`) refuses, so the two entry
+ * points agree: a `Host` that is not a host alone — one that adds a path,
+ * query or fragment, or does not parse — a backslash in the path, and an
+ * origin-form target that does not start with `/`.
+ *
+ * @param host - The `Host` value
+ * @param target - The request-target
+ * @returns The URL
+ * @throws {TypeError} When the host or target cannot form the URL
+ */
+function upgradeUrl(host: string, target: string): string {
+  if (target[0] !== '/' && (target.startsWith('http://') || target.startsWith('https://'))) {
+    refuseBackslashPath(target);
+    return new URL(target).href;
+  }
+  const url = `http://${host}${target}`;
+  if (!PLAIN_HOST.test(host)) {
+    refuseBackslashPath(target);
+    const parsed = new URL(url);
+    const bare = (host.includes(':') ? host.replace(/:\d+$/, '') : host).toLowerCase();
+    if (parsed.hostname.length !== host.length && parsed.hostname !== bare) {
+      throw new TypeError('Invalid host header');
+    }
+    return parsed.href;
+  }
+  if (target.length === 0) return `${url}/`;
+  if (target[0] !== '/') throw new TypeError('Invalid URL');
+  if (!PLAIN_TARGET.test(target) || DOT_SEGMENT.test(target)) {
+    refuseBackslashPath(target);
+    return new URL(url).href;
+  }
+  return url;
+}
+
 /**
  * Reconstructs a web-standard `Request` from Node's `upgrade` event arguments,
  * so the upgrade router sees the same shape on every runtime.
  *
  * An upgrade request never carries a body, so none is attached — which also
- * keeps the request undisturbed for the handshake.
+ * keeps the request undisturbed for the handshake. A missing or empty `Host`
+ * reads as `localhost`. The URL follows the plain HTTP path's rules, so a
+ * `Host` that adds a path, query or fragment cannot change the path.
  *
  * @param incoming - The Node request from the `upgrade` event
  * @returns The equivalent web-standard request
+ * @throws {TypeError} When the `Host`, target or method cannot form a request
  * @since 0.2.0
  */
 export function createUpgradeRequest(incoming: NodeIncomingMessage): Request {
@@ -387,9 +447,9 @@ export function createUpgradeRequest(incoming: NodeIncomingMessage): Request {
     }
   }
 
-  const hostHeader = headers.get('host') ?? 'localhost';
+  const hostHeader = headers.get('host') || 'localhost';
   const target = incoming.url ?? '/';
-  return new Request(`http://${hostHeader}${target}`, {
+  return new Request(upgradeUrl(hostHeader, target), {
     method: incoming.method ?? 'GET',
     headers,
   });

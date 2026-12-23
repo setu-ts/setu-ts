@@ -631,6 +631,8 @@ export class NodeHttpServerHandle {
       socket.on?.('error', () => socket.destroy());
       // The listener cannot be async — Node ignores a returned promise — so the
       // rejection is handled here rather than escaping as an unhandled one.
+      // `#handleUpgrade` is async, so a synchronous throw inside it also
+      // arrives here instead of ending the process.
       void this.#handleUpgrade(incoming, socket, head).catch(() => {
         rejectRawUpgrade(socket, 500);
       });
@@ -643,22 +645,36 @@ export class NodeHttpServerHandle {
    * uniformly. The socket is raw here (not a fetch path), so we create the
    * web Request, map it to IRequest (threading raw), call the framework
    * handler, then check for UPGRADE_INTENT.
+   *
+   * An upgrade is a GET, and its `Host` and target must form a URL the plain
+   * HTTP path would accept; anything else is refused with 400 before the
+   * pipeline runs.
    */
-  #handleUpgrade(
+  async #handleUpgrade(
     incoming: NodeIncomingMessage & {
       readonly socket?: { readonly remoteAddress?: string | undefined };
     },
     socket: RawUpgradeSocket,
     head: unknown,
   ): Promise<void> {
-    const request = createUpgradeRequest(incoming);
+    if ((incoming.method ?? 'GET') !== 'GET') {
+      rejectRawUpgrade(socket, 400);
+      return;
+    }
+    let request: Request;
+    try {
+      request = createUpgradeRequest(incoming);
+    } catch {
+      rejectRawUpgrade(socket, 400);
+      return;
+    }
     const frameworkRequest = mapWebRequestToFrameworkRequest(
       request,
       this.#maxBodyBytes,
       incoming.socket?.remoteAddress,
       { scheme: this.#scheme },
     );
-    return this.#handleUpgradePipeline(incoming, frameworkRequest, socket, head);
+    await this.#handleUpgradePipeline(incoming, frameworkRequest, socket, head);
   }
 
   async #handleUpgradePipeline(
