@@ -989,7 +989,10 @@ describe('isStatementRefusal: the server answered with its own refusal', () => {
     'ER_DATA_OUT_OF_RANGE',
     'ER_CANNOT_CONVERT_STRING',
     'ER_INVALID_JSON_TEXT',
+    'ER_INVALID_JSON_TEXT_IN_PARAM',
+    'ER_JSON_KEY_TOO_BIG',
     'ER_JSON_DOCUMENT_TOO_DEEP',
+    'WARN_DATA_TRUNCATED',
     'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
     'ER_TRUNCATED_WRONG_VALUE',
     'ER_WRONG_VALUE',
@@ -1005,7 +1008,7 @@ describe('isStatementRefusal: the server answered with its own refusal', () => {
 
   for (const [reason, error] of [
     ['a pool refusal', { code: 'POOL_CONNLIMIT' }],
-    ["a trigger's own SQLSTATE", { code: 'PX001' }],
+    ["a trigger's own ERRCODE", { code: 'PX001' }],
     ['a cancelled statement', { code: '57014' }],
     ['MariaDB error 4025', { code: 'ER_INNODB_AUTOEXTEND_SIZE_OUT_OF_RANGE' }],
     ['a full pool queue', { code: 'POOL_ENQUEUELIMIT' }],

@@ -525,6 +525,8 @@ const MYSQL_STATEMENT_REFUSALS: ReadonlySet<string> = new Set([
   'ER_DATA_OUT_OF_RANGE',
   'ER_CANNOT_CONVERT_STRING',
   'ER_INVALID_JSON_TEXT',
+  'ER_INVALID_JSON_TEXT_IN_PARAM',
+  'ER_JSON_KEY_TOO_BIG',
   'ER_JSON_DOCUMENT_TOO_DEEP',
 ]);
 
@@ -534,7 +536,8 @@ const MYSQL_STATEMENT_REFUSALS: ReadonlySet<string> = new Set([
  * cannot send one, so the Drizzle adapter counts it as progress beside the
  * calls that resolve. Timeouts, lost connections and pool refusals carry other
  * codes and are not one. A refusal with a code outside the two lists, such as a
- * trigger's own SQLSTATE, is not counted, which errs towards not ready.
+ * trigger's own PostgreSQL `ERRCODE`, is not counted, which errs towards not
+ * ready. `docs/database-errors-health.md` lists every counted code.
  *
  * Internal.
  *

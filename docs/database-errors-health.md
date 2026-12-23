@@ -350,18 +350,25 @@ by longer while transactions that were in flight when the database stopped answe
 ending. A busy pool that keeps releasing clients stays `up` with `reachable: 'unknown'`. Other
 clients (mysql2, with or without `poolStats`) count adapter calls only. On every client an adapter
 call counts when it succeeds or when it fails with a code that shows the database refused the
-statement itself, because a database that has stopped answering cannot refuse. Those codes are
-PostgreSQL's classes 22, 23 and 54 and `P0001`, and MySQL's for a duplicate, a violated constraint,
-a refused value and a trigger's plain `SIGNAL`. Nothing else counts: not a timeout, a lost
-connection or a pool refusal, and not a refusal with another code, such as a trigger that sets its
-own SQLSTATE or error number, SQLite's constraint errors or MariaDB's CHECK failure (4025). A
-saturated pool whose only traffic is such refusals reads `degraded`. Once such an application takes
-a native handle, its queries through that handle are not counted. With a valid `poolStats` snapshot,
-a saturated pool or a refused probe then stays `up` with `reachable: 'unknown'` for as long as it
-lasts, even if the database has stopped answering. Without `poolStats`, a refused or queued probe is
-`up` only while adapter calls count, so a busy replica whose traffic is mostly native can read
-`degraded`. To keep it ready, set `poolStats` and return `total`, `idle: 0` and the number of queued
-callers as `waiting`; mysql2 has no public counters for them, so count them yourself.
+statement itself, because a database that has stopped answering cannot refuse. Only these codes
+count:
+
+- PostgreSQL: SQLSTATE classes 22, 23 and 54, and `P0001` (a trigger's `RAISE EXCEPTION`).
+- MySQL constraints: 1048, 1062, 1216, 1217, 1364, 1451, 1452 and 3819.
+- MySQL refused values: 1264, 1265, 1292, 1366, 1406, 1411, 1525, 1526, 1690, 3140, 3141, 3151, 3157
+  and 3854.
+- MySQL 1644, a trigger's `SIGNAL` without its own `MYSQL_ERRNO`.
+
+A timeout, a lost connection or a pool refusal does not count, and neither does a refusal with any
+other code, for example a PostgreSQL trigger with its own `ERRCODE`, a MySQL trigger with its own
+`MYSQL_ERRNO`, an SQLite constraint or MariaDB's CHECK failure (4025). A saturated pool whose only
+traffic is such refusals reads `degraded`. Once such an application takes a native handle, its
+queries through that handle are not counted. With a valid `poolStats` snapshot, a saturated pool or
+a refused probe then stays `up` with `reachable: 'unknown'` for as long as it lasts, even if the
+database has stopped answering. Without `poolStats`, a refused or queued probe is `up` only while
+adapter calls count, so a busy replica whose traffic is mostly native can read `degraded`. To keep
+it ready, set `poolStats` and return `total`, `idle: 0` and the number of queued callers as
+`waiting`; mysql2 has no public counters for them, so count them yourself.
 
 The vector-store plugin owns a different pool/probe. Its pgvector arm also treats `idle === 0` and
 `totalCount >= options.max` as saturation, and counts its own statement completions. DatabasePlugin
