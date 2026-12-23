@@ -57,6 +57,13 @@ All notable changes to this project are documented here. The format follows
 - **database-plugin** (PR pending) — mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals
   answer `503` `database-pool-saturated`, and a probe that hits one while repository queries are
   completing keeps `/ready` at 200, with or without `poolStats`.
+- **database-plugin** (PR pending) — On Drizzle with mysql2's default pool, a probe that waits
+  behind queued callers keeps `/ready` at 200 while repository queries are completing, without
+  `poolStats`.
+- **database-plugin** (PR pending) — On Drizzle, a statement the database refuses (a duplicate, a
+  refused value, a constraint) counts as progress, so a flood of them no longer fails `/ready`.
+- **database-plugin** (PR pending) — MongoDB's duplicate-key error (11000) no longer puts the
+  submitted value in the log or on `cause`; it keeps its code and the index name.
 - **database-plugin** (PR pending) — Driver errors grouped by `Promise.any` in transaction work no
   longer put their bound values in the log.
 - **messaging-plugin** (PR pending) — On Service Bus, `subscribeBatch` waits at most 5 s for the

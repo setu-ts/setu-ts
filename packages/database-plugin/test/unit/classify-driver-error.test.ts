@@ -16,6 +16,7 @@ import {
   classifyDriverError,
   isConnectionLostMidCall,
   isPoolAcquireTimeout,
+  isStatementRefusal,
   isUnansweredConnect,
   isLockTimeout,
   refusedInputOf,
@@ -959,4 +960,61 @@ describe('mysql2 pool refusals are saturation', () => {
     expect(isPoolAcquireTimeout(error)).toBe(false);
     expect(isUnansweredConnect(error)).toBe(false);
   });
+});
+
+describe('isStatementRefusal: the server answered with its own refusal', () => {
+  for (const code of [
+    // PostgreSQL class 22 and 23
+    '22P02',
+    '22012',
+    '23505',
+    '23503',
+    '23502',
+    '23514',
+    '23P01',
+    'P0001',
+    // mysql2
+    'ER_DUP_ENTRY',
+    'ER_NO_REFERENCED_ROW',
+    'ER_NO_REFERENCED_ROW_2',
+    'ER_ROW_IS_REFERENCED',
+    'ER_ROW_IS_REFERENCED_2',
+    'ER_BAD_NULL_ERROR',
+    'ER_NO_DEFAULT_FOR_FIELD',
+    'ER_CHECK_CONSTRAINT_VIOLATED',
+    'ER_SIGNAL_EXCEPTION',
+    'ER_WRONG_VALUE_FOR_TYPE',
+    'ER_NO_PARTITION_FOR_GIVEN_VALUE',
+    'ER_DATA_OUT_OF_RANGE',
+    'ER_CANNOT_CONVERT_STRING',
+    'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
+    'ER_TRUNCATED_WRONG_VALUE',
+    'ER_WRONG_VALUE',
+    'ER_DATA_TOO_LONG',
+    'ER_WARN_DATA_OUT_OF_RANGE',
+  ]) {
+    it(`${code} is one, bare and behind Drizzle's wrapper`, () => {
+      const error = Object.assign(new Error('refused'), { code });
+      expect(isStatementRefusal(error)).toBe(true);
+      expect(isStatementRefusal(drizzleWrapped(error))).toBe(true);
+    });
+  }
+
+  for (const [reason, error] of [
+    ['a pool refusal', { code: 'POOL_CONNLIMIT' }],
+    ['a full pool queue', { code: 'POOL_ENQUEUELIMIT' }],
+    ['a pg-pool acquire timeout', new Error('timeout exceeded when trying to connect')],
+    ['a pg client read timeout', new Error('Query read timeout')],
+    ['a lost connection', { code: 'PROTOCOL_CONNECTION_LOST' }],
+    ['a query timeout', { code: 'PROTOCOL_SEQUENCE_TIMEOUT' }],
+    ['a refused connection', { code: 'ECONNREFUSED' }],
+    ['a connection exception', { code: '08006' }],
+    ['a longer code that starts alike', { code: '23505-ORDER' }],
+    ['an ordinary error', new Error('no')],
+    ['nothing', undefined],
+  ] as const) {
+    it(`${reason} is not one`, () => {
+      expect(isStatementRefusal(error)).toBe(false);
+    });
+  }
 });

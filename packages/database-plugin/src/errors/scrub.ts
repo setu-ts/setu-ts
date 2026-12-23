@@ -1,10 +1,11 @@
 /**
  * Removes bound values before driver errors reach an egress sink: Drizzle's
  * `Failed query:` wrapper, SQLSTATE class 22 messages that quote the input,
- * the MySQL messages that do (1366, 1292, 1525, 1411, 1526, 1690, 3854 and 1062), and Prisma's
- * `P2010`/`P2039` wrappers, whose message embeds one of those driver errors.
+ * the MySQL messages that do (1366, 1292, 1525, 1411, 1526, 1690, 3854 and 1062), MongoDB's
+ * duplicate key (11000), and Prisma's `P2010`/`P2039` wrappers, whose message embeds one of those
+ * driver errors.
  */
-import { MAX_CAUSE_DEPTH, prismaAdapterCause } from './classify.ts';
+import { MAX_CAUSE_DEPTH, MONGO_DUPLICATE_KEY, prismaAdapterCause } from './classify.ts';
 
 /**
  * The mysql2 codes whose server message quotes a value: 1366
@@ -54,6 +55,18 @@ const PRISMA_MYSQL_DRIVER_CODES: ReadonlyMap<string, string> = new Map([
  * `' for key '…'` is never read as the key.
  */
 const MYSQL_DUPLICATE_KEY_NAME = /' for key '([\w$.-]+)'$/;
+
+/** How MongoDB's duplicate-key message starts, after any prefix the server puts before it. */
+const MONGO_DUPLICATE_KEY_TEXT = 'E11000 duplicate key error';
+
+/**
+ * Where that message starts quoting the values. Everything before the FIRST
+ * one is the server's own text, so the index name is read only from there.
+ */
+const MONGO_DUPLICATE_KEY_VALUES = ' dup key: ';
+
+/** The index name, which a collation can follow. */
+const MONGO_INDEX_NAME = / index: (.+?)(?: collation: .*)?$/s;
 
 /**
  * How many leading members are always visited in a group reached through causes
@@ -151,8 +164,8 @@ function readMembers(node: object, start: number, end: number): unknown[] | unde
 }
 
 /**
- * Scrubs query wrappers, data exceptions, MySQL's value-quoting messages and
- * Prisma's `P2010`/`P2039` wrappers over a bounded, cycle-safe walk of the
+ * Scrubs query wrappers, data exceptions, MySQL's value-quoting messages,
+ * MongoDB's duplicate key and Prisma's `P2010`/`P2039` wrappers over a bounded, cycle-safe walk of the
  * causes and grouped `errors`. Other nodes retain their identity and driver
  * fields.
  * @param error - The original rejection
@@ -216,6 +229,13 @@ function rebuildOf(node: Error): Error | undefined {
     ) {
       return scrubbedPrismaDriverError(node, code, driverCode, adapterCause);
     }
+  }
+  if (
+    code === MONGO_DUPLICATE_KEY &&
+    typeof message === 'string' &&
+    message.includes(MONGO_DUPLICATE_KEY_TEXT)
+  ) {
+    return scrubbedMongoDuplicate(node, message);
   }
   if (typeof code !== 'string') return undefined;
   if (SQLSTATE_DATA_EXCEPTION.test(code)) return scrubbedDataException(node, code);
@@ -431,7 +451,7 @@ function nameOf(node: object): string {
 }
 
 /**
- * The value-free summary every rebuilt driver error carries, shared so the
+ * The value-free summary a rebuilt SQL driver error carries, shared so the
  * SQLSTATE, mysql2 and Prisma rebuilds cannot disagree. `code` is a SQLSTATE
  * class 22 code or a mysql2 name; `original` is the driver's own message,
  * read only for the duplicate key's name.
@@ -480,6 +500,23 @@ function scrubbedMysqlError(node: Error, code: string, original: unknown): Error
   if (typeof errno === 'number') {
     Object.defineProperty(clean, 'errno', { value: errno, enumerable: true });
   }
+  return clean;
+}
+
+/**
+ * Rebuilds MongoDB's duplicate-key error from its code: the message, the stack
+ * header, `keyValue`, `errorResponse` and a bulk write's `writeErrors` all
+ * carry the value and all go. The index name stays, as MySQL's key name does.
+ */
+function scrubbedMongoDuplicate(node: Error, message: string): Error {
+  const values = message.indexOf(MONGO_DUPLICATE_KEY_VALUES);
+  const index = values < 0 ? undefined : MONGO_INDEX_NAME.exec(message.slice(0, values))?.[1];
+  const clean = new Error(
+    `Duplicate key${index === undefined ? '' : ` for index '${index}'`} (MongoDB ${MONGO_DUPLICATE_KEY})`,
+  );
+  clean.name = nameOf(node);
+  clean.stack = withFramesOf(clean.message, safeRead(node, 'stack'), message);
+  Object.defineProperty(clean, 'code', { value: MONGO_DUPLICATE_KEY, enumerable: true });
   return clean;
 }
 

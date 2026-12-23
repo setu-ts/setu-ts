@@ -2492,24 +2492,28 @@ omitted. A throwing callback or malformed snapshot is not published.
 
 When capacity shows `idle === 0 && waiting > 0`, or the probe hit pg-pool's acquire timeout or a
 mysql2 pool refusal (`POOL_ENQUEUELIMIT`/`POOL_CONNLIMIT`), the probe queues no further query behind
-the callers. The indicator is `up` with `reachable: 'unknown'` while progress was observed within 10
-seconds; otherwise it is `degraded`. On pg-pool, error-free client releases count as progress, so
-native Drizzle handles and the application's own queries are seen. Other clients count adapter-call
-completions only, so queries through a native handle are not seen there: once one is taken, with a
-valid snapshot a saturated pool or a refused probe stays `up` with `reachable: 'unknown'` for as
-long as it lasts, and without a snapshot a refused probe is `up` only while adapter calls complete.
-The indicator samples on each poll, so detecting a hang can lag one poll interval plus the window. A
-busy pool with releases stays ready; a hung pool without them fails `/ready`.
+the callers. mysql2's default pool queues instead of refusing: without `poolStats`, a probe that
+goes unanswered with a caller queued since it started is saturation too. The indicator is `up` with
+`reachable: 'unknown'` while progress was observed within 10 seconds; otherwise it is `degraded`. On
+pg-pool, error-free client releases count as progress, so native Drizzle handles and the
+application's own queries are seen. Other clients count adapter calls only. On every client an
+adapter call counts when it succeeds or when the database refuses the statement itself (a duplicate,
+a refused value, another constraint, a trigger's own error). So on those other clients queries
+through a native handle are not seen: once one is taken, with a valid snapshot a saturated pool or a
+refused probe stays `up` with `reachable: 'unknown'` for as long as it lasts, and without a snapshot
+a refused or queued probe is `up` only while adapter calls count. The indicator samples on each
+poll, so detecting a hang can lag one poll interval plus the window. A busy pool with releases stays
+ready; a hung pool without them fails `/ready`.
 
 The exact acquire-timeout message is `timeout exceeded when trying to connect`. pg-pool drops the
 waiter before rejecting it, so waiting may already be zero. A new-connection handshake timeout is
 not saturation. mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals are saturation the same
 way, with or without a `poolStats` callback (mysql2 exposes no default counters), and follow the
 progress rule above. When the probe goes unanswered, a callback that throws or returns a malformed
-snapshot leaves the status `degraded`, as does a probe that simply times out without a capacity
-snapshot. When the probe answers, a broken callback only omits `data.capacity`. The vector-store
-plugin owns another pool and adds `totalCount >= options.max` to its saturation rule; it counts its
-own statements and reports stale progress as down rather than degraded.
+snapshot leaves the status `degraded`, as does a probe that simply times out with no sign of a full
+pool. When the probe answers, a broken callback only omits `data.capacity`. The vector-store plugin
+owns another pool and adds `totalCount >= options.max` to its saturation rule; it counts its own
+statements and reports stale progress as down rather than degraded.
 
 **Since M95b** the payload also carries `reachable` whenever the adapter carries a liveness probe
 (the optional `IDatabaseAdapter.isHealthy?()`): `true` — the backend answered; `false` — `down`; a

@@ -70,6 +70,7 @@ import {
 } from '../health/database-capacity.ts';
 import type { DataSource } from '../repositories/base-repository.ts';
 import { observePoolReleases } from '../health/pool-progress.ts';
+import { clearQueuedCallers, hasQueuedCallers, observePoolQueue } from '../health/pool-queue.ts';
 import { VERSION } from '../version.ts';
 import {
   createMigrationReadiness,
@@ -116,7 +117,7 @@ export interface ConstructedDatabaseService {
   readonly adapter: IDatabaseAdapter;
   /** The connected service over that adapter. */
   readonly service: DatabaseService;
-  /** The Drizzle pool-progress observation to stop at close, when one was attached. */
+  /** The Drizzle pool observation to stop at close, when one was attached. */
   readonly stopPoolProgress: (() => void) | undefined;
   /**
    * The compiled field encryption with its key→plan index, when the caller
@@ -217,8 +218,11 @@ export async function constructDatabaseService(
       const database = readDrizzleDatabase(identity).database;
       attachPoolErrorListener(database, (message, meta) => logger?.warn(message, meta));
       // pg-pool releases are progress for every query, the native handle's
-      // included, so they keep a hung database observable.
-      stopPoolProgress = observePoolReleases(database, adapter);
+      // included, so they keep a hung database observable. mysql2 publishes no
+      // counters, but its events tell a probe that waits in a full pool's queue
+      // from one the database did not answer.
+      stopPoolProgress =
+        observePoolReleases(database, adapter) ?? observePoolQueue(database, adapter);
     }
 
     const now = (): number => runtime.hrtime();
@@ -447,7 +451,10 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
       // answer" `degraded` — never `up`, which is the claim that put a
       // dead-database pod back in rotation.
       const reachabilityProbe = createCachedProbe<boolean | undefined>({
-        probe: () => service.reachability(),
+        probe: () => {
+          clearQueuedCallers(adapter);
+          return service.reachability();
+        },
         fallback: undefined,
         ttlMs: PROBE_TTL_MS,
         timeoutMs: PROBE_TIMEOUT_MS,
@@ -534,12 +541,15 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
           // M139f V8-3: pg-pool drops a timed-out waiter before rejecting it,
           // so with `connectionTimeoutMillis` under the probe bound `waiting`
           // already reads 0; the probe's own acquire timeout is the evidence.
-          // mysql2 exposes no counters, so without `poolStats` its refusal is
-          // the only evidence that the pool was full. A `poolStats` callback that throws or returns a malformed shape is a
+          // mysql2 exposes no counters, so without `poolStats` the evidence that
+          // the pool was full is its refusal, or a caller that had to queue in it
+          // since the probe started. A
+          // `poolStats` callback that throws or returns a malformed shape is a
           // broken source, which the documented rule reads as `degraded`.
           const saturated =
             current === undefined
-              ? !hasPoolCapacitySource(adapter) && probeHitAcquireTimeout(adapter)
+              ? !hasPoolCapacitySource(adapter) &&
+                (probeHitAcquireTimeout(adapter) || hasQueuedCallers(adapter))
               : isSaturated(current) || probeHitAcquireTimeout(adapter);
           if (
             saturated &&

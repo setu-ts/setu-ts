@@ -380,6 +380,88 @@ describe('scrubDriverError — MySQL messages that quote the input', () => {
   });
 });
 
+describe("scrubDriverError — MongoDB's duplicate key", () => {
+  function mongoDuplicate(message: string, code: unknown = 11000): Error {
+    return Object.assign(new Error(message), {
+      name: 'MongoServerError',
+      code,
+      keyPattern: { email: 1 },
+      keyValue: { email: 'private-canary' },
+      errorResponse: { errmsg: message, keyValue: { email: 'private-canary' } },
+      stack: `MongoServerError: ${message}\n    at Connection.command (connection.js:1:2)`,
+    });
+  }
+
+  it('keeps the code, the name, the frames and the index, and drops the value', () => {
+    const original = mongoDuplicate(
+      'E11000 duplicate key error collection: app.users index: email_1 dup key: { email: "private-canary" }',
+    );
+    expect(everything(original)).toContain('private-canary');
+    const clean = scrubDriverError(original) as Error & { code?: unknown };
+    expect(everything(clean)).not.toContain('private-canary');
+    expect(clean.message).toBe("Duplicate key for index 'email_1' (MongoDB 11000)");
+    expect(clean.name).toBe('MongoServerError');
+    expect(clean.stack).toBe(
+      "Duplicate key for index 'email_1' (MongoDB 11000)\n    at Connection.command (connection.js:1:2)",
+    );
+    expect(clean.code).toBe(11000);
+    for (const field of ['keyValue', 'errorResponse']) {
+      expect(Object.hasOwn(clean, field)).toBe(false);
+    }
+    expect(classifyDriverError(clean, 'mongodb')).toBe('duplicate');
+  });
+
+  for (const [shape, message, expected] of [
+    [
+      'a server prefix',
+      'Plan executor error during findAndModify :: caused by :: E11000 duplicate key error collection: app.users index: email_1 dup key: { email: "private-canary" }',
+      "Duplicate key for index 'email_1' (MongoDB 11000)",
+    ],
+    [
+      'a collation',
+      'E11000 duplicate key error collection: app.users index: email_1 collation: { locale: "en", strength: 2 } dup key: { email: "private-canary" }',
+      "Duplicate key for index 'email_1' (MongoDB 11000)",
+    ],
+    [
+      'an index name with a space',
+      'E11000 duplicate key error collection: app.users index: by email dup key: { email: "private-canary" }',
+      "Duplicate key for index 'by email' (MongoDB 11000)",
+    ],
+    [
+      'a value that imitates the message',
+      'E11000 duplicate key error collection: app.users index: email_1 dup key: { email: "E11000 duplicate key error collection: a index: private-canary dup key: " }',
+      "Duplicate key for index 'email_1' (MongoDB 11000)",
+    ],
+    [
+      'no index before the values',
+      'E11000 duplicate key error dup key: { email: " index: private-canary dup key: " }',
+      'Duplicate key (MongoDB 11000)',
+    ],
+    [
+      'no marker before the values',
+      'E11000 duplicate key error index: private-canary',
+      'Duplicate key (MongoDB 11000)',
+    ],
+  ] as const) {
+    it(`reads the index only from the server's own text: ${shape}`, () => {
+      const clean = scrubDriverError(mongoDuplicate(message)) as Error;
+      expect(clean.message).toBe(expected);
+      expect(everything(clean)).not.toContain('private-canary');
+    });
+  }
+
+  it('cleans one behind an application error and leaves look-alikes alone', () => {
+    const wrapped = new Error('sign-up failed', {
+      cause: mongoDuplicate('E11000 duplicate key error index: x dup key: { : "private-canary" }'),
+    });
+    expect(everything(scrubDriverError(wrapped))).not.toContain('private-canary');
+    const otherCode = mongoDuplicate('E11000 duplicate key error', 121);
+    expect(scrubDriverError(otherCode)).toBe(otherCode);
+    const otherText = mongoDuplicate('order 11000 is closed');
+    expect(scrubDriverError(otherText)).toBe(otherText);
+  });
+});
+
 describe('scrubDriverError — Prisma errors that embed the driver message', () => {
   function rawStatementError(
     originalCode: string,

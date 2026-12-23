@@ -818,7 +818,11 @@ describe('MongoAdapter against a real server — duplicate key', () => {
         const refusal = await repo.create({ id: 'w1', n: 2 }).catch((e: unknown) => e);
         expect(refusal).toBeInstanceOf(DuplicateKeyError);
         expect((refusal as DuplicateKeyError).entity).toBe('Widget');
-        expect(((refusal as Error).cause as { code?: unknown }).code).toBe(11000);
+        const cause = (refusal as Error).cause as Error & { code?: unknown };
+        expect(cause.code).toBe(11000);
+        expect(cause.message).toBe("Duplicate key for index '_id_' (MongoDB 11000)");
+        expect(cause.stack).not.toContain('E11000');
+        expect(Object.hasOwn(cause, 'keyValue')).toBe(false);
         expect(await repo.findById('w1')).toMatchObject({ n: 1 });
       } finally {
         await service.close();

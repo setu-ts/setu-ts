@@ -8,8 +8,9 @@
  * pg counters are available or the application configured a
  * {@linkcode DatabasePoolCapacity}-producing `poolStats` callback, and the
  * plugin feature-detects that symbol. Absent, the
- * health indicator carries no capacity fields and reads saturation only from
- * the probe's own acquire timeout or pool refusal.
+ * health indicator carries no capacity fields and reads saturation from the
+ * probe's own acquire timeout or pool refusal, or from callers queueing in a
+ * mysql2 pool (`pool-queue.ts`).
  *
  * NOT exported from `src/index.ts` — the published surface is the
  * {@linkcode DatabasePoolCapacity} type and the `DrizzleAdapterOptions.poolStats`
@@ -172,9 +173,9 @@ export function probeHitAcquireTimeout(adapter: IDatabaseAdapter): boolean {
 /**
  * Symbol key under which an adapter exposes a monotonically increasing count
  * of the queries it has seen COMPLETE (M101a V8-3 review fix): adapter calls
- * that resolved and, on pg-pool, client releases without an error. The two can
- * overlap, so the count is progress evidence, not a query metric. Needed because
- * a saturated pool and a hung database both show `idle === 0 && waiting > 0`,
+ * that resolved or whose statement the server refused itself and, on pg-pool,
+ * client releases without an error. The two can overlap, so the count is
+ * progress evidence, not a query metric. Needed because a saturated pool and a hung database both show `idle === 0 && waiting > 0`,
  * and only the second stops completing queries.
  */
 export const DATABASE_QUERY_PROGRESS: unique symbol = Symbol.for(

@@ -50,6 +50,7 @@ import {
 } from '../../health/database-capacity.ts';
 import {
   isPoolAcquireTimeout,
+  isStatementRefusal,
   isUnansweredConnect,
   isValueTypeRefusal,
 } from '../../errors/classify.ts';
@@ -288,7 +289,10 @@ export class DrizzleAdapter implements IDatabaseAdapter {
    * runtime shape and the feature-detection contract unchanged.
    */
 
-  /** Queries this adapter has seen resolve: `rawQuery` and every data-source call. */
+  /**
+   * Queries this adapter has seen the database answer, by resolving or by
+   * refusing the statement: `rawQuery` and every data-source call.
+   */
   #completedQueries = 0;
 
   /**
@@ -581,8 +585,9 @@ export class DrizzleAdapter implements IDatabaseAdapter {
    *   refusal (`POOL_ENQUEUELIMIT`, `POOL_CONNLIMIT`), is rethrown, since the
    *   database never answered either way.
    *
-   * The `database` indicator then reads the capacity snapshot, or the refusal
-   * itself when there is no capacity source, to tell a saturated pool (`up`,
+   * The `database` indicator then reads the capacity snapshot or, when there is
+   * no capacity source, the refusal itself or a caller that had to queue in a
+   * mysql2 pool, to tell a saturated pool (`up`,
    * `reachable: 'unknown'`) from an unanswered probe.
    */
   async #probeWithRawQuery(): Promise<boolean> {
@@ -729,8 +734,7 @@ export class DrizzleAdapter implements IDatabaseAdapter {
     // adapter used to do — fails inside Drizzle with `query.getSQL is not a
     // function`, so `query()` could never work on any driver.
     const statement = new sqlClass(bindRawStatement(sql, params ?? [], tag));
-    const result = await execute.call(this._db, statement);
-    this.#completedQueries++;
+    const result = await this.#countingAnswer(() => execute.call(this._db, statement));
     return (result as { rows?: T[] }).rows ?? (result as T[]);
   }
 
@@ -757,9 +761,27 @@ export class DrizzleAdapter implements IDatabaseAdapter {
   }
 
   /**
-   * Wraps every method of a data source so each call that RESOLVES counts as
-   * a completed query (M101a V8-3). A rejection is not progress: a hung
-   * database rejects at the pool's connection timeout, if at all. Each call
+   * Runs one call and counts it when the database answered: it resolved, or the
+   * server refused the statement itself (a duplicate, a refused value, a
+   * constraint). No other rejection is progress: a hung database rejects at the
+   * pool's connection timeout, if at all.
+   *
+   * @param call - The call to run
+   * @returns The call's result
+   */
+  async #countingAnswer<T>(call: () => Promise<T>): Promise<T> {
+    try {
+      const result = await call();
+      this.#completedQueries++;
+      return result;
+    } catch (error) {
+      if (isStatementRefusal(error)) this.#completedQueries++;
+      throw error;
+    }
+  }
+
+  /**
+   * Wraps every method of a data source in {@link #countingAnswer}. Each call
    * first refuses once a mysql2 session reported `NO_BACKSLASH_ESCAPES`, so a
    * repository obtained before the report refuses too.
    *
@@ -771,9 +793,9 @@ export class DrizzleAdapter implements IDatabaseAdapter {
     for (const [name, method] of Object.entries(source)) {
       wrapped[name] = async (...args: unknown[]): Promise<unknown> => {
         this.#assertSqlModeAccepted();
-        const result = await (method as (...a: unknown[]) => Promise<unknown>)(...args);
-        this.#completedQueries++;
-        return result;
+        return await this.#countingAnswer(() =>
+          (method as (...a: unknown[]) => Promise<unknown>)(...args),
+        );
       };
     }
     return wrapped as unknown as DataSource;

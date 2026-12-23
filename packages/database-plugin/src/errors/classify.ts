@@ -77,7 +77,7 @@ const COSMOS_TOO_MANY_REQUESTS = 429;
 const COSMOS_UNAVAILABLE = 503;
 
 /** MongoDB's duplicate-key code (`E11000`), measured on a real server. */
-const MONGO_DUPLICATE_KEY = 11000;
+export const MONGO_DUPLICATE_KEY = 11000;
 
 /** Cosmos DB `409` — an existing `id` in the partition, or a unique-key violation. */
 const COSMOS_CONFLICT = 409;
@@ -494,6 +494,56 @@ export function isLockTimeout(
  */
 export function isValueTypeRefusal(error: unknown): boolean {
   return classificationMembers(error).some(isValueRefusal);
+}
+
+/**
+ * Every PostgreSQL data exception (class 22) and integrity violation (class
+ * 23), and a trigger's `RAISE EXCEPTION` (`P0001`).
+ */
+const PG_STATEMENT_REFUSAL = /^(?:2[23][0-9A-Z]{3}|P0001)$/;
+
+/**
+ * The mysql2 codes for a duplicate, a foreign key, a NOT NULL column, a CHECK
+ * constraint, a trigger's own refusal, and the refused values that
+ * {@link isValueRefusal} leaves out because they do not always blame the
+ * caller. MariaDB's CHECK failure (4025) is not counted: mysql2 names it after
+ * an unrelated MySQL error.
+ */
+const MYSQL_STATEMENT_REFUSALS: ReadonlySet<string> = new Set([
+  'ER_DUP_ENTRY',
+  'ER_NO_REFERENCED_ROW',
+  'ER_NO_REFERENCED_ROW_2',
+  'ER_ROW_IS_REFERENCED',
+  'ER_ROW_IS_REFERENCED_2',
+  'ER_BAD_NULL_ERROR',
+  'ER_NO_DEFAULT_FOR_FIELD',
+  'ER_CHECK_CONSTRAINT_VIOLATED',
+  'ER_SIGNAL_EXCEPTION',
+  'ER_WRONG_VALUE_FOR_TYPE',
+  'ER_NO_PARTITION_FOR_GIVEN_VALUE',
+  'ER_DATA_OUT_OF_RANGE',
+  'ER_CANNOT_CONVERT_STRING',
+]);
+
+/**
+ * Whether the database answered a statement with its own refusal: a duplicate,
+ * a refused value or another constraint. A database that has stopped answering
+ * cannot send one, so the Drizzle adapter counts it as progress beside the
+ * calls that resolve. Timeouts, lost connections and pool refusals carry other
+ * codes and are not one.
+ *
+ * Internal.
+ *
+ * @param error - The thrown value
+ * @returns `true` when the server refused the statement itself
+ */
+export function isStatementRefusal(error: unknown): boolean {
+  return classificationMembers(error).some(
+    (member) =>
+      isValueRefusal(member) ||
+      (typeof member.code === 'string' &&
+        (PG_STATEMENT_REFUSAL.test(member.code) || MYSQL_STATEMENT_REFUSALS.has(member.code))),
+  );
 }
 
 /**

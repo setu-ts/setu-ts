@@ -1056,8 +1056,10 @@ export interface DrizzleAdapterOptions extends DatabaseAdapterOptions {
    * default counters. mysql2 and Prisma have no such public counters. Without
    * either source the indicator carries no capacity fields. Error-free pg-pool
    * `release` events report progress, including queries through a native
-   * Drizzle handle; other clients count completed adapter calls only, so queries
-   * through a native handle are not seen there.
+   * Drizzle handle; other clients count adapter calls only, so queries through a
+   * native handle are not seen there. An adapter call the database refuses
+   * itself (a duplicate, a refused value, a constraint) counts too. Without a
+   * callback, callers queueing in a mysql2 pool show that it is full.
    *
    * @example
    * ```typescript
