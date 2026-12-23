@@ -15,9 +15,11 @@ import {
   internalServerError,
   notFound,
   notImplemented,
+  payloadTooLarge,
   serviceUnavailable,
   tooManyRequests,
   unauthorized,
+  unsupportedMediaType,
   validationError,
 } from '../../src/errors/exceptions.ts';
 
@@ -107,6 +109,8 @@ describe('HttpError status hint', () => {
     [forbidden('no'), 403, 'Forbidden'],
     [notFound('gone'), 404, 'Not Found'],
     [conflict('clash'), 409, 'Conflict'],
+    [payloadTooLarge('too big'), 413, 'Payload Too Large'],
+    [unsupportedMediaType('wrong type'), 415, 'Unsupported Media Type'],
     [
       validationError([{ field: 'a', message: 'required' }], 'invalid'),
       422,

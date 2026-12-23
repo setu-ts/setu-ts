@@ -6819,7 +6819,9 @@ app.router.get('/api/health', (ctx) => {
   skipped only when a read body names a different intent), and `on` must be `'action'` or unset. An
   `on: 'all'` policy with an `intent` list, or an empty `intent` list, refuses registration. An
   action request with no `intent` field at all runs the policy and logs one `warn` per policy route
-  id, naming that policy.
+  id, naming that policy. The intent is read from the body's `intent` field alone, so the action
+  must branch on that same field: one that branches on a field with another name is not guarded,
+  since a request can carry a harmless `intent` beside any value in the other field.
 - `type PageRouteSource` (since 0.13.0) —
   `{ readonly build: () => unknown | Promise<unknown>; matchRoutes(routes, location, basename?) }`.
   `build` returns the server build React Router serves (awaited at registration to validate route
@@ -17809,27 +17811,29 @@ middleware via the application's pipeline.
 
 ### Values (exceptions exports)
 
-| Export                | Kind     | Purpose                                                                                                                                                       |
-| --------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `HttpError`           | class    | The single HTTP error type (`extends Error`, carries `statusCode`); a 4xx instance also carries the `common` status hint `{ status, title, detail: message }` |
-| `badRequest`          | function | Factory → `400` `HttpError`                                                                                                                                   |
-| `unauthorized`        | function | Factory → `401` `HttpError`                                                                                                                                   |
-| `forbidden`           | function | Factory → `403` `HttpError`                                                                                                                                   |
-| `notFound`            | function | Factory → `404` `HttpError`                                                                                                                                   |
-| `conflict`            | function | Factory → `409` `HttpError`                                                                                                                                   |
-| `validationError`     | function | Factory → `422` `HttpError` wrapping `ValidationError[]`                                                                                                      |
-| `tooManyRequests`     | function | Factory → `429` `HttpError`                                                                                                                                   |
-| `internalServerError` | function | Factory → `500` `HttpError` (accepts `cause` for error chaining)                                                                                              |
-| `notImplemented`      | function | Factory → `501` `HttpError`                                                                                                                                   |
-| `serviceUnavailable`  | function | Factory → `503` `HttpError`                                                                                                                                   |
-| `statusTitle`         | function | Resolves a status code to a human-readable title                                                                                                              |
-| `STATUS_TITLES`       | const    | Readonly record of well-known status-code → title mappings                                                                                                    |
-| `errorHandler`        | function | Creates the global error-handler `MiddlewareFunction`                                                                                                         |
-| `defaultFormatter`    | const    | Framework-standard error body formatter (`{ statusCode, message }`)                                                                                           |
-| `rfc9457Formatter`    | const    | RFC 9457 Problem Details formatter                                                                                                                            |
-| `rfc7807Formatter`    | const    | **Deprecated.** RFC 7807 Problem Details formatter                                                                                                            |
-| `selectFormatter`     | function | Resolves an `ErrorFormat` or custom function to a formatter                                                                                                   |
-| `ERROR_TYPE_BASE`     | const    | Re-export of the common literal `https://setu-ts.dev/errors`; the value is unchanged.                                                                         |
+| Export                 | Kind     | Purpose                                                                                                                                                       |
+| ---------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `HttpError`            | class    | The single HTTP error type (`extends Error`, carries `statusCode`); a 4xx instance also carries the `common` status hint `{ status, title, detail: message }` |
+| `badRequest`           | function | Factory → `400` `HttpError`                                                                                                                                   |
+| `unauthorized`         | function | Factory → `401` `HttpError`                                                                                                                                   |
+| `forbidden`            | function | Factory → `403` `HttpError`                                                                                                                                   |
+| `notFound`             | function | Factory → `404` `HttpError`                                                                                                                                   |
+| `conflict`             | function | Factory → `409` `HttpError`                                                                                                                                   |
+| `payloadTooLarge`      | function | Factory → `413` `HttpError`                                                                                                                                   |
+| `unsupportedMediaType` | function | Factory → `415` `HttpError`                                                                                                                                   |
+| `validationError`      | function | Factory → `422` `HttpError` wrapping `ValidationError[]`                                                                                                      |
+| `tooManyRequests`      | function | Factory → `429` `HttpError`                                                                                                                                   |
+| `internalServerError`  | function | Factory → `500` `HttpError` (accepts `cause` for error chaining)                                                                                              |
+| `notImplemented`       | function | Factory → `501` `HttpError`                                                                                                                                   |
+| `serviceUnavailable`   | function | Factory → `503` `HttpError`                                                                                                                                   |
+| `statusTitle`          | function | Resolves a status code to a human-readable title                                                                                                              |
+| `STATUS_TITLES`        | const    | Readonly record of well-known status-code → title mappings                                                                                                    |
+| `errorHandler`         | function | Creates the global error-handler `MiddlewareFunction`                                                                                                         |
+| `defaultFormatter`     | const    | Framework-standard error body formatter (`{ statusCode, message }`)                                                                                           |
+| `rfc9457Formatter`     | const    | RFC 9457 Problem Details formatter                                                                                                                            |
+| `rfc7807Formatter`     | const    | **Deprecated.** RFC 7807 Problem Details formatter                                                                                                            |
+| `selectFormatter`      | function | Resolves an `ErrorFormat` or custom function to a formatter                                                                                                   |
+| `ERROR_TYPE_BASE`      | const    | Re-export of the common literal `https://setu-ts.dev/errors`; the value is unchanged.                                                                         |
 
 ### Types
 

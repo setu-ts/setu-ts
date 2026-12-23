@@ -87,6 +87,11 @@ describe('runtime swaps', () => {
     expect(wrangler).toContain('max_batch_size = 10');
     expect(wrangler).toContain('answer ten requests concurrently');
     expect(wrangler).toContain('max_retries = 3\ndead_letter_queue = "proj-jobs-dlq"');
+    // The Workers Free plan refuses a new key-value-backed class, so the reply
+    // inbox is created on the SQLite-backed flow; the class holds no storage, so
+    // it runs on either.
+    expect(wrangler).toContain('new_sqlite_classes = ["ReplyInboxObject"]');
+    expect(wrangler).not.toContain('new_classes = ');
   });
 
   // Cloudflare invokes ONE `queue` export for every queue a Worker consumes, so
@@ -176,7 +181,14 @@ describe('runtime swaps', () => {
     expect(readme).toContain(
       "point this Worker's `MESSAGES` producer at the other Worker's `<other>-messages` queue",
     );
-    expect(readme).toContain('set `script_name = "<caller>"` on the responder\'s `REPLY_INBOX`');
+    // Both Workers calling each other must share ONE inbox: a binding per caller
+    // would point each at the other's inbox.
+    expect(readme).toContain('the Workers that call one another share ONE inbox');
+    expect(readme).toContain(
+      'one Worker owns the `ReplyInboxObject` class and its `[[migrations]]` entry, and every other Worker binds `REPLY_INBOX` with `script_name = "<owner>"` naming that Worker and declares no migration of its own',
+    );
+    expect(readme).not.toContain('set `script_name = "<caller>"`');
+    expect(readme).not.toContain("responder's `REPLY_INBOX`");
     expect(readme).toContain('Deploy the bound Worker first.');
     expect(readme).not.toContain('Populate the discovery');
   });

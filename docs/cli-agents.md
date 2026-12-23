@@ -50,15 +50,16 @@ setu agents --dir ./services/orders
   `## Corrections` section, the project map, the installed packages with their `CAPABILITIES` keys
   and card paths, and the packages it could add but has not.
 - `## Corrections` sits between the numbered rules and the project map. Each line is one bullet,
-  `- Wrong: … Right: …` with the right side in a code span, and appears only where the installed
-  packages make it apply: rate limiting with `rateLimitMiddleware` instead of a hand-kept `Map` of
-  attempt times (`auth-plugin`; through `pagePolicies` with an `intent` when `react-router-plugin`
-  is installed, otherwise as route middleware), upload checks with `createUploadMiddleware` instead
-  of hand-written size and type checks (`storage-plugin`; the same two placements), a module-level
+  `- Wrong: … Right: …` with the right side in a code span, and appears only where the packages the
+  project has make it apply — installed directly or provided by its starter, as the _Provided by_
+  list names them: rate limiting with `rateLimitMiddleware` instead of a hand-kept `Map` of attempt
+  times (`auth-plugin`; through `pagePolicies` with an `intent` when `react-router-plugin` is
+  present, otherwise as route middleware), upload checks with `createUploadMiddleware` instead of
+  hand-written size and type checks (`storage-plugin`; the same two placements), a module-level
   `Map` cache replaced by `ICacheStore` from `CAPABILITIES.CACHE` (`cache-plugin`) or
-  `setu add cache` where it is not installed, and a page calling its own `/api` handlers through its
-  `action` and `getService` (`react-router-plugin`). The module-level-cache pair applies to every
-  project, so a project brief always has the section; the workspace root's brief has none.
+  `setu add cache` where the project has no cache plugin, and a page calling its own `/api` handlers
+  through its `action` and `getService` (`react-router-plugin`). The module-level-cache pair applies
+  to every project, so a project brief always has the section; the workspace root's brief has none.
 - The line after `begin` reads "`setu agents` reads manifests and overwrites these markers'
   contents." Briefs tolerate formatter whitespace and distinguish starter-provided packages from
   packages to add.

@@ -6,8 +6,30 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **exceptions** (PR pending) — `payloadTooLarge(message, details?)` returns a `413` and
+  `unsupportedMediaType(message, details?)` a `415`, completing the factory set; both take optional
+  details and carry the 4xx status hint like their neighbours.
+
 ### Fixed
 
+- **cli** (PR pending) — The agent brief's corrections and plugin rules count a package the
+  project's starter provides, so a starter-composed project no longer reads `setu add cache` for a
+  cache it has.
+- **cli, cloudflare-plugin** (PR pending) — The reply inbox's Durable Object migration uses
+  `new_sqlite_classes`, in the microservice Workers scaffold, the cloudflare README and the example
+  app, which the Workers Free plan accepts; a Worker already deployed keeps its `new_classes` entry.
+- **cloudflare-plugin** (PR pending) — The Workers queue's "job exhausted its attempts" and "job
+  discarded" warnings name the error, as the retry warning does.
+- **cli** (PR pending) — A Node or Bun workspace root declares `@setu-ts/cli`, so its `build` and
+  `deploy` scripts work before the first member exists.
+- **cli** (PR pending) — `setu add` help, refusals and prompt list `custom` for `--broker` and
+  `messaging` for `--backplane`; `setu new` lists and accepts neither.
+- **cli** (PR pending) — `setu new --agents --dry-run`, with or without `--example`, lists the
+  `AGENTS.md` the real run writes.
+- **cli** (PR pending) — A valued flag given an empty token (`--dir ''`) is a missing value, refused
+  like `--dir=`, instead of handing the command the empty string.
 - **cli** (#638) — `setu.E005` no longer counts an artifact named only in a comment, an import or a
   type position as registered by hand; a string, an object key or a use through an import alias
   still counts.

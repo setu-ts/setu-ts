@@ -80,6 +80,12 @@ intent. An action request that carries no `intent` field at all still runs the p
 plugin logs one `warn` per policy route id, naming that policy, which catches a forgotten
 `name="intent"` in development. A route with no intent policy reads no body.
 
+The policy reads that one field and no other. An action that branches on a field with another name —
+`action`, `type`, or a submit button's `name` — is not guarded by an intent policy: a request can
+carry a harmless `intent` beside any value in the other field, the policy then reads a different
+intent and is skipped, and the action runs the branch the policy was meant to guard. The action must
+branch on the same `intent` field the policy reads: read `intent` from the body and switch on it.
+
 ```ts
 import { rateLimitMiddleware } from '@setu-ts/auth-plugin';
 import type { PagePolicy } from '@setu-ts/react-router-plugin';

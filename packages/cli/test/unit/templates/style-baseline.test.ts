@@ -25,7 +25,10 @@ import * as nodeFs from 'node:fs/promises';
  * cooldown/check pin; M143o's Workers toolchain pins (`wrangler ~4.153.0`,
  * `@cloudflare/workers-types ^5.20261023.1`), which change only the three Workers `package.json`
  * hashes; and the dependency-age cooldown's new root `.npmrc` (Node, Workers) and `bunfig.toml`
- * (Bun), which add files and change no existing hash:
+ * (Bun), which add files and change no existing hash; and the reply inbox's SQLite-backed
+ * migration and the queue consumer's dead-letter note, which change the three Workers
+ * `wrangler.toml` hashes (the microservice Workers `README.md` hash changes with the one-inbox
+ * `Calling another Worker` guidance):
  *
  *   node packages/cli/test/fixtures/capture-template-baseline.ts
  *

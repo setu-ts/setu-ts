@@ -205,7 +205,7 @@ class_name = "ReplyInboxObject"
 
 [[migrations]]
 tag = "v1"
-new_classes = ["ReplyInboxObject"]
+new_sqlite_classes = ["ReplyInboxObject"]
 `,
 } as const satisfies RuntimeSwap;
 
@@ -220,8 +220,10 @@ ${wrapProse(
 
 ${wrapProse(
   "To message another Worker, point this Worker's `MESSAGES` producer at the other Worker's " +
-    '`<other>-messages` queue. For request/reply, set `script_name = "<caller>"` on the ' +
-    "responder's `REPLY_INBOX` Durable Object binding. Deploy the bound Worker first.",
+    '`<other>-messages` queue. For request/reply, the Workers that call one another share ONE ' +
+    'inbox: one Worker owns the `ReplyInboxObject` class and its `[[migrations]]` entry, and every ' +
+    'other Worker binds `REPLY_INBOX` with `script_name = "<owner>"` naming that Worker and declares ' +
+    'no migration of its own. Deploy the bound Worker first.',
 )}
 
 `;

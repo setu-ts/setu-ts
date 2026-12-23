@@ -147,6 +147,29 @@ describe('workspaceRootFiles', () => {
     }
   });
 
+  it('declares the CLI the root scripts run on npm, and nothing extra on Deno', () => {
+    // `build` and `deploy` run `setu`: before the first member exists nothing else
+    // declares it, so the root's own script failed with `setu` not found.
+    for (const runtime of ['node', 'bun'] as const) {
+      const root = JSON.parse(
+        workspaceRootFiles('acme', 3000, HTTP, workspaceProfile(runtime)).find(
+          (file) => file.path === 'package.json',
+        )!.contents,
+      ) as Record<string, unknown>;
+      expect(root['devDependencies'], runtime).toEqual({
+        '@setu-ts/cli': frameworkSpecifier('cli', 'npm'),
+      });
+      expect(root['dependencies'], runtime).toBeUndefined();
+    }
+    const deno = workspaceRootFiles('acme', 3000, HTTP, DENO).find(
+      (file) => file.path === 'deno.json',
+    )!;
+    const root = JSON.parse(deno.contents) as Record<string, unknown>;
+    expect(root).not.toHaveProperty('devDependencies');
+    expect(root).not.toHaveProperty('dependencies');
+    expect(deno.contents).not.toContain('"@setu-ts/cli"');
+  });
+
   it('wraps port-repair guidance around the pinned command on every workspace runtime', () => {
     for (const [runtime, invocation] of [
       ['deno', `deno run -A --no-lock npm:@setu-ts/cli@${VERSION}`],

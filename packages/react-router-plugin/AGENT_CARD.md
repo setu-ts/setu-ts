@@ -51,6 +51,6 @@ export async function loader({ context }: { context: RouterLoadContext }) {
 ## Other options
 
 - `pagePolicies` maps route IDs to `PagePolicy` entries with middleware and optional on/intent. For
-  a named action, use `{ middleware, on: 'action', intent }`. Missing or unreadable intent runs the
-  policy. Covers .data requests.
+  a named action, use `{ middleware, on: 'action', intent }`; the action must branch on that
+  `intent` field. Missing or unreadable intent runs the policy. Covers .data requests.
 - `serverBuild` takes the module namespace instead of a path (bundled Workers).

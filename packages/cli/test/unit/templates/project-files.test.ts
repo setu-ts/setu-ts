@@ -937,6 +937,20 @@ describe('the Cloudflare Workers target', () => {
     expect(toml).toContain('max_batch_timeout = 0');
     expect(toml).toContain('Export the class from the Worker that owns it.');
   });
+
+  it('names the dead-letter decision a queue consumer needs', () => {
+    // process() refuses without a dead-letter target: the platform deletes an
+    // exhausted job unless wrangler.toml sets dead_letter_queue, which the
+    // adapter cannot see.
+    const toml = contentsOf(filesOf(rest), 'wrangler.toml');
+    expect(toml).toContain(
+      "CloudflarePlugin({ queue: { binding: 'JOBS', deadLetterQueue: 'JOBS_DLQ' } })",
+    );
+    expect(toml).toContain('or set deadLetterQueue: false to discard exhausted jobs.');
+    expect(toml).toContain('# dead_letter_queue = "<your-dead-letter-queue-name>"');
+    // The producer-only call is still the first thing a reader sees.
+    expect(toml).toContain("# Queues, PRODUCER — CloudflarePlugin({ queue: { binding: 'JOBS' } })");
+  });
 });
 
 describe('a standalone README transport note', () => {

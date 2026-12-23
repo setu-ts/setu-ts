@@ -285,8 +285,11 @@ class_name = "ReplyInboxObject"
 
 [[migrations]]
 tag = "v1"
-new_classes = ["ReplyInboxObject"]
+new_sqlite_classes = ["ReplyInboxObject"]
 ```
+
+A Worker already deployed with `new_classes` keeps that migration entry as it is: an existing
+class's storage backend cannot be changed.
 
 The `rpc` arm needs a Durable Object class your application exports, delegating to
 `ReplyInboxObjectCore` exactly as the realtime backplane's class does — see

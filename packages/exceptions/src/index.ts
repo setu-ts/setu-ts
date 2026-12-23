@@ -33,11 +33,13 @@ export {
   internalServerError,
   notFound,
   notImplemented,
+  payloadTooLarge,
   serviceUnavailable,
   STATUS_TITLES,
   statusTitle,
   tooManyRequests,
   unauthorized,
+  unsupportedMediaType,
   validationError,
 } from './errors/exceptions.ts';
 

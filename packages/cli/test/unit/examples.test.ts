@@ -259,6 +259,26 @@ describe('example scaffolding', () => {
       expect(paths.sort()).toEqual([...examplePaths(example)].sort());
     }
   });
+  it('lists the brief --agents adds without fetching or writing, as the real run writes it', async () => {
+    const fetchFile = vi.fn();
+    const dry = harness({}, fetchFile);
+    expect(await dry.run(['new', 'demo', '--example', 'minimal', '--agents', '--dry-run'])).toBe(0);
+    expect(fetchFile).not.toHaveBeenCalled();
+    expect(dry.fs.writes).toEqual([]);
+    const planned = dry.out.lines
+      .filter((line) => line.startsWith('would create '))
+      .map((line) => line.slice('would create /work/demo/'.length));
+    expect(planned.sort()).toEqual([...examplePaths('minimal'), 'AGENTS.md'].sort());
+    const real = harness();
+    expect(
+      await real.run(['new', 'demo', '--example', 'minimal', '--agents']),
+      real.err.text(),
+    ).toBe(0);
+    expect(real.out.lines).toContain('created /work/demo/AGENTS.md');
+    expect(real.fs.writes.map((path) => path.slice('/work/demo/'.length)).sort()).toEqual(
+      planned.sort(),
+    );
+  });
   it('refuses every incompatible flag by name before downloading', async () => {
     const flags = [
       '--template=rest',
