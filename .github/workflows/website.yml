@@ -1,8 +1,8 @@
 name: Website
 
 # The public website is an isolated pnpm project under website/ (outside the root
-# pnpm workspace, with its own lockfile). This workflow adds ONLY website-justified checks; every existing job in
-# ci.yml / release.yml / drift.yml is untouched and keeps its meaning.
+# pnpm workspace, with its own lockfile). This workflow adds ONLY website-justified checks; the jobs in
+# ci.yml and release.yml are untouched. drift.yml also audits website/pnpm-lock.yaml every week.
 on:
   push:
     branches: [main, develop]

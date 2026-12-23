@@ -96,11 +96,19 @@ describe('dependency drift gate configuration', () => {
     const step = stepOf(text, 'Audit the website lockfile');
     expect(step).toContain('id: website_audit');
     expect(step).toContain('continue-on-error: true');
-    expect(step).toContain('run: pnpm run audit:ci website');
+    expect(step).toContain('run: node scripts/audit.ts website');
     // Before the fresh resolution, so a failed resolve cannot skip it.
     expect(text.indexOf('- name: Audit the website lockfile')).toBeLessThan(
       text.indexOf('- name: Resolve every declared range fresh'),
     );
+    // `pnpm run` and `pnpm exec` install missing dependencies first, and the resolve step would then
+    // reuse the committed versions instead of resolving the ranges fresh.
+    const commands = text
+      .slice(0, text.indexOf('- name: Resolve every declared range fresh'))
+      .split('\n')
+      .filter((line) => !/^\s*#/.test(line) && !line.includes('uses:'))
+      .join('\n');
+    expect(commands).not.toMatch(/\bpnpm\b/);
     const report = stepOf(text, 'Attribute drift and summarize gates');
     expect(report).toContain('WEBSITE_AUDIT_OUTCOME: ${{ steps.website_audit.outcome }}');
     expect(report).toContain('"| website/pnpm-lock.yaml | $WEBSITE_AUDIT_OUTCOME |"');
