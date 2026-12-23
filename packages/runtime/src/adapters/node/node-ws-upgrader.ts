@@ -433,8 +433,8 @@ function upgradeUrl(host: string, target: string): string {
  * Reconstructs a web-standard `Request` from Node's `upgrade` event arguments,
  * so the upgrade router sees the same shape on every runtime.
  *
- * An upgrade request never carries a body, so none is attached — which also
- * keeps the request undisturbed for the handshake. A missing `Host` reads as
+ * No body is attached, which keeps the request undisturbed for the handshake;
+ * the adapter refuses an upgrade that announces one. A missing `Host` reads as
  * `localhost`; an empty one is refused. The URL follows the plain HTTP path's
  * rules (`@hono/node-server` 2.1.13), so a `Host` that adds a path, query or
  * fragment cannot change the path. An absolute-form target is the URL, and

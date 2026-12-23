@@ -10,6 +10,14 @@ is the union of every section between the version you are on and the one you are
 `## Unreleased` holds entries written as their milestone landed, which is where the knowledge is;
 cutting a release renames that heading to the version and is a rename, not a recall.
 
+## 0.14.1
+
+### Send request bodies without `Upgrade` on Node
+
+With a WebSocket router installed, a Node server now answers 400 to an upgrade request that carries
+a body, such as a POST asking for `h2c`, instead of dropping the body. A client that sends one
+should send the same request without the `Upgrade` and `Connection: Upgrade` headers.
+
 <!-- version:history -->
 
 ## 0.14.0
