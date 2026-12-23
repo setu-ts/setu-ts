@@ -158,7 +158,6 @@ describe('createUpgradeRequest', () => {
       ['h', '/ws?a\\b', 'http://h/ws?a\\b'],
       ['H:80', '/ws', 'http://h/ws'],
       ['[::1]:8080', '/ws', 'http://[::1]:8080/ws'],
-      ['', '/ws', 'http://localhost/ws'],
       ['ignored', 'http://other:81/ws', 'http://other:81/ws'],
     ];
     for (const [host, target, url] of accepted) {
@@ -170,6 +169,10 @@ describe('createUpgradeRequest', () => {
     const refused: readonly [host: string, target: string][] = [
       ['x/admin#', '/ws'],
       ['x?y', '/ws'],
+      ['1/admin', '/ws'],
+      ['10/admi#', '/ws'],
+      ['1?admin', '/ws'],
+      ['', '/ws'],
       ['a b', '/ws'],
       ['h:99999', '/ws'],
       ['h', '*'],

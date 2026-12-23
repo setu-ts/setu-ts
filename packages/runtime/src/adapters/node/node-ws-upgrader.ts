@@ -387,10 +387,11 @@ function refuseBackslashPath(target: string): void {
 
 /**
  * Builds an upgrade request's URL from its `Host` and request-target, refusing
- * what the plain HTTP path (`@hono/node-server`) refuses, so the two entry
- * points agree: a `Host` that is not a host alone — one that adds a path,
- * query or fragment, or does not parse — a backslash in the path, and an
- * origin-form target that does not start with `/`.
+ * what the plain HTTP path (`@hono/node-server` 2.1.13) refuses, so the two
+ * entry points agree: a `Host` whose parsed hostname is not the `Host` itself
+ * (one that adds a path, query, fragment or userinfo, is empty, or does not
+ * parse), a backslash in the path, and an origin-form target that does not
+ * start with `/`.
  *
  * @param host - The `Host` value
  * @param target - The request-target
@@ -407,7 +408,7 @@ function upgradeUrl(host: string, target: string): string {
     refuseBackslashPath(target);
     const parsed = new URL(url);
     const bare = (host.includes(':') ? host.replace(/:\d+$/, '') : host).toLowerCase();
-    if (parsed.hostname.length !== host.length && parsed.hostname !== bare) {
+    if (parsed.hostname !== bare) {
       throw new TypeError('Invalid host header');
     }
     return parsed.href;
@@ -426,9 +427,11 @@ function upgradeUrl(host: string, target: string): string {
  * so the upgrade router sees the same shape on every runtime.
  *
  * An upgrade request never carries a body, so none is attached — which also
- * keeps the request undisturbed for the handshake. A missing or empty `Host`
- * reads as `localhost`. The URL follows the plain HTTP path's rules, so a
- * `Host` that adds a path, query or fragment cannot change the path.
+ * keeps the request undisturbed for the handshake. A missing `Host` reads as
+ * `localhost`; an empty one is refused. The URL follows the plain HTTP path's
+ * rules (`@hono/node-server` 2.1.13), so a `Host` that adds a path, query or
+ * fragment cannot change the path. An absolute-form target is the URL, and
+ * `Host` is ignored (RFC 9112 §3.2.2).
  *
  * @param incoming - The Node request from the `upgrade` event
  * @returns The equivalent web-standard request
@@ -447,7 +450,7 @@ export function createUpgradeRequest(incoming: NodeIncomingMessage): Request {
     }
   }
 
-  const hostHeader = headers.get('host') || 'localhost';
+  const hostHeader = headers.get('host') ?? 'localhost';
   const target = incoming.url ?? '/';
   return new Request(upgradeUrl(hostHeader, target), {
     method: incoming.method ?? 'GET',

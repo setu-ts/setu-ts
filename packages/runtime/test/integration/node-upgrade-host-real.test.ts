@@ -57,6 +57,8 @@ let handle: NodeServer;
 let port: number;
 /** The path of every request the framework handler saw. */
 let seen: string[];
+/** The URL of every request the framework handler saw. */
+let urls: string[];
 let crashes: unknown[];
 const onCrash = (error: unknown): void => {
   crashes.push(error);
@@ -64,6 +66,7 @@ const onCrash = (error: unknown): void => {
 
 beforeEach(async () => {
   seen = [];
+  urls = [];
   crashes = [];
   process.on('uncaughtException', onCrash);
   port = await unusedPort();
@@ -72,6 +75,7 @@ beforeEach(async () => {
   adapter.setUpgradeRouter(() => Promise.resolve(null));
   adapter.setHandler((request: IRequest): IResponse => {
     seen.push(request.path);
+    urls.push(request.url);
     const headers = new Headers({ 'content-type': 'text/plain' });
     return {
       snapshot: () => ({ streaming: false, status: 200, headers, body: `path=${request.path}` }),
@@ -148,8 +152,12 @@ describe('the plain HTTP path and the upgrade path agree on Host', () => {
     { host: '[::1]', accepted: true },
     { host: '[::1]:8080', accepted: true },
     { host: '127.0.0.1:3000', accepted: true },
-    { host: '', accepted: true },
     { host: 'x/admin#', accepted: false },
+    // Hostnames URL rewrites to a string of the same length as the Host
+    // (`1` → `0.0.0.1`): a length comparison let these change the path.
+    { host: '1/admin', accepted: false },
+    { host: '10/admi#', accepted: false },
+    { host: '1?admin', accepted: false },
     { host: 'x?y', accepted: false },
     { host: 'a b', accepted: false },
     { host: 'h:99999', accepted: false },
@@ -177,6 +185,34 @@ describe('the plain HTTP path and the upgrade path agree on Host', () => {
     expect(statusOf(viaPlain)).toBe(400);
     expect(statusOf(viaUpgrade)).toBe(200);
     expect(seen).toEqual(['/public']);
+    expect(crashes).toEqual([]);
+  });
+
+  it('refuses an upgrade with an empty Host, as the upgrade handler of @hono/node-server does', async () => {
+    // The plain path reads an empty Host as the listen hostname (here
+    // 127.0.0.1), and refuses it when the server listens on no hostname.
+    const viaUpgrade = await raw(port, upgrade(''));
+    expect(statusOf(viaUpgrade)).toBe(400);
+    expect(seen).toEqual([]);
+    expect(crashes).toEqual([]);
+  });
+});
+
+describe('the URL the pipeline sees for an upgrade', () => {
+  const withOrigin = (target: string): string =>
+    `GET ${target} HTTP/1.1\r\nHost: victim\r\nOrigin: http://other\r\n` +
+    'Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n' +
+    'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n';
+
+  it('keeps a target that starts with // under the Host, so a cross-site Origin stays cross-site', async () => {
+    await raw(port, withOrigin('//other/x'));
+    expect(urls.map((url) => new URL(url).origin)).toEqual(['http://victim']);
+    expect(crashes).toEqual([]);
+  });
+
+  it('takes an absolute-form target as the URL and ignores Host (RFC 9112 §3.2.2)', async () => {
+    await raw(port, withOrigin('http://other/x'));
+    expect(urls).toEqual(['http://other/x']);
     expect(crashes).toEqual([]);
   });
 });
