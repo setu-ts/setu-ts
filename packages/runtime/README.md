@@ -361,6 +361,16 @@ for the full API contract and
 [`ARCHITECTURE.md`](https://github.com/setu-ts/setu-ts/blob/main/ARCHITECTURE.md) for how this
 package fits the plugin architecture.
 
+## Requests Node refuses before routing
+
+On Node the server library refuses a request it cannot turn into a URL before any middleware runs:
+an encoded dot segment (`%2e`) or a backslash in the path, an unreadable `Host` header, or an
+invalid absolute URL. The answer is a fixed `400` `application/problem+json` document with
+`cache-control: no-store` and `x-content-type-options: nosniff`, and one `warn` line,
+`Request refused before routing`, gives the reason. Neither repeats anything from the request. Your
+middleware does not run for it, so the request logger, metrics, CORS and your own security headers
+do not cover it.
+
 ## Bind failures and client body-read failures
 
 `IHttpAdapter.listen(port, hostname?)` resolves only after the socket is bound and rejects with the

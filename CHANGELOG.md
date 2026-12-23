@@ -27,6 +27,9 @@ All notable changes to this project are documented here. The format follows
   when the SDK reports the socket code only in `errno`.
 - **runtime** (PR pending) — `createGuardedFetch` rejects a network failure like `fetch`: a
   `TypeError('fetch failed')` with the runtime's error, and its `code`, as `cause`.
+- **runtime** (PR pending) — On Node, a request refused before routing (an encoded dot segment or a
+  backslash in the path) answers a problem `400` and logs a warning, instead of an empty, silent
+  `400`.
 - **sdk** (PR pending) — A request the guarded fetch refuses is never retried and never counts as a
   circuit-breaker failure.
 - **exceptions** (PR pending) — The log line of an error served below 500 carries its cause without
