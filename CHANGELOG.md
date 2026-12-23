@@ -56,6 +56,8 @@ All notable changes to this project are documented here. The format follows
   they quote in the log; their status is unchanged.
 - **database-plugin** (PR pending) — mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals
   answer `503` `database-pool-saturated`, and a probe that hits one no longer reports `down`.
+- **messaging-plugin** (PR pending) — On Service Bus, `subscribeBatch` waits at most 5 s for the
+  subscription's `maxDeliveryCount`, as `subscribe` does, instead of without a limit.
 - **messaging-plugin** (PR pending) — The batch consumer span carries
   `messaging.batch.message_count`, the number of messages in the batch.
 
