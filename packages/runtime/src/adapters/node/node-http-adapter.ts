@@ -291,6 +291,19 @@ const defaultNodeServeHost: NodeServeHost = {
 type ServeOptions = Omit<Parameters<NodeServeHost['serve']>[0], 'http2'>;
 
 /**
+ * Whether a request's headers announce a body: any `Transfer-Encoding`, or a
+ * `Content-Length` other than zero.
+ *
+ * @param headers - Node's lowercase-keyed request headers
+ * @returns `true` when the request carries a body
+ */
+function hasBody(headers: Readonly<Record<string, string | string[] | undefined>>): boolean {
+  if (headers['transfer-encoding'] !== undefined) return true;
+  const length = headers['content-length'];
+  return length !== undefined && String(length).trim() !== '0';
+}
+
+/**
  * Starts the HTTP/2 listener (M139b §3.4). The listener module, and with it
  * every `node:http2` builtin, is loaded only here — never by a Worker, never
  * by an application that did not ask for HTTP/2.
@@ -647,9 +660,10 @@ export class NodeHttpServerHandle {
    * web Request, map it to IRequest (threading raw), call the framework
    * handler, then check for UPGRADE_INTENT.
    *
-   * The `Host` and target must form a URL the plain HTTP path would accept,
-   * and a WebSocket upgrade must be a GET; anything else is refused with 400
-   * before the pipeline runs.
+   * The `Host` and target must form a URL the plain HTTP path would accept, a
+   * WebSocket upgrade must be a GET, and no upgrade may carry a body, which
+   * the rebuilt request would drop; anything else is refused with 400 before
+   * the pipeline runs.
    */
   async #handleUpgrade(
     incoming: NodeIncomingMessage & {
@@ -669,6 +683,12 @@ export class NodeHttpServerHandle {
     // upgrade (h2c, say) also arrives here once a router is installed, and
     // keeps its method.
     if (request.method !== 'GET' && isWebSocketUpgradeRequest(request.headers)) {
+      rejectRawUpgrade(socket, 400);
+      return;
+    }
+    // The upgrade request carries no body, so one that has a body is refused
+    // rather than handed on without it.
+    if (hasBody(incoming.headers)) {
       rejectRawUpgrade(socket, 400);
       return;
     }

@@ -11,6 +11,7 @@
 
 import { mkdir, mkdtemp, writeFile, readFile, rm, stat } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
+import { EXTERNAL_RANGES } from '../../scripts/node-dependency-ranges.ts';
 import {
   basePackageName,
   checkDecoratorSideEffects,
@@ -183,7 +184,9 @@ describe('classifyMember — the committed overrides', () => {
   });
 
   it('makes @hono/node-server a regular dependency of runtime, not a peer', () => {
-    expect(classified.dependencies.get('@hono/node-server')).toBe('^2.0.0');
+    expect(classified.dependencies.get('@hono/node-server')).toBe(
+      EXTERNAL_RANGES['@hono/node-server'],
+    );
     expect(classified.peerDependencies.has('@hono/node-server')).toBe(false);
     expect(classified.devDependencies.has('@hono/node-server')).toBe(false);
   });

@@ -392,12 +392,13 @@ function validateRequestTarget(target: string): void {
 }
 
 /**
- * Builds an upgrade request's URL from its `Host` and request-target, refusing
- * what the plain HTTP path (`@hono/node-server` 2.1.13) refuses, so the two
- * entry points agree: a `Host` whose parsed hostname is not the `Host` itself
- * (one that adds a path, query, fragment or userinfo, is empty, or does not
- * parse), a backslash or percent-encoded dot segment in the path, and an
- * origin-form target that does not start with `/`.
+ * Builds an upgrade request's URL from its `Host` and request-target with the
+ * rules of `@hono/node-server` 2.1.13's `buildUrl`, so the two entry points
+ * agree. It refuses a `Host` whose parsed hostname is not the `Host` itself
+ * (one that adds a path, query, fragment or userinfo, or does not parse), a
+ * backslash or percent-encoded dot segment in the path, and an origin-form
+ * target that does not start with `/`. An empty `Host` is refused too; the
+ * plain path reads one as the listen hostname, when the server has one.
  *
  * @param host - The `Host` value
  * @param target - The request-target

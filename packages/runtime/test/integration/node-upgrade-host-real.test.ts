@@ -131,6 +131,27 @@ describe('an upgrade to another protocol on Node', () => {
     expect(crashes).toEqual([]);
   });
 
+  const withBody: readonly { name: string; framing: string }[] = [
+    { name: 'a Content-Length', framing: 'Content-Length: 5\r\n\r\nhello' },
+    {
+      name: 'chunked framing',
+      framing: 'Transfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n',
+    },
+  ];
+  for (const { name, framing } of withBody) {
+    it(`refuses one with a body sent with ${name}, which it would drop, and keeps serving`, async () => {
+      const reply = await raw(
+        port,
+        'POST /public HTTP/1.1\r\nHost: localhost\r\nUpgrade: h2c\r\nConnection: Upgrade\r\n' +
+          framing,
+      );
+      expect(statusOf(reply)).toBe(400);
+      expect(seen).toEqual([]);
+      await stillServes();
+      expect(crashes).toEqual([]);
+    });
+  }
+
   it('refuses a method no request can carry with 400 and keeps serving', async () => {
     const reply = await raw(
       port,

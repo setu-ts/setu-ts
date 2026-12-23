@@ -24,7 +24,7 @@
     "npm:@google-cloud/pubsub@6": "6.2.0",
     "npm:@google-cloud/secret-manager@5": "5.6.0",
     "npm:@google-cloud/storage@^7.18.0": "7.22.0",
-    "npm:@hono/node-server@2": "2.1.4_hono@4.13.13",
+    "npm:@hono/node-server@^2.1.13": "2.1.13_hono@4.13.13",
     "npm:@modelcontextprotocol/client@^2.4.0": "2.4.0",
     "npm:@modelcontextprotocol/server@^2.4.0": "2.4.0",
     "npm:@node-saml/node-saml@5": "5.1.0",
@@ -1001,8 +1001,8 @@
     "@hexagon/base64@1.1.28": {
       "integrity": "sha512-lhqDEAvWixy3bZ+UOYbPwUbBkwBq5C1LAJ/xPC8Oi+lL54oyakv/npbA0aU2hgCsx/1NUd4IBvV03+aUBWxerw=="
     },
-    "@hono/node-server@2.1.4_hono@4.13.13": {
-      "integrity": "sha512-2g1qeHl4BduwDn6L8nkAvDrPUWPMlkQ//a5NhP/zIyaXKMjZNRV+cG9Csu+BiJFf6+68pqzjf4Hi5sJGKHuS1g==",
+    "@hono/node-server@2.1.13_hono@4.13.13": {
+      "integrity": "sha512-/GunSCimhJKMmv3jREzs5qk1DlWxjETtyxlqsQBSEsG7LUUeVpD2VEwrDsCqU4jdedRodnhJpOHW/64iugnQiw==",
       "dependencies": [
         "hono"
       ]
@@ -3882,7 +3882,7 @@
       "npm:@azure/cosmos@4",
       "npm:@google-cloud/bigtable@6",
       "npm:@google-cloud/pubsub@6",
-      "npm:@hono/node-server@2",
+      "npm:@hono/node-server@^2.1.13",
       "npm:@modelcontextprotocol/client@^2.4.0",
       "npm:@modelcontextprotocol/server@^2.4.0",
       "npm:@opentelemetry/api@1.10",
@@ -4197,7 +4197,7 @@
       },
       "jsr:@setu-ts/runtime@0.14.1": {
         "dependencies": [
-          "npm:@hono/node-server@2",
+          "npm:@hono/node-server@^2.1.13",
           "npm:esbuild@0.28",
           "npm:ipaddr.js@^2.5.0",
           "npm:vitest@5.0.3",
