@@ -1,9 +1,9 @@
 /**
  * The answer for a request `@hono/node-server` refuses before it builds a web
- * request: an encoded dot segment (`%2e`) or a backslash in the path, a `Host`
- * header it cannot read, an invalid absolute URL. The framework's pipeline
- * never sees such a request, and the library's own answer is an empty `400`
- * that nothing logs.
+ * request, for example an encoded dot segment (`%2e`) or a backslash in the
+ * path, or a `Host` header it cannot read. The framework's pipeline never sees
+ * such a request, and the library's own answer is an empty `400` that nothing
+ * logs.
  *
  * Internal: not exported from the package barrel.
  *
@@ -26,42 +26,59 @@ const REFUSED_HEADERS = {
 } as const;
 
 /**
- * Why the library refused. Its own refusals are fixed sentences; one it built
- * around another error (`cause`) repeats that error's message, which can quote
- * a header, so only the fixed sentences reach the log.
+ * Why the library refused. Its own refusals are fixed sentences. An unexpected
+ * failure is wrapped with the original message copied, and that text can quote
+ * a header, so it never reaches the log.
  */
 function reasonOf(error: Error): string {
-  return error.cause === undefined ? error.message : 'Invalid request';
+  const { cause } = error;
+  return cause instanceof Error && cause.message === error.message
+    ? 'Invalid request'
+    : error.message;
+}
+
+/**
+ * Builds the handler that answers and reports a refused request.
+ *
+ * @param report - Receives one record for each refused request
+ * @returns The handler
+ */
+export function createRefusalHandler(
+  report: ((record: Readonly<Record<string, unknown>>) => void) | undefined,
+): (error: Error) => Response {
+  return (error) => {
+    try {
+      report?.({
+        level: 'warn',
+        msg: 'Request refused before routing',
+        statusCode: 400,
+        reason: reasonOf(error),
+      });
+    } catch {
+      // Reporting must never change the refusal.
+    }
+    return new Response(REFUSED_BODY, { status: 400, headers: { ...REFUSED_HEADERS } });
+  };
 }
 
 /**
  * Builds the `errorHandler` for node-server's request listener.
  *
- * Installing one replaces both of the library's fallbacks, so the second is
+ * Installing one replaces both of the library's fallbacks, so the other is
  * reproduced: a fetch callback that throws or rejects is an empty `504` for a
- * `TimeoutError` and an empty `500` for anything else. The kernel answers its
- * own errors, so only a fault outside it gets there.
+ * `TimeoutError` and an empty `500` for anything else. A refusal is recognized
+ * by the library's own class, because an application error may share its name.
  *
- * @param report - Receives one record for each refused request
+ * @param refusalClass - node-server's `RequestError`
+ * @param onRefused - Answers a refused request
  * @returns The handler
  */
 export function createServeErrorHandler(
-  report: ((record: Readonly<Record<string, unknown>>) => void) | undefined,
+  refusalClass: abstract new (...args: never[]) => Error,
+  onRefused: (error: Error) => Response,
 ): (error: unknown) => Response {
   return (error) => {
-    if (error instanceof Error && error.name === 'RequestError') {
-      try {
-        report?.({
-          level: 'warn',
-          msg: 'Request refused before routing',
-          statusCode: 400,
-          reason: reasonOf(error),
-        });
-      } catch {
-        // Reporting must never change the refusal.
-      }
-      return new Response(REFUSED_BODY, { status: 400, headers: { ...REFUSED_HEADERS } });
-    }
+    if (error instanceof refusalClass) return onRefused(error);
     const timedOut =
       error instanceof Error &&
       (error.name === 'TimeoutError' || error.constructor.name === 'TimeoutError');

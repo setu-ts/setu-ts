@@ -94,14 +94,20 @@ async function start(http2: true | typeof TLS): Promise<Running> {
 function h2(
   session: ClientHttp2Session,
   headers: OutgoingHttpHeaders,
-): Promise<{ body: string; trailers: IncomingHttpHeaders | undefined }> {
+): Promise<{
+  body: string;
+  headers: IncomingHttpHeaders;
+  trailers: IncomingHttpHeaders | undefined;
+}> {
   return new Promise((resolve, reject) => {
     const stream = session.request(headers);
     let body = '';
+    let responseHeaders: IncomingHttpHeaders = {};
     let trailers: IncomingHttpHeaders | undefined;
+    stream.on('response', (received) => (responseHeaders = received));
     stream.on('data', (chunk: Uint8Array) => (body += new TextDecoder().decode(chunk)));
     stream.on('trailers', (received) => (trailers = received));
-    stream.on('end', () => resolve({ body, trailers }));
+    stream.on('end', () => resolve({ body, headers: responseHeaders, trailers }));
     stream.on('error', reject);
     stream.end();
   });
@@ -212,6 +218,19 @@ describeNode('NodeHttpAdapter http2: { key, cert } (TLS)', () => {
       expect(body).toBe(`https://localhost:${port}/e 127.0.0.1 true`);
       const streamed = await h2(session, { ':path': '/trailers' });
       expect(streamed.trailers?.['grpc-status']).toBe('0');
+    } finally {
+      session.close();
+    }
+  });
+
+  it('answers a refused path with a problem 400 over HTTP/2', async () => {
+    const { port } = await start(TLS);
+    const session = http2Connect(`https://localhost:${port}`, { ca: TLS.cert });
+    try {
+      const { headers, body } = await h2(session, { ':path': '/x/%2e%2e/e' });
+      expect(headers[':status']).toBe(400);
+      expect(headers['content-type']).toBe('application/problem+json');
+      expect(JSON.parse(body)).toMatchObject({ status: 400, title: 'Bad Request' });
     } finally {
       session.close();
     }

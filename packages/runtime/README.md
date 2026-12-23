@@ -193,7 +193,8 @@ request line, so `requestOriginOf` cannot be told a plain connection is secure.
 `error`, else `IRuntimeServices.reportError`, and a throwing logger never fails the report. The Node
 adapter calls it at most once per distinct message per handle when a server-side handshake fails —
 `ws` is missing or throws — before answering `500`; Deno, Workers and Bun ignore the option.
-Omitted, the refusal is silent as before.
+Omitted, the refusal is silent as before. It also receives `warn` records, among them one for each
+request [Node refuses before routing](#requests-node-refuses-before-routing).
 
 `adapters` and `httpAdapters` are marked `@internal` — they exist so unit tests can run without OS
 permissions or real runtime globals, not as application configuration.
@@ -363,13 +364,17 @@ package fits the plugin architecture.
 
 ## Requests Node refuses before routing
 
-On Node the server library refuses a request it cannot turn into a URL before any middleware runs:
-an encoded dot segment (`%2e`) or a backslash in the path, an unreadable `Host` header, or an
-invalid absolute URL. The answer is a fixed `400` `application/problem+json` document with
-`cache-control: no-store` and `x-content-type-options: nosniff`, and one `warn` line,
+On Node the server library refuses a request it cannot turn into a URL before any middleware runs,
+for example an encoded dot segment (`%2e`) or a backslash in the path, an unreadable `Host` header,
+or a target such as `OPTIONS *`. The answer is a fixed `400` `application/problem+json` document
+with `cache-control: no-store` and `x-content-type-options: nosniff`, and one `warn` line,
 `Request refused before routing`, gives the reason. Neither repeats anything from the request. Your
 middleware does not run for it, so the request logger, metrics, CORS and your own security headers
 do not cover it.
+
+Two cases differ. A request Node's own HTTP parser refuses, such as HTTP/1.1 without a `Host`, still
+gets Node's empty `400` with no log line. A WebSocket upgrade is not refused: its path is normalized
+and reaches your upgrade handling.
 
 ## Bind failures and client body-read failures
 

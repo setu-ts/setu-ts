@@ -882,6 +882,17 @@ The Node adapter reports
 distinct message per handle, then refuses the upgrade with the same `500` and no body as before.
 Deno, Workers and Bun ignore the option; omitted, the refusal is silent.
 
+### Requests refused before routing on Node
+
+<!-- version:history -->
+
+`NodeServeHost.serve`'s options gain an optional `refusalHandler?: (error: Error) => Response`
+(`@since 0.14.1`), on every listener. It answers a request the server refuses before `fetch`, such
+as an encoded dot segment or a backslash in the path or an unreadable `Host`. The handler the
+adapter passes answers a fixed `400` `application/problem+json` document and sends `reportError` one
+`warn` record per refused request, with no request data. An injected host that ignores it answers in
+its own way.
+
 <!-- version:history -->
 
 ### HTTP/2 (0.13.0)
@@ -895,15 +906,11 @@ each connection by its first bytes (the HTTP/2 preface goes to `node:http2`, any
 ALPN `h2` and `http/1.1`. Bun is served by the Node adapter while the option is set; Deno passes TLS
 material to `Deno.serve` and already answers h2c with `true`; Workers ignore it. An empty `key` or
 `cert` throws a `TypeError` at `RuntimePlugin()` without echoing them. `NodeServeHost.serve`'s
-options gain an optional `http2`, which an injected host may ignore, and an optional
-`errorHandler(error)`, which answers a request the server refuses before `fetch` (an encoded dot
-segment or a backslash in the path, an unreadable `Host`, an invalid absolute URL) and a `fetch`
-that throws. The default host serves the refusal as a fixed `400` `application/problem+json`
-document and reports it at `warn`; an injected host that ignores it answers in its own way. Closing
-sends `GOAWAY` to open HTTP/2 sessions. A served request's URL takes the listener's scheme (`https`
-only under TLS), not the client's `:scheme` or absolute-form target (V12-51);
-`mapWebRequestToFrameworkRequest` gains an optional fourth `transport` argument
-(`{ scheme?, responseTrailers? }`) for that and for `IRequest.responseTrailers`.
+options gain an optional `http2`, which an injected host may ignore. Closing sends `GOAWAY` to open
+HTTP/2 sessions. A served request's URL takes the listener's scheme (`https` only under TLS), not
+the client's `:scheme` or absolute-form target (V12-51); `mapWebRequestToFrameworkRequest` gains an
+optional fourth `transport` argument (`{ scheme?, responseTrailers? }`) for that and for
+`IRequest.responseTrailers`.
 
 ### Accessing Runtime Services
 

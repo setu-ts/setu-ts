@@ -39,7 +39,7 @@ import {
 import type { HttpAdapterOptions, Http2TlsOptions } from '../shared/adapter-options.ts';
 import type { PEER_ADDRESS } from './node-peer.ts';
 import { peerAddressOf } from './node-peer.ts';
-import { createServeErrorHandler } from './refused-request.ts';
+import { createRefusalHandler, createServeErrorHandler } from './refused-request.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
 import { ABNORMAL_CLOSURE } from '../shared/web-socket-transport.ts';
 import type { NodeIncomingMessage, RawUpgradeSocket, WsModuleLike } from './node-ws-upgrader.ts';
@@ -195,11 +195,13 @@ export interface NodeServeHost {
      */
     http2?: true | Http2TlsOptions;
     /**
-     * Answers a request the server refuses before calling `fetch`, such as a
-     * path with an encoded dot segment, and a `fetch` that throws. An injected
-     * host that ignores it answers with its own response.
+     * Answers and reports a request the server refuses before calling `fetch`,
+     * such as a path with an encoded dot segment. An injected host that ignores
+     * it answers with its own response.
+     *
+     * @since 0.14.1
      */
-    errorHandler?: (error: unknown) => Response;
+    refusalHandler?: (error: Error) => Response;
   }): Promise<NodeServer>;
 }
 
@@ -310,8 +312,8 @@ const defaultNodeServeHost: NodeServeHost = {
 type ServeOptions = Omit<Parameters<NodeServeHost['serve']>[0], 'http2'>;
 
 /**
- * Builds node-server's request listener with the adapter's `errorHandler`.
- * `serve()` builds one too but does not forward that option, so each server is
+ * Builds node-server's request listener with the adapter's `refusalHandler`.
+ * `serve()` builds one too but does not forward an `errorHandler`, so each server is
  * created around this listener instead.
  *
  * @param mod - The loaded `@hono/node-server`
@@ -327,7 +329,9 @@ function requestListenerFor(
     ...(options.overrideGlobalObjects === undefined
       ? {}
       : { overrideGlobalObjects: options.overrideGlobalObjects }),
-    ...(options.errorHandler === undefined ? {} : { errorHandler: options.errorHandler }),
+    ...(options.refusalHandler === undefined
+      ? {}
+      : { errorHandler: createServeErrorHandler(mod.RequestError, options.refusalHandler) }),
   });
 }
 
@@ -989,7 +993,7 @@ export class NodeHttpAdapter implements IHttpAdapter {
       port,
       ...(hostname !== undefined && { hostname }),
       ...(this.#http2 !== undefined && { http2: this.#http2 }),
-      errorHandler: createServeErrorHandler(this.#reportError),
+      refusalHandler: createRefusalHandler(this.#reportError),
     });
     this.#handle.server = server;
     // Every listener shape (HTTP/1, TLS HTTP/2 with HTTP/1 fallback, h2c) is
