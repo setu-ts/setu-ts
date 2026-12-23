@@ -129,14 +129,15 @@ fixed sentence. MySQL's wrong-type (1366), truncated-value (1292, whose quoted t
 value), wrong-value (1525, and 1411 for a function), no-partition (1526), out-of-range expression
 (1690), character-set conversion (3854) and duplicate-entry (1062) causes are rebuilt from their
 code, without mysql2's `sqlMessage` and `sql`; a duplicate entry keeps the name of the key it hit.
-Any other MySQL error keeps the driver's message. On Prisma, a `P2010` (raw statement) or `P2039`
-(model query) error, whose message embeds the driver's, is rebuilt when the driver error is one of
-these or a PostgreSQL data exception (SQLSTATE class 22). Unlike a `DatabaseUnavailableError`, a
-`DatabaseTimeoutError` does not say the operation did not happen: the timed-out statement may have
-run, so a write's outcome is unknown and a retry of a write must be idempotent. **No classified
-answer carries `Retry-After`**: the hint channel has no header, and the framework holds no honest
-horizon for a pool's saturation. A native Drizzle error thrown outside `db.transaction` still
-bypasses this classifier. Inside transaction work the database-specific rule above applies.
+Any other mysql2 error keeps the driver's message, though Drizzle's wrapper around it still loses
+its bound values. On Prisma, a `P2010` (raw statement) or `P2039` (model query) error, whose message
+embeds the driver's, is rebuilt when the driver error is one of the listed codes or a PostgreSQL
+data exception (SQLSTATE class 22). Unlike a `DatabaseUnavailableError`, a `DatabaseTimeoutError`
+does not say the operation did not happen: the timed-out statement may have run, so a write's
+outcome is unknown and a retry of a write must be idempotent. **No classified answer carries
+`Retry-After`**: the hint channel has no header, and the framework holds no honest horizon for a
+pool's saturation. A native Drizzle error thrown outside `db.transaction` still bypasses this
+classifier. Inside transaction work the database-specific rule above applies.
 
 ## What a refused query returns to the client
 
