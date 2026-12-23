@@ -25,6 +25,7 @@ import type {
 } from '@setu-ts/common';
 import {
   isPromiseLike,
+  isWebSocketUpgradeRequest,
   OptionalDependencyUnavailableError,
   serializeError,
   upgradeIntentOf,
@@ -646,9 +647,9 @@ export class NodeHttpServerHandle {
    * web Request, map it to IRequest (threading raw), call the framework
    * handler, then check for UPGRADE_INTENT.
    *
-   * An upgrade is a GET, and its `Host` and target must form a URL the plain
-   * HTTP path would accept; anything else is refused with 400 before the
-   * pipeline runs.
+   * The `Host` and target must form a URL the plain HTTP path would accept,
+   * and a WebSocket upgrade must be a GET; anything else is refused with 400
+   * before the pipeline runs.
    */
   async #handleUpgrade(
     incoming: NodeIncomingMessage & {
@@ -657,14 +658,17 @@ export class NodeHttpServerHandle {
     socket: RawUpgradeSocket,
     head: unknown,
   ): Promise<void> {
-    if ((incoming.method ?? 'GET') !== 'GET') {
-      rejectRawUpgrade(socket, 400);
-      return;
-    }
     let request: Request;
     try {
       request = createUpgradeRequest(incoming);
     } catch {
+      rejectRawUpgrade(socket, 400);
+      return;
+    }
+    // A WebSocket handshake is a GET (RFC 6455 §4.1). Another protocol's
+    // upgrade (h2c, say) also arrives here once a router is installed, and
+    // keeps its method.
+    if (request.method !== 'GET' && isWebSocketUpgradeRequest(request.headers)) {
       rejectRawUpgrade(socket, 400);
       return;
     }

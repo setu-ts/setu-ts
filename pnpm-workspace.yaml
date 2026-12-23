@@ -108,7 +108,8 @@ allowBuilds:
 # GHSA-f763-mv98-7rv9 (mysql2 <=3.24.6) on the 0.14.1 hotfix only: mysql2 is a devDependency of
 # database-plugin and telemetry-plugin, pinned by prisma, and reached by two private example apps
 # (durable-agent, semantic-search) through drizzle-orm, so no published package installs
-# it. develop raises mysql2 to ^3.25.0 instead (f1b73cf9f); the back-merge drops this entry.
+# it. develop raises mysql2 to ^3.25.0 instead (f1b73cf9f); remove this entry by hand in the
+# back-merge, which does not drop it.
 auditConfig:
   ignoreGhsas:
     - GHSA-fc5q-39xc-vjpf

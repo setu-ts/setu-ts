@@ -115,6 +115,30 @@ describe('a malformed upgrade on Node', () => {
   }
 });
 
+describe('an upgrade to another protocol on Node', () => {
+  it('keeps its method: a POST asking for h2c reaches the handler', async () => {
+    const reply = await raw(
+      port,
+      'POST /public HTTP/1.1\r\nHost: localhost\r\nUpgrade: h2c\r\nConnection: Upgrade\r\n' +
+        'Content-Length: 0\r\n\r\n',
+    );
+    expect(statusOf(reply)).toBe(200);
+    expect(seen).toEqual(['/public']);
+    expect(crashes).toEqual([]);
+  });
+
+  it('refuses a method no request can carry with 400 and keeps serving', async () => {
+    const reply = await raw(
+      port,
+      'TRACE /public HTTP/1.1\r\nHost: localhost\r\nUpgrade: h2c\r\nConnection: Upgrade\r\n\r\n',
+    );
+    expect(statusOf(reply)).toBe(400);
+    expect(seen).toEqual([]);
+    await stillServes();
+    expect(crashes).toEqual([]);
+  });
+});
+
 describe('the plain HTTP path and the upgrade path agree on Host', () => {
   const hosts: readonly { host: string; accepted: boolean }[] = [
     { host: 'localhost', accepted: true },
