@@ -370,18 +370,24 @@ const PLAIN_HOST = /^[a-z0-9._-]+(?::(?:[1-5]\d{3,4}|[6-9]\d{3}))?$/;
 const PLAIN_TARGET = /^\/[!#$&-;=?-[\]_a-z~]*$/;
 /** A `.` or `..` path segment, which `URL` would resolve. */
 const DOT_SEGMENT = /\/\.\.?(?:[/?#]|$)/;
+/** A percent-encoded `.` or `..` path segment, which `URL` would also resolve. */
+const ENCODED_DOT_SEGMENT = /\/(?:%2e(?:\.|%2e)?|\.%2e)(?=[/?#]|$)/i;
 
 /**
- * Refuses a backslash in a target's path, which `URL` would read as `/`.
+ * Refuses a target whose path `URL` would rewrite: a backslash, which it reads
+ * as `/`, or a percent-encoded dot segment, which it resolves.
  *
  * @param target - The request-target
  */
-function refuseBackslashPath(target: string): void {
-  const backslash = target.indexOf('\\');
-  if (backslash === -1) return;
+function validateRequestTarget(target: string): void {
   const query = target.indexOf('?');
-  if (query === -1 || backslash < query) {
+  const backslash = target.indexOf('\\');
+  if (backslash !== -1 && (query === -1 || backslash < query)) {
     throw new TypeError('Backslash in request path');
+  }
+  const path = query === -1 ? target : target.slice(0, query);
+  if (path.includes('%') && ENCODED_DOT_SEGMENT.test(path)) {
+    throw new TypeError('Encoded dot segment in request path');
   }
 }
 
@@ -390,8 +396,8 @@ function refuseBackslashPath(target: string): void {
  * what the plain HTTP path (`@hono/node-server` 2.1.13) refuses, so the two
  * entry points agree: a `Host` whose parsed hostname is not the `Host` itself
  * (one that adds a path, query, fragment or userinfo, is empty, or does not
- * parse), a backslash in the path, and an origin-form target that does not
- * start with `/`.
+ * parse), a backslash or percent-encoded dot segment in the path, and an
+ * origin-form target that does not start with `/`.
  *
  * @param host - The `Host` value
  * @param target - The request-target
@@ -400,12 +406,12 @@ function refuseBackslashPath(target: string): void {
  */
 function upgradeUrl(host: string, target: string): string {
   if (target[0] !== '/' && (target.startsWith('http://') || target.startsWith('https://'))) {
-    refuseBackslashPath(target);
+    validateRequestTarget(target);
     return new URL(target).href;
   }
   const url = `http://${host}${target}`;
   if (!PLAIN_HOST.test(host)) {
-    refuseBackslashPath(target);
+    validateRequestTarget(target);
     const parsed = new URL(url);
     const bare = (host.includes(':') ? host.replace(/:\d+$/, '') : host).toLowerCase();
     if (parsed.hostname !== bare) {
@@ -416,7 +422,7 @@ function upgradeUrl(host: string, target: string): string {
   if (target.length === 0) return `${url}/`;
   if (target[0] !== '/') throw new TypeError('Invalid URL');
   if (!PLAIN_TARGET.test(target) || DOT_SEGMENT.test(target)) {
-    refuseBackslashPath(target);
+    validateRequestTarget(target);
     return new URL(url).href;
   }
   return url;

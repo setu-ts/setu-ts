@@ -17865,22 +17865,22 @@ WebSocket upgrade support (Milestone 46) — shared primitives:
 
 Per-runtime upgrade seams:
 
-| Export                                 | Kind     | Purpose                                                                                                                               |
-| -------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `bindDenoSocketToSink`                 | function | Binds a `Deno.upgradeWebSocket` socket's `on*` handlers to a `WebSocketEventSink`                                                     |
-| `createBunWebSocketHandlers`           | function | Builds the serve-time handler object for `Bun.serve`'s `websocket` option                                                             |
-| `bindCloudflareSocketToSink`           | function | Accepts a Workers `WebSocketPair` server half and binds it to a sink                                                                  |
-| `createDefaultCloudflareWebSocketHost` | function | Builds the Workers host from the real `WebSocketPair` global                                                                          |
-| `buildUpgradeResponseInit`             | function | Builds the Workers 101 `ResponseInit` carrying the client socket                                                                      |
-| `NodeUpgradeCoordinator`               | class    | Owns the `ws` server for one Node adapter and performs the raw handshake                                                              |
-| `adaptWsModule`                        | function | Narrows an imported `ws` module to `WsModuleLike`                                                                                     |
-| `loadWsModule`                         | function | Lazily imports `ws`; throws with the install command if absent                                                                        |
-| `bindWsSocketToSink`                   | function | Binds a `ws` socket's events to a `WebSocketEventSink`                                                                                |
-| `createWsTransport`                    | function | Wraps a `ws` socket as an `IWebSocketTransport`                                                                                       |
-| `toWsReadyState`                       | function | Maps a `ws` numeric ready state to `WebSocketReadyState`                                                                              |
-| `createUpgradeRequest`                 | function | Rebuilds a web `Request` from Node's `upgrade` event arguments; throws `TypeError` for a `Host` or target the plain HTTP path refuses |
-| `asUpgradeEmitter`                     | function | Probes a Node server handle for the raw `upgrade` event                                                                               |
-| `rejectRawUpgrade`                     | function | Writes an HTTP status line (reason phrase from a status table, empty when unknown) to a raw socket and destroys it                    |
+| Export                                 | Kind     | Purpose                                                                                                                                                                  |
+| -------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bindDenoSocketToSink`                 | function | Binds a `Deno.upgradeWebSocket` socket's `on*` handlers to a `WebSocketEventSink`                                                                                        |
+| `createBunWebSocketHandlers`           | function | Builds the serve-time handler object for `Bun.serve`'s `websocket` option                                                                                                |
+| `bindCloudflareSocketToSink`           | function | Accepts a Workers `WebSocketPair` server half and binds it to a sink                                                                                                     |
+| `createDefaultCloudflareWebSocketHost` | function | Builds the Workers host from the real `WebSocketPair` global                                                                                                             |
+| `buildUpgradeResponseInit`             | function | Builds the Workers 101 `ResponseInit` carrying the client socket                                                                                                         |
+| `NodeUpgradeCoordinator`               | class    | Owns the `ws` server for one Node adapter and performs the raw handshake                                                                                                 |
+| `adaptWsModule`                        | function | Narrows an imported `ws` module to `WsModuleLike`                                                                                                                        |
+| `loadWsModule`                         | function | Lazily imports `ws`; throws with the install command if absent                                                                                                           |
+| `bindWsSocketToSink`                   | function | Binds a `ws` socket's events to a `WebSocketEventSink`                                                                                                                   |
+| `createWsTransport`                    | function | Wraps a `ws` socket as an `IWebSocketTransport`                                                                                                                          |
+| `toWsReadyState`                       | function | Maps a `ws` numeric ready state to `WebSocketReadyState`                                                                                                                 |
+| `createUpgradeRequest`                 | function | Rebuilds a web `Request` from Node's `upgrade` event arguments; throws `TypeError` for a `Host`, target or method that cannot form a request the plain HTTP path accepts |
+| `asUpgradeEmitter`                     | function | Probes a Node server handle for the raw `upgrade` event                                                                                                                  |
+| `rejectRawUpgrade`                     | function | Writes an HTTP status line (reason phrase from a status table, empty when unknown) to a raw socket and destroys it                                                       |
 
 ### Types
 

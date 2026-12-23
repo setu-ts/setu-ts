@@ -14,9 +14,9 @@ All notable changes to this project are documented here. The format follows
 
 - **database-plugin** — The README no longer quotes an SQL injection string, which made the
   registry's firewall refuse the package's publish request.
-- **runtime** — On Node, a WebSocket upgrade whose `Host` or path the plain HTTP path refuses, or
-  that is not a GET, is refused with 400. Before, some of these ended the process and others reached
-  a different path.
+- **runtime** — On Node, a WebSocket upgrade whose `Host` or path the plain HTTP path refuses, whose
+  `Host` is empty, or that is not a GET, is refused with 400. Before, some of these ended the
+  process and others reached a different path.
 - **runtime** — `@hono/node-server` is required at 2.1.13 or later, whose `Host` check no longer
   lets a `Host` change the request path.
 

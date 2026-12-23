@@ -198,6 +198,29 @@ describe('the plain HTTP path and the upgrade path agree on Host', () => {
   });
 });
 
+describe('the plain HTTP path and the upgrade path agree on the target', () => {
+  const targets: readonly { target: string; path: string | null }[] = [
+    { target: '/public/../x', path: '/x' },
+    { target: '/public?a\\b', path: '/public' },
+    { target: '/public/%2e%2e/admin', path: null },
+    { target: '/public/.%2e/admin', path: null },
+    { target: '/public/%2E/admin', path: null },
+    { target: 'http://localhost/public/%2e%2e/admin', path: null },
+    { target: '/a\\b', path: null },
+  ];
+
+  for (const { target, path } of targets) {
+    it(`${path === null ? 'refuses' : 'accepts'} ${JSON.stringify(target)} on both`, async () => {
+      const viaPlain = await raw(port, plain('localhost', target));
+      const viaUpgrade = await raw(port, upgrade('localhost', target));
+      expect(statusOf(viaPlain)).toBe(path === null ? 400 : 200);
+      expect(statusOf(viaUpgrade)).toBe(path === null ? 400 : 200);
+      expect(seen).toEqual(path === null ? [] : [path, path]);
+      expect(crashes).toEqual([]);
+    });
+  }
+});
+
 describe('the URL the pipeline sees for an upgrade', () => {
   const withOrigin = (target: string): string =>
     `GET ${target} HTTP/1.1\r\nHost: victim\r\nOrigin: http://other\r\n` +

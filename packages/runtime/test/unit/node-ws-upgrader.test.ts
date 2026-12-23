@@ -156,6 +156,8 @@ describe('createUpgradeRequest', () => {
       ['h', '/a/../ws', 'http://h/ws'],
       ['h', '/a b', 'http://h/a%20b'],
       ['h', '/ws?a\\b', 'http://h/ws?a\\b'],
+      ['h', '/ws?x=%2e%2e', 'http://h/ws?x=%2e%2e'],
+      ['h', '/a%2eb', 'http://h/a%2eb'],
       ['H:80', '/ws', 'http://h/ws'],
       ['[::1]:8080', '/ws', 'http://[::1]:8080/ws'],
       ['ignored', 'http://other:81/ws', 'http://other:81/ws'],
@@ -179,6 +181,10 @@ describe('createUpgradeRequest', () => {
       ['h', '/a\\b'],
       ['H', '/a\\b'],
       ['h', 'http://other/a\\b'],
+      ['h', '/a/%2e%2e/b'],
+      ['h', '/a/.%2E/b'],
+      ['H', '/a/%2e/b'],
+      ['h', 'http://other/a/%2e%2e/b'],
     ];
     for (const [host, target] of refused) {
       expect(() => urlOf(host, target), `${host} ${target}`).toThrow(TypeError);
