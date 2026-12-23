@@ -114,6 +114,30 @@ describe('moduleExports', () => {
     expect(exports.reExports).toEqual([]);
   });
 
+  it('collects a namespace that emits a value and an exported import alias', async () => {
+    const program = await programOf(
+      'export namespace Runtime { export const x = 1; }\n' +
+        'export namespace Dotted.Inner { export function f() {} }\n' +
+        'export namespace Plain { const hidden = 1; }\n' +
+        'export namespace Nested { export namespace Inner { export const y = 1; } }\n' +
+        'export namespace TypesOnly { export interface I {} export type T = I; }\n' +
+        'export namespace TypeExports { interface Shape {} export type { Shape }; }\n' +
+        'export namespace AmbientInside { export declare const z: number; }\n' +
+        'export namespace EmptyNested { export namespace Inner { interface J {} } }\n' +
+        'export declare namespace Ambient { const w: number; }\n' +
+        'export namespace Empty {}\n' +
+        'export import Alias = Runtime.x;\n' +
+        'import Local = Runtime.x;\n',
+    );
+    expect([...moduleExports(program).declared].sort()).toEqual([
+      'Alias',
+      'Dotted',
+      'Nested',
+      'Plain',
+      'Runtime',
+    ]);
+  });
+
   it('collects a default export of a local value', async () => {
     const program = await programOf('const localDefault = 1;\nexport default localDefault;\n');
     const exports = moduleExports(program);

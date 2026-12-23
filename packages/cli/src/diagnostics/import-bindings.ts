@@ -89,6 +89,34 @@ function collectPatternNames(value: unknown, names: Set<string>): void {
   if (value.type === 'RestElement') collectPatternNames(value.argument, names);
 }
 
+const TYPE_ONLY_DECLARATIONS = new Set(['TSInterfaceDeclaration', 'TSTypeAliasDeclaration']);
+
+/**
+ * Whether a TypeScript namespace emits a runtime object: it is not `declare`
+ * and holds at least one statement other than a type, an ambient declaration
+ * or a namespace that emits nothing.
+ *
+ * @param declaration - The `TSModuleDeclaration` node
+ * @returns True when the namespace exists at run time
+ */
+function namespaceInstantiated(declaration: AstNode): boolean {
+  if (declaration.declare === true) return false;
+  const body = declaration.body;
+  if (!isNode(body)) return false;
+  if (body.type === 'TSModuleDeclaration') return namespaceInstantiated(body);
+  return nodeList(body.body).some((statement) => {
+    if (statement.type === 'ExportNamedDeclaration' && statement.exportKind === 'type')
+      return false;
+    const inner =
+      statement.type === 'ExportNamedDeclaration' && isNode(statement.declaration)
+        ? statement.declaration
+        : statement;
+    if (TYPE_ONLY_DECLARATIONS.has(inner.type) || inner.declare === true) return false;
+    if (inner.type === 'TSModuleDeclaration') return namespaceInstantiated(inner);
+    return true;
+  });
+}
+
 /**
  * Collects the value export names a declaration statement declares.
  *
@@ -107,6 +135,11 @@ function collectDeclarationNames(declaration: AstNode, declared: Set<string>): v
     declaration.type === 'ClassDeclaration' ||
     declaration.type === 'TSEnumDeclaration'
   ) {
+    const name = identifierName(declaration.id);
+    if (name !== undefined) declared.add(name);
+    return;
+  }
+  if (declaration.type === 'TSModuleDeclaration' && namespaceInstantiated(declaration)) {
     const name = identifierName(declaration.id);
     if (name !== undefined) declared.add(name);
   }
@@ -226,6 +259,15 @@ export function moduleExports(program: AstNode): ModuleExports {
         }
       }
       if (isNode(statement.declaration)) collectDeclarationNames(statement.declaration, declared);
+      continue;
+    }
+    if (
+      statement.type === 'TSImportEqualsDeclaration' &&
+      statement.isExport === true &&
+      statement.importKind !== 'type'
+    ) {
+      const name = identifierName(statement.id);
+      if (name !== undefined) declared.add(name);
       continue;
     }
     if (statement.type === 'ExportAllDeclaration') {

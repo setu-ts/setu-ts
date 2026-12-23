@@ -79,6 +79,21 @@ describe('importOrigins', () => {
     expect(origins).toEqual(new Map([['src/lib.ts', origin(['X'])]]));
   });
 
+  it.each([
+    ['an emitting namespace', 'export namespace X { export const plugin = 1; }\n'],
+    ['an exported import alias', "import * as M from './m.ts';\nexport import X = M.X;\n"],
+  ])('never follows export star hidden by %s', async (_label, own) => {
+    const origins = await originsFor(
+      {
+        'src/lib.ts': `${own}export * from './hidden.ts';\n`,
+        'src/hidden.ts': 'export const X = 2;\n',
+        'src/m.ts': 'export const X = 3;\n',
+      },
+      "import { X } from './src/lib.ts';\nX.plugin;\n",
+    );
+    expect(origins.has('src/hidden.ts')).toBe(false);
+  });
+
   it('never follows export star for a default import', async () => {
     const origins = await originsFor(
       {

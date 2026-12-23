@@ -198,6 +198,8 @@ async function follow(
   state.visits++;
   const exports = await readModule(state, file);
   if (exports === undefined) return;
+  // A module's own export of the name hides every star re-export of it.
+  const starHidden = name === 'default' || (name !== undefined && providesName(exports, name));
   for (const reExport of exports.reExports) {
     if (state.visits >= MAX_IMPORT_VISITS) return;
     if (name === undefined) {
@@ -208,8 +210,7 @@ async function follow(
       continue;
     }
     if (reExport.exported === undefined) {
-      // A module's own export of the name hides every star re-export of it.
-      if (name === 'default' || providesName(exports, name)) continue;
+      if (starHidden) continue;
       const target = await resolveModuleFile(state, file, reExport.specifier);
       if (target === undefined) continue;
       const targetExports = await readModule(state, target);
