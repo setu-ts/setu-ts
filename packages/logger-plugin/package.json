@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/logger-plugin",
-  "version": "0.14.0",
+  "version": "0.14.1",
   "description": "Structured logging over console, pino, or noop, with request/response middleware",
   "repository": {
     "type": "git",

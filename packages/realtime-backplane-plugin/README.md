@@ -66,6 +66,8 @@ errors, oldest first. Delivery continues to other subscribers when a handler thr
 RealtimeBackplanePlugin({ transport: 'messaging' });
 ```
 
+<!-- version:history -->
+
 Publishes over whatever broker is registered under `CAPABILITIES.MESSAGING`. Every replica must
 receive every frame, so since 0.14.0 the transport subscribes with `fanOut: true` and checks that
 the broker answered with a fan-out subscription: in-memory, Redis Streams, RabbitMQ, NATS, Kafka,
@@ -234,6 +236,8 @@ On `'redis'`, a frame published while a connection is down is lost:
   paused server). A caller that retries a rejected publish may therefore deliver that frame twice;
   consumers that cannot tolerate a duplicate need their own de-duplication. A publish refused while
   the connection is down was never written.
+
+<!-- version:history -->
 
 Frames are never persisted or replayed. `commandTimeoutMs` is the only ioredis setting reachable
 through this plugin's options. It sets per-command timeouts on the lazy path and, since 0.14.0,

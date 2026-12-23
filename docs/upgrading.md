@@ -10,6 +10,8 @@ is the union of every section between the version you are on and the one you are
 `## Unreleased` holds entries written as their milestone landed, which is where the knowledge is;
 cutting a release renames that heading to the version and is a rename, not a recall.
 
+<!-- version:history -->
+
 ## 0.14.0
 
 ### Use a non-blank `@Subscribe` topic
@@ -2208,6 +2210,8 @@ const app = await boot().catch((error: unknown) => {
 });
 ```
 
+<!-- version:history -->
+
 `describeError` comes from `@setu-ts/common`. The `StartCancelledError` branch a project created now
 also carries is its own 0.14.0 step,
 [`start()` rejects with `StartCancelledError`](#start-rejects-with-startcancellederror).
@@ -2762,7 +2766,7 @@ A Workers project with a build keeps its build first. In a Deno project, add a `
 ```json
 {
   "tasks": {
-    "check": "deno check main.ts setu.config.ts && deno run -A npm:@setu-ts/cli@^0.14.0 check"
+    "check": "deno check main.ts setu.config.ts && deno run -A npm:@setu-ts/cli@^0.14.1 check"
   }
 }
 ```

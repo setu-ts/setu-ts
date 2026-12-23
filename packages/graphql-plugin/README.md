@@ -265,6 +265,8 @@ at least 1: any other value of either is refused when the plugin registers.
 
 ## Security
 
+<!-- version:history -->
+
 - Query depth limiting is enabled by default (max 10 levels). **`maxDepth` bounds NESTING only** — a
   document can be two levels deep and still ask for a hundred thousand fields, because every alias
   is a separate field. `maxNodes` bounds that dimension by counting the fields a document resolves;

@@ -265,6 +265,8 @@ no admin call — an `instance.getTables()` probe is a table-ADMIN call a data-p
 commonly cannot make, so probing would refuse a working configuration. Configuration mistakes are
 caught at construction instead, by name.
 
+<!-- version:history -->
+
 **The emulator's first call does not wait on a credentials lookup (since 0.14.0).** Without a
 universe domain the SDK looks one up from Google credentials on its first call, which on a host
 outside Google Cloud cost about 3 s. Against an emulator — `BIGTABLE_EMULATOR_HOST` set, or an
@@ -274,6 +276,8 @@ endpoint with no `sslCreds` in `clientOptions` — the lazy arm passes
 plugin reads both environment variables through the runtime; an adapter built directly, outside the
 plugin, decides from its options alone. `connect()` sends no request: a store that is down at boot
 is reported by `/ready`, not by a failed start.
+
+<!-- version:history -->
 
 **Client-side metrics are off on an emulator (since 0.14.0).** `@google-cloud/bigtable` 6 exports
 client-side metrics unless `metricsEnabled: false`, and its exporter needs Google credentials: on a
@@ -344,6 +348,8 @@ than chained directly, because a bare chain STRIPS every non-matching cell, so t
 back carrying only the cell that matched. An ordered comparison on a key field is **not** pushed
 down either: the composed key is a string, so a numeric key field does not sort numerically inside
 it — zero-pad a numeric key field if you need its lexicographic order to match.
+
+<!-- version:history -->
 
 **Every read asks for the latest cell only (since 0.14.0).** An update writes a new cell version,
 and a read without a cell limit returns every stored version, so a row's read cost grew with its

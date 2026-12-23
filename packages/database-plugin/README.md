@@ -378,6 +378,8 @@ outside `LIMIT`. The adapter detects MySQL from the instance's class name; pass 
 cannot name it, or a `contains` keeps the backslash form and an `offset` with no `limit` sends
 invalid MySQL.
 
+<!-- version:history -->
+
 **`NO_BACKSLASH_ESCAPES` is refused on mysql2.** Drizzle on mysql2 does not support it for bound
 values: mysql2 writes each bound string into the query text, escaping `'` as `\'`, and under that
 mode the quote ends the literal, so a value that contains a quote can change the statement. Since

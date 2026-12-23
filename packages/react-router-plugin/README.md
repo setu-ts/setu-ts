@@ -216,6 +216,8 @@ export const frontend = ReactRouterPlugin({
 });
 ```
 
+<!-- version:history -->
+
 - **Matched by React Router's own rules.** The plugin matches each request with the `matchRoutes` of
   the `react-router` module that serves it, after the same `.data` normalization, so a policy
   applies to the document request (`/login`), the single-fetch request (`/login.data`, `/_.data`)
@@ -318,6 +320,8 @@ Writing the `.br`/`.gz` files is the build's job; a Vite compression plugin or a
 Reads use **symlink-safe containment** via the optional `IFileSystem.realPath`, for the file and for
 a negotiated sidecar alike. Where a runtime does not implement `realPath`, containment degrades to
 lexical `..` checking.
+
+<!-- version:history -->
 
 **Conditional requests (0.14.0).** Hashed assets and public files are served through
 `sendStaticFile`: the file is stat'ed once, after containment. With an `mtime`, the response carries
