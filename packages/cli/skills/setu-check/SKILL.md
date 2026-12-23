@@ -114,10 +114,10 @@ on purpose.
 What `setu check` saw:
 `Skipped <path>: <symbol> is already registered by hand in <wiredIn>, so listing it in the generated barrel would register it twice.`
 with `Remove the manual registration to let the barrel own it, or leave it as it is.` under it. The
-config, or the wiring file the finding names, mentions the symbol or uses a value it imports from
-the artifact's file under one of the artifact's own names, so the scan skips the artifact instead of
-letting both paths register it. When only the module rule below matched, `<symbol>` is the
-artifact's first registered symbol, which the config may never spell.
+config, or the wiring file the finding names, mentions the symbol or uses a value import that the
+module rule below matches, so the scan skips the artifact instead of letting both paths register it.
+When only the module rule below matched, `<symbol>` is the artifact's first registered symbol, which
+the config may never spell.
 
 A name in a comment is not a registration: comment out a registration and the barrel lists the
 artifact again. The rule excludes only mentions that never run: comments, static import
@@ -129,7 +129,8 @@ through `Object.keys` can select the artifact from any object that holds it
 (`registry['AuditPlugin']`). An identifier written with a unicode escape, or a string or template
 text written with any escape, counts by its decoded value. A name the config computes at run time
 (`p['Audit' + 'Plugin']`) is not seen by the name rule; the module rule below still counts it when
-`p` is imported from the artifact's file. Rename a string or a key that only mentions the artifact.
+`p` is a namespace import of the artifact's file, or of a module that re-exports it. Rename a string
+or a key that only mentions the artifact.
 
 The module rule counts a value binding that reaches the artifact's own file as one of the artifact's
 registered symbols (the names the barrel imports), as its default export, or as a namespace, under
@@ -146,9 +147,10 @@ the helper by name instead.
 Only relative specifiers are followed, at most 8 re-export levels, 32 files, 4 MiB of source and 256
 steps per scan. A bare or aliased specifier, a link outside the project, a file the check cannot
 read, a re-export written as an assignment (`export const Y = AuditPlugin`), or a chain past those
-limits adds nothing, and only the name rule applies: register such an artifact under its name, or
-keep it out of the scanned folder. A config that loads a module with `import()` is matched as text
-with its comments blanked, and there any static value import of the artifact's names counts. A
+limits adds nothing (each direct import of the config is still checked), and only the name rule
+applies: register such an artifact under its name, or keep it out of the scanned folder. A config
+that loads a module with `import()` is matched as text with its comments blanked, and there a static
+value import of the artifact's names, its default export or a namespace counts, used or not. A
 config the parser cannot read is matched as raw text by the name rule alone.
 
 When the file is a middleware under `src/middleware/` used per route or per page (`pagePolicies`),

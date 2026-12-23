@@ -161,6 +161,21 @@ async function readModule(state: FollowState, file: string): Promise<ModuleExpor
 }
 
 /**
+ * Whether a module exports a name itself: by declaring it or by a named
+ * re-export under that name. A star re-export alone does not count here; the
+ * chain is followed for it instead.
+ *
+ * @param exports - The module's exports
+ * @param name - The exported name
+ * @returns True when the module names the export
+ */
+function providesName(exports: ModuleExports, name: string): boolean {
+  return (
+    exports.declared.has(name) || exports.reExports.some((reExport) => reExport.exported === name)
+  );
+}
+
+/**
  * Follows one re-export chain from a file under one imported name.
  *
  * @param state - The follow pass state
@@ -197,7 +212,7 @@ async function follow(
       const target = await resolveModuleFile(state, file, reExport.specifier);
       if (target === undefined) continue;
       const targetExports = await readModule(state, target);
-      if (targetExports !== undefined && targetExports.declared.has(name))
+      if (targetExports !== undefined && providesName(targetExports, name))
         recordOrigin(state, target, name);
       await follow(state, target, name, depth + 1);
       continue;
@@ -251,7 +266,6 @@ export async function importOrigins(
     visits: 0,
   };
   for (const binding of valueImports(parsed.program)) {
-    if (state.visits >= MAX_IMPORT_VISITS) break;
     if (!nameUsed(facts, binding.local)) continue;
     const target = await resolveModuleFile(state, '', binding.specifier);
     if (target === undefined) continue;

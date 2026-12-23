@@ -91,6 +91,7 @@ describe('importOrigins', () => {
     expect(origins).toEqual(
       new Map([
         ['src/all.ts', origin(['X'])],
+        ['src/mid.ts', origin(['X'])],
         ['src/deep.ts', origin(['X'])],
       ]),
     );

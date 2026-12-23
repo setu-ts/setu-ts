@@ -310,6 +310,36 @@ const ROWS: readonly ModuleRuleRow[] = [
     config: `import * as p from '${ARTIFACT_SPEC}';\nuse(p.${DEFAULTS});\n`,
     registered: true,
   },
+  {
+    name: 'M39 — direct default import after a barrel that uses up the visit cap',
+    files: {
+      'src/lib/all.ts': Array.from(
+        { length: 300 },
+        (_, index) => `export { X${index} } from './leaf.ts';\n`,
+      ).join(''),
+      'src/lib/leaf.ts': Array.from(
+        { length: 300 },
+        (_, index) => `export const X${index} = ${index};\n`,
+      ).join(''),
+    },
+    config:
+      "import * as all from './src/lib/all.ts';\n" +
+      `import Check from '${ARTIFACT_SPEC}';\n` +
+      'use(Object.values(all));\n' +
+      'app.register(Check());\n',
+    registered: true,
+  },
+  {
+    name: 'M40 — star re-export into an artifact that re-exports its own symbol',
+    files: {
+      [ARTIFACT_PATH]: `export { ${S} } from '../impl/check.ts';\nexport const ${DEFAULTS} = {};\n`,
+      'src/impl/check.ts': `export function ${S}() { return {}; }\n`,
+      'src/lib/all.ts': "export * from '../plugins/serializable-check.plugin.ts';\n",
+      'src/lib/top.ts': `export { ${S} as Check } from './all.ts';\n`,
+    },
+    config: "import { Check as C } from './src/lib/top.ts';\napp.register(C());\n",
+    registered: true,
+  },
 ];
 
 function seedFor(files: Readonly<Record<string, string>>, config: string) {
