@@ -1,7 +1,7 @@
 # @setu-ts/logger-plugin — structured and request logging
 
-**Add it:** `setu add logger` adds the dependency; register `LoggerPlugin()` in `setu.config.ts`
-(the REST scaffold already does). It provides `CAPABILITIES.LOGGER` (`ILogger`) and requires
+**Add it:** `setu add logger` adds the dependency and registers `LoggerPlugin()` in `setu.config.ts`
+(a starter already registers it). It provides `CAPABILITIES.LOGGER` (`ILogger`) and requires
 runtime.
 
 ## Log a request with structured fields

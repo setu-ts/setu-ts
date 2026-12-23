@@ -14,7 +14,8 @@ export function issueDemoToken(
 
 // Explicit credential output for the operator; never put it in application logs.
 if (import.meta.main) {
-  const app = createApp();
+  // Below-error logging is off so stdout carries the token alone.
+  const app = createApp(undefined, undefined, 'error');
   await app.start();
   try {
     process.stdout.write(

@@ -2750,14 +2750,15 @@ updated row. `deleteVersioned(repo, id, expectedVersion, options?)` deletes unde
 precondition. On a miss the record is read once: absent → `EntityNotFoundError` (`404 Not Found`,
 detail "The record does not exist."), present → `VersionConflictError` (`409 Conflict`, detail "The
 record was changed after it was read. Reload it and try again."). A delete racing between the write
-and that read is reported as not found; inside a MySQL `repeatable-read` transaction that has
-already read, it is reported as a version conflict (`409`), because the read sees the transaction's
-snapshot. Both refuse before any I/O with `UnsupportedQueryFeatureError('write-precondition')`
-(`400`) for an expected version that is not a non-negative safe integer or a `data` that sets the
-version field (an empty `field` option is a configuration fault: a `TypeError`, served as a masked
-`500`), and with `'conditional-write'` (`501`) when the repository has no conditional member — which
-is also what a buffered transaction source answers (memory overlay and D1; Drizzle, Prisma, MongoDB,
-DynamoDB, Cosmos and Bigtable transactions apply it).
+and that read is reported as not found; inside a transaction whose snapshot predates the delete
+(`repeatable-read` or `serializable` on PostgreSQL, `repeatable-read` on MySQL), it is reported as a
+version conflict (`409`), because the read still sees the record. Both refuse before any I/O with
+`UnsupportedQueryFeatureError('write-precondition')` (`400`) for an expected version that is not a
+non-negative safe integer or a `data` that sets the version field (an empty `field` option is a
+configuration fault: a `TypeError`, served as a masked `500`), and with `'conditional-write'`
+(`501`) when the repository has no conditional member — which is also what a buffered transaction
+source answers (memory overlay and D1; Drizzle, Prisma, MongoDB, DynamoDB, Cosmos and Bigtable
+transactions apply it).
 
 | Symbol                                                                                                                                                             | Shape                                                                                                                                                                                                              |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -13233,14 +13234,14 @@ nullable primitive stays inline. Regenerating a document/client may rename compo
 `setu client --check` output before replacing generated code.
 
 **Single-use and primitive anonymous definitions inline (0.14.0).** An anonymous definition
-referenced exactly once among the reachable references — or one whose content is a primitive or a
-nullable primitive, whatever its count — is inlined: the `$ref` node is replaced with the
-definition, with any sibling keys already on the ref node (a `description`) kept and winning. Every
-other anonymous definition (an object or array referenced twice or more, or a recursive one) stays
-and is hoisted as before; named definitions (`.meta({ id })`, registry ids) stay components.
-Documents therefore lose components named `<Root><Property>` that were single-use, and their content
-moves inline: a generated client that imported such a type name loses it, and the way out is
-`.meta({ id })` on that child.
+referenced exactly once among the reachable references — or one whose content is a primitive, a
+nullable primitive or an enum, whatever its count (a reused `formFile()` schema keeps one component)
+— is inlined: the `$ref` node is replaced with the definition, with any sibling keys already on the
+ref node (a `description`) kept and winning. Every other anonymous definition (an object or array
+referenced twice or more, or a recursive one) stays and is hoisted as before; named definitions
+(`.meta({ id })`, registry ids) stay components. Documents therefore lose components named
+`<Root><Property>` that were single-use, and their content moves inline: a generated client that
+imported such a type name loses it, and the way out is `.meta({ id })` on that child.
 
 `SchemaNodeHook` receives `(schema, path?)`, where path is a readonly JSON Schema position array,
 empty for the conversion root. The optional transformer definition-claim callback receives
@@ -18252,7 +18253,8 @@ Contract notes:
   checked, and errors identify the declaring class. `@Cacheable` refuses resolved types admitting
   `undefined` at compile time. A `null` result is a miss and re-runs the method. The `key` of
   `@Cacheable` and `@CacheEvict` must declare every decorated-method parameter in order, used or
-  not; omitting one fails to compile with TS1241, whose message does not mention `key`.
+  not; omitting a required one fails to compile with TS1241, whose message does not mention `key`,
+  while omitting an optional, defaulted or rest one compiles and leaves it out of the key.
 - **Modules are activation groups, not DI boundaries**: `DecoratorPlugin({ modules })` flattens
   `imports` depth-first, registers imported providers before the importing module's controllers, and
   deduplicates classes by identity. A class passed as a module without `@Module` metadata logs a

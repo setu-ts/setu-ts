@@ -687,9 +687,11 @@ include every identity the result depends on, and a per-caller check belongs bef
 or in a route guard, never inside the cached method.
 
 **Caching `key` parameters.** The `key` of `@Cacheable` and `@CacheEvict` must declare exactly the
-decorated method's parameters, in order, including ones it does not use. Leaving one out fails to
-compile with TS1241 (`Unable to resolve signature of method decorator…`), whose message does not
-mention `key`. Declare the unused parameter too — an underscore prefix marks it intentional:
+decorated method's parameters, in order, including ones it does not use. Leaving out a required
+parameter fails to compile with TS1241 (`Unable to resolve signature of method decorator…`), whose
+message does not mention `key`. Leaving out an optional, defaulted or rest parameter compiles, and
+calls that differ only in it then share one cache entry. Declare the unused parameter too — an
+underscore prefix marks it intentional:
 
 ```typescript
 import { CAPABILITIES } from '@setu-ts/common';

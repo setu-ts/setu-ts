@@ -134,7 +134,8 @@ const READMES: Readonly<Record<string, number>> = {
   // +1 for the @UseIngressBehaviors behaviour-factory (idempotentIngress) example.
   // +2 for the @UseMiddleware band/position example and the capability-token
   // middleware example.
-  'packages/decorator-plugin/README.md': 17,
+  // +1 for the caching `key` parameters example.
+  'packages/decorator-plugin/README.md': 18,
   // M92: the new package's README is born gated — usage, functional renderView,
   // the @Render decorator and the raw() opt-out.
   'packages/view-plugin/README.md': 6,

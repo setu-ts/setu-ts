@@ -56,7 +56,9 @@ export interface CacheableOptions<A extends unknown[]> {
    * Builds the cache key from the method's arguments. Required, and never
    * derived: declare the parameters to mirror the decorated method's — the
    * replacement passes the method's arguments in order — so two calls that
-   * must not share a value cannot collide silently. An empty string or a
+   * must not share a value cannot collide silently. The compiler refuses a
+   * missing required parameter, but not a missing optional, defaulted or rest
+   * one. An empty string or a
    * non-string result throws `TypeError` (as a rejection) before the method
    * runs.
    */
@@ -86,8 +88,9 @@ export interface CacheableOptions<A extends unknown[]> {
 export interface CacheEvictByKeyOptions<A extends unknown[]> {
   /**
    * Builds the key to delete from the method's arguments, the same way
-   * {@linkcode CacheableOptions.key} does. Every parameter of the decorated
-   * method must be declared, in order, used or not.
+   * {@linkcode CacheableOptions.key} does. Declare every parameter of the
+   * decorated method, in order, used or not: the compiler refuses a missing
+   * required parameter, but not a missing optional, defaulted or rest one.
    */
   readonly key: (...args: A) => string;
   /** Never set on this arm: a declaration names `key` or `allEntries`, not both. */

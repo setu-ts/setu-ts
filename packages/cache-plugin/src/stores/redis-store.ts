@@ -44,7 +44,7 @@ async function loadIoredis(): Promise<typeof import('ioredis').Redis> {
  * Default bound on one Redis command, in milliseconds.
  *
  * When Redis stops, the first requests fail within the ~10 s
- * `maxRetriesPerRequest` budget, but later requests each wait the full command
+ * `maxRetriesPerRequest` budget, but later requests wait up to the command
  * timeout (15 s by default) until Redis is back. Set `commandTimeoutMs` lower
  * (for example 1000) to fail faster.
  */

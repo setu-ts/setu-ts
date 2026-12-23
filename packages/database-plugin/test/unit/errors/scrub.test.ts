@@ -279,6 +279,24 @@ describe('scrubDriverError — MySQL messages that quote the input', () => {
       "Truncated incorrect DOUBLE value: 'private-canary'",
     ],
     ['ER_WRONG_VALUE', 1525, 'timestamp', "Incorrect TIMESTAMP value: 'private-canary'"],
+    [
+      'ER_WRONG_VALUE_FOR_TYPE',
+      1411,
+      'function',
+      "Incorrect datetime value: 'private-canary' for function str_to_date",
+    ],
+    [
+      'ER_DATA_OUT_OF_RANGE',
+      1690,
+      'expression',
+      "BIGINT value is out of range in '(private-canary + 1)'",
+    ],
+    [
+      'ER_CANNOT_CONVERT_STRING',
+      3854,
+      'charset',
+      "Cannot convert string 'private-canary' from utf8mb4 to latin1",
+    ],
   ] as const) {
     it(`rebuilds a ${errno} refused-value error (${form}) without the quoted value`, () => {
       const original = drizzleError(mysqlError(code, errno, message));
@@ -405,6 +423,27 @@ describe('scrubDriverError — Prisma errors that embed the driver message', () 
         'mysql',
         "Incorrect TIMESTAMP value: 'private-canary'",
         'Raw query failed (P2010): Refused value (MySQL ER_WRONG_VALUE)',
+        null,
+      ],
+      [
+        '1411',
+        'mysql',
+        "Incorrect datetime value: 'private-canary' for function str_to_date",
+        'Raw query failed (P2010): Refused value (MySQL ER_WRONG_VALUE_FOR_TYPE)',
+        null,
+      ],
+      [
+        '1690',
+        'mysql',
+        "BIGINT value is out of range in '(private-canary + 1)'",
+        'Raw query failed (P2010): Refused value (MySQL ER_DATA_OUT_OF_RANGE)',
+        null,
+      ],
+      [
+        '3854',
+        'mysql',
+        "Cannot convert string 'private-canary' from utf8mb4 to latin1",
+        'Raw query failed (P2010): Refused value (MySQL ER_CANNOT_CONVERT_STRING)',
         null,
       ],
       [

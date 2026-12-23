@@ -66,10 +66,10 @@ export interface VersionedWriteOptions {
  * Every refusal happens before any I/O. When the conditional write matches
  * nothing, the record is read once to tell the two outcomes apart; a delete
  * that lands between the write and that read is reported as not found, which
- * is true at the moment of the read. Inside a MySQL `repeatable-read`
- * transaction that has already read, the read sees the transaction's
- * snapshot, where the deleted record still exists, so it is reported as a
- * version conflict (`409`) instead.
+ * is true at the moment of the read. Inside a transaction whose snapshot
+ * predates the delete (`repeatable-read` or `serializable` on PostgreSQL,
+ * `repeatable-read` on MySQL), the read still sees the deleted record, so it
+ * is reported as a version conflict (`409`) instead.
  *
  * @param repo - Any repository with `updateWhere` and `findById`
  * @param id - The record's identifier

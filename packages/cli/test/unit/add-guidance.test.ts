@@ -73,7 +73,7 @@ describe('setu add database guidance', () => {
     expect(await p.run(['add', 'database', '--type', 'drizzle']), p.err.text()).toBe(0);
     const text = p.out.text();
     expect(text).toContain(
-      '  Create the pool and drizzleInstance in a module of their own (for example src/database.ts) and import them into setu.config.ts: setu check refuses a pg or drizzle-orm import in setu.config.ts (setu.W001).',
+      '  Create the database client and drizzleInstance in a module of their own (for example src/database.ts) and import drizzleInstance into setu.config.ts: setu check cannot read a setu.config.ts that imports a database driver or client package, and warns (setu.W001).',
     );
   });
 
@@ -82,7 +82,7 @@ describe('setu add database guidance', () => {
     expect(await p.run(['add', 'database', '--type', 'prisma']), p.err.text()).toBe(0);
     const text = p.out.text();
     expect(text).toContain(
-      '  Create prismaClient in a module of its own (for example src/database.ts) and import it into setu.config.ts: setu check refuses a @prisma/client import in setu.config.ts (setu.W001).',
+      '  Create prismaClient in a module of its own (for example src/database.ts) and import it into setu.config.ts: setu check cannot read a setu.config.ts that imports a database driver or client package, and warns (setu.W001).',
     );
   });
 

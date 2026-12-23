@@ -142,10 +142,10 @@ export async function editArticle(
   both shapes. MySQL at `repeatable-read`, its default, is the exception: the lost race raises
   `VersionConflictError` (`409`), so retry the whole transaction on that error too.
 - On a miss the record is read once to choose the error, so a delete that lands in between is
-  reported as not found (`404`) on PostgreSQL, and on MySQL outside a transaction. Inside a MySQL
-  transaction at `repeatable-read` that has already read, the read sees the transaction's snapshot,
-  where the deleted record still exists, so the answer is `VersionConflictError` (`409`). Nothing is
-  written in either case.
+  reported as not found (`404`) outside a transaction and at `read-committed`. Inside a transaction
+  whose snapshot predates the delete — `repeatable-read` or `serializable` on PostgreSQL,
+  `repeatable-read` on MySQL — the read still sees the deleted record, so the answer is
+  `VersionConflictError` (`409`). Nothing is written in either case.
 - An invalid expected version (a missing `?version` read with `Number(...)` is `NaN`) or a payload
   that sets the version field answers `400 Bad Request`, as every refused conditional-write
   precondition does.

@@ -134,9 +134,10 @@ export const ROTATION_WINDOW_MS = 24 * 3_600_000;
 /**
  * Consecutive failed attempts — counted across all of the endpoint's
  * deliveries, not per message — that disable it (`disabledReason: 'failing'`).
- * At volume the limit is reached in under a second, so a receiver outage of a
- * few seconds disables the endpoint, and the example ships no route that
- * re-enables it.
+ * The example's queue starts about one attempt per second, so a receiver that
+ * fails fast is disabled after about 20 seconds of steady traffic, and a queue
+ * with more concurrency reaches the limit sooner. The example ships no route
+ * that re-enables an endpoint.
  */
 export const FAILURE_LIMIT = 20;
 

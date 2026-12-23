@@ -52,6 +52,8 @@ All notable changes to this project are documented here. The format follows
 - **database-plugin** (PR pending) — MySQL 1366, 1292 and 1525 (`ER_WRONG_VALUE`, a non-date value
   in a date filter) through Prisma's MySQL adapter answer `400` `invalid-field-value` on repository
   calls instead of `500`.
+- **database-plugin** (PR pending) — MySQL 1411, 1690 and 3854 errors no longer put the value they
+  quote in the log; their status is unchanged.
 - **database-plugin** (PR pending) — mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals
   answer `503` `database-pool-saturated`, and a probe that hits one no longer reports `down`.
 - **messaging-plugin** (PR pending) — The batch consumer span carries
@@ -1089,8 +1091,8 @@ All notable changes to this project are documented here. The format follows
   with `OpenApiDocumentOptionsError` reason `document-security`; the way out is to declare the
   scheme or name a declared one.
 - **openapi-plugin** (M143l, !3) — Documents lose components named `<Root><Property>`: an anonymous
-  object or array referenced once is inlined, and an anonymous primitive or enum wherever it is
-  used; a client importing such a name loses it — `.meta({ id })` keeps it. A hand-declared
+  object or array referenced once is inlined, and an anonymous primitive or enum (not `formFile()`)
+  everywhere; a client importing such a name loses it — `.meta({ id })` keeps it. A hand-declared
   `Authorization`, `Accept` or `Content-Type` header parameter is dropped; the way out is a security
   scheme.
 - **auth-plugin** (M143l, !3) — A `401` to a request that carried the API-key header gets no

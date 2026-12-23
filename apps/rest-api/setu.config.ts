@@ -7,9 +7,12 @@ import { registerModules } from './src/modules/index.ts';
 /**
  * Builds the todo API on the REST starter, without starting it.
  *
+ * @param _env - The environment the `setu` CLI passes as the first argument when it loads the
+ * application; accepted and unused, so it is never read as `options`
  * @param options - Starter overrides; `logger` replaces the starter's logger options
  */
 export function createApp(
+  _env?: Readonly<Record<string, unknown>>,
   options: { readonly logger?: RestStarterOptions['logger'] } = {},
 ): IKernelApplication {
   const app = createRestApp({

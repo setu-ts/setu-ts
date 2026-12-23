@@ -873,6 +873,21 @@ describe('runGenerateCommand', () => {
     );
   });
 
+  it('judges a kept test/support/app.ts by its content on disk, not the planned text', async () => {
+    for (const [own, named] of [
+      ['export const support = true;\n', false],
+      ["import { createTestApp } from '@setu-ts/testing';\nexport { createTestApp };\n", true],
+    ] as const) {
+      const h = bareHarness({
+        '/app/package.json': validationProject,
+        '/app/test/support/app.ts': own,
+      });
+      expect(await h.run(['module', 'invoice']), h.err.text()).toBe(0);
+      expect(h.out.text()).toContain('unchanged /app/test/support/app.ts');
+      expect(h.out.text().includes('add testing')).toBe(named);
+    }
+  });
+
   it('prints no add testing line when @setu-ts/testing is installed', async () => {
     const h = bareHarness({
       '/app/package.json': JSON.stringify({

@@ -1080,10 +1080,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
           : `Install the queue: ${cliInvocation(runtime)} add queue`,
       );
     }
-    if (
-      !installed.has('testing') &&
-      generated.some((file) => file.contents.includes('@setu-ts/testing'))
-    ) {
+    if (!installed.has('testing') && (await importsTestHelpers(deps.fs, dir, files, outcomes))) {
       deps.log(
         `Install the test helpers the generated tests import: ${cliInvocation(runtime)} add testing`,
       );
@@ -1154,6 +1151,29 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   }
 
   return EXIT_OK;
+}
+
+/**
+ * Whether a file this run leaves on disk imports `@setu-ts/testing`. A file the
+ * run kept as it was (an application-owned `test/support/app.ts`) is judged by
+ * what is on disk, not by the text the schematic planned for it.
+ */
+async function importsTestHelpers(
+  fs: IFileSystem,
+  dir: string,
+  files: readonly GeneratedFile[],
+  outcomes: Awaited<ReturnType<typeof writeFiles>>,
+): Promise<boolean> {
+  const kept = new Set(
+    outcomes.filter((entry) => entry.outcome === 'unchanged').map((entry) => entry.path),
+  );
+  for (const file of files) {
+    if (!file.contents.includes('@setu-ts/testing')) continue;
+    if (!kept.has(file.path)) return true;
+    const read = await readBarrel(fs, dir, file.path);
+    if (read.kind === 'source' && read.source.includes('@setu-ts/testing')) return true;
+  }
+  return false;
 }
 
 /**

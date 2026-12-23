@@ -18,6 +18,13 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 Read `host` instead of `hostname`; `hostname` is now only the logger's machine name.
 
+### `setu check` reports a logger nothing registers
+
+**Who:** projects that ran `setu add logger` without registering `LoggerPlugin()` (`@setu-ts/cli`).
+
+`setu check` now warns `setu.W006`, and `setu check --strict` fails. Add `LoggerPlugin()` to
+`setu.config.ts`, or remove the package.
+
 ## 0.14.0
 
 ### Use a non-blank `@Subscribe` topic
@@ -797,8 +804,9 @@ An operation naming a scheme the document's `securitySchemes` do not declare fai
 (`@setu-ts/openapi-plugin`).
 
 - An anonymous object or array definition referenced exactly once is now inlined, and an anonymous
-  primitive or enum (a reused date string, for example) is inlined wherever it is used. A component
-  nothing references is dropped, so a generated client that imported such a type name loses it.
+  primitive or enum (a reused date string, for example) is inlined wherever it is used, except a
+  reused `formFile()` schema, which keeps one component. A component nothing references is dropped,
+  so a generated client that imported such a type name loses it.
 - The way out is `.meta({ id })` on that child, or registering the schema with `addSchema`, which is
   always kept.
 

@@ -9,14 +9,15 @@ scrubbed before they reach the caller or log. Classification reads the raw signa
 message, the whole multiline stack header and `params`. A SQLSTATE class 22 cause (data exception:
 invalid text, out of range, bad date, bad enum) is rebuilt from its code, because PostgreSQL's
 message quotes the rejected input. MySQL's wrong-type (1366), truncated-value (1292), wrong-value
-(1525) and duplicate-entry (1062) errors are rebuilt the same way, without mysql2's `sqlMessage` and
-`sql`; a duplicate entry keeps the name of the key it hit. On Prisma, a `P2010` (raw statement) or
-`P2039` (model query) error, whose message embeds the driver's, is rebuilt when the driver error is
-one of these. The scrub does not change how an error is classified. Two limits: an error from a
-query built through `getDrizzleDatabase(...)`, or a raw driver call, never passes through the
-service and is logged as the driver wrote it; and the scrub walks at most five causes, so a value
-nested deeper survives. It is not a general log-redaction policy, and request paths logged by the
-request logger are outside it.
+(1525, and 1411 for a function), out-of-range expression (1690), character-set conversion (3854) and
+duplicate-entry (1062) errors are rebuilt the same way, without mysql2's `sqlMessage` and `sql`; a
+duplicate entry keeps the name of the key it hit. On Prisma, a `P2010` (raw statement) or `P2039`
+(model query) error, whose message embeds the driver's, is rebuilt when the driver error is one of
+these. The scrub does not change how an error is classified. Two limits: an error from a query built
+through `getDrizzleDatabase(...)`, or a raw driver call, never passes through the service and is
+logged as the driver wrote it; and the scrub walks at most five causes, so a value nested deeper
+survives. It is not a general log-redaction policy, and request paths logged by the request logger
+are outside it.
 
 Seven built-in adapter arms ship — `memory` (the zero-dependency default), `prisma`, `drizzle`,
 `mongodb` (the native `mongodb` driver), `dynamodb`, `cosmos` and `bigtable` — plus `custom` for an
@@ -103,8 +104,9 @@ message naming only the name and code; the original query and payload are discar
 ### Drizzle pool setup
 
 The application owns the pool and should report its idle-client errors. The pool and the driver
-imports go in a module of their own that `setu.config.ts` imports, because `setu check` refuses a
-`pg` or `drizzle-orm` import in `setu.config.ts` (`setu.W001`):
+imports go in a module of their own that `setu.config.ts` imports, because `setu check` cannot read
+a `setu.config.ts` that imports `pg` or `drizzle-orm`: it warns (`setu.W001`), and fails under
+`--strict`:
 
 ```typescript
 // src/database.ts
@@ -114,7 +116,7 @@ import { describeError } from '@setu-ts/common';
 import { createDrizzleDatabase } from '@setu-ts/database-plugin';
 
 export const pool = new Pool({ connectionString: process.env['DATABASE_URL']! });
-pool.on('error', (error: Error) => logger.warn('Database pool error', { error: describeError(error) }));
+pool.on('error', (error: Error) => console.warn('Database pool error', describeError(error)));
 const database = drizzle(pool);
 export const drizzleInstance = createDrizzleDatabase(database, (db, work) => db.transaction(work));
 ```
@@ -128,7 +130,7 @@ const plugin = DatabasePlugin({
   type: 'drizzle',
   options: {
     drizzleInstance,
-    drizzleTables: { User: users },
+    drizzleTables: { User: users }, // your Drizzle table objects
   },
 });
 ```
@@ -367,11 +369,11 @@ export const database = DatabasePlugin({
 after a server restart needs an encrypted connection or the server's RSA public key, and since
 mysql2 3.26.0 a plain TCP connection refuses to fetch that key. With the example as written, an app
 that is already running then answers `500` until its connections can sign in again, and a fresh
-start fails with mysql2's `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED` as the `cause` of
-`UnsupportedSqlModeError`. Give `createPool` one of these: `ssl` with your server's CA (the usual
-choice in production), `serverPublicKey` with the key you trust, or `allowPublicKeyRetrieval: true`
-on a network you trust, since anyone on the path could substitute their own key and recover the
-password.
+start fails with `UnsupportedSqlModeError`, whose `cause.cause.code` is mysql2's
+`PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`. Give `createPool` one of these: `ssl` with your server's CA (the
+usual choice in production), `serverPublicKey` with the key you trust, or
+`allowPublicKeyRetrieval: true` on a network you trust, since anyone on the path could substitute
+their own key and recover the password.
 
 MySQL has no `RETURNING`, so a write builder without `returning()` takes the affected-row path:
 

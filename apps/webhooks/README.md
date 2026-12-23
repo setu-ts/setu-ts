@@ -114,8 +114,9 @@ Along the way the smoke checks tenant isolation: a second tenant sees none of th
   row claimed before the attempt runs. The shared concurrency of 1 also means one hanging endpoint
   slows every endpoint of every tenant by up to 15 s per attempt.
 - **Twenty failures disable an endpoint for good.** `FAILURE_LIMIT` counts consecutive failed
-  attempts across all of the endpoint's deliveries, not per message; at volume 20 arrive in under a
-  second, so a receiver outage of a few seconds disables it (`disabledReason: 'failing'`). A
+  attempts across all of the endpoint's deliveries, not per message. This example's queue starts
+  about one attempt per second, so a receiver that fails fast is disabled after about 20 seconds of
+  steady traffic (`disabledReason: 'failing'`); more concurrency reaches the limit sooner. A
   disabled endpoint gets no new delivery rows, and the example has no route that re-enables one — an
   application adds a route that sets it back to `enabled` with `failureCount: 0` and
   `disabledReason: ''`, and picks a limit (or a time window) for its volume.

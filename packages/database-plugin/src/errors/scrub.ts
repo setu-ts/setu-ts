@@ -1,7 +1,7 @@
 /**
  * Removes bound values before driver errors reach an egress sink: Drizzle's
  * `Failed query:` wrapper, SQLSTATE class 22 messages that quote the input,
- * the MySQL messages that do (1366, 1292, 1525 and 1062), and Prisma's
+ * the MySQL messages that do (1366, 1292, 1525, 1411, 1690, 3854 and 1062), and Prisma's
  * `P2010`/`P2039` wrappers, whose message embeds one of those driver errors.
  */
 import { causeChain, prismaAdapterCause } from './classify.ts';
@@ -11,13 +11,19 @@ import { causeChain, prismaAdapterCause } from './classify.ts';
  * (`Incorrect integer value: '<value>' for column …`), 1292
  * (`Incorrect datetime value: '<value>' for column …` or `Truncated incorrect
  * DOUBLE value: '<value>'`, whose quoted text can be a STORED value), 1525
- * (`Incorrect TIMESTAMP value: '<value>'`) and 1062
+ * (`Incorrect TIMESTAMP value: '<value>'`), 1411
+ * (`Incorrect <type> value: '<value>' for function <name>`), 1690
+ * (`<type> value is out of range in '<expression>'`), 3854
+ * (`Cannot convert string '<value>' from <charset> to <charset>`) and 1062
  * (`Duplicate entry '<value>' for key '<key>'`).
  */
 const MYSQL_VALUE_QUOTING_CODES: ReadonlySet<string> = new Set([
   'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
   'ER_TRUNCATED_WRONG_VALUE',
   'ER_WRONG_VALUE',
+  'ER_WRONG_VALUE_FOR_TYPE',
+  'ER_DATA_OUT_OF_RANGE',
+  'ER_CANNOT_CONVERT_STRING',
   'ER_DUP_ENTRY',
 ]);
 
@@ -33,6 +39,9 @@ const PRISMA_MYSQL_DRIVER_CODES: ReadonlyMap<string, string> = new Map([
   ['1366', 'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD'],
   ['1292', 'ER_TRUNCATED_WRONG_VALUE'],
   ['1525', 'ER_WRONG_VALUE'],
+  ['1411', 'ER_WRONG_VALUE_FOR_TYPE'],
+  ['1690', 'ER_DATA_OUT_OF_RANGE'],
+  ['3854', 'ER_CANNOT_CONVERT_STRING'],
   ['1062', 'ER_DUP_ENTRY'],
 ]);
 

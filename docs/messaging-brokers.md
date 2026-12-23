@@ -427,12 +427,13 @@ is abandoned at once with one warning. `unsubscribe()` and `disconnect()` abando
 once. At `maxConcurrentCalls: 1` a failing message holds its subscription for the sum of its delays
 (about 156 s at the defaults). A retry hold occupies one slot: set concurrency above 1 for
 throughput, allowing later messages (including realtime frames) to run first. Each subscribe reads
-`maxDeliveryCount` through the admin connection before it opens the receiver, and waits at most 5 s
-for it. When the read fails or times out — no reachable administration endpoint:
-`adminConnectionString` falls back to `connectionString`, which the emulator does not serve
-management calls on — every subscribe waits the full 5 s and keeps the configured budget with one
-warning. Set `adminConnectionString` to a reachable administration endpoint, or
-`consumerRetry: false`, to avoid the wait.
+`maxDeliveryCount` through the admin connection before it opens the receiver. `subscribe` waits at
+most 5 s for it; `subscribeBatch` has no bound of its own. When the read fails or times out, the
+configured budget is kept with one warning. A refused read costs no wait, but an administration
+endpoint that never answers costs every `subscribe` the full 5 s. `adminConnectionString` falls back
+to `connectionString`, which the emulator does not serve management calls on. Set
+`adminConnectionString` to a reachable administration endpoint, or `consumerRetry: false`, to avoid
+the wait.
 
 ### Publish bounds
 

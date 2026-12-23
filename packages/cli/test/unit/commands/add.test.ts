@@ -2951,7 +2951,7 @@ describe('resolveAddablePackage', () => {
       expect(await h.run(['logger']), pkg).toBe(0);
       expect(h.read('/app/setu.config.ts'), pkg).toBe(starter);
       expect(h.out.join('\n'), pkg).toContain(
-        'already registers this plugin with its defaults; set its logger arm',
+        `${symbol} owns this plugin; configure its logger arm in setu.config.ts.`,
       );
     }
   });
