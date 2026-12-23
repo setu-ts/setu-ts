@@ -264,7 +264,8 @@ jobs:
           bun-version: 1.4.5
 
       # website/ is a pnpm project of its own, so ci.yml's audit of the root lock never reads
-      # website/pnpm-lock.yaml. This audits the committed lock, the one the site is built from.
+      # website/pnpm-lock.yaml. This audits the lock committed on develop, which reaches the deployed
+      # site with the next release.
       # `node`, not `pnpm run`: pnpm installs missing dependencies before it runs a script, and the
       # resolve step below would then reuse the committed versions that install left behind.
       - name: Audit the website lockfile
