@@ -114,8 +114,10 @@ on purpose.
 What `setu check` saw:
 `Skipped <path>: <symbol> is already registered by hand in <wiredIn>, so listing it in the generated barrel would register it twice.`
 with `Remove the manual registration to let the barrel own it, or leave it as it is.` under it. The
-config, or the wiring file the finding names, registers the symbol itself, so the scan skips the
-artifact instead of letting both paths register it.
+config, or the wiring file the finding names, mentions the symbol or uses a value it imports from
+the artifact's file under one of the artifact's own names, so the scan skips the artifact instead of
+letting both paths register it. When only the module rule below matched, `<symbol>` is the
+artifact's first registered symbol, which the config may never spell.
 
 A name in a comment is not a registration: comment out a registration and the barrel lists the
 artifact again. The rule excludes only mentions that never run: comments, static import
@@ -129,18 +131,25 @@ text written with any escape, counts by its decoded value. A name the config com
 (`p['Audit' + 'Plugin']`) is not seen by the name rule; the module rule below still counts it when
 `p` is imported from the artifact's file. Rename a string or a key that only mentions the artifact.
 
-The module rule counts any value binding imported from the artifact's own file and used under any
-local name: a named, renamed, string-named or default import, or a namespace on any use (`p[k]`,
-`Object.values(p)`). It also follows re-exports in other project files (`export { … } from`,
-`export * from`, `export * as ns from`, and an imported binding exported again), so a renamed
-re-export counts too, and a namespace of a module that re-exports the artifact counts on any use.
-Only relative specifiers are followed. A bare or aliased specifier, a link outside the project, or a
-file the check cannot read adds nothing, and only the name rule applies: register such an artifact
-under its name, or keep it out of the scanned folder. Any binding counts, a helper the artifact file
-exports included, so if E005 names an artifact you only take a helper from, import the helper from
-another module. A config that loads a module with `import()` is matched as text with its comments
-blanked, and there any static value import from the artifact's file counts. A config the parser
-cannot read is matched as raw text.
+The module rule counts a value binding that reaches the artifact's own file as one of the artifact's
+registered symbols (the names the barrel imports), as its default export, or as a namespace, under
+any local name: a renamed or string-named import, a default import, or a namespace on any use
+(`p[k]`, `Object.values(p)`). A binding counts as used when its local name appears outside comments,
+import declarations and type positions, so a key, a property or a string with that name counts too.
+The rule follows re-exports in other project files (`export { … } from`, `export * from`,
+`export * as ns from`, and an imported binding exported again), so a renamed re-export counts, and a
+namespace of a module that re-exports the artifact counts on any use. A helper or constant the
+artifact file exports does not count when imported by name, so taking `embeddingDimensions` from a
+plugin's file leaves the plugin in the barrel; a namespace import of that file does count, so import
+the helper by name instead.
+
+Only relative specifiers are followed, at most 8 re-export levels, 32 files, 4 MiB of source and 256
+steps per scan. A bare or aliased specifier, a link outside the project, a file the check cannot
+read, a re-export written as an assignment (`export const Y = AuditPlugin`), or a chain past those
+limits adds nothing, and only the name rule applies: register such an artifact under its name, or
+keep it out of the scanned folder. A config that loads a module with `import()` is matched as text
+with its comments blanked, and there any static value import of the artifact's names counts. A
+config the parser cannot read is matched as raw text by the name rule alone.
 
 When the file is a middleware under `src/middleware/` used per route or per page (`pagePolicies`),
 the finding also prints

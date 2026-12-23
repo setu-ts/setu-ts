@@ -8,6 +8,7 @@ import type { IFileSystem } from '@setu-ts/common';
 import { loadConfigParser, parseFile } from '../../../src/diagnostics/config-ast.ts';
 import { registrationFacts } from '../../../src/diagnostics/hand-registration.ts';
 import { importOrigins } from '../../../src/utils/import-origins.ts';
+import type { ImportOrigin } from '../../../src/utils/import-origins.ts';
 import { MAX_EXISTING_FILE_BYTES } from '../../../src/utils/file-writer.ts';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
 
@@ -19,11 +20,15 @@ function seed(files: Readonly<Record<string, string>>): Record<string, string> {
   return entries;
 }
 
+function origin(names: readonly string[] = [], namespace = false): ImportOrigin {
+  return { namespace, names: new Set(names) };
+}
+
 async function originsFor(
   files: Readonly<Record<string, string>>,
   config: string,
   fs: IFileSystem = createFakeFs(seed(files)),
-): Promise<ReadonlySet<string>> {
+): Promise<ReadonlyMap<string, ImportOrigin>> {
   const parser = await loadConfigParser();
   const parsed = parseFile(parser, config);
   const facts = registrationFacts(config, parsed);
@@ -39,7 +44,12 @@ describe('importOrigins', () => {
       },
       "import { Check as C } from './src/all.ts';\nC();\n",
     );
-    expect(origins).toEqual(new Set(['src/all.ts', 'src/target.ts']));
+    expect(origins).toEqual(
+      new Map([
+        ['src/all.ts', origin(['Check'])],
+        ['src/target.ts', origin(['X'])],
+      ]),
+    );
   });
 
   it('follows export star for a declared name', async () => {
@@ -50,7 +60,12 @@ describe('importOrigins', () => {
       },
       "import { X } from './src/all.ts';\nX();\n",
     );
-    expect(origins).toEqual(new Set(['src/all.ts', 'src/target.ts']));
+    expect(origins).toEqual(
+      new Map([
+        ['src/all.ts', origin(['X'])],
+        ['src/target.ts', origin(['X'])],
+      ]),
+    );
   });
 
   it('never follows export star for a default import', async () => {
@@ -61,7 +76,7 @@ describe('importOrigins', () => {
       },
       "import D from './src/all.ts';\nD();\n",
     );
-    expect(origins).toEqual(new Set(['src/all.ts']));
+    expect(origins).toEqual(new Map([['src/all.ts', origin(['default'])]]));
   });
 
   it('follows a star re-export through a target that only re-exports the name', async () => {
@@ -73,7 +88,12 @@ describe('importOrigins', () => {
       },
       "import { X } from './src/all.ts';\nX();\n",
     );
-    expect(origins).toEqual(new Set(['src/all.ts', 'src/deep.ts']));
+    expect(origins).toEqual(
+      new Map([
+        ['src/all.ts', origin(['X'])],
+        ['src/deep.ts', origin(['X'])],
+      ]),
+    );
   });
 
   it('follows a namespace import through named and namespace re-exports', async () => {
@@ -87,7 +107,13 @@ describe('importOrigins', () => {
       },
       "import * as all from './src/all.ts';\nObject.values(all);\n",
     );
-    expect(origins).toEqual(new Set(['src/all.ts', 'src/ns-target.ts', 'src/named-target.ts']));
+    expect(origins).toEqual(
+      new Map([
+        ['src/all.ts', origin([], true)],
+        ['src/ns-target.ts', origin([], true)],
+        ['src/named-target.ts', origin(['X'])],
+      ]),
+    );
   });
 
   it('ignores unused, type-only, bare and missing bindings', async () => {
@@ -103,7 +129,7 @@ describe('importOrigins', () => {
         "import { W } from './src/missing.ts';\n" +
         "import { V } from './src/used.ts';\nV();\n",
     );
-    expect(origins).toEqual(new Set(['src/used.ts']));
+    expect(origins).toEqual(new Map([['src/used.ts', origin(['V'])]]));
   });
 
   it('returns no origins when the config does not parse', async () => {
@@ -111,7 +137,7 @@ describe('importOrigins', () => {
     const config = "import Check from './src/plugin.ts';\nCheck();\nexport const = ;\n";
     const facts = registrationFacts(config, undefined);
     expect(await importOrigins(createFakeFs(seed({})), DIR, undefined, facts, parser)).toEqual(
-      new Set(),
+      new Map(),
     );
   });
 
@@ -125,7 +151,12 @@ describe('importOrigins', () => {
       },
       "import { X } from './src/mod';\nX();\n",
     );
-    expect(origins).toEqual(new Set(['src/mod.ts', 'src/a.ts']));
+    expect(origins).toEqual(
+      new Map([
+        ['src/mod.ts', origin(['X'])],
+        ['src/a.ts', origin(['X'])],
+      ]),
+    );
   });
 
   it('falls back to a directory index when earlier candidates are missing', async () => {
@@ -136,7 +167,12 @@ describe('importOrigins', () => {
       },
       "import { X } from './src/only';\nX();\n",
     );
-    expect(origins).toEqual(new Set(['src/only/index.ts', 'src/only/deep.ts']));
+    expect(origins).toEqual(
+      new Map([
+        ['src/only/index.ts', origin(['X'])],
+        ['src/only/deep.ts', origin(['X'])],
+      ]),
+    );
   });
 
   it('stops following at depth 8', async () => {
@@ -148,10 +184,11 @@ describe('importOrigins', () => {
       files[`src/m${index}.ts`] = `export { X } from './${next}.ts';\n`;
     }
     const origins = await originsFor(files, "import { X } from './src/m0.ts';\nX();\n");
+    const expected = new Map<string, ImportOrigin>();
     for (let index = 0; index <= 8; index++) {
-      expect(origins.has(`src/m${index}.ts`), `m${index}`).toBe(true);
+      expected.set(`src/m${index}.ts`, origin(['X']));
     }
-    expect(origins.has('src/m9.ts')).toBe(false);
+    expect(origins).toEqual(expected);
     expect(origins.has('src/target.ts')).toBe(false);
   });
 
@@ -163,7 +200,12 @@ describe('importOrigins', () => {
       },
       "import { X } from './src/a.ts';\nX();\n",
     );
-    expect(origins).toEqual(new Set(['src/a.ts', 'src/b.ts']));
+    expect(origins).toEqual(
+      new Map([
+        ['src/a.ts', origin(['X'])],
+        ['src/b.ts', origin(['X'])],
+      ]),
+    );
   });
 
   it('stops reading after 32 files', async () => {
@@ -179,8 +221,12 @@ describe('importOrigins', () => {
       files,
       "import * as all from './src/all.ts';\nObject.values(all);\n",
     );
-    expect(origins.has('src/leaf1.ts')).toBe(true);
+    expect(origins.get('src/all.ts')).toEqual(origin([], true));
+    expect(origins.get('src/leaf1.ts')).toEqual(origin([], true));
     expect(origins.has('src/leaf40.ts')).toBe(false);
+    expect([...origins.values()].every((entry) => entry.namespace && entry.names.size === 0)).toBe(
+      true,
+    );
   });
 
   it('stops parsing after the 4 MiB budget', async () => {
@@ -191,7 +237,11 @@ describe('importOrigins', () => {
     }
     files['src/target.ts'] = 'export const X = 1;\n';
     const origins = await originsFor(files, "import { X } from './src/m0.ts';\nX();\n");
-    expect(origins.has('src/m4.ts')).toBe(true);
+    const expected = new Map<string, ImportOrigin>();
+    for (let index = 0; index <= 4; index++) {
+      expected.set(`src/m${index}.ts`, origin(['X']));
+    }
+    expect(origins).toEqual(expected);
     expect(origins.has('src/target.ts')).toBe(false);
   }, 20_000);
 
@@ -213,10 +263,10 @@ describe('importOrigins', () => {
           : realPath(path),
     };
     expect(await originsFor({}, "import { X } from './src/mid.ts';\nX();\n", fs)).toEqual(
-      new Set(),
+      new Map(),
     );
     expect(await originsFor({}, "import { X } from './src/start.ts';\nX();\n", fs)).toEqual(
-      new Set(['src/start.ts']),
+      new Map([['src/start.ts', origin(['X'])]]),
     );
   });
 
@@ -229,7 +279,12 @@ describe('importOrigins', () => {
       },
       "import { X } from './src/start.ts';\nX();\n",
     );
-    expect(origins).toEqual(new Set(['src/start.ts', 'src/huge.ts']));
+    expect(origins).toEqual(
+      new Map([
+        ['src/start.ts', origin(['X'])],
+        ['src/huge.ts', origin(['X'])],
+      ]),
+    );
   });
 
   it('adds nothing for a directory candidate', async () => {
@@ -240,7 +295,7 @@ describe('importOrigins', () => {
       },
       "import { X } from './src/start.ts';\nX();\n",
     );
-    expect(origins).toEqual(new Set(['src/start.ts']));
+    expect(origins).toEqual(new Map([['src/start.ts', origin(['X'])]]));
   });
 
   it('adds nothing past an unparsable intermediate', async () => {
@@ -252,7 +307,12 @@ describe('importOrigins', () => {
       },
       "import { X } from './src/start.ts';\nX();\n",
     );
-    expect(origins).toEqual(new Set(['src/start.ts', 'src/broken.ts']));
+    expect(origins).toEqual(
+      new Map([
+        ['src/start.ts', origin(['X'])],
+        ['src/broken.ts', origin(['X'])],
+      ]),
+    );
   });
 
   it('treats a non-missing stat failure as unresolved', async () => {
@@ -265,7 +325,7 @@ describe('importOrigins', () => {
           : base.stat(path),
     };
     expect(await originsFor({}, "import { X } from './src/mid.ts';\nX();\n", fs)).toEqual(
-      new Set(),
+      new Map(),
     );
   });
 
@@ -273,7 +333,7 @@ describe('importOrigins', () => {
     const fs = createFakeFs(seed({ 'src/mid.ts': 'export const X = 1;\n' }));
     delete (fs as { realPath?: unknown }).realPath;
     expect(await originsFor({}, "import { X } from './src/mid.ts';\nX();\n", fs)).toEqual(
-      new Set(['src/mid.ts']),
+      new Map([['src/mid.ts', origin(['X'])]]),
     );
   });
 
@@ -287,7 +347,7 @@ describe('importOrigins', () => {
       },
       "import { A, B } from './src/all.ts';\nA();\nB();\n",
     );
-    expect(origins).toEqual(new Set(['src/all.ts']));
+    expect(origins).toEqual(new Map([['src/all.ts', origin(['A', 'B'])]]));
   });
 
   it('adds nothing for an unparsable export-star target', async () => {
@@ -298,6 +358,70 @@ describe('importOrigins', () => {
       },
       "import { X } from './src/all.ts';\nX();\n",
     );
-    expect(origins).toEqual(new Set(['src/all.ts']));
+    expect(origins).toEqual(new Map([['src/all.ts', origin(['X'])]]));
+  });
+
+  it('memoizes resolution and stops after 256 follow visits', async () => {
+    const files: Record<string, string> = {};
+    const allReexports: string[] = [];
+    const hubStars: string[] = [];
+    const leafDeclarations: string[] = [];
+    for (let index = 0; index < 1000; index++) {
+      allReexports.push(`export { X${index} as Y${index} } from './hub.ts';`);
+      hubStars.push("export * from './leaf.ts';");
+      leafDeclarations.push(`export const X${index} = ${index};`);
+    }
+    files['src/all.ts'] = `${allReexports.join('\n')}\n`;
+    files['src/hub.ts'] = `${hubStars.join('\n')}\n`;
+    files['src/leaf.ts'] = `${leafDeclarations.join('\n')}\n`;
+
+    const base = createFakeFs(seed(files));
+    const statCounts = new Map<string, number>();
+    const fs: IFileSystem = {
+      ...base,
+      stat: (path: string) => {
+        statCounts.set(path, (statCounts.get(path) ?? 0) + 1);
+        return base.stat(path);
+      },
+    };
+    const origins = await originsFor(
+      {},
+      "import * as all from './src/all.ts';\nObject.values(all);\n",
+      fs,
+    );
+
+    expect([...statCounts.keys()].sort()).toEqual([
+      '/app/src/all.ts',
+      '/app/src/hub.ts',
+      '/app/src/leaf.ts',
+    ]);
+    // Once to resolve each path, and once more by the bounded read of a parsed file.
+    expect(Object.fromEntries(statCounts)).toEqual({
+      '/app/src/all.ts': 2,
+      '/app/src/hub.ts': 2,
+      '/app/src/leaf.ts': 2,
+    });
+    expect(origins.get('src/all.ts')).toEqual(origin([], true));
+    expect(origins.get('src/hub.ts')?.names.has('X0')).toBe(true);
+    expect(origins.get('src/hub.ts')?.names.has('X127')).toBe(true);
+    expect(origins.get('src/hub.ts')?.names.has('X128')).toBe(false);
+    expect(origins.get('src/leaf.ts')?.names.has('X0')).toBe(true);
+    expect(origins.get('src/leaf.ts')?.names.has('X126')).toBe(true);
+    expect(origins.get('src/leaf.ts')?.names.has('X127')).toBe(false);
+  }, 20_000);
+
+  it('revisits a pair reached at a smaller depth', async () => {
+    const files: Record<string, string> = {
+      'src/entry.ts': "export * from './long1.ts';\nexport { X } from './shared.ts';\n",
+      'src/shared.ts': "export { X } from './mid.ts';\n",
+      'src/mid.ts': "export { X } from './artifact.ts';\n",
+      'src/artifact.ts': 'export const X = 1;\n',
+    };
+    for (let index = 1; index <= 6; index++) {
+      const next = index === 6 ? 'shared' : `long${index + 1}`;
+      files[`src/long${index}.ts`] = `export * from './${next}.ts';\n`;
+    }
+    const origins = await originsFor(files, "import { X } from './src/entry.ts';\nX();\n");
+    expect(origins.get('src/artifact.ts')).toEqual(origin(['X']));
   });
 });

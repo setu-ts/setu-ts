@@ -1,12 +1,13 @@
 /**
- * The setu.E005 module rule: value imports from an artifact's own file used
- * under any local name, directly or through re-exports.
+ * The setu.E005 module rule: a used value import of an artifact's registered
+ * symbols, default or namespace, directly or through re-exports.
  *
  * @module
  */
 import { describe, expect, it } from 'vitest';
 import { scanArtifacts } from '../../../src/utils/artifact-scanner.ts';
 import { scanModuleArtifacts } from '../../../src/utils/module-scanner.ts';
+import { JOBS_SEAM } from '../../../src/seams/jobs.ts';
 import { PLUGINS_SEAM } from '../../../src/seams/plugins.ts';
 import { FUNCTIONAL_SERVICES_SEAM } from '../../../src/seams/services.ts';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
@@ -96,10 +97,10 @@ const ROWS: readonly ModuleRuleRow[] = [
     registered: true,
   },
   {
-    name: 'M11 — another value binding from the artifact file used',
+    name: 'M11 — helper binding from the artifact file used',
     files: {},
     config: `import { ${DEFAULTS} as D } from '${ARTIFACT_SPEC}';\n` + 'use(D);\n',
-    registered: true,
+    registered: false,
   },
   {
     name: 'M12 — type-only imports in type positions',
@@ -285,6 +286,30 @@ const ROWS: readonly ModuleRuleRow[] = [
       "async function load() {\n  await import('./src/plugins/extra.ts');\n}\n",
     registered: true,
   },
+  {
+    name: 'M35 — helper only, plugin from the barrel',
+    files: { 'src/plugins/index.ts': BARREL_SOURCE },
+    config:
+      "import { GENERATED_PLUGINS } from './src/plugins/index.ts';\n" +
+      `import { ${DEFAULTS} } from '${ARTIFACT_SPEC}';\n` +
+      'app.register(GENERATED_PLUGINS);\n' +
+      `use(${DEFAULTS});\n`,
+    registered: false,
+  },
+  {
+    name: 'M37 — helper through a renamed re-export',
+    files: {
+      'src/plugins/all.ts': `export { ${DEFAULTS} as D } from './serializable-check.plugin.ts';\n`,
+    },
+    config: "import { D } from './src/plugins/all.ts';\nuse(D);\n",
+    registered: false,
+  },
+  {
+    name: 'M38 — namespace of the artifact file used only for a helper',
+    files: {},
+    config: `import * as p from '${ARTIFACT_SPEC}';\nuse(p.${DEFAULTS});\n`,
+    registered: true,
+  },
 ];
 
 function seedFor(files: Readonly<Record<string, string>>, config: string) {
@@ -343,6 +368,53 @@ describe('module rule on a listing-only seam', () => {
     const scan = await scanArtifacts(fs, '/app', [FUNCTIONAL_SERVICES_SEAM]);
     expect(scan.manual).toEqual([]);
     expect(scan.artifacts['service']).toEqual(['widget']);
+  });
+});
+
+describe('module rule on the jobs seam', () => {
+  it('M36 — keeps a job processor listed when the config imports only its job helpers', async () => {
+    const jobPath = 'src/jobs/nightly.job.ts';
+    const fs = createFakeFs({
+      '/app/setu.config.ts':
+        "import { NIGHTLY_JOB, runNightlyJob } from './src/jobs/nightly.job.ts';\n" +
+        'export const schedule = {\n' +
+        '  job: NIGHTLY_JOB,\n' +
+        '  run: () => runNightlyJob({ id: "1" }),\n' +
+        '};\n',
+      [`/app/${jobPath}`]:
+        "export const NIGHTLY_JOB = 'nightly';\n" +
+        'export async function runNightlyJob(data: { id: string }): Promise<void> {\n' +
+        '  await Promise.resolve(data);\n' +
+        '}\n' +
+        'export function createNightlyJobProcessor() { return {}; }\n',
+    });
+    const scan = await scanArtifacts(fs, '/app', [JOBS_SEAM]);
+    expect(scan.manual).toEqual([]);
+    expect(scan.artifacts['job']).toEqual(['nightly']);
+  });
+});
+
+describe('module rule on the semantic-search app shape', () => {
+  it('keeps the embeddings plugin listed when the config also imports a helper from its file', async () => {
+    const fs = createFakeFs({
+      '/app/setu.config.ts':
+        "import { GENERATED_PLUGINS } from './src/plugins/index.ts';\n" +
+        "import { embeddingDimensions } from './src/plugins/embeddings.plugin.ts';\n" +
+        'export function createApp() {\n' +
+        '  return { plugins: [...GENERATED_PLUGINS], dimensions: embeddingDimensions({}) };\n' +
+        '}\n',
+      '/app/src/plugins/index.ts':
+        "import { EmbeddingsPlugin } from './embeddings.plugin.ts';\n" +
+        'export const GENERATED_PLUGINS = [EmbeddingsPlugin()];\n',
+      '/app/src/plugins/embeddings.plugin.ts':
+        'export function embeddingDimensions(env: Record<string, string | undefined>): number {\n' +
+        '  return Number(env.EMBED_DIMENSIONS ?? "1024");\n' +
+        '}\n' +
+        'export function EmbeddingsPlugin() { return {}; }\n',
+    });
+    const scan = await scanArtifacts(fs, '/app', [PLUGINS_SEAM]);
+    expect(scan.manual).toEqual([]);
+    expect(scan.artifacts['plugin']).toEqual(['embeddings']);
   });
 });
 

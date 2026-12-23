@@ -68,7 +68,9 @@ export interface AdoptedArtifact {
  * wiring home the CLI's own architecture defines (M34b), and a GENERATED artifact's
  * symbol never appears there — a registration barrel exports an AGGREGATE
  * (`registerGeneratedRoutes`, `GENERATED_PLUGINS`, …), never the per-artifact symbol —
- * so a match means a hand registration and nothing else.
+ * so a match means a hand registration and nothing else. The same holds for a value the
+ * config imports from the artifact's own file under one of its registered symbols, as its
+ * default export or as a namespace (`WiringFacts.usesFile`), whatever the local name.
  *
  * That reasoning holds only for a barrel that IS a registration site, which is why the
  * check is gated on {@linkcode SeamSpec.exports} being non-empty. The functional
@@ -82,7 +84,10 @@ export interface AdoptedArtifact {
 export interface ManuallyWiredArtifact {
   /** The artifact's path, relative to the project root. */
   readonly path: string;
-  /** The symbol found already registered. */
+  /**
+   * The symbol found already registered, or, when only the import of the artifact's file
+   * matched, its first registered symbol.
+   */
   readonly symbol: string;
   /** The file the hand registration was found in, relative to the project root. */
   readonly wiredIn: string;
@@ -113,13 +118,15 @@ export interface WiringFacts {
    */
   registers(symbol: string): boolean;
   /**
-   * Reports whether the config imports from the artifact's own module by a
-   * value binding it uses, directly or through re-exports.
+   * Reports whether a used config value binding reaches the artifact's own
+   * module as a namespace, as `default`, or under one of the artifact's
+   * registered symbols, directly or through re-exports.
    *
    * @param path - The artifact's path relative to the project root
-   * @returns True when a used value import originates at that file
+   * @param symbols - The symbols the barrel would import from the artifact
+   * @returns True when the module rule counts the artifact as hand-registered
    */
-  usesFile(path: string): boolean;
+  usesFile(path: string, symbols: readonly string[]): boolean;
 }
 
 /** One candidate the scan rejected, and what it was missing. */
@@ -301,7 +308,15 @@ export async function wiringFacts(
   return {
     path,
     registers: (symbol: string) => registersIn(facts, symbol),
-    usesFile: (file: string) => origins?.has(file) ?? false,
+    usesFile: (file: string, symbols: readonly string[]) => {
+      const origin = origins?.get(file);
+      return (
+        origin !== undefined &&
+        (origin.namespace ||
+          origin.names.has('default') ||
+          symbols.some((symbol) => origin.names.has(symbol)))
+      );
+    },
   };
 }
 
@@ -446,7 +461,7 @@ export async function readArtifactNames(
       wiring === undefined || spec.exports.length === 0
         ? undefined
         : (symbols.find((symbol) => wiring.registers(symbol)) ??
-          (wiring.usesFile(relative) ? symbols[0] : undefined));
+          (wiring.usesFile(relative, symbols) ? symbols[0] : undefined));
     if (wired !== undefined) {
       manual.push({ path: relative, symbol: wired, wiredIn: wiring!.path });
       continue;

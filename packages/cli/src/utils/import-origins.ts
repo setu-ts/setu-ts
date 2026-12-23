@@ -2,11 +2,12 @@
  * Resolves the project file origins of the config's value import bindings,
  * following re-exports through the project's relative modules.
  *
- * The hand-registration module rule counts an artifact as registered by hand
- * when the config uses any value binding it imports from the artifact's own
- * file, directly or through re-exports. Reads stay inside the project, are
- * bounded by depth, file count and a 4 MiB parse budget, and every
- * `(file, name)` pair is visited once so a re-export cycle ends.
+ * Each origin records whether the binding reaches the file as a namespace and
+ * the value names it reaches the file under. Reads stay inside the project, are
+ * bounded by depth, file count, visit count and a 4 MiB parse budget, and each
+ * `(fromFile, specifier)` lookup is memoized. Each `(file, name)` pair records
+ * its smallest depth and is revisited only when reached at a smaller depth, so
+ * a cycle ends without hiding a shorter path.
  *
  * @module
  */
@@ -21,12 +22,28 @@ import type { ModuleExports } from '../diagnostics/import-bindings.ts';
 import { assertRealPathInside, joinPath, readTextOrEmpty } from './file-writer.ts';
 import { isMissingPath } from './filesystem-errors.ts';
 
+/** One file an imported value binding reaches, and the names it reaches it under. */
+export interface ImportOrigin {
+  /** Whether the binding reaches this file as a namespace import. */
+  readonly namespace: boolean;
+  /** The value names the binding reaches this file under. */
+  readonly names: ReadonlySet<string>;
+}
+
 /** Maximum number of re-export levels followed past the imported file. */
 const MAX_IMPORT_DEPTH = 8;
 /** Maximum number of distinct project files parsed while following imports. */
 const MAX_IMPORT_FILES = 32;
+/** Maximum number of follow visits processed for one importOrigins call. */
+const MAX_IMPORT_VISITS = 256;
 /** Total bytes the follow pass may parse. */
 const IMPORT_PARSE_BUDGET_BYTES: number = 4 * 1024 * 1024;
+
+/** Mutable origin accumulator stored while one follow pass runs. */
+interface StoredOrigin {
+  namespace: boolean;
+  readonly names: Set<string>;
+}
 
 /** State shared by the follow pass of one importOrigins call. */
 interface FollowState {
@@ -34,48 +51,91 @@ interface FollowState {
   readonly dir: string;
   readonly parser: ConfigParser;
   readonly budget: ConfigParseBudget;
-  readonly origins: Set<string>;
-  readonly visited: Set<string>;
+  readonly origins: Map<string, StoredOrigin>;
+  readonly resolved: Map<string, string | undefined>;
+  readonly stats: Map<string, Promise<StatResult>>;
+  readonly visited: Map<string, number>;
   readonly modules: Map<string, ModuleExports | undefined>;
   filesRead: number;
+  visits: number;
+}
+
+/**
+ * Stats one absolute path once per follow pass, so several specifiers that
+ * resolve to the same candidates do not repeat the metadata call.
+ *
+ * @param state - The follow pass state
+ * @param absolute - The absolute path to stat
+ * @returns The stat result, rejected as the filesystem rejected it
+ */
+function statOnce(state: FollowState, absolute: string): Promise<StatResult> {
+  let pending = state.stats.get(absolute);
+  if (pending === undefined) {
+    pending = state.fs.stat(absolute);
+    state.stats.set(absolute, pending);
+  }
+  return pending;
+}
+
+/**
+ * Records that one binding reaches a project-relative file under a name.
+ *
+ * @param state - The follow pass state
+ * @param file - The project-relative origin file
+ * @param name - The imported name, or undefined for a namespace binding
+ */
+function recordOrigin(state: FollowState, file: string, name: string | undefined): void {
+  let origin = state.origins.get(file);
+  if (origin === undefined) {
+    origin = { namespace: false, names: new Set() };
+    state.origins.set(file, origin);
+  }
+  if (name === undefined) origin.namespace = true;
+  else origin.names.add(name);
 }
 
 /**
  * Resolves one relative import specifier to the first existing candidate file
- * that is a regular file inside the project.
+ * that is a regular file inside the project, memoized per importing file and
+ * specifier for the duration of one follow pass.
  *
- * @param fs - The filesystem to read through
- * @param dir - The project root (absolute)
+ * @param state - The follow pass state
  * @param fromFile - The importing file's project-relative path
  * @param specifier - The module specifier as written
  * @returns The project-relative target path, or undefined when unresolved
  */
 async function resolveModuleFile(
-  fs: IFileSystem,
-  dir: string,
+  state: FollowState,
   fromFile: string,
   specifier: string,
 ): Promise<string | undefined> {
+  const key = `${fromFile}\0${specifier}`;
+  if (state.resolved.has(key)) return state.resolved.get(key);
+  let resolved: string | undefined;
   for (const candidate of resolveCandidates(fromFile, specifier)) {
-    const absolute = joinPath(dir, candidate);
+    const absolute = joinPath(state.dir, candidate);
     let stat: StatResult;
     try {
-      stat = await fs.stat(absolute);
+      stat = await statOnce(state, absolute);
     } catch (error) {
       if (isMissingPath(error)) continue;
+      state.resolved.set(key, undefined);
       return undefined;
     }
     if (!stat.isFile) continue;
-    if (fs.realPath !== undefined) {
+    if (state.fs.realPath !== undefined) {
       try {
-        await assertRealPathInside(fs, dir, absolute);
+        await assertRealPathInside(state.fs, state.dir, absolute);
       } catch {
+        state.resolved.set(key, undefined);
         return undefined;
       }
     }
-    return candidate;
+    resolved = candidate;
+    break;
   }
-  return undefined;
+  state.resolved.set(key, resolved);
+  return resolved;
 }
 
 /**
@@ -115,53 +175,58 @@ async function follow(
   depth: number,
 ): Promise<void> {
   if (depth >= MAX_IMPORT_DEPTH) return;
+  if (state.visits >= MAX_IMPORT_VISITS) return;
   const key = `${file}\0${name ?? ''}`;
-  if (state.visited.has(key)) return;
-  state.visited.add(key);
+  const previousDepth = state.visited.get(key);
+  if (previousDepth !== undefined && previousDepth <= depth) return;
+  state.visited.set(key, depth);
+  state.visits++;
   const exports = await readModule(state, file);
   if (exports === undefined) return;
   for (const reExport of exports.reExports) {
+    if (state.visits >= MAX_IMPORT_VISITS) return;
     if (name === undefined) {
-      const target = await resolveModuleFile(state.fs, state.dir, file, reExport.specifier);
+      const target = await resolveModuleFile(state, file, reExport.specifier);
       if (target === undefined) continue;
-      state.origins.add(target);
+      recordOrigin(state, target, reExport.imported);
       await follow(state, target, reExport.imported, depth + 1);
       continue;
     }
     if (reExport.exported === undefined) {
       if (name === 'default') continue;
-      const target = await resolveModuleFile(state.fs, state.dir, file, reExport.specifier);
+      const target = await resolveModuleFile(state, file, reExport.specifier);
       if (target === undefined) continue;
       const targetExports = await readModule(state, target);
       if (targetExports !== undefined && targetExports.declared.has(name))
-        state.origins.add(target);
+        recordOrigin(state, target, name);
       await follow(state, target, name, depth + 1);
       continue;
     }
     if (reExport.exported !== name) continue;
-    const target = await resolveModuleFile(state.fs, state.dir, file, reExport.specifier);
+    const target = await resolveModuleFile(state, file, reExport.specifier);
     if (target === undefined) continue;
-    state.origins.add(target);
+    recordOrigin(state, target, reExport.imported);
     await follow(state, target, reExport.imported, depth + 1);
   }
 }
 
 /**
- * Computes the set of project-relative files the config's used value import
- * bindings originate from, following re-exports.
+ * Computes the project-relative files the config's used value import bindings
+ * originate from, following re-exports and recording the names each binding
+ * reaches every file under.
  *
  * A binding must be used under its local name in the config's registration
  * facts. Only relative specifiers resolve, and any failure along a chain — a
  * missing file, a link outside the project, an oversized or unparsable file,
- * or a depth, file-count or byte limit — stops that chain without inventing
- * another origin.
+ * or a depth, file-count, visit-count or byte limit — stops that chain without
+ * inventing another origin.
  *
  * @param fs - The filesystem to read through
  * @param dir - The project root (absolute)
  * @param parsed - The parsed config, or undefined when it does not parse
  * @param facts - The config's registration facts
  * @param parser - The loaded parser used to parse followed modules
- * @returns The origin file paths, relative to the project root
+ * @returns Origins keyed by project-relative file path
  */
 export async function importOrigins(
   fs: IFileSystem,
@@ -169,8 +234,8 @@ export async function importOrigins(
   parsed: ParsedFile | undefined,
   facts: RegistrationFacts,
   parser: ConfigParser,
-): Promise<ReadonlySet<string>> {
-  const origins = new Set<string>();
+): Promise<ReadonlyMap<string, ImportOrigin>> {
+  const origins = new Map<string, StoredOrigin>();
   if (parsed === undefined) return origins;
   const state: FollowState = {
     fs,
@@ -178,15 +243,19 @@ export async function importOrigins(
     parser,
     budget: { usedBytes: 0, limitBytes: IMPORT_PARSE_BUDGET_BYTES },
     origins,
-    visited: new Set(),
+    resolved: new Map(),
+    stats: new Map(),
+    visited: new Map(),
     modules: new Map(),
     filesRead: 0,
+    visits: 0,
   };
   for (const binding of valueImports(parsed.program)) {
+    if (state.visits >= MAX_IMPORT_VISITS) break;
     if (!nameUsed(facts, binding.local)) continue;
-    const target = await resolveModuleFile(fs, dir, '', binding.specifier);
+    const target = await resolveModuleFile(state, '', binding.specifier);
     if (target === undefined) continue;
-    origins.add(target);
+    recordOrigin(state, target, binding.imported);
     await follow(state, target, binding.imported, 0);
   }
   return origins;

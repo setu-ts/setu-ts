@@ -1713,9 +1713,7 @@ it('reports setu.E005 for module-rule registrations and not for a generated barr
   const pluginSource =
     'export function SerializableCheckPlugin() { return {}; }\n' +
     'export const SERIALIZABLE_DEFAULTS = {};\n';
-  const barrel =
-    "import { SerializableCheckPlugin } from './serializable-check.plugin.ts';\n" +
-    'export const GENERATED_PLUGINS = [SerializableCheckPlugin()];\n';
+  const barrel = PLUGINS_SEAM.renderBarrel({ plugin: ['serializable-check'] });
   const seed = {
     '/app/package.json': '{}',
     [`/app/${pluginPath}`]: pluginSource,

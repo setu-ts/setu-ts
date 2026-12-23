@@ -8,8 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **cli** — `setu.E005` also counts a value import from the artifact's own file used under any name,
-  including through re-exports, a namespace and a default import.
+- **cli** — `setu.E005` also counts an artifact's own export, default export or namespace imported
+  from its file and used under any name, including through re-exports; a helper import does not.
 - **cli** (#638) — `setu.E005` no longer counts an artifact named only in a comment, an import or a
   type position as registered by hand; a string, an object key or a use through an import alias
   still counts.
