@@ -375,7 +375,10 @@ export function isConnectionLostMidCall(
   );
 }
 
-/** The class 22 codes a supplied value can cause; see {@linkcode isValueTypeRefusal}. */
+/**
+ * The class 22 codes and mysql2's length, range and wrong-type code names a
+ * supplied value can cause; see {@linkcode isValueTypeRefusal}.
+ */
 const VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set([
   '22P02',
   '22001',
@@ -384,6 +387,8 @@ const VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set([
   '22008',
   'ER_DATA_TOO_LONG',
   'ER_WARN_DATA_OUT_OF_RANGE',
+  'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
+  'WARN_DATA_TRUNCATED',
 ]);
 
 /** One value-refusal vocabulary for repositories and keyset cursors. */
@@ -424,7 +429,7 @@ export function isLockTimeout(
  * `22P02` invalid text representation, `22003` numeric value out of range,
  * `22007` invalid datetime format, `22008` datetime field overflow) anywhere
  * in the cause chain, Prisma's input errors and adapter kinds, or mysql2's
- * length/range codes. Prisma client validation runs before any SQL.
+ * length, range and wrong-type codes. Prisma client validation runs before any SQL.
  * Other class 22 codes (division by zero, `22012`) are data faults the server
  * computes, not a refused input (M113g audit round 3, L5).
  *

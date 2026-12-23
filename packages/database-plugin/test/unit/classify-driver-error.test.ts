@@ -188,9 +188,12 @@ describe('driver condition signals', () => {
     ...['LengthMismatch', 'ValueOutOfRange'].map(
       (kind) => [kind, adapterCause(kind), adapterCause(kind + 'x')] as const,
     ),
-    ...['ER_DATA_TOO_LONG', 'ER_WARN_DATA_OUT_OF_RANGE'].map(
-      (code) => [code, { code }, { code: code + 'x' }] as const,
-    ),
+    ...[
+      'ER_DATA_TOO_LONG',
+      'ER_WARN_DATA_OUT_OF_RANGE',
+      'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
+      'WARN_DATA_TRUNCATED',
+    ].map((code) => [code, { code }, { code: code + 'x' }] as const),
     ['adapter originalCode', adapterCause('postgres', '22001'), adapterCause('postgres', '22012')],
   ] as const) {
     it(`value refusal ${label} with a negative control`, () => {

@@ -359,6 +359,16 @@ export const database = DatabasePlugin({
 });
 ```
 
+**MySQL 8.4's default sign-in.** Accounts use `caching_sha2_password` by default. The first sign-in
+after a server restart needs an encrypted connection or the server's RSA public key, and since
+mysql2 3.26.0 a plain TCP connection refuses to fetch that key. With the example as written, an app
+that is already running then answers `500` until its connections can sign in again, and a fresh
+start fails with mysql2's `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED` as the `cause` of
+`UnsupportedSqlModeError`. Give `createPool` one of these: `ssl` with your server's CA (the usual
+choice in production), `serverPublicKey` with the key you trust, or `allowPublicKeyRetrieval: true`
+on a network you trust, since anyone on the path could substitute their own key and recover the
+password.
+
 MySQL has no `RETURNING`, so a write builder without `returning()` takes the affected-row path:
 
 - `update` runs `UPDATE … WHERE key`, then reads the row back by key; it rejects as not found only

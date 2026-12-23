@@ -47,7 +47,8 @@ export const WORKER_POOL_METRICS = {
  * `TaskPoolStats.failed` for the same module, because every value here is
  * pushed from a site that also increments the pool's own `failedCount`.
  *
- * - `handler` — the task handler threw inside the worker.
+ * - `handler` — the task handler threw inside the worker, or its result could
+ *   not be cloned back.
  * - `timeout` — the task exceeded its timeout.
  * - `crash` — the worker died (module evaluation failure or uncaught error).
  * - `clone` — the input could not be structured-cloned onto the worker.

@@ -2743,13 +2743,14 @@ updated row. `deleteVersioned(repo, id, expectedVersion, options?)` deletes unde
 precondition. On a miss the record is read once: absent → `EntityNotFoundError` (`404 Not Found`,
 detail "The record does not exist."), present → `VersionConflictError` (`409 Conflict`, detail "The
 record was changed after it was read. Reload it and try again."). A delete racing between the write
-and that read is reported as not found. Both refuse before any I/O with
-`UnsupportedQueryFeatureError('write-precondition')` (`400`) for an expected version that is not a
-non-negative safe integer or a `data` that sets the version field (an empty `field` option is a
-configuration fault: a `TypeError`, served as a masked `500`), and with `'conditional-write'`
-(`501`) when the repository has no conditional member — which is also what a buffered transaction
-source answers (memory overlay and D1; Drizzle, Prisma, MongoDB, DynamoDB, Cosmos and Bigtable
-transactions apply it).
+and that read is reported as not found; inside a MySQL `repeatable-read` transaction that has
+already read, it is reported as a version conflict (`409`), because the read sees the transaction's
+snapshot. Both refuse before any I/O with `UnsupportedQueryFeatureError('write-precondition')`
+(`400`) for an expected version that is not a non-negative safe integer or a `data` that sets the
+version field (an empty `field` option is a configuration fault: a `TypeError`, served as a masked
+`500`), and with `'conditional-write'` (`501`) when the repository has no conditional member — which
+is also what a buffered transaction source answers (memory overlay and D1; Drizzle, Prisma, MongoDB,
+DynamoDB, Cosmos and Bigtable transactions apply it).
 
 | Symbol                                                                                                                                                             | Shape                                                                                                                                                                                                              |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -3714,8 +3715,9 @@ write ran. DynamoDB/Cosmos/Bigtable precondition failures at commit remain confl
 atomic primitive rejected the write.
 
 **Refused values.** Repository calls map `22001` (length), `22003` (range), `22P02`, `22007`,
-`22008`, mysql2 `ER_DATA_TOO_LONG`/`ER_WARN_DATA_OUT_OF_RANGE`, kinds
-`LengthMismatch`/`ValueOutOfRange`, Prisma client validation and known-request
+`22008`, mysql2
+`ER_DATA_TOO_LONG`/`ER_WARN_DATA_OUT_OF_RANGE`/`ER_TRUNCATED_WRONG_VALUE_FOR_FIELD`/`WARN_DATA_TRUNCATED`,
+kinds `LengthMismatch`/`ValueOutOfRange`, Prisma client validation and known-request
 `P2000`/`P2007`/`P2020` to `InvalidFieldValueError`. The mapping requires an entity, so raw
 `query()` and native transaction work do not apply it. Unknown payload fields remain
 `UnknownPayloadFieldError`, a separate 400 refusal.
@@ -7202,12 +7204,13 @@ remain usable.
   `worker_pool_workers`, `worker_pool_busy_workers`, `worker_pool_queued_tasks`, and counters
   `worker_pool_tasks_completed_total`, `worker_pool_tasks_failed_total` (also labelled `reason`:
   `handler`/`timeout`/`crash`/`clone`/`shutdown`) and `worker_pool_tasks_rejected_total` (`reason`:
-  `queue_full`/`pool_closed`/`unavailable`/`aborted`). No plugin option enables them and none
-  disables them — the instruments exist exactly when the metrics capability does. `..._failed_total`
-  summed over `reason` equals the health payload's `failed`; `..._rejected_total` counts pool-state
-  refusals and caller cancellation (before admission, queued or running), which do not increase that
-  count. Gauges are written from the health snapshot on each state change, so the two surfaces
-  cannot disagree, and no interval timer is armed.
+  `queue_full`/`pool_closed`/`unavailable`/`aborted`). `clone` covers task inputs only: a result
+  that cannot be cloned back is reported as the task's own error and counts as `handler`. No plugin
+  option enables them and none disables them — the instruments exist exactly when the metrics
+  capability does. `..._failed_total` summed over `reason` equals the health payload's `failed`;
+  `..._rejected_total` counts pool-state refusals and caller cancellation (before admission, queued
+  or running), which do not increase that count. Gauges are written from the health snapshot on each
+  state change, so the two surfaces cannot disagree, and no interval timer is armed.
 
 ---
 

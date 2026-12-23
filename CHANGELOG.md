@@ -41,6 +41,8 @@ All notable changes to this project are documented here. The format follows
   `--json` does.
 - **decorator-plugin, common** (PR pending) — The `@SubscribeBatch` refusal for a broker without
   `subscribeBatch` names the class, method and topic.
+- **database-plugin** (PR pending) — On Drizzle with MySQL, a wrong-type value (MySQL 1366 or 1265)
+  answers `400` `invalid-field-value` instead of `500`.
 
 ## [0.14.0] — 2026-12-20
 

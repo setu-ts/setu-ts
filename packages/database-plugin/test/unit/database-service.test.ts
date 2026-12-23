@@ -613,6 +613,60 @@ describe('M119e refused PostgreSQL input through the service', () => {
   });
 });
 
+describe('refused MySQL input through the service', () => {
+  for (const [code, errno] of [
+    ['ER_TRUNCATED_WRONG_VALUE_FOR_FIELD', 1366],
+    ['WARN_DATA_TRUNCATED', 1265],
+  ] as const) {
+    it(`${code} answers 400 invalid-field-value`, async () => {
+      const { InvalidFieldValueError } = await import('@setu-ts/common');
+      // The shape Drizzle throws: its wrapper renders the bound params into the message.
+      const query = 'insert into `users` (`value`) values (?)';
+      const params = ['private-canary'];
+      const driver = Object.assign(
+        new Error(`Failed query: ${query}\nparams: ${params.join(',')}`, {
+          cause: Object.assign(new Error("a value was refused for column 'value'"), {
+            code,
+            errno,
+          }),
+        }),
+        { query, params },
+      );
+      const fail = (): Promise<never> => Promise.reject(driver);
+      const source: DataSource = {
+        findById: fail,
+        findAll: fail,
+        create: fail,
+        update: fail,
+        delete: fail,
+        count: fail,
+        updateWhere: fail,
+        deleteWhere: fail,
+      };
+      const service = new DatabaseService(new MemoryAdapter(), () => source, 'drizzle');
+      const repo = service.getRepository('User');
+      for (const call of [
+        () => repo.create({ value: 'x' }),
+        () => repo.update('abc', { value: 'x' }),
+      ]) {
+        const error: unknown = await call().catch((error: unknown) => error);
+        expect(error).toBeInstanceOf(InvalidFieldValueError);
+        expect(httpStatusHintOf(error)).toEqual({
+          status: 400,
+          title: 'Bad Request',
+          detail: 'A supplied value does not fit the type of its field.',
+          problem: {
+            type: 'https://setu-ts.dev/errors/invalid-field-value',
+            title: 'Invalid Field Value',
+          },
+        });
+        expect(JSON.stringify(error)).not.toContain('private-canary');
+        expect(((error as Error).cause as Error).message).not.toContain('private-canary');
+      }
+    });
+  }
+});
+
 describe('M119e Prisma refusal diagnostics contain no supplied values', () => {
   for (const [name, code, message, unknownField] of [
     [
