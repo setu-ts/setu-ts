@@ -25,7 +25,8 @@ import * as nodeFs from 'node:fs/promises';
  * cooldown/check pin; M143o's Workers toolchain pins (`wrangler ~4.153.0`,
  * `@cloudflare/workers-types ^5.20261023.1`), which change only the three Workers `package.json`
  * hashes; and the dependency-age cooldown's new root `.npmrc` (Node, Workers) and `bunfig.toml`
- * (Bun), which add files and change no existing hash:
+ * (Bun), which add files and change no existing hash; and the Deno image's removal of the CLI pin,
+ * which changes only the Deno `Dockerfile` hash (reversing it reproduces the previous one):
  *
  *   node packages/cli/test/fixtures/capture-template-baseline.ts
  *
