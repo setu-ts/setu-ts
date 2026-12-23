@@ -1,9 +1,10 @@
 # setu check — an artifact imported from its own file counts as a hand registration (`@setu-ts/cli`)
 
-> **Status:** Approved 2026-12-22 (D1–D4 as recommended; D5 DeepSeek, then GLM 5.4). Implementation
-> starts after the soak run on this machine ends (after 12:30 IST, 2026-12-23). Branch:
-> `fix/e005-module-import-check` (a defect in merged `develop`: E005 misses a registration the
-> config makes under another name). No ROADMAP entry: off-roadmap work has no number.
+> **Status:** Approved 2026-12-22 (D1–D4 as recommended; D5 DeepSeek, then GLM 5.4); D1 amended to
+> option A 2026-12-23. Implementation starts after the soak run on this machine ends (after 12:30
+> IST, 2026-12-23). Branch: `fix/e005-module-import-check` (a defect in merged `develop`: E005
+> misses a registration the config makes under another name). No ROADMAP entry: off-roadmap work has
+> no number.
 
 ## 0. Objective & scope
 
@@ -65,12 +66,16 @@ decides today; the module rule can only add positives.
   existing `usedIn` exported under that name. A value import binding is an `ImportDefaultSpecifier`,
   `ImportNamespaceSpecifier` or `ImportSpecifier` (identifier or string imported name) in an
   `ImportDeclaration` whose `importKind` is not `type` and whose specifier's `importKind` is not
-  `type`. ANY value binding from `F` counts, not only `A`'s own symbol: a helper the artifact file
-  exports can return the registered plugin, and an unknown binding counts in the fail-safe
-  direction. A namespace binding counts on any use (`p.X`, `p[k]`, `Object.values(p)`,
-  `const { X: P } = p`).
-- **Why:** the brief's rule; it adds only positives, so no answer the name rule gives today changes.
-- **Test home:** `artifact-scanner-module-rule.test.ts` rows M1–M14, M30–M31.
+  `type`. **Amended 2026-12-23 (option A, after the code review):** the binding counts only when it
+  reaches `F` under one of `A`'s registered symbols (the `importSymbols` the barrel imports), as
+  `default`, or as a namespace, directly or through re-exports (3.3 records the name each origin is
+  reached under). A helper or constant from `F` does not count: under the first D1 it dropped
+  `EmbeddingsPlugin` from `apps/semantic-search` (its config imports only `embeddingDimensions`) and
+  every job processor whose config imports `<NAME>_JOB`/`run<Name>Job` as
+  `schematics/job.ts:133-160` documents. A namespace binding counts on any use (`p.X`, `p[k]`,
+  `Object.values(p)`, `const { X: P } = p`).
+- **Why:** a false E005 drops a registration the barrel owns, as severe as a double registration.
+- **Test home:** `artifact-scanner-module-rule.test.ts` rows M1–M14, M30–M31, M35–M38.
 
 ### 3.2 Resolving a specifier (D2)
 
@@ -107,9 +112,13 @@ decides today; the module rule can only add positives.
   `follow(T, imported)`; each `export *` adds `T` only when `n` is in `T`'s `declared`, plus
   `follow(T, n)`, and never for `n === 'default'`. For a namespace: every re-export adds its target
   and follows it as a namespace (`export * as ns`) or by its imported name. Limits: depth 8, 32
-  files read, 4 MiB parsed through its own `ConfigParseBudget`; each `(file, name)` is visited once,
-  so a cycle ends. A file that is missing, unreadable, over a limit or unparsable contributes
-  nothing past itself.
+  files read, 4 MiB parsed through its own `ConfigParseBudget`, and at most 256 `follow` visits in
+  total (amended after the code review, which measured a million `stat` calls from 64 KiB of
+  source). Each `(fromFile, specifier)` lookup is resolved once per call and memoized. A
+  `(file, name)` pair is visited again only when reached at a smaller depth than before, so a long
+  first path cannot hide a shorter one, and a cycle still ends. Each origin is recorded with the
+  name it is reached under (absent for a namespace), for 3.1. A file that is missing, unreadable,
+  over a limit or unparsable contributes nothing past itself.
 
 - **Why:** these are every re-export form TypeScript has besides an assignment; a generated
   registering barrel imports artifacts rather than re-exporting them, so importing its aggregate
@@ -192,42 +201,46 @@ The decision table is DATA in `test/unit/utils/artifact-scanner-module-rule.test
 `develop` is the answer on `origin/develop`; every row whose two columns differ must fail on develop
 (shown by restoring develop's `src/` and running the file) and pass with the change.
 
-| #   | Config (and extra project files)                                                                                                                                           | develop | new  |
-| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | ---- |
-| M1  | known miss: `import * as p from './src/plugins/serializable-check.plugin.ts'; app.register(p['Serializable' + 'CheckPlugin']())`                                           | no      | E005 |
-| M2  | known miss: `import * as p from '…plugin.ts'; for (const f of Object.values(p)) app.register(f())`                                                                         | no      | E005 |
-| M3  | known miss: `all.ts`: `export { SerializableCheckPlugin as Check } from './serializable-check.plugin.ts'`; config `import { Check as C } from './src/plugins/all.ts'; C()` | no      | E005 |
-| M4  | named `import { S } from '…plugin.ts'; S()`                                                                                                                                | E005    | E005 |
-| M5  | `import { S as Y } …; Y()`                                                                                                                                                 | E005    | E005 |
-| M6  | `import { "S" as Y } …; Y()`                                                                                                                                               | E005    | E005 |
-| M7  | default `import Check from '…plugin.ts'; app.register(Check())`                                                                                                            | no      | E005 |
-| M8  | `import * as p …; p.S()`                                                                                                                                                   | E005    | E005 |
-| M9  | `import * as p …; const k = pick(); p[k]()`                                                                                                                                | no      | E005 |
-| M10 | `import * as p …; const { S: P } = p; P()`                                                                                                                                 | E005    | E005 |
-| M11 | `import { SERIALIZABLE_DEFAULTS as D } …; use(D)` (any value binding, D1)                                                                                                  | no      | E005 |
-| M12 | type-only: `import type * as p …; let x: p.S`; `import type { S as Y } …; let y: Y`; `import { type S as Z } …; let z: Z`                                                  | no      | no   |
-| M13 | value imports never used: namespace, default and `{ S as Y }`                                                                                                              | no      | no   |
-| M14 | `import { S as Y } …` and `Y` only in a comment and a type annotation                                                                                                      | no      | no   |
-| M15 | `.js` specifier: `import Check from './src/plugins/serializable-check.plugin.js'; Check()`                                                                                 | no      | E005 |
-| M16 | extensionless: `import Check from './src/plugins/serializable-check.plugin'; Check()`                                                                                      | no      | E005 |
-| M17 | normalized: `import Check from './src/other/../plugins/serializable-check.plugin.ts'; Check()`                                                                             | no      | E005 |
-| M18 | bare specifier: `import Check from '@app/plugins/serializable-check.plugin.ts'; Check()` (unresolved)                                                                      | no      | no   |
-| M19 | bare specifier, name rule still applies: `import { S } from '@app/plugins/serializable-check.plugin.ts'; S()`                                                              | E005    | E005 |
-| M20 | climbs out: `import Check from '../x/src/plugins/serializable-check.plugin.ts'; Check()`                                                                                   | no      | no   |
-| M21 | directory index: `src/plugins/bundle/index.ts` re-exports S as `Check`; config `import { Check as C } from './src/plugins/bundle'; C()`                                    | no      | E005 |
-| M22 | `export *`: `all.ts`: `export * from './serializable-check.plugin.ts'`; config `import { S as C } from './src/plugins/all.ts'; C()`                                        | E005    | E005 |
-| M23 | `export *` does not invent: `all.ts` star-re-exports the artifact and `export { Other } from './other.ts'`; config `import { Other as O } …all.ts; O()`                    | no      | no   |
-| M24 | two hops: `a.ts` → `b.ts` → artifact, renamed at each hop; config uses the last name                                                                                       | no      | E005 |
-| M25 | local re-export: `all.ts`: `import { S as X } from './serializable-check.plugin.ts'; export { X as Check }`; config `import { Check as C } …; C()`                         | no      | E005 |
-| M26 | `export default` of an import: `all.ts`: `import X from './serializable-check.plugin.ts'; export default X`; config `import D from './src/plugins/all.ts'; D()`            | no      | E005 |
-| M27 | namespace of a re-exporter: `import * as all from './src/plugins/all.ts'; Object.values(all)` (all.ts re-exports S)                                                        | no      | E005 |
-| M28 | `export * as ns`: `all.ts`: `export * as ns from './serializable-check.plugin.ts'`; config `import { ns as n } …; n.S()`                                                   | E005    | E005 |
-| M29 | `export type { S as Check } from …` in all.ts; config `import { Check as C } …; let c: C` (type-only re-export)                                                            | no      | no   |
-| M30 | generated barrel: `import { GENERATED_PLUGINS } from './src/plugins/index.ts'; plugins: [...GENERATED_PLUGINS]` (barrel imports S)                                         | no      | no   |
-| M31 | generated barrel namespace: `import * as gen from './src/plugins/index.ts'; gen.GENERATED_PLUGINS`                                                                         | no      | no   |
-| M32 | listing-only seam: functional services barrel re-exports a service; config imports it under another name and uses it                                                       | no      | no   |
-| M33 | unparsable config with a value import of the artifact under another name (module rule off; raw text)                                                                       | no      | no   |
-| M34 | config with `import()`: `import Check from '…plugin.ts'` unused, plus `await import('./x.ts')` (3.5 fallback)                                                              | no      | E005 |
+| #   | Config (and extra project files)                                                                                                                                              | develop | new  |
+| --- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- | ---- |
+| M1  | known miss: `import * as p from './src/plugins/serializable-check.plugin.ts'; app.register(p['Serializable' + 'CheckPlugin']())`                                              | no      | E005 |
+| M2  | known miss: `import * as p from '…plugin.ts'; for (const f of Object.values(p)) app.register(f())`                                                                            | no      | E005 |
+| M3  | known miss: `all.ts`: `export { SerializableCheckPlugin as Check } from './serializable-check.plugin.ts'`; config `import { Check as C } from './src/plugins/all.ts'; C()`    | no      | E005 |
+| M4  | named `import { S } from '…plugin.ts'; S()`                                                                                                                                   | E005    | E005 |
+| M5  | `import { S as Y } …; Y()`                                                                                                                                                    | E005    | E005 |
+| M6  | `import { "S" as Y } …; Y()`                                                                                                                                                  | E005    | E005 |
+| M7  | default `import Check from '…plugin.ts'; app.register(Check())`                                                                                                               | no      | E005 |
+| M8  | `import * as p …; p.S()`                                                                                                                                                      | E005    | E005 |
+| M9  | `import * as p …; const k = pick(); p[k]()`                                                                                                                                   | no      | E005 |
+| M10 | `import * as p …; const { S: P } = p; P()`                                                                                                                                    | E005    | E005 |
+| M11 | `import { SERIALIZABLE_DEFAULTS as D } …; use(D)` (a helper binding; option A)                                                                                                | no      | no   |
+| M12 | type-only: `import type * as p …; let x: p.S`; `import type { S as Y } …; let y: Y`; `import { type S as Z } …; let z: Z`                                                     | no      | no   |
+| M13 | value imports never used: namespace, default and `{ S as Y }`                                                                                                                 | no      | no   |
+| M14 | `import { S as Y } …` and `Y` only in a comment and a type annotation                                                                                                         | no      | no   |
+| M15 | `.js` specifier: `import Check from './src/plugins/serializable-check.plugin.js'; Check()`                                                                                    | no      | E005 |
+| M16 | extensionless: `import Check from './src/plugins/serializable-check.plugin'; Check()`                                                                                         | no      | E005 |
+| M17 | normalized: `import Check from './src/other/../plugins/serializable-check.plugin.ts'; Check()`                                                                                | no      | E005 |
+| M18 | bare specifier: `import Check from '@app/plugins/serializable-check.plugin.ts'; Check()` (unresolved)                                                                         | no      | no   |
+| M19 | bare specifier, name rule still applies: `import { S } from '@app/plugins/serializable-check.plugin.ts'; S()`                                                                 | E005    | E005 |
+| M20 | climbs out: `import Check from '../x/src/plugins/serializable-check.plugin.ts'; Check()`                                                                                      | no      | no   |
+| M21 | directory index: `src/plugins/bundle/index.ts` re-exports S as `Check`; config `import { Check as C } from './src/plugins/bundle'; C()`                                       | no      | E005 |
+| M22 | `export *`: `all.ts`: `export * from './serializable-check.plugin.ts'`; config `import { S as C } from './src/plugins/all.ts'; C()`                                           | E005    | E005 |
+| M23 | `export *` does not invent: `all.ts` star-re-exports the artifact and `export { Other } from './other.ts'`; config `import { Other as O } …all.ts; O()`                       | no      | no   |
+| M24 | two hops: `a.ts` → `b.ts` → artifact, renamed at each hop; config uses the last name                                                                                          | no      | E005 |
+| M25 | local re-export: `all.ts`: `import { S as X } from './serializable-check.plugin.ts'; export { X as Check }`; config `import { Check as C } …; C()`                            | no      | E005 |
+| M26 | `export default` of an import: `all.ts`: `import X from './serializable-check.plugin.ts'; export default X`; config `import D from './src/plugins/all.ts'; D()`               | no      | E005 |
+| M27 | namespace of a re-exporter: `import * as all from './src/plugins/all.ts'; Object.values(all)` (all.ts re-exports S)                                                           | no      | E005 |
+| M28 | `export * as ns`: `all.ts`: `export * as ns from './serializable-check.plugin.ts'`; config `import { ns as n } …; n.S()`                                                      | E005    | E005 |
+| M29 | `export type { S as Check } from …` in all.ts; config `import { Check as C } …; let c: C` (type-only re-export)                                                               | no      | no   |
+| M30 | generated barrel: `import { GENERATED_PLUGINS } from './src/plugins/index.ts'; plugins: [...GENERATED_PLUGINS]` (barrel imports S)                                            | no      | no   |
+| M31 | generated barrel namespace: `import * as gen from './src/plugins/index.ts'; gen.GENERATED_PLUGINS`                                                                            | no      | no   |
+| M32 | listing-only seam: functional services barrel re-exports a service; config imports it under another name and uses it                                                          | no      | no   |
+| M33 | unparsable config with a value import of the artifact under another name (module rule off; raw text)                                                                          | no      | no   |
+| M34 | config with `import()`: `import Check from '…plugin.ts'` unused, plus `await import('./x.ts')` (3.5 fallback)                                                                 | no      | E005 |
+| M35 | helper only, plugin from the barrel: `import { GENERATED_PLUGINS } from './src/plugins/index.ts'; import { SERIALIZABLE_DEFAULTS } from '…plugin.ts'`, both used              | no      | no   |
+| M36 | job guidance (`JOBS_SEAM`): `import { NIGHTLY_JOB, runNightlyJob } from './src/jobs/nightly.job.ts'` used in a scheduler job; `createNightlyJobProcessor` stays in the barrel | no      | no   |
+| M37 | helper through a renamed re-export: `all.ts`: `export { SERIALIZABLE_DEFAULTS as D } from …`; config `import { D } …all.ts; use(D)`                                           | no      | no   |
+| M38 | namespace of the artifact file used only for a helper: `import * as p …; use(p.SERIALIZABLE_DEFAULTS)` (namespace counts on any use)                                          | no      | E005 |
 
 Every row of the existing `SHAPES` table (`hand-registration.test.ts`, rows 1–29 with lettered rows)
 also runs through `scanArtifacts` with the artifact file present and must give the same answer as
@@ -263,14 +276,15 @@ module-rule test file, record which rows fail (exactly those whose columns diffe
 
 ## 8. Risks & mitigations
 
-- **A false E005 from an over-wide origin** (a helper binding, a namespace of a re-exporter). The
-  barrel then omits a wanted artifact. Mitigation: `setu check` reports E005 naming the artifact and
-  the config, and the fix is local; the brief accepts false positives over double registrations.
+- **A false E005 from an over-wide origin** (a namespace of the artifact file or of a re-exporter,
+  row M38). The barrel then omits a wanted artifact. Mitigation: `setu check` reports E005 naming
+  the artifact and the config, and the fix is to import the helper by name. Helper bindings no
+  longer count (option A).
 - **Reading project files beyond the config.** Mitigation: only files the config's relative imports
   reach, through the same capped, link-checked read as every other scanner read, within depth, file
   and byte limits.
-- **Slower scans.** Mitigation: a config imports few relative modules; each is stat-ed and parsed at
-  most once per scan.
+- **Slower scans.** Mitigation: each specifier is resolved and each file parsed at most once per
+  scan, within the 256-visit budget.
 
 ## 9. Out of scope
 
