@@ -3723,8 +3723,8 @@ atomic primitive rejected the write.
 
 **Refused values.** Repository calls map `22001` (length), `22003` (range), `22P02`, `22007`,
 `22008`, mysql2
-`ER_DATA_TOO_LONG`/`ER_WARN_DATA_OUT_OF_RANGE`/`ER_TRUNCATED_WRONG_VALUE_FOR_FIELD`/`ER_TRUNCATED_WRONG_VALUE`/`WARN_DATA_TRUNCATED`,
-mariadb `1366`/`1292` read only from Prisma's `kind: 'mysql'` adapter cause, kinds
+`ER_DATA_TOO_LONG`/`ER_WARN_DATA_OUT_OF_RANGE`/`ER_TRUNCATED_WRONG_VALUE_FOR_FIELD`/`ER_TRUNCATED_WRONG_VALUE`/`ER_WRONG_VALUE`/`WARN_DATA_TRUNCATED`,
+mariadb `1366`/`1292`/`1525` read only from Prisma's `kind: 'mysql'` adapter cause, kinds
 `LengthMismatch`/`ValueOutOfRange`, Prisma client validation and known-request
 `P2000`/`P2007`/`P2020` to `InvalidFieldValueError`. The mapping requires an entity, so raw
 `query()` and native transaction work do not apply it. Unknown payload fields remain

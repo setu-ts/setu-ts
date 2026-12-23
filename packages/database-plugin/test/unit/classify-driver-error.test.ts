@@ -193,11 +193,13 @@ describe('driver condition signals', () => {
       'ER_WARN_DATA_OUT_OF_RANGE',
       'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
       'ER_TRUNCATED_WRONG_VALUE',
+      'ER_WRONG_VALUE',
       'WARN_DATA_TRUNCATED',
     ].map((code) => [code, { code }, { code: code + 'x' }] as const),
     ['adapter originalCode', adapterCause('postgres', '22001'), adapterCause('postgres', '22012')],
     ['mariadb 1366', adapterCause('mysql', '1366'), adapterCause('postgres', '1366')],
     ['mariadb 1292', adapterCause('mysql', '1292'), adapterCause('postgres', '1292')],
+    ['mariadb 1525', adapterCause('mysql', '1525'), adapterCause('postgres', '1525')],
   ] as const) {
     it(`value refusal ${label} with a negative control`, () => {
       expect(refusedInputOf(input)).toEqual({ kind: 'value' });
@@ -208,7 +210,7 @@ describe('driver condition signals', () => {
   }
 
   it('reads mariadb value-refusal codes only from the MySQL adapter cause', () => {
-    for (const code of ['1366', '1292']) {
+    for (const code of ['1366', '1292', '1525']) {
       expect(isValueTypeRefusal({ code })).toBe(false);
       expect(refusedInputOf({ code })).toBeNull();
     }

@@ -722,6 +722,86 @@ describe('refused MySQL input through the service', () => {
     expect(serialized).toContain('users.email');
     expect(serialized).not.toContain('private-canary');
   });
+
+  it('a 1525 wrong value in a date filter answers 400 from findAll and count, not from query()', async () => {
+    const { InvalidFieldValueError, serializeError } = await import('@setu-ts/common');
+    const message = "Incorrect TIMESTAMP value: 'private-canary'";
+    const query = 'select * from `users` where `createdAt` = ?';
+    const driver = Object.assign(
+      new Error(`Failed query: ${query}\nparams: private-canary`, {
+        cause: Object.assign(new Error(message), {
+          code: 'ER_WRONG_VALUE',
+          errno: 1525,
+          sqlState: 'HY000',
+          sqlMessage: message,
+          sql: "select * from `users` where `createdAt` = 'private-canary'",
+          stack: `Error: ${message}\n    at PromisePool.query (mysql2.js:1:2)`,
+        }),
+      }),
+      { query, params: ['private-canary'] },
+    );
+    const chainText = (error: unknown): string => {
+      const parts: string[] = [];
+      let node: unknown = error;
+      while (node instanceof Error) {
+        parts.push(node.message, node.stack ?? '');
+        const own: Record<string, unknown> = {};
+        for (const key of Object.getOwnPropertyNames(node)) {
+          if (key !== 'cause') own[key] = (node as unknown as Record<string, unknown>)[key];
+        }
+        parts.push(JSON.stringify(own));
+        node = node.cause;
+      }
+      return parts.join('\n');
+    };
+    expect(chainText(driver)).toContain('private-canary');
+    const fail = (): Promise<never> => Promise.reject(driver);
+    const source: DataSource = {
+      findById: fail,
+      findAll: fail,
+      create: fail,
+      update: fail,
+      delete: fail,
+      count: fail,
+      updateWhere: fail,
+      deleteWhere: fail,
+    };
+    const filter = {
+      type: 'comparison',
+      field: 'createdAt',
+      operator: 'eq',
+      value: 'private-canary',
+    } as const;
+    const service = new DatabaseService(new MemoryAdapter(), () => source, 'drizzle');
+    const repo = service.getRepository('User');
+    for (const call of [() => repo.findAll({ filter }), () => repo.count({ filter })]) {
+      const error: unknown = await call().catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(InvalidFieldValueError);
+      expect(httpStatusHintOf(error)).toEqual({
+        status: 400,
+        title: 'Bad Request',
+        detail: 'A supplied value does not fit the type of its field.',
+        problem: {
+          type: 'https://setu-ts.dev/errors/invalid-field-value',
+          title: 'Invalid Field Value',
+        },
+      });
+      expect(JSON.stringify(serializeError(error))).not.toContain('private-canary');
+      expect(chainText(error)).not.toContain('private-canary');
+    }
+    const adapter: IDatabaseAdapter = {
+      connect: () => Promise.resolve(),
+      disconnect: () => Promise.resolve(),
+      isReady: () => true,
+      createDataSource: () => source,
+      rawQuery: () => Promise.reject(driver),
+      beginTransaction: () => Promise.reject(new Error('unused')),
+    };
+    const rawService = new DatabaseService(adapter, () => source, 'drizzle');
+    const rawError: unknown = await rawService.query('select 1').catch((caught: unknown) => caught);
+    expect(rawError).not.toBeInstanceOf(InvalidFieldValueError);
+    expect(chainText(rawError)).not.toContain('private-canary');
+  });
 });
 
 describe('refused MySQL values through Prisma', () => {
@@ -754,7 +834,7 @@ describe('refused MySQL values through Prisma', () => {
     };
   };
 
-  for (const originalCode of ['1366', '1292']) {
+  for (const originalCode of ['1366', '1292', '1525']) {
     it(`P2039 over mariadb ${originalCode} answers 400 invalid-field-value without the value`, async () => {
       const { InvalidFieldValueError } = await import('@setu-ts/common');
       const source = failingSource(prismaError('P2039', originalCode));

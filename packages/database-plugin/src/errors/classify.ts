@@ -412,8 +412,8 @@ export function isConnectionLostMidCall(
 }
 
 /**
- * The class 22 codes and mysql2's length, range and wrong-type code names a
- * supplied value can cause; see {@linkcode isValueTypeRefusal}.
+ * The class 22 codes and mysql2's length, range, wrong-type and wrong-value
+ * code names a supplied value can cause; see {@linkcode isValueTypeRefusal}.
  */
 const VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set([
   '22P02',
@@ -425,16 +425,18 @@ const VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set([
   'ER_WARN_DATA_OUT_OF_RANGE',
   'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
   'ER_TRUNCATED_WRONG_VALUE',
+  'ER_WRONG_VALUE',
   'WARN_DATA_TRUNCATED',
 ]);
 
 /**
  * The numeric strings Prisma's MySQL adapter reports for a refused value
- * (`1366` wrong type for a column, `1292` truncated wrong value), read only
- * from that adapter's cause (`namespace === 'mysql-adapter'`): a bare numeric
- * string is not a value-refusal signal in any other namespace.
+ * (`1366` wrong type for a column, `1292` truncated wrong value, `1525` wrong
+ * value for a temporal column), read only from that adapter's cause
+ * (`namespace === 'mysql-adapter'`): a bare numeric string is not a
+ * value-refusal signal in any other namespace.
  */
-const MARIADB_VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set(['1366', '1292']);
+const MARIADB_VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set(['1366', '1292', '1525']);
 
 /** One value-refusal vocabulary for repositories and keyset cursors. */
 function isValueRefusal({ code, name, kind, namespace }: DriverErrorMembers): boolean {
@@ -477,10 +479,10 @@ export function isLockTimeout(
  * `22P02` invalid text representation, `22003` numeric value out of range,
  * `22007` invalid datetime format, `22008` datetime field overflow) anywhere
  * in the cause chain, Prisma's input errors and adapter kinds, or mysql2's
- * length, range and wrong-type codes (`1366`/`1292` are read only from
- * Prisma's MySQL adapter cause). Prisma client validation runs before any SQL.
- * Other class 22 codes (division by zero, `22012`) are data faults the server
- * computes, not a refused input (M113g audit round 3, L5).
+ * length, range, wrong-type and wrong-value codes (`1366`/`1292`/`1525` are
+ * read only from Prisma's MySQL adapter cause). Prisma client validation runs
+ * before any SQL. Other class 22 codes (division by zero, `22012`) are data
+ * faults the server computes, not a refused input (M113g audit round 3, L5).
  *
  * Internal. The Drizzle and Prisma keyset pages use it to answer a forged,
  * well-formed cursor carrying a mistyped value with `InvalidCursorError`

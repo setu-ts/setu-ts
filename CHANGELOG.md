@@ -46,11 +46,12 @@ All notable changes to this project are documented here. The format follows
 - **database-plugin** (PR pending) — MySQL's wrong-type (1366) and duplicate-entry (1062) errors no
   longer put the submitted value in the log, and neither do Prisma's `P2010` and `P2039` errors that
   embed them or a PostgreSQL data exception.
-- **database-plugin** (PR pending) — MySQL's truncated-value error (1292,
-  `ER_TRUNCATED_WRONG_VALUE`) answers `400` `invalid-field-value` on repository calls, and its
-  quoted value stays out of the log.
-- **database-plugin** (PR pending) — MySQL 1366 and 1292 through Prisma's MySQL adapter answer `400`
-  `invalid-field-value` on repository calls instead of `500`.
+- **database-plugin** (PR pending) — MySQL's truncated-value (1292, `ER_TRUNCATED_WRONG_VALUE`) and
+  wrong-value (1525, `ER_WRONG_VALUE`, a non-date value in a date filter) errors answer `400`
+  `invalid-field-value` on repository calls, and their quoted values stay out of the log.
+- **database-plugin** (PR pending) — MySQL 1366, 1292 and 1525 (`ER_WRONG_VALUE`, a non-date value
+  in a date filter) through Prisma's MySQL adapter answer `400` `invalid-field-value` on repository
+  calls instead of `500`.
 - **database-plugin** (PR pending) — mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals
   answer `503` `database-pool-saturated`, and a probe that hits one no longer reports `down`.
 - **messaging-plugin** (PR pending) — The batch consumer span carries
