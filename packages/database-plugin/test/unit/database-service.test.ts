@@ -614,9 +614,13 @@ describe('M119e refused PostgreSQL input through the service', () => {
 });
 
 describe('refused MySQL input through the service', () => {
-  for (const [code, errno] of [
-    ['ER_TRUNCATED_WRONG_VALUE_FOR_FIELD', 1366],
-    ['WARN_DATA_TRUNCATED', 1265],
+  for (const [code, errno, message] of [
+    [
+      'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
+      1366,
+      "Incorrect integer value: 'private-canary' for column 'value' at row 1",
+    ],
+    ['WARN_DATA_TRUNCATED', 1265, "Data truncated for column 'value' at row 1"],
   ] as const) {
     it(`${code} answers 400 invalid-field-value`, async () => {
       const { InvalidFieldValueError } = await import('@setu-ts/common');
@@ -625,9 +629,10 @@ describe('refused MySQL input through the service', () => {
       const params = ['private-canary'];
       const driver = Object.assign(
         new Error(`Failed query: ${query}\nparams: ${params.join(',')}`, {
-          cause: Object.assign(new Error("a value was refused for column 'value'"), {
+          cause: Object.assign(new Error(message), {
             code,
             errno,
+            sqlMessage: message,
           }),
         }),
         { query, params },
@@ -662,9 +667,52 @@ describe('refused MySQL input through the service', () => {
         });
         expect(JSON.stringify(error)).not.toContain('private-canary');
         expect(((error as Error).cause as Error).message).not.toContain('private-canary');
+        const inner = ((error as Error).cause as Error).cause as Error & { code?: string };
+        expect(inner.message).not.toContain('private-canary');
+        expect(inner.code).toBe(code);
       }
     });
   }
+
+  it('a MySQL duplicate key stays 409 and drops the duplicated value', async () => {
+    const { DuplicateKeyError, serializeError } = await import('@setu-ts/common');
+    const query = 'insert into `users` (`email`) values (?)';
+    const message = "Duplicate entry 'private-canary' for key 'users.email'";
+    const driver = Object.assign(
+      new Error(`Failed query: ${query}\nparams: private-canary`, {
+        cause: Object.assign(new Error(message), {
+          code: 'ER_DUP_ENTRY',
+          errno: 1062,
+          sqlState: 'HY000',
+          sqlMessage: message,
+          sql: "insert into `users` (`email`) values ('private-canary')",
+          stack: `Error: ${message}\n    at PromisePool.query (mysql2.js:1:2)`,
+        }),
+      }),
+      { query, params: ['private-canary'] },
+    );
+    const fail = (): Promise<never> => Promise.reject(driver);
+    const source: DataSource = {
+      findById: fail,
+      findAll: fail,
+      create: fail,
+      update: fail,
+      delete: fail,
+      count: fail,
+      updateWhere: fail,
+      deleteWhere: fail,
+    };
+    const service = new DatabaseService(new MemoryAdapter(), () => source, 'drizzle');
+    const error: unknown = await service
+      .getRepository('User')
+      .create({ value: 'x' })
+      .catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(DuplicateKeyError);
+    expect(httpStatusHintOf(error)?.status).toBe(409);
+    const serialized = JSON.stringify(serializeError(error));
+    expect(serialized).toContain('users.email');
+    expect(serialized).not.toContain('private-canary');
+  });
 });
 
 describe('M119e Prisma refusal diagnostics contain no supplied values', () => {

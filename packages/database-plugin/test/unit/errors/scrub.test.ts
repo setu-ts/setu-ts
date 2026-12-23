@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { classifyDriverError } from '../../../src/errors/classify.ts';
 import { scrubDriverError } from '../../../src/errors/scrub.ts';
 
 function queryError(cause?: unknown): Error & { query: string; params: unknown[] } {
@@ -14,6 +15,26 @@ function queryError(cause?: unknown): Error & { query: string; params: unknown[]
         'Error: Failed query: select $1\nparams: private-email\n    at query (driver.js:1:2)\n    at run (app.js:2:3)',
     },
   );
+}
+
+function everything(error: unknown): string {
+  const parts: string[] = [];
+  let node: unknown = error;
+  while (node instanceof Error) {
+    parts.push(node.message, node.stack ?? '');
+    const own: Record<string, unknown> = {};
+    for (const key of Object.getOwnPropertyNames(node)) {
+      if (key !== 'cause') own[key] = (node as unknown as Record<string, unknown>)[key];
+    }
+    parts.push(JSON.stringify(own));
+    const adapterError = (node as unknown as { meta?: { driverAdapterError?: unknown } }).meta
+      ?.driverAdapterError;
+    if (adapterError instanceof Error) {
+      parts.push(adapterError.message, JSON.stringify(adapterError.cause));
+    }
+    node = node.cause;
+  }
+  return parts.join('\n');
 }
 
 describe('scrubDriverError', () => {
@@ -144,8 +165,16 @@ describe('scrubDriverError', () => {
     );
   });
 
-  it('leaves non-class-22 codes and code-less errors untouched', () => {
-    for (const code of ['23505', '40001', 'ER_DUP_ENTRY', '2200', '22p02']) {
+  it('leaves codes outside the scrub rules and code-less errors untouched', () => {
+    for (const code of [
+      '23505',
+      '40001',
+      'ER_DATA_TOO_LONG',
+      'WARN_DATA_TRUNCATED',
+      'ER_LOCK_DEADLOCK',
+      '2200',
+      '22p02',
+    ]) {
       const node = Object.assign(new Error(`keep ${code}`), { code });
       expect(scrubDriverError(node)).toBe(node);
     }
@@ -191,6 +220,259 @@ describe('scrubDriverError', () => {
     const copy = scrubDriverError(frozen) as Error & { detail?: unknown };
     expect(copy).not.toBe(frozen);
     expect(copy.detail).toBeUndefined();
+  });
+});
+
+describe('scrubDriverError — MySQL messages that quote the input', () => {
+  function mysqlError(code: string, errno: number, message: string): Error {
+    return Object.assign(new Error(message), {
+      code,
+      errno,
+      sqlState: 'HY000',
+      sqlMessage: message,
+      sql: "insert into `users` (`email`) values ('private-canary')",
+      stack: `Error: ${message}\n    at PromisePool.query (mysql2.js:1:2)`,
+    });
+  }
+
+  function drizzleError(cause: unknown): Error {
+    const query = 'insert into `users` (`email`) values (?)';
+    return Object.assign(new Error(`Failed query: ${query}\nparams: private-canary`, { cause }), {
+      query,
+      params: ['private-canary'],
+    });
+  }
+
+  it('rebuilds a 1366 wrong-type error without the quoted value, sqlMessage or sql', () => {
+    const original = drizzleError(
+      mysqlError(
+        'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
+        1366,
+        "Incorrect integer value: 'private-canary' for column 'qty' at row 1",
+      ),
+    );
+    expect(everything(original)).toContain('private-canary');
+    const clean = scrubDriverError(original) as Error;
+    expect(everything(clean)).not.toContain('private-canary');
+    const cause = clean.cause as Error & { code?: string; errno?: number };
+    expect(cause.message).toBe('Refused value (MySQL ER_TRUNCATED_WRONG_VALUE_FOR_FIELD)');
+    expect(cause.stack).toBe(
+      'Refused value (MySQL ER_TRUNCATED_WRONG_VALUE_FOR_FIELD)\n    at PromisePool.query (mysql2.js:1:2)',
+    );
+    expect(cause.code).toBe('ER_TRUNCATED_WRONG_VALUE_FOR_FIELD');
+    expect(cause.errno).toBe(1366);
+    expect(Object.hasOwn(cause, 'sql')).toBe(false);
+    expect(Object.hasOwn(cause, 'sqlMessage')).toBe(false);
+  });
+
+  it('rebuilds a 1062 duplicate entry keeping the key name but not the value', () => {
+    const original = drizzleError(
+      mysqlError('ER_DUP_ENTRY', 1062, "Duplicate entry 'private-canary' for key 'users.email'"),
+    );
+    expect(everything(original)).toContain('private-canary');
+    const clean = scrubDriverError(original) as Error;
+    expect(everything(clean)).not.toContain('private-canary');
+    const cause = clean.cause as Error & { code?: string; errno?: number };
+    expect(cause.message).toBe("Duplicate entry for key 'users.email' (MySQL ER_DUP_ENTRY)");
+    expect(cause.stack).toBe(
+      "Duplicate entry for key 'users.email' (MySQL ER_DUP_ENTRY)\n    at PromisePool.query (mysql2.js:1:2)",
+    );
+    expect(cause.code).toBe('ER_DUP_ENTRY');
+    expect(cause.errno).toBe(1062);
+    expect(Object.hasOwn(cause, 'sql')).toBe(false);
+    expect(Object.hasOwn(cause, 'sqlMessage')).toBe(false);
+  });
+
+  it('reads the key only from the anchored suffix and only identifier characters', () => {
+    const imitated = drizzleError(
+      mysqlError(
+        'ER_DUP_ENTRY',
+        1062,
+        "Duplicate entry 'x' for key 'private-canary' for key 'users.email'",
+      ),
+    );
+    const cleanImitated = scrubDriverError(imitated) as Error;
+    expect((cleanImitated.cause as Error).message).toBe(
+      "Duplicate entry for key 'users.email' (MySQL ER_DUP_ENTRY)",
+    );
+    expect(everything(cleanImitated)).not.toContain('private-canary');
+    const accented = drizzleError(
+      mysqlError('ER_DUP_ENTRY', 1062, "Duplicate entry 'private-canary' for key 'clé'"),
+    );
+    const cleanAccented = scrubDriverError(accented) as Error;
+    expect((cleanAccented.cause as Error).message).toBe('Duplicate entry (MySQL ER_DUP_ENTRY)');
+    expect(everything(cleanAccented)).not.toContain('private-canary');
+  });
+
+  it('leaves a data-too-long error untouched under the Drizzle wrapper', () => {
+    const inner = mysqlError('ER_DATA_TOO_LONG', 1406, "Data too long for column 'name' at row 1");
+    const clean = scrubDriverError(drizzleError(inner)) as Error;
+    expect(clean.cause).toBe(inner);
+    expect(inner.message).toBe("Data too long for column 'name' at row 1");
+  });
+
+  it('keeps no own errno when the 1366 error has none', () => {
+    const inner = mysqlError(
+      'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
+      1366,
+      "Incorrect integer value: 'private-canary' for column 'qty' at row 1",
+    );
+    delete (inner as { errno?: number }).errno;
+    const clean = scrubDriverError(drizzleError(inner)) as Error;
+    expect(Object.hasOwn(clean.cause as Error, 'errno')).toBe(false);
+  });
+});
+
+describe('scrubDriverError — Prisma errors that embed the driver message', () => {
+  function rawStatementError(
+    originalCode: string,
+    kind: string,
+    originalMessage: string,
+  ): Error & { code: string; meta: { driverAdapterError: Error } } {
+    const message =
+      '\nInvalid `prisma.$queryRawUnsafe()` invocation:\n\n\n' +
+      `Raw query failed. Code: \`${originalCode}\`. Message: \`${originalMessage}\``;
+    const driverAdapterError = new Error('Driver adapter error', {
+      cause: { originalCode, originalMessage, kind },
+    });
+    driverAdapterError.name = 'DriverAdapterError';
+    return Object.assign(new Error(message), {
+      name: 'PrismaClientKnownRequestError',
+      code: 'P2010',
+      clientVersion: '7.10.1',
+      meta: { driverAdapterError },
+      stack: `PrismaClientKnownRequestError: ${message}\n    at handleRequestError (runtime.js:1:2)`,
+    });
+  }
+
+  it('rebuilds the wrapper when the driver error quotes the value, keeping classification', () => {
+    const cases = [
+      [
+        '1062',
+        'UniqueConstraintViolation',
+        "Duplicate entry 'private-canary' for key 'account.PRIMARY'",
+        "Raw query failed (P2010): Duplicate entry for key 'account.PRIMARY' (MySQL ER_DUP_ENTRY)",
+        'duplicate',
+      ],
+      [
+        '1366',
+        'mysql',
+        "Incorrect integer value: 'private-canary' for column 'qty' at row 1",
+        'Raw query failed (P2010): Refused value (MySQL ER_TRUNCATED_WRONG_VALUE_FOR_FIELD)',
+        null,
+      ],
+      [
+        '22003',
+        'ValueOutOfRange',
+        'value "private-canary" is out of range for type integer',
+        'Raw query failed (P2010): Data exception (SQLSTATE 22003)',
+        null,
+      ],
+    ] as const;
+    for (const [originalCode, kind, originalMessage, expected, expectedClass] of cases) {
+      const original = rawStatementError(originalCode, kind, originalMessage);
+      expect(everything(original)).toContain('private-canary');
+      const clean = scrubDriverError(original) as Error & { code?: string };
+      expect(clean).not.toBe(original);
+      expect(everything(clean)).not.toContain('private-canary');
+      expect(clean.message).toBe(expected);
+      expect(clean.name).toBe('PrismaClientKnownRequestError');
+      expect(clean.code).toBe('P2010');
+      expect(clean.stack).toBe(`${expected}\n    at handleRequestError (runtime.js:1:2)`);
+      expect(classifyDriverError(clean, 'prisma')).toBe(classifyDriverError(original, 'prisma'));
+      expect(classifyDriverError(clean, 'prisma')).toBe(expectedClass);
+    }
+  });
+
+  it('leaves driver codes outside the scrub rules on the same object', () => {
+    const cases = [
+      ['1406', 'LengthMismatch', "Data too long for column 'code' at row 1"],
+      [
+        '1213',
+        'TransactionWriteConflict',
+        'Deadlock found when trying to get lock; try restarting transaction',
+      ],
+    ] as const;
+    for (const [originalCode, kind, originalMessage] of cases) {
+      const original = rawStatementError(originalCode, kind, originalMessage);
+      const clean = scrubDriverError(original) as Error;
+      expect(clean).toBe(original);
+      expect(clean.message).toContain(originalMessage);
+    }
+  });
+
+  it('leaves a P2002 unique violation untouched even with a 1062 adapter cause', () => {
+    const original = rawStatementError(
+      '1062',
+      'UniqueConstraintViolation',
+      "Duplicate entry 'private-canary' for key 'account.PRIMARY'",
+    );
+    original.code = 'P2002';
+    expect(scrubDriverError(original)).toBe(original);
+    expect(original.message).toContain('private-canary');
+  });
+
+  it('rebuilds a P2039 model-query error with the database-error prefix', () => {
+    const original = rawStatementError(
+      '1366',
+      'mysql',
+      "Incorrect integer value: 'private-canary' for column 'qty' at row 1",
+    );
+    original.code = 'P2039';
+    original.message = original.message.replace('Raw query failed.', 'Database error.');
+    original.stack = `PrismaClientKnownRequestError: ${original.message}\n    at handleRequestError (runtime.js:1:2)`;
+    expect(everything(original)).toContain('private-canary');
+    const clean = scrubDriverError(original) as Error & { code?: string };
+    expect(everything(clean)).not.toContain('private-canary');
+    expect(clean.message).toBe(
+      'Database error (P2039): Refused value (MySQL ER_TRUNCATED_WRONG_VALUE_FOR_FIELD)',
+    );
+    expect(clean.code).toBe('P2039');
+  });
+
+  it('leaves a P2010 whose adapter cause carries only a kind untouched', () => {
+    const original = rawStatementError(
+      '1062',
+      'UniqueConstraintViolation',
+      "Duplicate entry 'private-canary' for key 'account.PRIMARY'",
+    );
+    original.meta.driverAdapterError.cause = { kind: 'SocketTimeout' };
+    expect(scrubDriverError(original)).toBe(original);
+  });
+
+  it('rebuilds without a kind when the adapter cause carries none', () => {
+    const original = rawStatementError(
+      '1062',
+      'UniqueConstraintViolation',
+      "Duplicate entry 'private-canary' for key 'account.PRIMARY'",
+    );
+    original.meta.driverAdapterError.cause = {
+      originalCode: '1062',
+      originalMessage: "Duplicate entry 'private-canary' for key 'account.PRIMARY'",
+    };
+    const clean = scrubDriverError(original) as Error & {
+      meta: { driverAdapterError: { cause: Record<string, unknown> } };
+    };
+    expect(clean.message).toBe(
+      "Raw query failed (P2010): Duplicate entry for key 'account.PRIMARY' (MySQL ER_DUP_ENTRY)",
+    );
+    expect(Object.hasOwn(clean.meta.driverAdapterError.cause, 'kind')).toBe(false);
+    expect(everything(clean)).not.toContain('private-canary');
+  });
+
+  it('returns a P2010 whose meta accessor throws without throwing', () => {
+    const original = rawStatementError(
+      '1062',
+      'UniqueConstraintViolation',
+      "Duplicate entry 'private-canary' for key 'account.PRIMARY'",
+    );
+    Object.defineProperty(original, 'meta', {
+      get() {
+        throw new Error('accessor meta');
+      },
+    });
+    expect(() => scrubDriverError(original)).not.toThrow();
+    expect(scrubDriverError(original)).toBe(original);
   });
 });
 

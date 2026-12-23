@@ -121,7 +121,11 @@ native transaction work.
 
 Classified errors carry the scrubbed driver diagnostic as `cause` — the SQLSTATE and the failing
 statement stay reachable for the log (M90j) — and none serves driver text: the body's `detail` is a
-fixed sentence. Unlike a `DatabaseUnavailableError`, a `DatabaseTimeoutError` does not say the
+fixed sentence. MySQL's wrong-type (1366) and duplicate-entry (1062) causes are rebuilt from their
+code, without mysql2's `sqlMessage` and `sql`; a duplicate entry keeps the name of the key it hit.
+On Prisma, a `P2010` (raw statement) or `P2039` (model query) error, whose message embeds the
+driver's, is rebuilt when the driver error is one of these two or a PostgreSQL data exception
+(SQLSTATE class 22). Unlike a `DatabaseUnavailableError`, a `DatabaseTimeoutError` does not say the
 operation did not happen: the timed-out statement may have run, so a write's outcome is unknown and
 a retry of a write must be idempotent. **No classified answer carries `Retry-After`**: the hint
 channel has no header, and the framework holds no honest horizon for a pool's saturation. A native

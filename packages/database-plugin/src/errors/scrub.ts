@@ -1,14 +1,47 @@
 /**
  * Removes bound values before driver errors reach an egress sink: Drizzle's
- * `Failed query:` wrapper, and SQLSTATE class 22 messages that quote the input.
+ * `Failed query:` wrapper, SQLSTATE class 22 messages that quote the input,
+ * the two MySQL messages that do (1366 and 1062), and Prisma's `P2010`/`P2039`
+ * wrappers, whose message embeds one of those driver errors.
  */
-import { causeChain } from './classify.ts';
+import { causeChain, prismaAdapterCause } from './classify.ts';
 
 /**
- * Scrubs query wrappers and data exceptions over the classifier's bounded,
- * cycle-safe cause walk. Other nodes retain their identity and driver fields.
+ * The mysql2 codes whose server message quotes a submitted value: 1366
+ * (`Incorrect integer value: '<value>' for column …`) and 1062
+ * (`Duplicate entry '<value>' for key '<key>'`).
+ */
+const MYSQL_VALUE_QUOTING_CODES: ReadonlySet<string> = new Set([
+  'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
+  'ER_DUP_ENTRY',
+]);
+
+/** SQLSTATE class 22 — a data exception, whose PostgreSQL message quotes the input. */
+const SQLSTATE_DATA_EXCEPTION = /^22[0-9A-Z]{3}$/;
+
+/**
+ * The numeric driver codes Prisma's MySQL adapter reports as `originalCode`,
+ * mapped to the mysql2 names the direct-driver scrub reads, so both paths
+ * summarize one code the same way.
+ */
+const PRISMA_MYSQL_DRIVER_CODES: ReadonlyMap<string, string> = new Map([
+  ['1366', 'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD'],
+  ['1062', 'ER_DUP_ENTRY'],
+]);
+
+/**
+ * The key name MySQL writes at the END of a duplicate-entry message. Anchored
+ * there and limited to identifier characters, so a value that itself contains
+ * `' for key '…'` is never read as the key.
+ */
+const MYSQL_DUPLICATE_KEY_NAME = /' for key '([\w$.-]+)'$/;
+
+/**
+ * Scrubs query wrappers, data exceptions, MySQL's value-quoting messages and
+ * Prisma's `P2010`/`P2039` wrappers over the classifier's bounded, cycle-safe
+ * cause walk. Other nodes retain their identity and driver fields.
  * @param error - The original rejection
- * @returns The diagnostic without Drizzle parameter values
+ * @returns The diagnostic without bound values
  * @internal
  */
 export function scrubDriverError(error: unknown): unknown {
@@ -35,8 +68,22 @@ export function scrubDriverError(error: unknown): unknown {
       continue;
     }
     const code = safeRead(node, 'code');
-    if (typeof code === 'string' && /^22[0-9A-Z]{3}$/.test(code)) {
+    if (code === 'P2010' || code === 'P2039') {
+      const adapterCause = prismaAdapterCause(node);
+      const driverCode = adapterCause?.code;
+      if (
+        adapterCause !== undefined &&
+        typeof driverCode === 'string' &&
+        (SQLSTATE_DATA_EXCEPTION.test(driverCode) || PRISMA_MYSQL_DRIVER_CODES.has(driverCode))
+      ) {
+        replacements.set(node, scrubbedPrismaDriverError(node, code, driverCode, adapterCause));
+        continue;
+      }
+    }
+    if (typeof code === 'string' && SQLSTATE_DATA_EXCEPTION.test(code)) {
       replacements.set(node, scrubbedDataException(node, code));
+    } else if (typeof code === 'string' && MYSQL_VALUE_QUOTING_CODES.has(code)) {
+      replacements.set(node, scrubbedMysqlError(node, code, message));
     }
   }
   // Allocate every query replacement before linking, then link tail first: a
@@ -126,6 +173,22 @@ function nameOf(node: object): string {
 }
 
 /**
+ * The value-free summary every rebuilt driver error carries, shared so the
+ * SQLSTATE, mysql2 and Prisma rebuilds cannot disagree. `code` is a SQLSTATE
+ * class 22 code or a mysql2 name; `original` is the driver's own message,
+ * read only for the duplicate key's name.
+ */
+function refusalSummary(code: string, original: unknown): string {
+  if (!MYSQL_VALUE_QUOTING_CODES.has(code)) return `Data exception (SQLSTATE ${code})`;
+  if (code === 'ER_DUP_ENTRY') {
+    const key =
+      typeof original === 'string' ? MYSQL_DUPLICATE_KEY_NAME.exec(original)?.[1] : undefined;
+    return `Duplicate entry${key === undefined ? '' : ` for key '${key}'`} (MySQL ${code})`;
+  }
+  return `Refused value (MySQL ${code})`;
+}
+
+/**
  * Rebuilds a SQLSTATE class 22 (data exception) cause from its code alone:
  * PostgreSQL's message quotes the rejected input
  * (`invalid input syntax for type uuid: "<value>"`), so the message, stack
@@ -133,7 +196,7 @@ function nameOf(node: object): string {
  * still reads the code.
  */
 function scrubbedDataException(node: Error, code: string): Error {
-  const clean = new Error(`Data exception (SQLSTATE ${code})`);
+  const clean = new Error(refusalSummary(code, safeRead(node, 'message')));
   clean.name = nameOf(node);
   clean.stack = withFramesOf(clean.message, safeRead(node, 'stack'), safeRead(node, 'message'));
   Object.defineProperty(clean, 'code', { value: code, enumerable: true });
@@ -141,5 +204,60 @@ function scrubbedDataException(node: Error, code: string): Error {
   if (typeof severity === 'string') {
     Object.defineProperty(clean, 'severity', { value: severity, enumerable: true });
   }
+  return clean;
+}
+
+/**
+ * Rebuilds a MySQL error whose message quotes the input from its code: the
+ * message, the stack header and mysql2's `sqlMessage` and `sql` (the statement
+ * with the values written in) all go. A duplicate entry keeps the name of the
+ * key it hit, which carries no value. Classification still reads the code.
+ */
+function scrubbedMysqlError(node: Error, code: string, original: unknown): Error {
+  const clean = new Error(refusalSummary(code, original));
+  clean.name = nameOf(node);
+  clean.stack = withFramesOf(clean.message, safeRead(node, 'stack'), original);
+  Object.defineProperty(clean, 'code', { value: code, enumerable: true });
+  const errno = safeRead(node, 'errno');
+  if (typeof errno === 'number') {
+    Object.defineProperty(clean, 'errno', { value: errno, enumerable: true });
+  }
+  return clean;
+}
+
+/**
+ * Rebuilds a Prisma `P2010` (raw statement) or `P2039` (model query) error
+ * whose message embeds the driver's: the invocation rendering and the driver
+ * message go, while the own `code` and the adapter cause's `originalCode` and
+ * `kind` stay, so classification reads the rebuilt error exactly like the
+ * original.
+ */
+function scrubbedPrismaDriverError(
+  node: Error,
+  code: string,
+  driverCode: string,
+  adapterCause: NonNullable<ReturnType<typeof prismaAdapterCause>>,
+): Error {
+  const summary = refusalSummary(
+    PRISMA_MYSQL_DRIVER_CODES.get(driverCode) ?? driverCode,
+    adapterCause.message,
+  );
+  const clean = new Error(
+    `${code === 'P2039' ? 'Database error' : 'Raw query failed'} (${code}): ${summary}`,
+  );
+  clean.name = nameOf(node);
+  clean.stack = withFramesOf(clean.message, safeRead(node, 'stack'), safeRead(node, 'message'));
+  Object.defineProperty(clean, 'code', { value: code, enumerable: true });
+  Object.defineProperty(clean, 'meta', {
+    value: {
+      driverAdapterError: {
+        cause: {
+          originalCode: driverCode,
+          ...(typeof adapterCause.kind === 'string' ? { kind: adapterCause.kind } : {}),
+        },
+      },
+    },
+    enumerable: true,
+  });
   return clean;
 }

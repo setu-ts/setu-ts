@@ -43,6 +43,9 @@ All notable changes to this project are documented here. The format follows
   `subscribeBatch` names the class, method and topic.
 - **database-plugin** (PR pending) — On Drizzle with MySQL, a wrong-type value (MySQL 1366 or 1265)
   answers `400` `invalid-field-value` instead of `500`.
+- **database-plugin** (PR pending) — MySQL's wrong-type (1366) and duplicate-entry (1062) errors no
+  longer put the submitted value in the log, and neither do Prisma's `P2010` and `P2039` errors that
+  embed them or a PostgreSQL data exception.
 
 ## [0.14.0] — 2026-12-20
 

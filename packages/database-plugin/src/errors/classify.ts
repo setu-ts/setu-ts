@@ -278,8 +278,12 @@ function classificationMembers(error: unknown): DriverErrorMembers[] {
   return members;
 }
 
-/** Reads a Prisma driver-adapter cause, guarded, into classifier members. */
-function prismaAdapterCause(node: object): DriverErrorMembers | undefined {
+/**
+ * Reads a Prisma driver-adapter cause, guarded, into classifier members.
+ * @param node - One error of the cause chain
+ * @returns The adapter cause's members, or `undefined` when absent or unreadable
+ */
+export function prismaAdapterCause(node: object): DriverErrorMembers | undefined {
   try {
     const meta = (node as { meta?: unknown }).meta;
     if (typeof meta !== 'object' || meta === null) return undefined;
