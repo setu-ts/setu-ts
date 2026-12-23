@@ -11,6 +11,50 @@
  */
 
 /**
+ * The stable `name` of `@setu-ts/common`'s `OutboundRequestRefusedError`, the
+ * one refusal a guarded outbound request (`IRuntimeServices.createGuardedFetch`)
+ * rejects with. It is an own readonly field on that class, so every copy of the
+ * module spells it the same.
+ * @internal
+ */
+const OUTBOUND_REQUEST_REFUSED_NAME = 'OutboundRequestRefusedError';
+
+/**
+ * The rule a guarded outbound request was refused under, when `error` is the
+ * `OutboundRequestRefusedError` a guarded fetch rejects with; `undefined` for
+ * every other value. The rule is `''` when a value carrying that name holds no
+ * readable `reason`.
+ *
+ * Recognised by `name`, never `instanceof`: the SDK keeps every `common`
+ * import type-only, so its browser bundle carries none of that package's
+ * runtime code, and a name also matches a second copy of the module in one
+ * process. A refusal is PERMANENT — the guard would refuse the same request
+ * again — whatever its `reason`, so the retry loop never repeats one and the
+ * breaker does not count it against the origin.
+ *
+ * @param error - A rejection from the fetch seam
+ * @returns The refusal's rule, `''` for an unreadable one, or `undefined`
+ * @internal
+ */
+export function outboundRefusalReasonOf(error: unknown): string | undefined {
+  try {
+    if (
+      typeof error !== 'object' ||
+      error === null ||
+      !('name' in error) ||
+      error.name !== OUTBOUND_REQUEST_REFUSED_NAME
+    ) {
+      return undefined;
+    }
+    const reason: unknown = (error as { reason?: unknown }).reason;
+    return typeof reason === 'string' ? reason : '';
+  } catch {
+    // A revoked Proxy throws on every read: not a refusal the SDK can read.
+    return undefined;
+  }
+}
+
+/**
  * Thrown by `IHttpClient.request()` when the server returns a non-2xx status.
  *
  * `TBody` is the parsed error payload. It defaults to `unknown`, so the bare

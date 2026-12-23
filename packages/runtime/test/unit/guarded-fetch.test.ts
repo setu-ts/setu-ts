@@ -791,6 +791,25 @@ describe('guarded fetch | timeout and abort', () => {
     expect(seen).toHaveLength(1);
   });
 
+  it('rejects with the caller abort reason even when the transport rejects its own abort error', async () => {
+    // Faithful to node:http: an aborted request rejects with the runtime's own
+    // AbortError. That rejection is a transport failure, and must NOT surface
+    // as the fetch-shaped `TypeError` nor replace what the caller passed to
+    // `abort()` — which may be any value at all.
+    const controller = new AbortController();
+    const transport: IGuardedRequestFn = (request) =>
+      new Promise<IGuardedResponse>((_resolve, reject) => {
+        request.signal.addEventListener('abort', () =>
+          reject(Object.assign(new Error('The operation was aborted'), { code: 'ABORT_ERR' })),
+        );
+      });
+    const guard = createGuardedFetchWith(depsWith({ request: transport }))('http://8.8.8.8/slow', {
+      signal: controller.signal,
+    });
+    controller.abort('caller left');
+    await expect(guard).rejects.toBe('caller left');
+  });
+
   it('errors the body with the caller abort reason after the head arrived', async () => {
     const controller = new AbortController();
     const fake = requestAnswering(() => ({
@@ -1796,12 +1815,48 @@ describe('guarded fetch | response shape', () => {
     expect(response.body).toBeNull();
   });
 
-  it('propagates a transport failure, and a non-Error one becomes an Error', async () => {
+  it('rejects a non-Error transport failure as a fetch-shaped TypeError wrapping it', async () => {
     const failing: IGuardedRequestFn = () => Promise.reject('not an error instance');
     const guard = createGuardedFetchWith(depsWith({ request: failing }));
-    await expect(guard('http://8.8.8.8/fail')).rejects.toMatchObject({
-      message: 'not an error instance',
+    const rejected = await guard('http://8.8.8.8/fail').then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    // Before, the bare `Error('not an error instance')` escaped — not what a
+    // `fetch` seam's caller handles.
+    expect(rejected).toBeInstanceOf(TypeError);
+    expect((rejected as Error).message).toBe('fetch failed');
+    expect(((rejected as { cause?: { message?: string } }).cause ?? {}).message).toBe(
+      'not an error instance',
+    );
+  });
+
+  it('rejects an Error transport failure like fetch: TypeError "fetch failed" with it as cause', async () => {
+    const failure = Object.assign(new Error('connect ECONNREFUSED 8.8.8.8:80'), {
+      code: 'ECONNREFUSED',
     });
+    const failing: IGuardedRequestFn = () => Promise.reject(failure);
+    const guard = createGuardedFetchWith(depsWith({ request: failing }));
+    const rejected = await guard('http://8.8.8.8/fail').then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(rejected).toBeInstanceOf(TypeError);
+    expect((rejected as Error).message).toBe('fetch failed');
+    expect(rejected).not.toBe(failure);
+    // The runtime's error is kept whole one level down, so its `code` stays readable.
+    expect((rejected as { cause?: unknown }).cause).toBe(failure);
+  });
+
+  it('keeps a refusal that surfaces through the transport by identity', async () => {
+    // The validating lookup hands the transport its refusal through the DNS
+    // callback; the transport rejects with that same object.
+    const refusal = new OutboundRequestRefusedError('address', 'http://8.8.8.8', {
+      address: '10.0.0.1',
+    });
+    const failing: IGuardedRequestFn = () => Promise.reject(refusal);
+    const guard = createGuardedFetchWith(depsWith({ request: failing }));
+    await expect(guard('http://8.8.8.8/fail')).rejects.toBe(refusal);
   });
 
   it('wraps a Response the web type refuses, dropping a refusing cancellation', async () => {
@@ -1823,11 +1878,29 @@ describe('guarded fetch | response shape', () => {
     });
   });
 
-  it('propagates an Error transport failure unchanged', async () => {
-    const failure = new Error('socket gone');
-    const failing: IGuardedRequestFn = () => Promise.reject(failure);
-    const guard = createGuardedFetchWith(depsWith({ request: failing }));
-    await expect(guard('http://8.8.8.8/fail')).rejects.toBe(failure);
+  it('keeps an address refusal that surfaces through the DNS lookup callback by identity', async () => {
+    // Faithful to node:http: the lookup's error becomes the request's own
+    // rejection, so a guard that wrapped every transport failure would hide
+    // the refusal callers catch by `instanceof`.
+    const transport: IGuardedRequestFn = (request) =>
+      new Promise<IGuardedResponse>((_resolve, reject) => {
+        request.lookup(request.url.hostname, { all: true }, (error) => {
+          if (error !== null) reject(error);
+        });
+      });
+    const guard = createGuardedFetchWith(
+      depsWith({
+        request: transport,
+        lookup: lookupAnswering([{ address: '10.0.0.1', family: 4 }]),
+      }),
+    );
+    const rejected = await guard('http://internal.example/x').then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(rejected).toBeInstanceOf(OutboundRequestRefusedError);
+    expect((rejected as OutboundRequestRefusedError).reason).toBe('address');
+    expect(rejected).not.toBeInstanceOf(TypeError);
   });
 
   it('cancels the transport body without erroring when the caller abandons it', async () => {

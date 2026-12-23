@@ -78,6 +78,87 @@ describe('Service Bus publish bound', () => {
     expect(isServiceBusOutage(error)).toBe(false);
     expect(isServiceBusOutage(new AggregateError([new Error('earlier socket'), error]))).toBe(true);
   });
+
+  it('reads a refused socket from errno when the SDK reports GeneralError', () => {
+    for (const errno of [
+      'ECONNREFUSED',
+      'ECONNRESET',
+      'ETIMEDOUT',
+      'EHOSTUNREACH',
+      'ENETUNREACH',
+      'EPIPE',
+      'ENOTFOUND',
+      'EAI_AGAIN',
+    ]) {
+      // The Azure SDK's translation of a refused or reset socket: retryable is
+      // false and the socket code survives only in `errno`.
+      expect(
+        isServiceBusOutage(
+          Object.assign(new Error('connect refused'), {
+            code: 'GeneralError',
+            retryable: false,
+            errno,
+          }),
+        ),
+      ).toBe(true);
+    }
+    // A refusal code still wins over a socket code beside it.
+    const refused = Object.assign(new Error('unauthorized'), {
+      code: 'UnauthorizedAccess',
+      errno: 'ECONNREFUSED',
+    });
+    expect(isServiceBusOutage(refused)).toBe(false);
+    // A GeneralError with no socket code is not an outage, and a NUMERIC errno
+    // (Node sets one on some socket errors) is not a code.
+    expect(
+      isServiceBusOutage(
+        Object.assign(new Error('general'), { code: 'GeneralError', retryable: false }),
+      ),
+    ).toBe(false);
+    expect(
+      isServiceBusOutage(
+        Object.assign(new Error('general'), {
+          code: 'GeneralError',
+          retryable: false,
+          errno: -111,
+        }),
+      ),
+    ).toBe(false);
+    // An aggregate is still decided by its LAST entry alone.
+    const outage = Object.assign(new Error('connect refused'), {
+      code: 'GeneralError',
+      retryable: false,
+      errno: 'ECONNREFUSED',
+    });
+    expect(isServiceBusOutage(new AggregateError([outage, refused]))).toBe(false);
+    expect(isServiceBusOutage(new AggregateError([refused, outage]))).toBe(true);
+  });
+
+  it('answers 504 and records an outage for a refused socket the SDK reports as GeneralError', async () => {
+    const error = Object.assign(new Error('connect ECONNREFUSED'), {
+      code: 'GeneralError',
+      retryable: false,
+      errno: 'ECONNREFUSED',
+    });
+    const h = serviceBusTransport();
+    vi.mocked(h.transport.send).mockRejectedValueOnce(error);
+    const broker = new ServiceBusBroker(clockRuntime().runtime, new JsonSerializer(), {
+      client: h.transport,
+    });
+    await broker.connect();
+    try {
+      // Before, this refusal was returned unchanged and marked nothing down.
+      const result: unknown = await broker
+        .publish('orders', {})
+        .catch((failure: unknown) => failure);
+      expect(result).toBeInstanceOf(BackendOutcomeUnknownError);
+      expect(httpStatusHintOf(result)?.status).toBe(504);
+      expect((result as Error).cause).toBe(error);
+      expect(await broker.reachability()).toBe(false);
+    } finally {
+      await broker.disconnect();
+    }
+  });
   it.each(
     (['rejection', 'deadline', 'success'] as const).flatMap((outcome) =>
       [false, true].map((reconnect) => ({ outcome, reconnect })),

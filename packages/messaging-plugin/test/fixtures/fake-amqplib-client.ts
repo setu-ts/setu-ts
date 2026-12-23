@@ -52,6 +52,23 @@ export interface FakeAmqpOptions {
    * the shared one (its `prefetch`, its `close`) needs distinct objects.
    */
   distinctChannels?: boolean;
+  /**
+   * Hold every exchange declaration until {@linkcode FakeAmqpChannel.settleDeclarations}
+   * — a broker that has stopped answering the declaration a publish makes.
+   */
+  holdDeclarations?: boolean;
+}
+
+/**
+ * amqplib's refusal for a call on a closed channel. The real class is not
+ * exported from the package's main entry, so the broker recognises it by its
+ * `name`; the fake carries the same name and message (`Channel closed`).
+ */
+export class FakeIllegalOperationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'IllegalOperationError';
+  }
 }
 
 /**
@@ -78,7 +95,12 @@ export class FakeAmqpChannel {
     consumerTag: string;
   }>;
   #consumerTagCounter = 0;
-  #withheld: Array<() => void> = [];
+  /** Confirm callbacks withheld until released — by the broker's acceptance or by a close. */
+  #withheld: Array<(err: unknown) => void> = [];
+  /** Exchange declarations held until {@linkcode FakeAmqpChannel.settleDeclarations}. */
+  #declarations: Array<(error: Error | null) => void> = [];
+  /** Set once `close` was emitted; a closed channel refuses operations as amqplib's does. */
+  #closed = false;
   /** Set when the channel was opened through `createConfirmChannel()`. */
   confirmMode = false;
 
@@ -97,11 +119,36 @@ export class FakeAmqpChannel {
     return [...this.#calls];
   }
 
+  /**
+   * amqplib throws this SYNCHRONOUSLY from every publish, declaration and
+   * consume on a channel that has closed (probed on 0.10.x).
+   */
+  #assertOpen(): void {
+    if (this.#closed) throw new FakeIllegalOperationError('Channel closed');
+  }
+
   assertExchange(exchange: string, type: string, _options?: unknown): Promise<void> {
+    this.#assertOpen();
     assertShortStrings(exchange);
     this.#record('assertExchange', [exchange, type, _options]);
     // Idempotent - always succeeds
+    if (this.#options.holdDeclarations) {
+      return new Promise<void>((resolve, reject) => {
+        this.#declarations.push((error) => (error === null ? resolve() : reject(error)));
+      });
+    }
     return Promise.resolve();
+  }
+
+  /**
+   * Settles every held exchange declaration: accepted, or refused with `error`
+   * the way a lost connection refuses a pending call ("Channel ended, no reply
+   * will be forthcoming").
+   */
+  settleDeclarations(error?: Error): void {
+    const held = this.#declarations;
+    this.#declarations = [];
+    for (const settle of held) settle(error ?? null);
   }
 
   #listeners = new Map<string, Set<(...args: unknown[]) => void>>();
@@ -132,12 +179,28 @@ export class FakeAmqpChannel {
    * Emits `'close'` WITHOUT delivering any withheld confirm. This models
    * amqplib 0.10.x, whose close-time drain of unconfirmed callbacks stops at
    * the first slot an out-of-order confirm already settled, so a later
-   * publish callback is never called.
+   * publish callback is never called. From here on the channel refuses
+   * operations, as a closed amqplib channel does.
    */
   emitClose(): void {
+    this.#closed = true;
     for (const listener of [...(this.#listeners.get('close') ?? [])]) {
       listener();
     }
+  }
+
+  /**
+   * Closes the channel exactly as amqplib 0.10.x does on a lost connection or
+   * a server close: its own listener (registered in the channel's constructor,
+   * before any the broker adds) hands every unconfirmed callback the bare
+   * `Error('channel closed')`, and only then is `close` emitted. A publish
+   * whose message was written therefore sees the drained callback FIRST.
+   */
+  closeWithDrain(): void {
+    const pending = this.#withheld;
+    this.#withheld = [];
+    for (const confirm of pending) confirm(new Error('channel closed'));
+    this.emitClose();
   }
 
   /**
@@ -159,18 +222,18 @@ export class FakeAmqpChannel {
   releaseConfirms(): void {
     const pending = this.#withheld;
     this.#withheld = [];
-    for (const deliver of pending) {
-      deliver();
-    }
+    for (const confirm of pending) confirm(this.#options.confirmError ?? null);
   }
 
   assertQueue(queue: string, _options?: unknown): Promise<{ queue: string }> {
+    this.#assertOpen();
     assertShortStrings(queue);
     this.#record('assertQueue', [queue, _options]);
     return Promise.resolve({ queue });
   }
 
   bindQueue(queue: string, source: string, pattern: string): Promise<void> {
+    this.#assertOpen();
     assertShortStrings(queue, source, pattern);
     this.#record('bindQueue', [queue, source, pattern]);
     return Promise.resolve();
@@ -183,6 +246,7 @@ export class FakeAmqpChannel {
     properties?: unknown,
     confirm?: (err: unknown) => void,
   ): boolean {
+    this.#assertOpen();
     // Faithful to amqplib: the frame codec requires a Node Buffer and throws
     // for a string or a Uint8Array (Buffer.isBuffer(new Uint8Array()) === false).
     if (!Buffer.isBuffer(content)) {
@@ -210,11 +274,11 @@ export class FakeAmqpChannel {
       if (this.#options.returnMandatory && (properties as { mandatory?: boolean })?.mandatory) {
         queueMicrotask(() => this.emitReturn({ content, properties }));
       }
-      const deliver = (): void => confirm(error);
+      const deliver: (err: unknown) => void = (err) => confirm(err);
       if (this.#options.withholdConfirms) {
         this.#withheld.push(deliver);
       } else {
-        queueMicrotask(deliver);
+        queueMicrotask(() => deliver(error));
       }
     }
     return true;
@@ -225,6 +289,7 @@ export class FakeAmqpChannel {
     callback: (msg: unknown) => void,
     _options?: unknown,
   ): Promise<{ consumerTag: string }> {
+    this.#assertOpen();
     this.#record('consume', [queue, typeof callback, _options]);
     const consumerTag = `consumer-${this.#consumerTagCounter++}`;
     this.#consumers.push({ queue, callback, consumerTag });

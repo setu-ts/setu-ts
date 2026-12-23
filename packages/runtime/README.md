@@ -275,7 +275,10 @@ sized up front and sent as one buffered multipart body; a refused call does not 
 `Request` passed as `input`. Refusals reject with `OutboundRequestRefusedError` (`reason`:
 `'protocol'`, `'address'`, `'redirect'`, `'response-too-large'`, `'request-too-large'`,
 `'credentials'`); a timeout rejects with the `DOMException('…', 'TimeoutError')` plain `fetch`
-produces, and a caller abort with its own reason. See
+produces, and a caller abort with its own reason. A network failure — a refused connection, a reset,
+a name that does not resolve, a failed TLS handshake — rejects like plain `fetch`: a
+`TypeError('fetch failed')` whose `cause` is the runtime's error with its `code` (`ECONNREFUSED`,
+`ENOTFOUND`). See
 [the outbound-requests guide](https://github.com/setu-ts/setu-ts/blob/main/docs/outbound-requests.md)
 for the full contract.
 

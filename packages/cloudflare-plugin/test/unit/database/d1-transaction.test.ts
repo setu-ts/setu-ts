@@ -17,6 +17,7 @@ afterAll(() => {
  */
 
 import { describe, expect, it } from 'vitest';
+import { httpStatusHintOf } from '@setu-ts/common';
 
 import { CloudflareUnsupportedError, D1Adapter } from '../../../src/index.ts';
 import { SqliteD1 } from '../../d1-fakes.ts';
@@ -160,6 +161,17 @@ describe('D1Adapter transactions — the documented cost of deferral', () => {
 
     await expect(users.create({ name: 'ada' })).rejects.toThrow(CloudflareUnsupportedError);
     await expect(users.create({ name: 'ada' })).rejects.toThrow(/requires an explicit 'id'/);
+    // The caller's write is the fault: a 400 with a fixed detail that names
+    // neither the table nor the platform's transaction model.
+    const error = await users.create({ name: 'ada' }).then(
+      () => undefined,
+      (refusal: unknown) => refusal,
+    );
+    expect(httpStatusHintOf(error)).toEqual({
+      status: 400,
+      title: 'Bad Request',
+      detail: 'The write has no value for its key.',
+    });
   });
 
   it('allows an in-transaction create when the key is supplied', async () => {

@@ -25,7 +25,7 @@ import type {
   NormalizedQuery,
   WritePrecondition,
 } from '@setu-ts/common';
-import { UnknownPayloadFieldError } from '@setu-ts/common';
+import { UnknownPayloadFieldError, withHttpStatusHint } from '@setu-ts/common';
 import { CloudflareUnsupportedError } from '../errors.ts';
 
 /**
@@ -38,6 +38,34 @@ import { CloudflareUnsupportedError } from '../errors.ts';
  * @see https://developers.cloudflare.com/d1/platform/limits/
  */
 export const D1_MAX_BOUND_PARAMS = 100;
+
+/**
+ * The fixed, caller-safe `detail` of a write the CALLER shaped wrong, served
+ * with its `400`. Each sentence names no table, no value and no platform
+ * limit: what the caller can act on, not what the developer reads in the log.
+ *
+ * @internal
+ */
+export const D1_WRITE_REFUSED_DETAILS = {
+  empty: 'The write has no fields.',
+  tooManyFields: 'The write has too many fields.',
+  missingKey: 'The write has no value for its key.',
+} as const;
+
+/**
+ * Brands a refusal of a write the caller shaped wrong with the `400` its
+ * caller receives. The error's class and message are kept for the log; only
+ * the served answer changes from a masked `500` to the fixed `detail`, the way
+ * the PostgreSQL adapter answers the same three mistakes.
+ *
+ * @param error - The refusal the builder or data source throws
+ * @param detail - The caller-safe sentence to serve
+ * @returns The same error, branded
+ * @internal
+ */
+export function d1CallerRefusal<T extends Error>(error: T, detail: string): T {
+  return withHttpStatusHint(error, { status: 400, title: 'Bad Request', detail });
+}
 
 /** A statement plus the values to bind into it, in positional order. */
 export interface D1Statement {
@@ -85,17 +113,26 @@ export function quoteIdentifier(value: string, position: string, payloadEntity?:
 /**
  * Reject a statement that would exceed D1's bound-parameter limit.
  *
+ * For a write the caller shaped — an insert, an update or a conditional write
+ * — the refusal is branded with a `400` and a fixed caller-safe `detail`: the
+ * caller's own write is the fault, so it is answered the way the PostgreSQL
+ * adapter answers it, not as a masked `500`. A read that is too wide (a
+ * `select`, a `count`, a key predicate) keeps the unbranded refusal.
+ *
  * @param params - The parameters the statement would bind
  * @param kind - The statement kind, for the error message
+ * @param callerWrite - Whether this is a write the caller shaped
  * @throws {CloudflareUnsupportedError} When there are more than
- * {@linkcode D1_MAX_BOUND_PARAMS}
+ * {@linkcode D1_MAX_BOUND_PARAMS}; branded with a `400` status hint when
+ * `callerWrite` is true
  */
-function assertParamBudget(params: readonly unknown[], kind: string): void {
+function assertParamBudget(params: readonly unknown[], kind: string, callerWrite = false): void {
   if (params.length > D1_MAX_BOUND_PARAMS) {
-    throw new CloudflareUnsupportedError(
+    const refusal = new CloudflareUnsupportedError(
       `D1: this ${kind} would bind ${params.length} parameters, but D1 allows ` +
         `at most ${D1_MAX_BOUND_PARAMS} per query. Narrow the query or split the write.`,
     );
+    throw callerWrite ? d1CallerRefusal(refusal, D1_WRITE_REFUSED_DETAILS.tooManyFields) : refusal;
   }
 }
 
@@ -313,13 +350,17 @@ export function buildSelectById(target: D1Target, id: EntityKey): D1Statement {
  * @param data - Column values to insert
  * @returns The statement and its parameters
  * @throws {CloudflareUnsupportedError} On an invalid identifier, a parameter
- * overflow, or an empty row
+ *   overflow, or an empty row; the overflow and the empty row are branded with
+ *   a `400` status hint and a caller-safe `detail`
  */
 export function buildInsert(target: D1Target, data: Partial<Record<string, unknown>>): D1Statement {
   const entries = Object.entries(data);
   if (entries.length === 0) {
-    throw new CloudflareUnsupportedError(
-      `D1: cannot insert an empty row into '${target.table}' — supply at least one column.`,
+    throw d1CallerRefusal(
+      new CloudflareUnsupportedError(
+        `D1: cannot insert an empty row into '${target.table}' — supply at least one column.`,
+      ),
+      D1_WRITE_REFUSED_DETAILS.empty,
     );
   }
 
@@ -329,7 +370,7 @@ export function buildInsert(target: D1Target, data: Partial<Record<string, unkno
   const placeholders = entries.map((_, i) => `?${i + 1}`).join(', ');
   const params = entries.map(([, v]) => v);
 
-  assertParamBudget(params, 'insert');
+  assertParamBudget(params, 'insert', true);
   return {
     sql:
       `INSERT INTO ${quoteIdentifier(target.table, 'table name')} (${columns}) ` +
@@ -376,7 +417,7 @@ export function buildUpdate(
     `UPDATE ${quoteIdentifier(target.table, 'table name')} SET ${assignments}` +
     `${keyPred} RETURNING *`;
 
-  assertParamBudget(params, 'update');
+  assertParamBudget(params, 'update', true);
   return { sql, params };
 }
 
@@ -416,7 +457,7 @@ function withPrecondition(statement: D1Statement, where: WritePrecondition): D1S
       return `${quoteIdentifier(field, 'write precondition column')} = ?${params.length}`;
     })
     .join(' AND ');
-  assertParamBudget(params, 'conditional write');
+  assertParamBudget(params, 'conditional write', true);
   return { sql: statement.sql.replace(' RETURNING ', ` AND ${predicate} RETURNING `), params };
 }
 

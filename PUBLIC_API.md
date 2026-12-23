@@ -1200,9 +1200,11 @@ username or password before the host, which the guard refuses before any lookup 
 origins included). A refused call does not cancel the body of a `Request` passed as `input` — undici
 derives that stream, and cancelling the stream it builds for a FormData crashes Node. A timeout is
 NOT this class: it rejects with the same `DOMException('…', 'TimeoutError')` a plain `fetch`
-produces, and a caller abort with `init.signal.reason`. See
-[Outbound requests to user-supplied URLs](docs/outbound-requests.md) for the refused address ranges
-and the full contract.
+produces, and a caller abort with `init.signal.reason`. A network failure — a refused connection, a
+reset, a name that does not resolve, a failed TLS handshake — rejects like plain `fetch` too: a
+`TypeError('fetch failed')` whose `cause` is the runtime's error with its `code` (`ECONNREFUSED`,
+`ENOTFOUND`). See [Outbound requests to user-supplied URLs](docs/outbound-requests.md) for the
+refused address ranges and the full contract.
 
 ```typescript
 const guarded = runtime.createGuardedFetch?.({
@@ -8091,12 +8093,14 @@ Provides message broker abstraction for cross-service integration events.
   every other aggregate is an outage, even with a final `SessionLockLost` and `retryable: false`.
   For non-aggregate errors, outages are `retryable: true`, codes `ServiceCommunicationProblem`,
   `ServiceTimeout` or `ServiceBusy`, and socket codes `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`,
-  `EHOSTUNREACH`, `ENETUNREACH`, `EPIPE`, `ENOTFOUND` and `EAI_AGAIN`. The fallback applies only
-  when `code` and `retryable` are undefined and `statusCode` is not a number. Status-only errors
-  with a numeric `statusCode` are returned unchanged without changing reachability evidence.
-  Evidence includes real publish outcomes (including deadlines), receive outages only from source
-  `receive`, and delivered application and reply-inbox messages. A successful publish, delivery or
-  positive management probe restores reachability.
+  `EHOSTUNREACH`, `ENETUNREACH`, `EPIPE`, `ENOTFOUND` and `EAI_AGAIN`, read from `code` or from a
+  string `errno`: the SDK reports a refused or reset socket as `GeneralError` with
+  `retryable: false`, keeping the code only in `errno`, and that is an outage too, unless a refusal
+  code wins. The fallback applies only when `code` and `retryable` are undefined and `statusCode` is
+  not a number. Status-only errors with a numeric `statusCode` are returned unchanged without
+  changing reachability evidence. Evidence includes real publish outcomes (including deadlines),
+  receive outages only from source `receive`, and delivered application and reply-inbox messages. A
+  successful publish, delivery or positive management probe restores reachability.
 - Exported `PubSubTopicMissingError(topic, subscription, cause, possibleDeadLetterTopic?)` exposes
   readonly `topic` and `subscription`, preserves `cause`, and advises creating the topic. Only a
   create-path gRPC 5 is wrapped, after dead-letter inspection; a proven absent dead-letter topic
@@ -13216,8 +13220,10 @@ combines the first site's hint and its path inside that schema, such as `PostOrd
 A root's `<operation>Body` / `<operation>Response200` name is reserved before its descendants are
 hoisted, so a child cannot take it. Anonymous schemas still use their first site's hint; adding a
 prior use can change that hint. Use an explicit id for names independent of operation order. A
-nullable primitive stays inline. Regenerating a document/client may rename component types; inspect
-`setu client --check` output before replacing generated code.
+schema carrying an id is a component at any use count, one site included, as long as its content is
+a model; an id on a primitive does not hoist it. A nullable primitive stays inline. Regenerating a
+document/client may rename component types; inspect `setu client --check` output before replacing
+generated code.
 
 **Single-use and primitive anonymous definitions inline (0.14.0).** An anonymous definition
 referenced exactly once among the reachable references — or one whose content is a primitive or a
@@ -17850,7 +17856,8 @@ Contract notes:
   hierarchy.
 - **`cause` chaining**: `internalServerError(message, cause)` forwards `cause` to the ES2022 `Error`
   cause chain. The error handler logs it when a logger is registered (the logged `cause` is
-  serialized through `serializeError`, so a nested `Error` never renders as `{}`).
+  serialized through `serializeError`, so a nested `Error` never renders as `{}`; below 500 every
+  `stack` is dropped from it, at any depth, and 500 or more keeps them).
 - **Error format is the framework's error-body contract**: `errorHandler` is the single place an
   application configures how **every** error body is written. It publishes a request-scoped
   `IErrorResponder` (via `respondWithError` in `@setu-ts/common`) before `next()`, and every
@@ -17872,12 +17879,13 @@ Contract notes:
   built through `ctx.response` bypasses framework formatting, so the application owns the returned
   status, headers, and body (for example, an HTML error page). Returning or resolving `undefined` is
   the only fallback signal and preserves the configured formatter exactly. Logging keeps the error's
-  own message and cause, with URL userinfo masked, and records the selected response status. This
-  hook is deliberately limited to `errorHandler`'s caught-error path: the M70f responder still
-  formats unmatched-path `404`, malformed-request `400`, shutdown-drain `503`, and other
-  responder-based terminals, including when no full request context exists. The status ownership is
-  the part easiest to lose — `renderView` takes no status, so the natural spelling serves `200` for
-  every branded error, and the one-line fix belongs in the hook:
+  own message and cause, with URL userinfo masked, and records the selected response status (a
+  served status below 500 logs the cause without its stacks). This hook is deliberately limited to
+  `errorHandler`'s caught-error path: the M70f responder still formats unmatched-path `404`,
+  malformed-request `400`, shutdown-drain `503`, and other responder-based terminals, including when
+  no full request context exists. The status ownership is the part easiest to lose — `renderView`
+  takes no status, so the natural spelling serves `200` for every branded error, and the one-line
+  fix belongs in the hook:
 
   ```typescript
   async respond(error, ctx): Promise<HandlerResult | undefined> {
@@ -18884,8 +18892,9 @@ the configured header, that header's value is validated and used as the key, and
 keyed retries. With a retry policy, a keyed request can retry any method, including `409`, as well
 as the existing 408/425/429/5xx and transport failures. A keyed request outside the safe method set
 (for example, POST or PATCH) never retries a parsing or interceptor failure after a `2xx` arrives.
-Safe methods retain their existing retry behavior. Without either idempotency option, retry behavior
-is unchanged.
+Safe methods retain their existing retry behavior. A refusal from a guarded outbound request
+(`OutboundRequestRefusedError`) is never retried, whatever its reason and method. Without either
+idempotency option, retry behavior is unchanged.
 
 `ClientRequest.idempotencyHeader` (since 0.14.0) names the header under which the server requires an
 idempotency key. When set, the request is keyed on EVERY method — whether or not
@@ -19030,8 +19039,10 @@ The per-origin breaker runs on `createBreakerWindow` from `@setu-ts/common/break
 either arm of `CircuitBreakerPolicy`. A success never clears recorded failures (since 0.14.0;
 before, every success emptied the window). A 5xx `HttpClientError` or a transport rejection is a
 failure; a 4xx is a call the origin answered (a success on the rate arm); a caller abort is not
-recorded. Only a half-open probe's success closes the circuit; a failed probe reopens it and
-restarts `resetTimeout`. The open-circuit message reports the failures in the window when it opened.
+recorded. A guarded outbound refusal (`OutboundRequestRefusedError`) is never a failure: `redirect`
+and `response-too-large` count as a call the origin answered, the other reasons are not recorded.
+Only a half-open probe's success closes the circuit; a failed probe reopens it and restarts
+`resetTimeout`. The open-circuit message reports the failures in the window when it opened.
 
 ### Authentication interceptors
 
@@ -19730,7 +19741,9 @@ buffer and sends nothing. Two consequences, both deliberate:
 - **`create()` inside a transaction requires an explicit primary key**, and throws
   `CloudflareUnsupportedError` naming the constraint when one is absent — a deferred `INSERT` cannot
   report a generated key to a caller that awaits `create()` before the flush. Outside a transaction
-  `create()` uses `RETURNING *` and returns the real persisted row, generated columns included.
+  `create()` uses `RETURNING *` and returns the real persisted row, generated columns included. The
+  refusal answers `400` with a fixed caller-safe `detail`, as do an empty `create()` and a write (an
+  insert, an update or a conditional write) that binds more than 100 fields.
 
 **Identifiers and limits.** Values are always bound (`?N`); identifiers cannot be, so table and
 column names are validated against `[A-Za-z_][A-Za-z0-9_]*` and double-quoted, throwing
@@ -19738,6 +19751,7 @@ column names are validated against `[A-Za-z_][A-Za-z0-9_]*` and double-quoted, t
 builder whose parameter count varies with the caller's query — select, insert, update, count —
 refuses a statement that would exceed it rather than letting D1 fail with a message that points at
 the SQL instead of the caller's query. (Find-by-id and delete bind exactly one value and so cannot.)
+A read over the limit keeps the plain refusal.
 
 **The binding is validated where the adapter is built.** `new D1Adapter(env.DB)` throws
 `CloudflareBindingMissingError` when the binding is absent or not D1-shaped, naming what arrived and

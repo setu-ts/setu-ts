@@ -576,3 +576,43 @@ describe('V13-165 unknown command suggests the nearest built-in', () => {
     expect(h.err.text()).not.toContain('Did you mean');
   });
 });
+
+describe('an unknown flag after a mistyped built-in command', () => {
+  it('suggests the command and no flag, without booting the application', async () => {
+    for (const [argv, flag] of [
+      [['--json'], 'json'],
+      [['--dry-run'], 'dry-run'],
+    ] as const) {
+      let loaded = false;
+      const err = createRecorder();
+      const code = await dispatchPluginCommand('chek', parseArgs(argv), {
+        fs: createFakeFs({ [CONFIG]: 'x' }),
+        cwd: '/app',
+        log: () => {},
+        error: err.sink,
+        loadApp: () => {
+          loaded = true;
+          return Promise.resolve({ createApp: () => createFakeApp() });
+        },
+      });
+      expect(code).toBe(2);
+      expect(loaded).toBe(false);
+      expect(err.lines).toEqual([
+        `Unknown option \`--${flag}\` for \`setu chek\`. Did you mean \`setu check\`?`,
+      ]);
+    }
+  });
+
+  it('still suggests the nearest flag when no built-in is near', async () => {
+    const err = createRecorder();
+    const code = await dispatchPluginCommand('db:migrate', parseArgs(['--dirr=x']), {
+      fs: createFakeFs({ [CONFIG]: 'x' }),
+      cwd: '/app',
+      log: () => {},
+      error: err.sink,
+      loadApp: () => Promise.resolve({ createApp: () => createFakeApp() }),
+    });
+    expect(code).toBe(2);
+    expect(err.text()).toContain('Did you mean `--dir`?');
+  });
+});

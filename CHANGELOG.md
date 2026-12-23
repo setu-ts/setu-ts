@@ -16,6 +16,29 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#638) — `setu.W001` names the literal rewrite when `Object` stopped classification.
 - **database-plugin** (#639) — The `NO_BACKSLASH_ESCAPES` refusal names mysql2 before 3.25.0
   (GHSA-f763-mv98-7rv9) as the driver that ends a literal; the refusal still holds on every version.
+- **messaging-plugin** (PR pending) — RabbitMQ logs every failed delivery when it fails, with its
+  attempt number, and a failed batch once; before, a retried message stayed silent until it was
+  dead-lettered.
+- **messaging-plugin** (PR pending) — A request handler that throws is logged in the responder's own
+  process, with its topic.
+- **messaging-plugin** (PR pending) — A RabbitMQ publish on a closed channel or connection answers
+  `503` when nothing was sent and `504` when the message may be stored, instead of a masked `500`.
+- **messaging-plugin** (PR pending) — A refused or reset Service Bus connection counts as an outage
+  when the SDK reports the socket code only in `errno`.
+- **runtime** (PR pending) — `createGuardedFetch` rejects a network failure like `fetch`: a
+  `TypeError('fetch failed')` with the runtime's error, and its `code`, as `cause`.
+- **sdk** (PR pending) — A request the guarded fetch refuses is never retried and never counts as a
+  circuit-breaker failure.
+- **exceptions** (PR pending) — The log line of an error served below 500 carries its cause without
+  stacks; at 500 and above the stacks stay.
+- **cloudflare-plugin** (PR pending) — On D1, an empty create, a write of more than 100 values and a
+  create without its key inside a transaction answer `400` instead of a masked `500`.
+- **openapi-plugin** (PR pending) — A schema with an explicit id becomes a component under that id
+  even when one route uses it, so a regenerated client can gain or rename a type.
+- **cli** (PR pending) — `setu new --example` prints the setup, `.env` and demo steps the chosen
+  example needs.
+- **cli** (PR pending) — A mistyped command with a flag suggests the command, and a mistyped
+  `--example` the nearest example; an unknown or excluded example exits `2`.
 
 ## [0.14.0] — 2026-12-20
 

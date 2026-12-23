@@ -565,23 +565,29 @@ export function suggestName(input: string, candidates: readonly string[]): strin
 
 /**
  * Builds the refusal for one unknown flag, naming the command and — when
- * something is close enough — the flag the user probably meant.
+ * something is close enough — what the user probably meant. That is the flag
+ * nearest the one typed, unless `commandSuggestion` names a near command: the
+ * first word itself is then the typo, and the flags belong to the command the
+ * user did NOT type, so none of them is suggested.
  *
  * @param commandLabel - The command as the user's invocation names it
  * @param flag - The unknown flag name, without dashes
  * @param allowed - The inventory for this invocation
+ * @param commandSuggestion - The near built-in command to suggest instead of a flag
  * @returns The message for the error sink
  */
 export function unknownOptionMessage(
   commandLabel: string,
   flag: string,
   allowed: readonly string[],
+  commandSuggestion?: string,
 ): string {
+  const refusal = `Unknown option \`--${escapeName(flag)}\` for \`${PROGRAM_NAME} ${commandLabel}\`.`;
+  if (commandSuggestion !== undefined) {
+    return `${refusal} Did you mean \`${PROGRAM_NAME} ${commandSuggestion}\`?`;
+  }
   const suggestion = suggestName(flag, allowed);
-  return (
-    `Unknown option \`--${escapeName(flag)}\` for \`${PROGRAM_NAME} ${commandLabel}\`.` +
-    (suggestion === undefined ? '' : ` Did you mean \`--${suggestion}\`?`)
-  );
+  return refusal + (suggestion === undefined ? '' : ` Did you mean \`--${suggestion}\`?`);
 }
 
 /**

@@ -552,7 +552,14 @@ export function createGuardedFetchWith(
           signal: controller.signal,
         })
         .catch((error: unknown) => {
-          throw asError(error);
+          // A refusal keeps its named error: the validating lookup hands it to
+          // the transport through the DNS callback, and callers catch it by
+          // `instanceof`. Every other transport failure is a NETWORK failure,
+          // and rejects the way `fetch` rejects one — a `TypeError` carrying
+          // the runtime's error as `cause`, so its `code` (`ECONNREFUSED`,
+          // `ENOTFOUND`, a TLS failure) stays readable one level down.
+          if (error instanceof OutboundRequestRefusedError) throw error;
+          throw new TypeError('fetch failed', { cause: asError(error) });
         });
       void transport.catch(() => {});
       // No post-race "aborted" check: the transport participant of the race is

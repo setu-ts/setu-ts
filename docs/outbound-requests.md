@@ -87,7 +87,9 @@ routinely carry tokens — so logging the error never leaks a secret.
 
 A timeout is NOT this class: the call rejects with the same `DOMException('…', 'TimeoutError')` a
 plain `fetch` produces, and a caller abort with `init.signal.reason`, so caller code handles both
-fetches alike.
+fetches alike. A network failure — a refused connection, a reset, a name that does not resolve, a
+failed TLS handshake — rejects like plain `fetch` too: a `TypeError('fetch failed')` whose `cause`
+is the runtime's error, carrying its `code` (`ECONNREFUSED`, `ENOTFOUND`).
 
 A refused call does not cancel the body of a `Request` passed as `input` — undici derives that
 stream, and cancelling the stream it builds for a FormData crashes Node — the call rejects and the

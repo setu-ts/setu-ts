@@ -40,6 +40,15 @@ export function isServiceBusEntityMissing(error: unknown): boolean {
 
 /**
  * Determines whether a Service Bus failure is evidence of a transport outage.
+ *
+ * A non-aggregate failure is an outage when the SDK marks it retryable, when
+ * its `code` is a Service Bus outage code or a socket code, or — because the
+ * SDK reports a refused or reset socket as `GeneralError` with `retryable:
+ * false`, keeping the socket code only in `errno` — when its `errno` is one of
+ * the socket codes. A refusal code always wins over both. A `GeneralError`
+ * with no socket code anywhere is not an outage. An `AggregateError` is an
+ * outage unless its LAST entry carries a refusal code.
+ *
  * @param error - SDK or raw socket failure
  * @returns Whether the data plane could not be reached reliably
  * @since 0.14.0
@@ -54,12 +63,16 @@ export function isServiceBusOutage(error: unknown): boolean {
     );
   }
   if (error === null || typeof error !== 'object') return true;
-  const { code, retryable, statusCode } = error as {
+  const { code, errno, retryable, statusCode } = error as {
     code?: unknown;
+    errno?: unknown;
     retryable?: unknown;
     statusCode?: unknown;
   };
   if (REFUSAL_CODES.has(String(code))) return false;
+  // Read only as a STRING: Node also sets `errno` to the error's NUMBER on
+  // some socket errors, and that number is not a code.
+  if (typeof errno === 'string' && OUTAGE_CODES.has(errno)) return true;
   return (
     retryable === true ||
     OUTAGE_CODES.has(String(code)) ||

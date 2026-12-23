@@ -3,6 +3,7 @@ import { z } from 'zod-v4';
 import type { ZodType } from 'zod-v4';
 import type { RouteInfo } from '@setu-ts/common';
 import { OpenApiGenerator } from '../../src/generators/openapi-generator.ts';
+import type { OpenApiDocument } from '../../src/generators/openapi-generator.ts';
 function route(path: string, body: unknown): RouteInfo {
   return {
     method: 'POST',
@@ -249,5 +250,97 @@ describe('M143l §3.4 — an id names one component (anonymous def inlining)', (
     expect(
       (outer as { properties: Record<string, { $ref?: string }> }).properties.inner.$ref,
     ).toMatch(/^#\/components\/schemas\//);
+  });
+});
+
+describe('an id names its component however many sites reach the schema', () => {
+  /** The schema a POST body was documented as. */
+  const bodyOf = (doc: OpenApiDocument, path = '/orders'): unknown =>
+    doc.paths[path]!.post!.requestBody!.content['application/json']!.schema;
+  /** The schema a POST 200 response was documented as. */
+  const responseOf = (doc: OpenApiDocument, path = '/orders'): unknown =>
+    doc.paths[path]!.post!.responses!['200']!.content!['application/json']!.schema;
+  /** A POST route whose body and 200 response are both `schema`. */
+  const roundTrip = (path: string, schema: unknown): RouteInfo => ({
+    method: 'POST',
+    path,
+    definition: {
+      handler: (ctx) => ctx.response.send(),
+      schema: { body: schema, response: { 200: schema } },
+    },
+  });
+  const schemasOf = (doc: OpenApiDocument): string[] => Object.keys(doc.components?.schemas ?? {});
+
+  it('names a body one route uses after its id, not the operation', () => {
+    const order = z.object({ total: z.number() }).meta({ id: 'Order' });
+    const doc = new OpenApiGenerator({}).generate([route('/orders', order)]);
+    // Before, one use inlined the body: the id never reached the document.
+    expect(schemasOf(doc)).toEqual(['Order']);
+    expect(bodyOf(doc)).toEqual({ $ref: '#/components/schemas/Order' });
+    expect(doc.components!.schemas!.Order).toMatchObject({
+      type: 'object',
+      properties: { total: { type: 'number' } },
+    });
+  });
+
+  it('hoists a nested id used once, and a nested id inside it, each under its own id', () => {
+    const line = z.object({ sku: z.string() }).meta({ id: 'OrderLine' });
+    const order = z.object({ lines: z.array(line) }).meta({ id: 'Order' });
+    const doc = new OpenApiGenerator({}).generate([route('/orders', order)]);
+    expect(schemasOf(doc).sort()).toEqual(['Order', 'OrderLine']);
+    expect(doc.components!.schemas!.Order).toMatchObject({
+      properties: { lines: { items: { $ref: '#/components/schemas/OrderLine' } } },
+    });
+    // An anonymous child of a hoisted schema stays inline: one use, no id.
+    expect(doc.components!.schemas!.OrderLine).toMatchObject({
+      properties: { sku: { type: 'string' } },
+    });
+  });
+
+  it('keeps a primitive with an id inline, as it keeps an anonymous primitive', () => {
+    const sku = z.string().uuid().meta({ id: 'Sku' });
+    const doc = new OpenApiGenerator({}).generate([route('/orders', z.object({ sku }))]);
+    expect(schemasOf(doc)).toEqual([]);
+    expect(JSON.stringify(bodyOf(doc))).not.toContain('$ref');
+  });
+
+  it('keeps an anonymous schema used once inline, gate unchanged', () => {
+    const line = z.object({ sku: z.string() });
+    const doc = new OpenApiGenerator({}).generate([route('/orders', z.object({ line }))]);
+    expect(schemasOf(doc)).toEqual([]);
+    expect(bodyOf(doc)).toMatchObject({ properties: { line: { type: 'object' } } });
+  });
+
+  it('shares one component between a request site and a response site when the two views agree', () => {
+    const thing = z.object({ id: z.string() }).meta({ id: 'Thing' });
+    const doc = new OpenApiGenerator({}).generate([roundTrip('/things', thing)]);
+    expect(schemasOf(doc)).toEqual(['Thing']);
+    expect(bodyOf(doc)).toEqual({ $ref: '#/components/schemas/Thing' });
+    expect(responseOf(doc)).toEqual({ $ref: '#/components/schemas/Thing' });
+  });
+
+  it('gives each view its own component when the input and output views differ', () => {
+    // A default makes the two views differ (the field is optional on input,
+    // required on output), so they cannot share one shape. The input side keeps
+    // the id; the output side takes the next free name, as a schema reused on
+    // both sides already does.
+    const thing = z.object({ total: z.number().default(0) }).meta({ id: 'Thing' });
+    const doc = new OpenApiGenerator({}).generate([roundTrip('/things', thing)]);
+    expect(schemasOf(doc).sort()).toEqual(['Thing', 'Thing2']);
+    expect(bodyOf(doc, '/things')).toEqual({ $ref: '#/components/schemas/Thing' });
+    expect(responseOf(doc, '/things')).toEqual({ $ref: '#/components/schemas/Thing2' });
+    // The input view leaves the defaulted field optional; the output view,
+    // which is what a caller reads back, requires it.
+    expect(doc.components!.schemas!.Thing!.required ?? []).not.toContain('total');
+    expect(doc.components!.schemas!.Thing2!.required).toEqual(['total']);
+  });
+
+  it('lets an addSchema registration win over the id, at any count', () => {
+    const thing = z.object({ id: z.string() }).meta({ id: 'Thing' });
+    const generator = new OpenApiGenerator({});
+    generator.addSchema('Registered', thing);
+    const doc = generator.generate([route('/things', thing)]);
+    expect(schemasOf(doc)).toEqual(['Registered']);
+    expect(bodyOf(doc)).toEqual({ $ref: '#/components/schemas/Registered' });
   });
 });

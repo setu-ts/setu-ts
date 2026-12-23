@@ -2112,7 +2112,8 @@ export class OpenApiGenerator {
    * exactly as a top-level one is. In the emit pass it answers with a `$ref`
    * for any schema referenced by two or more sites — on FIRST use, which is
    * what stops one shape appearing inline at one site and as a `$ref` at
-   * another.
+   * another — and for a schema carrying a valid id at ANY count, so an id
+   * names its component even where an anonymous schema would inline.
    *
    * @param schema - The node the transformer is about to convert
    * @param path - JSON Schema path from the current conversion root
@@ -2168,10 +2169,17 @@ export class OpenApiGenerator {
       return { $ref: `#/components/schemas/${this.#sideSibling(schema, names.output)}` };
     }
 
-    if ((this.#schemaCounts.get(schema)?.[bucket] ?? 0) < 2) return undefined;
-
+    // The id is read BEFORE the use-count gate: a schema carrying a valid
+    // component name as its id is hoisted under it at ANY count of one or
+    // more. `addSchema`'s whole point is the name, and so is `.meta({ id })` —
+    // a schema one route uses would otherwise be named after that route.
+    // Schemas without an id keep the gate: one use inlines.
     const declared = schemaId(schema);
     const id = declared !== undefined && isComponentName(declared) ? declared : undefined;
+    if (id === undefined && (this.#schemaCounts.get(schema)?.[bucket] ?? 0) < 2) {
+      return undefined;
+    }
+
     const preferred = id ?? toPascalCase(this.#nameHint) + schemaPathName(path);
     const name =
       id === undefined

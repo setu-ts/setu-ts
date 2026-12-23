@@ -4,11 +4,18 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
+import { OutboundRequestRefusedError } from '@setu-ts/common';
 import { classifyBreakerOutcome } from '../../src/circuit-breaker/classify.ts';
 import { HttpClientError } from '../../src/errors.ts';
 
 const httpError = (status: number): HttpClientError =>
   new HttpClientError(`HTTP ${status}`, status, new Headers(), null);
+
+/** A refusal a SECOND copy of `@setu-ts/common` would throw: same name, no shared class. */
+const foreignRefusal = (reason: unknown): object => ({
+  name: 'OutboundRequestRefusedError',
+  reason,
+});
 
 describe('classifyBreakerOutcome', () => {
   it.each([
@@ -29,6 +36,44 @@ describe('classifyBreakerOutcome', () => {
     { name: 'a transport TypeError', error: new TypeError('fetch failed'), outcome: 'failure' },
     { name: 'a thrown string', error: 'boom', outcome: 'failure' },
     { name: 'null', error: null, outcome: 'failure' },
+    // A guarded fetch's refusal is never a failure: the guard refused, not the origin.
+    {
+      name: "a guard refusal after the origin answered ('redirect')",
+      error: new OutboundRequestRefusedError('redirect', 'https://api.example.com', {
+        status: 302,
+      }),
+      outcome: 'success',
+    },
+    {
+      name: "a guard refusal after the origin answered ('response-too-large')",
+      error: new OutboundRequestRefusedError('response-too-large', 'https://api.example.com'),
+      outcome: 'success',
+    },
+    {
+      name: "a guard refusal from a second copy of its module ('redirect')",
+      error: foreignRefusal('redirect'),
+      outcome: 'success',
+    },
+    ...(['address', 'protocol', 'credentials', 'request-too-large'] as const).map((reason) => ({
+      name: `a guard refusal before anything was sent ('${reason}')`,
+      error: new OutboundRequestRefusedError(reason, 'https://api.example.com'),
+      outcome: 'ignore',
+    })),
+    {
+      name: "a guard refusal from a second copy of its module ('address')",
+      error: foreignRefusal('address'),
+      outcome: 'ignore',
+    },
+    {
+      name: 'a guard refusal whose reason cannot be read',
+      error: foreignRefusal(undefined),
+      outcome: 'ignore',
+    },
+    {
+      name: 'a similarly named error is no refusal',
+      error: { name: 'OutboundRequestRefusedError2', reason: 'address' },
+      outcome: 'failure',
+    },
   ])('$name is a $outcome', ({ error, outcome }) => {
     expect(classifyBreakerOutcome(error)).toBe(outcome);
   });

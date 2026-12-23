@@ -17,6 +17,8 @@ import type {
 import { parseBatchSubscribeOptions } from '@setu-ts/common';
 import type { IRuntimeServices } from '@setu-ts/common';
 import {
+  BackendOutcomeUnknownError,
+  BackendUnavailableError,
   createCachedProbe,
   OptionalDependencyUnavailableError,
   withDeadline,
@@ -192,6 +194,116 @@ function amqpShortStringProblem(
 /** Framework-owned identifier for correlating concurrent mandatory publish returns. */
 const DISPOSITION_ID = 'x-setu-disposition-id';
 
+/** Source label of the backend fault an application publish is classified into. */
+const PUBLISH_SOURCE = 'messaging-plugin: rabbitmq publish';
+
+/**
+ * Why a confirm-channel publish was not acknowledged: the channel closed
+ * before the confirm arrived, or the broker refused the message outright.
+ * @internal
+ */
+type UnconfirmedReason = 'closed' | 'nacked';
+
+/**
+ * A confirm-channel publish that did not resolve as accepted. `reason` tells a
+ * close before the confirm apart from an explicit nack WITHOUT reading the
+ * message text of the error the channel handed back, so the classification in
+ * {@linkcode classifyPublishFailure} never depends on amqplib's wording: the
+ * first may have been written to the broker, the second was refused.
+ * @internal
+ */
+class UnconfirmedPublishError extends Error {
+  override readonly name = 'UnconfirmedPublishError';
+  /** Whether the channel closed first or the broker refused the message. */
+  readonly reason: UnconfirmedReason;
+
+  constructor(reason: UnconfirmedReason, message: string, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.reason = reason;
+  }
+}
+
+/**
+ * Reads an error's `name` without letting a hostile accessor throw: the
+ * channel is an injected object, and a revoked `Proxy` throws on every read.
+ */
+function errorNameOf(error: unknown): string | undefined {
+  try {
+    return error instanceof Error ? error.name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Whether the server closed the channel for a protocol reason. amqplib hands
+ * the pending call the close frame as an `Error` carrying the AMQP reply code
+ * as a NUMBER (`406` PRECONDITION_FAILED, `403` ACCESS_REFUSED, `404`
+ * NOT_FOUND): the caller's or the topology's fault, which the caller keeps
+ * verbatim rather than reading as an outage.
+ */
+function isServerCloseFrame(error: unknown): boolean {
+  try {
+    return error instanceof Error && typeof (error as { code?: unknown }).code === 'number';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether amqplib refused the operation because the channel (or the
+ * connection) was already closed or closing. `IllegalOperationError` is the
+ * class amqplib throws for every call on a dead channel; it is not exported
+ * from the package's main entry, so it is recognised by its stable `name`.
+ */
+function isIllegalOperation(error: unknown): boolean {
+  return errorNameOf(error) === 'IllegalOperationError';
+}
+
+/**
+ * Classifies the failure of an APPLICATION publish into the status its caller
+ * receives, or passes it through unchanged. One place for every publish that
+ * reaches `publishWithHeaders`, so a `publish`, a request and a reply all
+ * answer alike; the retry and dead-letter dispositions publish through
+ * {@linkcode RabbitMqBroker.#publishOn} directly and keep their own errors.
+ *
+ * - Nothing was written — the exchange declaration or the publish itself hit a
+ *   channel that was gone — so repeating the message is safe:
+ *   {@linkcode BackendUnavailableError}, `503`.
+ * - The message was written and the channel closed before its confirm, so it
+ *   may be stored: {@linkcode BackendOutcomeUnknownError}, `504`.
+ * - The broker explicitly refused the publish: `BackendUnavailableError`, as
+ *   the queue adapter answers it.
+ *
+ * A timeout, an unroutable mandatory publish, an unencodable name, a server
+ * close frame and an already-classified fault keep their own error.
+ *
+ * @param error - What the publish rejected with
+ * @param channelClosed - Whether the channel emitted `close` during the publish
+ * @returns The error the caller receives
+ */
+function classifyPublishFailure(error: unknown, channelClosed: boolean): unknown {
+  if (
+    error instanceof PublishTimeoutError ||
+    error instanceof UnroutableMessageError ||
+    error instanceof RangeError ||
+    error instanceof BackendUnavailableError ||
+    error instanceof BackendOutcomeUnknownError
+  ) {
+    return error;
+  }
+  if (error instanceof UnconfirmedPublishError) {
+    return error.reason === 'closed'
+      ? new BackendOutcomeUnknownError(PUBLISH_SOURCE, { cause: error })
+      : new BackendUnavailableError(PUBLISH_SOURCE, { cause: error });
+  }
+  if (isServerCloseFrame(error)) return error;
+  if (channelClosed || isIllegalOperation(error)) {
+    return new BackendUnavailableError(PUBLISH_SOURCE, { cause: error });
+  }
+  return error;
+}
+
 /** Error description bounded to 1 KiB of UTF-8, without splitting a code point. */
 function deadLetterError(error: unknown): string {
   const encoder = new TextEncoder();
@@ -260,6 +372,15 @@ function isCloseObservable(channel: unknown): channel is CloseObservable {
  * else would settle the publish. The listener is removed once the publish
  * settles either way, so a long-lived channel accumulates none.
  *
+ * A callback the channel hands an error is settled ONE MICROTASK LATER, and
+ * only then as a refusal (`nacked`): amqplib drains its unconfirmed callbacks
+ * from a listener it registers in the channel's own constructor, so a
+ * callback drained by a close runs BEFORE this publish's close listener. The
+ * deferral lets that listener settle the publish as `closed` first — the
+ * message may already be written — without recognising the drain by the
+ * wording of the error it hands back. A refusal no close follows is the
+ * broker's explicit nack.
+ *
  * @param channel - The confirm channel
  * @param exchange - Target exchange
  * @param routingKey - Routing key
@@ -268,6 +389,7 @@ function isCloseObservable(channel: unknown): channel is CloseObservable {
  * @param dispositionId - Framework ID of a mandatory retry/dead copy, when routing is required
  * @param signal - Deadline cancellation for a disposition
  * @returns Resolves once RabbitMQ accepts the message
+ * @throws {UnconfirmedPublishError} When the channel closed first or the broker refused the message
  */
 function publishConfirmed(
   channel: PublishingChannel,
@@ -281,32 +403,48 @@ function publishConfirmed(
   return new Promise<void>((resolve, reject) => {
     const observable = isCloseObservable(channel) ? channel : null;
     let settled = false;
-    const settle = (err: unknown): void => {
-      if (settled) {
-        return;
-      }
-      settled = true;
+    const release = (): void => {
       observable?.off('close', onClose);
       if (dispositionId !== undefined) observable?.off('return', onReturn);
       signal?.removeEventListener('abort', onAbort);
+    };
+    const accept = (): void => {
+      if (settled) return;
+      settled = true;
+      release();
+      resolve();
+    };
+    const fail = (error: unknown): void => {
+      if (settled) return;
+      settled = true;
+      release();
+      reject(error);
+    };
+    const settle = (err: unknown): void => {
       if (err === null || err === undefined) {
-        resolve();
+        accept();
         return;
       }
       if (err instanceof UnroutableMessageError) {
-        reject(err);
+        fail(err);
         return;
       }
-      reject(
-        new Error(
-          `RabbitMQ did not confirm the message published to exchange "${exchange}" ` +
-            `with routing key "${routingKey}": ${describeError(err)}`,
-          { cause: err },
+      // Deferred so a close in progress settles first as `closed` — see the
+      // JSDoc. A second deferred settle finds the publish settled and stops.
+      queueMicrotask(() =>
+        fail(
+          new UnconfirmedPublishError(
+            'nacked',
+            `RabbitMQ did not confirm the message published to exchange "${exchange}" ` +
+              `with routing key "${routingKey}": ${describeError(err)}`,
+            err,
+          ),
         ),
       );
     };
-    const onClose = (): void => settle(new Error('channel closed before the confirm arrived'));
-    const onAbort = (): void => settle(signal?.reason);
+    const onClose = (): void =>
+      fail(new UnconfirmedPublishError('closed', 'channel closed before the confirm arrived'));
+    const onAbort = (): void => fail(signal?.reason);
     const onReturn = (message: unknown): void => {
       // amqplib decodes basic.return into the same message shape as a delivery.
       // Only our own publish ID can reject this operation; routing keys and
@@ -319,10 +457,10 @@ function publishConfirmed(
           Object.hasOwn(headers, DISPOSITION_ID) &&
           headers[DISPOSITION_ID] === dispositionId
         ) {
-          settle(new UnroutableMessageError(exchange, routingKey));
+          fail(new UnroutableMessageError(exchange, routingKey));
         }
       } catch {
-        settle(new Error('RabbitMQ supplied an invalid publish return'));
+        fail(new Error('RabbitMQ supplied an invalid publish return'));
       }
     };
     observable?.on('close', onClose);
@@ -335,11 +473,7 @@ function publishConfirmed(
     try {
       channel.publish(exchange, routingKey, content, properties, settle);
     } catch (error) {
-      settled = true;
-      observable?.off('close', onClose);
-      if (dispositionId !== undefined) observable?.off('return', onReturn);
-      signal?.removeEventListener('abort', onAbort);
-      reject(error);
+      fail(error);
     }
   });
 }
@@ -808,7 +942,11 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @param message - The message payload
    * @param options - Caller headers, ordering key and de-duplication id
    * @returns Resolves when published
-   * @throws {PublishTimeoutError} When publishTimeoutMs expires; delivery remains possible
+   * @throws {PublishTimeoutError} When publishTimeoutMs expires; delivery remains possible (504)
+   * @throws {BackendUnavailableError} When nothing was sent — the broker had closed the channel or
+   *   the connection, or explicitly refused the publish — so a retry is safe (503)
+   * @throws {BackendOutcomeUnknownError} When the message was written and the channel closed
+   *   before its confirm, so it may be stored (504)
    * @since 0.1.0
    */
   publish<T>(topic: string, message: T, options?: PublishOptions): Promise<void> {
@@ -822,7 +960,11 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @param headers - Framework-owned transport headers
    * @param options - Caller headers, ordering key and de-duplication id
    * @returns Resolves when the transport acknowledges the publish
-   * @throws {PublishTimeoutError} When publishTimeoutMs expires; delivery remains possible
+   * @throws {PublishTimeoutError} When publishTimeoutMs expires; delivery remains possible (504)
+   * @throws {BackendUnavailableError} When nothing was sent — the broker had closed the channel or
+   *   the connection, or explicitly refused the publish — so a retry is safe (503)
+   * @throws {BackendOutcomeUnknownError} When the message was written and the channel closed
+   *   before its confirm, so it may be stored (504)
    * @internal
    */
   async publishWithHeaders<T>(
@@ -869,15 +1011,32 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     }
 
     const content = Buffer.from(serialized, 'utf8');
-    await this.#publishOn(
-      realChannel,
-      this.#confirmed,
-      this.#exchangeName,
-      topic,
-      content,
-      properties,
-      requireRoute,
-    );
+    // One close listener for THIS publish, removed before it returns. Whether
+    // the channel closed while the declaration or the publish was in flight is
+    // what tells a channel that was gone (nothing was sent) from a refusal the
+    // server sent on purpose (a close frame the caller keeps verbatim), without
+    // reading the wording of amqplib's rejection.
+    let closedWhilePublishing = false;
+    const observable = isCloseObservable(realChannel) ? realChannel : null;
+    const onChannelClose = (): void => {
+      closedWhilePublishing = true;
+    };
+    observable?.on('close', onChannelClose);
+    try {
+      await this.#publishOn(
+        realChannel,
+        this.#confirmed,
+        this.#exchangeName,
+        topic,
+        content,
+        properties,
+        requireRoute,
+      );
+    } catch (error) {
+      throw classifyPublishFailure(error, closedWhilePublishing);
+    } finally {
+      observable?.off('close', onChannelClose);
+    }
   }
 
   /** One bounded publish path for original, retry, and dead-letter traffic. */
@@ -1521,6 +1680,8 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @param disposition - The handler's outcome for this delivery or batch
    * @param retry - Whether the retry topology is in play
    * @param confirmed - Whether the channel carries publisher confirms
+   * @param batch - Whether the failure was already reported once for the whole
+   *   batch (`#settleBatch`), so this message adds only a dead-letter line
    */
   async #disposeDelivery(
     realChannel: ConsumeChannel,
@@ -1531,6 +1692,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     disposition: DeliveryDisposition,
     retry: boolean,
     confirmed: boolean,
+    batch = false,
   ): Promise<void> {
     const { failed, failure, deterministic } = disposition;
     const properties = delivered.properties ?? {};
@@ -1542,7 +1704,9 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
       }
       if (!retry) {
         realChannel.nack(msg, false, false);
-        this.#logger?.error(`Message handler failed: ${describeError(failure)}`);
+        if (!batch) {
+          this.#reportFailure(`Message handler failed: ${describeError(failure)}`);
+        }
         return;
       }
       const incoming = properties.headers as Record<string, unknown> | undefined;
@@ -1556,12 +1720,22 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
         try {
           retryable = policy.isRetryable(failure) !== false;
         } catch (error) {
-          this.#logger?.error(`RabbitMQ retry classifier failed: ${describeError(error)}`);
+          this.#reportFailure(`RabbitMQ retry classifier failed: ${describeError(error)}`);
         }
       }
       const dead = !retryable || attempt >= policy.maxAttempts;
       const delay = policy.delaysMs[Math.min(attempt - 1, policy.delaysMs.length - 1)]!;
       const target = dead ? `${queueName}.dead` : `${queueName}.retry.${delay}ms`;
+      // Every failure is reported where it happened, as the Redis Streams and
+      // NATS adapters report theirs. A message on its way to a retry queue would
+      // otherwise stay silent until it is dead-lettered — about 12 minutes at
+      // the defaults — and a dead-lettered one is reported by the line below,
+      // so it is not reported twice.
+      if (!dead && !batch) {
+        this.#reportFailure(
+          `Message handler failed (attempt ${attempt} of ${policy.maxAttempts}): ${describeError(failure)}`,
+        );
+      }
       // fromEntries keeps even "__proto__" as an own data property.
       // CC/BCC are sender-selected routing keys: re-published to the
       // default exchange they deliver the copy to any queue they name.
@@ -1585,7 +1759,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
       await this.#publishOn(realChannel, confirmed, '', target, delivered.content, copied, true);
       realChannel.ack(msg);
       if (dead) {
-        this.#logger?.error(
+        this.#reportFailure(
           describeLogText(
             `RabbitMQ dead-lettered to "${target}", topic "${topic}", attempts ${attempt}: ${deadLetterError(
               failure,
@@ -1597,10 +1771,30 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
       // Leave the original unacked when disposition fails; channel closure
       // returns it to Q. A timed-out confirm can arrive late, so requeueing
       // immediately would create an unbounded duplicate loop.
-      this.#logger?.error(
+      this.#reportFailure(
         `RabbitMQ disposition failed; original remains unacked: ${describeError(error)}`,
       );
       await this.#recoverAfterDispositionFailure(realChannel);
+    }
+  }
+
+  /**
+   * Reports one failure line through the logger without letting a throwing
+   * reporter change the delivery's outcome. The reporter is an
+   * application-supplied callback with no non-throwing contract, and
+   * {@linkcode RabbitMqBroker.#disposeDelivery} treats ANY throw inside it as
+   * a failed disposition that starts recovery — so a logger that threw while
+   * reporting a handler failure would cost the message its ack, and one that
+   * threw from the `catch` would stop the recovery it reports. Called as a
+   * method, never detached: a logger may keep its state in private fields.
+   *
+   * @param line - The complete diagnostic; never a message body
+   */
+  #reportFailure(line: string): void {
+    try {
+      this.#logger?.error(line);
+    } catch {
+      // Swallowed deliberately — see above, and the NATS adapter's `fail`.
     }
   }
 
@@ -1683,6 +1877,15 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
         deterministic: error instanceof IntegrationEventRejectedError,
       };
     }
+    // A thrown batch handler is reported ONCE, with the message count: every
+    // message below then fails through the same per-message path, so a failed
+    // batch of 100 must not write 100 identical lines. The dead-letter line
+    // stays per message, where each message's own attempt is known.
+    if (disposition.failed) {
+      this.#reportFailure(
+        `Message handler failed (batch of ${parsed.length}): ${describeError(disposition.failure)}`,
+      );
+    }
     // Settlement is per batch: a throw fails EVERY message through the
     // existing per-message retry and dead-letter path.
     for (const { delivery } of parsed) {
@@ -1695,6 +1898,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
         disposition,
         retry,
         confirmed,
+        true,
       );
     }
   }
