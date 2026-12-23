@@ -59,7 +59,7 @@ export type DriverErrorClass =
  * `"Failed query: …"` wrapper, then the pg error carrying `code`); five
  * bounds the walk well past anything real while keeping it finite.
  */
-const MAX_CAUSE_DEPTH = 5;
+export const MAX_CAUSE_DEPTH = 5;
 
 /** gRPC `ABORTED` — Bigtable's concurrency-conflict status. */
 const GRPC_ABORTED = 10;
@@ -565,9 +565,10 @@ function classifyPgTimeout(
  * The objects of a cause chain — the error itself, then each `cause` hop —
  * bounded by `MAX_CAUSE_DEPTH` and stopping at a cycle or at a non-object.
  *
- * The one cause walk in this package: the classifier reads it, and so does the
- * outbox bridge's startup check, so the two cannot disagree about how deep a
- * driver signal may sit or what a cyclic chain is.
+ * The one walk that reads driver SIGNALS: the classifier uses it, and so does
+ * the outbox bridge's startup check, so the two cannot disagree about how deep
+ * a signal may sit or what a cyclic chain is. The scrub walks grouped `errors`
+ * as well, to the same depth, because a log prints them.
  *
  * @param error - The thrown value
  * @returns The chain's objects, outermost first

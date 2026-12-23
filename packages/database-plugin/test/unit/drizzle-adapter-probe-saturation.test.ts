@@ -22,6 +22,7 @@ import {
   DATABASE_PROBE_ACQUIRE_TIMEOUT,
   DATABASE_QUERY_PROGRESS,
   isSaturated,
+  hasPoolCapacitySource,
   probeHitAcquireTimeout,
   PoolSaturatedProbeSkipped,
   QUERY_PROGRESS_UNOBSERVABLE,
@@ -181,10 +182,12 @@ describe('isSaturated', () => {
 describe('DrizzleAdapter completed-query count (M101a V8-3)', () => {
   const saturated = () => ({ total: 3, idle: 0, waiting: 1 });
 
-  it('is absent without poolStats', async () => {
+  it('counts without poolStats too', async () => {
     const { adapter } = makeAdapter(() => Promise.resolve({ rows: [] }));
     await adapter.connect();
-    expect(readQueryProgress(adapter)).toBeUndefined();
+    expect(readQueryProgress(adapter)).toBe(0);
+    await adapter.rawQuery('SELECT 1');
+    expect(readQueryProgress(adapter)).toBe(1);
   });
 
   it('counts resolved raw queries and data-source calls, inside a transaction too', async () => {
@@ -370,11 +373,13 @@ describe('M139f V8-3: the probe remembers a pool acquire timeout', () => {
     expect(probeHitAcquireTimeout(adapter)).toBe(false);
   });
 
-  it('exposes no flag without poolStats, so the documented degraded reading stands', async () => {
+  it('sets the flag without poolStats too, with no capacity source to read', async () => {
     const { adapter } = makeAdapter(() => Promise.reject(new Error(POOL_TIMEOUT)));
     await adapter.connect();
     await expect(adapter.isHealthy!()).rejects.toThrow('Failed query');
-    expect(probeHitAcquireTimeout(adapter)).toBe(false);
+    expect(probeHitAcquireTimeout(adapter)).toBe(true);
+    expect(hasPoolCapacitySource(adapter)).toBe(false);
+    expect(readQueryProgress(adapter)).toBe(0);
   });
 });
 

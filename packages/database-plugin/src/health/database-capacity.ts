@@ -95,6 +95,22 @@ export function readPoolCapacity(adapter: IDatabaseAdapter): DatabasePoolCapacit
 }
 
 /**
+ * Whether the adapter has a capacity source at all.
+ *
+ * It separates "no `poolStats` and no default counters" from a source that
+ * exists and could not be read: the second is broken evidence, and the
+ * indicator reports it as `degraded` rather than guessing.
+ *
+ * @param adapter - The connected adapter
+ * @returns `true` when the adapter exposes the capacity seam
+ */
+export function hasPoolCapacitySource(adapter: IDatabaseAdapter): boolean {
+  return (
+    typeof (adapter as unknown as Record<symbol, unknown>)[DATABASE_POOL_CAPACITY] === 'function'
+  );
+}
+
+/**
  * Whether a capacity snapshot shows a saturated pool: every connection busy
  * and at least one caller waiting (M101a V8-3).
  *
@@ -124,9 +140,10 @@ export class PoolSaturatedProbeSkipped extends Error {
  *
  * pg-pool removes the waiter before it rejects, so `waiting` reads 0 by the
  * time the indicator looks: the timeout itself is the saturation evidence.
- * Attached beside {@linkcode DATABASE_POOL_CAPACITY} and
- * {@linkcode DATABASE_QUERY_PROGRESS}, because only the progress count can
- * then tell a saturated pool from a hung database.
+ * Attached with {@linkcode DATABASE_QUERY_PROGRESS}, because only the progress
+ * count can then tell a saturated pool from a hung database, and whether or
+ * not a capacity source exists: mysql2 exposes no counters, and its refusal
+ * alone says the pool was full.
  */
 export const DATABASE_PROBE_ACQUIRE_TIMEOUT: unique symbol = Symbol.for(
   'setu-ts.database-plugin.probe-acquire-timeout',
@@ -156,8 +173,7 @@ export function probeHitAcquireTimeout(adapter: IDatabaseAdapter): boolean {
  * Symbol key under which an adapter exposes a monotonically increasing count
  * of the queries it has seen COMPLETE (M101a V8-3 review fix): adapter calls
  * that resolved and, on pg-pool, client releases without an error. The two can
- * overlap, so the count is progress evidence, not a query metric. Attached beside
- * {@linkcode DATABASE_POOL_CAPACITY}, by the same adapter, for the same reason:
+ * overlap, so the count is progress evidence, not a query metric. Needed because
  * a saturated pool and a hung database both show `idle === 0 && waiting > 0`,
  * and only the second stops completing queries.
  */

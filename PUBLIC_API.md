@@ -2503,12 +2503,12 @@ without them fails `/ready`.
 The exact acquire-timeout message is `timeout exceeded when trying to connect`. pg-pool drops the
 waiter before rejecting it, so waiting may already be zero. A new-connection handshake timeout is
 not saturation. mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals are saturation the same
-way: with a `poolStats` callback and recent progress the indicator is `up` with
-`reachable: 'unknown'`; without one (mysql2 exposes no default counters) it is `degraded` and
-`/ready` stays 503, where the refusal used to read `down`. Without a readable capacity snapshot, an
-unanswered probe is degraded. The vector-store plugin owns another pool and adds
-`totalCount >= options.max` to its saturation rule; it counts its own statements and reports stale
-progress as down rather than degraded.
+way, with or without a `poolStats` callback (mysql2 exposes no default counters): with recent
+progress the indicator is `up` with `reachable: 'unknown'`, otherwise `degraded`. A callback that
+throws or returns a malformed snapshot is `degraded`, and so is an unanswered probe without a
+capacity snapshot. The vector-store plugin owns another pool and adds `totalCount >= options.max` to
+its saturation rule; it counts its own statements and reports stale progress as down rather than
+degraded.
 
 **Since M95b** the payload also carries `reachable` whenever the adapter carries a liveness probe
 (the optional `IDatabaseAdapter.isHealthy?()`): `true` — the backend answered; `false` — `down`; a

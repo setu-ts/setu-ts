@@ -711,7 +711,9 @@ describe('refused MySQL input through the service', () => {
       updateWhere: fail,
       deleteWhere: fail,
     };
-    const service = new DatabaseService(new MemoryAdapter(), () => source, 'drizzle');
+    const memory = new MemoryAdapter();
+    await memory.connect();
+    const service = new DatabaseService(memory, () => source, 'drizzle');
     const error: unknown = await service
       .getRepository('User')
       .create({ value: 'x' })
@@ -720,6 +722,38 @@ describe('refused MySQL input through the service', () => {
     expect(httpStatusHintOf(error)?.status).toBe(409);
     const serialized = JSON.stringify(serializeError(error));
     expect(serialized).toContain('users.email');
+    expect(serialized).not.toContain('private-canary');
+
+    // Thrown on through a transaction, it is scrubbed a second time.
+    const rethrown: unknown = await service
+      .transaction(() => service.getRepository('User').create({ value: 'x' }))
+      .catch((error: unknown) => error);
+    expect(rethrown).toBeInstanceOf(DuplicateKeyError);
+    expect(JSON.stringify(serializeError(rethrown))).toContain('users.email');
+  });
+
+  it('a group of failed native writes in a transaction logs no submitted value', async () => {
+    const { serializeError } = await import('@setu-ts/common');
+    const failed = (): Promise<never> =>
+      Promise.reject(
+        Object.assign(new Error('Failed query: insert\nparams: private-canary'), {
+          query: 'insert',
+          params: ['private-canary'],
+        }),
+      );
+    const memory = new MemoryAdapter();
+    await memory.connect();
+    const service = new DatabaseService(
+      memory,
+      (entity) => memory.createDataSource(entity),
+      'drizzle',
+    );
+    const error: unknown = await service
+      .transaction(() => Promise.any([failed(), failed()]))
+      .catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(AggregateError);
+    const serialized = JSON.stringify(serializeError(error));
+    expect(serialized).toContain('Failed query: insert');
     expect(serialized).not.toContain('private-canary');
   });
 

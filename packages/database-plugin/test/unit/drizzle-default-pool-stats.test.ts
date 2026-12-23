@@ -121,7 +121,7 @@ describe('default Drizzle pool statistics', () => {
     pool.emit('release', null, {});
     expect(readQueryProgress(adapter)).toBe(2);
     stop();
-    expect(readQueryProgress(adapter)).toBeUndefined();
+    expect(readQueryProgress(adapter)).toBe(0);
     expect(pool.listenerCount('release')).toBe(0);
   });
   it('release counting carries progress once the adapter reports native traffic unobservable', () => {
@@ -236,7 +236,7 @@ describe('default Drizzle pool statistics', () => {
       await adapter.connect();
       try {
         expect(readPoolCapacity(adapter)).toBeUndefined();
-        expect(readQueryProgress(adapter)).toBeUndefined();
+        expect(readQueryProgress(adapter)).toBe(0);
         expect(probeHitAcquireTimeout(adapter)).toBe(false);
       } finally {
         await adapter.disconnect();

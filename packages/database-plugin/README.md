@@ -12,13 +12,17 @@ message quotes the rejected input. MySQL's wrong-type (1366), truncated-value (1
 (1525, and 1411 for a function), no-partition (1526), out-of-range expression (1690), character-set
 conversion (3854) and duplicate-entry (1062) errors are rebuilt the same way, without mysql2's
 `sqlMessage` and `sql`; a duplicate entry keeps the name of the key it hit. Any other mysql2 error
-keeps the driver's message, though Drizzle's wrapper around it still loses its bound values. On
-Prisma, a `P2010` (raw statement) or `P2039` (model query) error, whose message embeds the driver's,
-is rebuilt when the driver error is one of the listed codes. The scrub does not change how an error
-is classified. Two limits: an error from a query built through `getDrizzleDatabase(...)`, or a raw
-driver call, never passes through the service and is logged as the driver wrote it; and the scrub
-walks at most five causes, so a value nested deeper survives. It is not a general log-redaction
-policy, and request paths logged by the request logger are outside it.
+keeps the driver's message, which can itself quote a value, though Drizzle's wrapper around it still
+loses its bound values. The driver's own fields (mysql2's `sql` and `sqlMessage`, PostgreSQL's
+`detail`) and the text in the `meta` of Prisma's `P2002` stay on the `cause`; the framework's logger
+does not write them, so do not log the raw `cause`. On Prisma, a `P2010` (raw statement) or `P2039`
+(model query) error, whose message embeds the driver's, is rebuilt when the driver error is one of
+the listed codes. The scrub does not change how an error is classified. Two limits: an error from a
+query built through `getDrizzleDatabase(...)`, or a raw driver call, never passes through the
+service and is logged as the driver wrote it; and the scrub follows causes and grouped `errors`
+(`Promise.any`) at most five levels deep and visits at most 512 errors, so a value beyond that
+survives. It is not a general log-redaction policy, and request paths logged by the request logger
+are outside it.
 
 Seven built-in adapter arms ship — `memory` (the zero-dependency default), `prisma`, `drizzle`,
 `mongodb` (the native `mongodb` driver), `dynamodb`, `cosmos` and `bigtable` — plus `custom` for an

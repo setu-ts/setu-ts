@@ -350,6 +350,10 @@ export class DrizzleAdapter implements IDatabaseAdapter {
     if (poolStats !== undefined) {
       this.attachPoolStats(poolStats);
     }
+    const seams = this as unknown as Record<symbol, unknown>;
+    seams[DATABASE_QUERY_PROGRESS] = () =>
+      this.#nativeHandleIssued ? null : this.#completedQueries;
+    seams[DATABASE_PROBE_ACQUIRE_TIMEOUT] = () => this.#probeAcquireTimedOut;
     // The typed-query seam (M70j) is attached here rather than declared as a
     // computed-key method for the same TS9038 reason recorded on the capacity
     // seams above; `readDrizzleQueryHandle` reads it structurally.
@@ -363,13 +367,9 @@ export class DrizzleAdapter implements IDatabaseAdapter {
     };
   }
 
-  /** Binds capacity, completed-query and acquire-timeout observations. */
+  /** Binds the capacity reader, from the option or from pg-pool's counters. */
   private attachPoolStats(poolStats: NonNullable<DrizzleAdapterOptions['poolStats']>): void {
-    const seams = this as unknown as Record<symbol, unknown>;
-    seams[DATABASE_POOL_CAPACITY] = poolStats;
-    seams[DATABASE_QUERY_PROGRESS] = () =>
-      this.#nativeHandleIssued ? null : this.#completedQueries;
-    seams[DATABASE_PROBE_ACQUIRE_TIMEOUT] = () => this.#probeAcquireTimedOut;
+    (this as unknown as Record<symbol, unknown>)[DATABASE_POOL_CAPACITY] = poolStats;
   }
 
   /** @inheritdoc */
@@ -579,8 +579,9 @@ export class DrizzleAdapter implements IDatabaseAdapter {
    *   refusal (`POOL_ENQUEUELIMIT`, `POOL_CONNLIMIT`), is rethrown, since the
    *   database never answered either way.
    *
-   * The `database` indicator then reads the capacity snapshot to tell a
-   * saturated pool (`up`, `reachable: 'unknown'`) from an unanswered probe.
+   * The `database` indicator then reads the capacity snapshot, or the refusal
+   * itself when there is no capacity source, to tell a saturated pool (`up`,
+   * `reachable: 'unknown'`) from an unanswered probe.
    */
   async #probeWithRawQuery(): Promise<boolean> {
     const generation = {};

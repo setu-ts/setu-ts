@@ -60,6 +60,7 @@ import { CosmosAdapter } from '../adapters/cosmos/cosmos-adapter.ts';
 import { BigtableAdapter } from '../adapters/bigtable/bigtable-adapter.ts';
 import type { IDatabaseAdapter } from '@setu-ts/common';
 import {
+  hasPoolCapacitySource,
   isSaturated,
   probeHitAcquireTimeout,
   QUERY_PROGRESS_UNOBSERVABLE,
@@ -532,11 +533,14 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
           // M139f V8-3: pg-pool drops a timed-out waiter before rejecting it,
           // so with `connectionTimeoutMillis` under the probe bound `waiting`
           // already reads 0; the probe's own acquire timeout is the evidence.
-          // Both forms need a readable snapshot: a `poolStats` callback that
-          // throws or returns a malformed shape is "no capacity", which the
-          // documented rule reads as `degraded`.
+          // mysql2 exposes no counters, so without `poolStats` its refusal is
+          // the only evidence, and enough: the pool said it was full. A
+          // `poolStats` callback that throws or returns a malformed shape is a
+          // broken source, which the documented rule reads as `degraded`.
           const saturated =
-            current !== undefined && (isSaturated(current) || probeHitAcquireTimeout(adapter));
+            current === undefined
+              ? !hasPoolCapacitySource(adapter) && probeHitAcquireTimeout(adapter)
+              : isSaturated(current) || probeHitAcquireTimeout(adapter);
           if (
             saturated &&
             (completed === QUERY_PROGRESS_UNOBSERVABLE || progress.progressedWithin(now))

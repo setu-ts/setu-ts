@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { serializeError } from '@setu-ts/common';
 import { classifyDriverError } from '../../../src/errors/classify.ts';
 import { scrubDriverError } from '../../../src/errors/scrub.ts';
 
@@ -633,5 +634,112 @@ describe('scrubDriverError — a frame-shaped line inside a bound value (M113g a
     expect((scrubDriverError(pg) as Error).stack).toBe(
       'Data exception (SQLSTATE 22P02)\n    at parse (pg.js:3:4)',
     );
+  });
+
+  it('scrubs the members of a grouped error, in place and under a cause', () => {
+    const ordinary = new Error('ordinary');
+    const group = new AggregateError([queryError(), ordinary, 'text', queryError()], 'all failed');
+    expect(scrubDriverError(group)).toBe(group);
+    expect(
+      group.errors.map((member: Error | string) =>
+        typeof member === 'string' ? member : member.message,
+      ),
+    ).toEqual(['Failed query: select $1', 'ordinary', 'text', 'Failed query: select $1']);
+    expect(group.errors[1]).toBe(ordinary);
+    expect(Object.keys(group)).not.toContain('errors');
+    expect(JSON.stringify(serializeError(group))).not.toContain('private-email');
+
+    const nested = new Error('wrapper', {
+      cause: new AggregateError([new AggregateError([queryError()], 'inner')], 'outer'),
+    });
+    expect(JSON.stringify(serializeError(scrubDriverError(nested)))).not.toContain('private-email');
+  });
+
+  it('copies a frozen group as a group, and leaves a clean one alone', () => {
+    const frozen = Object.freeze(new AggregateError([queryError()], 'all failed'));
+    const clean = scrubDriverError(frozen) as AggregateError;
+    expect(clean).not.toBe(frozen);
+    expect(clean).toBeInstanceOf(AggregateError);
+    expect(clean.message).toBe('all failed');
+    expect((clean.errors[0] as Error).message).toBe('Failed query: select $1');
+
+    const members = [new Error('a')];
+    const untouched = new AggregateError(members, 'all failed');
+    const before = untouched.errors;
+    expect(scrubDriverError(untouched)).toBe(untouched);
+    expect(untouched.errors).toBe(before);
+  });
+
+  it('links a replaced error that two members share', () => {
+    const shared = Object.freeze(new Error('wrapper', { cause: queryError() }));
+    const group = new AggregateError(
+      [new Error('a', { cause: shared }), new Error('b', { cause: shared })],
+      'all failed',
+    );
+    scrubDriverError(group);
+    for (const member of group.errors as Error[]) {
+      expect(((member.cause as Error).cause as Error).message).toBe('Failed query: select $1');
+    }
+  });
+
+  it('visits a bounded number of grouped errors, first members first', () => {
+    const group = new AggregateError(
+      Array.from({ length: 600 }, () => queryError()),
+      'all failed',
+    );
+    scrubDriverError(group);
+    // The group itself is one of the 512 visited errors.
+    expect((group.errors[510] as Error).message).toBe('Failed query: select $1');
+    expect((group.errors[511] as Error).message).toContain('private-email');
+  });
+
+  it('keeps the duplicate key name when an error is scrubbed twice', () => {
+    const once = scrubDriverError(
+      queryError(
+        Object.assign(new Error("Duplicate entry 'private-canary' for key 'users.email'"), {
+          code: 'ER_DUP_ENTRY',
+          errno: 1062,
+        }),
+      ),
+    ) as Error;
+    const twice = scrubDriverError(new Error('rolled back', { cause: once })) as Error;
+    expect(((twice.cause as Error).cause as Error).message).toBe(
+      "Duplicate entry for key 'users.email' (MySQL ER_DUP_ENTRY)",
+    );
+  });
+
+  it('never throws for a proxy that refuses to be read', () => {
+    const revoked = (target: object): object => {
+      const { proxy, revoke } = Proxy.revocable(target, {});
+      revoke();
+      return proxy;
+    };
+    const value = revoked(new Error('gone'));
+    expect(scrubDriverError(value)).toBe(value);
+
+    const wrapper = new Error('wrapper', { cause: value });
+    expect(scrubDriverError(wrapper)).toBe(wrapper);
+    const group = new AggregateError([value, queryError()], 'all failed');
+    scrubDriverError(group);
+    expect(group.errors[0]).toBe(value);
+    expect((group.errors[1] as Error).message).toBe('Failed query: select $1');
+
+    const withRevokedFields = Object.assign(new Error('Failed query: x'), {
+      query: 'x',
+      params: revoked([]),
+      errors: revoked([]),
+    });
+    expect(scrubDriverError(withRevokedFields)).toBe(withRevokedFields);
+
+    // Readable, but it refuses to be relinked or listed, so it is copied.
+    const sealed = new Proxy(new Error('sealed', { cause: queryError() }), {
+      defineProperty: () => false,
+      ownKeys: () => {
+        throw new Error('hostile');
+      },
+    });
+    const copy = scrubDriverError(sealed) as Error;
+    expect(copy.message).toBe('sealed');
+    expect((copy.cause as Error).message).toBe('Failed query: select $1');
   });
 });

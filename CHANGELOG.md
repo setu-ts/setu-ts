@@ -55,7 +55,10 @@ All notable changes to this project are documented here. The format follows
 - **database-plugin** (PR pending) — MySQL 1411, 1526, 1690 and 3854 errors no longer put the value
   they quote in the log; their status is unchanged.
 - **database-plugin** (PR pending) — mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals
-  answer `503` `database-pool-saturated`, and a probe that hits one no longer reports `down`.
+  answer `503` `database-pool-saturated`, and a probe that hits one while queries are completing
+  keeps `/ready` at 200, with or without `poolStats`.
+- **database-plugin** (PR pending) — Driver errors grouped by `Promise.any` in transaction work no
+  longer put their bound values in the log.
 - **messaging-plugin** (PR pending) — On Service Bus, `subscribeBatch` waits at most 5 s for the
   subscription's `maxDeliveryCount`, as `subscribe` does, instead of without a limit.
 - **messaging-plugin** (PR pending) — The batch consumer span carries

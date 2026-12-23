@@ -235,7 +235,7 @@ describe('M139f V8-3: a pg acquire timeout under the probe bound is saturation',
     }
   });
 
-  it('stays degraded without poolStats, as documented', async () => {
+  it('reads the timeout itself as the evidence when there is no capacity source', async () => {
     const booted = await boot();
     try {
       const service = booted.app.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
@@ -243,8 +243,9 @@ describe('M139f V8-3: a pg acquire timeout under the probe bound is saturation',
       booted.failWith(ACQUIRE);
       const { ready, database } = await read(booted.app);
 
-      expect(database?.status).toBe('degraded');
-      expect(ready).toBe(503);
+      expect(database?.status).toBe('up');
+      expect(database?.data?.reachable).toBe('unknown');
+      expect(ready).toBe(200);
     } finally {
       await booted.stop();
     }
@@ -252,8 +253,9 @@ describe('M139f V8-3: a pg acquire timeout under the probe bound is saturation',
 });
 
 describe('mysql2 pool refusals under the probe are saturation', () => {
-  // mysql2 exposes no default counters, so the snapshot comes from an explicit
-  // `poolStats` callback. The pool refuses before anything is sent, so the
+  // mysql2 exposes no default counters, so a snapshot comes only from an
+  // explicit `poolStats` callback; without one the refusal is the evidence. The
+  // pool refuses before anything is sent, so the
   // probe's `SELECT 1` rejects with the code and is rethrown as unanswered.
   const drained = (): DatabasePoolCapacity => ({ total: 3, idle: 0, waiting: 0 });
 
@@ -277,12 +279,27 @@ describe('mysql2 pool refusals under the probe are saturation', () => {
       }
     });
 
-    it(`${code} without poolStats stays degraded and fails /ready`, async () => {
+    it(`${code} without poolStats keeps /ready at 200 while queries are completing`, async () => {
       const booted = await boot();
       try {
         const service = booted.app.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
         await service.getRepository('Tenant').findAll();
         booted.failWith(message, code);
+        const { ready, database } = await read(booted.app);
+
+        expect(database?.status).toBe('up');
+        expect(database?.data?.reachable).toBe('unknown');
+        expect(database?.data).not.toHaveProperty('capacity');
+        expect(ready).toBe(200);
+      } finally {
+        await booted.stop();
+      }
+    });
+
+    it(`${code} without poolStats is degraded when no query has completed`, async () => {
+      const booted = await boot();
+      booted.failWith(message, code);
+      try {
         const { ready, database } = await read(booted.app);
 
         expect(database?.status).toBe('degraded');

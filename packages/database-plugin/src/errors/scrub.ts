@@ -4,7 +4,7 @@
  * the MySQL messages that do (1366, 1292, 1525, 1411, 1526, 1690, 3854 and 1062), and Prisma's
  * `P2010`/`P2039` wrappers, whose message embeds one of those driver errors.
  */
-import { causeChain, prismaAdapterCause } from './classify.ts';
+import { MAX_CAUSE_DEPTH, prismaAdapterCause } from './classify.ts';
 
 /**
  * The mysql2 codes whose server message quotes a value: 1366
@@ -56,26 +56,86 @@ const PRISMA_MYSQL_DRIVER_CODES: ReadonlyMap<string, string> = new Map([
 const MYSQL_DUPLICATE_KEY_NAME = /' for key '([\w$.-]+)'$/;
 
 /**
+ * How many errors one scrub visits. It bounds a large `Promise.any` group; the
+ * members are visited in order, so the ones a log prints first come first.
+ */
+const MAX_SCRUBBED_ERRORS = 512;
+
+/**
+ * The errors this module built. A repository error thrown inside
+ * `db.transaction` is scrubbed once by the repository and again when the
+ * transaction rejects; a rebuilt error no longer holds the driver's message,
+ * so rebuilding it again would lose the name of the duplicate key.
+ */
+const rebuilt = new WeakSet<object>();
+
+/** What one walk found: the errors, inner before outer, and each one's grouped members. */
+interface ErrorTree {
+  readonly nodes: readonly object[];
+  readonly members: ReadonlyMap<object, readonly unknown[]>;
+}
+
+/**
+ * Collects an error, its causes and the members of its `errors` group (an
+ * `AggregateError`), each once, `MAX_CAUSE_DEPTH` levels deep and at most
+ * {@linkcode MAX_SCRUBBED_ERRORS} in all.
+ */
+function errorTree(error: unknown): ErrorTree {
+  const visited = new Set<object>();
+  const nodes: object[] = [];
+  const members = new Map<object, readonly unknown[]>();
+  const visit = (value: unknown, depth: number): void => {
+    if (typeof value !== 'object' || value === null) return;
+    if (depth === MAX_CAUSE_DEPTH || visited.has(value)) return;
+    if (visited.size === MAX_SCRUBBED_ERRORS) return;
+    visited.add(value);
+    visit(safeRead(value, 'cause'), depth + 1);
+    const group = groupedErrors(value);
+    if (group !== undefined) {
+      members.set(value, group);
+      for (const member of group) {
+        if (visited.size === MAX_SCRUBBED_ERRORS) break;
+        visit(member, depth + 1);
+      }
+    }
+    nodes.push(value);
+  };
+  visit(error, 0);
+  return { nodes, members };
+}
+
+/** A copy of the node's `errors` array, or `undefined` when it has none that can be read. */
+function groupedErrors(node: object): readonly unknown[] | undefined {
+  try {
+    const errors = (node as { errors?: unknown }).errors;
+    return Array.isArray(errors) ? errors.slice() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Scrubs query wrappers, data exceptions, MySQL's value-quoting messages and
- * Prisma's `P2010`/`P2039` wrappers over the classifier's bounded, cycle-safe
- * cause walk. Other nodes retain their identity and driver fields.
+ * Prisma's `P2010`/`P2039` wrappers over a bounded, cycle-safe walk of the
+ * causes and grouped `errors`. Other nodes retain their identity and driver
+ * fields.
  * @param error - The original rejection
  * @returns The diagnostic without bound values
  * @internal
  */
 export function scrubDriverError(error: unknown): unknown {
-  const chain = causeChain(error);
+  const { nodes, members } = errorTree(error);
   const replacements = new Map<object, object>();
-  for (const node of chain) {
-    if (!(node instanceof Error)) continue;
+  for (const node of nodes) {
+    if (rebuilt.has(node) || !isError(node)) continue;
     // Every read goes through `safeRead`: a driver error is foreign input, and
     // an accessor that throws must not turn the error path into the fault.
-    const query = Object.hasOwn(node, 'query') ? safeRead(node, 'query') : undefined;
-    const params = Object.hasOwn(node, 'params') ? safeRead(node, 'params') : undefined;
+    const query = safeReadOwn(node, 'query');
+    const params = safeReadOwn(node, 'params');
     const message = safeRead(node, 'message');
     if (
       typeof query === 'string' &&
-      Array.isArray(params) &&
+      isArray(params) &&
       typeof message === 'string' &&
       message.startsWith('Failed query: ')
     ) {
@@ -105,34 +165,66 @@ export function scrubDriverError(error: unknown): unknown {
       replacements.set(node, scrubbedMysqlError(node, code, message));
     }
   }
-  // Allocate every query replacement before linking, then link tail first: a
-  // wrapper whose `cause` cannot be redefined (a frozen error) is itself
+  for (const clean of replacements.values()) rebuilt.add(clean);
+  // Every replacement is allocated before linking, then links are made inner
+  // first: a wrapper that cannot be redefined (a frozen error) is itself
   // replaced by a copy, and the nodes above it link to that copy. The error
   // path must never become the fault, so no relink is allowed to throw.
-  for (const node of [...chain].reverse()) {
-    const cause = safeRead(node as object, 'cause');
-    const next =
-      typeof cause === 'object' && cause !== null ? (replacements.get(cause) ?? cause) : cause;
-    const target = replacements.get(node) ?? node;
-    if (next === undefined || (target === node && next === cause)) continue;
+  const linked = (value: unknown): unknown =>
+    typeof value === 'object' && value !== null ? (replacements.get(value) ?? value) : value;
+  for (const node of nodes) {
+    const replacement = replacements.get(node);
+    const target = replacement ?? node;
+    const cause = safeRead(node, 'cause');
+    const nextCause = linked(cause);
+    const relinkCause =
+      nextCause !== undefined && (replacement !== undefined || nextCause !== cause);
+    // A rebuilt node carries only the fields it was given, so it has no group.
+    const group = replacement === undefined ? members.get(node) : undefined;
+    const nextGroup = group?.map(linked);
+    const relinkGroup = nextGroup?.some((member, index) => member !== group?.[index]) === true;
+    if (!relinkCause && !relinkGroup) continue;
     try {
-      Object.defineProperty(target, 'cause', { value: next, writable: true, configurable: true });
+      if (relinkCause) {
+        Object.defineProperty(target, 'cause', {
+          value: nextCause,
+          writable: true,
+          configurable: true,
+        });
+      }
+      if (relinkGroup) {
+        Object.defineProperty(target, 'errors', {
+          value: nextGroup,
+          writable: true,
+          configurable: true,
+        });
+      }
     } catch {
-      replacements.set(node, copyWithCause(node as Error, next));
+      replacements.set(node, copyWithLinks(node, nextCause, nextGroup));
     }
   }
-  return typeof error === 'object' && error !== null ? (replacements.get(error) ?? error) : error;
+  return linked(error);
 }
 
 /**
- * Copies a wrapper whose `cause` cannot be redefined, keeping its name,
- * message, stack and own enumerable fields (a driver `code`, for example).
+ * Copies an error whose links cannot be redefined, keeping its name, message,
+ * stack and own enumerable fields (a driver `code`, for example). A group
+ * stays an `AggregateError`.
  */
-function copyWithCause(node: Error, cause: unknown): Error {
-  const message = safeRead(node, 'message');
-  const copy = new Error(typeof message === 'string' ? message : '', { cause });
-  for (const key of Object.keys(node)) {
-    if (key !== 'cause') {
+function copyWithLinks(
+  node: object,
+  cause: unknown,
+  errors: readonly unknown[] | undefined,
+): Error {
+  const original = safeRead(node, 'message');
+  const message = typeof original === 'string' ? original : '';
+  const options = cause === undefined ? undefined : { cause };
+  const copy =
+    errors === undefined
+      ? new Error(message, options)
+      : new AggregateError(errors, message, options);
+  for (const key of ownKeys(node)) {
+    if (key !== 'cause' && key !== 'errors') {
       // Writable: an own enumerable `name` or `stack` is assigned below.
       Object.defineProperty(copy, key, {
         value: safeRead(node, key),
@@ -182,6 +274,42 @@ function safeRead(node: object, key: string): unknown {
     return (node as Record<string, unknown>)[key];
   } catch {
     return undefined;
+  }
+}
+
+/** {@linkcode safeRead} for an own property only; an inherited one reads as absent. */
+function safeReadOwn(node: object, key: string): unknown {
+  try {
+    return Object.hasOwn(node, key) ? safeRead(node, key) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** `value instanceof Error`, answering `false` for a proxy that refuses the check. */
+function isError(value: object): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
+/** `Array.isArray`, answering `false` for a revoked proxy, which makes it throw. */
+function isArray(value: unknown): boolean {
+  try {
+    return Array.isArray(value);
+  } catch {
+    return false;
+  }
+}
+
+/** The node's own enumerable keys, or none when a proxy refuses to list them. */
+function ownKeys(node: object): string[] {
+  try {
+    return Object.keys(node);
+  } catch {
+    return [];
   }
 }
 
