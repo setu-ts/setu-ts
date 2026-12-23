@@ -263,6 +263,13 @@ jobs:
         with:
           bun-version: 1.4.5
 
+      # website/ is a pnpm project of its own, so ci.yml's audit of the root lock never reads
+      # website/pnpm-lock.yaml. This audits the committed lock, the one the site is built from.
+      - name: Audit the website lockfile
+        id: website_audit
+        continue-on-error: true
+        run: pnpm run audit:ci website
+
       # Every gate below must see this week's resolution: installing the committed
       # pnpm-lock.yaml would test the locked versions and report a drifted ioredis,
       # amqplib, kafkajs, mongodb or AWS SDK as a green `test` row. The committed
@@ -471,6 +478,7 @@ jobs:
         id: report
         if: always()
         env:
+          WEBSITE_AUDIT_OUTCOME: ${{ steps.website_audit.outcome }}
           RESOLUTION_OUTCOME: ${{ steps.resolve.outcome }}
           FORMAT_OUTCOME: ${{ steps.fmt.outcome }}
           LINT_OUTCOME: ${{ steps.lint.outcome }}
@@ -492,7 +500,11 @@ jobs:
             "| lint | $LINT_OUTCOME |" \
             "| check | $CHECK_OUTCOME |" \
             "| test | $TEST_OUTCOME |" >> "$report"
+          printf '%s\n' '' '## Website lockfile audit' '' \
+            '| Lockfile | High and critical advisories |' '| --- | --- |' \
+            "| website/pnpm-lock.yaml | $WEBSITE_AUDIT_OUTCOME |" >> "$report"
           if grep -q '^| `' "$report" || [ "$RESOLUTION_OUTCOME" != success ] || \
+            [ "$WEBSITE_AUDIT_OUTCOME" != success ] || \
             [ "$FORMAT_OUTCOME" = failure ] || [ "$LINT_OUTCOME" = failure ] || \
             [ "$CHECK_OUTCOME" = failure ] || [ "$TEST_OUTCOME" = failure ]; then
             echo 'action_required=true' >> "$GITHUB_OUTPUT"

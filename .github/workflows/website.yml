@@ -47,7 +47,7 @@ jobs:
           persist-credentials: false
 
       # Node 24 runs the TypeDoc API reference, Astro, Pagefind and Lighthouse CI; it meets
-      # the website package's Node >=22 requirement.
+      # the website package's Node >=22.23.4 requirement.
       - uses: actions/setup-node@v4
         with:
           node-version: 24

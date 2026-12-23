@@ -30,6 +30,9 @@ pnpm run test                    # unit tests for the link-rewriting pipeline (V
 pnpm run preview                 # serve dist/
 ```
 
+When a coding agent starts it, Astro runs the dev server in the background and returns;
+`pnpm exec astro dev stop` ends it.
+
 The API reference at `/api/` is **generated, not committed**: it is grafted from `../docs/api/`,
 which exists only after `pnpm run docs:api` (repository root, which needs the root `pnpm install`).
 The graft step fails on purpose when it is missing; CI regenerates it from HEAD right before every
@@ -40,7 +43,9 @@ Search is local and static. The build runs Pagefind **after** the API graft, pro
 the package and example pages without a search service, credentials, or runtime backend.
 
 CI runs `.github/workflows/website.yml`: build with link validation, unit tests, and Lighthouse
-assertions (performance/accessibility/best-practices/SEO ≥ 0.9) over the built output.
+assertions (performance/accessibility/best-practices/SEO ≥ 0.9) over the built output. The weekly
+`drift.yml` run audits this directory's lockfile and reports high and critical advisories in the
+dependency-drift issue; `pnpm run audit:ci website` at the repository root runs the same check.
 
 ## Cloudflare Workers deployment
 

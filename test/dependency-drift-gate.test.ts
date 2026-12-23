@@ -91,6 +91,22 @@ describe('dependency drift gate configuration', () => {
     );
   });
 
+  it('audits the committed website lock and reports a failed audit', async () => {
+    const text = await readWorkflow();
+    const step = stepOf(text, 'Audit the website lockfile');
+    expect(step).toContain('id: website_audit');
+    expect(step).toContain('continue-on-error: true');
+    expect(step).toContain('run: pnpm run audit:ci website');
+    // Before the fresh resolution, so a failed resolve cannot skip it.
+    expect(text.indexOf('- name: Audit the website lockfile')).toBeLessThan(
+      text.indexOf('- name: Resolve every declared range fresh'),
+    );
+    const report = stepOf(text, 'Attribute drift and summarize gates');
+    expect(report).toContain('WEBSITE_AUDIT_OUTCOME: ${{ steps.website_audit.outcome }}');
+    expect(report).toContain('"| website/pnpm-lock.yaml | $WEBSITE_AUDIT_OUTCOME |"');
+    expect(report).toContain('[ "$WEBSITE_AUDIT_OUTCOME" != success ]');
+  });
+
   it('never tests a resolution other than the fresh one', async () => {
     const text = await readWorkflow();
     // `DENO_FLAGS` was inert and made the gates test the COMMITTED lock while

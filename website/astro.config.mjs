@@ -14,6 +14,9 @@ export default defineConfig({
   site: 'https://setu-ts.dev',
   publicDir: '../assets',
   integrations: [sitemap()],
+  // Astro 7 defaults to 'jsx', which drops the line breaks between inline elements: screen readers
+  // and the Pagefind index would then read "DocsAPIExamples" as one word.
+  compressHTML: true,
   // One examples landing page: the learning-path guide. The old index rendered
   // apps/README.md, which is written for contributors to the workspace.
   redirects: { '/examples': '/docs/examples/' },

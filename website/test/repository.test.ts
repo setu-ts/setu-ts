@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dirname } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import {
   EXAMPLE_FILES,
   PACKAGES,
@@ -7,6 +7,8 @@ import {
   readSource,
   TRACKED_FILES,
   exampleFiles,
+  findRepositoryRoot,
+  REPO_ROOT,
   publicApiSections,
 } from '../src/lib/repository.ts';
 import { rewriteHref, fileAnchor } from '../src/lib/docs-links.ts';
@@ -27,6 +29,16 @@ const ALLOWED_GITHUB_KINDS = [
     path: /^(?:plans\/|ROADMAP\.md$|AI_GUIDELINES\.md$|CLAUDE\.md$|CONTRIBUTING\.md$|LICENSE$)/,
   },
 ];
+
+describe('repository root', () => {
+  it('is found from any depth inside the repository, and refused outside it', () => {
+    expect(REPO_ROOT).toBe(resolve(process.cwd(), '..'));
+    // Astro 5 compiled this module to dist/chunks, Astro 7 to dist/.prerender/chunks.
+    for (const depth of ['website/dist/chunks', 'website/dist/.prerender/chunks'])
+      expect(findRepositoryRoot(resolve(REPO_ROOT, depth))).toBe(REPO_ROOT);
+    expect(() => findRepositoryRoot('/')).toThrow('inside the Setu-TS repository');
+  });
+});
 
 describe('repository reading routes', () => {
   it('covers the release allowlist and all app READMEs', () => {
