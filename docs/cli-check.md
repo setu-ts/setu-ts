@@ -259,10 +259,13 @@ entry, and every finding carries both pointers:
   affected symbols; the check cannot tell whether it registers them. When the construct is the name
   `Object`, the finding also names the literal rewrite.
 - For `E005`, a mention in a comment, an import declaration or a type position is not a hand
-  registration; any other mention is. A config that uses `import()` is matched as text with only its
-  comments excluded, and one the parser cannot read as raw text, so there a leftover import or a
-  type-position mention still counts, and in the unreadable config a comment does too (the
-  `setu.E005` section of the setu-check skill has the full rule).
+  registration; any other mention is. It also counts any use of a value binding imported from the
+  artifact's own file, directly or through relative re-exports, whatever the local name (relative
+  paths only; a path the check cannot follow falls back to the name rule). A config that uses
+  `import()` is matched as text with only its comments excluded, and one the parser cannot read as
+  raw text, so there a leftover import or a type-position mention still counts, and in the
+  unreadable config a comment does too (the `setu.E005` section of the setu-check skill has the full
+  rule).
 - A plain-function service missing `describe<Name>` gets `W005`: it is not re-exported from
   `src/services/index.ts`, which is a convenience listing rather than a registration.
 

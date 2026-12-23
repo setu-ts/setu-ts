@@ -602,6 +602,38 @@ async function ensureDirectory(
 export const MAX_EXISTING_FILE_BYTES: number = 1024 * 1024;
 
 /**
+ * Reads a file's text, reporting absence as an empty string.
+ *
+ * A barrel that does not exist yet names nothing, and a project with no
+ * `setu.config.ts` registers nothing by hand — both are ordinary states rather than
+ * errors, and both mean "no evidence", which an empty source expresses exactly.
+ *
+ * @param fs - The filesystem to read through
+ * @param dir - The project root directory (absolute), which the read must stay inside
+ * @param path - The absolute path to read
+ * @returns The text, or `''` when it cannot be read or is not a regular file under the cap
+ */
+export async function readTextOrEmpty(fs: IFileSystem, dir: string, path: string): Promise<string> {
+  try {
+    // A committed link at a CLI-owned path must not move the read outside the
+    // project, whose content `check` would then quote: when links can be
+    // resolved, a file whose real path leaves the project counts as no
+    // evidence without being opened. A link to another file inside the project
+    // is ordinary evidence. Without `realPath` there is nothing to resolve, so
+    // the read stays as before.
+    if (fs.realPath !== undefined) await assertRealPathInside(fs, dir, path);
+    // A committed link or special file at a CLI-owned path (a link to
+    // `/dev/zero`) would otherwise read forever; only a regular file under the
+    // cap counts as evidence. The writer refuses the same path by name.
+    const stat = await fs.stat(path);
+    if (!stat.isFile || stat.size > MAX_EXISTING_FILE_BYTES) return '';
+    return new TextDecoder().decode(await fs.readFile(path));
+  } catch {
+    return '';
+  }
+}
+
+/**
  * Captures bytes at the write boundary, never interpreting unreadability as
  * absence.
  *

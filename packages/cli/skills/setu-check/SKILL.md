@@ -126,10 +126,21 @@ other mention counts: a use through an import alias, a namespace member, a short
 through `Object.keys` can select the artifact from any object that holds it
 (`registry['AuditPlugin']`). An identifier written with a unicode escape, or a string or template
 text written with any escape, counts by its decoded value. A name the config computes at run time
-(`p['Audit' + 'Plugin']`) is not seen, so register such an artifact under its name or keep it out of
-the scanned folder. Rename a string or a key that only mentions the artifact. A config that loads a
-module with `import()` is matched as text with its comments blanked, and a config the parser cannot
-read is matched as raw text.
+(`p['Audit' + 'Plugin']`) is not seen by the name rule; the module rule below still counts it when
+`p` is imported from the artifact's file. Rename a string or a key that only mentions the artifact.
+
+The module rule counts any value binding imported from the artifact's own file and used under any
+local name: a named, renamed, string-named or default import, or a namespace on any use (`p[k]`,
+`Object.values(p)`). It also follows re-exports in other project files (`export { … } from`,
+`export * from`, `export * as ns from`, and an imported binding exported again), so a renamed
+re-export counts too, and a namespace of a module that re-exports the artifact counts on any use.
+Only relative specifiers are followed. A bare or aliased specifier, a link outside the project, or a
+file the check cannot read adds nothing, and only the name rule applies: register such an artifact
+under its name, or keep it out of the scanned folder. Any binding counts, a helper the artifact file
+exports included, so if E005 names an artifact you only take a helper from, import the helper from
+another module. A config that loads a module with `import()` is matched as text with its comments
+blanked, and there any static value import from the artifact's file counts. A config the parser
+cannot read is matched as raw text.
 
 When the file is a middleware under `src/middleware/` used per route or per page (`pagePolicies`),
 the finding also prints

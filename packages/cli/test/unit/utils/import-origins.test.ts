@@ -1,0 +1,303 @@
+/**
+ * Unit tests for the config's value-import origin resolution and its bounds.
+ *
+ * @module
+ */
+import { describe, expect, it } from 'vitest';
+import type { IFileSystem } from '@setu-ts/common';
+import { loadConfigParser, parseFile } from '../../../src/diagnostics/config-ast.ts';
+import { registrationFacts } from '../../../src/diagnostics/hand-registration.ts';
+import { importOrigins } from '../../../src/utils/import-origins.ts';
+import { MAX_EXISTING_FILE_BYTES } from '../../../src/utils/file-writer.ts';
+import { createFakeFs } from '../../fixtures/fake-fs.ts';
+
+const DIR = '/app';
+
+function seed(files: Readonly<Record<string, string>>): Record<string, string> {
+  const entries: Record<string, string> = {};
+  for (const [path, source] of Object.entries(files)) entries[`${DIR}/${path}`] = source;
+  return entries;
+}
+
+async function originsFor(
+  files: Readonly<Record<string, string>>,
+  config: string,
+  fs: IFileSystem = createFakeFs(seed(files)),
+): Promise<ReadonlySet<string>> {
+  const parser = await loadConfigParser();
+  const parsed = parseFile(parser, config);
+  const facts = registrationFacts(config, parsed);
+  return importOrigins(fs, DIR, parsed, facts, parser);
+}
+
+describe('importOrigins', () => {
+  it('returns the imported file and follows named re-exports', async () => {
+    const origins = await originsFor(
+      {
+        'src/all.ts': "export { X as Check } from './target.ts';\n",
+        'src/target.ts': 'export const X = 1;\n',
+      },
+      "import { Check as C } from './src/all.ts';\nC();\n",
+    );
+    expect(origins).toEqual(new Set(['src/all.ts', 'src/target.ts']));
+  });
+
+  it('follows export star for a declared name', async () => {
+    const origins = await originsFor(
+      {
+        'src/all.ts': "export * from './target.ts';\n",
+        'src/target.ts': 'export const X = 1;\n',
+      },
+      "import { X } from './src/all.ts';\nX();\n",
+    );
+    expect(origins).toEqual(new Set(['src/all.ts', 'src/target.ts']));
+  });
+
+  it('never follows export star for a default import', async () => {
+    const origins = await originsFor(
+      {
+        'src/all.ts': "export * from './target.ts';\n",
+        'src/target.ts': 'export default function X() {}\n',
+      },
+      "import D from './src/all.ts';\nD();\n",
+    );
+    expect(origins).toEqual(new Set(['src/all.ts']));
+  });
+
+  it('follows a star re-export through a target that only re-exports the name', async () => {
+    const origins = await originsFor(
+      {
+        'src/all.ts': "export * from './mid.ts';\n",
+        'src/mid.ts': "export { X } from './deep.ts';\n",
+        'src/deep.ts': 'export const X = 1;\n',
+      },
+      "import { X } from './src/all.ts';\nX();\n",
+    );
+    expect(origins).toEqual(new Set(['src/all.ts', 'src/deep.ts']));
+  });
+
+  it('follows a namespace import through named and namespace re-exports', async () => {
+    const origins = await originsFor(
+      {
+        'src/all.ts':
+          "export * as ns from './ns-target.ts';\n" +
+          "export { X as Y } from './named-target.ts';\n",
+        'src/ns-target.ts': 'export const X = 1;\n',
+        'src/named-target.ts': 'export const X = 1;\n',
+      },
+      "import * as all from './src/all.ts';\nObject.values(all);\n",
+    );
+    expect(origins).toEqual(new Set(['src/all.ts', 'src/ns-target.ts', 'src/named-target.ts']));
+  });
+
+  it('ignores unused, type-only, bare and missing bindings', async () => {
+    const origins = await originsFor(
+      {
+        'src/unused.ts': 'export const X = 1;\n',
+        'src/type-only.ts': 'export const Y = 1;\n',
+        'src/used.ts': 'export const V = 1;\n',
+      },
+      "import { X } from './src/unused.ts';\n" +
+        "import type { Y } from './src/type-only.ts';\n" +
+        "import { Z } from '@app/alias.ts';\n" +
+        "import { W } from './src/missing.ts';\n" +
+        "import { V } from './src/used.ts';\nV();\n",
+    );
+    expect(origins).toEqual(new Set(['src/used.ts']));
+  });
+
+  it('returns no origins when the config does not parse', async () => {
+    const parser = await loadConfigParser();
+    const config = "import Check from './src/plugin.ts';\nCheck();\nexport const = ;\n";
+    const facts = registrationFacts(config, undefined);
+    expect(await importOrigins(createFakeFs(seed({})), DIR, undefined, facts, parser)).toEqual(
+      new Set(),
+    );
+  });
+
+  it('takes the first existing candidate: x.ts wins over x/index.ts', async () => {
+    const origins = await originsFor(
+      {
+        'src/mod.ts': "export { X } from './a.ts';\n",
+        'src/mod/index.ts': "export { X } from './b.ts';\n",
+        'src/a.ts': 'export const X = 1;\n',
+        'src/b.ts': 'export const X = 1;\n',
+      },
+      "import { X } from './src/mod';\nX();\n",
+    );
+    expect(origins).toEqual(new Set(['src/mod.ts', 'src/a.ts']));
+  });
+
+  it('falls back to a directory index when earlier candidates are missing', async () => {
+    const origins = await originsFor(
+      {
+        'src/only/index.ts': "export { X } from './deep.ts';\n",
+        'src/only/deep.ts': 'export const X = 1;\n',
+      },
+      "import { X } from './src/only';\nX();\n",
+    );
+    expect(origins).toEqual(new Set(['src/only/index.ts', 'src/only/deep.ts']));
+  });
+
+  it('stops following at depth 8', async () => {
+    const files: Record<string, string> = {
+      'src/target.ts': 'export const X = 1;\n',
+    };
+    for (let index = 0; index <= 9; index++) {
+      const next = index === 9 ? 'target' : `m${index + 1}`;
+      files[`src/m${index}.ts`] = `export { X } from './${next}.ts';\n`;
+    }
+    const origins = await originsFor(files, "import { X } from './src/m0.ts';\nX();\n");
+    for (let index = 0; index <= 8; index++) {
+      expect(origins.has(`src/m${index}.ts`), `m${index}`).toBe(true);
+    }
+    expect(origins.has('src/m9.ts')).toBe(false);
+    expect(origins.has('src/target.ts')).toBe(false);
+  });
+
+  it('ends a re-export cycle', async () => {
+    const origins = await originsFor(
+      {
+        'src/a.ts': "export { X } from './b.ts';\n",
+        'src/b.ts': "export { X } from './a.ts';\n",
+      },
+      "import { X } from './src/a.ts';\nX();\n",
+    );
+    expect(origins).toEqual(new Set(['src/a.ts', 'src/b.ts']));
+  });
+
+  it('stops reading after 32 files', async () => {
+    const files: Record<string, string> = {};
+    const reexports: string[] = [];
+    for (let index = 1; index <= 40; index++) {
+      reexports.push(`export * from './b${index}.ts';`);
+      files[`src/b${index}.ts`] = `export * from './leaf${index}.ts';\n`;
+      files[`src/leaf${index}.ts`] = 'export const X = 1;\n';
+    }
+    files['src/all.ts'] = `${reexports.join('\n')}\n`;
+    const origins = await originsFor(
+      files,
+      "import * as all from './src/all.ts';\nObject.values(all);\n",
+    );
+    expect(origins.has('src/leaf1.ts')).toBe(true);
+    expect(origins.has('src/leaf40.ts')).toBe(false);
+  });
+
+  it('stops parsing after the 4 MiB budget', async () => {
+    const files: Record<string, string> = {};
+    for (let index = 0; index <= 4; index++) {
+      const next = index === 4 ? 'target' : `m${index + 1}`;
+      files[`src/m${index}.ts`] = `export { X } from './${next}.ts';\n//${'x'.repeat(1_000_000)}\n`;
+    }
+    files['src/target.ts'] = 'export const X = 1;\n';
+    const origins = await originsFor(files, "import { X } from './src/m0.ts';\nX();\n");
+    expect(origins.has('src/m4.ts')).toBe(true);
+    expect(origins.has('src/target.ts')).toBe(false);
+  }, 20_000);
+
+  it('adds nothing through a link out of the project', async () => {
+    const base = createFakeFs(
+      seed({
+        'src/mid.ts': 'export const X = 1;\n',
+        'src/start.ts': "export { X } from './out.ts';\n",
+        'src/out.ts': 'export const X = 1;\n',
+      }),
+    );
+    const realPath = base.realPath;
+    if (realPath === undefined) throw new Error('expected the fake to offer realPath');
+    const fs: IFileSystem = {
+      ...base,
+      realPath: (path: string) =>
+        path === `${DIR}/src/mid.ts` || path === `${DIR}/src/out.ts`
+          ? Promise.resolve('/outside/file.ts')
+          : realPath(path),
+    };
+    expect(await originsFor({}, "import { X } from './src/mid.ts';\nX();\n", fs)).toEqual(
+      new Set(),
+    );
+    expect(await originsFor({}, "import { X } from './src/start.ts';\nX();\n", fs)).toEqual(
+      new Set(['src/start.ts']),
+    );
+  });
+
+  it('adds nothing past an oversized intermediate', async () => {
+    const origins = await originsFor(
+      {
+        'src/start.ts': "export { X } from './huge.ts';\n",
+        'src/huge.ts': `export { X } from './deep.ts';\n//${'x'.repeat(MAX_EXISTING_FILE_BYTES)}\n`,
+        'src/deep.ts': 'export const X = 1;\n',
+      },
+      "import { X } from './src/start.ts';\nX();\n",
+    );
+    expect(origins).toEqual(new Set(['src/start.ts', 'src/huge.ts']));
+  });
+
+  it('adds nothing for a directory candidate', async () => {
+    const origins = await originsFor(
+      {
+        'src/dir.ts/placeholder': '',
+        'src/start.ts': "export { X } from './dir.ts';\n",
+      },
+      "import { X } from './src/start.ts';\nX();\n",
+    );
+    expect(origins).toEqual(new Set(['src/start.ts']));
+  });
+
+  it('adds nothing past an unparsable intermediate', async () => {
+    const origins = await originsFor(
+      {
+        'src/start.ts': "export { X } from './broken.ts';\n",
+        'src/broken.ts': "export { X } from './deep.ts';\nexport const = ;\n",
+        'src/deep.ts': 'export const X = 1;\n',
+      },
+      "import { X } from './src/start.ts';\nX();\n",
+    );
+    expect(origins).toEqual(new Set(['src/start.ts', 'src/broken.ts']));
+  });
+
+  it('treats a non-missing stat failure as unresolved', async () => {
+    const base = createFakeFs(seed({ 'src/mid.ts': 'export const X = 1;\n' }));
+    const fs: IFileSystem = {
+      ...base,
+      stat: (path: string) =>
+        path === `${DIR}/src/mid.ts`
+          ? Promise.reject(Object.assign(new Error('denied'), { code: 'EACCES' }))
+          : base.stat(path),
+    };
+    expect(await originsFor({}, "import { X } from './src/mid.ts';\nX();\n", fs)).toEqual(
+      new Set(),
+    );
+  });
+
+  it('resolves and reads without realPath', async () => {
+    const fs = createFakeFs(seed({ 'src/mid.ts': 'export const X = 1;\n' }));
+    delete (fs as { realPath?: unknown }).realPath;
+    expect(await originsFor({}, "import { X } from './src/mid.ts';\nX();\n", fs)).toEqual(
+      new Set(['src/mid.ts']),
+    );
+  });
+
+  it('reads each file once across bindings and unresolved re-exports', async () => {
+    const origins = await originsFor(
+      {
+        'src/all.ts':
+          'export const A = 1;\nexport const B = 2;\n' +
+          "export { Missing } from './missing.ts';\n" +
+          "export { Other } from './other.ts';\n",
+      },
+      "import { A, B } from './src/all.ts';\nA();\nB();\n",
+    );
+    expect(origins).toEqual(new Set(['src/all.ts']));
+  });
+
+  it('adds nothing for an unparsable export-star target', async () => {
+    const origins = await originsFor(
+      {
+        'src/all.ts': "export * from './broken.ts';\n",
+        'src/broken.ts': 'export const = ;\n',
+      },
+      "import { X } from './src/all.ts';\nX();\n",
+    );
+    expect(origins).toEqual(new Set(['src/all.ts']));
+  });
+});

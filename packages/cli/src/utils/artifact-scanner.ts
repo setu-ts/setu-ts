@@ -15,17 +15,24 @@ import type { IFileSystem } from '@setu-ts/common';
 import type { SeamArtifacts, SeamSpec } from '../seams/seam-spec.ts';
 import { exportsSymbol } from '../seams/seam-spec.ts';
 import { escapeName, hasControlCharacter, isKebabIdentifier } from './names.ts';
-import { assertRealPathInside, joinPath, MAX_EXISTING_FILE_BYTES } from './file-writer.ts';
+import { joinPath, MAX_EXISTING_FILE_BYTES, readTextOrEmpty } from './file-writer.ts';
 import { isMissingPath } from './filesystem-errors.ts';
 import { artifactNames } from './artifact-path.ts';
 import { walkArtifactFiles, type IUnreadableDirectory } from './artifact-walk.ts';
 import type { UnreadableReason } from '../diagnostics/barrel-drift.ts';
-import { loadConfigParser, parseFile, type ConfigParserLoader } from '../diagnostics/config-ast.ts';
+import {
+  loadConfigParser,
+  parseFile,
+  type ConfigParser,
+  type ConfigParserLoader,
+  type ParsedFile,
+} from '../diagnostics/config-ast.ts';
 import {
   registersIn,
   registrationFacts,
   type RegistrationFacts,
 } from '../diagnostics/hand-registration.ts';
+import { importOrigins } from './import-origins.ts';
 
 /**
  * A file the barrel is claiming that the CLI did not generate.
@@ -105,6 +112,14 @@ export interface WiringFacts {
    * @returns True when the wiring may register it by hand
    */
   registers(symbol: string): boolean;
+  /**
+   * Reports whether the config imports from the artifact's own module by a
+   * value binding it uses, directly or through re-exports.
+   *
+   * @param path - The artifact's path relative to the project root
+   * @returns True when a used value import originates at that file
+   */
+  usesFile(path: string): boolean;
 }
 
 /** One candidate the scan rejected, and what it was missing. */
@@ -201,38 +216,6 @@ export interface ArtifactScanAll {
 }
 
 /**
- * Reads a file's text, reporting absence as an empty string.
- *
- * A barrel that does not exist yet names nothing, and a project with no
- * `setu.config.ts` registers nothing by hand — both are ordinary states rather than
- * errors, and both mean "no evidence", which an empty source expresses exactly.
- *
- * @param fs - The filesystem to read through
- * @param dir - The project's root directory (absolute), which the read must stay inside
- * @param path - The absolute path to read
- * @returns The text, or `''` when it cannot be read or is not a regular file under the cap
- */
-async function readTextOrEmpty(fs: IFileSystem, dir: string, path: string): Promise<string> {
-  try {
-    // A committed link at a CLI-owned path must not move the read outside the
-    // project, whose content `check` would then quote: when links can be
-    // resolved, a file whose real path leaves the project counts as no
-    // evidence without being opened. A link to another file inside the project
-    // is ordinary evidence. Without `realPath` there is nothing to resolve, so
-    // the read stays as before.
-    if (fs.realPath !== undefined) await assertRealPathInside(fs, dir, path);
-    // A committed link or special file at a CLI-owned path (a link to
-    // `/dev/zero`) would otherwise read forever; only a regular file under the
-    // cap counts as evidence. The writer refuses the same path by name.
-    const stat = await fs.stat(path);
-    if (!stat.isFile || stat.size > MAX_EXISTING_FILE_BYTES) return '';
-    return new TextDecoder().decode(await fs.readFile(path));
-  } catch {
-    return '';
-  }
-}
-
-/**
  * Reads the project's wiring module, for the manual-registration check.
  *
  * @param fs - The filesystem to read through
@@ -268,6 +251,8 @@ function mentionsSymbol(source: string, symbol: string): boolean {
 interface CachedParsedWiring {
   readonly source: string;
   readonly loader: ConfigParserLoader | undefined;
+  readonly parser: ConfigParser;
+  readonly parsed: ParsedFile | undefined;
   readonly facts: RegistrationFacts;
 }
 
@@ -279,29 +264,45 @@ let lastParsedWiring: CachedParsedWiring | undefined;
  *
  * The previous parse, and the facts proven from it, are reused for the same
  * source and parser loader, so a scan per module parses and walks the config
- * once. A source that does not parse stays
- * in the memo too: its raw-text answer is deterministic.
+ * once. A source that does not parse stays in the memo too: its raw-text
+ * answer is deterministic. When `files` is supplied, the module rule's import
+ * origins are computed per call rather than memoized, because intermediate
+ * files may change between scans.
  *
  * @param read - The wiring module read from the project
  * @param loader - Internal parser-loader seam for tests
- * @returns The wiring path and its per-symbol registration test
+ * @param files - Filesystem and project root for following relative imports
+ * @returns The wiring path and its per-symbol registration tests
  */
 export async function wiringFacts(
   read: ProjectWiring,
   loader?: ConfigParserLoader,
+  files?: { readonly fs: IFileSystem; readonly dir: string },
 ): Promise<WiringFacts> {
-  let parsed = lastParsedWiring;
-  if (parsed?.source !== read.source || parsed.loader !== loader) {
-    parsed = {
+  let cached = lastParsedWiring;
+  if (cached === undefined || cached.source !== read.source || cached.loader !== loader) {
+    const parser = await loadConfigParser(loader);
+    const parsed = parseFile(parser, read.source);
+    cached = {
       source: read.source,
       loader,
-      facts: registrationFacts(read.source, parseFile(await loadConfigParser(loader), read.source)),
+      parser,
+      parsed,
+      facts: registrationFacts(read.source, parsed),
     };
-    lastParsedWiring = parsed;
+    lastParsedWiring = cached;
   }
   const { path } = read;
-  const { facts } = parsed;
-  return { path, registers: (symbol: string) => registersIn(facts, symbol) };
+  const { facts } = cached;
+  const origins =
+    files === undefined || cached.parsed === undefined
+      ? undefined
+      : await importOrigins(files.fs, files.dir, cached.parsed, facts, cached.parser);
+  return {
+    path,
+    registers: (symbol: string) => registersIn(facts, symbol),
+    usesFile: (file: string) => origins?.has(file) ?? false,
+  };
 }
 
 /**
@@ -444,7 +445,8 @@ export async function readArtifactNames(
     const wired =
       wiring === undefined || spec.exports.length === 0
         ? undefined
-        : symbols.find((symbol) => wiring.registers(symbol));
+        : (symbols.find((symbol) => wiring.registers(symbol)) ??
+          (wiring.usesFile(relative) ? symbols[0] : undefined));
     if (wired !== undefined) {
       manual.push({ path: relative, symbol: wired, wiredIn: wiring!.path });
       continue;
@@ -524,7 +526,7 @@ export async function scanArtifacts(
   // them. The one-entry memo in wiringFacts reuses the result across module scans
   // of the same unchanged config.
   const read = await readProjectWiring(fs, dir);
-  const wiring = read === undefined ? undefined : await wiringFacts(read, loader);
+  const wiring = read === undefined ? undefined : await wiringFacts(read, loader, { fs, dir });
   for (const spec of specs) {
     const scan = await readArtifactNames(fs, dir, spec, wiring);
     artifacts[spec.schematic] = scan.names;

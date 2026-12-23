@@ -327,7 +327,7 @@ export function registrationFacts(
  * @param name - The artifact's symbol or an alias of it
  * @returns True when the name is used
  */
-function usedIn(facts: RegistrationFacts, name: string): boolean {
+export function nameUsed(facts: RegistrationFacts, name: string): boolean {
   return mentionsOutside(facts.text, name, facts.spans) || facts.escapedNames.has(name);
 }
 
@@ -344,11 +344,11 @@ function usedIn(facts: RegistrationFacts, name: string): boolean {
  * ```
  */
 export function registersIn(facts: RegistrationFacts, symbol: string): boolean {
-  if (usedIn(facts, symbol)) return true;
+  if (nameUsed(facts, symbol)) return true;
   if (mentionsOutside(facts.escapedText, symbol, [])) return true;
   // A value import can bind the artifact under another local name. Its local
   // use is the registration; the import declaration itself does not count,
   // except in the `import()` fallback, which matches the whole text. A config
   // that does not parse has no aliases and is matched as raw text above.
-  return (facts.aliases.get(symbol) ?? []).some((local) => usedIn(facts, local));
+  return (facts.aliases.get(symbol) ?? []).some((local) => nameUsed(facts, local));
 }

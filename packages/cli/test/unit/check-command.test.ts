@@ -1707,3 +1707,58 @@ it('applies hand-registration mention shapes to setu.E005', async () => {
     expect(h.err.text(), config).toContain(pluginPath);
   }
 });
+
+it('reports setu.E005 for module-rule registrations and not for a generated barrel', async () => {
+  const pluginPath = 'src/plugins/serializable-check.plugin.ts';
+  const pluginSource =
+    'export function SerializableCheckPlugin() { return {}; }\n' +
+    'export const SERIALIZABLE_DEFAULTS = {};\n';
+  const barrel =
+    "import { SerializableCheckPlugin } from './serializable-check.plugin.ts';\n" +
+    'export const GENERATED_PLUGINS = [SerializableCheckPlugin()];\n';
+  const seed = {
+    '/app/package.json': '{}',
+    [`/app/${pluginPath}`]: pluginSource,
+    '/app/src/plugins/index.ts': barrel,
+  };
+  const cases: readonly (readonly [string, string, boolean])[] = [
+    [
+      'M2',
+      "import * as p from './src/plugins/serializable-check.plugin.ts';\n" +
+        'for (const f of Object.values(p)) app.register(f());\n',
+      true,
+    ],
+    ['M3', "import { Check as C } from './src/plugins/all.ts';\nC();\n", true],
+    [
+      'M7',
+      "import Check from './src/plugins/serializable-check.plugin.ts';\n" +
+        'export function createApp() { app.register(Check()); }\n',
+      true,
+    ],
+    [
+      'M30',
+      "import { GENERATED_PLUGINS } from './src/plugins/index.ts';\n" +
+        'export function createApp() { return { plugins: [...GENERATED_PLUGINS] }; }\n',
+      false,
+    ],
+  ];
+  for (const [label, config, reports] of cases) {
+    const h = harness({
+      ...seed,
+      ...(label === 'M3'
+        ? {
+            '/app/src/plugins/all.ts':
+              "export { SerializableCheckPlugin as Check } from './serializable-check.plugin.ts';\n",
+          }
+        : {}),
+      '/app/setu.config.ts': config,
+    });
+    expect(await h.run(['check']), label).toBe(reports ? 1 : 0);
+    if (reports) {
+      expect(h.err.text(), label).toContain('setu.E005');
+      expect(h.err.text(), label).toContain(pluginPath);
+    } else {
+      expect(h.err.text(), label).not.toContain('setu.E005');
+    }
+  }
+});
