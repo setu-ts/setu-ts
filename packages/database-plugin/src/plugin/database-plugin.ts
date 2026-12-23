@@ -525,7 +525,9 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
           // client without pg-pool release events) reports progress as
           // unobservable: a count that does not move then proves nothing, so
           // a saturated pool keeps the pre-M101a-review reading (`up`) rather
-          // than pulling every busy replica at once.
+          // than pulling every busy replica at once. That reading needs a
+          // capacity snapshot: without one, a refusal looks the same on a
+          // frozen database, so only observed progress keeps the replica ready.
           const now = ctx.runtime.hrtime();
           const completed = readQueryProgress(adapter);
           progress.observe(completed, now);
@@ -534,8 +536,7 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
           // so with `connectionTimeoutMillis` under the probe bound `waiting`
           // already reads 0; the probe's own acquire timeout is the evidence.
           // mysql2 exposes no counters, so without `poolStats` its refusal is
-          // the only evidence, and enough: the pool said it was full. A
-          // `poolStats` callback that throws or returns a malformed shape is a
+          // the only evidence that the pool was full. A `poolStats` callback that throws or returns a malformed shape is a
           // broken source, which the documented rule reads as `degraded`.
           const saturated =
             current === undefined
@@ -543,7 +544,8 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
               : isSaturated(current) || probeHitAcquireTimeout(adapter);
           if (
             saturated &&
-            (completed === QUERY_PROGRESS_UNOBSERVABLE || progress.progressedWithin(now))
+            (progress.progressedWithin(now) ||
+              (current !== undefined && completed === QUERY_PROGRESS_UNOBSERVABLE))
           ) {
             return { status: 'up', data: { ...data, reachable: 'unknown' } };
           }

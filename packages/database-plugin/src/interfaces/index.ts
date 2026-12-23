@@ -954,8 +954,10 @@ export interface DrizzleCompositeKeyOptions {
  * The application supplies the reading — it owns the driver and its
  * documented pool API, which a framework package cannot reach through the
  * opaque configured Drizzle instance. The adapter publishes the snapshot to
- * the `database` health indicator verbatim; no threshold is applied and no
- * status changes because of it: saturation is data before policy.
+ * the `database` health indicator verbatim. `idle === 0` with `waiting > 0`
+ * marks the pool saturated: the probe is skipped, and the indicator reads `up`
+ * while queries complete and `degraded` once they stop. mysql2 has no public
+ * counters, so an application counts the queued callers itself.
  *
  * @since 0.5.0
  */

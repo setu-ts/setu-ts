@@ -2495,20 +2495,22 @@ mysql2 pool refusal (`POOL_ENQUEUELIMIT`/`POOL_CONNLIMIT`), the probe queues no 
 the callers. The indicator is `up` with `reachable: 'unknown'` while progress was observed within 10
 seconds; otherwise it is `degraded`. On pg-pool, error-free client releases count as progress, so
 native Drizzle handles and the application's own queries are seen. Other clients count adapter-call
-completions only, and once a native handle is taken their progress is unobservable: a saturated pool
-then stays `up` with `reachable: 'unknown'`. The indicator samples on each poll, so detecting a hang
-can lag one poll interval plus the window. A busy pool with releases stays ready; a hung pool
+completions only, and once a native handle is taken their progress is unobservable: a pool the
+snapshot shows as saturated then stays `up` with `reachable: 'unknown'`, and a refused probe without
+a snapshot reads `degraded` within 10 seconds. The indicator samples on each poll, so detecting a
+hang can lag one poll interval plus the window. A busy pool with releases stays ready; a hung pool
 without them fails `/ready`.
 
 The exact acquire-timeout message is `timeout exceeded when trying to connect`. pg-pool drops the
 waiter before rejecting it, so waiting may already be zero. A new-connection handshake timeout is
 not saturation. mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals are saturation the same
 way, with or without a `poolStats` callback (mysql2 exposes no default counters): with recent
-progress the indicator is `up` with `reachable: 'unknown'`, otherwise `degraded`. A callback that
-throws or returns a malformed snapshot is `degraded`, and so is an unanswered probe without a
-capacity snapshot. The vector-store plugin owns another pool and adds `totalCount >= options.max` to
-its saturation rule; it counts its own statements and reports stale progress as down rather than
-degraded.
+progress the indicator is `up` with `reachable: 'unknown'`, otherwise `degraded`. When the probe
+goes unanswered, a callback that throws or returns a malformed snapshot leaves the status
+`degraded`, as does a probe that simply times out without a capacity snapshot. When the probe
+answers, a broken callback only omits `data.capacity`. The vector-store plugin owns another pool and
+adds `totalCount >= options.max` to its saturation rule; it counts its own statements and reports
+stale progress as down rather than degraded.
 
 **Since M95b** the payload also carries `reachable` whenever the adapter carries a liveness probe
 (the optional `IDatabaseAdapter.isHealthy?()`): `true` — the backend answered; `false` — `down`; a

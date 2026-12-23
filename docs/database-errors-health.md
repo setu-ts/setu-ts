@@ -140,9 +140,11 @@ exception (SQLSTATE class 22). Prisma's own duplicate error, `P2002`, is not reb
 framework's logger does not write either.
 
 MySQL reports a refused input and bad stored data with the same codes. A 1292 or 1366 raised by a
-row an `update` or `delete` compares, or by a trigger, therefore also answers `400`
-`invalid-field-value` although the caller sent nothing wrong; the MySQL code on the `cause` is the
-place to look when such a `400` surprises you.
+row an `update` or `delete` compares therefore also answers `400` `invalid-field-value` although the
+caller sent nothing wrong, and so does any of these codes raised by a trigger, on PostgreSQL too.
+When such a `400` surprises you, look at the `cause`: with Drizzle its chain ends in the driver's
+code, while with Prisma it names only Prisma's own code (`P2039`), so check the statement on the
+database.
 
 Unlike a `DatabaseUnavailableError`, a `DatabaseTimeoutError` does not say the operation did not
 happen: the timed-out statement may have run, so a write's outcome is unknown and a retry of a write
@@ -316,9 +318,9 @@ pool client (node-postgres's `timeout exceeded when trying to connect`) is the s
 pg-pool removes the timed-out waiter before it rejects, so with `connectionTimeoutMillis` under the
 2-second probe bound the snapshot already reads `waiting: 0`. mysql2's `POOL_ENQUEUELIMIT` and
 `POOL_CONNLIMIT` refusals are the same evidence, code-carried: the pool refused before anything was
-sent. mysql2 exposes no default counters, so without `poolStats` that refusal is the only evidence,
-and it is enough: with recent progress the indicator is `up` with `reachable: 'unknown'` and no
-`data.capacity`, and without it `degraded`.
+sent. mysql2 exposes no default counters, so without `poolStats` that refusal is the only evidence:
+with recent progress the indicator is `up` with `reachable: 'unknown'` and no `data.capacity`, and
+without it `degraded`.
 
 An explicit `poolStats` callback wins. Without it, a Drizzle instance whose public `$client` has
 numeric `totalCount`, `idleCount` and `waitingCount` gets pg-pool counters by default. mysql2 and
@@ -338,16 +340,19 @@ saturation `degraded`, with `/ready` 503. Detection lags by one poll interval pl
 by longer while transactions that were in flight when the database stopped answering are still
 ending. A busy pool that keeps releasing clients stays `up` with `reachable: 'unknown'`. Other
 clients (mysql2, with or without `poolStats`) count completed adapter calls only. Once such an
-application takes a native handle, progress is unobservable and a saturated pool stays `up` with
-`reachable: 'unknown'`.
+application takes a native handle, progress is unobservable: a saturated pool stays `up` with
+`reachable: 'unknown'` while `poolStats` shows it, and without `poolStats` a refused probe reads
+`degraded` within 10 seconds.
 
 The vector-store plugin owns a different pool/probe. Its pgvector arm also treats `idle === 0` and
 `totalCount >= options.max` as saturation, and counts its own statement completions. DatabasePlugin
 uses `idle === 0 && waiting > 0`, or a probe acquire timeout or mysql2 pool refusal, plus recent
 progress. Without a counter source, only the acquire timeout or pool refusal shows saturation. A
 mysql2 pool queues callers without a limit by default, so its probe waits instead of being refused,
-and one that gets no connection within the 2-second bound is `degraded`: set `poolStats` there to
-keep a busy replica ready.
+and one that gets no connection within the 2-second bound is `degraded`. To keep a busy replica
+ready there, set `poolStats` and return `idle: 0` with the number of queued callers as `waiting`.
+mysql2 has no public counter for either, so count them yourself, or set a `queueLimit` so that a
+full pool refuses the probe.
 
 A probe that **exists and did not answer** inside the 2-second bound is evidence of trouble and
 reports `degraded` — never `up`, which is the claim that let a stopped database keep taking traffic

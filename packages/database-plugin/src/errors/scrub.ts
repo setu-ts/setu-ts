@@ -56,10 +56,18 @@ const PRISMA_MYSQL_DRIVER_CODES: ReadonlyMap<string, string> = new Map([
 const MYSQL_DUPLICATE_KEY_NAME = /' for key '([\w$.-]+)'$/;
 
 /**
- * How many errors one scrub visits. It bounds a large `Promise.any` group; the
- * members are visited in order, so the ones a log prints first come first.
+ * How many leading members of each group are always visited. It is the number
+ * the framework's serializer prints per group (`serializeError` in common), so
+ * a large group can never use up the budget of an error a log will show.
  */
-const MAX_SCRUBBED_ERRORS = 512;
+const PRINTED_MEMBERS = 8;
+
+/**
+ * How many group members one scrub reads beyond the printed ones. A group cut
+ * by this budget keeps only the members that were read, so none is left in it
+ * uncleaned.
+ */
+const MAX_FURTHER_MEMBERS = 4096;
 
 /**
  * The errors this module built. A repository error thrown inside
@@ -69,46 +77,74 @@ const MAX_SCRUBBED_ERRORS = 512;
  */
 const rebuilt = new WeakSet<object>();
 
-/** What one walk found: the errors, inner before outer, and each one's grouped members. */
-interface ErrorTree {
-  readonly nodes: readonly object[];
-  readonly members: ReadonlyMap<object, readonly unknown[]>;
+/** The two properties through which one error reaches another. */
+type LinkKey = 'cause' | 'errors';
+
+/** The members read from an error's `errors` array, and whether some were left out. */
+interface ErrorGroup {
+  readonly members: readonly unknown[];
+  readonly cut: boolean;
+}
+
+/** What one error points at, each read once: an accessor may answer differently next time. */
+interface ErrorLinks {
+  readonly cause: unknown;
+  readonly group: ErrorGroup | undefined;
 }
 
 /**
  * Collects an error, its causes and the members of its `errors` group (an
- * `AggregateError`), each once, `MAX_CAUSE_DEPTH` levels deep and at most
- * {@linkcode MAX_SCRUBBED_ERRORS} in all.
+ * `AggregateError`), `MAX_CAUSE_DEPTH` levels deep.
+ *
+ * Breadth first, in two rounds: every cause and the first
+ * {@linkcode PRINTED_MEMBERS} of each group, then the remaining members within
+ * {@linkcode MAX_FURTHER_MEMBERS}. An error reached again closer to the root is
+ * followed again, because its own links may have been past the depth limit.
  */
-function errorTree(error: unknown): ErrorTree {
-  const visited = new Set<object>();
-  const nodes: object[] = [];
-  const members = new Map<object, readonly unknown[]>();
-  const visit = (value: unknown, depth: number): void => {
-    if (typeof value !== 'object' || value === null) return;
-    if (depth === MAX_CAUSE_DEPTH || visited.has(value)) return;
-    if (visited.size === MAX_SCRUBBED_ERRORS) return;
-    visited.add(value);
-    visit(safeRead(value, 'cause'), depth + 1);
-    const group = groupedErrors(value);
-    if (group !== undefined) {
-      members.set(value, group);
-      for (const member of group) {
-        if (visited.size === MAX_SCRUBBED_ERRORS) break;
-        visit(member, depth + 1);
-      }
+function errorLinks(error: unknown): ReadonlyMap<object, ErrorLinks> {
+  const links = new Map<object, ErrorLinks>();
+  const depths = new Map<object, number>();
+  const printed: Array<readonly [value: unknown, depth: number]> = [[error, 0]];
+  const further: Array<readonly [value: unknown, depth: number]> = [];
+  let budget = MAX_FURTHER_MEMBERS;
+  const visit = (value: unknown, depth: number, queue: typeof printed, always: number): void => {
+    if (typeof value !== 'object' || value === null || depth === MAX_CAUSE_DEPTH) return;
+    const seen = depths.get(value);
+    if (seen !== undefined && seen <= depth) return;
+    depths.set(value, depth);
+    let found = links.get(value);
+    if (found === undefined) {
+      const group = readGroup(value, always + budget);
+      if (group !== undefined) budget -= Math.max(0, group.members.length - always);
+      found = { cause: safeRead(value, 'cause'), group };
+      links.set(value, found);
     }
-    nodes.push(value);
+    queue.push([found.cause, depth + 1]);
+    found.group?.members.forEach((member, index) => {
+      (index < always ? queue : further).push([member, depth + 1]);
+    });
   };
-  visit(error, 0);
-  return { nodes, members };
+  // Both loops also run over the entries `visit` appends.
+  for (const [value, depth] of printed) visit(value, depth, printed, PRINTED_MEMBERS);
+  for (const [value, depth] of further) visit(value, depth, further, 0);
+  return links;
 }
 
-/** A copy of the node's `errors` array, or `undefined` when it has none that can be read. */
-function groupedErrors(node: object): readonly unknown[] | undefined {
+/**
+ * Reads up to `limit` members of the node's `errors` array, or `undefined` when
+ * it has none. Read one index at a time: a member that cannot be read must not
+ * keep its siblings from being cleaned.
+ */
+function readGroup(node: object, limit: number): ErrorGroup | undefined {
   try {
     const errors = (node as { errors?: unknown }).errors;
-    return Array.isArray(errors) ? errors.slice() : undefined;
+    if (!Array.isArray(errors)) return undefined;
+    const { length } = errors;
+    const members: unknown[] = [];
+    while (members.length < length && members.length < limit) {
+      members.push(safeRead(errors, String(members.length)));
+    }
+    return { members, cut: members.length < length };
   } catch {
     return undefined;
   }
@@ -124,107 +160,139 @@ function groupedErrors(node: object): readonly unknown[] | undefined {
  * @internal
  */
 export function scrubDriverError(error: unknown): unknown {
-  const { nodes, members } = errorTree(error);
-  const replacements = new Map<object, object>();
-  for (const node of nodes) {
-    if (rebuilt.has(node) || !isError(node)) continue;
-    // Every read goes through `safeRead`: a driver error is foreign input, and
-    // an accessor that throws must not turn the error path into the fault.
-    const query = safeReadOwn(node, 'query');
-    const params = safeReadOwn(node, 'params');
-    const message = safeRead(node, 'message');
-    if (
-      typeof query === 'string' &&
-      isArray(params) &&
-      typeof message === 'string' &&
-      message.startsWith('Failed query: ')
-    ) {
-      const clean = new Error(`Failed query: ${query}`);
-      clean.name = nameOf(node);
-      clean.stack = withFramesOf(clean.message, safeRead(node, 'stack'), safeRead(node, 'message'));
-      Object.defineProperty(clean, 'query', { value: query, enumerable: true });
-      replacements.set(node, clean);
-      continue;
-    }
-    const code = safeRead(node, 'code');
-    if (code === 'P2010' || code === 'P2039') {
-      const adapterCause = prismaAdapterCause(node);
-      const driverCode = adapterCause?.code;
-      if (
-        adapterCause !== undefined &&
-        typeof driverCode === 'string' &&
-        (SQLSTATE_DATA_EXCEPTION.test(driverCode) || PRISMA_MYSQL_DRIVER_CODES.has(driverCode))
-      ) {
-        replacements.set(node, scrubbedPrismaDriverError(node, code, driverCode, adapterCause));
-        continue;
-      }
-    }
-    if (typeof code === 'string' && SQLSTATE_DATA_EXCEPTION.test(code)) {
-      replacements.set(node, scrubbedDataException(node, code));
-    } else if (typeof code === 'string' && MYSQL_VALUE_QUOTING_CODES.has(code)) {
-      replacements.set(node, scrubbedMysqlError(node, code, message));
-    }
+  const links = errorLinks(error);
+  const replacements = new Map<object, Error>();
+  for (const node of links.keys()) {
+    const clean = rebuilt.has(node) || !isError(node) ? undefined : rebuildOf(node);
+    if (clean === undefined) continue;
+    rebuilt.add(clean);
+    replacements.set(node, clean);
   }
-  for (const clean of replacements.values()) rebuilt.add(clean);
-  // Every replacement is allocated before linking, then links are made inner
-  // first: a wrapper that cannot be redefined (a frozen error) is itself
-  // replaced by a copy, and the nodes above it link to that copy. The error
-  // path must never become the fault, so no relink is allowed to throw.
+  const copies = copyFixedErrors(links, replacements);
+  // Every replacement now exists, so the links can be made in any order, cycles
+  // included.
   const linked = (value: unknown): unknown =>
     typeof value === 'object' && value !== null ? (replacements.get(value) ?? value) : value;
-  for (const node of nodes) {
+  for (const [node, { cause, group }] of links) {
     const replacement = replacements.get(node);
     const target = replacement ?? node;
-    const cause = safeRead(node, 'cause');
     const nextCause = linked(cause);
-    const relinkCause =
-      nextCause !== undefined && (replacement !== undefined || nextCause !== cause);
+    if (nextCause !== undefined && (replacement !== undefined || nextCause !== cause)) {
+      redefine(target, 'cause', nextCause);
+    }
     // A rebuilt node carries only the fields it was given, so it has no group.
-    const group = replacement === undefined ? members.get(node) : undefined;
-    const nextGroup = group?.map(linked);
-    const relinkGroup = nextGroup?.some((member, index) => member !== group?.[index]) === true;
-    if (!relinkCause && !relinkGroup) continue;
-    try {
-      if (relinkCause) {
-        Object.defineProperty(target, 'cause', {
-          value: nextCause,
-          writable: true,
-          configurable: true,
-        });
-      }
-      if (relinkGroup) {
-        Object.defineProperty(target, 'errors', {
-          value: nextGroup,
-          writable: true,
-          configurable: true,
-        });
-      }
-    } catch {
-      replacements.set(node, copyWithLinks(node, nextCause, nextGroup));
+    if (group === undefined || (replacement !== undefined && !copies.has(node))) continue;
+    const members = group.members.map(linked);
+    if (
+      replacement !== undefined ||
+      group.cut ||
+      members.some((member, index) => member !== group.members[index])
+    ) {
+      redefine(target, 'errors', members);
     }
   }
   return linked(error);
 }
 
+/** The value-free error to log in place of `node`, or `undefined` when it quotes no value. */
+function rebuildOf(node: Error): Error | undefined {
+  // Every read goes through `safeRead`: a driver error is foreign input, and
+  // an accessor that throws must not turn the error path into the fault.
+  const query = safeReadOwn(node, 'query');
+  const params = safeReadOwn(node, 'params');
+  const message = safeRead(node, 'message');
+  if (
+    typeof query === 'string' &&
+    isArray(params) &&
+    typeof message === 'string' &&
+    message.startsWith('Failed query: ')
+  ) {
+    const clean = new Error(`Failed query: ${query}`);
+    clean.name = nameOf(node);
+    clean.stack = withFramesOf(clean.message, safeRead(node, 'stack'), safeRead(node, 'message'));
+    Object.defineProperty(clean, 'query', { value: query, enumerable: true });
+    return clean;
+  }
+  const code = safeRead(node, 'code');
+  if (code === 'P2010' || code === 'P2039') {
+    const adapterCause = prismaAdapterCause(node);
+    const driverCode = adapterCause?.code;
+    if (
+      adapterCause !== undefined &&
+      typeof driverCode === 'string' &&
+      (SQLSTATE_DATA_EXCEPTION.test(driverCode) || PRISMA_MYSQL_DRIVER_CODES.has(driverCode))
+    ) {
+      return scrubbedPrismaDriverError(node, code, driverCode, adapterCause);
+    }
+  }
+  if (typeof code !== 'string') return undefined;
+  if (SQLSTATE_DATA_EXCEPTION.test(code)) return scrubbedDataException(node, code);
+  return MYSQL_VALUE_QUOTING_CODES.has(code) ? scrubbedMysqlError(node, code, message) : undefined;
+}
+
+/**
+ * Adds a copy to `replacements` for every error that must point at a
+ * replacement but cannot be changed (a frozen error), and in turn for the fixed
+ * errors above that copy.
+ *
+ * @returns The errors that were copied, as opposed to rebuilt
+ */
+function copyFixedErrors(
+  links: ReadonlyMap<object, ErrorLinks>,
+  replacements: Map<object, Error>,
+): ReadonlySet<object> {
+  const parents = new Map<object, Array<readonly [parent: object, key: LinkKey]>>();
+  const checked = { cause: new Set<object>(), errors: new Set<object>() };
+  const copies = new Set<object>();
+  const pending = [...replacements.keys()];
+  const ensureLinkable = (node: object, key: LinkKey): void => {
+    if (checked[key].has(node) || replacements.has(node)) return;
+    checked[key].add(node);
+    // Redefining the property as it is answers whether it can be relinked.
+    if (redefine(node, key, safeRead(node, key))) return;
+    replacements.set(node, copyOf(node, links.get(node)?.group !== undefined));
+    copies.add(node);
+    pending.push(node);
+  };
+  const addParent = (child: unknown, parent: object, key: LinkKey): void => {
+    if (typeof child !== 'object' || child === null) return;
+    const known = parents.get(child);
+    if (known === undefined) parents.set(child, [[parent, key]]);
+    else known.push([parent, key]);
+  };
+  for (const [node, { cause, group }] of links) {
+    addParent(cause, node, 'cause');
+    for (const member of group?.members ?? []) addParent(member, node, 'errors');
+    if (group?.cut === true) ensureLinkable(node, 'errors');
+  }
+  // Also runs over the copies `ensureLinkable` appends.
+  for (const node of pending) {
+    for (const [parent, key] of parents.get(node) ?? []) ensureLinkable(parent, key);
+  }
+  return copies;
+}
+
+/** Sets a link, answering `false` when the error refuses the change. */
+function redefine(node: object, key: LinkKey, value: unknown): boolean {
+  try {
+    Object.defineProperty(node, key, { value, writable: true, configurable: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Copies an error whose links cannot be redefined, keeping its name, message,
- * stack and own enumerable fields (a driver `code`, for example). A group
- * stays an `AggregateError`.
+ * stack and own enumerable fields (a driver `code`, for example). An error with
+ * a group becomes an `AggregateError`; the caller sets the links.
  */
-function copyWithLinks(
-  node: object,
-  cause: unknown,
-  errors: readonly unknown[] | undefined,
-): Error {
+function copyOf(node: object, grouped: boolean): Error {
   const original = safeRead(node, 'message');
   const message = typeof original === 'string' ? original : '';
-  const options = cause === undefined ? undefined : { cause };
-  const copy =
-    errors === undefined
-      ? new Error(message, options)
-      : new AggregateError(errors, message, options);
+  const copy = grouped ? new AggregateError([], message) : new Error(message);
   for (const key of ownKeys(node)) {
-    if (key !== 'cause' && key !== 'errors') {
+    if (key !== 'cause' && !(grouped && key === 'errors')) {
       // Writable: an own enumerable `name` or `stack` is assigned below.
       Object.defineProperty(copy, key, {
         value: safeRead(node, key),

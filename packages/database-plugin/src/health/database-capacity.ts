@@ -8,8 +8,8 @@
  * pg counters are available or the application configured a
  * {@linkcode DatabasePoolCapacity}-producing `poolStats` callback, and the
  * plugin feature-detects that symbol. Absent, the
- * health indicator carries no capacity fields; nothing else about the
- * indicator changes.
+ * health indicator carries no capacity fields and reads saturation only from
+ * the probe's own acquire timeout or pool refusal.
  *
  * NOT exported from `src/index.ts` — the published surface is the
  * {@linkcode DatabasePoolCapacity} type and the `DrizzleAdapterOptions.poolStats`
@@ -69,12 +69,12 @@ export function isDatabasePoolCapacity(value: unknown): value is DatabasePoolCap
  *
  * A malformed snapshot — the application's callback returning a partial or
  * non-numeric object — is `undefined`, exactly like an adapter without the
- * seam: "cannot report capacity" and "no capacity configured" are the same
- * observable answer, and neither may publish a wrong number. A callback
+ * seam: neither may publish a wrong number ({@linkcode hasPoolCapacitySource}
+ * tells the two apart). A callback
  * that THROWS (a getter over a closed or faulty pool, a driver error) is
- * handled the same way: capacity is data, never a threshold, so the failure
+ * handled the same way: the failure
  * is folded into the same `undefined` answer instead of rejecting the
- * health indicator that is only collecting it.
+ * health indicator.
  *
  * @param adapter - The connected adapter
  * @returns The validated snapshot, or `undefined` when unavailable
@@ -89,7 +89,7 @@ export function readPoolCapacity(adapter: IDatabaseAdapter): DatabasePoolCapacit
     return isDatabasePoolCapacity(snapshot) ? snapshot : undefined;
   } catch {
     // Handled above: a throwing application callback means "capacity is
-    // unavailable this poll", never "the database changed status".
+    // unavailable this poll".
     return undefined;
   }
 }

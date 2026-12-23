@@ -682,15 +682,106 @@ describe('scrubDriverError — a frame-shaped line inside a bound value (M113g a
     }
   });
 
-  it('visits a bounded number of grouped errors, first members first', () => {
-    const group = new AggregateError(
-      Array.from({ length: 600 }, () => queryError()),
-      'all failed',
+  it('cleans every member of a large group, and cuts one past the budget', () => {
+    const groupOf = (length: number): AggregateError =>
+      new AggregateError(
+        Array.from({ length }, () => new Error('wrapper', { cause: queryError() })),
+        'all failed',
+      );
+    for (const [length, kept] of [
+      [600, 600],
+      [5000, 8 + 4096],
+    ] as const) {
+      const group = groupOf(length);
+      scrubDriverError(group);
+      expect(group.errors).toHaveLength(kept);
+      for (const member of group.errors as Error[]) {
+        expect((member.cause as Error).message).toBe('Failed query: select $1');
+      }
+    }
+    // Nothing to clean, but the unread members could hold a value.
+    const frozen = Object.freeze(new AggregateError(new Array(5000).fill('text'), 'all failed'));
+    expect((scrubDriverError(frozen) as AggregateError).errors).toHaveLength(8 + 4096);
+  });
+
+  it('cleans what a log prints after a large nested group', () => {
+    const inner = new AggregateError(
+      Array.from({ length: 9000 }, () => queryError()),
+      'inner',
     );
-    scrubDriverError(group);
-    // The group itself is one of the 512 visited errors.
-    expect((group.errors[510] as Error).message).toBe('Failed query: select $1');
-    expect((group.errors[511] as Error).message).toContain('private-email');
+    const second = new AggregateError([queryError()], 'second');
+    const outer = new AggregateError([inner, second], 'outer');
+    scrubDriverError(outer);
+    expect((second.errors[0] as Error).message).toBe('Failed query: select $1');
+    expect(JSON.stringify(serializeError(outer))).not.toContain('private-email');
+  });
+
+  it('cleans an error first reached at the depth limit and again nearer the root', () => {
+    for (const deepFirst of [true, false]) {
+      const shared = new Error('shared', { cause: queryError() });
+      let wrapped = shared;
+      for (const name of ['w1', 'w2', 'w3']) wrapped = new Error(name, { cause: wrapped });
+      const members = deepFirst ? [wrapped, shared] : [shared, wrapped];
+      const group = new AggregateError(members, 'all failed');
+      expect(JSON.stringify(serializeError(scrubDriverError(group)))).not.toContain(
+        'private-email',
+      );
+    }
+  });
+
+  it('cleans the readable members beside one that throws', () => {
+    const members: unknown[] = [queryError(), queryError()];
+    Object.defineProperty(members, 0, {
+      get: () => {
+        throw new Error('hostile');
+      },
+    });
+    const error = Object.assign(new Error('grouped'), { errors: members });
+    scrubDriverError(error);
+    expect((error.errors[1] as Error).message).toBe('Failed query: select $1');
+  });
+
+  it('never iterates what an errors array returns from its own methods', () => {
+    const members = Object.assign([queryError()], { slice: () => 5, map: () => 5 });
+    const error = Object.assign(new Error('grouped'), { errors: members as unknown[] });
+    expect(scrubDriverError(error)).toBe(error);
+    expect((error.errors[0] as Error).message).toBe('Failed query: select $1');
+  });
+
+  it('copies a frozen group that its own member points back at', () => {
+    const member = new Error('member') as Error & { cause?: unknown };
+    const group = new AggregateError([member, queryError()], 'all failed');
+    member.cause = group;
+    const clean = scrubDriverError(Object.freeze(group)) as AggregateError;
+    expect(clean).not.toBe(group);
+    expect(clean.errors[0]).toBe(member);
+    expect(member.cause).toBe(clean);
+    expect(JSON.stringify(serializeError(clean))).not.toContain('private-email');
+  });
+
+  it('keeps an errors field that is not a group on a copied error', () => {
+    const form = Object.freeze(
+      Object.assign(new Error('form', { cause: queryError() }), { errors: { email: 'taken' } }),
+    );
+    const clean = scrubDriverError(form) as Error & { errors: unknown };
+    expect(clean).not.toBe(form);
+    expect(clean.errors).toEqual({ email: 'taken' });
+    expect((clean.cause as Error).message).toBe('Failed query: select $1');
+  });
+
+  it('reads an accessor cause once', () => {
+    const error = new Error('accessor');
+    let reads = 0;
+    Object.defineProperty(error, 'cause', {
+      configurable: true,
+      get: () => {
+        reads++;
+        return queryError();
+      },
+    });
+    scrubDriverError(error);
+    expect((error.cause as Error).message).toBe('Failed query: select $1');
+    expect(reads).toBeLessThanOrEqual(2);
   });
 
   it('keeps the duplicate key name when an error is scrubbed twice', () => {

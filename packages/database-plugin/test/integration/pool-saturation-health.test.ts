@@ -14,9 +14,8 @@
  * generator, a controllable transport, no server) inside a real kernel app
  * with the real HealthPlugin. Once the test saturates it, the transport BLOCKS
  * every query, so a probe that is run at all never answers: the saturated cell
- * can only pass because no `SELECT 1` was queued. The no-`poolStats` cell pins the documented
- * limit — without the snapshot the adapter cannot see saturation, and an
- * unanswered probe stays `degraded`.
+ * can only pass because no `SELECT 1` was queued. Without `poolStats` only a
+ * refused probe shows saturation: one that is never answered stays `degraded`.
  *
  * @module
  */
@@ -29,7 +28,7 @@ import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { HealthPlugin } from '@setu-ts/health-plugin';
 import type { DatabasePoolCapacity } from '../../src/interfaces/index.ts';
-import { createDrizzleDatabase, DatabasePlugin } from '../../src/index.ts';
+import { createDrizzleDatabase, DatabasePlugin, getDrizzleDatabase } from '../../src/index.ts';
 
 const tenants = pgTable('tenants', {
   id: text('id').primaryKey(),
@@ -60,15 +59,16 @@ async function boot(poolStats?: () => DatabasePoolCapacity) {
       releases.push(() => resolve({ rows: [] }));
     });
   });
+  const configured = createDrizzleDatabase(database, (instance, work) =>
+    instance.transaction(work),
+  );
   const app = createApplication({
     plugins: [
       RuntimePlugin(),
       DatabasePlugin({
         type: 'drizzle',
         options: {
-          drizzleInstance: createDrizzleDatabase(database, (instance, work) =>
-            instance.transaction(work),
-          ),
+          drizzleInstance: configured,
           drizzleTables: { Tenant: tenants },
           ...(poolStats !== undefined && { poolStats }),
         },
@@ -79,6 +79,7 @@ async function boot(poolStats?: () => DatabasePoolCapacity) {
   await app.start();
   return {
     app,
+    configured,
     queries,
     /** Completes one repository read, then makes every later query block. */
     async serveThenBlock(): Promise<void> {
@@ -307,6 +308,30 @@ describe('mysql2 pool refusals under the probe are saturation', () => {
         expect(ready).toBe(503);
       } finally {
         await booted.stop();
+      }
+    });
+
+    it(`${code} after a native handle was taken needs a capacity snapshot to stay ready`, async () => {
+      // The handle hides the application's queries, and a pool full of them on a
+      // frozen database refuses exactly like a busy one.
+      for (const [stats, status, expectedReady] of [
+        [undefined, 'degraded', 503],
+        [drained, 'up', 200],
+      ] as const) {
+        const booted = await boot(stats);
+        try {
+          getDrizzleDatabase(
+            booted.app.services.get<IDatabaseService>(CAPABILITIES.DATABASE),
+            booted.configured,
+          );
+          booted.failWith(message, code);
+          const { ready, database } = await read(booted.app);
+
+          expect(database?.status).toBe(status);
+          expect(ready).toBe(expectedReady);
+        } finally {
+          await booted.stop();
+        }
       }
     });
   }

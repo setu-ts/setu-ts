@@ -413,7 +413,9 @@ fields stay unset. Return a fixed id there instead if jobs should be named.
 
 The in-memory message broker and the events plugin call their handlers inside the request that
 published, so a handler's write is stamped with that request's user. A networked broker delivers
-outside it. To leave such writes unstamped everywhere, run the handler's work without the request:
+outside it. An in-memory `subscribeBatch` handler runs once for messages from several requests,
+inside only one of them, so take the author from each message instead. To leave such writes
+unstamped everywhere, run the handler's work without the request:
 `await currentRequest.run(undefined, () => handle(message))`.
 
 `value` is the form a timestamp is written in: `'date'` (a `Date`, the default), `'iso-string'` or
