@@ -224,6 +224,7 @@ describe('M139f V8-3: a pg acquire timeout under the probe bound is saturation',
       const booted = await boot(poolStats);
       try {
         const service = booted.app.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
+        getDrizzleDatabase(service, booted.configured);
         await service.getRepository('Tenant').findAll();
         booted.failWith(ACQUIRE);
         const { ready, database } = await read(booted.app);

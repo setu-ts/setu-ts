@@ -786,6 +786,18 @@ describe('scrubDriverError — a frame-shaped line inside a bound value (M113g a
     expect((clean.cause as Error).message).toBe('Failed query: select $1');
   });
 
+  it('does not make the errors of a copied application error printable', () => {
+    const form = Object.freeze(
+      Object.assign(new Error('form', { cause: queryError() }), { errors: ['canary taken'] }),
+    );
+    expect(JSON.stringify(serializeError(form))).not.toContain('canary');
+    const clean = scrubDriverError(form) as Error & { errors: unknown };
+    expect(clean).not.toBe(form);
+    expect(clean).not.toBeInstanceOf(AggregateError);
+    expect(clean.errors).toEqual(['canary taken']);
+    expect(JSON.stringify(serializeError(clean))).not.toContain('canary');
+  });
+
   it('writes the cleaned error over an accessor that builds a new one on each read', () => {
     class Wrapping extends Error {
       override get cause(): unknown {

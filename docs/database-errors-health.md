@@ -112,8 +112,8 @@ a driver error thrown by a native handle, including `getDrizzleTransaction`, is 
 own database-specific signals or a Drizzle query wrapper. An application error with a driver cause
 stays itself, including an error carrying an HTTP status hint; bound values in its Drizzle cause are
 still scrubbed. A frozen hinted error whose cause must be relinked is replaced by a scrubbed copy, a
-plain `Error` that keeps its status but not its class. Already-classified repository errors keep
-their hints.
+plain `Error` (or `AggregateError`) that keeps its status but not its class. Already-classified
+repository errors keep their hints.
 
 Generic errno codes, AWS/Cosmos timeout names and numeric codes are excluded here, so a refused
 webhook is not reported as database unavailability. An error with a numeric `statusCode` (an
@@ -306,7 +306,8 @@ carries `reachable` whenever the adapter can probe:
 | `'unknown'` while the pool is saturated and queries are completing | `up`       | 200      |
 | omitted                                                            | `up`       | 200      |
 
-The rows are the whole decision. **Since M101a** a saturated pool is not an outage.
+**Since M101a** a saturated pool is not an outage. When queries run that the plugin cannot count, a
+readable capacity snapshot keeps the saturated row `up` as well; see below.
 
 <!-- version:history -->
 

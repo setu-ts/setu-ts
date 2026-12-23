@@ -255,7 +255,7 @@ function relinksFor(
     relinks[key].add(node);
     // Redefining the property as it is answers whether it can be written.
     if (copied.has(node) || redefine(node, key, safeRead(node, key))) return;
-    const copy = copyOf(node, links.get(node)?.members !== undefined);
+    const copy = copyOf(node);
     if (rebuilt.has(node)) rebuilt.add(copy);
     copied.add(node);
     replacements.set(node, copy);
@@ -305,15 +305,16 @@ function redefine(node: object, key: LinkKey, value: unknown): boolean {
 /**
  * Copies an error whose links cannot be redefined, keeping its name, message,
  * stack, own enumerable fields (a driver `code`, for example) and own symbols,
- * which carry the serializer's brands. An error with a group becomes an
- * `AggregateError`; the caller sets the links.
+ * which carry the serializer's brands. Only an `AggregateError` is copied as
+ * one: the serializer prints the `errors` of no other class. The caller sets the
+ * links.
  */
-function copyOf(node: object, grouped: boolean): Error {
+function copyOf(node: object): Error {
   const original = safeRead(node, 'message');
   const message = typeof original === 'string' ? original : '';
-  const copy = grouped ? new AggregateError([], message) : new Error(message);
+  const copy = isAggregate(node) ? new AggregateError([], message) : new Error(message);
   for (const key of ownKeys(node)) {
-    if (key !== 'cause' && !(grouped && key === 'errors')) {
+    if (key !== 'cause') {
       // Writable: an own enumerable `name` or `stack` is assigned below.
       Object.defineProperty(copy, key, {
         value: safeRead(node, key),
@@ -382,6 +383,15 @@ function safeReadOwn(node: object, key: string): unknown {
 function isError(value: object): value is Error {
   try {
     return value instanceof Error;
+  } catch {
+    return false;
+  }
+}
+
+/** `value instanceof AggregateError`, answering `false` for a proxy that refuses the check. */
+function isAggregate(value: object): boolean {
+  try {
+    return value instanceof AggregateError;
   } catch {
     return false;
   }

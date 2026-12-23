@@ -22,8 +22,9 @@ classified. Two limits: an error from a query built through `getDrizzleDatabase(
 driver call, never passes through the service and is logged as the driver wrote it; and the scrub
 follows causes and grouped `errors` (`Promise.any`) at most five levels deep, so a value deeper than
 that survives. Of the groups in one error it covers every member the framework's logger prints and
-up to 4,096 more; members past that stay as they are. It is not a general log-redaction policy, and
-request paths logged by the request logger are outside it.
+up to 4,096 more; members past that stay as they are, except that a group holding a cleaned error
+can lose members when the error groups more than 100,000. It is not a general log-redaction policy,
+and request paths logged by the request logger are outside it.
 
 Seven built-in adapter arms ship — `memory` (the zero-dependency default), `prisma`, `drizzle`,
 `mongodb` (the native `mongodb` driver), `dynamodb`, `cosmos` and `bigtable` — plus `custom` for an
