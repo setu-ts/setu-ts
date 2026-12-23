@@ -380,7 +380,7 @@ invalid MySQL.
 
 **`NO_BACKSLASH_ESCAPES` is refused on mysql2.** Drizzle on mysql2 does not support it for bound
 values: mysql2 writes each bound string into the query text, escaping `'` as `\'`, and under that
-mode the quote ends the literal, so a value such as `' OR 1=1 -- ` changes the statement. Since
+mode the quote ends the literal, so a value that contains a quote can change the statement. Since
 0.14.0 the adapter refuses it. `connect()` reads `@@SESSION.sql_mode`, on the primary and on every
 replica of a `withReplicas()` instance, and throws `UnsupportedSqlModeError` when any of them
 reports the mode. It also throws `UnsupportedSqlModeError` when a read fails or gets no answer

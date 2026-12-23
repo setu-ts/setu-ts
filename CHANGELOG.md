@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+0.14.0 reached npm for only 12 of the 55 packages, so 0.14.1 is the first complete 0.14 release.
+
+### Fixed
+
+- **database-plugin** — The README no longer quotes an SQL injection string, which made the
+  registry's firewall refuse the package's publish request.
+
 ## [0.14.0] — 2026-12-20
 
 ### Breaking changes
