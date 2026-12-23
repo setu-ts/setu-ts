@@ -31,7 +31,7 @@ import {
   FUNCTIONAL_CONTROLLERS_SEAM,
 } from '../seams/http.ts';
 import { legacyRegistrarNotice, readLegacyHttpFiles } from '../utils/legacy-layout.ts';
-import { joinPath } from '../utils/file-writer.ts';
+import { joinPath, type ICliFileSystem } from '../utils/file-writer.ts';
 import { shareImportOrigins } from '../utils/import-origins.ts';
 import { diagnoseBarrels, readBarrel, type UnreadableReason } from './barrel-drift.ts';
 import { moduleActive, moduleDeclarationFindings, moduleSymbol } from './modules.ts';
@@ -238,7 +238,7 @@ export interface ProjectDiagnosis {
 
 /** Scans a project without writing, formatting, printing or booting it. */
 export async function diagnoseProject(
-  fs: IFileSystem,
+  fs: ICliFileSystem,
   dir: string,
   installed: ReadonlySet<string>,
   options?: { readonly module?: string; readonly parseBudget?: ConfigParseBudget },
@@ -253,13 +253,27 @@ export async function diagnoseProject(
   // every finding in one diagnosis sees the same wiring and opens it only once.
   const configPath = joinPath(dir, 'setu.config.ts');
   const configBytes = new TextEncoder().encode(config);
-  const scanFs: IFileSystem = {
+  // The import walk opens a followed file at its real path, so a chain that reaches the
+  // config through a linked project root is answered from the snapshot too.
+  const realConfigPath =
+    fs.realPath === undefined ? undefined : await fs.realPath(configPath).catch(() => undefined);
+  const isConfig = (path: string): boolean => path === configPath || path === realConfigPath;
+  const readRegularFile = fs.readRegularFile;
+  const scanFs: ICliFileSystem = {
     ...fs,
     stat: (path) =>
       path === configPath
         ? Promise.resolve({ isFile: true, isDirectory: false, size: configBytes.length })
         : fs.stat(path),
     readFile: (path) => (path === configPath ? Promise.resolve(configBytes) : fs.readFile(path)),
+    ...(readRegularFile === undefined
+      ? {}
+      : {
+          readRegularFile: (path: string, maxBytes: number) =>
+            isConfig(path)
+              ? Promise.resolve(configBytes)
+              : readRegularFile.call(fs, path, maxBytes),
+        }),
   };
   // Every scan of this diagnosis goes through this one view, so the module rule follows the
   // config's imports once instead of once per module scan.

@@ -285,8 +285,9 @@ module-rule test file, record which rows fail (exactly those whose columns diffe
   the artifact and the config, and the fix is to import the helper by name. Helper bindings no
   longer count (option A).
 - **Reading project files beyond the config.** Mitigation: only files the config's relative imports
-  reach, through the same capped, link-checked read as every other scanner read, within depth, file
-  and byte limits.
+  reach, each link-checked at resolution and read through `readRegularFile` (no-follow open, size
+  checked on the handle) where the filesystem offers it, else through the capped, link-checked
+  `readTextOrEmpty` read every other scanner uses, within depth, file, byte and lookup limits.
 - **Slower scans.** Mitigation: each specifier is resolved and each file parsed at most once per
   scan, within the 256-visit and 1,024-lookup budgets, and one diagnosis runs the pass once.
 
@@ -304,13 +305,13 @@ against.
 
 **Reviewed flow.** `setu check`, `setu sync` and every generator that plans a barrel call
 `diagnoseProject`, which scans the artifact folders and module indexes. For E005 the scan parses
-`setu.config.ts`, takes each value import the config uses under a registration-relevant name,
-resolves its relative specifier to a project file, and follows that file's re-exports
-(`export { … } from`, `export *`, `export * as`, an imported binding exported again) through further
-project files. Each followed file is read, parsed with the loaded config parser, and reduced to its
-declared and re-exported names. The only output is a set of origins (file and names) that decides
-whether an artifact counts as registered by hand: an E005 finding, and the barrel `setu sync`
-writes. No followed file's text appears in any finding, log or written file.
+`setu.config.ts`, takes each value import whose local name the config uses, resolves its relative
+specifier to a project file, and follows that file's re-exports (`export { … } from`, `export *`,
+`export * as`, an imported binding exported again) through further project files. Each followed file
+is read, parsed with the loaded config parser, and reduced to its declared and re-exported names.
+The only output is a set of origins (file and names) that decides whether an artifact counts as
+registered by hand: an E005 finding, and the barrel `setu sync` writes. No followed file's text
+appears in any finding, log or written file.
 
 **Assets.** The machine running the CLI: files outside the project, CPU, memory and wall time of a
 `setu check` run in CI. The barrel the CLI writes: a wrong origin drops a registration (false E005)
@@ -332,23 +333,27 @@ view (`shareImportOrigins`); a filesystem that is not shared recomputes per call
 1. No read outside the project: absolute, `file:`, `..`-climbing, NUL-bearing and bare specifiers; a
    symlinked file, intermediate file or directory pointing outside; a link to `/dev/zero` or a FIFO.
    Each is refused with nothing recorded and nothing quoted.
-2. Every budget above stops the pass when reached, each shown with a negative control (raising or
-   removing it makes the probe exceed it).
+2. Every budget above holds when reached, each shown with a negative control (raising or removing it
+   makes the probe exceed it): the visit and lookup caps stop the whole pass, the depth limit stops
+   that chain, and the file and byte caps stop further parsing.
 3. A hostile tree (many missing star targets, many spellings of one path, deep nesting, a parser
    blow-up input) stays within the lookup and parse budgets, and a diagnosis with several modules
    runs the pass once.
 4. Where the filesystem offers `readRegularFile`, a followed file is opened without following a
-   link, with the size checked on the open handle, so a swap between check and read is refused.
+   link, with the size checked on the open handle, so a file swapped for a link, a special file or
+   an oversized file between check and read is refused. A directory on the path swapped for a link,
+   or one regular file swapped for another, is not; that needs a writer inside the project during
+   the run, and nothing read is quoted.
 5. Names taken from followed files (`__proto__`, `constructor`) cannot change any object the scanner
    reads, and no followed text reaches a finding.
 
 **Findings table.**
 
-| Threat                                                      | Resolution                                                                                                                     |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| Path escape through a specifier or link                     | Relative specifiers only; `assertRealPathInside` on every resolved file, memoized per path; failure records nothing            |
-| Lookup amplification (missing star targets, path spellings) | 1,024-lookup cap per pass; resolution and real path memoized per path; direct imports resolved before any chain                |
-| Repetition per module scan                                  | `shareImportOrigins` on the diagnosis's scan view; one pass per root and config source                                         |
-| Parse cost                                                  | 32 files, 4 MiB and 1 MiB per file, through the shared config parse budget                                                     |
-| Check-then-read swap                                        | `readRegularFile` (no-follow open, handle size check) on the real path when available; else the checked `readTextOrEmpty` read |
-| Prototype keys in names                                     | Names held in `Set` and `Map`, never as object keys                                                                            |
+| Threat                                                      | Resolution                                                                                                                                                                                                                                   |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Path escape through a specifier or link                     | Relative specifiers only; `assertRealPathInside` on every resolved file, memoized per path; failure records nothing                                                                                                                          |
+| Lookup amplification (missing star targets, path spellings) | 1,024-lookup cap per pass; resolution and real path memoized per path; direct imports resolved before any chain                                                                                                                              |
+| Repetition per module scan                                  | `shareImportOrigins` on the diagnosis's scan view; one pass per root and config source                                                                                                                                                       |
+| Parse cost                                                  | 32 files, 4 MiB and 1 MiB per file, through its own 4 MiB parse budget per pass                                                                                                                                                              |
+| Check-then-read swap                                        | `readRegularFile` (no-follow open, handle size check) on the real path when available, the config itself answered from the diagnosis snapshot; else the checked `readTextOrEmpty` read. A directory swapped for a link mid-run is not caught |
+| Prototype keys in names                                     | Names held in `Set` and `Map`, never as object keys                                                                                                                                                                                          |

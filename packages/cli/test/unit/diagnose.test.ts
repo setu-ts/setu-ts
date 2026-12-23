@@ -133,6 +133,30 @@ it('follows the config imports once across every family and module scan', async 
   expect(reads).toBe(1);
 });
 
+it('answers a followed read of the config from the diagnosis snapshot', async () => {
+  const fs = createFakeFs({
+    '/app/setu.config.ts': "import * as lib from './src/lib.ts';\nObject.values(lib);\n",
+    '/app/src/lib.ts': "export * from '../setu.config.ts';\n",
+    '/app/src/plugins/audit.plugin.ts': 'export function AuditPlugin() {}',
+  });
+  const opened: string[] = [];
+  await diagnoseProject(
+    {
+      ...fs,
+      readRegularFile: async (path: string) => {
+        opened.push(path);
+        if (path === '/app/setu.config.ts')
+          throw new Error('the config must come from the snapshot');
+        return await fs.readFile(path);
+      },
+    },
+    '/app',
+    new Set(),
+  );
+  expect(opened).toContain('/app/src/lib.ts');
+  expect(opened).not.toContain('/app/setu.config.ts');
+});
+
 it('diagnoses inactive and internally broken functional modules, including a targeted scan', async () => {
   const fs = createFakeFs({ '/app/package.json': '{}' });
   const run = (args: readonly string[]) =>

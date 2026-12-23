@@ -498,9 +498,11 @@ describe('importOrigins', () => {
       },
     };
     await originsFor({}, "import * as all from './src/all.ts';\nObject.values(all);\n", fs);
-    // Without the memo the 50 spellings cost two calls each (root and target). With it:
-    // the root and each of the two files once at resolution, and once more in the bounded
-    // read of each parsed file, which this fake (with no readRegularFile) goes through.
+    // The 50 lines hold five distinct specifiers for leaf.ts; repeats hit the specifier memo.
+    // Each real-path check resolves the root and the target. With the real-path memo that
+    // happens once per distinct file at resolution, and once more in the bounded read of each
+    // parsed file (this fake has no readRegularFile): 8 calls, 2 of them for leaf.ts. Without
+    // it, leaf.ts alone is resolved once per specifier.
     const total = [...realPaths.values()].reduce((sum, count) => sum + count, 0);
     expect(total).toBeLessThanOrEqual(8);
     expect(realPaths.get('/app/src/leaf.ts')).toBeLessThanOrEqual(2);
@@ -509,27 +511,36 @@ describe('importOrigins', () => {
   it('reads a followed file through readRegularFile at its real path, refusing on failure', async () => {
     const base = createFakeFs(
       seed({
-        'src/all.ts': "export { X } from './leaf.ts';\n",
-        'src/leaf.ts': 'export const X = 1;\n',
+        'src/all.ts': "export { X } from './alias.ts';\nexport { Y } from './other.ts';\n",
+        'src/alias.ts': '',
+        'src/real.ts': "export { X } from './deeper.ts';\n",
+        'src/deeper.ts': 'export const X = 1;\n',
+        'src/other.ts': "export { Y } from './beyond.ts';\n",
+        'src/beyond.ts': 'export const Y = 1;\n',
       }),
     );
     const opened: [string, number][] = [];
     const fs = {
       ...base,
+      // alias.ts is an in-project link to real.ts; nothing else is linked.
+      realPath: (path: string) =>
+        path === '/app/src/alias.ts' ? Promise.resolve('/app/src/real.ts') : base.realPath!(path),
       readFile: () => Promise.reject(new Error('readFile must not be used')),
       readRegularFile: async (path: string, maxBytes: number) => {
         opened.push([path, maxBytes]);
-        if (path.endsWith('/leaf.ts')) throw new Error('is a symbolic link');
+        if (path === '/app/src/alias.ts') throw new Error('is a symbolic link');
+        if (path === '/app/src/other.ts') throw new Error('expected a regular file at most 1 MiB');
         return await base.readFile(path);
       },
     };
-    const origins = await originsFor({}, "import { X } from './src/all.ts';\nX();\n", fs);
-    expect(opened).toEqual([
-      ['/app/src/all.ts', MAX_EXISTING_FILE_BYTES],
-      ['/app/src/leaf.ts', MAX_EXISTING_FILE_BYTES],
-    ]);
-    expect(origins.get('src/leaf.ts')).toEqual(origin(['X']));
-    expect(origins.get('src/all.ts')).toEqual(origin(['X']));
+    const origins = await originsFor({}, "import { X, Y } from './src/all.ts';\nX();\nY();\n", fs);
+    // The link is opened at its real path, so its re-export is followed.
+    expect(opened).toContainEqual(['/app/src/real.ts', MAX_EXISTING_FILE_BYTES]);
+    expect(opened.map(([path]) => path)).not.toContain('/app/src/alias.ts');
+    expect(origins.get('src/deeper.ts')).toEqual(origin(['X']));
+    // A refused read records the file itself and nothing past it.
+    expect(origins.get('src/other.ts')).toEqual(origin(['Y']));
+    expect(origins.has('src/beyond.ts')).toBe(false);
   });
 
   it('reuses one pass per root and config source on a shared filesystem only', async () => {
