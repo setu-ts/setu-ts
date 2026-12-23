@@ -92,29 +92,42 @@ function collectPatternNames(value: unknown, names: Set<string>): void {
 const TYPE_ONLY_DECLARATIONS = new Set(['TSInterfaceDeclaration', 'TSTypeAliasDeclaration']);
 
 /**
- * Whether a TypeScript namespace emits a runtime object: it is not `declare`
- * and holds at least one statement other than a type, an ambient declaration
- * or a namespace that emits nothing.
+ * Whether one statement in a namespace body makes the namespace emit code, as
+ * esbuild decides it: an exported declaration other than a type counts even
+ * when it is `declare`; a non-exported `declare`, a type, a non-exported
+ * import alias and a nested namespace that emits nothing do not.
+ *
+ * @param statement - One statement of the namespace body
+ * @returns True when the statement makes the namespace emit code
+ */
+function emitsInNamespace(statement: AstNode): boolean {
+  if (statement.type === 'ExportNamedDeclaration') {
+    const declaration = statement.declaration;
+    if (!isNode(declaration) || TYPE_ONLY_DECLARATIONS.has(declaration.type)) return false;
+    if (declaration.type === 'TSModuleDeclaration') return namespaceInstantiated(declaration);
+    return true;
+  }
+  if (statement.type === 'TSImportEqualsDeclaration') return statement.isExport === true;
+  if (TYPE_ONLY_DECLARATIONS.has(statement.type) || statement.declare === true) return false;
+  if (statement.type === 'TSModuleDeclaration') return namespaceInstantiated(statement);
+  return true;
+}
+
+/**
+ * Whether a TypeScript namespace emits a runtime object, as esbuild decides
+ * it: the namespace is not `declare` and one of its statements emits code.
+ * Where esbuild and tsc disagree (a body of only non-exported `declare`
+ * statements, which tsc emits), esbuild's answer is the one kept.
  *
  * @param declaration - The `TSModuleDeclaration` node
- * @returns True when the namespace exists at run time
+ * @returns True when esbuild emits the namespace
  */
 function namespaceInstantiated(declaration: AstNode): boolean {
   if (declaration.declare === true) return false;
   const body = declaration.body;
   if (!isNode(body)) return false;
   if (body.type === 'TSModuleDeclaration') return namespaceInstantiated(body);
-  return nodeList(body.body).some((statement) => {
-    if (statement.type === 'ExportNamedDeclaration' && statement.exportKind === 'type')
-      return false;
-    const inner =
-      statement.type === 'ExportNamedDeclaration' && isNode(statement.declaration)
-        ? statement.declaration
-        : statement;
-    if (TYPE_ONLY_DECLARATIONS.has(inner.type) || inner.declare === true) return false;
-    if (inner.type === 'TSModuleDeclaration') return namespaceInstantiated(inner);
-    return true;
-  });
+  return nodeList(body.body).some(emitsInNamespace);
 }
 
 /**

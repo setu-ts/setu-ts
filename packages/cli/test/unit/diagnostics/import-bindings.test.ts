@@ -4,6 +4,7 @@
  *
  * @module
  */
+import { transformSync } from 'esbuild';
 import { describe, expect, it } from 'vitest';
 import type { AstNode } from '../../../src/diagnostics/ast.ts';
 import { loadConfigParser, parseFile } from '../../../src/diagnostics/config-ast.ts';
@@ -12,6 +13,82 @@ import {
   resolveCandidates,
   valueImports,
 } from '../../../src/diagnostics/import-bindings.ts';
+
+/**
+ * Namespace shapes and whether esbuild emits `X` for each, checked against
+ * esbuild's own output in the conformance test below.
+ */
+const NAMESPACE_SHAPES: readonly { name: string; source: string; emits: boolean }[] = [
+  { name: 'a value', source: 'export namespace X { export const a = 1; }', emits: true },
+  {
+    name: 'a dotted name',
+    source: 'export namespace X.Inner { export function f() {} }',
+    emits: true,
+  },
+  { name: 'a local value', source: 'export namespace X { const hidden = 1; }', emits: true },
+  {
+    name: 'an emitting nested namespace',
+    source: 'export namespace X { export namespace Inner { export const y = 1; } }',
+    emits: true,
+  },
+  { name: 'a const enum', source: 'export namespace X { export const enum E { A } }', emits: true },
+  {
+    name: 'an exported declare const',
+    source: 'export namespace X { export declare const z: number; }',
+    emits: true,
+  },
+  {
+    name: 'an exported declare function',
+    source: 'export namespace X { export declare function f(): void; }',
+    emits: true,
+  },
+  {
+    name: 'an exported declare class',
+    source: 'export namespace X { export declare class C {} }',
+    emits: true,
+  },
+  {
+    name: 'an exported import alias',
+    source: "import * as M from './m';\nexport namespace X { export import Y = M.a; }",
+    emits: true,
+  },
+  {
+    name: 'types only',
+    source: 'export namespace X { export interface I {} export type T = I; }',
+    emits: false,
+  },
+  {
+    name: 'a type-only export list',
+    source: 'export namespace X { interface Shape {} export type { Shape }; }',
+    emits: false,
+  },
+  {
+    name: 'a local declare only',
+    source: 'export namespace X { declare const z: number; }',
+    emits: false,
+  },
+  {
+    name: 'an exported declare namespace',
+    source: 'export namespace X { export declare namespace F {} }',
+    emits: false,
+  },
+  {
+    name: 'a local import alias only',
+    source: "import * as M from './m';\nexport namespace X { import Y = M.a; }",
+    emits: false,
+  },
+  {
+    name: 'a nested namespace of types',
+    source: 'export namespace X { export namespace Inner { interface J {} } }',
+    emits: false,
+  },
+  { name: 'an empty body', source: 'export namespace X {}', emits: false },
+  {
+    name: 'a declare namespace',
+    source: 'export declare namespace X { const w: number; }',
+    emits: false,
+  },
+];
 
 async function programOf(source: string): Promise<AstNode> {
   const parsed = parseFile(await loadConfigParser(), source);
@@ -114,29 +191,24 @@ describe('moduleExports', () => {
     expect(exports.reExports).toEqual([]);
   });
 
-  it('collects a namespace that emits a value and an exported import alias', async () => {
+  it('collects an exported import alias and skips a local one', async () => {
     const program = await programOf(
       'export namespace Runtime { export const x = 1; }\n' +
-        'export namespace Dotted.Inner { export function f() {} }\n' +
-        'export namespace Plain { const hidden = 1; }\n' +
-        'export namespace Nested { export namespace Inner { export const y = 1; } }\n' +
-        'export namespace TypesOnly { export interface I {} export type T = I; }\n' +
-        'export namespace TypeExports { interface Shape {} export type { Shape }; }\n' +
-        'export namespace AmbientInside { export declare const z: number; }\n' +
-        'export namespace EmptyNested { export namespace Inner { interface J {} } }\n' +
-        'export declare namespace Ambient { const w: number; }\n' +
-        'export namespace Empty {}\n' +
         'export import Alias = Runtime.x;\n' +
         'import Local = Runtime.x;\n',
     );
-    expect([...moduleExports(program).declared].sort()).toEqual([
-      'Alias',
-      'Dotted',
-      'Nested',
-      'Plain',
-      'Runtime',
-    ]);
+    expect([...moduleExports(program).declared].sort()).toEqual(['Alias', 'Runtime']);
   });
+
+  it.each(NAMESPACE_SHAPES)(
+    'agrees with esbuild on whether a namespace is exported: $name',
+    async ({ source, emits }) => {
+      const ours = moduleExports(await programOf(source)).declared.has('X');
+      const emitted = transformSync(source, { loader: 'ts', format: 'esm' }).code;
+      const theirs = moduleExports(await programOf(emitted)).declared.has('X');
+      expect({ ours, theirs }).toEqual({ ours: emits, theirs: emits });
+    },
+  );
 
   it('collects a default export of a local value', async () => {
     const program = await programOf('const localDefault = 1;\nexport default localDefault;\n');
