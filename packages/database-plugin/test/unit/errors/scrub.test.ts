@@ -286,6 +286,12 @@ describe('scrubDriverError — MySQL messages that quote the input', () => {
       "Incorrect datetime value: 'private-canary' for function str_to_date",
     ],
     [
+      'ER_NO_PARTITION_FOR_GIVEN_VALUE',
+      1526,
+      'partition',
+      'Table has no partition for value private-canary',
+    ],
+    [
       'ER_DATA_OUT_OF_RANGE',
       1690,
       'expression',
@@ -430,6 +436,13 @@ describe('scrubDriverError — Prisma errors that embed the driver message', () 
         'mysql',
         "Incorrect datetime value: 'private-canary' for function str_to_date",
         'Raw query failed (P2010): Refused value (MySQL ER_WRONG_VALUE_FOR_TYPE)',
+        null,
+      ],
+      [
+        '1526',
+        'mysql',
+        'Table has no partition for value private-canary',
+        'Raw query failed (P2010): Refused value (MySQL ER_NO_PARTITION_FOR_GIVEN_VALUE)',
         null,
       ],
       [

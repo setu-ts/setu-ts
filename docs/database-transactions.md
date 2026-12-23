@@ -144,8 +144,8 @@ export async function editArticle(
 - On a miss the record is read once to choose the error, so a delete that lands in between is
   reported as not found (`404`) outside a transaction and at `read-committed`. Inside a transaction
   whose snapshot predates the delete — `repeatable-read` or `serializable` on PostgreSQL,
-  `repeatable-read` on MySQL — the read still sees the deleted record, so the answer is
-  `VersionConflictError` (`409`). Nothing is written in either case.
+  `repeatable-read` on MySQL, any MongoDB transaction — the read still sees the deleted record, so
+  the answer is `VersionConflictError` (`409`). Nothing is written in either case.
 - An invalid expected version (a missing `?version` read with `Number(...)` is `NaN`) or a payload
   that sets the version field answers `400 Bad Request`, as every refused conditional-write
   precondition does.

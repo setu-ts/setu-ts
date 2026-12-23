@@ -52,8 +52,8 @@ All notable changes to this project are documented here. The format follows
 - **database-plugin** (PR pending) — MySQL 1366, 1292 and 1525 (`ER_WRONG_VALUE`, a non-date value
   in a date filter) through Prisma's MySQL adapter answer `400` `invalid-field-value` on repository
   calls instead of `500`.
-- **database-plugin** (PR pending) — MySQL 1411, 1690 and 3854 errors no longer put the value they
-  quote in the log; their status is unchanged.
+- **database-plugin** (PR pending) — MySQL 1411, 1526, 1690 and 3854 errors no longer put the value
+  they quote in the log; their status is unchanged.
 - **database-plugin** (PR pending) — mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals
   answer `503` `database-pool-saturated`, and a probe that hits one no longer reports `down`.
 - **messaging-plugin** (PR pending) — The batch consumer span carries

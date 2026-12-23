@@ -2751,14 +2751,14 @@ precondition. On a miss the record is read once: absent → `EntityNotFoundError
 detail "The record does not exist."), present → `VersionConflictError` (`409 Conflict`, detail "The
 record was changed after it was read. Reload it and try again."). A delete racing between the write
 and that read is reported as not found; inside a transaction whose snapshot predates the delete
-(`repeatable-read` or `serializable` on PostgreSQL, `repeatable-read` on MySQL), it is reported as a
-version conflict (`409`), because the read still sees the record. Both refuse before any I/O with
-`UnsupportedQueryFeatureError('write-precondition')` (`400`) for an expected version that is not a
-non-negative safe integer or a `data` that sets the version field (an empty `field` option is a
-configuration fault: a `TypeError`, served as a masked `500`), and with `'conditional-write'`
-(`501`) when the repository has no conditional member — which is also what a buffered transaction
-source answers (memory overlay and D1; Drizzle, Prisma, MongoDB, DynamoDB, Cosmos and Bigtable
-transactions apply it).
+(`repeatable-read` or `serializable` on PostgreSQL, `repeatable-read` on MySQL, any MongoDB
+transaction), it is reported as a version conflict (`409`), because the read still sees the record.
+Both refuse before any I/O with `UnsupportedQueryFeatureError('write-precondition')` (`400`) for an
+expected version that is not a non-negative safe integer or a `data` that sets the version field (an
+empty `field` option is a configuration fault: a `TypeError`, served as a masked `500`), and with
+`'conditional-write'` (`501`) when the repository has no conditional member — which is also what a
+buffered transaction source answers (memory overlay and D1; Drizzle, Prisma, MongoDB, DynamoDB,
+Cosmos and Bigtable transactions apply it).
 
 | Symbol                                                                                                                                                             | Shape                                                                                                                                                                                                              |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

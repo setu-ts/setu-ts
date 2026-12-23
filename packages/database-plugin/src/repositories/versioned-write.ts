@@ -68,8 +68,8 @@ export interface VersionedWriteOptions {
  * that lands between the write and that read is reported as not found, which
  * is true at the moment of the read. Inside a transaction whose snapshot
  * predates the delete (`repeatable-read` or `serializable` on PostgreSQL,
- * `repeatable-read` on MySQL), the read still sees the deleted record, so it
- * is reported as a version conflict (`409`) instead.
+ * `repeatable-read` on MySQL, any MongoDB transaction), the read still sees
+ * the deleted record, so it is reported as a version conflict (`409`) instead.
  *
  * @param repo - Any repository with `updateWhere` and `findById`
  * @param id - The record's identifier
