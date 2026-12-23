@@ -16,7 +16,8 @@ import {
 } from '../../src/index.ts';
 import {
   DATABASE_QUERY_PROGRESS,
-  QueryProgressTracker,
+  DATABASE_UNCOUNTED_QUERIES,
+  hasUncountedQueries,
   readPoolCapacity,
   readQueryProgress,
   probeHitAcquireTimeout,
@@ -124,31 +125,27 @@ describe('default Drizzle pool statistics', () => {
     expect(readQueryProgress(adapter)).toBe(0);
     expect(pool.listenerCount('release')).toBe(0);
   });
-  it('release counting carries progress once the adapter reports native traffic unobservable', () => {
+  it('release counting sees the queries of a native handle and adds the adapter count', () => {
     const adapter = new DrizzleAdapter();
-    let own: number | null = 3;
-    (adapter as unknown as Record<symbol, unknown>)[DATABASE_QUERY_PROGRESS] = () => own;
+    const seams = adapter as unknown as Record<symbol, unknown>;
+    let own = 3;
+    seams[DATABASE_QUERY_PROGRESS] = () => own;
+    seams[DATABASE_UNCOUNTED_QUERIES] = () => true;
     const pool = Object.assign(new EventEmitter(), {
       totalCount: 1,
       idleCount: 0,
       waitingCount: 1,
     });
     const stop = observePoolReleases({ $client: pool }, adapter)!;
-    const tracker = new QueryProgressTracker();
-    tracker.observe(readQueryProgress(adapter), 0);
+    expect(hasUncountedQueries(adapter)).toBe(false);
     expect(readQueryProgress(adapter)).toBe(3);
-    // Taking a native handle turns the adapter's count to null; the last
-    // number is kept, so the switch itself is not progress.
-    own = null;
-    expect(readQueryProgress(adapter)).toBe(3);
-    tracker.observe(readQueryProgress(adapter), 10_001);
-    expect(tracker.progressedWithin(10_001)).toBe(false);
     pool.emit('release', undefined, {});
     expect(readQueryProgress(adapter)).toBe(4);
-    tracker.observe(readQueryProgress(adapter), 10_002);
-    expect(tracker.progressedWithin(10_002)).toBe(true);
+    own = 4;
+    expect(readQueryProgress(adapter)).toBe(5);
     stop();
-    expect(readQueryProgress(adapter)).toBe('unobservable');
+    expect(hasUncountedQueries(adapter)).toBe(true);
+    expect(readQueryProgress(adapter)).toBe(4);
   });
   it('an unreadable counter leaves capacity inference absent', async () => {
     const client = {
@@ -198,7 +195,7 @@ describe('default Drizzle pool statistics', () => {
       getDrizzleDatabase(db, configured);
       // The adapter alone cannot see native traffic; the plugin's release
       // observer is what makes it observable again.
-      expect(readQueryProgress(adapter)).toBe('unobservable');
+      expect(hasUncountedQueries(adapter)).toBe(true);
     } finally {
       await adapter.disconnect();
     }

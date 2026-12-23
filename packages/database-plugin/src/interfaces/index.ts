@@ -956,8 +956,9 @@ export interface DrizzleCompositeKeyOptions {
  * opaque configured Drizzle instance. The adapter publishes the snapshot to
  * the `database` health indicator verbatim. `idle === 0` with `waiting > 0`
  * marks the pool saturated: the probe is skipped, and the indicator reads `up`
- * while queries complete and `degraded` once they stop. mysql2 has no public
- * counters, so an application counts the queued callers itself.
+ * while queries complete and `degraded` once they stop. On a client other than
+ * pg-pool it stays `up` once a native handle is taken, because queries through
+ * the handle are not counted. mysql2 has no public counters, so an application counts the queued callers itself.
  *
  * @since 0.5.0
  */
@@ -1055,8 +1056,8 @@ export interface DrizzleAdapterOptions extends DatabaseAdapterOptions {
    * default counters. mysql2 and Prisma have no such public counters. Without
    * either source the indicator carries no capacity fields. Error-free pg-pool
    * `release` events report progress, including queries through a native
-   * Drizzle handle; other clients count completed adapter calls, and their
-   * progress is unobservable once a native handle is taken.
+   * Drizzle handle; other clients count completed adapter calls only, so queries
+   * through a native handle are not seen there.
    *
    * @example
    * ```typescript

@@ -56,18 +56,25 @@ const PRISMA_MYSQL_DRIVER_CODES: ReadonlyMap<string, string> = new Map([
 const MYSQL_DUPLICATE_KEY_NAME = /' for key '([\w$.-]+)'$/;
 
 /**
- * How many leading members of each group are always visited. It is the number
- * the framework's serializer prints per group (`serializeError` in common), so
- * a large group can never use up the budget of an error a log will show.
+ * How many leading members are always visited in a group reached through causes
+ * and such members. It is the number the framework's serializer prints per
+ * group (`serializeError` in common), so a large group can never use up the
+ * budget of an error a log will show.
  */
 const PRINTED_MEMBERS = 8;
 
 /**
- * How many group members one scrub reads beyond the printed ones. A group cut
- * by this budget keeps only the members that were read, so none is left in it
- * uncleaned.
+ * How many group members one scrub visits beyond the printed ones. The members
+ * past it stay as they are.
  */
 const MAX_FURTHER_MEMBERS = 4096;
+
+/**
+ * How many unvisited members one scrub carries over into the groups it has to
+ * write again. It bounds the work for arrays of absurd length, which lose the
+ * members past it.
+ */
+const MAX_CARRIED_MEMBERS = 100_000;
 
 /**
  * The errors this module built. A repository error thrown inside
@@ -80,16 +87,11 @@ const rebuilt = new WeakSet<object>();
 /** The two properties through which one error reaches another. */
 type LinkKey = 'cause' | 'errors';
 
-/** The members read from an error's `errors` array, and whether some were left out. */
-interface ErrorGroup {
-  readonly members: readonly unknown[];
-  readonly cut: boolean;
-}
-
-/** What one error points at, each read once: an accessor may answer differently next time. */
+/** What one error points at, as the walk read it. */
 interface ErrorLinks {
   readonly cause: unknown;
-  readonly group: ErrorGroup | undefined;
+  /** The visited members of its `errors` array, or `undefined` when it has none. */
+  readonly members: readonly unknown[] | undefined;
 }
 
 /**
@@ -114,13 +116,13 @@ function errorLinks(error: unknown): ReadonlyMap<object, ErrorLinks> {
     depths.set(value, depth);
     let found = links.get(value);
     if (found === undefined) {
-      const group = readGroup(value, always + budget);
-      if (group !== undefined) budget -= Math.max(0, group.members.length - always);
-      found = { cause: safeRead(value, 'cause'), group };
+      const members = readMembers(value, 0, always + budget);
+      if (members !== undefined) budget -= Math.max(0, members.length - always);
+      found = { cause: safeRead(value, 'cause'), members };
       links.set(value, found);
     }
     queue.push([found.cause, depth + 1]);
-    found.group?.members.forEach((member, index) => {
+    found.members?.forEach((member, index) => {
       (index < always ? queue : further).push([member, depth + 1]);
     });
   };
@@ -131,20 +133,18 @@ function errorLinks(error: unknown): ReadonlyMap<object, ErrorLinks> {
 }
 
 /**
- * Reads up to `limit` members of the node's `errors` array, or `undefined` when
- * it has none. Read one index at a time: a member that cannot be read must not
- * keep its siblings from being cleaned.
+ * Reads the node's `errors` members from index `start` up to `end`, or
+ * `undefined` when it has no `errors` array. Read one index at a time: a member
+ * that cannot be read must not keep its siblings from being cleaned.
  */
-function readGroup(node: object, limit: number): ErrorGroup | undefined {
+function readMembers(node: object, start: number, end: number): unknown[] | undefined {
   try {
     const errors = (node as { errors?: unknown }).errors;
     if (!Array.isArray(errors)) return undefined;
-    const { length } = errors;
+    const last = Math.min(errors.length, end);
     const members: unknown[] = [];
-    while (members.length < length && members.length < limit) {
-      members.push(safeRead(errors, String(members.length)));
-    }
-    return { members, cut: members.length < length };
+    for (let index = start; index < last; index++) members.push(safeRead(errors, String(index)));
+    return members;
   } catch {
     return undefined;
   }
@@ -168,27 +168,19 @@ export function scrubDriverError(error: unknown): unknown {
     rebuilt.add(clean);
     replacements.set(node, clean);
   }
-  const copies = copyFixedErrors(links, replacements);
+  const relinks = relinksFor(links, replacements);
   // Every replacement now exists, so the links can be made in any order, cycles
   // included.
   const linked = (value: unknown): unknown =>
     typeof value === 'object' && value !== null ? (replacements.get(value) ?? value) : value;
-  for (const [node, { cause, group }] of links) {
-    const replacement = replacements.get(node);
-    const target = replacement ?? node;
-    const nextCause = linked(cause);
-    if (nextCause !== undefined && (replacement !== undefined || nextCause !== cause)) {
-      redefine(target, 'cause', nextCause);
-    }
-    // A rebuilt node carries only the fields it was given, so it has no group.
-    if (group === undefined || (replacement !== undefined && !copies.has(node))) continue;
-    const members = group.members.map(linked);
-    if (
-      replacement !== undefined ||
-      group.cut ||
-      members.some((member, index) => member !== group.members[index])
-    ) {
-      redefine(target, 'errors', members);
+  let carried = MAX_CARRIED_MEMBERS;
+  for (const [node, { cause, members }] of links) {
+    const target = replacements.get(node) ?? node;
+    if (relinks.cause.has(node) && cause !== undefined) redefine(target, 'cause', linked(cause));
+    if (relinks.errors.has(node) && members !== undefined) {
+      const unvisited = readMembers(node, members.length, members.length + carried) ?? [];
+      carried -= unvisited.length;
+      redefine(target, 'errors', members.map(linked).concat(unvisited));
     }
   }
   return linked(error);
@@ -231,45 +223,73 @@ function rebuildOf(node: Error): Error | undefined {
 }
 
 /**
- * Adds a copy to `replacements` for every error that must point at a
- * replacement but cannot be changed (a frozen error), and in turn for the fixed
- * errors above that copy.
+ * Finds the links to write: those of every replaced error, and those above it
+ * that reach it. An error that refuses the change (a frozen one) gets a copy in
+ * `replacements`, and the errors above that copy follow in turn.
  *
- * @returns The errors that were copied, as opposed to rebuilt
+ * @returns The errors to relink, by the property to write
  */
-function copyFixedErrors(
+function relinksFor(
   links: ReadonlyMap<object, ErrorLinks>,
   replacements: Map<object, Error>,
-): ReadonlySet<object> {
+): Readonly<Record<LinkKey, ReadonlySet<object>>> {
   const parents = new Map<object, Array<readonly [parent: object, key: LinkKey]>>();
-  const checked = { cause: new Set<object>(), errors: new Set<object>() };
-  const copies = new Set<object>();
-  const pending = [...replacements.keys()];
-  const ensureLinkable = (node: object, key: LinkKey): void => {
-    if (checked[key].has(node) || replacements.has(node)) return;
-    checked[key].add(node);
-    // Redefining the property as it is answers whether it can be relinked.
-    if (redefine(node, key, safeRead(node, key))) return;
-    replacements.set(node, copyOf(node, links.get(node)?.group !== undefined));
-    copies.add(node);
-    pending.push(node);
-  };
   const addParent = (child: unknown, parent: object, key: LinkKey): void => {
     if (typeof child !== 'object' || child === null) return;
     const known = parents.get(child);
     if (known === undefined) parents.set(child, [[parent, key]]);
     else known.push([parent, key]);
   };
-  for (const [node, { cause, group }] of links) {
+  for (const [node, { cause, members }] of links) {
     addParent(cause, node, 'cause');
-    for (const member of group?.members ?? []) addParent(member, node, 'errors');
-    if (group?.cut === true) ensureLinkable(node, 'errors');
+    for (const member of new Set(members)) addParent(member, node, 'errors');
   }
-  // Also runs over the copies `ensureLinkable` appends.
+  // A rebuilt error carries only the fields it was given, so it gets no group.
+  const relinks = { cause: new Set(replacements.keys()), errors: new Set<object>() };
+  const touched = new Set(replacements.keys());
+  const pending = [...touched];
+  const copied = new Set<object>();
+  const compared = { cause: new Set<object>(), errors: new Set<object>() };
+  const relink = (node: object, key: LinkKey): void => {
+    if (relinks[key].has(node) || (replacements.has(node) && !copied.has(node))) return;
+    relinks[key].add(node);
+    // Redefining the property as it is answers whether it can be written.
+    if (copied.has(node) || redefine(node, key, safeRead(node, key))) return;
+    const copy = copyOf(node, links.get(node)?.members !== undefined);
+    if (rebuilt.has(node)) rebuilt.add(copy);
+    copied.add(node);
+    replacements.set(node, copy);
+    relinks.cause.add(node);
+    relinks.errors.add(node);
+    pending.push(node);
+  };
+  // Also runs over the errors appended on the way up.
   for (const node of pending) {
-    for (const [parent, key] of parents.get(node) ?? []) ensureLinkable(parent, key);
+    for (const [parent, key] of parents.get(node) ?? []) {
+      if (replacements.has(node)) {
+        relink(parent, key);
+      } else if (!compared[key].has(parent)) {
+        compared[key].add(parent);
+        if (!readsSame(parent, key, links.get(parent)!)) relink(parent, key);
+      }
+      if (!touched.has(parent)) {
+        touched.add(parent);
+        pending.push(parent);
+      }
+    }
   }
-  return copies;
+  return relinks;
+}
+
+/**
+ * Whether reading a link again gives what the walk read. An accessor can build
+ * a new wrapper around the driver's error on each read; the cleaned one must
+ * then be written in its place.
+ */
+function readsSame(node: object, key: LinkKey, { cause, members }: ErrorLinks): boolean {
+  if (key === 'cause') return Object.is(safeRead(node, 'cause'), cause);
+  const again = readMembers(node, 0, members?.length ?? 0);
+  return again?.every((member, index) => Object.is(member, members?.[index])) === true;
 }
 
 /** Sets a link, answering `false` when the error refuses the change. */
@@ -284,8 +304,9 @@ function redefine(node: object, key: LinkKey, value: unknown): boolean {
 
 /**
  * Copies an error whose links cannot be redefined, keeping its name, message,
- * stack and own enumerable fields (a driver `code`, for example). An error with
- * a group becomes an `AggregateError`; the caller sets the links.
+ * stack, own enumerable fields (a driver `code`, for example) and own symbols,
+ * which carry the serializer's brands. An error with a group becomes an
+ * `AggregateError`; the caller sets the links.
  */
 function copyOf(node: object, grouped: boolean): Error {
   const original = safeRead(node, 'message');
@@ -301,6 +322,9 @@ function copyOf(node: object, grouped: boolean): Error {
         configurable: true,
       });
     }
+  }
+  for (const symbol of ownSymbols(node)) {
+    Object.defineProperty(copy, symbol, { value: safeRead(node, symbol), configurable: true });
   }
   copy.name = nameOf(node);
   const stack = safeRead(node, 'stack');
@@ -337,9 +361,9 @@ function withFramesOf(message: string, stack: unknown, original: unknown): strin
  * Reads one property of a foreign error, answering `undefined` when its
  * accessor throws.
  */
-function safeRead(node: object, key: string): unknown {
+function safeRead(node: object, key: string | symbol): unknown {
   try {
-    return (node as Record<string, unknown>)[key];
+    return (node as Record<string | symbol, unknown>)[key];
   } catch {
     return undefined;
   }
@@ -376,6 +400,15 @@ function isArray(value: unknown): boolean {
 function ownKeys(node: object): string[] {
   try {
     return Object.keys(node);
+  } catch {
+    return [];
+  }
+}
+
+/** The node's own symbols, or none when a proxy refuses to list them. */
+function ownSymbols(node: object): symbol[] {
+  try {
+    return Object.getOwnPropertySymbols(node);
   } catch {
     return [];
   }

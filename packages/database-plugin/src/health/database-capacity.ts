@@ -192,35 +192,41 @@ export const DATABASE_QUERY_PROGRESS: unique symbol = Symbol.for(
 export const QUERY_PROGRESS_WINDOW_MS = 10_000;
 
 /**
- * The reading an adapter returns from its {@linkcode DATABASE_QUERY_PROGRESS}
- * reader when it can no longer see every query the application runs — for
- * the Drizzle adapter, once the typed query seam has handed out the native
- * instance, whose queries never cross the adapter. On pg-pool the plugin's
- * release observer replaces this reading with the release count.
+ * Symbol key under which an adapter says that queries run which its
+ * {@linkcode DATABASE_QUERY_PROGRESS} count does not include — for the Drizzle
+ * adapter, once the typed query seam has handed out the native instance. A count
+ * that does not move then proves nothing; one that moves is still progress. On
+ * pg-pool the plugin's release observer sees those queries and clears it.
  */
-export const QUERY_PROGRESS_UNOBSERVABLE = 'unobservable';
+export const DATABASE_UNCOUNTED_QUERIES: unique symbol = Symbol.for(
+  'setu-ts.database-plugin.uncounted-queries',
+);
 
 /**
  * Reads the completed-query count from an adapter that exposes the seam.
  *
  * @param adapter - The connected adapter
- * @returns The count; {@linkcode QUERY_PROGRESS_UNOBSERVABLE} when the reader
- *   returns `null` (the adapter cannot see all traffic, so a count that does
- *   not move proves nothing); or `undefined` when the adapter does not report
- *   progress or the reader returns anything else
+ * @returns The count, or `undefined` when the adapter does not report progress
+ *   or the reader returns anything but a count
  */
-export function readQueryProgress(
-  adapter: IDatabaseAdapter,
-): number | typeof QUERY_PROGRESS_UNOBSERVABLE | undefined {
+export function readQueryProgress(adapter: IDatabaseAdapter): number | undefined {
   const reader = (adapter as unknown as Record<symbol, unknown>)[DATABASE_QUERY_PROGRESS];
   if (typeof reader !== 'function') {
     return undefined;
   }
   const count = (reader as () => unknown)();
-  if (count === null) {
-    return QUERY_PROGRESS_UNOBSERVABLE;
-  }
   return typeof count === 'number' && Number.isFinite(count) && count >= 0 ? count : undefined;
+}
+
+/**
+ * Whether the adapter's completed-query count misses queries.
+ *
+ * @param adapter - The connected adapter
+ * @returns `true` when the adapter exposes {@linkcode DATABASE_UNCOUNTED_QUERIES} and it says so
+ */
+export function hasUncountedQueries(adapter: IDatabaseAdapter): boolean {
+  const reader = (adapter as unknown as Record<symbol, unknown>)[DATABASE_UNCOUNTED_QUERIES];
+  return typeof reader === 'function' && (reader as () => unknown)() === true;
 }
 
 /**
@@ -239,8 +245,8 @@ export class QueryProgressTracker {
    * progress now, so a pool saturated at the first poll gets one window's
    * benefit of the doubt; a zero count records nothing.
    *
-   * @param count - A {@linkcode readQueryProgress} reading; anything but a
-   *   count records nothing
+   * @param count - A {@linkcode readQueryProgress} reading; `undefined` records
+   *   nothing
    * @param nowMs - A monotonic reading (`runtime.hrtime()`)
    */
   observe(count: ReturnType<typeof readQueryProgress>, nowMs: number): void {

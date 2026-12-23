@@ -214,7 +214,7 @@ describe('M139f V8-3: a pg acquire timeout under the probe bound is saturation',
     }
   });
 
-  it('stays degraded when poolStats cannot be read, even with progress unobservable', async () => {
+  it('stays degraded when poolStats cannot be read, even with queries uncounted', async () => {
     for (const poolStats of [
       () => {
         throw new Error('pool closed');
@@ -306,6 +306,22 @@ describe('mysql2 pool refusals under the probe are saturation', () => {
         expect(database?.status).toBe('degraded');
         expect(database?.data?.reachable).toBe('unknown');
         expect(ready).toBe(503);
+      } finally {
+        await booted.stop();
+      }
+    });
+
+    it(`${code} after a native handle was taken still sees repository calls complete`, async () => {
+      const booted = await boot();
+      try {
+        const service = booted.app.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
+        getDrizzleDatabase(service, booted.configured);
+        await service.getRepository('Tenant').findAll();
+        booted.failWith(message, code);
+        const { ready, database } = await read(booted.app);
+
+        expect(database?.status).toBe('up');
+        expect(ready).toBe(200);
       } finally {
         await booted.stop();
       }

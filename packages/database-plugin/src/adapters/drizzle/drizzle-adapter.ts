@@ -43,6 +43,7 @@ import {
   DATABASE_POOL_CAPACITY,
   DATABASE_PROBE_ACQUIRE_TIMEOUT,
   DATABASE_QUERY_PROGRESS,
+  DATABASE_UNCOUNTED_QUERIES,
   isSaturated,
   PoolSaturatedProbeSkipped,
   readPoolCapacity,
@@ -293,7 +294,8 @@ export class DrizzleAdapter implements IDatabaseAdapter {
   /**
    * Whether the typed query seam (`getDrizzleDatabase` /
    * `getDrizzleTransaction`) has handed out a native instance. Its queries
-   * bypass {@link #completedQueries}, so from then on progress is unobservable.
+   * bypass {@link #completedQueries}, so from then on a count that does not move
+   * proves nothing.
    */
   #nativeHandleIssued = false;
   /** Whether the last reachability probe timed out waiting for a pool client (M139f V8-3). */
@@ -351,8 +353,8 @@ export class DrizzleAdapter implements IDatabaseAdapter {
       this.attachPoolStats(poolStats);
     }
     const seams = this as unknown as Record<symbol, unknown>;
-    seams[DATABASE_QUERY_PROGRESS] = () =>
-      this.#nativeHandleIssued ? null : this.#completedQueries;
+    seams[DATABASE_QUERY_PROGRESS] = () => this.#completedQueries;
+    seams[DATABASE_UNCOUNTED_QUERIES] = () => this.#nativeHandleIssued;
     seams[DATABASE_PROBE_ACQUIRE_TIMEOUT] = () => this.#probeAcquireTimedOut;
     // The typed-query seam (M70j) is attached here rather than declared as a
     // computed-key method for the same TS9038 reason recorded on the capacity

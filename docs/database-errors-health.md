@@ -139,12 +139,13 @@ exception (SQLSTATE class 22). Prisma's own duplicate error, `P2002`, is not reb
 `meta.driverAdapterError` keeps the server's `Duplicate entry '<value>' …` text, which the
 framework's logger does not write either.
 
-MySQL reports a refused input and bad stored data with the same codes. A 1292 or 1366 raised by a
-row an `update` or `delete` compares therefore also answers `400` `invalid-field-value` although the
-caller sent nothing wrong, and so does any of these codes raised by a trigger, on PostgreSQL too.
-When such a `400` surprises you, look at the `cause`: with Drizzle its chain ends in the driver's
-code, while with Prisma it names only Prisma's own code (`P2039`), so check the statement on the
-database.
+A database reports a refused input and bad stored data with the same codes. On a repository call, a
+refused-value code that comes from a stored row or from a trigger therefore also answers `400`
+`invalid-field-value` although the caller sent nothing wrong. Examples are a MySQL 1292 or 1366 for
+a row an `update` or `delete` compares, and a PostgreSQL `22P02` when a numeric filter on a JSON
+path meets stored text. When such a `400` surprises you, look at the `cause`: with Drizzle its chain
+ends in the driver's code, while with Prisma it names at most Prisma's own code (such as `P2007` or
+`P2039`), so check the statement on the database.
 
 Unlike a `DatabaseUnavailableError`, a `DatabaseTimeoutError` does not say the operation did not
 happen: the timed-out statement may have run, so a write's outcome is unknown and a retry of a write
@@ -325,8 +326,8 @@ without it `degraded`.
 An explicit `poolStats` callback wins. Without it, a Drizzle instance whose public `$client` has
 numeric `totalCount`, `idleCount` and `waitingCount` gets pg-pool counters by default. mysql2 and
 Prisma expose no matching public counters, so `data.capacity` needs an explicit callback where
-supported. A callback that throws or returns malformed data leaves this saturation case `degraded`.
-A new-connection handshake timeout does not count as pool saturation.
+supported. When the probe goes unanswered, a callback that throws or returns malformed data leaves
+the indicator `degraded`. A new-connection handshake timeout does not count as pool saturation.
 
 A full pool can also mean a hung database. With pg-pool, the plugin counts `release` events as
 progress for all traffic, including queries through `getDrizzleDatabase`, `getDrizzleTransaction`
@@ -340,9 +341,11 @@ saturation `degraded`, with `/ready` 503. Detection lags by one poll interval pl
 by longer while transactions that were in flight when the database stopped answering are still
 ending. A busy pool that keeps releasing clients stays `up` with `reachable: 'unknown'`. Other
 clients (mysql2, with or without `poolStats`) count completed adapter calls only. Once such an
-application takes a native handle, progress is unobservable: a saturated pool stays `up` with
-`reachable: 'unknown'` while `poolStats` shows it, and without `poolStats` a refused probe reads
-`degraded` within 10 seconds.
+application takes a native handle, its queries through that handle are not counted. With a valid
+`poolStats` snapshot, a saturated pool or a refused probe then stays `up` with
+`reachable: 'unknown'` for as long as it lasts, even if the database has stopped answering. Without
+`poolStats`, a refused probe is `up` only while repository calls complete, so a busy replica whose
+traffic is mostly native reads `degraded`.
 
 The vector-store plugin owns a different pool/probe. Its pgvector arm also treats `idle === 0` and
 `totalCount >= options.max` as saturation, and counts its own statement completions. DatabasePlugin
@@ -350,9 +353,10 @@ uses `idle === 0 && waiting > 0`, or a probe acquire timeout or mysql2 pool refu
 progress. Without a counter source, only the acquire timeout or pool refusal shows saturation. A
 mysql2 pool queues callers without a limit by default, so its probe waits instead of being refused,
 and one that gets no connection within the 2-second bound is `degraded`. To keep a busy replica
-ready there, set `poolStats` and return `idle: 0` with the number of queued callers as `waiting`.
-mysql2 has no public counter for either, so count them yourself, or set a `queueLimit` so that a
-full pool refuses the probe.
+ready there, set `poolStats` and return `total`, `idle: 0` and the number of queued callers as
+`waiting`; mysql2 has no public counters for them, so count them yourself. A `queueLimit` helps only
+once the queue is full, because until then the probe waits in it. `waitForConnections: false`
+refuses the probe as soon as every connection is busy, but it refuses the application's calls too.
 
 A probe that **exists and did not answer** inside the 2-second bound is evidence of trouble and
 reports `degraded` — never `up`, which is the claim that let a stopped database keep taking traffic

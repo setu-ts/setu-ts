@@ -682,26 +682,43 @@ describe('scrubDriverError — a frame-shaped line inside a bound value (M113g a
     }
   });
 
-  it('cleans every member of a large group, and cuts one past the budget', () => {
-    const groupOf = (length: number): AggregateError =>
-      new AggregateError(
-        Array.from({ length }, () => new Error('wrapper', { cause: queryError() })),
-        'all failed',
-      );
-    for (const [length, kept] of [
-      [600, 600],
-      [5000, 8 + 4096],
-    ] as const) {
-      const group = groupOf(length);
-      scrubDriverError(group);
-      expect(group.errors).toHaveLength(kept);
-      for (const member of group.errors as Error[]) {
-        expect((member.cause as Error).message).toBe('Failed query: select $1');
+  it('cleans a large group up to the budget, and keeps the members past it', () => {
+    const group = new AggregateError(
+      Array.from({ length: 5000 }, () => queryError()),
+      'all failed',
+    );
+    scrubDriverError(group);
+    const messages = group.errors.map((member: Error) => member.message);
+    const cleaned = 8 + 4096;
+    expect(messages).toHaveLength(5000);
+    expect(new Set(messages.slice(0, cleaned))).toEqual(new Set(['Failed query: select $1']));
+    expect(messages[cleaned]).toContain('private-email');
+  });
+
+  it('leaves an application error with thousands of items as it is', () => {
+    class ImportError extends Error {
+      constructor(readonly errors: readonly unknown[]) {
+        super('import failed');
       }
     }
-    // Nothing to clean, but the unread members could hold a value.
-    const frozen = Object.freeze(new AggregateError(new Array(5000).fill('text'), 'all failed'));
-    expect((scrubDriverError(frozen) as AggregateError).errors).toHaveLength(8 + 4096);
+    for (const rows of [
+      new Array<string>(5000).fill('text'),
+      Array.from({ length: 5000 }, (_, row) => ({ row })),
+    ]) {
+      for (const error of [new ImportError(rows), Object.freeze(new ImportError(rows))]) {
+        expect(scrubDriverError(error)).toBe(error);
+        expect(error.errors).toBe(rows);
+      }
+    }
+  });
+
+  it('bounds the work for an errors array of absurd length', () => {
+    const members: unknown[] = [queryError()];
+    members.length = 4_000_000_000;
+    const error = Object.assign(new Error('grouped'), { errors: members });
+    scrubDriverError(error);
+    expect((error.errors[0] as Error).message).toBe('Failed query: select $1');
+    expect(error.errors).toHaveLength(8 + 4096 + 100_000);
   });
 
   it('cleans what a log prints after a large nested group', () => {
@@ -769,19 +786,57 @@ describe('scrubDriverError — a frame-shaped line inside a bound value (M113g a
     expect((clean.cause as Error).message).toBe('Failed query: select $1');
   });
 
-  it('reads an accessor cause once', () => {
-    const error = new Error('accessor');
-    let reads = 0;
-    Object.defineProperty(error, 'cause', {
-      configurable: true,
-      get: () => {
-        reads++;
-        return queryError();
-      },
+  it('writes the cleaned error over an accessor that builds a new one on each read', () => {
+    class Wrapping extends Error {
+      override get cause(): unknown {
+        return new Error('wrapped', { cause: queryError() });
+      }
+    }
+    class Grouping extends AggregateError {
+      constructor(message: string) {
+        super([], message);
+        Object.defineProperty(this, 'errors', {
+          configurable: true,
+          get: () => [new Error('wrapped', { cause: queryError() })],
+        });
+      }
+    }
+    for (const error of [
+      new Wrapping('outer'),
+      new Grouping('outer'),
+      Object.freeze(new Wrapping('outer')),
+      Object.freeze(new Grouping('outer')),
+    ]) {
+      expect(JSON.stringify(serializeError(error))).toContain('private-email');
+      const clean = JSON.stringify(serializeError(scrubDriverError(error)));
+      expect(clean).toContain('Failed query: select $1');
+      expect(clean).not.toContain('private-email');
+    }
+  });
+
+  it('keeps the redact-cause brand on a copied error', () => {
+    const branded = new Error('body', {
+      cause: Object.freeze(new Error('wrap', { cause: queryError() })),
     });
-    scrubDriverError(error);
-    expect((error.cause as Error).message).toBe('Failed query: select $1');
-    expect(reads).toBeLessThanOrEqual(2);
+    Object.defineProperty(branded, Symbol.for('setu.serialize.redact-cause'), { value: true });
+    const before = JSON.stringify(serializeError(branded));
+    const clean = scrubDriverError(Object.freeze(branded));
+    expect(clean).not.toBe(branded);
+    expect(JSON.stringify(serializeError(clean))).toBe(before);
+  });
+
+  it('keeps the duplicate key name on a copy of an already scrubbed error', () => {
+    const duplicate = scrubDriverError(
+      Object.assign(new Error("Duplicate entry 'private-canary' for key 'users.email'"), {
+        code: 'ER_DUP_ENTRY',
+      }),
+    ) as Error & { cause?: unknown };
+    duplicate.cause = queryError();
+    const copy = scrubDriverError(Object.freeze(duplicate)) as Error;
+    expect(copy).not.toBe(duplicate);
+    expect((scrubDriverError(copy) as Error).message).toBe(
+      "Duplicate entry for key 'users.email' (MySQL ER_DUP_ENTRY)",
+    );
   });
 
   it('keeps the duplicate key name when an error is scrubbed twice', () => {

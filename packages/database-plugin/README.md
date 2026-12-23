@@ -21,9 +21,9 @@ rebuilt when the driver error is one of the listed codes. The scrub does not cha
 classified. Two limits: an error from a query built through `getDrizzleDatabase(...)`, or a raw
 driver call, never passes through the service and is logged as the driver wrote it; and the scrub
 follows causes and grouped `errors` (`Promise.any`) at most five levels deep, so a value deeper than
-that survives. A group of thousands of errors keeps only the members the scrub read (at least the
-first 8, and 4,096 more in all). It is not a general log-redaction policy, and request paths logged
-by the request logger are outside it.
+that survives. Of the groups in one error it covers every member the framework's logger prints and
+up to 4,096 more; members past that stay as they are. It is not a general log-redaction policy, and
+request paths logged by the request logger are outside it.
 
 Seven built-in adapter arms ship — `memory` (the zero-dependency default), `prisma`, `drizzle`,
 `mongodb` (the native `mongodb` driver), `dynamodb`, `cosmos` and `bigtable` — plus `custom` for an

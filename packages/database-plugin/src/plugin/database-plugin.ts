@@ -63,9 +63,9 @@ import {
   hasPoolCapacitySource,
   isSaturated,
   probeHitAcquireTimeout,
-  QUERY_PROGRESS_UNOBSERVABLE,
   QueryProgressTracker,
   readPoolCapacity,
+  hasUncountedQueries,
   readQueryProgress,
 } from '../health/database-capacity.ts';
 import type { DataSource } from '../repositories/base-repository.ts';
@@ -430,7 +430,8 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
       // adapter call and coalesces concurrent polls, so a driver that
       // answers readiness slowly cannot hold `/health` past the bound. A
       // Drizzle registration publishes a capacity snapshot from `poolStats`,
-      // or from pg-pool's public counters — data, never a threshold.
+      // or from pg-pool's public counters; the saturation rule below
+      // reads it.
       const probe = createCachedProbe({
         probe: () => service.isHealthy(),
         ttlMs: PROBE_TTL_MS,
@@ -521,16 +522,14 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
           // completing is a hung database and falls through to `degraded`.
           // Both are re-read here: the probe above awaited, and the snapshot
           // taken before it may be stale.
-          // An adapter that cannot see all traffic (a native handle on a
-          // client without pg-pool release events) reports progress as
-          // unobservable: a count that does not move then proves nothing, so
-          // a saturated pool keeps the pre-M101a-review reading (`up`) rather
-          // than pulling every busy replica at once. That reading needs a
-          // capacity snapshot: without one, a refusal looks the same on a
-          // frozen database, so only observed progress keeps the replica ready.
+          // When some queries go uncounted (a native handle on a client without
+          // pg-pool release events), a count that does not move proves nothing,
+          // so a saturated pool reads `up` rather than pulling every busy
+          // replica at once. That needs a capacity snapshot: without one, a
+          // refusal looks the same on a frozen database, so only counted
+          // progress keeps the replica ready.
           const now = ctx.runtime.hrtime();
-          const completed = readQueryProgress(adapter);
-          progress.observe(completed, now);
+          progress.observe(readQueryProgress(adapter), now);
           const current = readPoolCapacity(adapter);
           // M139f V8-3: pg-pool drops a timed-out waiter before rejecting it,
           // so with `connectionTimeoutMillis` under the probe bound `waiting`
@@ -545,7 +544,7 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
           if (
             saturated &&
             (progress.progressedWithin(now) ||
-              (current !== undefined && completed === QUERY_PROGRESS_UNOBSERVABLE))
+              (current !== undefined && hasUncountedQueries(adapter)))
           ) {
             return { status: 'up', data: { ...data, reachable: 'unknown' } };
           }
