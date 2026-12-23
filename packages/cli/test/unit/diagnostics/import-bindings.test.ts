@@ -84,6 +84,21 @@ const NAMESPACE_SHAPES: readonly { name: string; source: string; emits: boolean 
   },
   { name: 'an empty body', source: 'export namespace X {}', emits: false },
   {
+    name: 'a dotted name holding types only',
+    source: 'export namespace X.Y { interface A {} }',
+    emits: true,
+  },
+  {
+    name: 'a local dotted namespace with an empty body',
+    source: 'export namespace X { namespace Y.Z {} }',
+    emits: true,
+  },
+  {
+    name: 'an exported declare dotted namespace',
+    source: 'export namespace X { export declare namespace Y.Z {} }',
+    emits: false,
+  },
+  {
     name: 'an exported function signature without a body',
     source: 'export namespace X { export function f(): void; }',
     emits: false,

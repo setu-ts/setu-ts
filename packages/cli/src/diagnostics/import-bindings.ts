@@ -122,7 +122,8 @@ function emitsInNamespace(statement: AstNode): boolean {
 
 /**
  * Whether a TypeScript namespace emits a runtime object, as esbuild decides
- * it: the namespace is not `declare` and one of its statements emits code.
+ * it: the namespace is not `declare`, and it has a dotted name (whose outer
+ * parts esbuild always emits) or one of its statements emits code.
  * Where esbuild and tsc disagree (for example, a body of only non-exported
  * `declare` statements, which tsc emits), esbuild's answer is the one kept.
  *
@@ -133,7 +134,8 @@ function namespaceInstantiated(declaration: AstNode): boolean {
   if (declaration.declare === true) return false;
   const body = declaration.body;
   if (!isNode(body)) return false;
-  if (body.type === 'TSModuleDeclaration') return namespaceInstantiated(body);
+  // A dotted name (`namespace X.Y`): esbuild emits every outer part whatever the body holds.
+  if (body.type === 'TSModuleDeclaration') return true;
   return nodeList(body.body).some(emitsInNamespace);
 }
 
