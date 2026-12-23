@@ -17,8 +17,9 @@ All notable changes to this project are documented here. The format follows
 - **runtime** — On Node, a WebSocket upgrade whose `Host` or path `@hono/node-server` 2.1.13
   refuses, whose `Host` is empty, or that is not a GET, is refused with 400. Before, some of these
   ended the process and others reached a different path.
-- **runtime** — On Node, with a WebSocket router installed, a request with an `Upgrade` header that
-  announces a body is refused with 400, where its body used to be dropped.
+- **runtime** — On Node, with a WebSocket router installed, a request with `Upgrade` and
+  `Connection: Upgrade` headers that announces a body is refused with 400, where its body used to be
+  dropped.
 - **runtime** — `@hono/node-server` is required at 2.1.13 or later, whose `Host` check no longer
   lets a `Host` change the request path.
 

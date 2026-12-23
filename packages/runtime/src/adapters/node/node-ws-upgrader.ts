@@ -401,7 +401,8 @@ function validateRequestTarget(target: string): void {
  * plain path reads one as the listen hostname, when the server has one.
  *
  * The copy is of 2.1.13 only: `node-ws-upgrader-upstream.test.ts` fingerprints
- * the installed release's rules and fails when a newer one changes them.
+ * the installed release's `src/url.ts` block and its WebSocket
+ * `createUpgradeRequest`, and fails when a newer release changes either.
  *
  * @param host - The `Host` value
  * @param target - The request-target

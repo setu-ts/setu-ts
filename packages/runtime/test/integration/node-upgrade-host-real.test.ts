@@ -165,6 +165,19 @@ describe('an upgrade to another protocol on Node', () => {
   });
 });
 
+describe('an upgrade with a zero Content-Length on Node', () => {
+  it('reads a zero-padded 00 as no body and hands the upgrade to the pipeline', async () => {
+    const reply = await raw(
+      port,
+      'POST /public HTTP/1.1\r\nHost: localhost\r\nUpgrade: h2c\r\nConnection: Upgrade\r\n' +
+        'Content-Length: 00\r\n\r\n',
+    );
+    expect(statusOf(reply)).toBe(200);
+    expect(seen).toEqual(['/public']);
+    expect(crashes).toEqual([]);
+  });
+});
+
 describe('the plain HTTP path and the upgrade path agree on Host', () => {
   const hosts: readonly { host: string; accepted: boolean }[] = [
     { host: 'localhost', accepted: true },

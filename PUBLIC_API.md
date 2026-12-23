@@ -6045,14 +6045,16 @@ the upgrade, metrics apply, and a draining application answers `503` — none of
 before, which was the security defect M70a closed. On an **accepted** upgrade the adapter answers
 with the runtime's own `101`, which does not carry response headers a middleware set on
 `ctx.response` (security headers, `Set-Cookie`); a refused upgrade is an ordinary HTTP response and
-carries them all. Upgrade **detection** (the RFC 6455 header check) lives in the service's own
-router, inside its error-reporting wrapper, because `WsRouteTable` matches on path alone and a
-routing failure has no other place to be logged. A non-conformant upgrade carrying a body is refused
-`400` by the kernel before any handshake is attempted, so the behaviour is one thing on all four
-adapters instead of a runtime-specific failure inside the upgrade call. On Node the upgrade request
-is rebuilt without its body, so the adapter refuses any upgrade that announces one (a
-`Transfer-Encoding`, or a `Content-Length` other than `0`) with `400` before the pipeline runs, and
-that refusal carries no middleware headers.
+carries them all, except the `400`s the Node adapter answers before the pipeline runs (below).
+Upgrade **detection** (the RFC 6455 header check) lives in the service's own router, inside its
+error-reporting wrapper, because `WsRouteTable` matches on path alone and a routing failure has no
+other place to be logged. On Bun, Deno and Workers a non-conformant upgrade carrying a body is
+refused `400` by the kernel before any handshake is attempted, instead of failing inside the upgrade
+call. On Node the upgrade request is rebuilt without its body, so the kernel never sees one: the
+adapter refuses any upgrade that announces a body (a `Transfer-Encoding`, or a `Content-Length`
+other than `0`) with `400` before the pipeline runs, as it refuses a `Host` or target the plain HTTP
+path refuses, an empty `Host`, and a WebSocket upgrade that is not a GET. Those refusals carry no
+middleware headers.
 
 Since M73 the pipeline's authenticated principal rides the upgrade: the kernel passes
 `ctx.request.user` to `IWebSocketService.routeUpgrade`, and `onOpen`'s `WebSocketConnectionContext`
@@ -17868,22 +17870,22 @@ WebSocket upgrade support (Milestone 46) — shared primitives:
 
 Per-runtime upgrade seams:
 
-| Export                                 | Kind     | Purpose                                                                                                                                                                                 |
-| -------------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `bindDenoSocketToSink`                 | function | Binds a `Deno.upgradeWebSocket` socket's `on*` handlers to a `WebSocketEventSink`                                                                                                       |
-| `createBunWebSocketHandlers`           | function | Builds the serve-time handler object for `Bun.serve`'s `websocket` option                                                                                                               |
-| `bindCloudflareSocketToSink`           | function | Accepts a Workers `WebSocketPair` server half and binds it to a sink                                                                                                                    |
-| `createDefaultCloudflareWebSocketHost` | function | Builds the Workers host from the real `WebSocketPair` global                                                                                                                            |
-| `buildUpgradeResponseInit`             | function | Builds the Workers 101 `ResponseInit` carrying the client socket                                                                                                                        |
-| `NodeUpgradeCoordinator`               | class    | Owns the `ws` server for one Node adapter and performs the raw handshake                                                                                                                |
-| `adaptWsModule`                        | function | Narrows an imported `ws` module to `WsModuleLike`                                                                                                                                       |
-| `loadWsModule`                         | function | Lazily imports `ws`; throws with the install command if absent                                                                                                                          |
-| `bindWsSocketToSink`                   | function | Binds a `ws` socket's events to a `WebSocketEventSink`                                                                                                                                  |
-| `createWsTransport`                    | function | Wraps a `ws` socket as an `IWebSocketTransport`                                                                                                                                         |
-| `toWsReadyState`                       | function | Maps a `ws` numeric ready state to `WebSocketReadyState`                                                                                                                                |
-| `createUpgradeRequest`                 | function | Rebuilds a web `Request` from Node's `upgrade` event arguments; throws `TypeError` for a `Host` or target the plain HTTP path refuses, or a method a web `Request` cannot carry (TRACE) |
-| `asUpgradeEmitter`                     | function | Probes a Node server handle for the raw `upgrade` event                                                                                                                                 |
-| `rejectRawUpgrade`                     | function | Writes an HTTP status line (reason phrase from a status table, empty when unknown) to a raw socket and destroys it                                                                      |
+| Export                                 | Kind     | Purpose                                                                                                                                                                                                  |
+| -------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bindDenoSocketToSink`                 | function | Binds a `Deno.upgradeWebSocket` socket's `on*` handlers to a `WebSocketEventSink`                                                                                                                        |
+| `createBunWebSocketHandlers`           | function | Builds the serve-time handler object for `Bun.serve`'s `websocket` option                                                                                                                                |
+| `bindCloudflareSocketToSink`           | function | Accepts a Workers `WebSocketPair` server half and binds it to a sink                                                                                                                                     |
+| `createDefaultCloudflareWebSocketHost` | function | Builds the Workers host from the real `WebSocketPair` global                                                                                                                                             |
+| `buildUpgradeResponseInit`             | function | Builds the Workers 101 `ResponseInit` carrying the client socket                                                                                                                                         |
+| `NodeUpgradeCoordinator`               | class    | Owns the `ws` server for one Node adapter and performs the raw handshake                                                                                                                                 |
+| `adaptWsModule`                        | function | Narrows an imported `ws` module to `WsModuleLike`                                                                                                                                                        |
+| `loadWsModule`                         | function | Lazily imports `ws`; throws with the install command if absent                                                                                                                                           |
+| `bindWsSocketToSink`                   | function | Binds a `ws` socket's events to a `WebSocketEventSink`                                                                                                                                                   |
+| `createWsTransport`                    | function | Wraps a `ws` socket as an `IWebSocketTransport`                                                                                                                                                          |
+| `toWsReadyState`                       | function | Maps a `ws` numeric ready state to `WebSocketReadyState`                                                                                                                                                 |
+| `createUpgradeRequest`                 | function | Rebuilds a web `Request` from Node's `upgrade` event arguments; throws `TypeError` for a `Host` or target the plain HTTP path refuses, an empty `Host`, or a method a web `Request` cannot carry (TRACE) |
+| `asUpgradeEmitter`                     | function | Probes a Node server handle for the raw `upgrade` event                                                                                                                                                  |
+| `rejectRawUpgrade`                     | function | Writes an HTTP status line (reason phrase from a status table, empty when unknown) to a raw socket and destroys it                                                                                       |
 
 ### Types
 
