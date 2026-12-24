@@ -625,18 +625,20 @@ function holdReasonPhrase(reason: BarrelHoldReason): string {
  * @param reasons - One reason per blocking path, from the shared hold rule
  * @param added - What the run generated: the schematic kind and its name
  * @param error - The command's error channel
+ * @param at - The ` --dir=…` the advised command needs, or `''`
  */
 export function renderHeldBarrel(
   barrel: string,
   reasons: readonly BarrelHoldReason[],
   added: { readonly kind: string; readonly name: string },
   error: (line: string) => void,
+  at = '',
 ): void {
   const phrases = reasons.map(holdReasonPhrase);
   error(
     `Held ${escapeName(barrel)}: ${phrases.join('; ')}. The new ${escapeName(
       added.kind,
-    )} "${escapeName(added.name)}" is not active yet: run setu sync after fixing the named path.`,
+    )} "${escapeName(added.name)}" is not active yet: run setu sync${at} after fixing the named path.`,
   );
 }
 

@@ -165,7 +165,11 @@ export function availableSchematics(
 const MIDDLEWARE_SEAM_NOTE =
   'The middleware barrel (src/middleware/index.ts) adds this middleware to every request once setu.config.ts walks GENERATED_MIDDLEWARE.';
 
-function printSchematics(installed: ReadonlySet<string>, log: (message: string) => void): void {
+function printSchematics(
+  installed: ReadonlySet<string>,
+  log: (message: string) => void,
+  at: string,
+): void {
   log(`Usage: ${PROGRAM_NAME} generate <schematic> <name> [options]`);
   log('');
   log('Schematics:');
@@ -177,7 +181,7 @@ function printSchematics(installed: ReadonlySet<string>, log: (message: string) 
     } else {
       log(
         `  ${name}  (unavailable — run \`${PROGRAM_NAME} add ` +
-          `${requiresPlugin!.replace(/-plugin$/, '')}\`)`,
+          `${requiresPlugin!.replace(/-plugin$/, '')}${at}\`)`,
       );
     }
   }
@@ -273,17 +277,18 @@ export async function runGenerateCommand(
 }
 
 /**
- * The ` --dir …` a printed command needs to reach the project this run wrote to:
+ * The ` --dir=…` a printed command needs to reach the project this run wrote to:
  * without it, a run started elsewhere advises a command that a workspace root
  * refuses, or that changes a sibling project.
  *
  * @param dirFlag - The `--dir` value of this run, or `undefined`
- * @returns The flag with a leading space, quoted when needed, or `''`
+ * @returns The flag with a leading space, quoted when needed, or `''`. The `=`
+ *   form, because a value may begin with `-`.
  */
 function dirArgument(dirFlag: string | undefined): string {
   if (dirFlag === undefined) return '';
   const value = escapeName(dirFlag);
-  return ` --dir ${/^[\w@%+=:,./~-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`}`;
+  return ` --dir=${/^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`}`;
 }
 
 /** Generates with exactly one acquisition owned by its caller. */
@@ -325,7 +330,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   // `--help` is never an error, with or without a schematic named.
   if (args.flags['help'] === true || args.flags['h'] === true) {
     const installed = await detectPlugins(deps.fs, dir);
-    printSchematics(installed, deps.log);
+    printSchematics(installed, deps.log, at);
     return EXIT_OK;
   }
 
@@ -408,7 +413,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   if (schematicName === undefined) {
     // A missing schematic is a usage error. Explicit help prints the same
     // listing on stdout and succeeds.
-    printSchematics(await detectPlugins(deps.fs, dir), deps.error);
+    printSchematics(await detectPlugins(deps.fs, dir), deps.error, at);
     return EXIT_USAGE;
   }
 
@@ -445,7 +450,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       );
       // The listing follows the bare form's stderr path: a usage error prints
       // its guidance where the exit code sends it.
-      printSchematics(await detectPlugins(deps.fs, dir), deps.error);
+      printSchematics(await detectPlugins(deps.fs, dir), deps.error, at);
       return EXIT_USAGE;
     }
 
@@ -752,7 +757,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
         deps.error(
           schematicName === 'module'
             ? `Choose another module name: this project's module routes are mounted at ${moduleRouteBase('<module name>', installed)}.`
-            : `Choose another name, or place the ${schematicName} in a module: setu g module orders (with --adopt-controllers if the project has controllers), then setu g ${schematicName} ${names.kebab} --module orders (which yields ${moduleRouteBase('orders', installed)}/${names.kebab}).`,
+            : `Choose another name, or place the ${schematicName} in a module: setu g module orders${at} (with --adopt-controllers if the project has controllers), then setu g ${schematicName} ${names.kebab} --module orders${at} (which yields ${moduleRouteBase('orders', installed)}/${names.kebab}).`,
         );
         return EXIT_ERROR;
       }
@@ -887,6 +892,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
           plan.reasons,
           { kind: schematicName, name: names.kebab },
           deps.error,
+          at,
         );
       }
     }
@@ -947,6 +953,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       aggregatePlan.reasons,
       { kind: schematicName, name: names.kebab },
       deps.error,
+      at,
     );
   }
 
@@ -1106,7 +1113,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       deps.log(
         `Add { to: '/${names.kebab}', label: '${names.pascal}' } to APP_NAV in app/lib/nav-utils.ts to link the page.`,
       );
-    await reportAgentsHint(deps, dir, runtime);
+    await reportAgentsHint(deps, dir, runtime, at);
     if (schematicName === 'migration' && customName === undefined) {
       deps.log(
         `Add readiness: { migrations: MIGRATION_NAMES } from ./src/migrations/index.ts to DatabasePlugin(...) and create the setu_migrations table: ${siteUrl('docs/database-errors-health/#migrations-and-readiness')}`,

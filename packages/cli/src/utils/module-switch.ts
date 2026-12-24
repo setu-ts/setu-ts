@@ -161,7 +161,7 @@ export interface IModuleSwitchInput {
   readonly generated: readonly GeneratedFile[];
   /** How to name the CLI in advice, e.g. `npx setu`. */
   readonly cli: string;
-  /** The ` --dir …` the advised command needs, or `''` in the project's own directory. */
+  /** The ` --dir=…` the advised command needs, or `''` in the project's own directory. */
   readonly at: string;
 }
 
