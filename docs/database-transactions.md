@@ -411,8 +411,9 @@ write runs. Priority 15 is inside the error handler (0) and outside authenticati
 outside a request, such as a queue job, or with no signed-in user gets `undefined`, so the `*By`
 fields stay unset. Return a fixed id there instead if jobs should be named. Work a request starts
 and does not await — a timer, a `scheduler.delay` job — still carries that request, so its writes
-are stamped with that user (a paused job carries the request that resumes it instead); run it as
-`currentRequest.run(undefined, () => work())` to leave them unset.
+are stamped with that user (a paused job resumed while no run is in progress carries the request
+that resumes it instead); run it as `currentRequest.run(undefined, () => work())` to leave them
+unset.
 
 The in-memory message broker and the events plugin call their handlers inside the request that
 published, so a handler's write is stamped with that request's user. A networked broker delivers
