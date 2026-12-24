@@ -339,7 +339,11 @@ revocation entries are bounded. `RefreshTokenStore` implementations must persist
 make `rotate(jti, successor)` and `revokeFamily(jti)` linearizable per family; the shipped
 `MemoryRefreshTokenStore` does both with lazy expiry on `get()` and amortised expiry sweeps on
 `save()` and `rotate()`. Sweeps remove only expired records; unexpired revoked records remain
-available for rotation reuse detection. No background timer is required.
+available for rotation reuse detection. No background timer is required. `MemoryRefreshTokenStore`
+is likewise single-process and for development: a second instance does not see its records and a
+restart loses them, so a deployment supplies a shared implementation. It keeps every rotated record
+until it expires — the refresh lifetime, 7 days by default — so its heap grows with the refresh
+rate.
 
 `sessionStamp` (`RefreshTokenOptions.sessionStamp` — pass the same function you give
 `signIn.sessionStamp`) records a digest of the user's stamp when a pair is issued; a refresh after

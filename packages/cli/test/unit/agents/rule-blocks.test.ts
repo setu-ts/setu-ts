@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { RULE_BLOCKS } from '../../../src/agents/rules.ts';
 import { CORRECTIONS } from '../../../src/agents/corrections.ts';
+import type { ProjectFacts } from '../../../src/agents/facts.ts';
 import { ADDABLE } from '../../../src/commands/add.ts';
 import { agentFacts } from '../../fixtures/agent-facts.ts';
 import {
@@ -14,6 +15,40 @@ describe('composition-specific rule blocks', () => {
     const rule = RULE_BLOCKS.find((entry) => entry.id === 'errors')!;
     expect(rule.applies(agentFacts())).toBe(false);
     expect(rule.applies(agentFacts({ installed: new Set(['exceptions']) }))).toBe(true);
+    // `exceptions` is no starter arm, so only a direct dependency counts.
+    expect(rule.applies(agentFacts({ installed: new Set(['full-stack-starter']) }))).toBe(false);
+  });
+  it('applies a plugin rule to a project that has the plugin through its starter', () => {
+    const byId = (id: string): ((facts: ProjectFacts) => boolean) =>
+      RULE_BLOCKS.find((entry) => entry.id === id)!.applies;
+    // The page plugin is an arm the full-stack starter registers only once it is configured;
+    // it counts.
+    expect(
+      byId('functional-validation')(agentFacts({ installed: new Set(['full-stack-starter']) })),
+    ).toBe(true);
+    expect(byId('full-stack')(agentFacts({ installed: new Set(['full-stack-starter']) }))).toBe(
+      true,
+    );
+    expect(
+      byId('full-stack-workers')(
+        agentFacts({ runtime: 'cloudflare-workers', installed: new Set(['full-stack-starter']) }),
+      ),
+    ).toBe(true);
+    // The microservice starter has no page plugin, and the REST starter no messaging arm.
+    expect(byId('full-stack')(agentFacts({ installed: new Set(['microservice-starter']) }))).toBe(
+      false,
+    );
+    expect(byId('messaging')(agentFacts({ installed: new Set(['rest-starter']) }))).toBe(false);
+    expect(byId('messaging')(agentFacts({ installed: new Set(['microservice-starter']) }))).toBe(
+      true,
+    );
+    expect(byId('messaging')(agentFacts({ installed: new Set(['messaging-plugin']) }))).toBe(true);
+    // A class-based project never takes the functional validation rule, starter or not.
+    expect(
+      byId('functional-validation')(
+        agentFacts({ style: 'class-based', installed: new Set(['full-stack-starter']) }),
+      ),
+    ).toBe(false);
   });
   it('V12-23 resolves loader services through getService in both full-stack rules', () => {
     for (const id of ['full-stack', 'full-stack-workers']) {
@@ -48,8 +83,18 @@ describe('composition-specific rule blocks', () => {
       ['react-router-plugin'],
       ['functional', 'workers-tests', 'full-stack-workers', 'workers'],
     ],
-    ['node', 'functional', ['full-stack-starter'], ['functional', 'node-tests', 'messaging']],
-    ['bun', 'functional', ['microservice-starter'], ['functional', 'bun-tests', 'messaging']],
+    [
+      'node',
+      'functional',
+      ['full-stack-starter'],
+      ['functional', 'functional-validation', 'node-tests', 'messaging', 'full-stack'],
+    ],
+    [
+      'bun',
+      'functional',
+      ['microservice-starter'],
+      ['functional', 'functional-validation', 'bun-tests', 'messaging'],
+    ],
   ] as const) {
     it(`${runtime} ${style}: selects exactly its ordered applicable rules`, () => {
       const facts = agentFacts({ runtime, style, installed: new Set(plugins) });

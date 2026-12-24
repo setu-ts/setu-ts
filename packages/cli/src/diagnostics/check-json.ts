@@ -114,7 +114,7 @@ export function checkJsonProject(input: ICheckJsonProjectInput): ICheckJsonProje
     silenced: input.silenced,
     findings: views.map((view) => ({
       id: view.id,
-      severity: input.strict ? 'error' : view.severity,
+      severity: view.severity,
       path: escapeName(findingPath(view.finding)),
       message: view.message,
       lines: view.lines,

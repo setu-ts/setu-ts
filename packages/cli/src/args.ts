@@ -31,9 +31,10 @@ const REPEATABLE_FLAGS: ReadonlySet<string> = new Set(['depends-on', 'build-arg'
  * - `--key=value` (and `-k=value`)
  * - `--key value` for the flags named in {@linkcode VALUE_FLAGS}
  *
- * A valued flag at the end of argv with no following token, or followed by
- * another flag, is recorded as the boolean `true`. The built-in dispatcher
- * gate in `cli.ts` refuses those missing values before invoking a command.
+ * A valued flag at the end of argv, followed by another flag, or given an empty
+ * token as its value, is recorded as the boolean `true` (the same as `--key=`).
+ * The built-in dispatcher gate in `cli.ts` refuses those missing values before
+ * invoking a command.
  *
  * @param argv - The argument array (e.g. `process.argv.slice(2)`)
  * @param valueFlags - Flags whose value is the next token; defaults to {@linkcode VALUE_FLAGS}
@@ -101,7 +102,10 @@ export function parseArgs(
     // the next token is not itself a flag.
     const next = argv[i + 1];
     if (valueFlags.has(body) && next !== undefined && next !== '--' && !next.startsWith('-')) {
-      setFlag(body, next);
+      // An empty next token is a missing value, exactly as `--key=` is: it is
+      // consumed, and recorded as `true` so the dispatcher refuses it by name
+      // instead of handing a command the empty string.
+      setFlag(body, next === '' ? true : next);
       i++;
       continue;
     }

@@ -46,8 +46,12 @@ npm start                                      # serves until stopped
 setu new my-app --example rest-api --dry-run
 ```
 
-`accounts` needs `npm run setup` once before `npm start`, to create its sealed credentials file and
-keys; its smoke seals its own and needs no setup.
+The printed steps name the setup an example needs first. `accounts` needs `npm run setup` once
+before `npm start`, to create its sealed credentials file and keys; its smoke seals its own and
+needs no setup. `teams` and `webhooks` need `cp .env.example .env`. `durable-agent` and
+`semantic-search` also need a model server to serve requests; their READMEs name it. The same goes
+for their class-based and decorator versions. The `cqrs` and `microservices` examples run a demo and
+exit.
 
 <!-- version:history -->
 
@@ -92,12 +96,12 @@ with `--example`. `--dir`, `--agents` and `--dry-run` still apply.
 
 ## Pick a runtime
 
-| `--runtime`          | Entry                         | Manifests                                                              | Start command          |
-| -------------------- | ----------------------------- | ---------------------------------------------------------------------- | ---------------------- |
-| `node` (default)     | `main.ts` → `app.start()`     | `package.json` + `tsconfig.json` + ESLint + Prettier                   | `npm start` (compiled) |
-| `deno`               | `main.ts` → `app.start()`     | `deno.json`                                                            | `deno task start`      |
-| `bun`                | `main.ts` → `app.start()`     | `package.json` + `tsconfig.json` + ESLint + Prettier                   | `bun run start`        |
-| `cloudflare-workers` | `src/index.ts` `fetch` export | `package.json` + `tsconfig.json` + ESLint + Prettier + `wrangler.toml` | `npm run dev`          |
+| `--runtime`          | Entry                         | Manifests                                                                         | Start command          |
+| -------------------- | ----------------------------- | --------------------------------------------------------------------------------- | ---------------------- |
+| `node` (default)     | `main.ts` → `app.start()`     | `package.json` + `tsconfig.json` + ESLint + Prettier + `.npmrc`                   | `npm start` (compiled) |
+| `deno`               | `main.ts` → `app.start()`     | `deno.json`                                                                       | `deno task start`      |
+| `bun`                | `main.ts` → `app.start()`     | `package.json` + `tsconfig.json` + ESLint + Prettier + `bunfig.toml`              | `bun run start`        |
+| `cloudflare-workers` | `src/index.ts` `fetch` export | `package.json` + `tsconfig.json` + ESLint + Prettier + `wrangler.toml` + `.npmrc` | `npm run dev`          |
 
 - `--runtime` picks the packaging, not the code: `setu.config.ts`, `main.ts` and `src/` hold the
   same statements on every runtime (Node, Deno, Bun).
@@ -284,8 +288,10 @@ setu devtool enable                     # a standalone project that already exis
 ### Runtimes
 
 - `package.json` names `@setu-ts/*` at `^<version>`, and `deno.json` maps each to
-  `npm:@setu-ts/<name>@^<version>`. No target writes an `.npmrc` or a JSR registry mapping. A Deno
-  project missing `node_modules` is refused with the install command named.
+  `npm:@setu-ts/<name>@^<version>`. A Node or Workers project writes an `.npmrc` and a Bun project a
+  `bunfig.toml`, each holding the one-day dependency-age cooldown that a Deno project keeps in
+  `deno.json`; no target writes a JSR registry mapping. A Deno project missing `node_modules` is
+  refused with the install command named.
 - An npm-target project is formatted with Prettier and linted with ESLint, and carries `check`,
   `lint`, `format` and `format:check` scripts.
 - `setu.config.ts` is byte-identical between `node` and `bun`. On `deno` it keeps the line breaks

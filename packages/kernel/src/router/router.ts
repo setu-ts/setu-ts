@@ -276,7 +276,7 @@ const PARAMETER_NAME = /^\w+$/;
  */
 function unsupportedPatternReason(path: string): string | undefined {
   if (path === '/') return undefined;
-  if (path.includes('#')) return "a '#' fragment delimiter";
+  if (path.includes('#')) return "a '#' fragment delimiter (write a literal hash as '%23')";
   const segments = path.slice(1).split('/');
   const last = segments.length - 1;
   for (let index = 0; index <= last; index++) {

@@ -6,7 +6,7 @@
  * catalog of the `setu check` finding ids, from three hand-kept sources:
  *
  * - `FINDING_IDS` in `packages/cli/src/diagnostics/ids.ts` — the set of ids; the
- *   id letter is the severity,
+ *   id letter is the default severity,
  * - the finding table in `docs/cli-check.md` under `## Wiring check` — the `trigger`
  *   and `severity` cells per id, verbatim,
  * - the per-id sections of `packages/cli/skills/setu-check/SKILL.md` — the

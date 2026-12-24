@@ -21,10 +21,11 @@ import {
 import {
   DATABASE_PROBE_ACQUIRE_TIMEOUT,
   DATABASE_QUERY_PROGRESS,
+  hasUncountedQueries,
   isSaturated,
+  hasPoolCapacitySource,
   probeHitAcquireTimeout,
   PoolSaturatedProbeSkipped,
-  QUERY_PROGRESS_UNOBSERVABLE,
   QUERY_PROGRESS_WINDOW_MS,
   QueryProgressTracker,
   readQueryProgress,
@@ -181,10 +182,12 @@ describe('isSaturated', () => {
 describe('DrizzleAdapter completed-query count (M101a V8-3)', () => {
   const saturated = () => ({ total: 3, idle: 0, waiting: 1 });
 
-  it('is absent without poolStats', async () => {
+  it('counts without poolStats too', async () => {
     const { adapter } = makeAdapter(() => Promise.resolve({ rows: [] }));
     await adapter.connect();
-    expect(readQueryProgress(adapter)).toBeUndefined();
+    expect(readQueryProgress(adapter)).toBe(0);
+    await adapter.rawQuery('SELECT 1');
+    expect(readQueryProgress(adapter)).toBe(1);
   });
 
   it('counts resolved raw queries and data-source calls, inside a transaction too', async () => {
@@ -213,16 +216,19 @@ describe('DrizzleAdapter completed-query count (M101a V8-3)', () => {
     expect(readQueryProgress(adapter)).toBe(1);
   });
 
-  it('reports progress unobservable once the typed seam hands out the outer instance', async () => {
+  it('says queries go uncounted once the typed seam hands out the outer instance, and keeps counting its own', async () => {
     const { adapter } = makeAdapter(() => Promise.resolve({ rows: [] }), saturated);
     await adapter.connect();
     await adapter.rawQuery('SELECT 1');
-    expect(readQueryProgress(adapter)).toBe(1);
+    expect(hasUncountedQueries(adapter)).toBe(false);
     (adapter as unknown as DrizzleQueryHandleProvider)[DRIZZLE_QUERY_HANDLE]();
-    expect(readQueryProgress(adapter)).toBe(QUERY_PROGRESS_UNOBSERVABLE);
+    expect(hasUncountedQueries(adapter)).toBe(true);
+    expect(readQueryProgress(adapter)).toBe(1);
+    await adapter.rawQuery('SELECT 1');
+    expect(readQueryProgress(adapter)).toBe(2);
   });
 
-  it('reports progress unobservable once the typed seam hands out a transaction', async () => {
+  it('says queries go uncounted once the typed seam hands out a transaction', async () => {
     const database = drizzle(() => Promise.resolve({ rows: [] }));
     const adapter = new DrizzleAdapter({
       drizzleInstance: createDrizzleDatabase(database, (instance, work) => work(instance as never)),
@@ -231,10 +237,10 @@ describe('DrizzleAdapter completed-query count (M101a V8-3)', () => {
     });
     await adapter.connect();
     const tx = await adapter.beginTransaction();
-    expect(readQueryProgress(adapter)).toBe(0);
+    expect(hasUncountedQueries(adapter)).toBe(false);
     (tx as unknown as DrizzleQueryHandleProvider)[DRIZZLE_QUERY_HANDLE]();
     await tx.commit();
-    expect(readQueryProgress(adapter)).toBe(QUERY_PROGRESS_UNOBSERVABLE);
+    expect(hasUncountedQueries(adapter)).toBe(true);
   });
 
   it('does not count a rejected query', async () => {
@@ -247,6 +253,18 @@ describe('DrizzleAdapter completed-query count (M101a V8-3)', () => {
     await expect(adapter.createDataSource('Tenant').count({})).rejects.toThrow();
     expect(readQueryProgress(adapter)).toBe(0);
   });
+
+  it('counts a statement the server refused, raw and through a data source', async () => {
+    const { adapter } = makeAdapter(
+      () => Promise.reject(Object.assign(new Error('refused'), { code: '23505' })),
+      saturated,
+    );
+    await adapter.connect();
+    await expect(adapter.rawQuery('SELECT 1')).rejects.toThrow();
+    expect(readQueryProgress(adapter)).toBe(1);
+    await expect(adapter.createDataSource('Tenant').count({})).rejects.toThrow();
+    expect(readQueryProgress(adapter)).toBe(2);
+  });
 });
 
 describe('readQueryProgress', () => {
@@ -257,11 +275,11 @@ describe('readQueryProgress', () => {
     expect(readQueryProgress(withReader(() => 4))).toBe(4);
   });
 
-  it('reads null as unobservable progress', () => {
-    expect(readQueryProgress(withReader(() => null))).toBe(QUERY_PROGRESS_UNOBSERVABLE);
+  it('takes an adapter without the seam as one that counts every query', () => {
+    expect(hasUncountedQueries({} as IDatabaseAdapter)).toBe(false);
   });
 
-  for (const bad of [-1, Number.NaN, Infinity, '3']) {
+  for (const bad of [-1, Number.NaN, Infinity, '3', null]) {
     it(`refuses ${String(bad)}`, () => {
       expect(readQueryProgress(withReader(() => bad))).toBeUndefined();
     });
@@ -273,10 +291,9 @@ describe('QueryProgressTracker', () => {
     expect(new QueryProgressTracker().progressedWithin(0)).toBe(false);
   });
 
-  it('ignores an unreported or unobservable count', () => {
+  it('ignores an unreported count', () => {
     const tracker = new QueryProgressTracker();
     tracker.observe(undefined, 0);
-    tracker.observe(QUERY_PROGRESS_UNOBSERVABLE, 1);
     expect(tracker.progressedWithin(1)).toBe(false);
   });
 
@@ -370,11 +387,13 @@ describe('M139f V8-3: the probe remembers a pool acquire timeout', () => {
     expect(probeHitAcquireTimeout(adapter)).toBe(false);
   });
 
-  it('exposes no flag without poolStats, so the documented degraded reading stands', async () => {
+  it('sets the flag without poolStats too, with no capacity source to read', async () => {
     const { adapter } = makeAdapter(() => Promise.reject(new Error(POOL_TIMEOUT)));
     await adapter.connect();
     await expect(adapter.isHealthy!()).rejects.toThrow('Failed query');
-    expect(probeHitAcquireTimeout(adapter)).toBe(false);
+    expect(probeHitAcquireTimeout(adapter)).toBe(true);
+    expect(hasPoolCapacitySource(adapter)).toBe(false);
+    expect(readQueryProgress(adapter)).toBe(0);
   });
 });
 

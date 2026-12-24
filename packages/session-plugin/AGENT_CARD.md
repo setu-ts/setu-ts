@@ -45,9 +45,9 @@ export function registerCartFormRoutes(router: IRouterApi): void {
 - Missing keys yield `undefined`; commit nested changes with `set`.
 - `csrf: {}` checks unsafe methods: use the _csrf form field or send `getCsrfToken(ctx)` in the
   x-csrf-token header.
-- `csrf.exemptBearer` defaults true: a header credential (Bearer, X-API-Key) that restored no
-  session skips CSRF and commits no cookie, even on excluded paths; not for restored sessions or
-  non-Bearer Authorization. Token-to-cookie exchanges need false.
+- `csrf.exemptBearer` defaults true: a strategy-authenticated header credential (Bearer, X-API-Key)
+  that restored no session skips CSRF, sets no cookie, even on excluded paths; not beside non-Bearer
+  Authorization. Token-to-cookie exchanges need false.
 - `csrf.exclude`: only for a route no browser session ever reaches (a mounted machine surface or an
   unauthenticated webhook), never a form route.
 - Use `secretName` to choose the lookup key (secrets, config, env). Secrets need ≥32 chars. Arrays

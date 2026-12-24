@@ -14,7 +14,7 @@
 import { describe, expect, it } from 'vitest';
 import { createFakeFs } from '../fixtures/fake-fs.ts';
 import { runCli } from '../../src/cli.ts';
-import { getBroker } from '../../src/workspace/transport.ts';
+import { getBroker, listBrokers } from '../../src/workspace/transport.ts';
 import { siteUrl } from '../../src/utils/repository-links.ts';
 
 function harness() {
@@ -584,5 +584,24 @@ describe('the messaging shapes of the arm flags', () => {
     expect(h.logs.join('\n')).toContain(
       `  See ${siteUrl('docs/messaging-brokers/#writing-a-custom-broker')}`,
     );
+  });
+
+  it('names custom and the messaging backplane in a refusal, as the help does', async () => {
+    const h = harness();
+    await h.run(['new', 'svc', '--template', 'rest', '--runtime', 'node']);
+    for (const [argv, message] of [
+      [
+        ['add', 'messaging', '--broker', 'bogus', '--dir', '/work/svc'],
+        `Unknown broker "bogus". --broker accepts: ${listBrokers().join(', ')}, custom.`,
+      ],
+      [
+        ['add', 'realtime-backplane', '--backplane', 'bogus', '--dir', '/work/svc'],
+        'Unknown backplane "bogus". --backplane accepts: memory, redis, messaging.',
+      ],
+    ] as const) {
+      h.errors.length = 0;
+      expect(await h.run(argv), h.errors.join('\n')).toBe(2);
+      expect(h.errors.join('\n')).toContain(message);
+    }
   });
 });

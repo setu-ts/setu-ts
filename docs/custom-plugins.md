@@ -281,16 +281,21 @@ ctx.cli.register('my-plugin:greet', async (args) => {
 ### OpenAPI Contributions
 
 ```typescript
-// Add a schema
-ctx.openapi.addSchema('User', {
-  type: 'object',
-  properties: {
-    id: { type: 'string', format: 'uuid' },
-    name: { type: 'string' },
-    email: { type: 'string', format: 'email' },
-  },
-  required: ['name', 'email'],
-});
+import { withJsonSchema } from '@setu-ts/common';
+
+// Add a schema: a Zod schema, or JSON Schema wrapped in `withJsonSchema`
+ctx.openapi.addSchema(
+  'User',
+  withJsonSchema({
+    type: 'object',
+    properties: {
+      id: { type: 'string', format: 'uuid' },
+      name: { type: 'string' },
+      email: { type: 'string', format: 'email' },
+    },
+    required: ['name', 'email'],
+  }),
+);
 ```
 
 ## Environment Declaration

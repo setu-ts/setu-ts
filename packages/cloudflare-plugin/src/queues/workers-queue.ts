@@ -748,6 +748,7 @@ export class WorkersQueue implements IQueue {
           id: envelope.id,
           attempts: message.attempts,
           budget,
+          error: failureText(error),
         });
         if (job !== undefined) await this.#notifyFailed(registration, job, error);
         await this.#settleExhausted(registration.deadLetter, queue, message, arrived, error);
@@ -875,7 +876,7 @@ export class WorkersQueue implements IQueue {
       this.#reportQuietly(
         'warn',
         `cloudflare-queue: job discarded after ${message.attempts} attempts; deadLetterQueue is false`,
-        { queue, ...where, attempts: message.attempts },
+        { queue, ...where, attempts: message.attempts, error: failureText(reason) },
       );
       return;
     }

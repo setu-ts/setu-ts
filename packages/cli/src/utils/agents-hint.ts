@@ -18,12 +18,13 @@ export async function reportAgentsHint(
   },
   dir: string,
   runtime: TargetRuntime,
+  at = '',
 ): Promise<boolean> {
   try {
     const brief = await readExistingText(deps.fs, joinPath(dir, 'AGENTS.md'));
     if (brief?.includes(BRIEF_BEGIN) === true) {
       deps.log(
-        `Run \`${cliInvocation(runtime)} agents\` to update AGENTS.md. Check freshness with \`${cliInvocation(runtime)} agents --check\`.`,
+        `Run \`${cliInvocation(runtime)} agents${at}\` to update AGENTS.md. Check freshness with \`${cliInvocation(runtime)} agents --check${at}\`.`,
       );
       return true;
     }

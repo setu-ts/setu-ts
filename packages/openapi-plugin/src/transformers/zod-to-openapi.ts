@@ -293,11 +293,40 @@ function copyValue(value: unknown): unknown {
 }
 
 /**
+ * Whether a transformed schema is a shape worth naming as a reusable
+ * component: an object, an array, or a composition (`anyOf`/`allOf`) or
+ * enumeration of them.
+ *
+ * A constrained primitive and a nullable primitive union are deliberately
+ * excluded — reusable components name structural models.
+ *
+ * @param schema - The transformed schema
+ * @returns `true` when the schema earns a `components/schemas` entry
+ */
+export function isStructuralShape(schema: OpenApiSchemaObject): boolean {
+  if (
+    schema.anyOf?.length === 2 &&
+    schema.anyOf.some((arm) => arm.type === 'null') &&
+    schema.anyOf.some(
+      (arm) => arm.type !== undefined && !['object', 'array', 'null'].includes(arm.type),
+    )
+  )
+    return false;
+  return (
+    schema.type === 'object' ||
+    schema.type === 'array' ||
+    schema.anyOf !== undefined ||
+    schema.allOf !== undefined ||
+    schema.enum !== undefined
+  );
+}
+
+/**
  * Whether a definition's content is an object or array schema (M143l §3.4).
  * A nullable object or array is still one: a `z.object().nullable()` def is
  * `{ anyOf: [{ type: 'object', … }, { type: 'null' }] }`, so the check looks
  * through a single `anyOf`/`oneOf`/`allOf` combinator. A primitive, a nullable
- * primitive and an enum are NOT, so they inline whatever their reference count
+ * primitive and an enum are NOT, so within one conversion they inline whatever their reference count
  * is.
  *
  * @param node - The definition's content
@@ -749,6 +778,11 @@ export class ZodToOpenApi {
   #zod4ConversionRoot: unknown = undefined;
   /** Nodes at each position, including wrappers and transparent parent clones. */
   #conversionNodes = new Map<string, unknown[]>();
+  /**
+   * What each node the hook replaced held before, and what each clone of one
+   * kept, for the clones made from them.
+   */
+  #heldNodes = new Map<unknown, Record<string, unknown>>();
   /** Paths already reported unrepresentable in the current conversion. */
   #reportedPaths = new Set<string>();
 
@@ -832,9 +866,11 @@ export class ZodToOpenApi {
   #transformZod4(schema: Zod4SchemaLike, io: SchemaIo): OpenApiSchemaObject {
     const previousRoot = this.#zod4ConversionRoot;
     const previousNodes = this.#conversionNodes;
+    const previousHeld = this.#heldNodes;
     const previousReported = this.#reportedPaths;
     this.#zod4ConversionRoot = schema;
     this.#conversionNodes = new Map();
+    this.#heldNodes = new Map();
     this.#reportedPaths = new Set();
     try {
       if (this.#onSchema !== undefined) {
@@ -865,8 +901,21 @@ export class ZodToOpenApi {
     } finally {
       this.#zod4ConversionRoot = previousRoot;
       this.#conversionNodes = previousNodes;
+      this.#heldNodes = previousHeld;
       this.#reportedPaths = previousReported;
     }
+  }
+
+  /** What the nearest original of a clone holds, among those that hold `key`. */
+  #nearestHeld(zodSchema: unknown, key: string): Record<string, unknown> | undefined {
+    type Node = { _zod?: { parent?: unknown } };
+    let node = (zodSchema as Node)._zod?.parent;
+    while (node !== undefined) {
+      const held = this.#heldNodes.get(node);
+      if (held !== undefined && key in held) return held;
+      node = (node as Node)._zod?.parent;
+    }
+    return undefined;
   }
 
   /**
@@ -889,8 +938,29 @@ export class ZodToOpenApi {
     if (nodes?.some((node) => node !== ctx.zodSchema && isCloneOf(node, ctx.zodSchema))) return;
     const replacement = isConversionRoot ? undefined : this.#onSchema?.(ctx.zodSchema, ctx.path);
     if (replacement !== undefined) {
+      this.#heldNodes.set(ctx.zodSchema, { ...ctx.jsonSchema });
       replaceOwnKeys(ctx.jsonSchema, replacement);
       return;
+    }
+    // Zod leaves a `.describe()` or `.meta()` clone only what it adds beside the
+    // `$ref` to its original, by comparing it with the original's node. That node
+    // is a component `$ref` by now, so the comparison is repeated against what the
+    // node held; otherwise the clone would carry a full copy of the component.
+    // The nearest original that holds a key decides: a farther one may hold the
+    // value this clone went back to. Without a hook nothing was replaced, and
+    // zod's own comparison stands.
+    if (this.#onSchema !== undefined && ctx.jsonSchema.$ref !== undefined) {
+      for (const key of Object.keys(ctx.jsonSchema)) {
+        if (key === '$ref') continue;
+        const held = this.#nearestHeld(ctx.zodSchema, key);
+        if (
+          held !== undefined &&
+          JSON.stringify(ctx.jsonSchema[key]) === JSON.stringify(held[key])
+        ) {
+          delete ctx.jsonSchema[key];
+        }
+      }
+      this.#heldNodes.set(ctx.zodSchema, { ...ctx.jsonSchema });
     }
     // A clone (`.describe()`, `.meta()`, a refinement) carries only the
     // annotations it added over its original's empty node, so the check reads
@@ -974,7 +1044,10 @@ export class ZodToOpenApi {
       if (known !== undefined) return known;
       if (resolving.has(key)) return undefined;
       const raw = defs[key];
-      const ref = raw && typeof raw.$ref === 'string' ? raw.$ref : undefined;
+      // Only a BARE `$ref` is an alias: one with an annotation beside it (a
+      // `.describe()` clone) says more than its target, so it stays a definition.
+      const ref =
+        raw && typeof raw.$ref === 'string' && Object.keys(raw).length === 1 ? raw.$ref : undefined;
       if (ref === undefined) return undefined;
       let target: string | undefined;
       resolving.add(key);
@@ -1036,8 +1109,8 @@ export class ZodToOpenApi {
       if (aliases.has(key) || isRecursive(key)) continue;
       // Inline a single-use definition, and — whatever its count — an
       // anonymous definition whose content is NOT an object or array schema
-      // (M143l §3.4, the primitive arm): a primitive, a nullable primitive or
-      // an enum is small enough that a `$ref` to it is never smaller than the
+      // (M143l §3.4, the primitive arm), within this one conversion: a
+      // primitive, a nullable primitive or an enum is small enough that a `$ref` to it is never smaller than the
       // schema it replaces, and hoisting it would only add a component a
       // reader looks at for MODELS. A binary FILE definition is a model, not a
       // primitive: a reused file still shares one binary component.
@@ -1089,9 +1162,21 @@ export class ZodToOpenApi {
     findPaths(root, []);
     for (const key of reachable) findPaths(defs[key], paths.get(key) ?? []);
     const claimed = new Map<string, string>();
+    // A root that is a clone of a definition may carry the shape itself and
+    // become the component waiting for the site's name. The definition then is
+    // claimed like an anonymous one, or the component would refer to itself.
+    // Without a hook, or for a root that stays inline, no component is waiting.
+    // A root that refers to itself always becomes a component.
+    let sawRootCycle = false;
+    collectRefs(root, (ref) => {
+      if (ref === '#') sawRootCycle = true;
+    });
+    const rootIsShape = this.#onSchema !== undefined && (sawRootCycle || isStructuralShape(root));
     for (const key of reachable) {
-      if (!aliases.has(key))
-        claimed.set(key, claim(key, paths.get(key), root.$ref === DEFS_REF_PREFIX + key));
+      if (aliases.has(key)) continue;
+      const atRoot = root.$ref === DEFS_REF_PREFIX + key;
+      const hint = atRoot && rootIsShape ? '__schema0' : key;
+      claimed.set(key, claim(hint, paths.get(key), atRoot && !rootIsShape));
     }
     const refTargetFor = (key: string): string => {
       const alias = aliases.get(key);
@@ -1110,10 +1195,6 @@ export class ZodToOpenApi {
     // Rewrite the main tree. A root-cycle `'#'` pointer force-hoists the whole
     // schema (R7): claim the name first, rewrite the pointer, deliver the
     // component and hand the caller a `$ref` instead.
-    let sawRootCycle = false;
-    collectRefs(root, (ref) => {
-      if (ref === '#') sawRootCycle = true;
-    });
     const rootName = sawRootCycle ? claim('Schema', [], true) : undefined;
 
     const mapped = mapRefs(root, (ref) => {

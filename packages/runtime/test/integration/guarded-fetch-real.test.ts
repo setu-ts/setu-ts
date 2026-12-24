@@ -329,8 +329,14 @@ describe('guarded fetch on real sockets', () => {
       }
       // The certificate is self-signed and the guard does not relax the
       // runtime's defaults: the handshake must fail with a certificate error.
-      expect(refused, 'the self-signed certificate must be refused').toBeInstanceOf(Error);
-      const carried = `${(refused as Error).message} ${(refused as { code?: string }).code ?? ''}`;
+      // A network failure rejects as plain `fetch` rejects one — a TypeError
+      // wrapping the runtime's error — so the certificate diagnostic is on the
+      // cause, not on the rejection itself.
+      expect(refused, 'the self-signed certificate must be refused').toBeInstanceOf(TypeError);
+      expect((refused as Error).message).toBe('fetch failed');
+      const cause = (refused as { cause?: { message?: string; code?: string } }).cause;
+      expect(cause).toBeInstanceOf(Error);
+      const carried = `${cause?.message ?? ''} ${cause?.code ?? ''}`;
       expect(carried).toMatch(/certificate|TLS|SSL|self.?signed/i);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));

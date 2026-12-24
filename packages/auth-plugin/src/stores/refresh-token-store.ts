@@ -106,12 +106,16 @@ export interface RefreshTokenStore {
 }
 
 /**
- * In-memory implementation of RefreshTokenStore.
+ * In-memory implementation of RefreshTokenStore, for development, tests and a
+ * single process: a second instance does not see its records, and a restart
+ * loses them. A deployment implements RefreshTokenStore on a shared store.
  *
  * Entries expire lazily on get() and through amortised sweeps on save() and rotate(),
  * deleting records whose expiresAt <= runtime.now(). Unexpired revoked records
  * remain available for rotation reuse detection. No background job is needed;
  * memory follows unexpired records plus the doubling-threshold sweep slack.
+ * Every rotated record is kept until it expires — the refresh lifetime, 7 days
+ * by default — so the heap grows with the refresh rate.
  */
 export class MemoryRefreshTokenStore implements RefreshTokenStore {
   #map: Map<string, RefreshTokenRecord> = new Map();

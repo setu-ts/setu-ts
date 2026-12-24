@@ -26,7 +26,6 @@ export function registerReceiptRoutes(router: IRouterApi): void {
 import type { IServiceRegistry } from '@setu-ts/common';
 import type { QueueProcessorDefinition } from '@setu-ts/queue-plugin';
 
-/** Shared with read-back routes. */
 export const sentReceipts: string[] = [];
 
 export function createReceiptJobProcessor(
@@ -45,14 +44,15 @@ export function createReceiptJobProcessor(
 
 - `add` returns the ID. `delayMs` delays eligibility. `priority` runs higher values first (0–9, SQS,
   Workers and Redis without scripting refuse positive values).
-- Factories resolve at startup. Set processor `options` for concurrency (default 1), callbacks and
+- The worker polls every `pollIntervalMs` (default 1000 ms), so tests must wait after `add`.
+- Factories resolve at startup. Processor `options` set concurrency (default 1), callbacks and
   limits.
 - `job.attempts` starts at 1. Throws retry; `onFailed` runs only after the last attempt.
-- `retryDelayMs` accepts milliseconds or a function of the failed attempt.
+- `retryDelayMs`: milliseconds or a function of the failed attempt.
 - `timeoutMs` bounds each attempt. An enqueue override wins. Pass `job.signal` to cancellable work
   for timeouts and shutdown.
-- Await `job.updateProgress` (0–100 or a JSON object up to 4 KiB). `onProgress(job, progress)`
-  observes it. `onCompleted(job, result)` receives the returned value.
+- Await `job.updateProgress` (0–100 or JSON up to 4 KiB). `onProgress(job, progress)` observes it;
+  `onCompleted(job, result)` gets the return value.
 
 ## Options
 
@@ -60,7 +60,7 @@ export function createReceiptJobProcessor(
 - SQS consumed names require `deadLetterQueues[name]` (URL or false) or a redrive policy.
 - Memory and Redis with scripting support `limiter: { max, durationMs }` per job name and
   `getJob(name, id)` for state, progress and bounded JSON results. Records carry no owner: check the
-  caller before serving one.
+  caller first.
 - `results` sets maxBytes, retainCompletedMs and retainFailedMs, plus maxRecords for memory. False
   disables records. RabbitMQ/SQS refuse the option. Unsupported reads throw
   `JobStateUnavailableError` from @setu-ts/common. RabbitMQ .ready queues need x-max-priority: 9.

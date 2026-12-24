@@ -45,6 +45,18 @@ describe('generated Dockerfile chown fold (X10-5)', () => {
     expect(source).toContain('delete manifest.imports["@setu-ts/testing"]');
     expect(source).toContain('delete manifest.imports["@setu-ts/diagnostics-plugin"]');
   });
+  it.each([true, false])(
+    'removes the CLI pins in the runtime stage, before the fetch (workspace %s)',
+    (workspace) => {
+      const source = renderDockerfile(workspaceProfile('deno'), workspace);
+      const runtime = source.slice(
+        source.indexOf(' AS runtime\n'),
+        source.indexOf('FROM runtime AS fetch'),
+      );
+      expect(runtime).toContain('delete manifest.imports["@setu-ts/cli"]');
+      expect(runtime).toContain('delete manifest.imports["npm:@setu-ts/cli"]');
+    },
+  );
   it('one RUN carries the cache, node_modules and the ownership fixup', () => {
     const contents = dockerfile();
     const runLines = contents.split('\n').filter((line) => line.startsWith('RUN '));

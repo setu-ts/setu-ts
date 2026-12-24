@@ -148,6 +148,8 @@ describe('database-plugin barrel exports — M90f driver classifications', () =>
       'QueryProgressTracker',
       'readQueryProgress',
       'DATABASE_QUERY_PROGRESS',
+      'hasUncountedQueries',
+      'DATABASE_UNCOUNTED_QUERIES',
     ]) {
       expect(Object.hasOwn(database, name)).toBe(false);
       expect(Object.hasOwn(common, name)).toBe(false);

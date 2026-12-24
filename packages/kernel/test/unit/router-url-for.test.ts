@@ -75,6 +75,8 @@ describe('Router.urlFor', () => {
   it('refuses a route pattern containing a fragment delimiter', () => {
     expect(() => routerWith('/users/#new')).toThrow(RouteRegistrationError);
     expect(() => routerWith('/users/#new')).toThrow('/users/#new');
+    expect(() => routerWith('/users/#new')).toThrow("write a literal hash as '%23'");
+    expect(() => routerWith('/users/#new')).not.toThrow('fragment delimiter, which');
   });
 
   it('refuses a neutral route shadowed by the default header version', () => {

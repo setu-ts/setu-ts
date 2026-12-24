@@ -78,6 +78,14 @@ const HEADERS: readonly {
     misspelling: ['setu add cache', 'setu add cachee'],
   },
   {
+    id: 'module-cache',
+    prelude:
+      "import { CloudflarePlugin } from '@setu-ts/cloudflare-plugin';\n" +
+      "import type { CloudflarePluginOptions } from '@setu-ts/cloudflare-plugin';\n" +
+      "declare const env: CloudflarePluginOptions['env'];",
+    misspelling: ['binding', 'bindingg'],
+  },
+  {
     id: 'own-api',
     prelude:
       "import { getService } from '@setu-ts/react-router-plugin';\n" +
@@ -104,6 +112,7 @@ const FIXTURES = [
     installed: new Set(['common', 'runtime', 'auth-plugin', 'storage-plugin', 'cache-plugin']),
   }),
   agentFacts(),
+  agentFacts({ runtime: 'cloudflare-workers' }),
 ];
 
 describe('brief correction compiler', () => {
@@ -153,7 +162,7 @@ describe('brief correction compiler', () => {
       expect(negative.stderr, `${entry.id} controlled break`).toContain(to.split('.').at(-1)!);
       compiled++;
     }
-    expect(compiled).toBe(6);
+    expect(compiled).toBe(7);
     expect(skipped).toBe(1);
   });
 

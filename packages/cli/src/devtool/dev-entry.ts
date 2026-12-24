@@ -5,7 +5,7 @@
  * graph imports the diagnostics plugin: the devtool composition exists only
  * here. The production image excludes each member's main.dev.ts through .dockerignore
  * and installs only production dependencies on Node. Deno removes the development-only
- * import pin before caching main.ts through --entrypoint.
+ * import pins before caching main.ts through --entrypoint.
  *
  * The entry READS its credentials; it never generates, writes or prints a pair.
  * The two variable names are approved CLI surface (AI_GUIDELINES §10.2): a

@@ -6,8 +6,10 @@ import { runNewCommand } from '../../src/commands/new.ts';
 import { BROKERS, brokerSpec, listBrokers, listQueues } from '../../src/workspace/transport.ts';
 import type { BrokerSpec } from '../../src/workspace/transport.ts';
 import {
+  armFlagValues,
   missingComposeName,
   missingComposeServices,
+  readArmFlag,
   withBrokerArgs,
   withQueueArgs,
 } from '../../src/templates/broker.ts';
@@ -120,6 +122,50 @@ describe('the derived broker and queue lists', () => {
     );
     // `QueueAdapterType` supports fewer backends; sqs has no arm (plan §9).
     expect(listQueues()).toEqual(['memory', 'redis', 'rabbitmq']);
+  });
+
+  it('ends the setu add lists with the values only that command accepts', () => {
+    // `--broker custom` and `--backplane messaging` are answered by `setu add`
+    // itself, so its help, refusals and prompt name them; `setu new` refuses
+    // both and its lists stay the registry's.
+    expect(armFlagValues('broker')).toEqual([...listBrokers(), 'custom']);
+    expect(armFlagValues('backplane')).toEqual(['memory', 'redis', 'messaging']);
+    expect(armFlagValues('broker', 'new')).toEqual(listBrokers());
+    expect(armFlagValues('backplane', 'new')).toEqual(['memory', 'redis']);
+    for (const flag of ['queue', 'store', 'lock']) {
+      expect(armFlagValues(flag, 'add')).toEqual(armFlagValues(flag, 'new'));
+      expect(armFlagValues(flag)).not.toContain('custom');
+      expect(armFlagValues(flag)).not.toContain('messaging');
+    }
+    expect(armFlagValues('queue')).toEqual(listQueues());
+  });
+
+  it('names custom in a setu add --broker refusal and not in a setu new one', () => {
+    const refusal = (argv: readonly string[], command?: 'add' | 'new'): string => {
+      const result = readArmFlag(
+        parseArgs(argv),
+        'broker',
+        'messaging',
+        'ioredis',
+        command === undefined ? {} : { command },
+      );
+      return result.ok ? '' : result.message;
+    };
+    const registry = listBrokers().join(', ');
+    expect(refusal(['--broker', 'rediss'])).toBe(
+      `Unknown broker "rediss". --broker accepts: ${registry}, custom.`,
+    );
+    expect(refusal(['--broker', 'rediss'], 'new')).toBe(
+      `Unknown broker "rediss". --broker accepts: ${registry}.`,
+    );
+    expect(refusal(['--broker', 'rediss'], 'add')).toBe(refusal(['--broker', 'rediss']));
+    const bars = listBrokers().join(' | ');
+    expect(refusal(['--broker'])).toBe(`--broker needs a value: ${bars} | custom.`);
+    expect(refusal(['--broker'], 'new')).toBe(`--broker needs a value: ${bars}.`);
+    // `custom` stays refused by the reader itself: it is no BrokerSpec.
+    expect(refusal(['--broker', 'custom'], 'new')).toBe(
+      `Unknown broker "custom". --broker accepts: ${registry}.`,
+    );
   });
 });
 
@@ -358,6 +404,8 @@ describe('broker and queue refusals', () => {
     expect(await h.run(['svc', '--template', 'microservice', '--broker', 'rediss'])).toBe(2);
     expect(h.errText()).toContain('--broker accepts:');
     expect(h.errText()).toContain('rabbitmq');
+    // The refusal lists what setu new can scaffold; `custom` is setu add's alone.
+    expect(h.errText()).not.toContain('custom');
   });
 
   // `http` and `grpc` were `--transport` values before M138; they say how a
@@ -414,7 +462,27 @@ describe('broker and queue refusals', () => {
     expect(await h.run(['svc', '--template', 'microservice', '--broker', 'custom'])).toBe(2);
     expect(h.errText()).toContain('Unknown broker "custom"');
     expect(h.errText()).toContain('--broker accepts:');
+    // The refusal does not offer the value it just refused.
+    expect(h.errText()).not.toMatch(/--broker accepts:.*custom/);
     expect(h.fs.writes).toEqual([]);
+  });
+
+  it('lists no custom in the setu new help', async () => {
+    const out = createRecorder();
+    expect(
+      await runNewCommand(parseArgs(['--help']), {
+        warnAboutAncestorManifest: () => {},
+        secret: generateSecret,
+        fs: createFakeFs(),
+        cwd: '/work',
+        log: out.sink,
+        error: () => {},
+      }),
+    ).toBe(0);
+    expect(out.lines).toContain(
+      `  --broker <name>     Message broker: this project's, or with --workspace every member's: ${listBrokers().join(' | ')} (default memory)`,
+    );
+    expect(out.text()).not.toContain('custom');
   });
 
   it('refuses --backplane on setu new, which has no such flag', async () => {

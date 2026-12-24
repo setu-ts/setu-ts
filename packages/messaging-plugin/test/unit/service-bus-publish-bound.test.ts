@@ -1,3 +1,5 @@
+import { createServer } from 'node:net';
+import type { AddressInfo } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import { serviceBusFaults } from '../fixtures/service-bus-errors.ts';
 import { BackendOutcomeUnknownError, httpStatusHintOf } from '@setu-ts/common';
@@ -77,6 +79,84 @@ describe('Service Bus publish bound', () => {
     expect(error).toMatchObject({ code: 'SessionLockLost', retryable: false });
     expect(isServiceBusOutage(error)).toBe(false);
     expect(isServiceBusOutage(new AggregateError([new Error('earlier socket'), error]))).toBe(true);
+  });
+
+  /** The error the SDK reports for a refused connection, field for field. */
+  const refusedSocket = (fields: Record<string, unknown> = {}): Error =>
+    Object.assign(new Error('ECONNREFUSED: connect ECONNREFUSED 127.0.0.1:5672'), {
+      name: 'MessagingError',
+      code: 'GeneralError',
+      errno: -111,
+      syscall: 'connect',
+      retryable: false,
+      ...fields,
+    });
+
+  it('reads a GeneralError from a socket call as an outage, whatever its errno number', () => {
+    for (const syscall of ['connect', 'read', 'write', 'getaddrinfo'])
+      for (const errno of [-111, -61, -4078, undefined])
+        expect(isServiceBusOutage(refusedSocket({ syscall, errno })), `${syscall} ${errno}`).toBe(
+          true,
+        );
+    // A refusal code still wins over the socket call beside it.
+    const refused = refusedSocket({ code: 'UnauthorizedAccess' });
+    expect(isServiceBusOutage(refused)).toBe(false);
+    // A GeneralError from anything but a socket call is not an outage.
+    for (const syscall of [undefined, 'open', 7])
+      expect(isServiceBusOutage(refusedSocket({ syscall })), String(syscall)).toBe(false);
+    // Neither is a code the SDK kept that is no outage code.
+    expect(isServiceBusOutage(refusedSocket({ code: 'EACCES' }))).toBe(false);
+    // An aggregate is still decided by its LAST entry alone.
+    expect(isServiceBusOutage(new AggregateError([refusedSocket(), refused]))).toBe(false);
+    expect(isServiceBusOutage(new AggregateError([refused, refusedSocket()]))).toBe(true);
+  });
+
+  it('reads the error the real SDK reports for a refused connection as an outage', async () => {
+    const { ServiceBusClient } = await import('@azure/service-bus');
+    // A port nothing listens on: bound once to find a free one, then released.
+    const server = createServer();
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    await new Promise((resolve) => server.close(resolve));
+    const client = new ServiceBusClient(
+      `Endpoint=sb://127.0.0.1:${port};SharedAccessKeyName=n;SharedAccessKey=aw==;UseDevelopmentEmulator=true;`,
+      { retryOptions: { maxRetries: 0 } },
+    );
+    try {
+      const error: unknown = await client
+        .createSender('orders')
+        .sendMessages({ body: 'x' })
+        .then(
+          () => null,
+          (reason: unknown) => reason,
+        );
+      expect(error).toMatchObject({ code: 'GeneralError', syscall: 'connect' });
+      expect(isServiceBusOutage(error)).toBe(true);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('answers 504 and records an outage for a refused socket the SDK reports as GeneralError', async () => {
+    const error = refusedSocket();
+    const h = serviceBusTransport();
+    vi.mocked(h.transport.send).mockRejectedValueOnce(error);
+    const broker = new ServiceBusBroker(clockRuntime().runtime, new JsonSerializer(), {
+      client: h.transport,
+    });
+    await broker.connect();
+    try {
+      // Before, this refusal was returned unchanged and marked nothing down.
+      const result: unknown = await broker
+        .publish('orders', {})
+        .catch((failure: unknown) => failure);
+      expect(result).toBeInstanceOf(BackendOutcomeUnknownError);
+      expect(httpStatusHintOf(result)?.status).toBe(504);
+      expect((result as Error).cause).toBe(error);
+      expect(await broker.reachability()).toBe(false);
+    } finally {
+      await broker.disconnect();
+    }
   });
   it.each(
     (['rejection', 'deadline', 'success'] as const).flatMap((outcome) =>

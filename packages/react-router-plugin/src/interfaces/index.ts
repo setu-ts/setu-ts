@@ -102,6 +102,11 @@ export type PagePolicy = {
    * several media types — and `on` must be `'action'` or
    * unset. An `on: 'all'` policy with an `intent` list, or an empty `intent`
    * list, refuses registration.
+   *
+   * The intent is read from the body's `intent` field alone, so the action must
+   * branch on that same field: an action that branches on a field with another
+   * name is not guarded, because a request can carry a harmless `intent` beside
+   * any value in the other field.
    * @since 0.14.0
    */
   readonly intent?: string | readonly string[];

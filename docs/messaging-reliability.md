@@ -1053,13 +1053,16 @@ first wins: set `maxAttempts` at or below `consumerRetry.maxAttempts`, or set
 `consumerRetry: false`, or the broker dead-letters the delivery before it is ever parked.
 
 On Service Bus the subscription's platform `maxDeliveryCount` still applies even with
-`consumerRetry: false`: set it above the inbox `maxAttempts`. An existing Pub/Sub subscription's
-dead-letter policy likewise still applies. With Pub/Sub ordering and a `deadLetterTopic`, a
-held-back later message can exhaust its broker delivery budget through nacks without ever reaching
-the inbox handler, even with inbox `maxAttempts: 1`. Aligning these budgets does not guarantee
-parking for held-back messages. On a backend that defers writes, a concurrent delivery's park can
-commit while a sibling's successful transaction is still open; the sibling then rolls back and
-acknowledges, and the event ends parked — recoverable through `release('retry')`.
+`consumerRetry: false`: set it above the inbox `maxAttempts`. With `consumerRetry` on, each
+subscribe reads `maxDeliveryCount` through the admin connection before opening the receiver; see
+[Service Bus retries](messaging-brokers.md#service-bus-retries) for the 5 s bound on that read and
+the `adminConnectionString` fallback. An existing Pub/Sub subscription's dead-letter policy likewise
+still applies. With Pub/Sub ordering and a `deadLetterTopic`, a held-back later message can exhaust
+its broker delivery budget through nacks without ever reaching the inbox handler, even with inbox
+`maxAttempts: 1`. Aligning these budgets does not guarantee parking for held-back messages. On a
+backend that defers writes, a concurrent delivery's park can commit while a sibling's successful
+transaction is still open; the sibling then rolls back and acknowledges, and the event ends parked —
+recoverable through `release('retry')`.
 
 ```typescript
 import { CAPABILITIES, type IMessageBroker } from '@setu-ts/common';

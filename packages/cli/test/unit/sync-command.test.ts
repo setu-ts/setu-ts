@@ -135,20 +135,40 @@ it('renders both activation modes and functional internal barrels while preservi
   }
 });
 
-it('prints a dry-run plan without writing, then fixes drift and leaves non-barrel findings visible', async () => {
+it('reports the same findings and exit code from a dry run as from the sync that follows', async () => {
   const h = harness({
     '/app/src/controllers/good.controller.ts': 'export function registerGoodRoutes() {}',
     '/app/src/controllers/bad.controller.ts': '',
     '/app/setu.config.ts': 'registerGeneratedRoutes;',
   });
-  expect(await h.run(['sync', '--dry-run'])).toBe(0);
+  expect(await h.run(['sync', '--dry-run'])).toBe(1);
   expect(h.log.text()).toContain('would create /app/src/controllers/index.ts');
   expect(h.fs.projectWrites).toEqual([]);
   expect([...h.fs.writes, ...h.fs.mkdirs].some((path) => path.includes('/.setu-ts/'))).toBe(false);
+  const dry = [...h.err.lines];
+  expect(dry.join('\n')).toContain('setu.E001');
+  // The barrel the plan would create is absent on disk, and the sync repairs that.
+  expect(dry.join('\n')).not.toContain('setu.E003');
   expect(await h.run(['sync'])).toBe(1);
-  expect(h.err.text()).toContain('setu.E001');
+  expect(h.err.lines.slice(dry.length)).toEqual(dry);
   expect(h.fs.read('/app/src/controllers/index.ts')).toContain('./good.controller.ts');
   expect(h.fs.read('/app/src/controllers/bad.controller.ts')).toBe('');
+});
+
+it('exits 0 from a dry run whose only finding the sync repairs, without printing it', async () => {
+  const h = harness({
+    '/app/src/controllers/good.controller.ts': 'export function registerGoodRoutes() {}',
+    '/app/src/controllers/index.ts': 'export function registerGeneratedRoutes() {}',
+    '/app/setu.config.ts': 'registerGeneratedRoutes(app.router);',
+  });
+  expect(await h.run(['check'])).toBe(1);
+  expect(h.err.text()).toContain('setu.E003');
+  const before = h.err.lines.length;
+  expect(await h.run(['sync', '--dry-run'])).toBe(0);
+  expect(h.err.lines.slice(before).join('\n')).not.toContain('setu.E003');
+  expect(h.fs.projectWrites).toEqual([]);
+  expect(await h.run(['sync'])).toBe(0);
+  expect(await h.run(['sync', '--dry-run'])).toBe(0);
 });
 
 it('uses member scope for workspaces and reports write refusals and interruptions', async () => {
@@ -404,6 +424,8 @@ it('writes a member transport module when its config cannot be read, and only th
   );
   const dry = await run(['sync', '--dry-run']);
   expect(dry.code).toBe(1);
+  expect(dry.err).toBe(synced.err);
+  expect(dry.out).toContain('would create /ws/apps/orders/src/transport/index.ts');
   expect(() => dry.fs.read('/ws/apps/orders/src/transport/index.ts')).toThrow();
 
   // Outside a workspace there is no module, and the message says nothing was written.
@@ -665,9 +687,9 @@ describe('sync restores and rewrites CLI-owned module files', () => {
     expect(heldRemedy(reason)).toBe(remedy);
   });
 
-  it('prints the self-contained skip line on a dry run, where no finding prints', async () => {
-    // A dry run returns before findings print, so the line must carry its own
-    // remedy rather than point at a setu.E013 finding the run never shows.
+  it('prints the self-contained skip line on a dry run, naming no path outside the project', async () => {
+    // A refused or silenced run prints no finding for it, so the line carries its
+    // own remedy rather than point at one.
     const h = harness({
       '/app/package.json': JSON.stringify({
         dependencies: { '@setu-ts/decorator-plugin': '^0.10.0' },
@@ -688,7 +710,7 @@ describe('sync restores and rewrites CLI-owned module files', () => {
         : realPath(path);
     await h.run(['sync', '--dry-run']);
     const printed = h.err.text();
-    expect(printed).not.toContain('setu.E013');
+    expect(printed).toContain('error setu.E013: Skipped src/modules/orders/assets');
     expect(printed).toContain(
       'setu sync did not relocate the declaration imports of module orders: src/modules/orders/assets cannot be read or walked; replace the link with the files it points at, then run setu sync again.',
     );
@@ -976,7 +998,7 @@ describe('sync restores and rewrites CLI-owned module files', () => {
     const before = h.err.lines.length;
     expect(await h.run(['sync'])).toBe(0);
     const warning = h.err.lines.slice(before);
-    expect(warning).toContain('    /* keep me */');
+    expect(warning).toContain('    // keep me');
     expect(warning.some((line) => line.includes('registerZetaRoutes'))).toBe(false);
     expect(warning.some((line) => line.includes('registerOrdersRoutes'))).toBe(false);
   });
@@ -992,7 +1014,7 @@ describe('sync restores and rewrites CLI-owned module files', () => {
     expect(await h.run(['check'])).toBe(0);
     const before = h.err.lines.length;
     expect(await h.run(['sync'])).toBe(0);
-    expect(h.err.lines.slice(before)).toContain('    /* TODO-free note: wire billing next */');
+    expect(h.err.lines.slice(before)).toContain('    // TODO-free note: wire billing next');
   });
 
   it('gives no warning when the edit only removed statements the rewrite restores', async () => {
@@ -1152,9 +1174,8 @@ describe('sync prints the check pointer lines on its findings', () => {
   });
 
   it('prints the same pointers on the findings a dry run reports', async () => {
-    // A dry run reports findings only when setu.config.ts cannot be read; that
-    // print follows the same rule — each id carries its pointer once, in the
-    // project form this run takes.
+    // When setu.config.ts cannot be read, a dry run prints the findings it has and
+    // stops; each id still carries its pointer once, in the project form.
     const h = harness({
       '/app/src/controllers/bad.controller.ts': '',
       '/app/setu.config.ts/child': '',

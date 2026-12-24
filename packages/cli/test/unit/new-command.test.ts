@@ -1503,7 +1503,27 @@ describe('runNewCommand', () => {
       const h = harness();
       await h.run(['app', '--dry-run']);
       expect(h.out.text()).toContain('would create /work/app/package.json');
+      expect(h.out.text()).not.toContain('AGENTS.md');
     });
+
+    it.each([false, true])(
+      'lists the brief --agents writes, workspace %s, with exact dry-run parity',
+      async (workspace) => {
+        const flags = ['--agents', ...(workspace ? ['--workspace'] : [])];
+        const dry = harness();
+        expect(await dry.run(['shop', ...flags, '--dry-run'])).toBe(0);
+        expect(dry.fs.writes).toEqual([]);
+        expect(dry.fs.mkdirs).toEqual([]);
+        const planned = dry.out.lines
+          .filter((line) => line.startsWith('would create '))
+          .map((line) => line.slice('would create '.length));
+        expect(planned).toContain('/work/shop/AGENTS.md');
+        const real = harness();
+        expect(await real.run(['shop', ...flags]), real.err.text()).toBe(0);
+        expect(real.out.lines).toContain('created /work/shop/AGENTS.md');
+        expect(planned.sort()).toEqual([...real.fs.writes].sort());
+      },
+    );
   });
 
   it('refuses a workspace base port another local process already holds', async () => {

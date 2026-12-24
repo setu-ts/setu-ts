@@ -27,4 +27,4 @@ class_name = "ReplyInboxObject"
 
 [[migrations]]
 tag = "v1"
-new_classes = ["ReplyInboxObject"]
+new_sqlite_classes = ["ReplyInboxObject"]

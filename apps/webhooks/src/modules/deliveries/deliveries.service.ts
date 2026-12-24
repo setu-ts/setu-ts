@@ -71,6 +71,29 @@ export function parseRetryAfterMs(raw: string | null, now: number): number | nul
   return Math.min(delayMs, RETRY_AFTER_CAP_MS);
 }
 
+/** A runtime error code as the platforms spell one: upper-case, digits and underscores. */
+const ERROR_CODE = /^[A-Z][A-Z0-9_]*$/;
+
+/**
+ * The fault a delivery records for a fetch that rejected with something other
+ * than a refusal: the transport error's `code` when the rejection carries one
+ * (`ECONNREFUSED`, `ENOTFOUND`, a TLS error code), else the rejection's own
+ * name (`TimeoutError`). The guarded fetch rejects a network failure as plain
+ * `fetch` does — a `TypeError('fetch failed')` whose `cause` is the runtime's
+ * error — so the code is read from the cause. Never the message: it can quote
+ * the endpoint's URL, userinfo included.
+ *
+ * @param error - The value the fetch rejected with
+ * @returns The text stored in `lastError`
+ */
+function deliveryFaultOf(error: unknown): string {
+  const cause: unknown = error instanceof Error ? error.cause : undefined;
+  const code =
+    typeof cause === 'object' && cause !== null ? (cause as { code?: unknown }).code : undefined;
+  if (typeof code === 'string' && ERROR_CODE.test(code)) return code;
+  return error instanceof Error ? error.name : 'error';
+}
+
 /**
  * The `webhook-signature` header for one delivery: one `v1,` signature per
  * active secret, space-joined. While a rotated-out secret is still inside
@@ -170,7 +193,7 @@ export async function runDeliveryJob(deps: DeliveryDeps, job: DeliveryJobRequest
       // a body it refused AFTER that answer.
       refusalAcceptedStatus = error.status;
     } else {
-      fault = error instanceof Error ? error.name : 'error';
+      fault = deliveryFaultOf(error);
     }
   }
   if (response !== null) {

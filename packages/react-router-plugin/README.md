@@ -245,7 +245,10 @@ export const frontend = ReactRouterPlugin({
   read body names a different intent), and `on` must be `'action'` or unset. An action request with
   no `intent` field at all runs the policy and logs one `warn` per policy route id, naming that
   policy, which catches a forgotten `name="intent"` in development. A route with no intent policy
-  reads no body. An app with a hand-written intent check in its middleware keeps it.
+  reads no body. The intent is read from the body's `intent` field alone, so the action must branch
+  on that same field: one that branches on a field with another name is not guarded, since a request
+  can carry a harmless `intent` beside any value in the other field. An app with a hand-written
+  intent check in its middleware keeps it.
 - **Same semantics as kernel route middleware.** Policies run after the global pipeline, in the
   kernel, with the page render as the terminal: a policy that answers without calling `next()` ends
   the request (the action never runs), and the client receives that policy's own response (the

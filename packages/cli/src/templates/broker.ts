@@ -493,19 +493,40 @@ function armFor(
 }
 
 /**
+ * The values only `setu add` accepts for a transport-backend flag. Neither is a
+ * `BrokerSpec`, so a scaffold cannot wire it and `setu new` refuses it; `setu
+ * add` answers both before it calls {@linkcode readArmFlag}. `--broker custom`
+ * names an application-owned broker instance whose registration it prints, and
+ * `--backplane messaging` runs the backplane over the project's message broker.
+ */
+const ADD_ONLY_ARM_VALUES: ReadonlyMap<string, readonly string[]> = new Map([
+  ['broker', ['custom']],
+  ['backplane', ['messaging']],
+]);
+
+/** The command a transport-backend flag is read for. */
+type ArmFlagCommand = 'add' | 'new';
+
+/**
  * The accepted set for a transport-backend flag, derived from the registry so
  * help text, refusal text, validation and the `setu add` prompt cannot drift
  * from the arms that exist. `memory` comes first: it is the default.
  *
  * @param flag - `broker`, `queue`, `store`, `lock` or `backplane`
+ * @param command - `add` (the default) ends the list with the values only `setu
+ *   add` accepts; `new` lists what a scaffold can wire
  * @returns The accepted values, default first
  */
-export function armFlagValues(flag: string): readonly string[] {
-  if (flag === 'broker') return listBrokers();
-  if (flag === 'queue') return listQueues();
-  // The store/lock/backplane arms exist only on the Redis transport (and memory,
-  // which states the default and rewrites nothing).
-  return ['memory', 'redis'];
+export function armFlagValues(flag: string, command: ArmFlagCommand = 'add'): readonly string[] {
+  const registry =
+    flag === 'broker'
+      ? listBrokers()
+      : flag === 'queue'
+        ? listQueues()
+        : // The store/lock/backplane arms exist only on the Redis transport (and memory,
+          // which states the default and rewrites nothing).
+          ['memory', 'redis'];
+  return command === 'add' ? [...registry, ...(ADD_ONLY_ARM_VALUES.get(flag) ?? [])] : registry;
 }
 
 /**
@@ -526,9 +547,15 @@ function specHasArm(plugin: string, spec: BrokerSpec): boolean {
  * validation cannot drift from the arms that exist. `memory` is always accepted:
  * it states the default the plugin already takes and rewrites nothing.
  *
+ * The refusal names every value the command accepts, so for `setu add` (the
+ * default `command`) it ends with the two values that command answers itself
+ * before calling this reader; `setu new` passes `command: 'new'` and lists, and
+ * accepts, only what a scaffold can wire.
+ *
  * @param args - The parsed arguments
  * @param flag - Which flag is being read
  * @param plugin - The plugin the flag wires (for `--store`, cache or idempotency)
+ * @param options - `command` names the command reading the flag
  * @returns The selected spec (undefined when the flag is absent), or the refusal
  */
 export function readArmFlag(
@@ -536,6 +563,7 @@ export function readArmFlag(
   flag: string,
   plugin: string,
   client: RedisClient,
+  options: { readonly command?: ArmFlagCommand } = {},
 ):
   | { readonly ok: true; readonly spec?: BrokerSpec }
   | {
@@ -545,7 +573,7 @@ export function readArmFlag(
   const raw = args.flags[flag];
   if (raw === undefined) return { ok: true };
 
-  const accepted = armFlagValues(flag);
+  const accepted = armFlagValues(flag, options.command ?? 'add');
   if (typeof raw !== 'string') {
     return { ok: false, message: `--${flag} needs a value: ${accepted.join(' | ')}.` };
   }

@@ -760,7 +760,11 @@ export async function pageData<T>(
   if (!response.ok || response.body === null) {
     throw new Error('GET ' + path + '.data answered ' + response.status + '.');
   }
-  const { value } = await decodeViaTurboStream(response.body, globalThis);
+  // Deno types the project's global apart from the npm package's Node-typed one.
+  const { value } = await decodeViaTurboStream(
+    response.body,
+    globalThis as unknown as Parameters<typeof decodeViaTurboStream>[1],
+  );
   const route = (value as Record<string, { readonly data?: unknown } | undefined>)[routeId];
   if (route === undefined || !('data' in route)) {
     throw new Error('GET ' + path + '.data returned no loader data for ' + routeId + '.');

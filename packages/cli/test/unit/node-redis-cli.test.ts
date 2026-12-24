@@ -549,6 +549,24 @@ describe('node-redis CLI', () => {
         const { version, ...rest } = manifest;
         contents = JSON.stringify({ version, name: 'app', ...rest }, null, 2) + '\n';
       }
+      // The npm root's `build` and `deploy` scripts run `setu`, so the root now
+      // declares the CLI in `devDependencies`; the capture predates it. It sits
+      // before the `dependencies` a generated member's peers append, where the
+      // render puts it.
+      if (runtime !== 'deno' && path.endsWith('/--workspace/work/app/package.json')) {
+        const { dependencies, ...root } = JSON.parse(contents) as {
+          dependencies?: Record<string, string>;
+        };
+        contents = `${JSON.stringify(
+          {
+            ...root,
+            devDependencies: { '@setu-ts/cli': `^${VERSION}` },
+            ...(dependencies === undefined ? {} : { dependencies }),
+          },
+          null,
+          2,
+        )}\n`;
+      }
       // M143d: the workspace Compose records the recorded project name, overridable
       // from COMPOSE_PROJECT_NAME, and tags each member image <project>-<member>:dev,
       // the tag the Kubernetes manifest's comment builds.

@@ -240,6 +240,13 @@ describe('generation refuses kernel routes that shadow React Router pages', () =
     );
     expect(h.err.text()).not.toContain('products');
   });
+  it('names the project in the advice when the run was given --dir', async () => {
+    const h = harness();
+    expect(await h.run(['g', 'controller', 'products', '--dir=/app'])).toBe(1);
+    expect(h.err.text()).toContain(
+      'setu g module orders --dir=/app (with --adopt-controllers if the project has controllers), then setu g controller products --module orders --dir=/app (which',
+    );
+  });
   it('mounts a module route below its full-stack base', async () => {
     const h = harness();
     expect(await h.run(['g', 'module', 'api'])).toBe(0);
