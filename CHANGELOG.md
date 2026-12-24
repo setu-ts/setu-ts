@@ -1189,9 +1189,9 @@ All notable changes to this project are documented here. The format follows
   document's `securitySchemes` do not declare is refused when the document is built (at start-up),
   with `OpenApiDocumentOptionsError` reason `document-security`; the way out is to declare the
   scheme or name a declared one.
-- **openapi-plugin** (M143l, !3) — Documents lose components named `<Root><Property>`: an anonymous
-  object or array referenced once is inlined, a primitive (not `formFile()`) everywhere, an enum
-  unless separate bodies or responses share it; `.meta({ id })` keeps the name. A hand-declared
+- **openapi-plugin** (M143l, !3) — Documents lose components named `<Root><Property>`: without an
+  id, an object or array referenced once is inlined, a primitive (not `formFile()`) everywhere, an
+  enum unless separate bodies or responses share it; `.meta({ id })` keeps the name. A hand-declared
   `Authorization`, `Accept` or `Content-Type` header parameter is dropped: declare a security
   scheme.
 - **auth-plugin** (M143l, !3) — A `401` to a request that carried the API-key header gets no
