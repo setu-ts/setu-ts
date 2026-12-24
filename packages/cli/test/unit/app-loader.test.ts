@@ -314,7 +314,7 @@ describe('denoInstallRefusal', () => {
         '"nodeModulesDir": "auto" in the deno.json or deno.jsonc at your Deno workspace root ' +
         '(create a deno.json there only if it has neither), or in /ws/apps/api/deno.json if this project is not in a Deno ' +
         "workspace, and run `deno install` (the CLI finds a workspace root's install only for " +
-        'a member listed in setu.workspace.json); ' +
+        "a member at apps/<name> listed in that root's setu.workspace.json); " +
         'for 0.8.0 and earlier, which are not on npm, follow docs/upgrading.md.',
     );
   });
@@ -383,8 +383,10 @@ describe('denoInstallRefusal', () => {
     const refusal = await denoInstallRefusal(fs, '/app');
     expect(refusal).toBe(
       "This Deno project's packages are not installed where Node can import them. " +
-        'Run `deno install` in /app (in a Deno workspace, at its root, with this project listed ' +
-        'in setu.workspace.json), then run this command again.',
+        'Run `deno install` in /app with "nodeModulesDir": "auto" set in the Deno workspace ' +
+        "root's manifest, or in this project's own outside one (the CLI finds a workspace " +
+        "root's install only for a member at apps/<name> listed in that root's " +
+        'setu.workspace.json), then run this command again.',
     );
   });
 

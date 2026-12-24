@@ -116,7 +116,7 @@ in a Deno project that imports the framework from `jsr:` and has no `node_module
 Keep `npm:` imports in a project you run the CLI in: replace `jsr:` with `npm:` at the same version,
 set `"nodeModulesDir": "auto"` in the `deno.json` or `deno.jsonc` at your Deno workspace root (or in
 the project's own manifest outside one) and run `deno install`. The CLI looks for that install at a
-workspace root only for a member listed in `setu.workspace.json`.
+workspace root only for a member at `apps/<name>` listed in that root's `setu.workspace.json`.
 
 <!-- version:history -->
 

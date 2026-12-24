@@ -153,6 +153,14 @@ function isApplication(value: unknown): value is IApplication {
   );
 }
 
+/**
+ * When the CLI looks for an install at a workspace root, said once for both
+ * refusals: {@linkcode installSearchDirs} widens only for a listed `apps/<name>`.
+ */
+const ROOT_INSTALL_RULE =
+  "the CLI finds a workspace root's install only for a member at apps/<name> listed in that " +
+  "root's setu.workspace.json";
+
 /** The Deno manifests whose presence marks a project as a Deno target. */
 const DENO_MANIFESTS = ['deno.json', 'deno.jsonc'] as const;
 
@@ -417,15 +425,15 @@ export async function denoInstallRefusal(
       `Import each package from npm at the same version (npm:@setu-ts/<pkg>@<version>), set ` +
       `"nodeModulesDir": "auto" in the deno.json or deno.jsonc at your Deno workspace root ` +
       `(create a deno.json there only if it has neither), or in ${escapeName(manifest)} if this project is not in a Deno ` +
-      `workspace, and run \`deno install\` (the CLI finds a workspace root's install only for ` +
-      `a member listed in setu.workspace.json); ` +
+      `workspace, and run \`deno install\` (${ROOT_INSTALL_RULE}); ` +
       `for 0.8.0 and earlier, which are not on npm, follow docs/upgrading.md.`
     );
   }
   return (
     `This Deno project's packages are not installed where Node can import them. ` +
-    `Run \`deno install\` in ${escapeName(dir)} (in a Deno workspace, at its root, with this ` +
-    `project listed in setu.workspace.json), then run this command again.`
+    `Run \`deno install\` in ${escapeName(dir)} with "nodeModulesDir": "auto" set in the Deno ` +
+    `workspace root's manifest, or in this project's own outside one (${ROOT_INSTALL_RULE}), ` +
+    `then run this command again.`
   );
 }
 
