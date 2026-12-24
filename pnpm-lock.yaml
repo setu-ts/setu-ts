@@ -190,7 +190,7 @@ importers:
         specifier: 10.0.1
         version: 10.0.1(eslint@10.12.0(jiti@2.7.0)(supports-color@10.2.2))
       '@hono/node-server':
-        specifier: ^2.0.0
+        specifier: ^2.1.13
         version: 2.1.13(hono@4.13.27)
       '@modelcontextprotocol/client':
         specifier: ^2.4.0
@@ -3699,7 +3699,7 @@ importers:
   packages/runtime:
     dependencies:
       '@hono/node-server':
-        specifier: ^2.0.0
+        specifier: ^2.1.13
         version: 2.1.13(hono@4.13.27)
       '@setu-ts/common':
         specifier: workspace:^

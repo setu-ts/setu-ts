@@ -121,7 +121,7 @@ export class TenantDataStoreNotReadyError extends Error {
  * both are caller-supplied text that would otherwise be reflected into an
  * unauthenticated response body.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class TenantSchemaNameRefusedError extends Error {
   /**

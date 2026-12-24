@@ -817,7 +817,7 @@ export function getBroker(
  * @param name - The offered broker or queue backend
  * @returns The arm's standalone label — its description as it is when the arm
  *   declares no label of its own
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function standaloneBrokerDescription(name: BrokerName): string {
   const spec = brokerSpec(name);

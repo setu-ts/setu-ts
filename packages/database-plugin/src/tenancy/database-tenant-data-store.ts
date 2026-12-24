@@ -837,7 +837,7 @@ function conditionalWriteRefusal(member: string): UnsupportedQueryFeatureError {
 /**
  * Options for {@linkcode createDatabaseTenantDataStore}.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface DatabaseTenantDataStoreOptions {
   /** Builds the database options for one tenant; the framework never builds a connection string. */

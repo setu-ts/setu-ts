@@ -107,7 +107,7 @@ export function UseFilters(...middlewares: MiddlewareLike[]): SetuClassOrMethodD
  * required and its only accepted value is `'after-idempotency'` — there are
  * no other positions and no numeric order.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface UseMiddlewareOptions {
   /**
@@ -205,7 +205,7 @@ function splitUseMiddlewareArgs(args: readonly (UseMiddlewareArg | undefined)[])
  *   }
  * }
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function UseMiddleware(
   ...middlewares: [...MiddlewareLike[], UseMiddlewareOptions]
@@ -218,7 +218,7 @@ export function UseMiddleware(
  * capability tokens resolved once per application at `onInit`
  * @returns A class or method decorator
  * @throws {TypeError} If an entry is neither a function nor a string
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function UseMiddleware(...middlewares: MiddlewareLike[]): SetuClassOrMethodDecorator;
 export function UseMiddleware(

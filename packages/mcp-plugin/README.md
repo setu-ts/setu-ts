@@ -164,6 +164,8 @@ Only caller-visible 4xx Problem Details/default errors carry titles, details and
 
 ## The OpenAPI document
 
+<!-- version:history -->
+
 The route documents what it serves (0.14.0). `POST /mcp` is documented with a JSON-RPC 2.0 request
 body — `jsonrpc: '2.0'`, `method`, an optional `id` (a string or an integer) and an optional
 `params` object, or a batch of 1 to 100 of them — and the responses `200` (content

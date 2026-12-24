@@ -31,7 +31,7 @@ import {
  * @param instance - The custom broker instance
  * @param warn - Optional once-only missing-header-channel warning
  * @returns A MessageBrokerAdapter wrapping the instance
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function asBrokerAdapter(
   instance: ICustomMessageBroker,

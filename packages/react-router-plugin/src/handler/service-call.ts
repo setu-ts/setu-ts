@@ -53,7 +53,7 @@ function pagePath(request: Request): string {
  * }
  * ```
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function serviceCall<T>(request: Request, work: () => Promise<T>): Promise<T> {
   try {
@@ -85,7 +85,7 @@ export async function serviceCall<T>(request: Request, work: () => Promise<T>): 
  * What {@linkcode pageAction} answers: the intent with the value, or the
  * refusal's detail and status for the page to show in place.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type PageActionResult<T> =
   | { readonly ok: true; readonly intent: string; readonly value: T }
@@ -119,7 +119,7 @@ export type PageActionResult<T> =
  * }
  * ```
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function pageAction<T>(
   intent: string,

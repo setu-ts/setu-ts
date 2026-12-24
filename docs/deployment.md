@@ -583,6 +583,8 @@ await startup;
 With the handler in place the same container exits **0** rather than 143. Every example the
 deployment gate builds carries it.
 
+<!-- version:history -->
+
 The response header `x-setu-unprocessed: shutdown` (`UNPROCESSED_HEADER` and `UNPROCESSED_SHUTDOWN`,
 since 0.14.0) is reserved for the kernel's pre-pipeline shutdown answer. No request lifecycle hook,
 middleware or handler ran; an error responder may format the answer. Its meaning is independent of

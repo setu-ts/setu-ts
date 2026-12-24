@@ -42,7 +42,7 @@ const EOF = '# EOF';
  *
  * @param help - The raw help text
  * @returns The escaped help text
- * @since 0.14.0
+ * @since 0.14.1
  */
 function escapeHelpOpenMetrics(help: string): string {
   return replaceUnescapableControls(
@@ -142,7 +142,7 @@ function renderSummary(snapshot: MetricSnapshot): string {
  * @param exemplars - The exemplar store, or `undefined` when the `exemplars`
  *   option is off
  * @returns The OpenMetrics exposition format string
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function renderOpenMetrics(
   snapshots: readonly MetricSnapshot[],

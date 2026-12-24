@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/vector-store-plugin",
-  "version": "0.14.0",
+  "version": "0.14.1",
   "description": "Tenant-scoped vector retrieval with filters that are refused, never ignored",
   "repository": {
     "type": "git",

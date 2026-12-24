@@ -256,7 +256,7 @@ describe('node-redis CLI', () => {
       " * config's `grpc` entry compiles against it, then throws when the member\n" +
       ' * starts.\n' +
       ' *\n' +
-      ' * @since 0.14.0\n' +
+      ' * @since 0.14.1\n' +
       ' */\n' +
       'export interface TransportOptions {\n' +
       '  /**\n' +

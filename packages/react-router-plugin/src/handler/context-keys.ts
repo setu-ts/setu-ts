@@ -87,7 +87,7 @@ export const userContext: RouterContextKey<IPrincipal | null> = {
  *   // …
  * }
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export const cspNonceContext: RouterContextKey<string | null> = {
   defaultValue: null,

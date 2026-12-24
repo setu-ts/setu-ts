@@ -30,7 +30,7 @@ import { MEMBERS_DIR, type WorkspaceManifest } from '../workspace/manifest.ts';
  * @returns The workspace root and its manifest, or `undefined` when no
  *   manifest up the chain accepts this directory
  * @throws {WorkspaceManifestReadError} An unreadable starting manifest
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function findBriefWorkspace(
   fs: IFileSystem,

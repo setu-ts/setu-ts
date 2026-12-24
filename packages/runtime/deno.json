@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/runtime",
-  "version": "0.14.0",
+  "version": "0.14.1",
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
@@ -19,7 +19,7 @@
     }
   },
   "imports": {
-    "@hono/node-server": "npm:@hono/node-server@^2.0.0",
+    "@hono/node-server": "npm:@hono/node-server@^2.1.13",
     "esbuild": "npm:esbuild@~0.28.0",
     "ipaddr.js": "npm:ipaddr.js@^2.5.0",
     "vitest": "npm:vitest@5.0.3",

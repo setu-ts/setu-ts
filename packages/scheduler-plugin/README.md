@@ -161,6 +161,8 @@ repeats: at both 02:00s in Berlin, at both 01:00s in New York. Zones whose chang
 hour or lasts less than an hour, such as `'America/Santiago'` or `'Australia/Lord_Howe'`, skip their
 own times instead. This is the rule Linux cron (cronie) uses.
 
+<!-- version:history -->
+
 A zone the runtime does not recognise, an offset such as `'+01:00'`, or `null`, is refused with a
 `RangeError` naming it: `SchedulerPlugin({ timeZone })` throws when it is called, and a direct
 `scheduler.cron()` call rejects with it. A `@Cron` method makes `start()` reject with the

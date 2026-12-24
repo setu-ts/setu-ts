@@ -68,7 +68,7 @@ export interface BatchAccumulator<T> {
  * @param deps - Clock, bounds and the flush sink
  * @returns The accumulator
  * @throws Never
- * @since 0.14.0
+ * @since 0.14.1
  * @internal
  */
 export function createBatchAccumulator<T>(deps: {

@@ -3889,7 +3889,7 @@ function printSessionRememberGuidance(
  * first failed write. A cancelled question reports the cancellation and
  * exits before applying the planned edits.
  *
- * @since 0.14.0
+ * @since 0.14.1
  * @param args - The parsed arguments after the verb
  * @param deps - Filesystem, working directory, and output sinks
  * @returns `0` on success, `1` on a runtime error or a project refusal, `2` on a usage error, and `130` (SIGINT), `143` (SIGTERM) or `129` (SIGHUP) when interrupted

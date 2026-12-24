@@ -407,7 +407,7 @@ interface ActiveConsumer {
  * broker reads, structurally matching `KafkaMessage`.
  *
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 interface KafkaBatchRecord {
   key: Uint8Array | null;
@@ -422,7 +422,7 @@ interface KafkaBatchRecord {
  * members kafkajs hands the handler.
  *
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 interface KafkaEachBatchPage {
   batch: { topic: string; partition: number; messages: KafkaBatchRecord[] };

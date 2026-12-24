@@ -21,7 +21,7 @@ import type { OpenApiDocument } from './openapi-generator.ts';
  * Unset fields inherit the plugin's — `OpenApiService` merges them, falling
  * back to the plugin options for any field the document leaves unset.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface OpenApiDocumentDefinition {
   /**
@@ -87,7 +87,7 @@ export interface InheritedDocumentSecurity {
  * @param inherited - The plugin-level fields a document inherits
  * @throws {OpenApiDocumentOptionsError} reason `document-security`, naming the
  *   document, the scheme and which field it was inherited through
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function validateDocumentSecurity(
   documents: Readonly<Record<string, OpenApiDocumentDefinition>>,
@@ -147,7 +147,7 @@ export function validateDocumentSecurity(
  * @param documentName - The named document's name, or `undefined` for the whole document
  * @throws {OpenApiDocumentOptionsError} reason `document-security`, naming the
  *   document, the method and path, and the scheme
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function validateOperationSecurity(
   document: OpenApiDocument,
@@ -190,7 +190,7 @@ export function validateOperationSecurity(
  * @param documents - The named documents to validate
  * @throws {OpenApiDocumentOptionsError} reason `document-name` for a bad name,
  *   reason `document-prefix` for a bad string prefix
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function validateDocuments(
   documents: Readonly<Record<string, OpenApiDocumentDefinition>>,
@@ -233,7 +233,7 @@ export function validateDocuments(
  * @param prefixes - The document's prefixes
  * @param registeredPath - A registered route pattern, as `listRoutes()` reports it
  * @returns `true` when any prefix matches the pattern
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function documentContains(
   prefixes: readonly (string | RegExp)[],
@@ -265,7 +265,7 @@ export function documentContains(
  * @param excludedPaths - Paths excluded from the whole document
  * @param excludedOwners - Plugin owners excluded from the whole document
  * @returns The member routes, in registration order
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function memberRoutes(
   routes: readonly RouteInfo[],
@@ -291,7 +291,7 @@ export function memberRoutes(
  * @param routes - The document's member routes
  * @param apiVersion - The document's version filter, or `undefined`
  * @returns The routes the document holds
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function versionedRoutes(
   routes: readonly RouteInfo[],
@@ -335,7 +335,7 @@ export function versionedRoutes(
  * @param documentName - The named document, or `undefined` for the whole document
  * @throws {OpenApiDocumentOptionsError} reason `document-version`, naming the
  *   operation and both entries
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function assertOneVersionPerOperation(
   routes: readonly RouteInfo[],
