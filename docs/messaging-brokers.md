@@ -51,14 +51,14 @@ durable queue keeps only persistent messages across a broker restart. Before 0.9
 published transient, so a RabbitMQ restart emptied every group queue of the messages waiting in it.
 Publishes also go through a **confirm channel**: `publish()` resolves only once RabbitMQ has
 accepted the message, and rejects when it refuses it (or the channel closes first). A publish on a
-stopped broker is not a masked `500`: when nothing was sent — the channel or the connection was
-gone, or the broker refused the message — it rejects with `BackendUnavailableError` (`503`, "The
-request was not applied."), and when the message was written before the channel closed, with
-`BackendOutcomeUnknownError` (`504`, it may be stored). A server that closes the channel for a
-protocol reason (`PRECONDITION_FAILED`, `ACCESS_REFUSED`, `NOT_FOUND`) in answer to the exchange
-declaration rejects the publish with that error unchanged. A close that answers a message is a `504`
-for every message waiting on its confirm, because RabbitMQ does not say which one it refused, and a
-`503` for one not sent yet. See [What the client receives](#publish-bounds).
+stopped broker is not a masked `500`: when nothing was sent, because the channel or the connection
+was gone, it rejects with `BackendUnavailableError` (`503`, "The request was not applied."). When
+the message was written but not confirmed, it rejects with `BackendOutcomeUnknownError` (`504`, it
+may be stored). A server that closes the channel for a protocol reason (`PRECONDITION_FAILED`,
+`ACCESS_REFUSED`, `NOT_FOUND`) in answer to the exchange declaration rejects the publish with that
+error unchanged. A close that answers a message is a `504` for every message waiting on its confirm,
+because RabbitMQ does not say which one it refused, and a `503` for one not sent yet. See
+[What the client receives](#publish-bounds).
 
 Each `publish()` is bounded by `publishTimeoutMs` (default `15000`, `0` unbounded; the Pub/Sub
 terminal dead-letter forward is the one exception, always bounded at 15,000 ms). The bound covers
@@ -509,12 +509,13 @@ not applied.".
 
 RabbitMQ answers by what reached the broker. A publish on a channel or connection that was already
 gone — the exchange declaration or the publish itself refused because the channel had closed — sent
-nothing, and rejects with `BackendUnavailableError` (`503`), as does a publish the broker explicitly
-refused. A server that refuses the exchange declaration itself (`PRECONDITION_FAILED`,
-`ACCESS_REFUSED`, `NOT_FOUND`) is the exception: its error is returned unchanged and answers a
-masked `500`. A message that was written before the channel closed may be stored, and rejects with
-`BackendOutcomeUnknownError` (`504`). Before `connect()` and after `disconnect()` the publish keeps
-its plain "is not connected" error.
+nothing, and rejects with `BackendUnavailableError` (`503`). A server that refuses the exchange
+declaration itself (`PRECONDITION_FAILED`, `ACCESS_REFUSED`, `NOT_FOUND`) is the exception: its
+error is returned unchanged and answers a masked `500`. A message that was written may be stored, so
+it rejects with `BackendOutcomeUnknownError` (`504`) when the channel closes before its confirm and
+when the broker refuses it: with several queues bound, a full one can refuse a message the others
+keep. Before `connect()` and after `disconnect()` the publish keeps its plain "is not connected"
+error.
 
 A lost connection (`MaxRetriesPerRequestError`, "Connection is closed.", a reset) or an expired
 bound (`Command timed out`) answers `BackendOutcomeUnknownError`, `504`, in every case: the message

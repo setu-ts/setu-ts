@@ -107,20 +107,22 @@ describe('RabbitMqBroker durability', () => {
     await broker.disconnect();
   });
 
-  it('answers 503 when the broker refuses the message; the cause names the destination and the refusal', async () => {
-    // A confirm callback handed an error that no close follows is the broker's
-    // explicit refusal: nothing was applied, so a retry is safe.
+  it('answers 504 when the broker nacks the message; the cause names the destination and the refusal', async () => {
+    // RabbitMQ nacks a message that one bound queue refused even when the others
+    // stored it, so a nack never proves that a retry is safe.
     const refusal = new Error('refused by the broker');
     const { broker } = await connected({ confirmError: refusal });
     const error = await broker.publish('orders.created', { id: 1 }).then(
       () => null,
       (e: unknown) => e,
     );
-    expect(error).toBeInstanceOf(BackendUnavailableError);
-    expect(httpStatusHintOf(error)?.status).toBe(503);
-    expect((error as BackendUnavailableError).source).toBe('messaging-plugin: rabbitmq publish');
+    expect(error).toBeInstanceOf(BackendOutcomeUnknownError);
+    expect(httpStatusHintOf(error)?.status).toBe(504);
+    expect((error as BackendOutcomeUnknownError).source).toBe('messaging-plugin: rabbitmq publish');
     // The fixed, caller-safe detail is served; the driver text stays on the cause for the log.
-    expect(httpStatusHintOf(error)?.detail).toBe('The request was not applied.');
+    expect(httpStatusHintOf(error)?.detail).toBe(
+      'The backend did not answer; the request may have been applied.',
+    );
     const cause = (error as { cause: Error }).cause;
     expect(cause.message).toContain('exchange "messaging"');
     expect(cause.message).toContain('routing key "orders.created"');
@@ -343,8 +345,7 @@ describe('RabbitMqBroker durability', () => {
 
     it('answers 504 when the message was written and the channel closed before its confirm', async () => {
       // amqplib's own close listener drains the confirm callback with its bare
-      // `Error('channel closed')` BEFORE the publish's close listener runs; the
-      // publish must still read as closed, not as a refusal.
+      // `Error('channel closed')` BEFORE the publish's close listener runs.
       const { broker, channel } = await connected({ withholdConfirms: true });
       const publishing = broker.publish('orders.created', { id: 1 });
       await sleep(0);
@@ -356,7 +357,7 @@ describe('RabbitMqBroker durability', () => {
       expect(httpStatusHintOf(error)?.detail).toBe(
         'The backend did not answer; the request may have been applied.',
       );
-      expect((error as { cause: { reason: string } }).cause.reason).toBe('closed');
+      expect((error as { cause: Error }).cause.message).toContain('channel closed');
       await broker.disconnect();
     });
 

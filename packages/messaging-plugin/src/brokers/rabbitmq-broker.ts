@@ -198,29 +198,13 @@ const DISPOSITION_ID = 'x-setu-disposition-id';
 const PUBLISH_SOURCE = 'messaging-plugin: rabbitmq publish';
 
 /**
- * Why a confirm-channel publish was not acknowledged: the channel closed
- * before the confirm arrived, or the broker refused the message outright.
- * @internal
- */
-type UnconfirmedReason = 'closed' | 'nacked';
-
-/**
- * A confirm-channel publish that did not resolve as accepted. `reason` tells a
- * close before the confirm apart from an explicit nack WITHOUT reading the
- * message text of the error the channel handed back, so the classification in
- * {@linkcode classifyPublishFailure} never depends on amqplib's wording: the
- * first may have been written to the broker, the second was refused.
+ * A confirm-channel publish that was written but not confirmed: the channel
+ * closed first, or the broker nacked it. Neither proves that nothing was stored —
+ * RabbitMQ nacks a message one bound queue refused although the others kept it.
  * @internal
  */
 class UnconfirmedPublishError extends Error {
   override readonly name = 'UnconfirmedPublishError';
-  /** Whether the channel closed first or the broker refused the message. */
-  readonly reason: UnconfirmedReason;
-
-  constructor(reason: UnconfirmedReason, message: string, cause?: unknown) {
-    super(message, cause === undefined ? undefined : { cause });
-    this.reason = reason;
-  }
 }
 
 /**
@@ -283,10 +267,9 @@ function isIllegalOperation(error: unknown): boolean {
  * - Nothing was written — the exchange declaration or the publish itself hit a
  *   channel that was gone — so repeating the message is safe:
  *   {@linkcode BackendUnavailableError}, `503`.
- * - The message was written and the channel closed before its confirm, so it
- *   may be stored: {@linkcode BackendOutcomeUnknownError}, `504`.
- * - The broker explicitly refused the publish: `BackendUnavailableError`, as
- *   the queue adapter answers it.
+ * - The message was written and not confirmed, so it may be stored:
+ *   {@linkcode BackendOutcomeUnknownError}, `504`. A nack counts: with several
+ *   queues bound, one can refuse the message while the others store it.
  *
  * A timeout, an unroutable mandatory publish, an unencodable name, a server
  * close frame that answers the exchange declaration and an already-classified
@@ -309,9 +292,7 @@ function classifyPublishFailure(error: unknown, channelClosed: boolean): unknown
     return error;
   }
   if (error instanceof UnconfirmedPublishError) {
-    return error.reason === 'closed'
-      ? new BackendOutcomeUnknownError(PUBLISH_SOURCE, { cause: error })
-      : new BackendUnavailableError(PUBLISH_SOURCE, { cause: error });
+    return new BackendOutcomeUnknownError(PUBLISH_SOURCE, { cause: error });
   }
   if (isServerCloseFrame(error) && !refusesAnotherCall(error)) return error;
   if (channelClosed || isServerCloseFrame(error) || isIllegalOperation(error)) {
@@ -388,15 +369,6 @@ function isCloseObservable(channel: unknown): channel is CloseObservable {
  * else would settle the publish. The listener is removed once the publish
  * settles either way, so a long-lived channel accumulates none.
  *
- * A callback the channel hands an error is settled ONE MICROTASK LATER, and
- * only then as a refusal (`nacked`): amqplib drains its unconfirmed callbacks
- * from a listener it registers in the channel's own constructor, so a
- * callback drained by a close runs BEFORE this publish's close listener. The
- * deferral lets that listener settle the publish as `closed` first — the
- * message may already be written — without recognising the drain by the
- * wording of the error it hands back. A refusal no close follows is the
- * broker's explicit nack.
- *
  * @param channel - The confirm channel
  * @param exchange - Target exchange
  * @param routingKey - Routing key
@@ -405,7 +377,7 @@ function isCloseObservable(channel: unknown): channel is CloseObservable {
  * @param dispositionId - Framework ID of a mandatory retry/dead copy, when routing is required
  * @param signal - Deadline cancellation for a disposition
  * @returns Resolves once RabbitMQ accepts the message
- * @throws {UnconfirmedPublishError} When the channel closed first or the broker refused the message
+ * @throws {UnconfirmedPublishError} When the channel closed first or the broker nacked the message
  */
 function publishConfirmed(
   channel: PublishingChannel,
@@ -445,21 +417,16 @@ function publishConfirmed(
         fail(err);
         return;
       }
-      // Deferred so a close in progress settles first as `closed` — see the
-      // JSDoc. A second deferred settle finds the publish settled and stops.
-      queueMicrotask(() =>
-        fail(
-          new UnconfirmedPublishError(
-            'nacked',
-            `RabbitMQ did not confirm the message published to exchange "${exchange}" ` +
-              `with routing key "${routingKey}": ${describeError(err)}`,
-            err,
-          ),
+      fail(
+        new UnconfirmedPublishError(
+          `RabbitMQ did not confirm the message published to exchange "${exchange}" ` +
+            `with routing key "${routingKey}": ${describeError(err)}`,
+          { cause: err },
         ),
       );
     };
     const onClose = (): void =>
-      fail(new UnconfirmedPublishError('closed', 'channel closed before the confirm arrived'));
+      fail(new UnconfirmedPublishError('channel closed before the confirm arrived'));
     const onAbort = (): void => fail(signal?.reason);
     const onReturn = (message: unknown): void => {
       // amqplib decodes basic.return into the same message shape as a delivery.
@@ -962,9 +929,9 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @returns Resolves when published
    * @throws {PublishTimeoutError} When publishTimeoutMs expires; delivery remains possible (504)
    * @throws {BackendUnavailableError} When nothing was sent — the broker had closed the channel or
-   *   the connection, or explicitly refused the publish — so a retry is safe (503)
-   * @throws {BackendOutcomeUnknownError} When the message was written and the channel closed
-   *   before its confirm, so it may be stored (504)
+   *   the connection — so a retry is safe (503)
+   * @throws {BackendOutcomeUnknownError} When the message was written but not confirmed — the
+   *   channel closed first, or the broker nacked it — so it may be stored (504)
    * @throws {Error} The server's own close error, when it refuses the exchange declaration
    * @since 0.1.0
    */
@@ -981,9 +948,9 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    * @returns Resolves when the transport acknowledges the publish
    * @throws {PublishTimeoutError} When publishTimeoutMs expires; delivery remains possible (504)
    * @throws {BackendUnavailableError} When nothing was sent — the broker had closed the channel or
-   *   the connection, or explicitly refused the publish — so a retry is safe (503)
-   * @throws {BackendOutcomeUnknownError} When the message was written and the channel closed
-   *   before its confirm, so it may be stored (504)
+   *   the connection — so a retry is safe (503)
+   * @throws {BackendOutcomeUnknownError} When the message was written but not confirmed — the
+   *   channel closed first, or the broker nacked it — so it may be stored (504)
    * @throws {Error} The server's own close error, when it refuses the exchange declaration
    * @internal
    */

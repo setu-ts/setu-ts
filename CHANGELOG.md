@@ -73,7 +73,8 @@ All notable changes to this project are documented here. The format follows
 - **messaging-plugin** (PR pending) — A request handler that throws is logged in the responder's own
   process, with its topic.
 - **messaging-plugin** (PR pending) — A RabbitMQ publish on a closed channel or connection answers
-  `503` when nothing was sent and `504` when the message may be stored, instead of a masked `500`.
+  `503` when nothing was sent and `504` when the message may be stored, instead of a masked `500`; a
+  publish the broker refuses answers `504` too.
 - **messaging-plugin** (PR pending) — A refused Service Bus connection counts as an outage when the
   SDK reports it as `GeneralError`.
 - **runtime** (PR pending) — `createGuardedFetch` rejects a network failure like `fetch`: a
