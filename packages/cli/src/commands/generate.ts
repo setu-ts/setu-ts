@@ -272,9 +272,25 @@ export async function runGenerateCommand(
   );
 }
 
+/**
+ * The ` --dir …` a printed command needs to reach the project this run wrote to:
+ * without it, a run started elsewhere advises a command that a workspace root
+ * refuses, or that changes a sibling project.
+ *
+ * @param dirFlag - The `--dir` value of this run, or `undefined`
+ * @returns The flag with a leading space, quoted when needed, or `''`
+ */
+function dirArgument(dirFlag: string | undefined): string {
+  if (dirFlag === undefined) return '';
+  const value = escapeName(dirFlag);
+  return ` --dir ${/^[\w@%+=:,./~-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`}`;
+}
+
 /** Generates with exactly one acquisition owned by its caller. */
 async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): Promise<number> {
-  const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
+  const dirFlag = stringFlag(args.flags, 'dir');
+  const dir = resolveDir(deps.cwd, dirFlag);
+  const at = dirArgument(dirFlag);
 
   // Dispatched FIRST, before `--help` and before the plugin scan: `app` adds a
   // workspace member rather than generating a file into a project, so it has its
@@ -577,7 +593,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       `Run \`${cliInvocation(runtime)} add ${requiredPlugin.replace(
         /-plugin$/,
         '',
-      )}\`, then this command again.`,
+      )}${at}\`, then this command again.`,
     );
     return EXIT_ERROR;
   }
@@ -593,7 +609,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   if (PLACED_SCHEMATICS.includes(schematicName)) {
     if (module !== undefined && modules.length === 0) {
       deps.error(
-        `This project has no modules; run \`${cliInvocation(runtime)} g module ${escapeName(module)}\` first, or drop --module.`,
+        `This project has no modules; run \`${cliInvocation(runtime)} g module ${escapeName(module)}${at}\` first, or drop --module.`,
       );
       return EXIT_ERROR;
     }
@@ -896,6 +912,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
         artifacts: scan.artifacts,
         generated,
         cli: cliInvocation(runtime),
+        at,
       });
     } catch (cause) {
       // A linked directory under src/ or an unreadable file: nothing was written.
@@ -1068,7 +1085,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     }
     if (schematicName === 'middleware')
       deps.log(
-        `${MIDDLEWARE_SEAM_NOTE} For one route or page (pagePolicies), run ${cliInvocation(runtime)} generate policy <name>.`,
+        `${MIDDLEWARE_SEAM_NOTE} For one route or page (pagePolicies), run ${cliInvocation(runtime)} generate policy${at} <name>.`,
       );
     if (schematicName === 'job' && !installed.has('queue-plugin')) {
       // The same runtime restriction `add queue` would refuse with: a hint that
@@ -1077,12 +1094,12 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       deps.log(
         restriction !== undefined && !restriction.runtimes.includes(runtime)
           ? `@setu-ts/queue-plugin is not available on a ${runtime} project: ${restriction.reason}.`
-          : `Install the queue: ${cliInvocation(runtime)} add queue`,
+          : `Install the queue: ${cliInvocation(runtime)} add queue${at}`,
       );
     }
     if (!installed.has('testing') && (await importsTestHelpers(deps.fs, dir, files, outcomes))) {
       deps.log(
-        `Install the test helpers the generated tests import: ${cliInvocation(runtime)} add testing`,
+        `Install the test helpers the generated tests import: ${cliInvocation(runtime)} add testing${at}`,
       );
     }
     if (schematicName === 'module' && args.flags['page'] === true)
@@ -1108,7 +1125,8 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       }
       if (!hasZod) {
         const manager = await detectPackageManager(deps.fs, dir);
-        deps.log(`Install Zod: ${installCommand(runtime, manager, ['zod@^4.6.6'])}`);
+        const where = dirFlag === undefined ? '' : ` in ${escapeName(dirFlag)}`;
+        deps.log(`Install Zod${where}: ${installCommand(runtime, manager, ['zod@^4.6.6'])}`);
       }
     }
     // After the write, so a refused or failed run never reports a claim it did not

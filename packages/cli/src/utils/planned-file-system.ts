@@ -4,6 +4,7 @@
  *
  * @module
  */
+import { readSnapshot } from '../diagnostics/diagnose.ts';
 import type { GeneratedFile, ICliFileSystem } from './file-writer.ts';
 import { isMissingPath } from './filesystem-errors.ts';
 import { memberPath } from './member-path.ts';
@@ -81,7 +82,9 @@ export async function plannedFileSystem(
       : {
           readRegularFile: (path: string, maxBytes: number) => {
             const bytes = planned.get(memberPath(path));
-            return bytes === undefined ? readRegularFile(path, maxBytes) : Promise.resolve(bytes);
+            return bytes === undefined
+              ? readRegularFile(path, maxBytes)
+              : readSnapshot(bytes, path, maxBytes);
           },
         }),
     stat: async (path) => {

@@ -873,6 +873,44 @@ describe('runGenerateCommand', () => {
     );
   });
 
+  it.each([
+    ['apps/api', 'apps/api'],
+    ['../my api', "'../my api'"],
+  ])('names the project a command advised with --dir %s must run against', async (dir, shown) => {
+    const root = dir.startsWith('..') ? '/my api' : '/app/apps/api';
+    const cli = `npx @setu-ts/cli@${VERSION}`;
+    const run = async (argv: string[], seed: Readonly<Record<string, string>> = {}) => {
+      const h = bareHarness(
+        Object.fromEntries(
+          Object.entries({ 'package.json': validationProject, ...seed }).map(([path, text]) => [
+            `${root}/${path}`,
+            text,
+          ]),
+        ),
+      );
+      await h.run([...argv, '--dir', dir]);
+      return h.out.text() + h.err.text();
+    };
+    const module = await run(['module', 'invoice']);
+    expect(module).toContain(`generated tests import: ${cli} add testing --dir ${shown}`);
+    expect(module).toContain(`Install Zod in ${dir}: npm install zod@^4.6.6`);
+    expect(await run(['job', 'nightly'])).toContain(
+      `Install the queue: ${cli} add queue --dir ${shown}`,
+    );
+    expect(await run(['middleware', 'audit'])).toContain(`generate policy --dir ${shown} <name>.`);
+    expect(await run(['event-handler', 'order-placed'])).toContain(
+      `Run \`${cli} add events --dir ${shown}\`, then this command again.`,
+    );
+    expect(await run(['service', 'tax', '--module', 'billing'])).toContain(
+      `run \`${cli} g module billing --dir ${shown}\` first`,
+    );
+    const refused = await run(['module', 'invoice'], {
+      'src/services/tax.service.ts': 'export const tax = 1;\n',
+    });
+    expect(refused).toContain(`g module invoice --adopt-controllers --dir ${shown}\``);
+    expect(refused).toContain(`${cli} sync --dir ${shown}\``);
+  });
+
   it('judges a kept test/support/app.ts by its content on disk, not the planned text', async () => {
     for (const [own, named] of [
       ['export const support = true;\n', false],

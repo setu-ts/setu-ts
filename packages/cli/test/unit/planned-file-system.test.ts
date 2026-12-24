@@ -89,6 +89,7 @@ describe('the planned view of a project', () => {
     };
     const view = await plannedFileSystem(base, PLAN);
     expect(text(await view.readRegularFile!('/app/src/index.ts', 10))).toBe('new');
+    await expect(view.readRegularFile!('/app/src/index.ts', 2)).rejects.toThrow('at most 2 bytes');
     expect(text(await view.readRegularFile!('/app/src/a.ts', 10))).toBe('a');
     expect(bounded).toEqual([['/app/src/a.ts', 10]]);
     expect(view.realPath).toBeUndefined();
