@@ -69,9 +69,12 @@ describe('valued option dispatch', () => {
     ['dir', ['new', 'app', '--dir']],
     ['example', ['new', 'app', '--example']],
     ['template', ['new', 'app', '--template=']],
+    ['template', ['new', 'app', '--template', '']],
+    ['dir', ['new', 'app', '--dir', '']],
     ['dir', ['g', 'service', 'foo', '--dir']],
     ['depends-on', ['g', 'app', 'foo', '--depends-on', 'api', '--depends-on']],
     ['depends-on', ['g', 'app', 'foo', '--depends-on', '--depends-on', 'api']],
+    ['depends-on', ['g', 'app', 'foo', '--depends-on', 'api', '--depends-on', '']],
   ])('V13-145 refuses an empty --%s before writing', async (flag, argv) => {
     const fs = createFakeFs();
     const err = createRecorder();

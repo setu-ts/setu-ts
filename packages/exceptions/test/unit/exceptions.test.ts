@@ -13,11 +13,13 @@ import {
   internalServerError,
   notFound,
   notImplemented,
+  payloadTooLarge,
   serviceUnavailable,
   STATUS_TITLES,
   statusTitle,
   tooManyRequests,
   unauthorized,
+  unsupportedMediaType,
   validationError,
 } from '../../src/errors/exceptions.ts';
 import { HttpError } from '../../src/errors/http-error.ts';
@@ -38,6 +40,12 @@ describe('exception factories', () => {
     });
     it('conflict → 409', () => {
       expect(conflict('nope').statusCode).toBe(409);
+    });
+    it('payloadTooLarge → 413', () => {
+      expect(payloadTooLarge('too big').statusCode).toBe(413);
+    });
+    it('unsupportedMediaType → 415', () => {
+      expect(unsupportedMediaType('wrong type').statusCode).toBe(415);
     });
     it('validationError → 422', () => {
       expect(validationError([]).statusCode).toBe(422);
@@ -64,6 +72,8 @@ describe('exception factories', () => {
         forbidden('x'),
         notFound('x'),
         conflict('x'),
+        payloadTooLarge('x'),
+        unsupportedMediaType('x'),
         tooManyRequests('x'),
         internalServerError('x'),
         notImplemented('x'),
@@ -98,6 +108,25 @@ describe('exception factories', () => {
     it('includes details when provided', () => {
       const err = tooManyRequests('rate limited', { retryAfter: 60 });
       expect(err.details).toEqual({ retryAfter: 60 });
+    });
+  });
+
+  describe.each([
+    ['payloadTooLarge', payloadTooLarge, 413, { maxBytes: 1024 }],
+    ['unsupportedMediaType', unsupportedMediaType, 415, { supported: ['application/json'] }],
+  ] as const)('%s with details', (_name, factory, status, details) => {
+    it('includes details when provided', () => {
+      const err = factory('refused', details);
+      expect(err.statusCode).toBe(status);
+      expect(err.message).toBe('refused');
+      expect(err.details).toEqual(details);
+    });
+
+    it('omits details when not provided, as badRequest does', () => {
+      const err = factory('refused');
+      expect('details' in err).toBe(false);
+      expect(err.details).toBeUndefined();
+      expect(err.cause).toBeUndefined();
     });
   });
 

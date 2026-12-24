@@ -142,6 +142,36 @@ export function conflict(message: string): HttpError {
 }
 
 /**
+ * Creates a `413 Payload Too Large` error.
+ *
+ * @param message - Human-readable error message
+ * @param details - Optional structured details (e.g. `maxBytes`)
+ * @returns A `413` {@linkcode HttpError}
+ * @since 0.15.0
+ */
+export function payloadTooLarge(
+  message: string,
+  details?: Readonly<Record<string, unknown>>,
+): HttpError {
+  return new HttpError(413, message, details);
+}
+
+/**
+ * Creates a `415 Unsupported Media Type` error.
+ *
+ * @param message - Human-readable error message
+ * @param details - Optional structured details (e.g. `supported`)
+ * @returns A `415` {@linkcode HttpError}
+ * @since 0.15.0
+ */
+export function unsupportedMediaType(
+  message: string,
+  details?: Readonly<Record<string, unknown>>,
+): HttpError {
+  return new HttpError(415, message, details);
+}
+
+/**
  * Creates a `422 Unprocessable Entity` error wrapping a list of validation
  * failures.
  *

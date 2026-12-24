@@ -1,4 +1,5 @@
 /** Wrong/right correction pairs for the agent brief. */
+import { hasPackage } from './not-installed.ts';
 import type { ProjectFacts } from './facts.ts';
 
 /**
@@ -31,7 +32,7 @@ export const CORRECTIONS: readonly ICorrection[] = [
   {
     id: 'rate-limit',
     packages: ['auth-plugin', 'react-router-plugin'],
-    applies: (f) => f.installed.has('auth-plugin') && f.installed.has('react-router-plugin'),
+    applies: (f) => hasPackage(f, 'auth-plugin') && hasPackage(f, 'react-router-plugin'),
     wrong: 'a `Map` of attempt times kept in a service or page action',
     right:
       "const pagePolicies: Record<string, PagePolicy> = { invite: { on: 'action', intent: 'invite', middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })] } };",
@@ -39,7 +40,7 @@ export const CORRECTIONS: readonly ICorrection[] = [
   {
     id: 'rate-limit',
     packages: ['auth-plugin'],
-    applies: (f) => f.installed.has('auth-plugin') && !f.installed.has('react-router-plugin'),
+    applies: (f) => hasPackage(f, 'auth-plugin') && !hasPackage(f, 'react-router-plugin'),
     wrong: 'a `Map` of attempt times kept in a service or page action',
     right:
       'const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })], handler };',
@@ -47,7 +48,7 @@ export const CORRECTIONS: readonly ICorrection[] = [
   {
     id: 'upload',
     packages: ['storage-plugin', 'react-router-plugin'],
-    applies: (f) => f.installed.has('storage-plugin') && f.installed.has('react-router-plugin'),
+    applies: (f) => hasPackage(f, 'storage-plugin') && hasPackage(f, 'react-router-plugin'),
     wrong: 'hand-written size and type checks on a form file',
     right:
       "const pagePolicies: Record<string, PagePolicy> = { upload: { on: 'action', middleware: [createUploadMiddleware({ maxSize: 5 * 1024 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })] } };",
@@ -55,7 +56,7 @@ export const CORRECTIONS: readonly ICorrection[] = [
   {
     id: 'upload',
     packages: ['storage-plugin'],
-    applies: (f) => f.installed.has('storage-plugin') && !f.installed.has('react-router-plugin'),
+    applies: (f) => hasPackage(f, 'storage-plugin') && !hasPackage(f, 'react-router-plugin'),
     wrong: 'hand-written size and type checks on a form file',
     right:
       "const upload: RouteDefinition = { middleware: [createUploadMiddleware({ maxSize: 5 * 1024 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })], handler };",
@@ -63,21 +64,21 @@ export const CORRECTIONS: readonly ICorrection[] = [
   {
     id: 'module-cache',
     packages: ['cache-plugin'],
-    applies: (f) => f.installed.has('cache-plugin'),
+    applies: (f) => hasPackage(f, 'cache-plugin'),
     wrong: 'a module-level `Map` used as a cache',
     right: 'const cache = ctx.services.get<ICacheStore>(CAPABILITIES.CACHE);',
   },
   {
     id: 'module-cache',
     packages: ['cache-plugin'],
-    applies: (f) => !f.installed.has('cache-plugin'),
+    applies: (f) => !hasPackage(f, 'cache-plugin'),
     wrong: 'a module-level `Map` used as a cache',
     right: 'setu add cache',
   },
   {
     id: 'own-api',
     packages: ['react-router-plugin'],
-    applies: (f) => f.installed.has('react-router-plugin'),
+    applies: (f) => hasPackage(f, 'react-router-plugin'),
     wrong: "`fetch('/api/…')` from a page",
     right:
       'export const action = async ({ context }: { context: RouterLoadContext }) => getService(context, TOKEN).invite();',

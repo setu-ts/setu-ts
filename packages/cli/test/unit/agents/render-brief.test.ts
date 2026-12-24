@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { renderBrief, renderWorkspaceRoot } from '../../../src/agents/render.ts';
+import { CORRECTIONS } from '../../../src/agents/corrections.ts';
 import { format } from 'prettier';
 import { PRETTIER_OPTIONS } from '../../../src/templates/npm-tooling.ts';
 import { agentFacts } from '../../fixtures/agent-facts.ts';
@@ -313,6 +314,94 @@ describe('corrections and the index sentence', () => {
     ]);
     expect(text).not.toContain('pagePolicies');
     expect(text).not.toContain("`fetch('/api/…')` from a page");
+  });
+
+  it('gives a project composed through the full-stack starter the corrections for the plugins it provides', () => {
+    // The starter's plugins are not direct dependencies: `facts.installed` names the starter only.
+    const text = renderBrief(agentFacts({ installed: new Set(['full-stack-starter']) }));
+    expect(correctionsOf(text).split('\n')).toEqual([
+      "- Wrong: a `Map` of attempt times kept in a service or page action. Right: `const pagePolicies: Record<string, PagePolicy> = { invite: { on: 'action', intent: 'invite', middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })] } };`",
+      "- Wrong: hand-written size and type checks on a form file. Right: `const pagePolicies: Record<string, PagePolicy> = { upload: { on: 'action', middleware: [createUploadMiddleware({ maxSize: 5 * 1024 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })] } };`",
+      '- Wrong: a module-level `Map` used as a cache. Right: `const cache = ctx.services.get<ICacheStore>(CAPABILITIES.CACHE);`',
+      "- Wrong: `fetch('/api/…')` from a page. Right: `export const action = async ({ context }: { context: RouterLoadContext }) => getService(context, TOKEN).invite();`",
+    ]);
+    expect(text).not.toContain('`setu add cache`');
+    expect(text).not.toContain('const invite: RouteDefinition');
+    // The package lists keep reading the manifest: the arms stay under Provided by.
+    expect(text.split('## Provided by')[1]!.split('## Not installed')[0]).toContain(
+      '`@setu-ts/cache-plugin` — `cache`',
+    );
+    expect(text.split('## Installed packages')[1]!.split('## Provided by')[0]).not.toContain(
+      '- @setu-ts/cache-plugin —',
+    );
+  });
+
+  it('gives a scaffolded full-stack project the same four lines from its real manifest', async () => {
+    const fs = createFakeFs();
+    expect(
+      await runCli(['new', 'shop', '--template', 'full-stack'], {
+        fs,
+        cwd: '/work',
+        now: () => 0,
+        log: () => {},
+        error: () => {},
+      }),
+    ).toBe(0);
+    const facts = await gatherFacts(fs, '/work/shop');
+    expect(facts.installed.has('full-stack-starter')).toBe(true);
+    expect(facts.installed.has('cache-plugin')).toBe(false);
+    expect(facts.installed.has('auth-plugin')).toBe(false);
+    expect(facts.installed.has('storage-plugin')).toBe(false);
+    const text = renderBrief(facts);
+    expect(correctionsOf(text).split('\n')).toHaveLength(4);
+    expect(correctionsOf(text)).toContain('rateLimitMiddleware({ windowMs: 60_000, max: 5 })');
+    expect(correctionsOf(text)).toContain('createUploadMiddleware({ maxSize: 5 * 1024 * 1024');
+    expect(correctionsOf(text)).toContain('ctx.services.get<ICacheStore>(CAPABILITIES.CACHE)');
+    expect(correctionsOf(text)).toContain('getService(context, TOKEN).invite()');
+    expect(text).not.toContain('`setu add cache`');
+  });
+
+  it('still tells a project with no cache plugin, through a starter or not, to add cache', () => {
+    for (const installed of [
+      new Set<string>(),
+      new Set(['rest-starter']),
+      new Set(['microservice-starter']),
+      new Set(['auth-plugin', 'storage-plugin']),
+    ]) {
+      const text = renderBrief(agentFacts({ installed }));
+      expect(correctionsOf(text).split('\n'), [...installed].join()).toContain(
+        '- Wrong: a module-level `Map` used as a cache. Right: `setu add cache`',
+      );
+      expect(text, [...installed].join()).not.toContain('ctx.services.get<ICacheStore>');
+    }
+    // The REST starter provides auth but neither storage nor cache: the project gains the
+    // rate-limit route form and keeps the add line.
+    const rest = renderBrief(agentFacts({ installed: new Set(['rest-starter']) }));
+    expect(correctionsOf(rest).split('\n')).toEqual([
+      '- Wrong: a `Map` of attempt times kept in a service or page action. Right: `const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })], handler };`',
+      '- Wrong: a module-level `Map` used as a cache. Right: `setu add cache`',
+    ]);
+  });
+
+  it('keeps the two placements of one correction mutually exclusive whatever the composition', () => {
+    const compositions = [
+      new Set<string>(),
+      new Set(['full-stack-starter']),
+      new Set(['full-stack-starter', 'react-router-plugin']),
+      new Set(['full-stack-starter', 'cache-plugin']),
+      new Set(['microservice-starter', 'auth-plugin']),
+      new Set(['microservice-starter', 'react-router-plugin', 'auth-plugin']),
+    ];
+    for (const installed of compositions) {
+      const facts = agentFacts({ installed });
+      const rendered = CORRECTIONS.filter((entry) => entry.applies(facts));
+      for (const entry of rendered)
+        expect(
+          rendered.filter((other) => other.id === entry.id),
+          entry.id,
+        ).toHaveLength(1);
+      expect(rendered.map((entry) => entry.id)).toContain('module-cache');
+    }
   });
 
   it('names the docs index in both member and project forms', () => {

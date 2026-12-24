@@ -505,9 +505,9 @@ function readProjectOptions(
 
   const client: RedisClient =
     args.flags['redis-client'] === 'node-redis' ? 'node-redis' : 'ioredis';
-  const broker = readArmFlag(args, 'broker', 'messaging', client);
+  const broker = readArmFlag(args, 'broker', 'messaging', client, { command: 'new' });
   if (!broker.ok) return { ok: false, message: broker.message };
-  const queue = readArmFlag(args, 'queue', 'queue', client);
+  const queue = readArmFlag(args, 'queue', 'queue', client, { command: 'new' });
   if (!queue.ok) return { ok: false, message: queue.message };
 
   const choice = resolveTemplateChoice(args);
@@ -870,6 +870,25 @@ async function yesRunPlannedFiles(
 }
 
 /**
+ * The brief `--agents` writes after the scaffold, as the dry-run plan names it.
+ *
+ * A project gets its own brief, and a workspace root its root brief: the root
+ * has no member when `setu new` creates it. The real write splices the brief
+ * into whatever is at the path, so the plan entry is managed like the brief
+ * writer's own and an existing file is an update, never a collision. Its bytes
+ * are rendered from the scaffold, which a dry run never writes, so the plan
+ * carries none.
+ *
+ * @param root - The absolute project directory
+ * @param args - The parsed arguments the run takes
+ * @returns The planned brief, or nothing without `--agents`
+ */
+function plannedBrief(root: string, args: ParsedArgs): readonly GeneratedFile[] {
+  if (args.flags['agents'] !== true) return [];
+  return [{ path: joinPath(root, 'AGENTS.md'), contents: '', managed: true }];
+}
+
+/**
  * Runs `setu new`.
  *
  * Creates the project (or the workspace root) under `<dir>/<name>`, checking
@@ -1079,7 +1098,8 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
   if (args.flags['dry-run'] === true) {
     if (plan.logger !== undefined) deps.log(`Logger: ${plan.logger}`);
     try {
-      return await reportDryRunPlan(deps, files, root);
+      // The plan names every file the real run writes, the brief `--agents` adds included.
+      return await reportDryRunPlan(deps, [...files, ...plannedBrief(root, chosen)], root);
     } catch (cause) {
       deps.error(
         `Cannot inspect ${escapeName(root)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,

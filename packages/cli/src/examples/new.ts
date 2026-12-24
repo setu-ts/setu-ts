@@ -189,7 +189,15 @@ export async function runExampleNew(
   const placeholders = paths.map((path) => ({ path: joinPath(root, path), contents: '' }));
   let existing: readonly string[];
   try {
-    if (args.flags['dry-run'] === true) return await reportDryRunPlan(deps, placeholders, root);
+    if (args.flags['dry-run'] === true) {
+      // The plan names the brief `--agents` writes after the scaffold. Like the real write,
+      // it splices into the file at that path rather than colliding with one.
+      const brief: GeneratedFile[] =
+        args.flags['agents'] === true
+          ? [{ path: joinPath(root, 'AGENTS.md'), contents: '', managed: true }]
+          : [];
+      return await reportDryRunPlan(deps, [...placeholders, ...brief], root);
+    }
     existing = await findExisting(deps.fs, placeholders);
   } catch (cause) {
     deps.error(

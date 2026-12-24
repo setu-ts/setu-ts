@@ -322,7 +322,9 @@ describe('template scaffolding — end to end', () => {
       expect(wrangler).toContain('max_batch_timeout = 0');
       expect(wrangler).toContain('[[queues.producers]]');
       expect(wrangler).toContain('class_name = "ReplyInboxObject"');
-      expect(wrangler).toContain('new_classes = ["ReplyInboxObject"]');
+      expect(wrangler).toContain('new_sqlite_classes = ["ReplyInboxObject"]');
+      // The Workers Free plan refuses a new key-value-backed class.
+      expect(wrangler).not.toContain('new_classes = ');
 
       // Workers uses its own npm/TypeScript check, including the entry and DO
       // class, without a Deno import map or a stand-in for cloudflare:workers.

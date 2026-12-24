@@ -118,8 +118,8 @@ terminal — an unmatched-path `404`, a guard's `401`, the rate limiter's `429` 
 
 - **`HttpError`** — the error type, carrying a status, a title, and optional validation details.
 - **Factories** — `badRequest`, `unauthorized`, `forbidden`, `notFound`, `conflict`,
-  `tooManyRequests`, `internalServerError`, `notImplemented`, `serviceUnavailable`,
-  `validationError`, plus `statusTitle` / `STATUS_TITLES`.
+  `payloadTooLarge`, `unsupportedMediaType`, `tooManyRequests`, `internalServerError`,
+  `notImplemented`, `serviceUnavailable`, `validationError`, plus `statusTitle` / `STATUS_TITLES`.
 - **Formatters** — `defaultFormatter` and `rfc9457Formatter` ([RFC 9457][rfc9457] Problem Details),
   plus a deprecated `rfc7807Formatter`, selected by `selectFormatter`. A Problem Details body
   carries `detail`, never `message`.
@@ -188,6 +188,7 @@ negotiation refusal can include Problem Details extensions. Error responses writ
 | `internalServerError`   | function  |
 | `notFound`              | function  |
 | `notImplemented`        | function  |
+| `payloadTooLarge`       | function  |
 | `rfc7807Formatter`      | function  |
 | `rfc9457Formatter`      | function  |
 | `selectFormatter`       | function  |
@@ -195,6 +196,7 @@ negotiation refusal can include Problem Details extensions. Error responses writ
 | `statusTitle`           | function  |
 | `tooManyRequests`       | function  |
 | `unauthorized`          | function  |
+| `unsupportedMediaType`  | function  |
 | `validationError`       | function  |
 | `HttpError`             | class     |
 | `ERROR_TYPE_BASE`       | const     |

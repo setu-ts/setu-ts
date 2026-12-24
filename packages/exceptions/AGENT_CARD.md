@@ -48,8 +48,8 @@ export function registerUserRoutes(router: IRouterApi): void {
 
 ## Other options
 
-- `badRequest`, `unauthorized`, `forbidden`, `conflict`, `tooManyRequests` and `serviceUnavailable`
-  create other HTTP refusals.
+- `badRequest`, `unauthorized`, `forbidden`, `conflict`, `payloadTooLarge`, `unsupportedMediaType`,
+  `tooManyRequests` and `serviceUnavailable` create other HTTP refusals.
 - `validationError` stores field failures in `details.errors`; `internalServerError` accepts a
   cause.
 - `format` also accepts a formatter function or the deprecated `"rfc7807"` arm.
