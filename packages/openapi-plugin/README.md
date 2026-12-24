@@ -45,10 +45,11 @@ by `$ref` from each of those sites.
 
 Reuse means the **same schema object**, not an equal one: two separately constructed but
 structurally identical schemas are two schemas and each stays where it is. Without an id, only
-object, array, composition and enum shapes are hoisted; primitives and nullable primitives stay
-inline, because a reused primitive is smaller inline than as a `$ref`. Parameter schemas are never
-hoisted, because a parameter list is built by destructuring the transformed object's `properties`,
-and a `$ref` has none.
+object, array, `anyOf`/`allOf` composition and enum shapes are hoisted; a discriminated union that
+separate bodies or responses share stays inline, and so do primitives and nullable primitives,
+because a reused primitive is smaller inline than as a `$ref`. Parameter schemas are never hoisted,
+because a parameter list is built by destructuring the transformed object's `properties`, and a
+`$ref` has none.
 
 A route's schemas come from its declared `schema` field **or** are derived from the validation
 middleware guarding it, so a route already carrying `validateBody(...)` does not repeat itself.
@@ -94,29 +95,29 @@ without an id stay inline. An explicit id keeps the base name independent of ope
 anonymous nodes still depend on their first use site. This changes some component/type names from
 0.11.0: regenerate the document and client together and review the `setu client --check` diff. A
 schema carrying an id is a component at any use count, a primitive included, where an anonymous
-schema used once would inline. The id names the first component documented from the schema. These
-get the next free name, such as `Order2`: its other form, when the request and response forms
-differ, as a plain `z.object`'s do (only the response form closes it to extra fields); each
-`params`, `query` or `headers` schema that uses it; and a route's use of a schema nested in an
-`addSchema` schema. The first use documented keeps the id, so the order of operations decides which
-one gets a suffix. A `.describe()` or `.meta()` copy that is a whole body or response is named after
-its route instead, such as `PostOrdersBody`. In bodies and responses, a schema registered with
-`addSchema` keeps the registered name instead of its id, and its request form, when it differs, is
-`<name>Input`; when it carries an id, each of those names is a `$ref` to an extra component such as
-`Schema`.
+schema used once would inline. The id names one component. A use that is documented separately gets
+a name of its own, either the next free one (`Order2`) or one from the place it is used
+(`PostOrdersBody`): the other form, when the request and response forms differ, as a plain
+`z.object`'s do (only the response form closes it to extra fields); a `.describe()`, `.meta()` or
+refined copy; a use in `params`, `query` or `headers`; and a use of a schema that an `addSchema`
+schema contains. The order of operations decides which use keeps the id. In bodies and responses, a
+schema registered with `addSchema` keeps the registered name instead of its id, and its request
+form, when it differs, is `<name>Input`; when it carries an id, each of those names is a `$ref` to
+an extra component such as `Schema`.
 
 <!-- version:history -->
 
 **Single-use and primitive anonymous definitions inline (0.14.0).** An anonymous definition
 referenced exactly once among the reachable references — or one whose content is a primitive or a
-nullable primitive, whatever its count, or an enum repeated inside one body or response (a reused
-`formFile()` schema keeps one component) — is inlined: the `$ref` node is replaced with the
-definition, with any sibling keys already on the ref node (a `description`) kept and winning. Every
-other anonymous definition (an object or array referenced twice or more, or a recursive one) stays
-and is hoisted as before, and so is one enum schema that separate bodies or responses use; named
-definitions (`.meta({ id })`, registry ids) stay components. Documents therefore lose components
-named `<Root><Property>` that were single-use, and their content moves inline: a generated client
-that imported such a type name loses it, and the way out is `.meta({ id })` on that child.
+nullable primitive, whatever its count, or an enum or a union of primitives repeated inside one body
+or response (a reused `formFile()` schema keeps one component) — is inlined: the `$ref` node is
+replaced with the definition, with any sibling keys already on the ref node (a `description`) kept
+and winning. Every other anonymous definition (an object or array referenced twice or more, or a
+recursive one) stays and is hoisted as before, and so is one enum or union of primitives that
+separate bodies or responses use; named definitions (`.meta({ id })`, registry ids) stay components.
+Documents therefore lose components named `<Root><Property>` that were single-use, and their content
+moves inline: a generated client that imported such a type name loses it, and the way out is
+`.meta({ id })` on that child.
 
 ## Options
 

@@ -50,13 +50,14 @@ setu agents --dir ./services/orders
   `## Corrections` section, the project map, the installed packages with their `CAPABILITIES` keys
   and card paths, and the packages it could add but has not.
 - `## Corrections` sits between the numbered rules and the project map. Each line is one bullet,
-  `- Wrong: … Right: …` with the right side in a code span. A correction or rule whose code imports
-  from a package the manifest does not declare ends by telling the agent to run `setu add` for it
-  first. A line appears only where the packages the project has make it apply — installed directly
-  or provided by its starter, as the _Provided by_ list names them, and, where its code imports from
-  a package `setu add` refuses on the project's runtime, only when the manifest declares it: rate
-  limiting with `rateLimitMiddleware` instead of a hand-kept `Map` of attempt times (`auth-plugin`;
-  through `pagePolicies` with an `intent` when `react-router-plugin` is present, otherwise as route
+  `- Wrong: … Right: …` with the right side in a code span. The validation rule and the rate-limit,
+  upload and Workers cache corrections end by telling the agent to run `setu add` first when the
+  manifest does not declare the package their code imports from. A line appears only where the
+  packages the project has make it apply — installed directly or provided by its starter, as the
+  _Provided by_ list names them, and, where its code imports from a package `setu add` refuses on
+  the project's runtime, only when the manifest declares it: rate limiting with
+  `rateLimitMiddleware` instead of a hand-kept `Map` of attempt times (`auth-plugin`; through
+  `pagePolicies` with an `intent` when `react-router-plugin` is present, otherwise as route
   middleware), upload checks with `createUploadMiddleware` instead of hand-written size and type
   checks (`storage-plugin`; the same two placements), a module-level `Map` cache replaced by
   `ICacheStore` from `CAPABILITIES.CACHE` (`cache-plugin`) or `setu add cache` (on Workers,

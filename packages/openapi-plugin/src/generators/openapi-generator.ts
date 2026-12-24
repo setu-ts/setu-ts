@@ -1999,8 +1999,9 @@ export class OpenApiGenerator {
    *
    * An anonymous schema referenced by two or more sites is hoisted to
    * `components/schemas` under its own Zod id, or its FIRST site's name plus
-   * the node's path inside that schema (never `Schema<n>`) and every one of those sites emits a `$ref`; a schema used
-   * exactly once is inlined. Reuse is keyed on schema object IDENTITY, so two
+   * the node's path inside that schema (never `Schema<n>`) and every one of those sites emits a `$ref`; one
+   * used exactly once is inlined. A schema with an id is a component at any
+   * count. Reuse is keyed on schema object IDENTITY, so two
    * structurally identical but separately constructed schemas are two schemas.
    * Only structural shapes are hoisted — see `isStructuralShape`. Parameter
    * sites go through `#parameterTransformer` instead, whose results carry no

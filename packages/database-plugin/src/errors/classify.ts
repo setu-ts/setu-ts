@@ -345,8 +345,9 @@ export function prismaAdapterCause(node: object): DriverErrorMembers | undefined
  * cause walk, so the two cannot disagree about an unanswered call.
  *
  * @param error - The thrown value
- * @returns `true` when any error in the cause chain carries a timeout anchor
- *   or a mysql2 pool-refusal code
+ * @returns `true` when any error in the cause chain carries a mysql2
+ *   pool-refusal code, or a chain with no string code carries a timeout anchor
+ *   or an uncoded mysql2 refusal
  */
 export function isUnansweredConnect(error: unknown): boolean {
   const candidates = causeChainMembers(error);

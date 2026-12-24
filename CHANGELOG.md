@@ -33,8 +33,8 @@ All notable changes to this project are documented here. The format follows
   name does not.
 - **cli** (PR pending) — The agent brief's corrections and plugin rules count a package the
   project's starter provides, so it no longer names `setu add cache` for a cache the project has;
-  code from an undeclared package says to run `setu add` first. On Workers the cache correction
-  shows `CloudflarePlugin`, because `setu add cache` is refused there.
+  validation, auth and storage code says to run `setu add` first when undeclared. On Workers the
+  cache correction shows `CloudflarePlugin`, because `setu add cache` is refused there.
 - **cli, cloudflare-plugin** (PR pending) — The reply inbox's Durable Object migration uses
   `new_sqlite_classes`, in the microservice Workers scaffold, the cloudflare README and the example
   app, which the Workers Free plan accepts; a Worker already deployed keeps its `new_classes` entry.
@@ -60,8 +60,8 @@ All notable changes to this project are documented here. The format follows
 - **cli** (PR pending) — The `test/support/pages.ts` a full-stack page module writes passes the type
   check on Deno.
 - **cli** (PR pending) — The Deno image no longer ships the Setu CLI, esbuild and Prettier.
-- **cli** (PR pending) — A command `setu generate --dir <path>` advises carries the folder, so it
-  runs against the same project.
+- **cli** (PR pending) — The next commands `setu generate --dir <path>` suggests carry the folder,
+  so they run against the same project; a printed check finding still says plain `setu sync`.
 - **cli** (#638) — `setu.E005` no longer counts an artifact named only in a comment, an import or a
   type position as registered by hand; a string, an object key or a use through an import alias
   still counts.

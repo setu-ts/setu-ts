@@ -13458,31 +13458,31 @@ combines the first site's hint and its path inside that schema, such as `PostOrd
 A root's `<operation>Body` / `<operation>Response200` name is reserved before its descendants are
 hoisted, so a child cannot take it. Anonymous schemas still use their first site's hint; adding a
 prior use can change that hint. Use an explicit id for a base name independent of operation order. A
-schema carrying an id is a component at any use count, a primitive included. The id names the first
-component documented from the schema. These get the next free name, such as `Order2`: its other
-form, when the request and response forms differ, as a plain `z.object`'s do (only the response form
-closes it to extra fields); each `params`, `query` or `headers` schema that uses it; and a route's
-use of a schema nested in an `addSchema` schema. The first use documented keeps the id, so the order
-of operations decides which one gets a suffix. A `.describe()` or `.meta()` copy that is a whole
-body or response is named after its route instead, such as `PostOrdersBody`. In bodies and
-responses, a schema registered with `addSchema` keeps the registered name instead of its id, and its
-request form, when it differs, is `<name>Input`; when it carries an id, each of those names is a
-`$ref` to an extra component such as `Schema`. A nullable primitive without an id stays inline.
-Regenerating a document/client may rename component types; inspect `setu client --check` output
-before replacing generated code.
+schema carrying an id is a component at any use count, a primitive included. The id names one
+component. A use that is documented separately gets a name of its own, either the next free one
+(`Order2`) or one from the place it is used (`PostOrdersBody`): the other form, when the request and
+response forms differ, as a plain `z.object`'s do (only the response form closes it to extra
+fields); a `.describe()`, `.meta()` or refined copy; a use in `params`, `query` or `headers`; and a
+use of a schema that an `addSchema` schema contains. The order of operations decides which use keeps
+the id. In bodies and responses, a schema registered with `addSchema` keeps the registered name
+instead of its id, and its request form, when it differs, is `<name>Input`; when it carries an id,
+each of those names is a `$ref` to an extra component such as `Schema`. A nullable primitive without
+an id stays inline. Regenerating a document/client may rename component types; inspect
+`setu client --check` output before replacing generated code.
 
 <!-- version:history -->
 
 **Single-use and primitive anonymous definitions inline (0.14.0).** An anonymous definition
 referenced exactly once among the reachable references — or one whose content is a primitive or a
-nullable primitive, whatever its count, or an enum repeated inside one body or response (a reused
-`formFile()` schema keeps one component) — is inlined: the `$ref` node is replaced with the
-definition, with any sibling keys already on the ref node (a `description`) kept and winning. Every
-other anonymous definition (an object or array referenced twice or more, or a recursive one) stays
-and is hoisted as before, and so is one enum schema that separate bodies or responses use; named
-definitions (`.meta({ id })`, registry ids) stay components. Documents therefore lose components
-named `<Root><Property>` that were single-use, and their content moves inline: a generated client
-that imported such a type name loses it, and the way out is `.meta({ id })` on that child.
+nullable primitive, whatever its count, or an enum or a union of primitives repeated inside one body
+or response (a reused `formFile()` schema keeps one component) — is inlined: the `$ref` node is
+replaced with the definition, with any sibling keys already on the ref node (a `description`) kept
+and winning. Every other anonymous definition (an object or array referenced twice or more, or a
+recursive one) stays and is hoisted as before, and so is one enum or union of primitives that
+separate bodies or responses use; named definitions (`.meta({ id })`, registry ids) stay components.
+Documents therefore lose components named `<Root><Property>` that were single-use, and their content
+moves inline: a generated client that imported such a type name loses it, and the way out is
+`.meta({ id })` on that child.
 
 `SchemaNodeHook` receives `(schema, path?)`, where path is a readonly JSON Schema position array,
 empty for the conversion root. The optional transformer definition-claim callback receives
