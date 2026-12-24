@@ -3,6 +3,7 @@ import { z } from 'zod-v4';
 import type { ZodType } from 'zod-v4';
 import type { RouteInfo } from '@setu-ts/common';
 import { OpenApiGenerator } from '../../src/generators/openapi-generator.ts';
+import { ZodToOpenApi } from '../../src/transformers/zod-to-openapi.ts';
 import type { OpenApiDocument } from '../../src/generators/openapi-generator.ts';
 /** A GET route that responds with `schema`. */
 function response(path: string, schema: unknown): RouteInfo {
@@ -552,6 +553,38 @@ describe('an id names its component however many sites reach the schema', () => 
         expect(schemasOf(doc)).not.toContain('Address2');
       },
     );
+
+    it.each([
+      ['string', z.string().min(2)],
+      ['nullable string', z.string().nullable()],
+      [
+        'discriminated union',
+        z.discriminatedUnion('kind', [
+          z.object({ kind: z.literal('a') }),
+          z.object({ kind: z.literal('b') }),
+        ]),
+      ],
+    ])('adds no number to the name of a copy that stays inline: %s', (_, schema) => {
+      const copy = schema.meta({ id: 'Original' }).describe('Old').meta({ deprecated: true });
+      const doc = new OpenApiGenerator({}).generate(
+        ['/a', '/b'].map((path) => response(path, z.object({ copy }))),
+      );
+      expect(schemasOf(doc)).toContain('GetAResponse200Copy');
+      expect(schemasOf(doc)).not.toContain('GetAResponse200Copy2');
+    });
+
+    it('claims the id of an annotated root when no component is waiting', () => {
+      const claims: string[] = [];
+      const transformer = new ZodToOpenApi(undefined, {
+        onDefinitionClaim: (hint) => {
+          claims.push(hint);
+          return hint;
+        },
+        onDefinition: () => {},
+      });
+      transformer.transform(address.describe('Old').meta({ deprecated: true }));
+      expect(claims).toEqual(['Address']);
+    });
 
     it('documents the request form of a registered schema inside a shared body', () => {
       const order = z.object({ sku: z.string() }).meta({ id: 'Order' });

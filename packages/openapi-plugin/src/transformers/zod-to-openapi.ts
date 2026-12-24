@@ -293,6 +293,35 @@ function copyValue(value: unknown): unknown {
 }
 
 /**
+ * Whether a transformed schema is a shape worth naming as a reusable
+ * component: an object, an array, or a composition (`anyOf`/`allOf`) or
+ * enumeration of them.
+ *
+ * A constrained primitive and a nullable primitive union are deliberately
+ * excluded — reusable components name structural models.
+ *
+ * @param schema - The transformed schema
+ * @returns `true` when the schema earns a `components/schemas` entry
+ */
+export function isStructuralShape(schema: OpenApiSchemaObject): boolean {
+  if (
+    schema.anyOf?.length === 2 &&
+    schema.anyOf.some((arm) => arm.type === 'null') &&
+    schema.anyOf.some(
+      (arm) => arm.type !== undefined && !['object', 'array', 'null'].includes(arm.type),
+    )
+  )
+    return false;
+  return (
+    schema.type === 'object' ||
+    schema.type === 'array' ||
+    schema.anyOf !== undefined ||
+    schema.allOf !== undefined ||
+    schema.enum !== undefined
+  );
+}
+
+/**
  * Whether a definition's content is an object or array schema (M143l §3.4).
  * A nullable object or array is still one: a `z.object().nullable()` def is
  * `{ anyOf: [{ type: 'object', … }, { type: 'null' }] }`, so the check looks
@@ -1136,7 +1165,8 @@ export class ZodToOpenApi {
     // A root that is a clone of a definition may carry the shape itself and
     // become the component waiting for the site's name. The definition then is
     // claimed like an anonymous one, or the component would refer to itself.
-    const rootIsShape = ['type', 'enum', 'anyOf', 'oneOf', 'allOf'].some((key) => key in root);
+    // Without a hook, or for a root that stays inline, no component is waiting.
+    const rootIsShape = this.#onSchema !== undefined && isStructuralShape(root);
     for (const key of reachable) {
       if (aliases.has(key)) continue;
       const atRoot = root.$ref === DEFS_REF_PREFIX + key;

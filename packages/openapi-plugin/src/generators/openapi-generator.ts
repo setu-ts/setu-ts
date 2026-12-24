@@ -14,7 +14,7 @@ import {
 } from '@setu-ts/common';
 
 import type { OpenApiSchemaObject } from '../transformers/zod-to-openapi.ts';
-import { ZodToOpenApi } from '../transformers/zod-to-openapi.ts';
+import { isStructuralShape, ZodToOpenApi } from '../transformers/zod-to-openapi.ts';
 import type { SchemaIo } from '../transformers/zod-to-openapi.ts';
 import {
   claimDeclaredOperationIds,
@@ -101,35 +101,6 @@ const UPLOAD_BODY_OWN_KEYWORDS: ReadonlySet<string> = new Set([
  */
 function defaultPathParamSchema(): OpenApiSchemaObject {
   return { type: 'string' };
-}
-
-/**
- * Whether a transformed schema is a shape worth naming as a reusable
- * component: an object, an array, or a composition (`anyOf`/`allOf`) or
- * enumeration of them.
- *
- * A constrained primitive and a nullable primitive union are deliberately
- * excluded — reusable components name structural models.
- *
- * @param schema - The transformed schema
- * @returns `true` when the schema earns a `components/schemas` entry
- */
-function isStructuralShape(schema: OpenApiSchemaObject): boolean {
-  if (
-    schema.anyOf?.length === 2 &&
-    schema.anyOf.some((arm) => arm.type === 'null') &&
-    schema.anyOf.some(
-      (arm) => arm.type !== undefined && !['object', 'array', 'null'].includes(arm.type),
-    )
-  )
-    return false;
-  return (
-    schema.type === 'object' ||
-    schema.type === 'array' ||
-    schema.anyOf !== undefined ||
-    schema.allOf !== undefined ||
-    schema.enum !== undefined
-  );
 }
 
 /** Produces a name suffix from schema positions, keeping author-chosen field names. */
