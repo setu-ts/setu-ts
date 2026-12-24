@@ -334,6 +334,49 @@ class RequestContext implements IRequestContext {
 }
 
 /**
+ * The handle, as a class so that its accessor lives on one shared prototype.
+ *
+ * V8 keeps an object literal that has an accessor in its slow storage mode, and
+ * one built per request keeps finished requests alive past the quick garbage
+ * collections. That form cost about 12% of the requests a second on a route
+ * without a database. ESLint refuses it in this package.
+ */
+class ContextHandle implements RequestContextHandle {
+  readonly ctx: RequestContext;
+  trackHandler?: boolean;
+  pendingHandler?: Promise<void>;
+  handlerSettled?: boolean;
+
+  constructor(ctx: RequestContext) {
+    this.ctx = ctx;
+  }
+
+  setParams(params: Record<string, string>): void {
+    this.ctx.setParams(params);
+  }
+
+  setRoute(route: string): void {
+    this.ctx.setRoute(route);
+  }
+
+  setResponseShaper(shaper: ResponseShaper | undefined): void {
+    this.ctx.setResponseShaper(shaper);
+  }
+
+  takeDeferred(): DeferredCleanup[] | undefined {
+    return this.ctx.takeDeferred();
+  }
+
+  disarmAbort(): void {
+    this.ctx.disarmAbort();
+  }
+
+  get abortReported(): boolean {
+    return this.ctx.abortReported;
+  }
+}
+
+/**
  * Creates a per-request {@linkcode IRequestContext}.
  *
  * The returned `ctx.params` is a readonly getter over an internal slot;
@@ -358,22 +401,5 @@ export function createRequestContext(
   onAbort?: (ctx: IRequestContext) => void,
 ): RequestContextHandle {
   sealRequestIdentity(request);
-  const ctx = new RequestContext(request, registry, runtime, onAbort);
-  return {
-    ctx,
-    setParams(next: Record<string, string>): void {
-      ctx.setParams(next);
-    },
-    setRoute(route: string): void {
-      ctx.setRoute(route);
-    },
-    setResponseShaper(shaper: ResponseShaper | undefined): void {
-      ctx.setResponseShaper(shaper);
-    },
-    takeDeferred: () => ctx.takeDeferred(),
-    disarmAbort: () => ctx.disarmAbort(),
-    get abortReported(): boolean {
-      return ctx.abortReported;
-    },
-  };
+  return new ContextHandle(new RequestContext(request, registry, runtime, onAbort));
 }

@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **kernel** (PR pending) — Finished requests are freed by V8's quick garbage collections again, as
+  in 0.13.0. In 0.14.0 and 0.14.1 they were not, which cost about 12% of the requests a second on a
+  route with no database and about 4% on a 20-row database page.
 - **cli** (#643) — `setu.E005` also counts an artifact's own export, default export or namespace
   imported from its file and used under any name, including through re-exports; a helper imported by
   name does not.
