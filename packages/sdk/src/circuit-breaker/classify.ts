@@ -67,8 +67,13 @@ export function classifyBreakerOutcome(error: unknown): BreakerOutcome {
   const refusal = outboundRefusalReasonOf(error);
   if (refusal !== undefined) {
     if (!REFUSALS_THE_ORIGIN_ANSWERED.has(refusal)) return 'ignore';
-    const { status } = error as { readonly status?: unknown };
-    return typeof status === 'number' && status >= 500 ? 'failure' : 'success';
+    try {
+      const { status } = error as { readonly status?: unknown };
+      return typeof status === 'number' && status >= 500 ? 'failure' : 'success';
+    } catch {
+      // A status that throws on read is none: never replace the caller's error.
+      return 'success';
+    }
   }
   return 'failure';
 }

@@ -92,6 +92,17 @@ describe('classifyBreakerOutcome', () => {
       outcome: 'ignore',
     },
     {
+      name: 'an answered refusal whose status throws when read',
+      error: {
+        name: 'OutboundRequestRefusedError',
+        reason: 'redirect',
+        get status(): never {
+          throw new Error('unreadable');
+        },
+      },
+      outcome: 'success',
+    },
+    {
       name: 'a similarly named error is no refusal',
       error: { name: 'OutboundRequestRefusedError2', reason: 'address' },
       outcome: 'failure',
