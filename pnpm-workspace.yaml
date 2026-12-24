@@ -105,6 +105,11 @@ allowBuilds:
 # reached only through dev tooling (vitest, vite, tinyglobby, fdir); no published package
 # depends on it at runtime (`pnpm why picomatch -r --prod` is empty). Remove this entry and
 # let the scan pick up the fix once picomatch publishes one.
+# GHSA-f763-mv98-7rv9 (mysql2 <=3.24.6) on the 0.14.1 hotfix only: mysql2 is reached through
+# devDependencies (prisma, drizzle-orm) and private example apps, never through a published
+# package's dependencies (`pnpm why mysql2 -r` lists every path). develop raises mysql2 to ^3.25.0
+# instead (f1b73cf9f); remove this entry by hand in the back-merge, which does not drop it.
 auditConfig:
   ignoreGhsas:
     - GHSA-fc5q-39xc-vjpf
+    - GHSA-f763-mv98-7rv9

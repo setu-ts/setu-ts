@@ -594,10 +594,10 @@ my-plugin/
   "files": ["dist"],
   "scripts": { "build": "tsc" },
   "peerDependencies": {
-    "@setu-ts/common": "^0.14.0"
+    "@setu-ts/common": "^0.14.1"
   },
   "devDependencies": {
-    "@setu-ts/common": "^0.14.0",
+    "@setu-ts/common": "^0.14.1",
     "typescript": "^6.0.3"
   }
 }

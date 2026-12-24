@@ -154,6 +154,8 @@ application running `errorHandler` answers an outage with a retryable `503` inst
 plain error. A value outside `0`–`2147483647` is refused with a `RangeError` when the application
 starts.
 
+<!-- version:history -->
+
 **The cloud arms are bounded too (since 0.14.0).** `aws-kms`, `gcp` and `azure` read the same
 `options.requestTimeoutMs` (default `5000`), which covers the SDK's own retries. A call that fails
 on the network, does not answer in time, gets a `5xx`, or (on `gcp`) a gRPC `UNAVAILABLE` or
@@ -223,6 +225,8 @@ Vault read/write HTTP 5xx responses reject with `SecretProviderUnavailableError`
 cloud-provider outages; 4xx handling is unchanged (404 reads return null).
 
 ## Options
+
+<!-- version:history -->
 
 | Option                                               | Provider                           | Description                                                                                                                                                   |
 | ---------------------------------------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
