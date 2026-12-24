@@ -875,9 +875,9 @@ describe('runGenerateCommand', () => {
 
   it.each([
     ['apps/api', '/app/apps/api', 'apps/api'],
-    ['../my api', '/my api', "'../my api'"],
+    ['../my api', '/my api', '../my\\ api'],
     ['-api', '/app/-api', '-api'],
-    ['~/svc', '/app/~/svc', "'~/svc'"],
+    ['~/svc', '/app/~/svc', '\\~/svc'],
   ])(
     'names the project a command advised with --dir %s must run against',
     async (dir, root, shown) => {

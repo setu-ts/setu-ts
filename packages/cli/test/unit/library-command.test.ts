@@ -108,7 +108,7 @@ describe('setu generate --dir on a workspace', () => {
   });
 
   it('names a member below the workspace a schematic was pointed at', async () => {
-    expect(await dispatch('service', 'tax')).toContain("Pass --dir='../acme/apps/<member>'.");
+    expect(await dispatch('service', 'tax')).toContain('Pass --dir=../acme/apps/<member>.');
   });
 });
 

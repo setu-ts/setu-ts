@@ -6,6 +6,7 @@
 
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import { reportAgentsHint } from '../utils/agents-hint.ts';
+import { dirArgument } from '../utils/dir-argument.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import { moduleRouteBase } from '../schematics/module-route-base.ts';
 import { API_REQUIRES_PAGE } from '../schematics/module-full-stack.ts';
@@ -276,21 +277,6 @@ export async function runGenerateCommand(
   );
 }
 
-/**
- * The ` --dir=…` a printed command needs to reach the project this run wrote to:
- * without it, a run started elsewhere advises a command that a workspace root
- * refuses, or that changes a sibling project.
- *
- * @param dirFlag - The `--dir` value of this run, or `undefined`
- * @returns The flag with a leading space, quoted when needed, or `''`. The `=`
- *   form, because a value may begin with `-`.
- */
-function dirArgument(dirFlag: string | undefined): string {
-  if (dirFlag === undefined) return '';
-  const value = escapeName(dirFlag);
-  return ` --dir=${/^[\w@%+=:,./-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`}`;
-}
-
 /** Generates with exactly one acquisition owned by its caller. */
 async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): Promise<number> {
   const dirFlag = stringFlag(args.flags, 'dir');
@@ -496,7 +482,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     deps.error(
       dirFlag === undefined
         ? '  Pass --dir apps/<member>.'
-        : `  Pass${dirArgument(`${dirFlag.replace(/\/+$/, '')}/apps/<member>`)}.`,
+        : `  Pass${dirArgument(dirFlag.replace(/\/+$/, ''))}/apps/<member>.`,
     );
     return EXIT_USAGE;
   }
