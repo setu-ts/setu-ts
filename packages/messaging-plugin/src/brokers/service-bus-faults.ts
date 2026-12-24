@@ -26,7 +26,7 @@ const REFUSAL_CODES = new Set([
  * entry just as the outage predicate does, not an earlier failure.
  * @param error - Translated SDK receive or send failure
  * @returns Whether the SDK reports MessagingEntityNotFound
- * @since 0.14.0
+ * @since 0.14.1
  * @internal
  */
 export function isServiceBusEntityMissing(error: unknown): boolean {
@@ -42,7 +42,7 @@ export function isServiceBusEntityMissing(error: unknown): boolean {
  * Determines whether a Service Bus failure is evidence of a transport outage.
  * @param error - SDK or raw socket failure
  * @returns Whether the data plane could not be reached reliably
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function isServiceBusOutage(error: unknown): boolean {
   if (error instanceof AggregateError) {
@@ -71,7 +71,7 @@ export function isServiceBusOutage(error: unknown): boolean {
  * Keeps the final retry's diagnostic visible while preserving the full failure.
  * @param error - Original SDK failure
  * @returns The original error or the final aggregate entry with its aggregate cause
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function serviceBusPublishCause(error: unknown): unknown {
   if (!(error instanceof AggregateError)) return error;
@@ -86,7 +86,7 @@ export function serviceBusPublishCause(error: unknown): unknown {
  * @param value - Configured concurrency
  * @returns An integer from 1 through 1000
  * @throws {RangeError} For an invalid concurrency
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function resolveServiceBusConcurrency(value: number | undefined): number {
   const concurrency = value ?? 1;

@@ -10,7 +10,7 @@ import {
  * @param value - Configured milliseconds
  * @returns The validated bound, default 15000; zero disables it
  * @throws {RangeError} For values outside the timer range
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function resolveSqsRequestTimeout(value: number | undefined): number {
   const timeout = value ?? 15000;
@@ -24,7 +24,7 @@ export function resolveSqsRequestTimeout(value: number | undefined): number {
  * @param error - Original SDK failure (including an already classified deadline)
  * @param source - Operation label
  * @returns Classified fault or the unchanged unrecognized failure
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function toSqsFault(error: unknown, source: string): unknown {
   const fault = toBackendFault(error, source);

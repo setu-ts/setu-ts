@@ -49,7 +49,7 @@ export function Processor(name: string, options?: ProcessOptions): SetuMethodDec
  * `ProcessOptions.onFailed`'s meaning: the FINAL attempt only, immediately
  * before the job is dead-lettered — not every failed attempt.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type OnJobEventType = 'completed' | 'failed' | 'progress';
 
@@ -83,7 +83,7 @@ export type OnJobEventType = 'completed' | 'failed' | 'progress';
  *  audited(job: IJob, result: unknown): void {}
  * }
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function OnJobEvent(event: OnJobEventType, jobName?: string): SetuMethodDecorator {
   return (_value, context): void => {
@@ -168,7 +168,7 @@ export function Every(intervalMs: number, options?: ScheduleOptions): SetuMethod
  *   warmCaches(): void {}
  * }
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function Delay(delayMs: number, options?: ScheduleOptions): SetuMethodDecorator {
   return methodDecorator((store, target, handler) => {
@@ -238,7 +238,7 @@ export function Subscribe(topic: string, options?: SubscribeOptions): SetuMethod
  *   }
  * }
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function Respond(topic: string, options?: SubscribeOptions): SetuMethodDecorator {
   return methodDecorator((store, target, handler) => {
@@ -287,7 +287,7 @@ export function Respond(topic: string, options?: SubscribeOptions): SetuMethodDe
  *   }
  * }
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function SubscribeBatch(
   topic: string,
@@ -347,7 +347,7 @@ export function SubscribeBatch(
  *   }
  * }
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function Subscription(): SetuMethodDecorator {
   return methodDecorator((store, target, handler) => {
@@ -405,7 +405,7 @@ export const OnOpen: SetuMethodDecorator = methodDecorator((store, target, handl
  *
  * @param event - The event name, in the called form
  * @returns A standard method decorator (called form)
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function OnMessage(event: string): SetuMethodDecorator;
 export function OnMessage(value: unknown, context: ClassMethodDecoratorContext): void;

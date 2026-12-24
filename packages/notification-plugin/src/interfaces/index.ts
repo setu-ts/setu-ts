@@ -249,7 +249,7 @@ export interface SlackChannelConfig {
  * resolved in `onInit` (the plugin then orders itself after
  * `CAPABILITIES.DATABASE`). One store channel per plugin.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface StoreChannelConfig {
   /** The channel kind discriminant: always `'store'`. @since 0.14.0 */

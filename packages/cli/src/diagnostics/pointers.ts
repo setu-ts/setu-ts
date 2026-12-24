@@ -16,7 +16,7 @@ export const REPAIR_SKILL_FILE = 'skills/setu-check/SKILL.md';
  *
  * @param id - A finding id, for example `setu.E001`
  * @returns The anchor without `#`, for example `setue001`
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function findingAnchor(id: string): string {
   return id.toLowerCase().replace(/[^a-z0-9_-]/g, '');
@@ -27,7 +27,7 @@ export function findingAnchor(id: string): string {
  *
  * @param id - A finding id
  * @returns `https://setu-ts.dev/packages/cli/check-repairs/#<anchor>`
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function findingDocsUrl(id: string): string {
   return siteUrl(`packages/cli/check-repairs/#${findingAnchor(id)}`);
@@ -40,7 +40,7 @@ export function findingDocsUrl(id: string): string {
  * @param id - A finding id
  * @param member - Whether the project is a workspace member (its modules are two levels up)
  * @returns For example `node_modules/@setu-ts/cli/skills/setu-check/SKILL.md#setue001`
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function findingRepairPath(id: string, member: boolean): string {
   return `${member ? '../../' : ''}node_modules/@setu-ts/cli/${REPAIR_SKILL_FILE}#${findingAnchor(id)}`;

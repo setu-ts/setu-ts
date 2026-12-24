@@ -27,7 +27,7 @@ export const TELEMETRY_SPAN_KEY = 'telemetry-plugin:span';
  * `ctx.state`. Entries were already filtered through the plugin's
  * allowlist before they were stored; downstream handlers read them from here.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export const TELEMETRY_BAGGAGE_STATE_KEY = 'telemetry-plugin:baggage';
 
@@ -170,7 +170,7 @@ export interface TracerHost {
  * application allows are read inbound, and only those same entries are written
  * outbound.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface BaggageConfig {
   /**

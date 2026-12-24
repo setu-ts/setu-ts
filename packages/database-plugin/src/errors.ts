@@ -83,7 +83,7 @@ export class UnsupportedIsolationLevelError extends Error {
  * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3),
  * never a caller-facing status.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class TransactionRollbackOnlyError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */
@@ -108,7 +108,7 @@ export class TransactionRollbackOnlyError extends Error {
  * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3),
  * never a caller-facing status.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class NestedTransactionOptionsError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */
@@ -144,7 +144,7 @@ export class NestedTransactionOptionsError extends Error {
  * Both schema names have passed the identifier grammar before they are bound,
  * so the message may name them.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class TenantSchemaConflictError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */
@@ -188,7 +188,7 @@ export class TenantSchemaConflictError extends Error {
  * Problem Details type: `DATABASE_PROBLEM_TYPES` has no 404 row, and the one
  * sibling 404 sets none either.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class TenantIdRefusedError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */
@@ -234,7 +234,7 @@ export class TenantIdRefusedError extends Error {
  * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3),
  * never a caller-facing status.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class OuterWriteInTransactionError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */
@@ -913,7 +913,7 @@ export class VersionConflictError extends Error {
  * The write refers to a missing record or removes a referenced record.
  * The server refused the write; changing the input is required.
  * Problem identity and client action: docs/problem-types.md.
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class ForeignKeyViolationError extends Error {
   /** Stable error discriminant. */
@@ -938,7 +938,7 @@ export class ForeignKeyViolationError extends Error {
 /**
  * A required field has no value and the server refused the write.
  * Problem identity and client action: docs/problem-types.md.
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class NotNullViolationError extends Error {
   /** Stable error discriminant. */
@@ -1052,7 +1052,7 @@ const SQL_MODE_HAZARD =
  * the expiry is the `cause`), and, once a connection a pool opened later
  * reported the mode, by every later call on the adapter. The unread case
  * carries `unreadReason`. This configuration fault has no HTTP status hint.
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class UnsupportedSqlModeError extends Error {
   /** Stable error discriminant. */
@@ -1104,7 +1104,7 @@ export class UnsupportedSqlModeError extends Error {
  * `updateVersioned` and `deleteVersioned` too, at the call; the mode is read
  * at `connect()` from the client's datasource block. This configuration fault
  * has no HTTP status hint.
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class UnsupportedRelationModeError extends Error {
   /** Stable error discriminant. */

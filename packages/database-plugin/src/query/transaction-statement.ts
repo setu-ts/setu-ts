@@ -35,7 +35,7 @@ export interface TransactionStatementProvider {
  *   {@linkcode TRANSACTION_STATEMENT} member — a transaction that cannot run
  *   one (a non-PostgreSQL Drizzle dialect, another adapter), which schema
  *   isolation cannot be served by
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function runTransactionStatement(holder: unknown, sql: string): Promise<void> {
   if (

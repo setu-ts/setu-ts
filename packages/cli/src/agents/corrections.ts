@@ -4,7 +4,7 @@ import type { ProjectFacts } from './facts.ts';
 /**
  * A correction's applicability and the packages whose exports its right side uses.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface ICorrection {
   readonly id: string;
@@ -25,7 +25,7 @@ export interface ICorrection {
  * Fixed order is the order in the generated brief. Placement variants of one
  * pair carry mutually exclusive `applies`, so exactly one renders per project.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export const CORRECTIONS: readonly ICorrection[] = [
   {

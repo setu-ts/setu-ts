@@ -31,7 +31,7 @@ export interface Exemplar {
  * What the metric instruments call on observation, and what the OpenMetrics
  * renderer reads back. Satisfied by {@linkcode ExemplarStore}.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface ExemplarLookup {
   /** Records the latest exemplar of a counter series. */
@@ -47,7 +47,7 @@ export interface ExemplarLookup {
 /**
  * The store the metrics service builds when the `exemplars` option is on.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class ExemplarStore implements ExemplarLookup {
   readonly #counter = new Map<string, Exemplar>();

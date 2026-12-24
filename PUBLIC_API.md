@@ -246,6 +246,7 @@ interface Application {
   inject(request: InjectRequest): Promise<InjectResponse>;
 }
 
+// version:history
 interface StartOptions {
   port?: number;
   hostname?: string;
@@ -319,6 +320,8 @@ supplied. A `port: 0` start logs `Server listening on an ephemeral port` with no
 logger, nothing is logged; a logger that throws never fails `start()`. Deno also keeps its own
 native listening banner, so a Deno start shows both lines.
 
+<!-- version:history -->
+
 ### Shutdown, crashes and a stop during start (0.14.0)
 
 With a logger registered, `stop()` logs `Server stopping` (`{ inFlight }`) as it begins,
@@ -340,6 +343,8 @@ step runs: a `listen()` already pending when `stop()` is called may still bind, 
 closes that handle as soon as it resolves. `stop()` resolves; the kernel logs `Startup cancelled` at
 `warn`. Once startup has passed its last step, a `stop()` that lands before `start()` resolves waits
 for it and stops normally.
+
+<!-- version:history -->
 
 ### HEAD, client aborts and failed streams (0.14.0)
 
@@ -399,6 +404,8 @@ so you can call `inject()` or `fetch()` directly. See
 
 `InjectRequest.ip?: string` optionally supplies the socket peer as `IRequest.ip` (M113n). Omitting
 it leaves the injected request without a peer.
+
+<!-- version:history -->
 
 `InjectRequest.signal?: AbortSignal` (0.14.0) is passed through to `ctx.signal`, so a test can abort
 a request; an already-aborted signal is reported like a client that left.
@@ -928,6 +935,7 @@ interface IRuntimeServices {
   randomBytes(length: number): Uint8Array;
   subtle: SubtleCrypto;
 
+  // version:history
   now(): number;
   hrtime(): number;
   setTimeout(fn: () => void, ms: number): TimerHandle;
@@ -939,6 +947,7 @@ interface IRuntimeServices {
   env: Record<string, string | undefined>;
   exit(code?: number): never;
 
+  // version:history
   fs?: IFileSystem;
   workers?: IWorkerHost;
   dns?: IDnsResolver;
@@ -950,9 +959,12 @@ interface IRuntimeServices {
   createAsyncContext?<T>(): IAsyncContext<T>; // since 0.14.0; absent on a runtime without AsyncLocalStorage
 }
 
+// version:history
 type RuntimeSignal = 'SIGTERM' | 'SIGINT' | 'SIGHUP'; // 'SIGHUP' since 0.14.0
 type FatalErrorOrigin = 'uncaughtException' | 'unhandledRejection'; // since 0.14.0
 ```
+
+<!-- version:history -->
 
 `IAsyncContext<T>` (since 0.14.0) is the runtime-agnostic twin of `AsyncLocalStorage`: one context
 per `createAsyncContext()` call, living as long as its owner. `run(value, fn)` installs `value` for
@@ -969,6 +981,8 @@ interface IAsyncContext<T> {
   get(): T | undefined;
 }
 ```
+
+<!-- version:history -->
 
 `IFileSystem` provides `readFile`/`writeFile`/`stat`/`readdir`/`mkdir`/`rm`, plus an **optional**
 `realPath(path): Promise<string>` that canonicalizes a path following symlinks. `realPath` is
@@ -998,6 +1012,7 @@ interface IWorkerHost {
   reportsExit?(): boolean;
 }
 
+// version:history
 interface IWorkerHandle {
   // `transfer` (since 0.14.0): buffers moved, not copied, and detached in the sender.
   postMessage(message: unknown, transfer?: readonly ArrayBuffer[]): void;
@@ -1035,6 +1050,8 @@ it is not present; the `ServiceDiscoveryPlugin`'s `'dns'` provider throws a type
 | `onFatalError`       | ✅   | ✅             | ✅  | ❌                                       |
 | `waitUntil`          | ❌   | ❌             | ❌  | ✅ (with `RuntimePlugin({ waitUntil })`) |
 
+<!-- version:history -->
+
 `waitUntil` (0.14.0) keeps the current invocation alive until a promise settles, on a platform that
 may end an invocation with its response. Only the Cloudflare Workers runtime has it, and only when
 `RuntimePlugin({ waitUntil })` (or `createRuntimeServices({ waitUntil })`,
@@ -1058,6 +1075,8 @@ registering for `SIGTERM` throws rather than no-opping — so the presence of th
 runtime can register a handler", never "this platform raises signals". A no-op was rejected
 deliberately: it would let a caller conclude its shutdown handler runs when it never would.
 
+<!-- version:history -->
+
 `onFatalError` (0.14.0) observes an error about to end the process and returns a function that
 removes the handler. It never keeps the process alive: the exit code and the runtime's own report on
 stderr are unchanged. Node uses `uncaughtExceptionMonitor`; Deno the global `error` and
@@ -1072,6 +1091,8 @@ an `unhandledRejection` listener handles a rejection on both. Deno cannot tell a
 Bun the observer assumes the default `--unhandled-rejections` mode: under `warn` or `none`, where
 Bun survives a rejection, it reports the first one as fatal and observes no later rejection. One
 process listener per mechanism exists while any handler is subscribed.
+
+<!-- version:history -->
 
 ```typescript
 interface DnsResolverOptions { // since 0.14.0
@@ -1091,6 +1112,8 @@ interface SrvRecord {
   readonly weight: number;
 }
 ```
+
+<!-- version:history -->
 
 #### Chosen DNS servers (since 0.14.0)
 
@@ -1138,6 +1161,8 @@ On all four resolver implementations (default and chosen-server), `resolveHost` 
 AAAA. When both fail, the outer error has an `AggregateError` cause with `errors` in A-then-AAAA
 order. A single successful family still wins, even if it returns an empty list.
 
+<!-- version:history -->
+
 `SrvRecord.host` is deliberately named that rather than reusing a runtime's own spelling: Deno calls
 the field `target` and Node calls it `name`, and passing either through unchanged would type-check
 on both runtimes while producing `undefined` hostnames on one. `resolveHost` concatenates `A` and
@@ -1146,6 +1171,8 @@ record at all. Since 0.14.0 the outer error's cause is an `AggregateError` whose
 A-then-AAAA order, retaining both runtime failures. One successful family wins. The runtime package
 exports both resolver factories: `createNodeDnsResolver(dns?)` (shared by the Node and Bun adapters,
 over `node:dns/promises`) and `createDenoDnsResolver(host)` (over `Deno.resolveDns`).
+
+<!-- version:history -->
 
 #### Guarded fetch (since 0.14.0)
 
@@ -1160,6 +1187,7 @@ response size — for URLs a user or tenant supplied (webhook endpoints, callbac
 ```typescript
 type GuardedFetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 
+// version:history
 interface GuardedFetchOptions { // since 0.14.0
   readonly trustedOrigins?: readonly string[]; // exact origins; a non-origin throws RangeError
   readonly timeoutMs?: number; // default 30_000; a positive integer up to 2_147_483_647
@@ -1396,6 +1424,8 @@ app.middleware.add(
 
 The middleware resolves `CAPABILITIES.LOGGER` on each request, creates a child logger bound to
 `requestId`, and logs:
+
+<!-- version:history -->
 
 - `request received` at `debug` (method, path — the concrete path as the client sent it, not a route
   template). Set `level: 'debug'` to emit this arrival entry; its metadata is not built when the
@@ -1740,6 +1770,8 @@ unreadable.
 
 ### JSON parts in form bodies (`@setu-ts/validation-plugin/zod`)
 
+<!-- version:history -->
+
 `formJson(schema)` (since 0.14.0) parses and documents a JSON part of a form body. A string part (a
 multipart or urlencoded part) is parsed with `JSON.parse` and the result validated with `schema`. A
 file part — a value with the parsed `FormFile` shape (`filename`, `mimeType`, `data`) — is a JSON
@@ -1810,6 +1842,8 @@ app.router.post('/users', {
   },
 });
 ```
+
+<!-- version:history -->
 
 `validation.validate()` is synchronous. A schema with an asynchronous rule makes it throw a
 `TypeError` naming `validateAsync`; call `await validation.validateAsync(schema, data)` instead, on
@@ -2022,6 +2056,8 @@ The database driver's existing unavailable-errno classification uses the shared
 `isConnectionFaultCode(code)` predicate from `@setu-ts/common`. The eight-code set is
 module-private; status classification is unchanged.
 
+<!-- version:history -->
+
 ### Field-level encryption (M146, since 0.14.0)
 
 `DatabaseConnectionOptions.encryption?: DatabaseEncryptionOptions` encrypts named fields of named
@@ -2052,6 +2088,8 @@ string). The additional data is the length-prefixed `sfe1|entity|field|keyId|ten
 `eq`/`in`, a write precondition) becomes an equality on the column, which is never returned in a row
 and never written directly. Every built-in data source reports its key columns, so an encrypted key
 field is refused. All three errors answer the masked 500.
+
+<!-- version:history -->
 
 ### Write stamps (since 0.14.0)
 
@@ -2152,6 +2190,8 @@ schema.
 `DatabaseAdapterOptions.transactionTimeout` (ms, default `30000`) raises Prisma's ~5 s
 interactive-transaction default, which is too short for a full Unit of Work. It is read by the
 Prisma adapter only; Memory and Drizzle ignore it.
+
+<!-- version:history -->
 
 Prisma v7 clients are generated into an application-selected output path, so the Prisma adapter
 requires an application-created `options.prismaClient`; it never imports or constructs that client.
@@ -2340,6 +2380,8 @@ For a custom adapter, declare `transactionIsolationLevels` on `IDatabaseAdapter`
 explicit capability the database service refuses every requested isolation level rather than
 assuming a zero-argument `beginTransaction()` honours it.
 
+<!-- version:history -->
+
 #### Nested transactions join the caller (since 0.14.0)
 
 A `transaction()` call running inside another one's work — the same async flow, on the same
@@ -2372,6 +2414,8 @@ Subscriptions match entity names through the writing service's adapter key
 whose key equals its own, in and out of `db.transaction(...)`; the event keeps the name the caller
 wrote. Two Drizzle table objects for one SQLite or MySQL table that differ only in letter case get
 two keys. An adapter without the member matches by exact name.
+
+<!-- version:history -->
 
 #### Deferring work until the caller's transaction settles (since 0.14.0)
 
@@ -2501,6 +2545,8 @@ waiter before rejecting it, so waiting may already be zero. A new-connection han
 not saturation. Without a readable capacity snapshot, an unanswered probe is degraded. The
 vector-store plugin owns another pool and adds `totalCount >= options.max` to its saturation rule;
 it counts its own statements and reports stale progress as down rather than degraded.
+
+<!-- version:history -->
 
 **Since M95b** the payload also carries `reachable` whenever the adapter carries a liveness probe
 (the optional `IDatabaseAdapter.isHealthy?()`): `true` — the backend answered; `false` — `down`; a
@@ -2793,6 +2839,8 @@ count path. On the root client the count path runs in
 runs directly. A `count` above 1 throws an `Error` naming the entity and `keyColumns`, which rolls
 the write back.
 
+<!-- version:history -->
+
 Since 0.14.0 the count path refuses a client whose schema sets `relationMode = "prisma"`:
 `updateWhere` and `deleteWhere` (so `updateVersioned` and `deleteVersioned`), on the root client, in
 a unit of work and through `createPrismaDataSource`, throw `UnsupportedRelationModeError` (`name`
@@ -2819,6 +2867,8 @@ a field another model references with `onUpdate: Cascade` and loses a race can s
 the child rows. `PrismaAdapter`, `DrizzleAdapter`, `DynamoAdapter` and `BigtableAdapter` take an
 optional `warn` callback as their last constructor parameter; the plugin passes its logger, and an
 adapter built directly without one logs nothing.
+
+<!-- version:history -->
 
 The memory overlay and D1 batch transaction sources omit both members: the result is unknown until
 commit, so the repository refuses `'conditional-write'`. Prisma, Drizzle and MongoDB transaction
@@ -3036,6 +3086,8 @@ inferred:
 A `Date` is refused on a path filter on every SQL adapter: a JSON document has no date type, so the
 stored representation is whatever the writer chose. Compare an ISO string, or give the value its own
 column.
+
+<!-- version:history -->
 
 **Prisma requires `provider`** and **Drizzle may require `dialect`** for a path filter, because the
 syntax differs per connector and neither library publishes a discriminant the adapter can read
@@ -3524,6 +3576,8 @@ injection seam, so an application implementing its own facade can name every sig
 `createInjectedBigtableLoader` and `createLazyBigtableLoader` build the two loader arms;
 `BigtableClientConfiguration` is what the lazy one takes.
 
+<!-- version:history -->
+
 ### NoSQL call bound, readiness and client options (since 0.14.0)
 
 `DynamoAdapterOptionsBase`, `CosmosAdapterOptionsBase` and `BigtableAdapterOptionsBase` gain:
@@ -3552,6 +3606,8 @@ bound:
   still rejected at `requestTimeoutMs` (504), though the facade's own work runs on.
 
 ### Exports
+
+<!-- version:history -->
 
 | Export                                                                                                                                                                                                                                                                                                                  | Kind                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -3625,6 +3681,8 @@ The served `detail` is composed from this package's own structured fields (`feat
 is reachable only in the log, and is what `errorHandler` records. So the response gains a status and
 a sentence without gaining a disclosure channel; a hinted error is exempt from `maskInternalErrors`
 precisely because there is no driver output in its body to mask.
+
+<!-- version:history -->
 
 **Driver conditions (since 0.14.0).** `DatabaseService` classifies repository calls, `query()`,
 transaction acquisition and database-specific errors thrown by transaction work. Commit maps only
@@ -4404,6 +4462,8 @@ what changed is that the refusal is legible.
 > is `401` gets the header before it is rethrown. No `error_description`, `realm` or `error_uri` is
 > sent, and nothing the request supplied is echoed: every value comes from configuration, from a
 > fixed error code, or from a build-time-validated scope token.
+
+<!-- version:history -->
 
 ### Signed values and account flows (M147, 0.14.0)
 
@@ -5204,13 +5264,19 @@ credentialed responses. List the origins, or pass a `CorsOriginMatcher`.
 
 #### Security Headers (`securityHeadersMiddleware`)
 
+<!-- version:history -->
+
 Sets headers **before** `next()` so they persist through handler and downstream short-circuits.
 Default set: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
 `Referrer-Policy: no-referrer`, `Strict-Transport-Security: max-age=31536000; includeSubDomains`,
 and (0.14.0) `Cross-Origin-Opener-Policy: same-origin-allow-popups`. CSP and Permissions-Policy have
 no default (explicitly configure to enable). Per-header `false` omits that header.
 
+<!-- version:history -->
+
 Since 0.14.0 (M146):
+
+<!-- version:history -->
 
 - `Cross-Origin-Opener-Policy: same-origin-allow-popups` is a default: a cross-origin opener loses
   its handle on the window. A popup that leaves for another origin and returns to an application
@@ -5352,6 +5418,8 @@ Registers `ICacheStore` under `CAPABILITIES.CACHE`.
 
 ### Exports
 
+<!-- version:history -->
+
 | Export                    | File                                 | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `CachePlugin`             | `src/plugin/cache-plugin.ts`         | Plugin factory                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -5425,6 +5493,8 @@ const cache = app.services.get<CacheService>('cache');
 const user = await cache.getOrSet(`user:${id}`, async () => await getUser(id), 3600);
 ```
 
+<!-- version:history -->
+
 Since 0.14.0 the third argument also takes a `GetOrSetOptions` object
 (`{ ttlSeconds?, staleSeconds? }`). `staleSeconds` stores the value in a stale-while-revalidate
 envelope whose store TTL covers BOTH windows (`ttlSeconds + staleSeconds`). A hit inside the fresh
@@ -5463,6 +5533,8 @@ SWR runtime, the factories run as before. `get()` unwraps the envelope; plain va
 `staleSeconds` must be a finite number >= 0 and needs a fresh window from `ttlSeconds` or the
 service's default TTL (`RangeError` otherwise); a `CacheService` built without the SWR runtime the
 plugin assembles from `ctx.runtime` throws.
+
+<!-- version:history -->
 
 `store: 'custom'` (since 0.14.0) wraps an application-built `ICacheStore` — `options.store`,
 required with that arm and refused with every other, both checked when `CachePlugin(...)` is called.
@@ -5537,6 +5609,8 @@ or registered by application code are outside coverage.
 
 ### Cache Middleware
 
+<!-- version:history -->
+
 Transparent response-caching middleware that stores full HTTP responses (status, headers, body) and
 replays them on cache HIT without invoking the handler. Concurrent misses for one key coalesce
 within one process: the leader answers `X-Cache: MISS` and waiters replay a cacheable buffered
@@ -5566,6 +5640,8 @@ app.router.get('/users/:id', {
 
 #### Options
 
+<!-- version:history -->
+
 | Option              | Type                         | Default              | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ------------------- | ---------------------------- | -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ttlSeconds`        | `number`                     | store default        | Per-route TTL override in seconds; when omitted the store's `defaultTtl` applies                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
@@ -5575,6 +5651,8 @@ app.router.get('/users/:id', {
 | `store`             | `string`                     | `CAPABILITIES.CACHE` | Capability token for the cache store to use                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `cacheableStatuses` | `number[]`                   | `[200]`              | HTTP status codes eligible for caching                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `credentialCookies` | `readonly string[]`          | any cookie           | The cookie names that make a request credentialed (0.14.0); `Authorization` always does. A credentialed request is served a HIT only from an entry stored with `Cache-Control: public` whose `Vary` names neither `Cookie` nor `Authorization`, never joins or leads a coalesced flight, and its response is stored only when it says `public` and varies on neither. A response varying on `Cookie` or `Authorization` is stored and served only for requests carrying no cookie and no `Authorization`, whatever `credentialCookies` names, and a request carrying any cookie never joins or leads a coalesced flight; a `Vary: *` response is never stored. Omitted, any cookie counts; `[]` leaves only `Authorization` |
+
+<!-- version:history -->
 
 Since 0.14.0 a response is never stored when its `Cache-Control` holds `private` or `no-store` or
 its `Vary` is `*`, or when it was captured after a component set `PER_VISITOR_RESPONSE_STATE_KEY`,
@@ -5968,11 +6046,16 @@ the upgrade, metrics apply, and a draining application answers `503` — none of
 before, which was the security defect M70a closed. On an **accepted** upgrade the adapter answers
 with the runtime's own `101`, which does not carry response headers a middleware set on
 `ctx.response` (security headers, `Set-Cookie`); a refused upgrade is an ordinary HTTP response and
-carries them all. Upgrade **detection** (the RFC 6455 header check) lives in the service's own
-router, inside its error-reporting wrapper, because `WsRouteTable` matches on path alone and a
-routing failure has no other place to be logged. A non-conformant upgrade carrying a body is refused
-`400` by the kernel before any handshake is attempted, so the behaviour is one thing on all four
-adapters instead of a runtime-specific failure inside the upgrade call.
+carries them all, except the `400`s the Node adapter answers before the pipeline runs (below).
+Upgrade **detection** (the RFC 6455 header check) lives in the service's own router, inside its
+error-reporting wrapper, because `WsRouteTable` matches on path alone and a routing failure has no
+other place to be logged. On Bun, Deno and Workers a non-conformant upgrade carrying a body is
+refused `400` by the kernel before any handshake is attempted, instead of failing inside the upgrade
+call. On Node the upgrade request is rebuilt without its body, so the kernel never sees one: the
+adapter refuses any upgrade that announces a body (a `Transfer-Encoding`, or a `Content-Length`
+other than `0`) with `400` before the pipeline runs, as it refuses a `Host` or target the plain HTTP
+path refuses, an empty `Host`, and a WebSocket upgrade that is not a GET. Those refusals carry no
+middleware headers.
 
 Since M73 the pipeline's authenticated principal rides the upgrade: the kernel passes
 `ctx.request.user` to `IWebSocketService.routeUpgrade`, and `onOpen`'s `WebSocketConnectionContext`
@@ -6070,6 +6153,8 @@ ws.route(
 
 ### Exports
 
+<!-- version:history -->
+
 | Export                           | Kind             | Purpose                                                                  |
 | -------------------------------- | ---------------- | ------------------------------------------------------------------------ |
 | `WebSocketPlugin`                | function         | Creates the plugin                                                       |
@@ -6095,6 +6180,8 @@ ws.route(
 | `LocalBroadcastOptions`          | type             | `broadcastLocal` options — adds `exceptId`/`exceptIds` to exclude by ID  |
 
 ### Notes
+
+<!-- version:history -->
 
 - **Routes match on exact path.** Variable data travels in the query string and reaches `onOpen` via
   `WebSocketConnectionContext.query`. Pattern parameters (`:id`) are deliberately not supported: the
@@ -6227,6 +6314,8 @@ frame kind and name metadata but no frame data. The latest 100 failures are reta
 `IRealtimeHandlerErrorReporter`; omitted, they retain history only. Custom transports are used as
 supplied and own their reporting.
 
+<!-- version:history -->
+
 | Option                    | Applies to               | Default                  | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ------------------------- | ------------------------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `transport`               | all                      | `'memory'`               | `'memory' \| 'messaging' \| 'redis' \| 'custom'`                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -6253,6 +6342,8 @@ The memory, messaging, and Redis transports retain the most recent 100 subscribe
 
 ### Transports
 
+<!-- version:history -->
+
 | `transport`   | Crosses processes | Dependencies                   | Notes                                                          |
 | ------------- | ----------------- | ------------------------------ | -------------------------------------------------------------- |
 | `'memory'`    | No                | None                           | The default, and a real single-process bus rather than a no-op |
@@ -6261,6 +6352,8 @@ The memory, messaging, and Redis transports retain the most recent 100 subscribe
 | `'custom'`    | Depends           | None                           | Any `IRealtimeBackplane`                                       |
 
 ### Exports
+
+<!-- version:history -->
 
 | Symbol                                                                                                                             | Kind              | Description                                                                                                                                       |
 | ---------------------------------------------------------------------------------------------------------------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -6413,6 +6506,8 @@ package README's "What `SameSite` does not separate".
 
 ### Options
 
+<!-- version:history -->
+
 | Option                   | Type                                   | Default                    | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | ------------------------ | -------------------------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `secret`                 | `string \| readonly string[]`          | resolved                   | Index 0 seals; every entry can open, so rotation does not log users out                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -6441,6 +6536,8 @@ package README's "What `SameSite` does not separate".
 | `restoreRevocationCheck` | `boolean`                              | `false`                    | Store strategy only (0.14.0). Reads the `revoked:`/`superseded:` markers beside the row on every store-held restore, closing the one-round-trip window. `TypeError` without `store`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 
 ### Exports
+
+<!-- version:history -->
 
 | Export                          | Kind      | Purpose                                                                                                                                                                                                                                                                  |
 | ------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -6471,6 +6568,8 @@ package README's "What `SameSite` does not separate".
 | `PublishedCsrfConfig`           | interface | The shape published under `CSRF_CONFIG_STATE_KEY` — a frozen, request-local `{ fieldName }`, never the middleware's own shared config                                                                                                                                    |
 | `CacheSessionStoreOptions`      | interface | The cache store's key namespacing                                                                                                                                                                                                                                        |
 
+<!-- version:history -->
+
 ### Remember-me (M147, 0.14.0)
 
 `ISession.setPersistence(mode)` (an optional member of the `common` interface, implemented here)
@@ -6485,6 +6584,8 @@ keeps today's cookie. With `rememberMaxAge` set, sign-out markers and the stale-
 instead of `maxAge`. `auth-plugin`'s `signIn({ remember })` calls it.
 
 ### Notes
+
+<!-- version:history -->
 
 - **Revocation under concurrency (0.14.0).** On the store strategy a sign-out writes `revoked:<id>`
   and a regeneration `superseded:<old id>` before deleting the row; every commit to a restored id
@@ -6982,6 +7083,8 @@ defineWorkerTask<Uint8Array, Uint8Array>(async (imageBytes) => {
 });
 ```
 
+<!-- version:history -->
+
 Since 0.14.0 a task can also MOVE buffers back instead of copying them: return
 `transferable(result, buffers)` (same subpath) and the task port posts the unwrapped result with
 `buffers` as the reply's transfer list. The buffer list is validated at wrap time by the same
@@ -7028,6 +7131,8 @@ app.router.post('/thumbnail', async (ctx) => {
 | `host`             | `IWorkerHost`                     | `runtime.workers`        | Injected host, wins over the runtime's; for tests.                                                                                                        |
 
 ### Interface Reference
+
+<!-- version:history -->
 
 - `WorkerPoolService` — the `IWorkerPool` implementation the plugin registers under
   `CAPABILITIES.WORKER_POOL`; exported for direct construction in tests. Its constructor refuses an
@@ -7549,6 +7654,8 @@ await secrets.rotate('database/password', newPassword); // throws for the env pr
 
 ### Options
 
+<!-- version:history -->
+
 | Option                                               | Provider                                          | Description                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ---------------------------------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `provider`                                           | —                                                 | `'env'` (default), `'aws-kms'`, `'gcp'`, `'azure'`, `'vault'`, `'credentials-file'` (0.14.0).                                                                                                                                                                                                                                                                                                                              |
@@ -7567,6 +7674,8 @@ await secrets.rotate('database/password', newPassword); // throws for the env pr
 | `options.http`                                       | `vault`                                           | Injected `fetch`-shaped function (defaults to global `fetch`).                                                                                                                                                                                                                                                                                                                                                             |
 | `options.requestTimeoutMs`                           | `vault`, and since 0.14.0 `aws-kms`/`gcp`/`azure` | Bound on one backend call in ms, an SDK's own retries included; `0` disables. Default `5000`. A value outside `0`–`2147483647` throws `RangeError` at startup.                                                                                                                                                                                                                                                             |
 | `options.credentialsFile`                            | `credentials-file`                                | Since 0.14.0. `CredentialsFileOptions` `{ path?, contents?, keyName? }`: exactly one of `path` (read once with `runtime.fs`) and `contents` (Workers); the key is read from `runtime.env[keyName]`, default `SETU_CREDENTIALS_KEY`. Invalid shapes throw `TypeError` at construction.                                                                                                                                      |
+
+<!-- version:history -->
 
 Since 0.14.0 the `aws-kms`, `gcp` and `azure` arms answer an outage — a refused or lost connection,
 an expired `requestTimeoutMs`, a `5xx`, a gRPC `UNAVAILABLE` or `DEADLINE_EXCEEDED` — with
@@ -7616,6 +7725,8 @@ backend answers, a refused credential included.
   A bootstrap that assumes `set()` creates is correct for `vault` and `azure`, and wrong for
   `aws-kms` and `gcp`. On those two, create the secret out of band before the first `set()`.
 
+<!-- version:history -->
+
 - `SecretsServiceOptions`, `SecretsPluginOptions`, `SecretsFieldKeysOptions` (0.14.0),
   `SecretsProviderType`, `SecretsProviderOptions`, `AwsKmsProviderOptions`,
   `GcpSecretManagerProviderOptions`, `AzureKeyVaultProviderOptions`, `HashiCorpVaultProviderOptions`
@@ -7624,9 +7735,13 @@ backend answers, a refused credential included.
   injection types.
 - `ISecretManager` — re-exported from `@setu-ts/common` (`get` / `has` / `rotate`).
 
+<!-- version:history -->
+
 - `CredentialsFileError` (`reason`: `CredentialsFileErrorReason`), `generateCredentialsKey`,
   `sealCredentials`, `openCredentials`, type `CredentialsFileOptions` — the encrypted credentials
   file (0.14.0).
+
+<!-- version:history -->
 
 **Encrypted credentials file (M147, 0.14.0).** The file is one JSON envelope
 `{ "v": 1, "alg": "A256GCM", "iv", "ct" }`: AES-256-GCM over a JSON object of string values, with
@@ -7638,6 +7753,8 @@ never a key or value, so the application does not start. It is read-only: `rotat
 `ReadOnlySecretProviderError` (`501`).
 
 ### Health status
+
+<!-- version:history -->
 
 Since **M90b** the indicator reports two signals, and no longer conflates them: the provider's
 lifecycle (`isReady()`) and its reachability. Vault is probed with an unauthenticated request to
@@ -7735,6 +7852,8 @@ await audit.log({
 `id`/`timestamp`. Stored records add both internally and are immutable once written. Retrieval is
 not part of the public capability this milestone.
 
+<!-- version:history -->
+
 ### Scoped writes (since 0.14.0)
 
 `IAuditLogger.log(entry, options?: AuditLogOptions)` accepts
@@ -7745,6 +7864,8 @@ options.table (default audit_logs) must use the stored snake_case property names
 resource_id and user_id. SQL adapters refuse unknown fields. With no scope, client.insert is used.
 Memory, log and file sinks reject a scope with the exported `AuditScopeUnsupportedError`, before
 writing. Use database storage to join the transaction or omit the scope for an independent write.
+
+<!-- version:history -->
 
 ### Automatic recording and integrity (since 0.14.0)
 
@@ -7846,6 +7967,8 @@ entry; it detects neither the deletion of an entry nor the truncation of the tra
 
 ### Options
 
+<!-- version:history -->
+
 | Option           | Backend    | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ---------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `storage`        | —          | `'memory'` (default), `'log'`, `'database'`, `'file'`. Unknown values throw at registration.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
@@ -7858,6 +7981,8 @@ entry; it detects neither the deletion of an entry nor the truncation of the tra
 | `record`         | —          | Automatic recording (since 0.14.0): `{ dataChanges: { entities, before?, connection?, attribute? }, authentication: true }` audits writes to the listed entities inside their own transaction, and records each authentication event the source delivers (best-effort: the source drops past 1000 pending deliveries of an event's class — failed sign-ins, or everything else — and skips a listener whose call is past 5000 ms) as `{ action, resource: 'session', result, userId?, metadata: { method, reason?, tenantId? } }` — actions `sign-in`, `sign-in-failed`, `sign-out`; `authentication` needs `CAPABILITIES.AUTH_EVENTS` (an optional dependency, present when auth-plugin's `signIn` is configured) and refuses to start without that source; `dataChanges` needs `CAPABILITIES.DATA_CHANGES` (or its `data-changes.<connection>`) and `storage: 'database'`; `attribute` merges the hook's `userId`/`metadata` into each recorded row and refuses to start with `AuditAttributionUnavailableError` when the runtime has no `createAsyncContext`. |
 
 ### Exports
+
+<!-- version:history -->
 
 - `AuditPlugin(options?)` — plugin factory.
 - `AuditScopeUnsupportedError` — named, value-free rejection of a scope on a sink that cannot roll
@@ -8059,6 +8184,8 @@ A traced broker propagates allowlisted baggage, and the consumer applies its own
 `OutboxRecord.baggage` carries the serialized header through the relay.
 
 Provides message broker abstraction for cross-service integration events.
+
+<!-- version:history -->
 
 ### Broker bounds and custom transport contract (0.14.0)
 
@@ -8428,6 +8555,7 @@ interface PubSubMessagingOptionsInjected extends MessagingCommonOptions {
    */
   publishTimeoutMs?: number;
 
+  // version:history
   broker: 'pubsub';
   /** Injected transport (bypasses the lazy SDK load). Required for this arm. */
   client: IPubSubTransport;
@@ -8479,6 +8607,7 @@ interface PubSubMessagingOptionsProduction extends MessagingCommonOptions {
    */
   publishTimeoutMs?: number;
 
+  // version:history
   broker: 'pubsub';
   /** GCP project ID. Required for production. */
   projectId: string;
@@ -8515,6 +8644,7 @@ interface PubSubMessagingOptionsProduction extends MessagingCommonOptions {
 /** GCP Pub/Sub options — exclusive union of injected and production arms. */
 type PubSubMessagingOptions = PubSubMessagingOptionsInjected | PubSubMessagingOptionsProduction;
 
+// version:history
 // ── Azure Service Bus — injected transport (client required; credentials optional) ───
 interface ServiceBusMessagingOptionsInjected extends MessagingCommonOptions {
   /** Whole publish bound, 15000 ms; 0 disables. @since 0.14.0 */
@@ -8540,6 +8670,7 @@ interface ServiceBusMessagingOptionsInjected extends MessagingCommonOptions {
   consumerRetry?: false | ConsumerRetryOptions;
 }
 
+// version:history
 // ── Azure Service Bus — production (connectionString required; client must be omitted) ─
 interface ServiceBusMessagingOptionsProduction extends MessagingCommonOptions {
   /** Whole publish bound, 15000 ms; 0 disables. @since 0.14.0 */
@@ -8732,6 +8863,8 @@ app.register({
 });
 ```
 
+<!-- version:history -->
+
 ### Batch consumption (0.14.0)
 
 The optional `IMessageBroker.subscribeBatch(topic, handler, options?)` delivers to its handler in
@@ -8802,6 +8935,8 @@ memory every responder receives each request and the first reply wins; Kafka, NA
 Pub/Sub and Service Bus already share a default group, so responders compete there. Pass `queue` to
 choose the group responders compete in.
 
+<!-- version:history -->
+
 **Fan-out subscriptions (0.14.0).** `SubscribeOptions.fanOut: true` (from `@setu-ts/common`) asks
 for a subscription that receives every message published after it subscribed, independently of every
 other subscriber; it is not durable and is removed on `unsubscribe()`. `fanOut` with `queue` throws
@@ -8813,6 +8948,8 @@ option to the injected broker; Cloudflare's `WorkersBroker` does not. `onIntegra
 consumer group, needs `IRedisStreamsClient.xread` and `xrevrange` (optional members since 0.14.0; a
 client without them is refused at that `subscribe()` with `TypeError`), and is not retried by
 `consumerRetry`.
+
+<!-- version:history -->
 
 Errors added in 0.14.0:
 
@@ -8943,6 +9080,7 @@ export type { PubSubSdkModule, ServiceBusSdkModule } from '@setu-ts/messaging-pl
 export { JsonSerializer } from '@setu-ts/messaging-plugin';
 export type { ISerializer } from '@setu-ts/messaging-plugin';
 
+// version:history
 // Request-reply, gate, publish-timeout, and NATS-prerequisite error classes
 export {
   ChainGateTimeoutError,
@@ -8987,6 +9125,7 @@ export type {
   ServiceBusRetryOptions,
 } from '@setu-ts/messaging-plugin';
 
+// version:history
 // Port types (structural)
 export type {
   IPubSubSubscription,
@@ -9064,6 +9203,8 @@ export type {
 
 `publish` takes an optional trailing `PublishOptions` (from `@setu-ts/common`):
 
+<!-- version:history -->
+
 ```typescript
 interface PublishOptions {
   readonly orderingKey?: string; // ≤ 128 UTF-8 bytes
@@ -9078,6 +9219,8 @@ publish<T>(topic: string, message: T, options?: PublishOptions): Promise<void>;
 Every option except `delayMs` maps to `MessageMetadata.headers` alongside any native mapping. Use
 the exported constants `ORDERING_KEY_HEADER` (`'x-setu-ordering-key'`) and `DEDUPLICATION_ID_HEADER`
 (`'x-setu-deduplication-id'`) to read them.
+
+<!-- version:history -->
 
 **Scheduled delivery uses `delayMs` (0.14.0).** Built-in brokers without scheduling support refuse a
 value above 0 with `ScheduledDeliveryUnsupportedError`. `delayMs: 0` means immediate delivery. The
@@ -9133,6 +9276,8 @@ message.
    or one Pub/Sub ordering key (1 MB/s per key), and on a log-compacted Kafka topic it lets the
    caller erase an earlier message that carries the same key. Derive it from an aggregate the
    application owns.
+
+<!-- version:history -->
 
 Invalid options are rejected with a `RangeError` **as a rejected promise** (never a synchronous
 throw), naming the field and the rule; a refused value is never echoed. A header name a broker or
@@ -9729,6 +9874,8 @@ receiving telemetry service’s allowlist.
 
 Provides background job queue with Memory and Redis adapters.
 
+<!-- version:history -->
+
 ### Queue bounds and polling options (0.14.0)
 
 `QueuePluginOptions.retryDelayMs?: number | ((attempts: number) => number)` applies to every
@@ -9753,6 +9900,8 @@ and RabbitMQ redeliver those jobs — after the visibility timeout or on the cha
 memory adapter loses them with the process. Budget this drain with the kernel's
 `StartOptions.drainTimeoutMs` and the shutdown hooks (see "The two drain numbers, in one place"
 above).
+
+<!-- version:history -->
 
 `QueuePluginOptions.results?: { maxBytes?, retainCompletedMs?, retainFailedMs?, maxRecords? } | false`
 (0.14.0) keeps one stored record per job — its state, progress, result and failure — readable with
@@ -9830,6 +9979,8 @@ reserve does not reject for that move, and the warning does not expose driver te
 
 ### Exports
 
+<!-- version:history -->
+
 - **`QueuePlugin`** — Plugin factory for registering the queue service
 - **`QueueAdapterType`** — `'memory' | 'redis' | 'rabbitmq' | 'sqs'`
 - **`QueuePluginOptions`** — Plugin configuration options (includes `client`, `url`, `prefix?`,
@@ -9862,6 +10013,8 @@ reserve does not reject for that move, and the warning does not expose driver te
   `setu-source-message-id` attributes and then deleted; an unreadable message is never logged with
   its body.
 
+  <!-- version:history -->
+
   Public consumer members, all `@since 0.14.0`:
 
   - `prepareConsumer(name: string): Promise<void>` resolves once a dead-letter target (or explicit
@@ -9888,6 +10041,8 @@ reserve does not reject for that move, and the warning does not expose driver te
     an idle `waitTimeSeconds` neither holds the drain nor receives a message after intake stops; an
     application has no reason to call it. A message whose receive is aborted mid-response becomes
     visible again after the visibility timeout, as on `disconnect()`.
+
+<!-- version:history -->
 
 - **`SqsQueueOptions`** — SQS adapter configuration (`queues`, `deadLetterQueues?`,
   `visibilityTimeoutSeconds?`, `region?`, `credentials?`, `endpoint?`, `client?`,
@@ -10082,6 +10237,8 @@ connection-error reporter, when one is configured, that `visibilityTimeoutMs` is
 
 ### Declarative processors and behaviours
 
+<!-- version:history -->
+
 `QueueProcessorDefinition<T = unknown>` declares `processor(job: IJob<T>): unknown` as a method —
 since 0.14.0 the resolved value is the job's result: it reaches `ProcessOptions.onCompleted` and,
 when it round-trips as JSON within the queue's result bound, the record `IQueue.getJob` reads. Typed
@@ -10128,6 +10285,8 @@ called; every option is validated there with fixed messages that never echo a va
 and each `queues` alias are a SHAPE — 1–64 UTF-8 bytes with no control character, queue aliases
 unique, at most 64 queues — and approving an exact alias IS authorizing its disclosure. The instance
 alias never derives from the plugin `name`.
+
+<!-- version:history -->
 
 An observed attempt is recorded from dispatch until the adapter's settlement call RETURNED: the
 approved queue alias, a session-local `j<N>` alias for the raw job id (a bounded 4,096-entry LRU
@@ -10298,6 +10457,8 @@ console.log(dead.length, dead[0]?.attempts); // 1 3
 
 ### Type Reference
 
+<!-- version:history -->
+
 ```typescript
 // AddJobOptions
 interface AddJobOptions {
@@ -10314,12 +10475,14 @@ interface AddJobOptions {
   readonly priority?: number;
 }
 
+// version:history
 // QueueRateLimit (since 0.14.0): at most `max` starts in any `durationMs` window.
 interface QueueRateLimit {
   readonly max: number;
   readonly durationMs: number;
 }
 
+// version:history
 // ProcessOptions
 interface ProcessOptions {
   readonly concurrency?: number; // Jobs processed concurrently (default: 1)
@@ -10342,9 +10505,11 @@ interface ProcessOptions {
   readonly onFailed?: (job: IJob, error: unknown) => void | Promise<void>;
 }
 
+// version:history
 // JobProgress (since 0.14.0): 0–100, or a JSON object of at most 4 KiB.
 type JobProgress = number | { readonly [key: string]: JsonValue | undefined };
 
+// version:history
 // JobState and JobStateRecord (since 0.14.0): what getJob() returns.
 type JobState = 'waiting' | 'delayed' | 'active' | 'completed' | 'failed';
 interface JobStateRecord {
@@ -10363,6 +10528,7 @@ interface JobStateRecord {
   readonly finishedAt?: Date;
 }
 
+// version:history
 // JobProcessor (since 0.14.0 it returns unknown: the resolved value is the result)
 type JobProcessor<T = unknown> = (job: IJob<T>) => unknown;
 
@@ -10371,6 +10537,7 @@ interface RecurringOptions {
   readonly cron: string; // Cron expression (e.g., '0 * * * *')
 }
 
+// version:history
 // IJob<T>
 interface IJob<T = unknown> {
   readonly id: string;
@@ -10389,6 +10556,7 @@ interface IJob<T = unknown> {
   updateProgress(progress: JobProgress): Promise<void>;
 }
 
+// version:history
 // IQueue interface
 interface IQueue {
   add<T>(name: string, data: T, options?: AddJobOptions): Promise<string>;
@@ -10457,6 +10625,8 @@ schedule until the registering plugin re-creates it. For durable background work
 
 ### Exports
 
+<!-- version:history -->
+
 - **`SchedulerPlugin`** — Plugin factory for registering the scheduler service; **throws**
   `SchedulerUnavailableError` at `register()` on Cloudflare Workers, where its timers cannot fire —
   use `WorkersCron` with `[triggers] crons` there instead
@@ -10511,6 +10681,8 @@ app.register(
   }),
 );
 ```
+
+<!-- version:history -->
 
 `timeZone` (since 0.14.0) is the IANA zone a cron job is read in when it sets none of its own
 (`CronScheduleOptions.timeZone`, the `jobs` cron arm's `timeZone`, `@Cron`'s options); it defaults
@@ -11041,6 +11213,8 @@ app.router.post('/upload', {
 });
 ```
 
+<!-- version:history -->
+
 Refusal statuses: a body or file over its limit answers **413**; a disallowed MIME type answers
 **415** (since 0.14.0; it was 400); a malformed body and too many files answer **400**. A body
 refused by `RuntimePlugin({ maxBodyBytes })` before the middleware ever sees it also answers
@@ -11055,6 +11229,8 @@ and `RuntimePlugin({ maxBodyBytes })` (M90a) is the bound that covers every fram
 (`bytes()`, `text()`, `json()`, `formData()`), including a CSRF middleware that parsed the same form
 earlier. It does not cover `ctx.request.raw.body`, the undisturbed web `Request` stream, which a
 handler can read without that bound.
+
+<!-- version:history -->
 
 Since 0.14.0 the middleware `createUploadMiddleware` returns is branded with the uploads it accepts
 (`withUploadMetadata` from `@setu-ts/common`: the field name, `maxSize` as `maxBytes`, `maxFiles`,
@@ -11091,6 +11267,8 @@ app.router.get('/files/stream/:key', async (ctx) => {
 });
 ```
 
+<!-- version:history -->
+
 **Demand-driven streaming is a property of `S3Provider`, not of `getStream?` in general.** On that
 path, serving a large object to a slow client does not pull the object into memory: the provider
 stays 2-3 MiB ahead of the consumer (measured constant in elapsed time and in bytes delivered), a
@@ -11120,6 +11298,8 @@ The plugin ships five named providers plus a first-class B2 preset that reuses S
 | `GcsProvider`          | `'gcs'`    | `bucket`, `projectId?`, `endpoint?`, `endpointAuth?`, `requestTimeoutMs?`                             | Lazy `@google-cloud/storage` (`^7.18.0`) | Signed URLs via `file.getSignedUrl` (epoch-ms expiry). The SDK's own retry is off.                          |
 | `AzureBlobProvider`    | `'azure'`  | `containerName`, `connectionString?`, `accountName?`, `accountKey?`, `endpoint?`, `requestTimeoutMs?` | Lazy `@azure/storage-blob`               | `connectionString` via `fromConnectionString`. SAS via the SDK's `generateSasUrl`; requires an account key. |
 | B2 preset              | `'b2'`     | `bucket`, `region` or `endpoint`, `accessKeyId`, `secretAccessKey`, `requestTimeoutMs?`               | Same as S3 (reuses `S3Provider`)         | Endpoint `https://s3.<region>.backblazeb2.com`. No `region`, `endpoint` or `client` refuses at startup.     |
+
+<!-- version:history -->
 
 Since 0.14.0 every cloud provider bounds each call with `requestTimeoutMs` (default `30000`; `0`
 disables; the SDK's own retries included; `getStream` up to the first chunk). A read that fails on
@@ -11176,6 +11356,8 @@ compiling; new code should use `IS3Backend`.
 
 ### IStorage methods
 
+<!-- version:history -->
+
 | Method                                                                              | Description                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `put(path, data, options?: PutObjectOptions): Promise<void>`                        | Stores an object. `options` carries `contentType` and `metadata`; S3, GCS, Azure and Cloudflare R2 record them on the object, while the memory and local providers accept and do not persist them.                                                                                                                                                                                                                                  |
@@ -11196,6 +11378,8 @@ compiling; new code should use `IS3Backend`.
 | `S3Provider`           | Real presigned GET URL via `getSignedUrl(GetObjectCommand, { expiresIn })`.                                                                    |
 | `GcsProvider`          | Real signed URL via `file.getSignedUrl([{ action: 'read', expires }])`.                                                                        |
 | `AzureBlobProvider`    | Real SAS URL via `generateBlobSASQueryParameters`. Requires `accountKey`; rejects if only managed-identity / account-name-only config.         |
+
+<!-- version:history -->
 
 ### Per-provider signed uploads and streaming puts (0.14.0)
 
@@ -11341,6 +11525,8 @@ app.router.post('/users', async (ctx) => {
 
 ### Options
 
+<!-- version:history -->
+
 | Option                                                                  | Provider          | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ----------------------------------------------------------------------- | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `provider`                                                              | —                 | `'log'` (default), `'smtp'`, `'ses'`, `'sendgrid'`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -11366,6 +11552,8 @@ Disconnect wins an in-flight connect; replaced transports close after active sen
 health probes retain boolean results and return false on deadline or rejection.
 
 ### Exports
+
+<!-- version:history -->
 
 - `MailPlugin(options?)` — plugin factory. `createProvider(type, options, ctx)` — provider builder.
 - `MailService` — the `IMailer` implementation (default-`from` resolution + template dispatch).
@@ -11566,6 +11754,8 @@ app.router.post('/orders', async (ctx) => {
 
 ### Options
 
+<!-- version:history -->
+
 | Option                                      | Provider                 | Description                                                                                                                                                                                                                                                                                                                               |
 | ------------------------------------------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `channels`                                  | —                        | Required map of dispatch name → `ChannelConfig`. Keys are the names a caller passes in `send({ channels: [...] })`.                                                                                                                                                                                                                       |
@@ -11582,6 +11772,8 @@ The `mail` arm takes no `options`: email transport is configured on MailPlugin (
 through `CAPABILITIES.MAIL`.
 
 ### Exports
+
+<!-- version:history -->
 
 - `NotificationPlugin(options)` — plugin factory. `createChannel(name, config, ctx?)` — channel
   builder. `createProvider(config, ctx?)` — transport builder, overloaded so each `ChannelConfig`
@@ -11720,6 +11912,8 @@ app.router.get('/beta', {
 ```
 
 ### Options
+
+<!-- version:history -->
 
 | Option                       | Provider(s)            | Required                | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | ---------------------------- | ---------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -11984,6 +12178,8 @@ handler that lets it escape answers `503` through `errorHandler`.
 | Re-exported from common: `IMultiTenancyService`, `ITenantRepository`, `ITenant`, `ITenantRegistry`, `ITenantResolver`, `CAPABILITIES` | types/const | Convenience re-exports — canonical definitions stay in `@setu-ts/common`                                                                                                                                                                                         |
 
 ### Notes
+
+<!-- version:history -->
 
 - **No npm dependencies.** All resolvers parse strings; strategies are pure derivation; memory store
   is in-process maps; cache prefixing is concatenation.
@@ -12656,6 +12852,8 @@ The telemetry contract is framework-owned and exported from `@setu-ts/common` (z
 importable without the OTel SDK installed). The telemetry-plugin translates these to OTel types at
 its implementation seam.
 
+<!-- version:history -->
+
 | Export                     | Kind            | Shape / description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | -------------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ITelemetryService`        | interface       | `withSpan<T>(name: string, fn: (span: ISpan) => Promise<T>, options?: SpanOptions): Promise<T>` — the only manual span-creation API; ends the span exactly once, even if `fn` throws. Resolved under `CAPABILITIES.TELEMETRY`. Plus the OPTIONAL `activeSpanContext?(): SpanContext \| undefined` (see below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
@@ -12729,6 +12927,8 @@ spec endpoint never appear as API operations. A missing package throws
 `OptionalDependencyUnavailableError`, naming installation or `swagger: { assets: 'cdn' }`. No
 filesystem refuses self-hosting and names CDN and custom-base remedies.
 
+<!-- version:history -->
+
 | Export                      | Kind      | Contract                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | --------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `OperationIdError`          | class     | Refuses blank or duplicate declared ids; readonly `reason: 'duplicate' \| 'blank'`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -12749,6 +12949,8 @@ set `"scarfSettings": { "enabled": false }` in a generated standalone or npm wor
 `swagger-ui-dist` depends on (`@scarf/scarf`). Workers templates select CDN automatically and do not
 declare the package.
 
+<!-- version:history -->
+
 **Try it out under form CSRF (0.14.0).** With the UI on, the plugin also serves
 `GET <endpoint>/csrf-token` (left out of the document): `200 { headerName, token }` for a request
 that restored a session, through `ICsrfTokenAccess` under `CSRF_TOKEN_ACCESS_STATE_KEY`; otherwise
@@ -12756,6 +12958,8 @@ that restored a session, through `ICsrfTokenAccess` under `CSRF_TOKEN_ACCESS_STA
 request whose method is not `GET`, `HEAD` or `OPTIONS` and sets the named header; any other request
 is left unchanged. The page, the spec and the self-hosted asset routes set `CSRF_EXEMPT_STATE_KEY`,
 so they commit no session.
+
+<!-- version:history -->
 
 **Try it out with an idempotency key (0.14.0).** On the plugin's `/docs` page and any page built
 with `swaggerUiHtml()`, Execute on an operation whose required header parameter carries
@@ -13219,6 +13423,8 @@ prior use can change that hint. Use an explicit id for names independent of oper
 nullable primitive stays inline. Regenerating a document/client may rename component types; inspect
 `setu client --check` output before replacing generated code.
 
+<!-- version:history -->
+
 **Single-use and primitive anonymous definitions inline (0.14.0).** An anonymous definition
 referenced exactly once among the reachable references — or one whose content is a primitive or a
 nullable primitive, whatever its count — is inlined: the `$ref` node is replaced with the
@@ -13316,6 +13522,8 @@ identified by SCHEMA, never by name alone — registering both `Address` and an 
 the unrelated component. It belongs to the document that needed it: a later `generate()` with no
 request site for that schema drops it, exactly as it drops every other per-document component.
 
+<!-- version:history -->
+
 ### Several documents in one Swagger UI (0.14.0)
 
 `OpenApiPluginOptions.documents` (a record of `OpenApiDocumentDefinition`) publishes part of the API
@@ -13373,6 +13581,8 @@ app.register(
 ```
 
 ### Notes
+
+<!-- version:history -->
 
 - Every `RouteSchema` position the generator reads becomes part of the operation: `body` becomes the
   `application/json` request body, `response` becomes the responses map,
@@ -13504,6 +13714,8 @@ an interrupt ends a pending question rather than waiting for Enter; `denoProcess
 replaced by `nodeProcess`. Both executables set `process.exitCode` rather than calling
 `process.exit`, so output still draining to a pipe is not cut off.
 
+<!-- version:history -->
+
 `MainProcess.nodeVersion?` (since 0.14.0) is the host's Node version; when set and outside the
 supported range, `runMain` writes one warning line and continues. `nodeProcess` sets it on Node and
 leaves it unset under Bun and Deno. `MainProcess.isProcessAlive?` (since 0.14.0) tells the project
@@ -13512,6 +13724,8 @@ between its two refusal messages; unset, the owner is treated as running. `nodeP
 `MainProcess.ci?` (since 0.14.0) is the `CI` environment value the executable reads to decide
 whether a terminal may prompt; `nodeProcess` sets it from `process.env.CI`, and the prompter is
 supplied only when stdin is a terminal and `ci` is unset, empty, or `0`/`false` in any letter case.
+
+<!-- version:history -->
 
 ### `@setu-ts/cli/node-version` — the Node floor (since 0.14.0)
 
@@ -14280,6 +14494,8 @@ That is a correctness property: a workspace has one lockfile and one history, bo
 `.git`, CI configuration, `deno.lock` and `node_modules` stay at the root. Anything else you added
 there stays too.
 
+<!-- version:history -->
+
 Each move is **copy → verify → delete**, in that order: the mover compares the copy's byte length
 before deleting the original, so a failure part-way leaves the file in both places, which is
 recoverable and reported, rather than in neither. (`IFileSystem.rename`, optional since 0.14.0,
@@ -14747,6 +14963,8 @@ published-interface reason, and are supplied only when `--module` names an admit
 64 lowercase hexadecimal characters. The value is written only to ignored local configuration;
 examples remain empty and dry runs list paths without revealing values.
 
+<!-- version:history -->
+
 `CliDependencies.isProcessAlive?: (pid: number) => boolean` (since 0.14.0) is read only when
 `setu add`, `setu generate` or `setu sync` finds `.setu-ts/write.lock` already held: it chooses
 between the "another setu command is changing this project" refusal and the one saying the owner is
@@ -14801,6 +15019,8 @@ The three starters share one option chain:
 `FullStackStarterOptions extends MicroserviceStarterOptions extends RestStarterOptions`, so an arm
 added to the REST tier is available on all three.
 
+<!-- version:history -->
+
 | Export                            | Kind     | Package                                                                                                                                                                                                                                                                                                                               |
 | --------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `createRestApp`                   | function | `rest-starter`                                                                                                                                                                                                                                                                                                                        |
@@ -14821,6 +15041,8 @@ added to the REST tier is available on all three.
 
 Each arm is one plugin's option object, threaded through unchanged. **Gated arms are absent unless
 supplied**, so a starter called with no options registers exactly its always-on set:
+
+<!-- version:history -->
 
 | Arm                  | Gating | Effect                                                                                                 |
 | -------------------- | ------ | ------------------------------------------------------------------------------------------------------ |
@@ -16209,6 +16431,8 @@ any other status leaves the body, and any failed re-check, as they were. A faile
 metadata-only wrappers remain documentation. Streams, raw responses and framework error writers
 bypass shaping.
 
+<!-- version:history -->
+
 ### Signed values and account flows (0.14.0)
 
 - `ISignedValues` (`sign`, `verify`, `signUrl`, `verifyUrl`), `SignValueOptions`,
@@ -16219,6 +16443,8 @@ bypass shaping.
   `CAPABILITIES.ACCOUNT_FLOWS` (`'account-flows'`), registered by `auth-plugin`'s `accounts`.
 - `SessionPersistence` and the optional `ISession.setPersistence?(mode)` (remember-me);
   `SignInOptions.remember?`.
+
+<!-- version:history -->
 
 ### Background work and app services (0.14.0)
 
@@ -16320,6 +16546,8 @@ export; callers cannot mutate the classification vocabulary.
 The contract layer every other package builds on. Implemented in **Milestone 1**; this section is
 the authoritative export list (AI_GUIDELINES §10.5). All exports carry full JSDoc.
 
+<!-- version:history -->
+
 ### Per-connection realtime links (0.14.0)
 
 `IRealtimeConnectionLink` is one connection's link to a backplane hub: `publish(frame): boolean`
@@ -16340,6 +16568,8 @@ that request) and `publishViaHub(frame): Promise<void>` (publishes without a soc
 request; reaches every link, the caller's own included).
 `hasConnectionLinks(backplane): backplane is IRealtimeLinkBackplane` is true when both members are
 functions.
+
+<!-- version:history -->
 
 `RealtimeFrame.exceptIds?: readonly string[]` (0.14.0) lists further connection IDs a broadcast
 excludes, beside `exceptId`: a receiver skips a member whose `id` equals `exceptId` or appears in
@@ -16670,6 +16900,8 @@ contract changed in 0.11.0:
   there whose graph reaches a `scoped` provider.
 - **Breaking for implementors:** `forRequest` and `dispose` are required members (0.11.0).
 
+<!-- version:history -->
+
 **`IRequestContext.defer?(cleanup)`** (M125) — registers per-request cleanup. The kernel runs
 cleanups in reverse registration order only after the handler settles: normally before a buffered
 response is handed back (awaiting any that return a promise), and when a streaming body ends, errors
@@ -16862,6 +17094,8 @@ Contract notes:
   legitimately be any serveable status, not only an error one. `ErrorResponseInit.status` is guarded
   separately, by `resolveResponseStatus`, against the serveability bound `[200, 599]` rather than
   this error-ness one.
+
+<!-- version:history -->
 
 - `withValidationMetadata` brands a `MiddlewareFunction` with a `RouteValidationMetadata`
   (`{ target: ValidationTarget; schema: unknown; forms?: true }`), and `validationMetadataOf` reads
@@ -17444,6 +17678,8 @@ slash-prefixed spelling.
 
 ### Values (runtime exports)
 
+<!-- version:history -->
+
 | Export                | Kind     | Purpose                                                                                                  |
 | --------------------- | -------- | -------------------------------------------------------------------------------------------------------- |
 | `createApplication`   | function | Creates a kernel application with optional pre-registered plugins                                        |
@@ -17564,6 +17800,8 @@ Cloudflare Workers.
 
 Bun filesystem methods reject with the original error, preserving `ENOENT` and `EACCES` codes.
 
+<!-- version:history -->
+
 The injected factory signatures (the creator parameters are since 0.14.0) are:
 
 ```typescript
@@ -17578,6 +17816,8 @@ createDenoRuntimeServices(host?: DenoHost, workers?: IWorkerHost, dns?: IDnsReso
   createDnsResolver?: (options: DnsResolverOptions) => IDnsResolver,
   createGuardedFetch?: (options?: GuardedFetchOptions) => GuardedFetch): IRuntimeServices;
 ```
+
+<!-- version:history -->
 
 Both exported `DenoDnsHost` and `DenoHost` accept an optional trailing options parameter on both
 `resolveDns` overloads (since 0.14.0). Hosts with only two parameters remain assignable:
@@ -17631,22 +17871,22 @@ WebSocket upgrade support (Milestone 46) — shared primitives:
 
 Per-runtime upgrade seams:
 
-| Export                                 | Kind     | Purpose                                                                                                            |
-| -------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------ |
-| `bindDenoSocketToSink`                 | function | Binds a `Deno.upgradeWebSocket` socket's `on*` handlers to a `WebSocketEventSink`                                  |
-| `createBunWebSocketHandlers`           | function | Builds the serve-time handler object for `Bun.serve`'s `websocket` option                                          |
-| `bindCloudflareSocketToSink`           | function | Accepts a Workers `WebSocketPair` server half and binds it to a sink                                               |
-| `createDefaultCloudflareWebSocketHost` | function | Builds the Workers host from the real `WebSocketPair` global                                                       |
-| `buildUpgradeResponseInit`             | function | Builds the Workers 101 `ResponseInit` carrying the client socket                                                   |
-| `NodeUpgradeCoordinator`               | class    | Owns the `ws` server for one Node adapter and performs the raw handshake                                           |
-| `adaptWsModule`                        | function | Narrows an imported `ws` module to `WsModuleLike`                                                                  |
-| `loadWsModule`                         | function | Lazily imports `ws`; throws with the install command if absent                                                     |
-| `bindWsSocketToSink`                   | function | Binds a `ws` socket's events to a `WebSocketEventSink`                                                             |
-| `createWsTransport`                    | function | Wraps a `ws` socket as an `IWebSocketTransport`                                                                    |
-| `toWsReadyState`                       | function | Maps a `ws` numeric ready state to `WebSocketReadyState`                                                           |
-| `createUpgradeRequest`                 | function | Rebuilds a web `Request` from Node's `upgrade` event arguments                                                     |
-| `asUpgradeEmitter`                     | function | Probes a Node server handle for the raw `upgrade` event                                                            |
-| `rejectRawUpgrade`                     | function | Writes an HTTP status line (reason phrase from a status table, empty when unknown) to a raw socket and destroys it |
+| Export                                 | Kind     | Purpose                                                                                                                                                                                                  |
+| -------------------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bindDenoSocketToSink`                 | function | Binds a `Deno.upgradeWebSocket` socket's `on*` handlers to a `WebSocketEventSink`                                                                                                                        |
+| `createBunWebSocketHandlers`           | function | Builds the serve-time handler object for `Bun.serve`'s `websocket` option                                                                                                                                |
+| `bindCloudflareSocketToSink`           | function | Accepts a Workers `WebSocketPair` server half and binds it to a sink                                                                                                                                     |
+| `createDefaultCloudflareWebSocketHost` | function | Builds the Workers host from the real `WebSocketPair` global                                                                                                                                             |
+| `buildUpgradeResponseInit`             | function | Builds the Workers 101 `ResponseInit` carrying the client socket                                                                                                                                         |
+| `NodeUpgradeCoordinator`               | class    | Owns the `ws` server for one Node adapter and performs the raw handshake                                                                                                                                 |
+| `adaptWsModule`                        | function | Narrows an imported `ws` module to `WsModuleLike`                                                                                                                                                        |
+| `loadWsModule`                         | function | Lazily imports `ws`; throws with the install command if absent                                                                                                                                           |
+| `bindWsSocketToSink`                   | function | Binds a `ws` socket's events to a `WebSocketEventSink`                                                                                                                                                   |
+| `createWsTransport`                    | function | Wraps a `ws` socket as an `IWebSocketTransport`                                                                                                                                                          |
+| `toWsReadyState`                       | function | Maps a `ws` numeric ready state to `WebSocketReadyState`                                                                                                                                                 |
+| `createUpgradeRequest`                 | function | Rebuilds a web `Request` from Node's `upgrade` event arguments; throws `TypeError` for a `Host` or target the plain HTTP path refuses, an empty `Host`, or a method a web `Request` cannot carry (TRACE) |
+| `asUpgradeEmitter`                     | function | Probes a Node server handle for the raw `upgrade` event                                                                                                                                                  |
+| `rejectRawUpgrade`                     | function | Writes an HTTP status line (reason phrase from a status table, empty when unknown) to a raw socket and destroys it                                                                                       |
 
 ### Types
 
@@ -17699,6 +17939,8 @@ Per-runtime upgrade seams:
 | `UpgradeEmitter`                    | type | A server handle that emits the raw `upgrade` event                                                                                                                                              |
 
 Contract notes:
+
+<!-- version:history -->
 
 - **The Bun and Deno host defaults are backed by real APIs (retro review, Part 2).**
   `buildBunHost()` builds the default `BunHost` from `node:fs` (sync), `node:os`, and `node:process`
@@ -17787,6 +18029,8 @@ Contract notes:
 
   const app = createApplication({ plugins: [RuntimePlugin({ env, waitUntil })] });
   ```
+
+  <!-- version:history -->
 
   `waitUntil` (0.14.0) becomes `runtime.waitUntil`; see Available Runtime Services.
 
@@ -18064,6 +18308,8 @@ must be listed with HTTP routes. Class-level HTTP authorization on a gateway is 
 the class is listed in `controllers`, has HTTP routes and handshake guards; it guards the HTTP
 routes only, never the handshake. The WebSocket handler methods are always checked.
 
+<!-- version:history -->
+
 Optional decorator and metadata system plugin. Provides decorators as syntactic sugar over the
 kernel's programmatic API. Decorators capture metadata in a plain `MetadataStore` (no
 `reflect-metadata`); the `DecoratorPlugin` reads that store at registration and registers routes,
@@ -18100,6 +18346,8 @@ export list (AI_GUIDELINES §10.5). All exports carry full JSDoc.
 > generator refuses one that would let a bundler drop the installing module.
 
 ### Values (decorator-plugin exports)
+
+<!-- version:history -->
 
 | Export                                                       | Kind     | Purpose                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | ------------------------------------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -18757,7 +19005,7 @@ not register a plugin or resolve capability tokens — it is an external-consume
 ### Installation
 
 ```bash
-npm install @setu-ts/sdk@^0.14.0
+npm install @setu-ts/sdk@^0.14.1
 ```
 
 ### createClient()
@@ -18887,6 +19135,8 @@ as the existing 408/425/429/5xx and transport failures. A keyed request outside 
 Safe methods retain their existing retry behavior. Without either idempotency option, retry behavior
 is unchanged.
 
+<!-- version:history -->
+
 `ClientRequest.idempotencyHeader` (since 0.14.0) names the header under which the server requires an
 idempotency key. When set, the request is keyed on EVERY method — whether or not
 `ClientOptions.idempotency` is configured or lists the method — and exactly one header carries the
@@ -18896,6 +19146,8 @@ used, and the merged entry under that name is removed for the request); else one
 `ClientOptions.idempotency.generateKey` or the default generator. A caller key together with the
 request's own key header is refused, and an invalid header name throws a `RangeError` before any
 network call.
+
+<!-- version:history -->
 
 `ClientRequest.binaryResponse` (since 0.14.0) reads a non-JSON 2xx response body as a `Blob` and
 returns it as `data`, instead of leaving `data` undefined. JSON content types (`application/json`,
@@ -19025,6 +19277,8 @@ retained timestamp expires.
 so consumers can name their types without adding `common` to their own manifest.
 
 ### Circuit breaker
+
+<!-- version:history -->
 
 The per-origin breaker runs on `createBreakerWindow` from `@setu-ts/common/breaker-window`, with
 either arm of `CircuitBreakerPolicy`. A success never clears recorded failures (since 0.14.0;
@@ -19216,6 +19470,8 @@ generated interface member and a method JSDoc containing the escaped operation i
 only when true. TypeScript then flags a call such as `api.oldOp()` through the factory's returned
 interface. False and omitted fields preserve generated bytes. An operation absent from the input
 document has no generated method.
+
+<!-- version:history -->
 
 `SdkOpenApiParameter` carries `'x-setu-idempotency-key'?: boolean` (since 0.14.0), which marks an
 idempotency-key header: when also `required`, the generated client supplies it — the header leaves
@@ -19629,6 +19885,8 @@ other runtime — and injection is what the platform docs recommend for testabil
 
 ### Options
 
+<!-- version:history -->
+
 | Option                           | Type                             | Default      | Consumer / behavior                                                                                                                                                                                                                                   |
 | -------------------------------- | -------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `env`                            | `CloudflareWorkerEnv`            | required     | `BindingRegistry` — the record every accessor reads                                                                                                                                                                                                   |
@@ -19812,6 +20070,8 @@ connections stay open; `getWebSockets()` is the only membership that survives, s
 membership used. The payload is re-broadcast verbatim and never parsed, which keeps the object
 schema-ignorant — a future widening of `RealtimeFrame` needs no redeploy of the application's class.
 
+<!-- version:history -->
+
 **Client sockets belong to a request, not to the isolate (0.14.0).** workerd ties every I/O object
 to the request that created it, so `DurableObjectBackplane` implements `IRealtimeLinkBackplane`
 (`@setu-ts/common`): `openConnectionLink(connectionId, deliver)` opens one link per client
@@ -19872,6 +20132,8 @@ const lock = new DurableObjectLock(bindings.durableObject('LOCKS'), {
 const token = await lock.acquire('nightly', 60_000);
 ```
 
+<!-- version:history -->
+
 `acquire(key, ttlMs)` throws a `RangeError` before any I/O unless `ttlMs` is a whole number of
 milliseconds from 1 to 2,147,483,647 (0.14.0); `DistributedLockObjectCore` answers 400 for the same
 values, which the client surfaces as `CloudflareUnsupportedError`.
@@ -19905,6 +20167,8 @@ accessors while registering, so a wrong-shaped binding fails `register()`; `D1Ad
 validates its binding too, where the adapter is built.
 
 ### Notes
+
+<!-- version:history -->
 
 - **Registration is opt-in and instance-named.** `CAPABILITIES.CLOUDFLARE` is always registered;
   `CAPABILITIES.CACHE` and `CAPABILITIES.STORAGE` only when their arm is configured. `name` derives
@@ -20273,6 +20537,8 @@ GraphqlPlugin({ schema });
 
 ### Exports
 
+<!-- version:history -->
+
 | Export                        | Kind      | Purpose                                                                                                                                                                                                                                                                                |
 | ----------------------------- | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GraphqlPlugin`               | function  | Plugin factory — registers `IGraphqlService` under `CAPABILITIES.GRAPHQL`                                                                                                                                                                                                              |
@@ -20529,6 +20795,8 @@ serve(ctx: IRequestContext): Promise<HandlerResult>;
 
 ### Notes
 
+<!-- version:history -->
+
 - Mounts routes on both `GET` and `HEAD`
 - **A root `urlPrefix` claims `GET /*` and `HEAD /*`, which no second plugin can share.** The plugin
   registers `<urlPrefix>/*`, so `urlPrefix: '/'` mounts the bare wildcard — and the kernel refuses a
@@ -20665,6 +20933,8 @@ rather than a deliberate empty render.
 routes. It provides no capability token. The optional SDK peer is
 `@modelcontextprotocol/server@^2.4.0`; schemas support Zod `>=4.6.6 <5` through its public
 `toJSONSchema` (tested with 4.6.6).
+
+<!-- version:history -->
 
 **The document (0.14.0).** `GET` and `DELETE` on the MCP path carry
 `schema: { excludeFromDocument: true }`, so the document lists only `POST /mcp` (MCP 2026-07-28 says
@@ -20819,6 +21089,8 @@ app.router.get('/', (ctx) => ctx.response.text(localizerFor(ctx).t('greeting', {
 
 `LocalizationPluginOptions` requires exactly one of `catalogues` and `source` — supplying both or
 neither is a compile error, and a JavaScript caller is refused at construction.
+
+<!-- version:history -->
 
 | Option                   | Type                                        | Default         | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | ------------------------ | ------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

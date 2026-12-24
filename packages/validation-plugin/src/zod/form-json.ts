@@ -47,7 +47,7 @@ function isJsonMime(mimeType: string): boolean {
  * @returns A Zod schema that brands the JSON part
  * @throws {TypeError} When `schema` is not a Zod schema
  * @example formJson(z.object({ id: z.string() }));
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function formJson<T extends z.ZodType<unknown, unknown>>(
   schema: T,

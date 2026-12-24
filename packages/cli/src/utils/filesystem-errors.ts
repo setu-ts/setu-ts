@@ -28,7 +28,7 @@ export function isMissingPath(cause: unknown): boolean {
  *
  * @param error - The thrown value
  * @returns Whether the value carries an errno-style code
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function isFileSystemFailure(error: unknown): boolean {
   if (!(error instanceof Error) || !('code' in error) || typeof error.code !== 'string')
@@ -47,7 +47,7 @@ export function isFileSystemFailure(error: unknown): boolean {
  * @param dir - The project root the path must lie inside (absolute)
  * @returns The project-relative path, or `undefined` when the failure names
  *   no path inside `dir`
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function refusedPathOf(cause: unknown, dir: string): string | undefined {
   if (!(cause instanceof Error) || !('path' in cause)) return undefined;

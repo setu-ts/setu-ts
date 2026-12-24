@@ -11,6 +11,9 @@ All notable changes to this project are documented here. The format follows
 - **kernel** (PR pending) — Finished requests are freed by V8's quick garbage collections again, as
   in 0.13.0. In 0.14.0 and 0.14.1 they were not, which cost about 12% of the requests a second on a
   route with no database and about 4% on a 20-row database page.
+- **cli and 22 more packages** (#644) — `@since` names 0.14.1, not 0.14.0, in the packages whose
+  0.14.0 never reached npm. `setu sync` updates that one comment in a workspace member's
+  `src/transport/index.ts`.
 - **cli** (#643) — `setu.E005` also counts an artifact's own export, default export or namespace
   imported from its file and used under any name, including through re-exports; a helper imported by
   name does not.
@@ -22,6 +25,23 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#638) — `setu.W001` names the literal rewrite when `Object` stopped classification.
 - **database-plugin** (#639) — The `NO_BACKSLASH_ESCAPES` refusal names mysql2 before 3.25.0
   (GHSA-f763-mv98-7rv9) as the driver that ends a literal; the refusal still holds on every version.
+
+## [0.14.1] — 2026-12-24
+
+0.14.0 reached npm for only 12 of the 55 packages, so 0.14.1 is the first complete 0.14 release.
+
+### Fixed
+
+- **database-plugin** (#642) — The README no longer quotes an SQL injection string, which made the
+  registry's firewall refuse the package's publish request.
+- **runtime** (#642) — On Node, a WebSocket upgrade whose `Host` or path `@hono/node-server` 2.1.13
+  refuses, whose `Host` is empty, or that is not a GET, is refused with 400. Before, some of these
+  ended the process and others reached a different path.
+- **runtime** (#642) — On Node, with a WebSocket router installed, a request with `Upgrade` and
+  `Connection: Upgrade` headers that announces a body is refused with 400, where its body used to be
+  dropped.
+- **runtime** (#642) — `@hono/node-server` is required at 2.1.13 or later, whose `Host` check no
+  longer lets a `Host` change the request path.
 
 ## [0.14.0] — 2026-12-20
 
@@ -7849,7 +7869,8 @@ are never hard dependencies. Each is injected through plugin options or imported
 Milestones 0–33 and 41–46. See `ROADMAP.md` on the `develop` branch for scope per milestone and
 [PUBLIC_API.md](PUBLIC_API.md) for the full exported surface.
 
-[unreleased]: https://github.com/setu-ts/setu-ts/compare/v0.14.0...HEAD
+[unreleased]: https://github.com/setu-ts/setu-ts/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/setu-ts/setu-ts/releases/tag/v0.14.1
 [0.14.0]: https://github.com/setu-ts/setu-ts/releases/tag/v0.14.0
 [0.13.0]: https://github.com/setu-ts/setu-ts/releases/tag/v0.13.0
 [0.12.0]: https://github.com/setu-ts/setu-ts/releases/tag/v0.12.0

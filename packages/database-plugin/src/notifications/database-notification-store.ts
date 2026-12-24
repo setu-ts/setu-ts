@@ -66,7 +66,7 @@ import { NotificationStoreUnavailableError } from './errors.ts';
 /**
  * Options for {@linkcode createDatabaseNotificationStore}.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface DatabaseNotificationStoreOptions {
   /** The notification entity (table or collection). Default `'Notification'`. */
@@ -308,7 +308,7 @@ function toStored(entity: string, row: Row): StoredNotification {
  * {@linkcode createDatabaseNotificationStore}; internal, so the column
  * mapping and the cursor format have one implementation.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class DatabaseNotificationStore implements INotificationStore {
   readonly #service: IDatabaseService;
@@ -575,7 +575,7 @@ export class DatabaseNotificationStore implements INotificationStore {
  *   ],
  * });
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function createDatabaseNotificationStore(
   options?: DatabaseNotificationStoreOptions,

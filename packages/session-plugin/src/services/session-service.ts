@@ -82,7 +82,7 @@ function isMarkerId(id: string): boolean {
  * cookie sent, or a destroy cleared it), `'refused'` (the session was revoked or superseded while
  * this request ran, its row was gone, or the request loaded the session `maxAge` or more ago; no
  * cookie was sent), or `'skipped'` (nothing needed writing, or the policy declined the commit).
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type SessionCommitOutcome = 'written' | 'refused' | 'skipped';
 
@@ -92,7 +92,7 @@ export type SessionCommitOutcome = 'written' | 'refused' | 'skipped';
  * session cookie for a commit that only refreshes the expiry or only stores a new session's
  * reserved keys (a CSRF mint, a tenant binding). A `404` to a request that is not a document
  * navigation sets `reservedOnlyNew` to `false` too, so a missing asset starts no session.
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface SessionCommitPolicy {
   /** Allow a commit that only refreshes the session (`rolling` or `idleTimeoutMs`). */

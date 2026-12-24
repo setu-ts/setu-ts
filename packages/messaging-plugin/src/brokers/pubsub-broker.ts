@@ -61,7 +61,7 @@ import { fanOutName, markFanOut, wantsFanOut } from './fan-out.ts';
 import type { TimerHandle } from '@setu-ts/common';
 import { createBatchAccumulator, type BatchAccumulator } from './batch-accumulator.ts';
 
-/** Optional Pub/Sub subscription creation policy. @since 0.14.0 */
+/** Optional Pub/Sub subscription creation policy. @since 0.14.1 */
 export type PubSubCreateOptions = {
   /** Platform minimum and maximum retry backoff in milliseconds. @since 0.14.0 */
   readonly retryPolicy?: { readonly minimumBackoffMs: number; readonly maximumBackoffMs: number };
@@ -76,7 +76,7 @@ export type PubSubCreateOptions = {
   readonly expirationTtlSeconds?: number;
 };
 
-/** Optional stream-close notification and create-only configuration. @since 0.14.0 */
+/** Optional stream-close notification and create-only configuration. @since 0.14.1 */
 export type PubSubOpenOptions = {
   /**
    * Reports an unexpected streaming-pull close.

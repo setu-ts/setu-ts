@@ -33,7 +33,7 @@ export function fileMetadataOf(schema: unknown): FormFileMetadata | undefined {
  * Reads a json brand through Zod metadata clones.
  * @param schema - Schema node to inspect
  * @returns Json constraints when branded
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function jsonMetadataOf(schema: unknown): FormJsonMetadata | undefined {
   const seen = new Set<unknown>();
@@ -110,7 +110,7 @@ export function formFileFieldsOf(bodySchema: unknown): ReadonlyMap<string, FormF
  * Finds top-level json fields (including arrays) in a Zod object request body.
  * @param bodySchema - Effective body schema
  * @returns Field names and their json constraints; empty for other bodies
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function formJsonFieldsOf(bodySchema: unknown): ReadonlyMap<string, FormJsonMetadata> {
   const fields = new Map<string, FormJsonMetadata>();

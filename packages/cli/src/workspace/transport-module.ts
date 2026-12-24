@@ -441,7 +441,7 @@ export function ${TRANSPORT_EXPORTS.runtime}(): RuntimeOptions {
  * config's \`grpc\` entry compiles against it, then throws when the member
  * starts.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface TransportOptions {
   /**
@@ -481,7 +481,7 @@ export function ${TRANSPORT_EXPORTS.plugins}(options: TransportOptions = {}): re
  * \`...transportPlugins({ grpc: { ${grpcExample} } })\` —
  * where sync never changes them.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface TransportOptions {
   /**

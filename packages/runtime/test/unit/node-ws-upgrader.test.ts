@@ -145,6 +145,51 @@ describe('createUpgradeRequest', () => {
     expect(request.url).toBe('http://localhost/');
     expect(request.method).toBe('GET');
   });
+
+  const urlOf = (host: string, url: string): string =>
+    createUpgradeRequest({ url, method: 'GET', headers: { host } }).url;
+
+  it('builds the URL the plain HTTP path builds for each accepted shape', () => {
+    const accepted: readonly [host: string, target: string, url: string][] = [
+      ['h', '/ws?x=1', 'http://h/ws?x=1'],
+      ['h', '', 'http://h/'],
+      ['h', '/a/../ws', 'http://h/ws'],
+      ['h', '/a b', 'http://h/a%20b'],
+      ['h', '/ws?a\\b', 'http://h/ws?a\\b'],
+      ['h', '/ws?x=%2e%2e', 'http://h/ws?x=%2e%2e'],
+      ['h', '/a%2eb', 'http://h/a%2eb'],
+      ['H:80', '/ws', 'http://h/ws'],
+      ['[::1]:8080', '/ws', 'http://[::1]:8080/ws'],
+      ['ignored', 'http://other:81/ws', 'http://other:81/ws'],
+    ];
+    for (const [host, target, url] of accepted) {
+      expect(urlOf(host, target), `${host} ${target}`).toBe(url);
+    }
+  });
+
+  it('refuses what the plain HTTP path refuses', () => {
+    const refused: readonly [host: string, target: string][] = [
+      ['x/admin#', '/ws'],
+      ['x?y', '/ws'],
+      ['1/admin', '/ws'],
+      ['10/admi#', '/ws'],
+      ['1?admin', '/ws'],
+      ['', '/ws'],
+      ['a b', '/ws'],
+      ['h:99999', '/ws'],
+      ['h', '*'],
+      ['h', '/a\\b'],
+      ['H', '/a\\b'],
+      ['h', 'http://other/a\\b'],
+      ['h', '/a/%2e%2e/b'],
+      ['h', '/a/.%2E/b'],
+      ['H', '/a/%2e/b'],
+      ['h', 'http://other/a/%2e%2e/b'],
+    ];
+    for (const [host, target] of refused) {
+      expect(() => urlOf(host, target), `${host} ${target}`).toThrow(TypeError);
+    }
+  });
 });
 
 describe('bindWsSocketToSink', () => {

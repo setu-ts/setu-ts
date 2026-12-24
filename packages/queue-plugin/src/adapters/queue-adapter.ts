@@ -31,7 +31,7 @@ export interface QueueDepths {
  * `process()`); the Memory adapter ignores it because the service enforces
  * the window itself.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface ReserveOptions {
   /** The name's start-rate limit, global across instances sharing the backend. */
