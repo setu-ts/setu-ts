@@ -431,13 +431,14 @@ as context; the member directory alone omits shared libraries and root metadata.
 
 ### The Deno image is the member's only dependency source at runtime
 
-The generated Deno image first removes the development-only diagnostics-plugin pin from the member
-and root import maps. It accepts comments and trailing commas in `deno.json` or `deno.jsonc`, and a
-member may inherit imports from the root. This changes only the copies inside the image. The parser
-is pinned to an exact `@std/jsonc` version and runs through `deno run --no-config --no-lock` with
-read and write granted only to the member's and the root's `deno.json`/`deno.jsonc`, in a temporary
-build cache removed in the same layer: it cannot float to a newer release, touch any other file in
-the image, alter the project lockfile, or add parser modules to the production cache.
+The generated Deno image first removes the development-only pins (the diagnostics plugin,
+`@setu-ts/testing` and the CLI) from the member and root import maps. It accepts comments and
+trailing commas in `deno.json` or `deno.jsonc`, and a member may inherit imports from the root. This
+changes only the copies inside the image. The parser is pinned to an exact `@std/jsonc` version and
+runs through `deno run --no-config --no-lock` with read and write granted only to the member's and
+the root's `deno.json`/`deno.jsonc`, in a temporary build cache removed in the same layer: it cannot
+float to a newer release, touch any other file in the image, alter the project lockfile, or add
+parser modules to the production cache.
 
 The `fetch` stage then runs, with the registry secret mounted,
 `deno cache --node-modules-dir=none main.ts && deno install --node-modules-dir=none && deno install --node-modules-dir=none --frozen && deno install --node-modules-dir=none --entrypoint main.ts && deno install --node-modules-dir=none --entrypoint main.ts --frozen`,

@@ -55,8 +55,10 @@ stopped broker is not a masked `500`: when nothing was sent — the channel or t
 gone, or the broker refused the message — it rejects with `BackendUnavailableError` (`503`, "The
 request was not applied."), and when the message was written before the channel closed, with
 `BackendOutcomeUnknownError` (`504`, it may be stored). A server that closes the channel for a
-protocol reason (`PRECONDITION_FAILED`, `ACCESS_REFUSED`, `NOT_FOUND`) is refused with that error
-unchanged. See [What the client receives](#publish-bounds).
+protocol reason (`PRECONDITION_FAILED`, `ACCESS_REFUSED`, `NOT_FOUND`) in answer to the exchange
+declaration rejects the publish with that error unchanged. A close that answers the message itself
+is a `504` like any other: RabbitMQ does not say which message it refused. See
+[What the client receives](#publish-bounds).
 
 Each `publish()` is bounded by `publishTimeoutMs` (default `15000`, `0` unbounded; the Pub/Sub
 terminal dead-letter forward is the one exception, always bounded at 15,000 ms). The bound covers
@@ -420,13 +422,12 @@ refusal; every other aggregate is an outage, even with a final `SessionLockLost`
 
 For non-aggregate errors, outages are `retryable: true`, codes `ServiceCommunicationProblem`,
 `ServiceTimeout` or `ServiceBusy`, and socket codes `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`,
-`EHOSTUNREACH`, `ENETUNREACH`, `EPIPE`, `ENOTFOUND` and `EAI_AGAIN`. A socket code is read from
-`code` or from `errno`: the SDK reports a refused or reset socket as `GeneralError` with
-`retryable: false`, keeping the code only in `errno`, and that is an outage too. A refusal code
-still wins, and a `GeneralError` with no socket code is not an outage. The fallback applies only
-when `code` and `retryable` are undefined and `statusCode` is not a number. Status-only errors with
-a numeric `statusCode` are returned unchanged without changing reachability evidence. Publish
-deadline expiry is `PublishTimeoutError` (504).
+`EHOSTUNREACH`, `ENETUNREACH`, `EPIPE`, `ENOTFOUND` and `EAI_AGAIN`. The SDK reports a refused
+connection as `GeneralError` with `retryable: false`, so a `GeneralError` whose `syscall` is a
+socket call is an outage too; any other `GeneralError` is not. A refusal code still wins. The
+fallback applies only when `code` and `retryable` are undefined and `statusCode` is not a number.
+Status-only errors with a numeric `statusCode` are returned unchanged without changing reachability
+evidence. Publish deadline expiry is `PublishTimeoutError` (504).
 
 <!-- version:history -->
 
@@ -761,7 +762,8 @@ inbox and publishing; `disconnect()` rejects a request still waiting for its inb
 broker. The fixed timeout detail says the request may have been handled; the remote error text stays
 on `remoteMessage` and is never served in the response body. In the responder's own process the same
 failure is reported once, through the broker's warning sink (its `logger`'s `warn`, or `error` when
-it has no `warn`), as `Messaging responder failed on topic "<topic>": <error>`.
+it has no `warn`; the Redis Streams broker always uses `error`), as
+`Messaging responder failed on topic "<topic>": <error>`.
 
 Service Bus reply subscriptions use `autoDeleteOnIdleMs: 300000` (five idle minutes) so a crashed
 requester leaves no permanent inbox. A live receiver keeps it active, but a receive-side outage

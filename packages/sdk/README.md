@@ -303,9 +303,9 @@ What counts as a failure: a 5xx response, a transport rejection, or an exhausted
 4xx `HttpClientError` does **not** — a bad request means the caller was wrong, not that the origin
 is unhealthy — and on the rate arm it counts as a call the origin answered, so a mostly-404 client
 does not trip on a rare 5xx. A caller abort is not recorded at all. A guarded outbound refusal
-(`OutboundRequestRefusedError`) is never a failure either: its `redirect` and `response-too-large`
-reasons mean the origin answered and count as a call it answered, and its `address`, `protocol`,
-`credentials` and `request-too-large` reasons were never sent and are not recorded.
+(`OutboundRequestRefusedError`) is judged by its reason: `redirect` and `response-too-large` mean
+the origin answered, so a refused 5xx is a failure and any other a call it answered; `address`,
+`protocol`, `credentials` and `request-too-large` reasons were never sent and are not recorded.
 
 ### Rate Limiting
 

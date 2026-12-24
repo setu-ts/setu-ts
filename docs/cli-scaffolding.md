@@ -46,10 +46,12 @@ npm start                                      # serves until stopped
 setu new my-app --example rest-api --dry-run
 ```
 
-The printed steps name anything an example needs first. `accounts` needs `npm run setup` once before
-`npm start`, to create its sealed credentials file and keys; its smoke seals its own and needs no
-setup. `teams` and `webhooks` need `cp .env.example .env`. The same goes for their class-based and
-decorator versions. The `cqrs` and `microservices` examples run a demo and exit.
+The printed steps name the setup an example needs first. `accounts` needs `npm run setup` once
+before `npm start`, to create its sealed credentials file and keys; its smoke seals its own and
+needs no setup. `teams` and `webhooks` need `cp .env.example .env`. `durable-agent` and
+`semantic-search` also need a model server to serve requests; their READMEs name it. The same goes
+for their class-based and decorator versions. The `cqrs` and `microservices` examples run a demo and
+exit.
 
 <!-- version:history -->
 

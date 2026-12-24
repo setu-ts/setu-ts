@@ -37,7 +37,7 @@ All notable changes to this project are documented here. The format follows
 - **cloudflare-plugin** (PR pending) — The Workers queue's "job exhausted its attempts" and "job
   discarded" warnings name the error, as the retry warning does.
 - **cli** (PR pending) — A Node or Bun workspace root declares `@setu-ts/cli`, so its `build` and
-  `deploy` scripts work before the first member exists.
+  `deploy` scripts find `setu` before the first member exists.
 - **cli** (PR pending) — `setu add` help, refusals and prompt list `custom` for `--broker` and
   `messaging` for `--backplane`; `setu new` lists and accepts neither.
 - **cli** (PR pending) — `setu new --agents --dry-run`, with or without `--example`, lists the
@@ -64,21 +64,23 @@ All notable changes to this project are documented here. The format follows
 - **database-plugin** (#639) — The `NO_BACKSLASH_ESCAPES` refusal names mysql2 before 3.25.0
   (GHSA-f763-mv98-7rv9) as the driver that ends a literal; the refusal still holds on every version.
 - **messaging-plugin** (PR pending) — RabbitMQ logs every failed delivery when it fails, with its
-  attempt number, and a failed batch once; before, a retried message stayed silent until it was
-  dead-lettered.
+  attempt number when retries are on, and a failed batch once; before, a retried message stayed
+  silent until it was dead-lettered.
 - **messaging-plugin** (PR pending) — A request handler that throws is logged in the responder's own
   process, with its topic.
 - **messaging-plugin** (PR pending) — A RabbitMQ publish on a closed channel or connection answers
   `503` when nothing was sent and `504` when the message may be stored, instead of a masked `500`.
-- **messaging-plugin** (PR pending) — A refused or reset Service Bus connection counts as an outage
-  when the SDK reports the socket code only in `errno`.
+- **messaging-plugin** (PR pending) — A refused Service Bus connection counts as an outage when the
+  SDK reports it as `GeneralError`.
 - **runtime** (PR pending) — `createGuardedFetch` rejects a network failure like `fetch`: a
   `TypeError('fetch failed')` with the runtime's error, and its `code`, as `cause`.
 - **runtime** (PR pending) — On Node, a request refused before routing (an encoded dot segment or a
   backslash in the path) answers a problem `400` and logs a warning, instead of an empty, silent
   `400`.
-- **sdk** (PR pending) — A request the guarded fetch refuses is never retried and never counts as a
-  circuit-breaker failure.
+- **sdk** (PR pending) — A request the guarded fetch refuses is never retried, and counts as a
+  circuit-breaker failure only when the origin answered a 5xx.
+- **runtime** (PR pending) — An `OutboundRequestRefusedError` for a response over the size cap
+  always carries the server's `status`, not only when the length was declared.
 - **exceptions** (PR pending) — The log line of an error served below 500 carries its cause without
   stacks; at 500 and above the stacks stay.
 - **cloudflare-plugin** (PR pending) — On D1, an empty create, a write of more than 100 values and a

@@ -895,7 +895,7 @@ Deno, Workers and Bun ignore the option; omitted, the refusal is silent.
 <!-- version:history -->
 
 `NodeServeHost.serve`'s options gain an optional `refusalHandler?: (error: Error) => Response`
-(`@since 0.14.1`), on every listener. It answers a request the server refuses before `fetch`, such
+(`@since 0.15.0`), on every listener. It answers a request the server refuses before `fetch`, such
 as an encoded dot segment or a backslash in the path or an unreadable `Host`. The handler the
 adapter passes answers a fixed `400` `application/problem+json` document and sends `reportError` one
 `warn` record per refused request, with no request data. An injected host that ignores it answers in
@@ -1222,7 +1222,7 @@ class OutboundRequestRefusedError extends Error {
   readonly reason: OutboundRefusalReason;
   readonly origin: string; // scheme, host and port only, never the path or query
   readonly address?: string; // the refused address, for the 'address' reason
-  readonly status?: number; // the response status: 'redirect', and 'response-too-large' on a declared length
+  readonly status?: number; // the response status, for 'redirect' and 'response-too-large'
 }
 ```
 
@@ -8253,14 +8253,14 @@ Provides message broker abstraction for cross-service integration events.
   every other aggregate is an outage, even with a final `SessionLockLost` and `retryable: false`.
   For non-aggregate errors, outages are `retryable: true`, codes `ServiceCommunicationProblem`,
   `ServiceTimeout` or `ServiceBusy`, and socket codes `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`,
-  `EHOSTUNREACH`, `ENETUNREACH`, `EPIPE`, `ENOTFOUND` and `EAI_AGAIN`, read from `code` or from a
-  string `errno`: the SDK reports a refused or reset socket as `GeneralError` with
-  `retryable: false`, keeping the code only in `errno`, and that is an outage too, unless a refusal
-  code wins. The fallback applies only when `code` and `retryable` are undefined and `statusCode` is
-  not a number. Status-only errors with a numeric `statusCode` are returned unchanged without
-  changing reachability evidence. Evidence includes real publish outcomes (including deadlines),
-  receive outages only from source `receive`, and delivered application and reply-inbox messages. A
-  successful publish, delivery or positive management probe restores reachability.
+  `EHOSTUNREACH`, `ENETUNREACH`, `EPIPE`, `ENOTFOUND` and `EAI_AGAIN`, read from `code`. The SDK
+  reports a refused connection as `GeneralError` with `retryable: false`, so a `GeneralError` whose
+  `syscall` is a socket call is an outage too. The fallback applies only when `code` and `retryable`
+  are undefined and `statusCode` is not a number. Status-only errors with a numeric `statusCode` are
+  returned unchanged without changing reachability evidence. Evidence includes real publish outcomes
+  (including deadlines), receive outages only from source `receive`, and delivered application and
+  reply-inbox messages. A successful publish, delivery or positive management probe restores
+  reachability.
 - Exported `PubSubTopicMissingError(topic, subscription, cause, possibleDeadLetterTopic?)` exposes
   readonly `topic` and `subscription`, preserves `cause`, and advises creating the topic. Only a
   create-path gRPC 5 is wrapped, after dead-letter inspection; a proven absent dead-letter topic
@@ -16840,7 +16840,7 @@ reaches `redactors[<string>]`):
 | `replaceTenant(request, tenant)`                       | function  | Deliberately replaces `request.tenant` after it has been guarded                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `replaceLocale(request, locale)`                       | function  | Deliberately replaces `request.locale` after it has been guarded — the localization middleware's write, and the application's way to apply a signed-in user's saved preference once authentication has run (M103)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `isPromiseLike(value)`                                 | function  | Duck-typed thenable test (M87) — see the note below the Types table                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `OutboundRequestRefusedError`                          | class     | The one named refusal of a guarded outbound request (M151, since 0.14.0): `reason: OutboundRefusalReason` (`'protocol'`, `'address'`, `'redirect'`, `'response-too-large'`, `'request-too-large'`, `'credentials'`), `origin` (scheme, host and port only — never the path or query, which may carry tokens), `address?` for the `'address'` reason, and `status?` for a `'redirect'` and a declared-length `'response-too-large'`. The message names the rule; a timeout is NOT this class — it rejects with the `DOMException('…', 'TimeoutError')` a plain `fetch` produces. Thrown by `IRuntimeServices.createGuardedFetch` on Node, Deno and Bun. Ships in 0.14.0                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `OutboundRequestRefusedError`                          | class     | The one named refusal of a guarded outbound request (M151, since 0.14.0): `reason: OutboundRefusalReason` (`'protocol'`, `'address'`, `'redirect'`, `'response-too-large'`, `'request-too-large'`, `'credentials'`), `origin` (scheme, host and port only — never the path or query, which may carry tokens), `address?` for the `'address'` reason, and `status?` for a `'redirect'` and a `'response-too-large'`. The message names the rule; a timeout is NOT this class — it rejects with the `DOMException('…', 'TimeoutError')` a plain `fetch` produces. Thrown by `IRuntimeServices.createGuardedFetch` on Node, Deno and Bun. Ships in 0.14.0                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 
 ### Types
 
@@ -19332,10 +19332,11 @@ The per-origin breaker runs on `createBreakerWindow` from `@setu-ts/common/break
 either arm of `CircuitBreakerPolicy`. A success never clears recorded failures (since 0.14.0;
 before, every success emptied the window). A 5xx `HttpClientError` or a transport rejection is a
 failure; a 4xx is a call the origin answered (a success on the rate arm); a caller abort is not
-recorded. A guarded outbound refusal (`OutboundRequestRefusedError`) is never a failure: `redirect`
-and `response-too-large` count as a call the origin answered, the other reasons are not recorded.
-Only a half-open probe's success closes the circuit; a failed probe reopens it and restarts
-`resetTimeout`. The open-circuit message reports the failures in the window when it opened.
+recorded. A guarded outbound refusal (`OutboundRequestRefusedError`) follows its reason: `redirect`
+and `response-too-large` are a failure when the origin answered a 5xx and a call it answered
+otherwise; the other reasons are not recorded. Only a half-open probe's success closes the circuit;
+a failed probe reopens it and restarts `resetTimeout`. The open-circuit message reports the failures
+in the window when it opened.
 
 ### Authentication interceptors
 
@@ -20043,7 +20044,8 @@ buffer and sends nothing. Two consequences, both deliberate:
   report a generated key to a caller that awaits `create()` before the flush. Outside a transaction
   `create()` uses `RETURNING *` and returns the real persisted row, generated columns included. The
   refusal answers `400` with a fixed caller-safe `detail`, as do an empty `create()` and a write (an
-  insert, an update or a conditional write) that binds more than 100 fields.
+  insert, an update or a conditional write) that binds more than 100 values (the fields, plus the
+  key and precondition values of an update or conditional write).
 
 **Identifiers and limits.** Values are always bound (`?N`); identifiers cannot be, so table and
 column names are validated against `[A-Za-z_][A-Za-z0-9_]*` and double-quoted, throwing

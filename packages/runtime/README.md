@@ -383,8 +383,8 @@ middleware does not run for it, so the request logger, metrics, CORS and your ow
 do not cover it.
 
 Two cases differ. A request Node's own HTTP parser refuses, such as HTTP/1.1 without a `Host`, still
-gets Node's empty `400` with no log line. A WebSocket upgrade is not refused: its path is normalized
-and reaches your upgrade handling.
+gets Node's empty `400` with no log line. A WebSocket upgrade with such a path or `Host` gets an
+empty `400` too, with no log line, and your upgrade handling does not run.
 
 ## Bind failures and client body-read failures
 

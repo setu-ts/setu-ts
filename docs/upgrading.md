@@ -25,6 +25,27 @@ Read `host` instead of `hostname`; `hostname` is now only the logger's machine n
 `setu check` now warns `setu.W006`, and `setu check --strict` fails. Add `LoggerPlugin()` to
 `setu.config.ts`, or remove the package.
 
+### Read a guarded fetch's network error from `cause`
+
+**Who:** code that reads `code` or `name` from a `createGuardedFetch` rejection
+(`@setu-ts/runtime`).
+
+A network failure now rejects like `fetch`, with `TypeError('fetch failed')`. Read
+`error.cause.code` instead of `error.code`.
+
+### `setu sync --dry-run` fails when an error would remain
+
+**Who:** scripts that run it and expect exit `0` (`@setu-ts/cli`).
+
+It now exits `1`, as `setu sync` does. Fix the reported finding.
+
+### Regenerate clients whose OpenAPI schemas carry an id
+
+**Who:** API clients generated from schemas with an explicit id (`@setu-ts/openapi-plugin`).
+
+A schema one route uses is now a component under its id. Regenerate the client and rename the types
+your code imports.
+
 ## 0.14.1
 
 ### Send request bodies without `Upgrade` on Node
