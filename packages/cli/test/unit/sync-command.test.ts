@@ -710,7 +710,7 @@ describe('sync restores and rewrites CLI-owned module files', () => {
         : realPath(path);
     await h.run(['sync', '--dry-run']);
     const printed = h.err.text();
-    expect(printed).not.toContain('setu.E013');
+    expect(printed).toContain('error setu.E013: Skipped src/modules/orders/assets');
     expect(printed).toContain(
       'setu sync did not relocate the declaration imports of module orders: src/modules/orders/assets cannot be read or walked; replace the link with the files it points at, then run setu sync again.',
     );

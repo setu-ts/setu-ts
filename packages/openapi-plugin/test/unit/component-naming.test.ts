@@ -297,11 +297,17 @@ describe('an id names its component however many sites reach the schema', () => 
     });
   });
 
-  it('keeps a primitive with an id inline, as it keeps an anonymous primitive', () => {
+  it('names a primitive after its id too, where an anonymous one stays inline', () => {
     const sku = z.string().uuid().meta({ id: 'Sku' });
     const doc = new OpenApiGenerator({}).generate([route('/orders', z.object({ sku }))]);
-    expect(schemasOf(doc)).toEqual([]);
-    expect(JSON.stringify(bodyOf(doc))).not.toContain('$ref');
+    expect(schemasOf(doc)).toEqual(['Sku']);
+    expect(bodyOf(doc)).toMatchObject({
+      properties: { sku: { $ref: '#/components/schemas/Sku' } },
+    });
+    const anonymous = new OpenApiGenerator({}).generate([
+      route('/orders', z.object({ sku: z.string().uuid() })),
+    ]);
+    expect(schemasOf(anonymous)).toEqual([]);
   });
 
   it('keeps an anonymous schema used once inline, gate unchanged', () => {
@@ -312,11 +318,13 @@ describe('an id names its component however many sites reach the schema', () => 
   });
 
   it('shares one component between a request site and a response site when the two views agree', () => {
-    const thing = z.object({ id: z.string() }).meta({ id: 'Thing' });
-    const doc = new OpenApiGenerator({}).generate([roundTrip('/things', thing)]);
-    expect(schemasOf(doc)).toEqual(['Thing']);
-    expect(bodyOf(doc)).toEqual({ $ref: '#/components/schemas/Thing' });
-    expect(responseOf(doc)).toEqual({ $ref: '#/components/schemas/Thing' });
+    // An array of strings reads the same on both sides. A plain `z.object` does
+    // not: only its output view closes it to additional properties.
+    const tags = z.array(z.string()).meta({ id: 'Tags' });
+    const doc = new OpenApiGenerator({}).generate([roundTrip('/tags', tags)]);
+    expect(schemasOf(doc)).toEqual(['Tags']);
+    expect(bodyOf(doc, '/tags')).toEqual({ $ref: '#/components/schemas/Tags' });
+    expect(responseOf(doc, '/tags')).toEqual({ $ref: '#/components/schemas/Tags' });
   });
 
   it('gives each view its own component when the input and output views differ', () => {
@@ -340,7 +348,9 @@ describe('an id names its component however many sites reach the schema', () => 
     const generator = new OpenApiGenerator({});
     generator.addSchema('Registered', thing);
     const doc = generator.generate([route('/things', thing)]);
-    expect(schemasOf(doc)).toEqual(['Registered']);
-    expect(bodyOf(doc)).toEqual({ $ref: '#/components/schemas/Registered' });
+    // The request side of a registered schema is its `Input` twin.
+    expect(schemasOf(doc)).toEqual(expect.arrayContaining(['Registered', 'RegisteredInput']));
+    expect(schemasOf(doc)).not.toContain('Thing');
+    expect(bodyOf(doc, '/things')).toEqual({ $ref: '#/components/schemas/RegisteredInput' });
   });
 });

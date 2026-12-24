@@ -252,7 +252,8 @@ describe('RabbitMqBroker durability', () => {
     });
 
     it('answers 503 when the connection is lost while the exchange declaration is pending', async () => {
-      const { broker, channel } = await connected({ holdDeclarations: true });
+      const { broker, channel } = await connected();
+      channel.holdDeclarations();
       const publishing = broker.publish('orders.created', { id: 1 });
       await sleep(0);
       // amqplib refuses the pending call, then closes the channel.
@@ -320,7 +321,8 @@ describe('RabbitMqBroker durability', () => {
 
     for (const code of [406, 403, 404]) {
       it(`keeps the server's own close frame (reply code ${code}) verbatim`, async () => {
-        const { broker, channel } = await connected({ holdDeclarations: true });
+        const { broker, channel } = await connected();
+        channel.holdDeclarations();
         const publishing = broker.publish('orders.created', { id: 1 });
         await sleep(0);
         // amqplib hands the pending call the close frame as an Error carrying

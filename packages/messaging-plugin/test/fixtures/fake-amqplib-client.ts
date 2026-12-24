@@ -52,11 +52,6 @@ export interface FakeAmqpOptions {
    * the shared one (its `prefetch`, its `close`) needs distinct objects.
    */
   distinctChannels?: boolean;
-  /**
-   * Hold every exchange declaration until {@linkcode FakeAmqpChannel.settleDeclarations}
-   * — a broker that has stopped answering the declaration a publish makes.
-   */
-  holdDeclarations?: boolean;
 }
 
 /**
@@ -97,6 +92,8 @@ export class FakeAmqpChannel {
   #consumerTagCounter = 0;
   /** Confirm callbacks withheld until released — by the broker's acceptance or by a close. */
   #withheld: Array<(err: unknown) => void> = [];
+  /** Set by {@linkcode FakeAmqpChannel.holdDeclarations}. */
+  #holding = false;
   /** Exchange declarations held until {@linkcode FakeAmqpChannel.settleDeclarations}. */
   #declarations: Array<(error: Error | null) => void> = [];
   /** Set once `close` was emitted; a closed channel refuses operations as amqplib's does. */
@@ -132,12 +129,20 @@ export class FakeAmqpChannel {
     assertShortStrings(exchange);
     this.#record('assertExchange', [exchange, type, _options]);
     // Idempotent - always succeeds
-    if (this.#options.holdDeclarations) {
+    if (this.#holding) {
       return new Promise<void>((resolve, reject) => {
         this.#declarations.push((error) => (error === null ? resolve() : reject(error)));
       });
     }
     return Promise.resolve();
+  }
+
+  /**
+   * Holds every exchange declaration from here on — a broker that has stopped
+   * answering. Called after `connect()`, which waits for a declaration of its own.
+   */
+  holdDeclarations(): void {
+    this.#holding = true;
   }
 
   /**

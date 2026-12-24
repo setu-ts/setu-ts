@@ -93,8 +93,9 @@ uses the first operation's body/response hint plus the node's schema path, such 
 inline. Explicit ids keep names independent of operation order; anonymous nodes still depend on
 their first use site. This changes some component/type names from 0.11.0: regenerate the document
 and client together and review the `setu client --check` diff. A schema carrying an id is a
-component at any use count — one site included, where an anonymous schema would inline — as long as
-its content is a model; an id on a primitive does not hoist it.
+component at any use count, a primitive included, where an anonymous schema used once would inline.
+When its request and response forms differ, as a plain `z.object` does (only the response form
+closes it to extra fields), the second one documented gets the next free name, such as `Order2`.
 
 **Single-use and primitive anonymous definitions inline (0.14.0).** An anonymous definition
 referenced exactly once among the reachable references — or one whose content is a primitive, a

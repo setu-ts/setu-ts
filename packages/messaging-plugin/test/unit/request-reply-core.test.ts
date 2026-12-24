@@ -26,6 +26,8 @@ class FakeTransport implements RequestReplyDeps {
   unsubscribeCalls = 0;
   openInboxCalls = 0;
   publishError: Error | null = null;
+  /** The responder's own reporter; unset unless a test records through it. */
+  warn?: (message: string) => void;
   #uuidN = 0;
 
   async publish(topic: string, message: unknown): Promise<void> {
