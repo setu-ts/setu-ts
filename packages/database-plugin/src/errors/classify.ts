@@ -129,6 +129,17 @@ const MYSQL2_POOL_SATURATION_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * The pool refusals a driver raises with **no code**, by whole message: pg-pool's
+ * wait for a busy client, and mysql2's two refusals before 3.26.7, the release
+ * that gave them their codes. They count only on a chain with no string code.
+ */
+const UNCODED_POOL_SATURATION_MESSAGES: ReadonlySet<unknown> = new Set([
+  PG_POOL_TIMEOUT_ANCHOR,
+  'Queue limit reached.',
+  'No connections available.',
+]);
+
+/**
  * The connection-loss signals measured during the X94 outage cells (M128,
  * plan §3.2), each with the status rule that picks its class: a server
  * verdict that the statement did not run, or a refusal before anything was
@@ -359,11 +370,11 @@ export function isUnansweredConnect(error: unknown): boolean {
  * the waiter before rejecting, so `waitingCount` already reads 0. The message
  * is therefore the saturation evidence the pool counters no longer show. A
  * new-connection handshake timeout is a different text and does not count.
- * mysql2's two pool-refusal codes are the same evidence, code-carried: the
- * pool refused before anything was sent.
+ * mysql2's two pool refusals are the same evidence, by code or, before
+ * 3.26.7, by message: the pool refused before anything was sent.
  *
  * @param error - The thrown value
- * @returns `true` when a chain with no string code carries the pool anchor,
+ * @returns `true` when a chain with no string code carries an uncoded refusal,
  *   or any member carries a mysql2 pool-refusal code
  */
 export function isPoolAcquireTimeout(error: unknown, site?: 'transaction-work'): boolean {
@@ -376,7 +387,7 @@ export function isPoolAcquireTimeout(error: unknown, site?: 'transaction-work'):
     return true;
   }
   if (candidates.some(({ code }) => typeof code === 'string')) return false;
-  return candidates.some(({ message }) => message === PG_POOL_TIMEOUT_ANCHOR);
+  return candidates.some(({ message }) => UNCODED_POOL_SATURATION_MESSAGES.has(message));
 }
 
 /**
@@ -611,7 +622,10 @@ function classifyPgTimeout(
   hasStringCode: boolean,
 ): 'unavailable' | 'timeout' | null {
   if (hasStringCode) return null;
-  if (message === PG_POOL_TIMEOUT_ANCHOR || message === PG_NEW_CONNECTION_TIMEOUT_ANCHOR) {
+  if (
+    UNCODED_POOL_SATURATION_MESSAGES.has(message) ||
+    message === PG_NEW_CONNECTION_TIMEOUT_ANCHOR
+  ) {
     return 'unavailable';
   }
   if (message === PG_QUERY_TIMEOUT_ANCHOR) return 'timeout';

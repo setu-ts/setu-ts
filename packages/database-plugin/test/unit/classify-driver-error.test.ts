@@ -954,6 +954,23 @@ describe('mysql2 pool refusals are saturation', () => {
     }
   }
 
+  // mysql2 before 3.26.7 raises the same two refusals with no code.
+  it.each(['Queue limit reached.', 'No connections available.'])(
+    'reads an uncoded "%s" as saturation, and only on a chain with no string code',
+    (message) => {
+      for (const error of [new Error(message), drizzleWrapped(new Error(message))]) {
+        expect(classifyDriverError(error, 'drizzle')).toBe('unavailable');
+        expect(isPoolAcquireTimeout(error)).toBe(true);
+        expect(isUnansweredConnect(error)).toBe(true);
+      }
+      const foreign = Object.assign(new Error(message), { code: 'E_OTHER' });
+      expect(classifyDriverError(foreign, 'drizzle')).toBeNull();
+      expect(isPoolAcquireTimeout(foreign)).toBe(false);
+      expect(isUnansweredConnect(foreign)).toBe(false);
+      expect(isPoolAcquireTimeout(new Error(`${message} Retry.`))).toBe(false);
+    },
+  );
+
   it('leaves another POOL_ code alone', () => {
     const error = { code: 'POOL_OTHER' };
     expect(classifyDriverError(error)).toBeNull();
