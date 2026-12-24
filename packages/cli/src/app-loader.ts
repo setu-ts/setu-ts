@@ -415,8 +415,8 @@ export async function denoInstallRefusal(
     return (
       `${escapeName(manifest)} pins the framework from JSR, which this CLI cannot load. ` +
       `Import each package from npm at the same version (npm:@setu-ts/<pkg>@<version>), set ` +
-      `"nodeModulesDir": "auto" in the deno.json at your Deno workspace root (create one there ` +
-      `if it is missing), or in ${escapeName(manifest)} if this project is not in a Deno ` +
+      `"nodeModulesDir": "auto" in the deno.json or deno.jsonc at your Deno workspace root ` +
+      `(create a deno.json there only if it has neither), or in ${escapeName(manifest)} if this project is not in a Deno ` +
       `workspace, and run \`deno install\`; ` +
       `for 0.8.0 and earlier, which are not on npm, follow docs/upgrading.md.`
     );
