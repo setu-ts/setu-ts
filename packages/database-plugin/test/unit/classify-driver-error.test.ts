@@ -971,6 +971,25 @@ describe('mysql2 pool refusals are saturation', () => {
     },
   );
 
+  // A trigger's SIGNAL with a number mysql2 has no name for: `code` is undefined.
+  it.each(['Queue limit reached.', 'No connections available.'])(
+    'does not read "%s" as a refusal when the server sent it',
+    (message) => {
+      for (const answer of [
+        { code: undefined, errno: 30001, sqlState: '45000' },
+        { errno: 30001 },
+        { sqlState: '45000' },
+      ]) {
+        const sent = Object.assign(new Error(message), answer);
+        for (const error of [sent, drizzleWrapped(sent)]) {
+          expect(classifyDriverError(error, 'drizzle')).toBeNull();
+          expect(isPoolAcquireTimeout(error)).toBe(false);
+          expect(isUnansweredConnect(error)).toBe(false);
+        }
+      }
+    },
+  );
+
   it('leaves another POOL_ code alone', () => {
     const error = { code: 'POOL_OTHER' };
     expect(classifyDriverError(error)).toBeNull();

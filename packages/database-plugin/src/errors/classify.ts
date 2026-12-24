@@ -129,14 +129,25 @@ const MYSQL2_POOL_SATURATION_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * mysql2's two refusals as versions before 3.26.7 raise them: with **no
+ * code**, so only the whole message tells. An application error or a database
+ * message can use the same words, so {@linkcode safeMembers} hides the text on
+ * an error the server sent, and {@linkcode membersAtSite} on one that
+ * transaction work threw.
+ */
+const MYSQL2_UNCODED_REFUSAL_MESSAGES: ReadonlySet<unknown> = new Set([
+  'Queue limit reached.',
+  'No connections available.',
+]);
+
+/**
  * The pool refusals a driver raises with **no code**, by whole message: pg-pool's
- * wait for a busy client, and mysql2's two refusals before 3.26.7, the release
- * that gave them their codes. They count only on a chain with no string code.
+ * wait for a busy client, and mysql2's before 3.26.7. They count only on a
+ * chain with no string code.
  */
 const UNCODED_POOL_SATURATION_MESSAGES: ReadonlySet<unknown> = new Set([
   PG_POOL_TIMEOUT_ANCHOR,
-  'Queue limit reached.',
-  'No connections available.',
+  ...MYSQL2_UNCODED_REFUSAL_MESSAGES,
 ]);
 
 /**
@@ -839,13 +850,21 @@ function safeMembers(value: object): DriverErrorMembers | undefined {
       name?: unknown;
       message?: unknown;
       errorLabels?: unknown;
+      errno?: unknown;
+      sqlState?: unknown;
     };
     const names = prototypeNames(value);
+    const { message } = candidate;
+    // mysql2's pool refuses before a server is involved, so an error with the
+    // server's number or state only repeats the words (a trigger's `SIGNAL`).
+    const repeated =
+      MYSQL2_UNCODED_REFUSAL_MESSAGES.has(message) &&
+      (candidate.errno !== undefined || candidate.sqlState !== undefined);
     return {
       code: candidate.code,
       name: names[0],
       names,
-      message: candidate.message,
+      message: repeated ? undefined : message,
       labels: Array.isArray(candidate.errorLabels) ? candidate.errorLabels : undefined,
     };
   } catch {
@@ -926,7 +945,9 @@ function membersAtSite(error: unknown, site?: 'transaction-work'): DriverErrorMe
     );
     // Drop only the foreign-call signals: Mongo labels and database-specific
     // names remain authoritative beside a numeric code or an errno.
-    return { ...own, code: excludedCode ? undefined : code, names, name: names[0] };
+    // mysql2's uncoded refusal is only words, which an application may throw too.
+    const message = MYSQL2_UNCODED_REFUSAL_MESSAGES.has(own.message) ? undefined : own.message;
+    return { ...own, message, code: excludedCode ? undefined : code, names, name: names[0] };
   });
 }
 
