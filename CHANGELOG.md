@@ -22,6 +22,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **cli and 22 more packages** (#644) — `@since` names 0.14.1, not 0.14.0, in the packages whose
+  0.14.0 never reached npm. `setu sync` updates that one comment in a workspace member's
+  `src/transport/index.ts`.
 - **cli** (#643) — `setu.E005` also counts an artifact's own export, default export or namespace
   imported from its file and used under any name, including through re-exports; a helper imported by
   name does not.
