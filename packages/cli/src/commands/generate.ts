@@ -307,6 +307,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       fs: deps.fs,
       cwd: deps.cwd,
       dir,
+      at,
       log: deps.log,
       error: deps.error,
       ...(deps.portAvailable === undefined ? {} : { portAvailable: deps.portAvailable }),
@@ -321,6 +322,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     return await runLibraryCommand(args, {
       fs: deps.fs,
       dir,
+      at,
       log: deps.log,
       error: deps.error,
       ...(deps.interrupt === undefined ? {} : { interrupt: deps.interrupt }),
@@ -491,7 +493,11 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
         project.marker,
       )}); generate inside a member instead.`,
     );
-    deps.error(`  Pass --dir apps/<member>.`);
+    deps.error(
+      dirFlag === undefined
+        ? '  Pass --dir apps/<member>.'
+        : `  Pass${dirArgument(`${dirFlag.replace(/\/+$/, '')}/apps/<member>`)}.`,
+    );
     return EXIT_USAGE;
   }
   if (project.kind === 'unreadable') {

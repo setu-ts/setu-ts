@@ -61,6 +61,8 @@ export interface LibraryDependencies {
   readonly fs: IFileSystem;
   /** The workspace root to operate on (absolute, already `--dir`-resolved). */
   readonly dir: string;
+  /** The ` --dir=…` an advised command needs to reach this workspace, or nothing. @since 0.15.0 */
+  readonly at?: string;
   /** Writes a line of normal output. */
   readonly log: (message: string) => void;
   /** Writes a line of error output. */
@@ -285,6 +287,6 @@ export async function runLibraryCommand(
     deps.log(`Run \`${profile.install}\` first — a workspace package is linked into node_modules`);
     deps.log(`by the install, so the import above cannot resolve until it does.`);
   }
-  await reportAgentsHint(deps, deps.dir, profile.runtime);
+  await reportAgentsHint(deps, deps.dir, profile.runtime, deps.at);
   return EXIT_OK;
 }

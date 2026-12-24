@@ -65,6 +65,45 @@ function harness(root?: string, workspace = true, runtime: TargetRuntime = 'deno
   };
 }
 
+describe('setu generate --dir on a workspace', () => {
+  const dispatch = async (...argv: string[]): Promise<string> => {
+    const h = harness();
+    await h.fs.writeFile(
+      '/acme/AGENTS.md',
+      new TextEncoder().encode('<!-- setu-agents:begin -->\n<!-- setu-agents:end -->\n'),
+    );
+    await runCli(['g', ...argv, '--dir=../acme'], {
+      fs: h.fs,
+      cwd: '/other',
+      now: () => 0,
+      log: h.out.sink,
+      error: h.err.sink,
+    });
+    return h.out.text() + h.err.text();
+  };
+
+  it.each(['library', 'app'])('names the workspace in the agents hint of g %s', async (verb) => {
+    const printed = await dispatch(verb, 'money');
+    expect(printed).toContain('agents --dir=../acme` to update AGENTS.md');
+    expect(printed).toContain('agents --check --dir=../acme`');
+  });
+
+  it.each([
+    ['--transport=nats', '<name>'],
+    ['--broker=nats', '<name>'],
+    ['--redis-client=node-redis', 'redis --redis-client <value>'],
+    ['--broker-url=nats://x', '<name> --broker-url <value>'],
+  ])('names the workspace when g app refuses %s', async (flag, rest) => {
+    expect(await dispatch('app', 'money', flag)).toContain(
+      `setu workspace broker ${rest} --dir=../acme\``,
+    );
+  });
+
+  it('names a member below the workspace a schematic was pointed at', async () => {
+    expect(await dispatch('service', 'tax')).toContain("Pass --dir='../acme/apps/<member>'.");
+  });
+});
+
 describe('runLibraryCommand', () => {
   it('plans missing Bun linker configuration, preserves hoisted settings and refuses other TOML', async () => {
     for (const setting of [

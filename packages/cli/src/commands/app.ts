@@ -125,6 +125,8 @@ export interface AppDependencies {
   readonly fs: IFileSystem;
   /** The workspace root to operate on (absolute, already `--dir`-resolved). */
   readonly dir: string;
+  /** The ` --dir=…` an advised command needs to reach this workspace, or nothing. @since 0.15.0 */
+  readonly at?: string;
   /** Working directory for next-step paths; defaults to the workspace root. @since 0.14.0 */
   readonly cwd?: string;
   /** Writes a line of normal output. */
@@ -521,6 +523,8 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
     return EXIT_USAGE;
   }
 
+  const at = deps.at ?? '';
+
   // The broker belongs to the WORKSPACE: members can only meet on a bus they
   // share, so a per-member choice would make a workspace whose services cannot
   // reach each other expressible in one flag. The standalone broker flags get
@@ -543,7 +547,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
         );
         deps.error(
           `This workspace records its broker in ${WORKSPACE_MANIFEST}; change it for every ` +
-            `member with \`${PROGRAM_NAME} workspace broker <name>\`.`,
+            `member with \`${PROGRAM_NAME} workspace broker <name>${at}\`.`,
         );
       } else if (flag === 'broker' || flag === 'queue') {
         deps.error(
@@ -552,7 +556,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
         );
         deps.error(
           `This workspace already records its broker in ${WORKSPACE_MANIFEST}. Change it for ` +
-            `every member with \`${PROGRAM_NAME} workspace broker <name>\`, or scaffold this ` +
+            `every member with \`${PROGRAM_NAME} workspace broker <name>${at}\`, or scaffold this ` +
             `service outside the workspace with ` +
             `\`${PROGRAM_NAME} new <name> --template microservice --${flag} <value>\`.`,
         );
@@ -564,7 +568,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
             'Redis client the workspace records.',
         );
         deps.error(
-          `Change it with \`${PROGRAM_NAME} workspace broker redis --redis-client <value>\`. ` +
+          `Change it with \`${PROGRAM_NAME} workspace broker redis --redis-client <value>${at}\`. ` +
             `This workspace already records its own in ${WORKSPACE_MANIFEST}.`,
         );
       } else {
@@ -574,7 +578,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
         );
         deps.error(
           `Change it for every member with ` +
-            `\`${PROGRAM_NAME} workspace broker <name> --${flag} <value>\`. ` +
+            `\`${PROGRAM_NAME} workspace broker <name> --${flag} <value>${at}\`. ` +
             `This workspace already records its own in ${WORKSPACE_MANIFEST}.`,
         );
       }
@@ -1115,6 +1119,6 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
         `${profile.runScript('dev')} (the launcher supplies the session credentials)`,
     );
   }
-  await reportAgentsHint(deps, deps.dir, profile.runtime);
+  await reportAgentsHint(deps, deps.dir, profile.runtime, deps.at);
   return EXIT_OK;
 }
