@@ -11,9 +11,8 @@
 
 import type { IApplication } from '@setu-ts/common';
 import { CONFIG_EXPORT, CONFIG_MODULE } from './constants.ts';
-import { joinPath, readExistingText, toFileUrl } from './utils/file-writer.ts';
+import { joinPath, toFileUrl } from './utils/file-writer.ts';
 import { escapeName } from './utils/names.ts';
-import { parseJsonc } from './utils/manifest-reader.ts';
 import { memberPath } from './utils/member-path.ts';
 import {
   MEMBERS_DIR,
@@ -170,99 +169,6 @@ async function denoManifestIn(fs: IFileSystem, dir: string): Promise<string | un
     if (await exists(fs, joinPath(dir, name))) return joinPath(dir, name);
   }
   return undefined;
-}
-
-/**
- * Where a project's `nodeModulesDir` must be set, for the JSR refusal.
- *
- * Being listed in `setu.workspace.json` does not make a project a member of a
- * Deno workspace: only a root manifest whose `workspace` (an array, or an
- * object's `members`) matches it does, and only then does Deno read
- * `nodeModulesDir` from the root rather than the member. The CLI decides only
- * the certain cases: no root manifest or no `workspace` list → the member's
- * own; a list holding `apps/<name>` or `apps/*` and no `!` exclusion → the
- * root (the CLI's own `["./apps/*", "./libs/*"]` included); a list of
- * lower-case literal paths (letters, digits, `._@+-`) without the member → the
- * member's own. Any other list (another glob, `?`, an exclusion, a `.`, `..`
- * or empty segment, an upper-case or whitespace character) is matched by
- * Deno's own rules, which the CLI does not reimplement, so both files are
- * named with the condition. A Deno manifest found between the project and the
- * Setu root is named instead of the root's (nearest first), with the same
- * condition. A Deno workspace above the Setu root is not seen: the
- * search stops at the Setu root.
- *
- * @param fs - The CLI's filesystem
- * @param searchDirs - {@linkcode installSearchDirs} for the project, nearest first
- * @param dir - The project root (absolute)
- * @param manifest - The project's own Deno manifest
- * @returns The escaped target, phrased to follow `"nodeModulesDir": "auto" in `
- */
-async function nodeModulesDirTarget(
-  fs: IFileSystem,
-  searchDirs: readonly string[],
-  dir: string,
-  manifest: string,
-): Promise<string> {
-  const own = escapeName(manifest);
-  const root = searchDirs[searchDirs.length - 1]!;
-  if (root === dir) return own;
-  const conditional = (workspaceManifest: string): string =>
-    `${escapeName(workspaceManifest)} if its "workspace" includes this project, otherwise in ${own}`;
-  // A hand-written Deno manifest between the project and the Setu root may be
-  // the Deno workspace instead; the CLI does not decide that.
-  for (const between of searchDirs.slice(1, -1)) {
-    const found = await denoManifestIn(fs, between);
-    if (found !== undefined) return conditional(found);
-  }
-  const rootManifest = await denoManifestIn(fs, root);
-  if (rootManifest === undefined) return own;
-  let text: string;
-  try {
-    // Bounded like every developer file the CLI only inspects (1 MiB, regular).
-    text = (await readExistingText(fs, rootManifest)) ?? '';
-  } catch {
-    // Unread (a link, too large, not UTF-8) is not "no workspace": Deno may read it.
-    return conditional(rootManifest);
-  }
-  let parsed: unknown;
-  try {
-    parsed = parseJsonc(text);
-  } catch {
-    return own;
-  }
-  const workspace =
-    typeof parsed === 'object' && parsed !== null ? Reflect.get(parsed, 'workspace') : undefined;
-  const entries: unknown = Array.isArray(workspace)
-    ? workspace
-    : typeof workspace === 'object' && workspace !== null
-      ? Reflect.get(workspace, 'members')
-      : undefined;
-  if (!Array.isArray(entries)) return own;
-  // `installSearchDirs` admits only `<root>/apps/<name>`; a filesystem root
-  // (`/`, `C:\`) already ends in a separator.
-  const member = dir.slice(root.replace(/[\\/]+$/, '').length + 1).replaceAll('\\', '/');
-  const paths = entries
-    .filter((entry): entry is string => typeof entry === 'string')
-    // One trailing slash is Deno's directory form; a second leaves an empty
-    // segment, which Deno does not match to the member (it warns and ignores
-    // the root), and the allowlist below leaves it to the conditional answer.
-    .map((entry) => entry.replace(/^\.\//, '').replace(/\/$/, ''));
-  // Only what is certain is decided: listed with no exclusion → the root;
-  // every entry a normalized literal and none of them the member → its own.
-  // Globs, exclusions and unnormalized paths are Deno's to match.
-  const excludes = paths.some((path) => path.startsWith('!'));
-  if (!excludes && (paths.includes(member) || paths.includes('apps/*'))) {
-    return escapeName(rootManifest);
-  }
-  // An allowlist, not a denylist: Deno resolves entries as URLs (dropping
-  // whitespace) and globs, and a case-insensitive filesystem matches `Apps/api`,
-  // so only lower-case path characters count as certainly literal.
-  const literal = (path: string): boolean =>
-    path
-      .split('/')
-      .every((segment) => /^[a-z0-9._@+-]+$/.test(segment) && segment !== '.' && segment !== '..');
-  if (paths.every(literal)) return own;
-  return conditional(rootManifest);
 }
 
 /** Whether a path exists on the CLI's filesystem. */
@@ -495,8 +401,7 @@ export async function denoInstallRefusal(
   const manifest = await denoManifestIn(fs, dir);
   if (manifest === undefined) return undefined;
 
-  const searchDirs = await installSearchDirs(fs, dir);
-  for (const current of searchDirs) {
+  for (const current of await installSearchDirs(fs, dir)) {
     if (await exists(fs, joinPath(current, 'node_modules', '@setu-ts', 'kernel'))) {
       return undefined;
     }
@@ -504,13 +409,15 @@ export async function denoInstallRefusal(
 
   const text = new TextDecoder().decode(await fs.readFile(manifest));
   if (text.includes('jsr:@setu-ts/')) {
-    // Inside a Deno workspace, Deno reads `nodeModulesDir` only from the root's
-    // manifest, so a member of one is told to set it there.
-    const target = await nodeModulesDirTarget(fs, searchDirs, dir, manifest);
+    // Deno reads `nodeModulesDir` only from the workspace root's manifest, and
+    // finding that root is Deno's rule to apply (a `deno.json` `workspace` or a
+    // `package.json` `workspaces` list), so the root is described, not named.
     return (
       `${escapeName(manifest)} pins the framework from JSR, which this CLI cannot load. ` +
       `Import each package from npm at the same version (npm:@setu-ts/<pkg>@<version>), set ` +
-      `"nodeModulesDir": "auto" in ${target} and run \`deno install\`; ` +
+      `"nodeModulesDir": "auto" in the deno.json at your Deno workspace root (create one there ` +
+      `if it is missing), or in ${escapeName(manifest)} if this project is not in a Deno ` +
+      `workspace, and run \`deno install\`; ` +
       `for 0.8.0 and earlier, which are not on npm, follow docs/upgrading.md.`
     );
   }

@@ -2,9 +2,6 @@ import { describe, expect, it } from 'vitest';
 import { createFakeFs } from '../fixtures/fake-fs.ts';
 import { createFakeApp } from '../fixtures/fake-app.ts';
 import { renderWorkspaceManifest } from '../../src/workspace/manifest.ts';
-import { workspaceRootFiles } from '../../src/workspace/root-files.ts';
-import { workspaceProfile } from '../../src/workspace/runtime-profile.ts';
-import { brokerSpec } from '../../src/workspace/transport.ts';
 import {
   configModuleExists,
   configModulePath,
@@ -299,124 +296,25 @@ describe('denoInstallRefusal', () => {
     expect(await denoInstallRefusal(fs, '/tmp/app')).toContain('deno install');
   });
 
-  it('tells a member of a Deno workspace to set nodeModulesDir in the root manifest', async () => {
-    const jsr = '{ "imports": { "@setu-ts/kernel": "jsr:@setu-ts/kernel@^0.8.0" } }';
-    const member = (root: Record<string, string>) =>
-      createFakeFs({
-        '/ws/setu.workspace.json': workspace('api'),
-        '/ws/apps/api/deno.json': jsr,
-        ...root,
-      });
-    const deno = await denoInstallRefusal(
-      member({ '/ws/deno.jsonc': '{ "workspace": ["./apps/api"], // members\n }' }),
-      '/ws/apps/api',
-    );
-    expect(deno).toContain('/ws/apps/api/deno.json pins the framework from JSR');
-    expect(deno).toContain('"nodeModulesDir": "auto" in /ws/deno.jsonc and run');
-    // The `{ members }` form and the `apps/*` glob name the root too.
-    expect(
-      await denoInstallRefusal(
-        member({ '/ws/deno.json': '{ "workspace": { "members": ["apps/api/"] } }' }),
-        '/ws/apps/api',
-      ),
-    ).toContain('"nodeModulesDir": "auto" in /ws/deno.json and run');
-    expect(
-      await denoInstallRefusal(
-        member({ '/ws/deno.json': '{ "workspace": ["./apps/*"] }' }),
-        '/ws/apps/api',
-      ),
-    ).toContain('"nodeModulesDir": "auto" in /ws/deno.json and run');
-    // A root that is not a Deno workspace certainly listing the member (none, no
-    // `workspace` key, unparseable, or a literal list without it) keeps its own.
-    for (const root of [
-      {},
-      { '/ws/deno.json': '{}' },
-      { '/ws/deno.json': '{ nope' },
-      { '/ws/deno.json': '{ "workspace": ["./apps/other", 7] }' },
-      { '/ws/deno.json': '{ "workspace": { "members": "apps/*" } }' },
-      { '/ws/deno.json': '{ "workspace": null }' },
-      { '/ws/deno.json': '"workspace"' },
-    ]) {
-      expect(await denoInstallRefusal(member(root), '/ws/apps/api')).toContain(
-        '"nodeModulesDir": "auto" in /ws/apps/api/deno.json and run',
-      );
-    }
-  });
-
-  it('names both manifests when the root lists members by a glob or an exclusion', async () => {
-    const jsr = '{ "imports": { "@setu-ts/kernel": "jsr:@setu-ts/kernel@^0.8.0" } }';
-    for (const list of [
-      '["./apps/**"]',
-      '["./apps/*", "!./apps/api"]',
-      '["./apps/ap?"]',
-      '["./apps/../apps/api"]',
-      '[" ./apps/api"]',
-      '["./apps/a\\tpi"]',
-      '["./Apps/api"]',
-      '["./apps/api//"]',
-      '["./apps/*//"]',
-    ]) {
-      const fs = createFakeFs({
-        '/ws/setu.workspace.json': workspace('api'),
-        '/ws/deno.json': `{ "workspace": ${list} }`,
-        '/ws/apps/api/deno.json': jsr,
-      });
-      expect(await denoInstallRefusal(fs, '/ws/apps/api'), list).toContain(
-        '"nodeModulesDir": "auto" in /ws/deno.json if its "workspace" includes this project, ' +
-          'otherwise in /ws/apps/api/deno.json and run',
-      );
-    }
-  });
-
-  it('names the root manifest the CLI writes for a Deno workspace', async () => {
-    const files = workspaceRootFiles('ws', 3000, brokerSpec('memory'), workspaceProfile('deno'));
-    const root = files.find((file) => file.path === 'deno.json')!;
-    const fs = createFakeFs({
-      '/ws/setu.workspace.json': workspace('api'),
-      '/ws/deno.json': root.contents,
-      '/ws/apps/api/deno.json':
-        '{ "imports": { "@setu-ts/kernel": "jsr:@setu-ts/kernel@^0.8.0" } }',
-    });
-    expect(await denoInstallRefusal(fs, '/ws/apps/api')).toContain(
-      '"nodeModulesDir": "auto" in /ws/deno.json and run',
-    );
-  });
-
-  it('names both when a Deno manifest sits between the project and the Setu root', async () => {
+  // Deno reads `nodeModulesDir` only from the workspace root's manifest and finds
+  // that root by its own rule, so the refusal describes the root for a member as
+  // for a standalone project, and names only the project's own manifest.
+  it('describes the Deno workspace root rather than naming a file', async () => {
     const fs = createFakeFs({
       '/ws/setu.workspace.json': workspace('api'),
       '/ws/deno.json': '{ "workspace": ["./apps/*"] }',
-      '/ws/apps/deno.json': '{ "workspace": ["./api"] }',
+      '/ws/package.json': '{ "workspaces": ["apps/api"] }',
+      '/ws/apps/deno.json': '{}',
       '/ws/apps/api/deno.json':
         '{ "imports": { "@setu-ts/kernel": "jsr:@setu-ts/kernel@^0.8.0" } }',
     });
-    expect(await denoInstallRefusal(fs, '/ws/apps/api')).toContain(
-      '"nodeModulesDir": "auto" in /ws/apps/deno.json if its "workspace" includes this project, ' +
-        'otherwise in /ws/apps/api/deno.json and run',
-    );
-  });
-
-  it('names both manifests when the root manifest is over the inspection bound', async () => {
-    const fs = createFakeFs({
-      '/ws/setu.workspace.json': workspace('api'),
-      '/ws/deno.json': `{ "workspace": ["./apps/*"], "pad": "${'x'.repeat(1024 * 1024)}" }`,
-      '/ws/apps/api/deno.json':
-        '{ "imports": { "@setu-ts/kernel": "jsr:@setu-ts/kernel@^0.8.0" } }',
-    });
-    expect(await denoInstallRefusal(fs, '/ws/apps/api')).toContain(
-      '"nodeModulesDir": "auto" in /ws/deno.json if its "workspace" includes this project, ' +
-        'otherwise in /ws/apps/api/deno.json and run',
-    );
-  });
-
-  it('matches a member of a workspace at the filesystem root', async () => {
-    const fs = createFakeFs({
-      '/setu.workspace.json': workspace('api'),
-      '/deno.json': '{ "workspace": ["./apps/api"] }',
-      '/apps/api/deno.json': '{ "imports": { "@setu-ts/kernel": "jsr:@setu-ts/kernel@^0.8.0" } }',
-    });
-    expect(await denoInstallRefusal(fs, '/apps/api')).toContain(
-      '"nodeModulesDir": "auto" in /deno.json and run',
+    expect(await denoInstallRefusal(fs, '/ws/apps/api')).toBe(
+      '/ws/apps/api/deno.json pins the framework from JSR, which this CLI cannot load. ' +
+        'Import each package from npm at the same version (npm:@setu-ts/<pkg>@<version>), set ' +
+        '"nodeModulesDir": "auto" in the deno.json at your Deno workspace root (create one there ' +
+        'if it is missing), or in /ws/apps/api/deno.json if this project is not in a Deno ' +
+        'workspace, and run `deno install`; ' +
+        'for 0.8.0 and earlier, which are not on npm, follow docs/upgrading.md.',
     );
   });
 
@@ -427,7 +325,7 @@ describe('denoInstallRefusal', () => {
     });
     const refusal = await denoInstallRefusal(fs, '/app');
     expect(refusal).toContain('/app/deno.json pins the framework from JSR');
-    expect(refusal).toContain('"nodeModulesDir": "auto" in /app/deno.json and run');
+    expect(refusal).toContain('or in /app/deno.json if this project is not in a Deno workspace');
   });
 
   it('ignores a kernel above the workspace root', async () => {
@@ -493,7 +391,9 @@ describe('denoInstallRefusal', () => {
     const refusal = await denoInstallRefusal(fs, '/app');
     expect(refusal).toContain('pins the framework from JSR');
     expect(refusal).toContain('npm:@setu-ts/<pkg>@<version>');
-    expect(refusal).toContain('"nodeModulesDir": "auto" in /app/deno.json');
+    expect(refusal).toContain(
+      '"nodeModulesDir": "auto" in the deno.json at your Deno workspace root',
+    );
     expect(refusal).toContain('`deno install`');
     expect(refusal).toContain('docs/upgrading.md');
   });
