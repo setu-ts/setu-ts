@@ -292,6 +292,20 @@ describe('corrections and the index sentence', () => {
     expect(text).not.toContain('getService(context, TOKEN)');
   });
 
+  it('shows no upload correction on Workers, where setu add refuses storage', () => {
+    const facts = { runtime: 'cloudflare-workers' } as const;
+    const starter = new Set(['common', 'runtime', 'full-stack-starter']);
+    const text = renderBrief(agentFacts({ ...facts, installed: starter }));
+    expect(text).not.toContain('createUploadMiddleware');
+    expect(text).not.toContain('`setu add storage`');
+    expect(correctionsOf(text)).toContain('Run `setu add auth` first.');
+    // Declared by hand, the package is there to import.
+    const declared = new Set([...starter, 'storage-plugin']);
+    expect(renderBrief(agentFacts({ ...facts, installed: declared }))).toContain(
+      'createUploadMiddleware',
+    );
+  });
+
   it('gives a full-stack project with auth, storage and cache the page forms', () => {
     const text = renderBrief(fullStack);
     expect(correctionsOf(text).split('\n')).toEqual([

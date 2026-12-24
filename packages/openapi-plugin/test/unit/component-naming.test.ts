@@ -362,6 +362,45 @@ describe('an id names its component however many sites reach the schema', () => 
     }
   });
 
+  it('gives a registered parent and the routes one component per child', () => {
+    const line = z.object({ sku: z.string() }).meta({ id: 'Line' });
+    const generator = new OpenApiGenerator({});
+    generator.addSchema('Order', z.object({ lines: z.array(line) }));
+    const read: RouteInfo = {
+      method: 'GET',
+      path: '/lines',
+      definition: { handler: (ctx) => ctx.response.send(), schema: { response: { 200: line } } },
+    };
+    expect(schemasOf(generator.generate([read])).sort()).toEqual(['Line', 'Order']);
+    // The request side of the child is its `Input` twin, with nothing beside it.
+    const both = generator.generate([read, route('/lines', line)]);
+    expect(schemasOf(both).sort()).toEqual(['Line', 'LineInput', 'Order']);
+    expect(both.components!.schemas!.LineInput).toMatchObject({ type: 'object' });
+    expect(schemasOf(generator.generate([])).sort()).toEqual(['Line', 'Order']);
+  });
+
+  it('registers a schema that carries an id under the registered name alone', () => {
+    const line = z.object({ sku: z.string() }).meta({ id: 'Line' });
+    const generator = new OpenApiGenerator({});
+    generator.addSchema('Row', line);
+    const { schemas } = generator.generate([]).components!;
+    expect(Object.keys(schemas!)).toEqual(['Row']);
+    expect(schemas!.Row).toMatchObject({ type: 'object', properties: { sku: expect.any(Object) } });
+  });
+
+  it.each([true, false])('registers a schema after a document used it, id=%s', (named) => {
+    const plain = z.strictObject({ sku: z.string() });
+    const line = named ? plain.meta({ id: 'Line' }) : plain;
+    const generator = new OpenApiGenerator({});
+    generator.generate([route('/a', line), route('/b', line)]);
+    generator.addSchema('Order', z.strictObject({ lines: z.array(line) }));
+    const doc = generator.generate([]);
+    expect(schemasOf(doc).sort()).toEqual(named ? ['Line', 'Order'] : ['Order']);
+    const items = doc.components!.schemas!.Order!.properties!.lines!.items;
+    if (named) expect(items).toEqual({ $ref: '#/components/schemas/Line' });
+    else expect(items).toMatchObject({ type: 'object' });
+  });
+
   it('lets an addSchema registration win over the id, at any count', () => {
     const thing = z.object({ id: z.string() }).meta({ id: 'Thing' });
     const generator = new OpenApiGenerator({});

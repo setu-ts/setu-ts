@@ -444,6 +444,17 @@ describe('setu add choice prompts', () => {
     // Past the 32-combination cap nothing is narrowed by the dry run.
     expect(await offeredTo(['mail', 'storage', ...batch])).toEqual(['memory', 'redis']);
     expect(await offeredTo(batch)).toEqual(['memory', 'redis']);
+    // An unreadable config names no broker, and silences no question.
+    const unreadable = createFakeFs({ '/app/package.json': '{}', '/app/setu.config.ts': 'x' });
+    const readFile = unreadable.readFile.bind(unreadable);
+    unreadable.readFile = (path) =>
+      path.endsWith('setu.config.ts')
+        ? Promise.reject(Object.assign(new Error('EACCES'), { code: 'EACCES' }))
+        : readFile(path);
+    const prompt = recorder(({ values }) => ({ kind: 'answer', value: values[0]! }));
+    await runCli(['add', ...batch], deps(unreadable, prompt.ask).deps);
+    expect(prompt.asked).toHaveLength(4);
+    expect(prompt.asked.at(-1)!.values).toEqual(['memory', 'redis']);
     // An installed broker, or one the same batch adds, keeps it.
     expect(
       await offeredTo(batch, '{"dependencies":{"@setu-ts/messaging-plugin":"^0.14.0"}}'),

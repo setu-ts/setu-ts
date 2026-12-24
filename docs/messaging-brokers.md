@@ -56,9 +56,9 @@ gone, or the broker refused the message — it rejects with `BackendUnavailableE
 request was not applied."), and when the message was written before the channel closed, with
 `BackendOutcomeUnknownError` (`504`, it may be stored). A server that closes the channel for a
 protocol reason (`PRECONDITION_FAILED`, `ACCESS_REFUSED`, `NOT_FOUND`) in answer to the exchange
-declaration rejects the publish with that error unchanged. A close that answers the message itself
-is a `504` like any other: RabbitMQ does not say which message it refused. See
-[What the client receives](#publish-bounds).
+declaration rejects the publish with that error unchanged. A close that answers a message is a `504`
+for every message waiting on its confirm, because RabbitMQ does not say which one it refused, and a
+`503` for one not sent yet. See [What the client receives](#publish-bounds).
 
 Each `publish()` is bounded by `publishTimeoutMs` (default `15000`, `0` unbounded; the Pub/Sub
 terminal dead-letter forward is the one exception, always bounded at 15,000 ms). The bound covers
@@ -126,16 +126,17 @@ retries, migrate any existing queues occupying `Q.dead` or `Q.retry.<delay>ms` i
 Deserialize failures and `IntegrationEventRejectedError` go straight to `Q.dead`. Other failures run
 the application classifier, then retry below the total attempt budget or dead-letter when exhausted.
 Every failed delivery is logged once at `error` where it happened: one that is retried as
-`Message handler failed (attempt N of M): …`, one that is dead-lettered by its
-`RabbitMQ dead-lettered to …` line alone, and a failed batch as one
+`Message handler failed (attempt N of M): …` (`Message handler failed: …` without retries), one that
+is dead-lettered by its `RabbitMQ dead-lettered to …` line alone, and a failed batch as one
 `Message handler failed (batch of N): …` line, plus a dead-letter line for each message it
-dead-letters. A logger that throws does not change a delivery's outcome. Retry copies preserve body
-bytes, messageId, timestamp and transport headers (including traceparent), adding `x-setu-attempt`
-(absent means initial attempt 1). Copies omit `expiration`, `userId` and the `CC`/`BCC` headers:
-RabbitMQ refuses another user's `user_id` by closing the channel, and CC/BCC would deliver the copy
-to the queues they name. Malformed attempt headers dead-letter immediately. Dead letters add
-`x-setu-attempts`, `x-setu-topic` and `x-setu-error`, rendered via `describeError` and bounded to 1
-KiB UTF-8.
+dead-letters. When a dead-letter copy cannot be published, `Message handler failed: …` is logged
+beside `RabbitMQ disposition failed; original remains unacked: …`. A logger that throws does not
+change a delivery's outcome. Retry copies preserve body bytes, messageId, timestamp and transport
+headers (including traceparent), adding `x-setu-attempt` (absent means initial attempt 1). Copies
+omit `expiration`, `userId` and the `CC`/`BCC` headers: RabbitMQ refuses another user's `user_id` by
+closing the channel, and CC/BCC would deliver the copy to the queues they name. Malformed attempt
+headers dead-letter immediately. Dead letters add `x-setu-attempts`, `x-setu-topic` and
+`x-setu-error`, rendered via `describeError` and bounded to 1 KiB UTF-8.
 
 Error descriptions and payloads may contain sensitive data: grant queue and diagnostic-log access
 only to readers trusted with that data, and apply retention policy. Dead-letter log lines normalize
@@ -424,10 +425,10 @@ For non-aggregate errors, outages are `retryable: true`, codes `ServiceCommunica
 `ServiceTimeout` or `ServiceBusy`, and socket codes `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`,
 `EHOSTUNREACH`, `ENETUNREACH`, `EPIPE`, `ENOTFOUND` and `EAI_AGAIN`. The SDK reports a refused
 connection as `GeneralError` with `retryable: false`, so a `GeneralError` whose `syscall` is a
-socket call is an outage too; any other `GeneralError` is not. A refusal code still wins. The
-fallback applies only when `code` and `retryable` are undefined and `statusCode` is not a number.
-Status-only errors with a numeric `statusCode` are returned unchanged without changing reachability
-evidence. Publish deadline expiry is `PublishTimeoutError` (504).
+socket call is an outage too; any other `GeneralError` is one only when the SDK marks it retryable.
+A refusal code still wins. The fallback applies only when `code` and `retryable` are undefined and
+`statusCode` is not a number. Status-only errors with a numeric `statusCode` are returned unchanged
+without changing reachability evidence. Publish deadline expiry is `PublishTimeoutError` (504).
 
 <!-- version:history -->
 

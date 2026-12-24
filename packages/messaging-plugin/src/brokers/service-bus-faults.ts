@@ -50,7 +50,7 @@ export function isServiceBusEntityMissing(error: unknown): boolean {
  * connection that way, with `retryable: false`, the socket code left only in
  * the message and Node's NUMBER for it in `errno`, which differs between
  * operating systems. A refusal code always wins over all of these. Any other
- * `GeneralError` is not an outage. An `AggregateError` is an outage unless its
+ * `GeneralError` is an outage only when marked retryable. An `AggregateError` is an outage unless its
  * LAST entry carries a refusal code.
  *
  * @param error - SDK or raw socket failure

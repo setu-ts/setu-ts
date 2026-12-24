@@ -250,6 +250,19 @@ function isServerCloseFrame(error: unknown): boolean {
   }
 }
 
+/** The AMQP class of the exchange methods, the only call a publish waits on. */
+const EXCHANGE_CLASS_ID = 40;
+
+/**
+ * Whether a close frame names a method other than an exchange declaration.
+ * amqplib hands the frame to whichever call is waiting, so a publish waiting on
+ * its declaration receives the refusal of a message sent before it.
+ */
+function refusesAnotherCall(error: unknown): boolean {
+  const { classId } = error as { readonly classId?: unknown };
+  return typeof classId === 'number' && classId !== EXCHANGE_CLASS_ID;
+}
+
 /**
  * Whether amqplib refused the operation because the channel (or the
  * connection) was already closed or closing. `IllegalOperationError` is the
@@ -277,8 +290,9 @@ function isIllegalOperation(error: unknown): boolean {
  *
  * A timeout, an unroutable mandatory publish, an unencodable name, a server
  * close frame that answers the exchange declaration and an already-classified
- * fault keep their own error. A close frame that answers the publish reads as
- * a closed channel: it does not say which message it refused.
+ * fault keep their own error. A close frame that answers a publish reads as a
+ * closed channel, for that publish and for one still waiting on its exchange
+ * declaration: it does not say which message it refused.
  *
  * @param error - What the publish rejected with
  * @param channelClosed - Whether the channel has emitted `close`
@@ -299,8 +313,8 @@ function classifyPublishFailure(error: unknown, channelClosed: boolean): unknown
       ? new BackendOutcomeUnknownError(PUBLISH_SOURCE, { cause: error })
       : new BackendUnavailableError(PUBLISH_SOURCE, { cause: error });
   }
-  if (isServerCloseFrame(error)) return error;
-  if (channelClosed || isIllegalOperation(error)) {
+  if (isServerCloseFrame(error) && !refusesAnotherCall(error)) return error;
+  if (channelClosed || isServerCloseFrame(error) || isIllegalOperation(error)) {
     return new BackendUnavailableError(PUBLISH_SOURCE, { cause: error });
   }
   return error;
@@ -1028,8 +1042,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     } catch (error) {
       // Whether the channel has closed is what tells a channel that was gone
       // (nothing was sent) from any other rejection, without reading the
-      // wording of amqplib's error. Recorded once per channel, not by a listener
-      // per publish, which would reach Node's leak warning at five at a time.
+      // wording of amqplib's error.
       throw classifyPublishFailure(error, this.#closedChannels.has(realChannel));
     }
   }
@@ -1476,8 +1489,12 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
   #observeChannelErrors(channel: unknown): void {
     const emitter = channel as {
       on?: (event: string, listener: (error: unknown) => void) => unknown;
+      setMaxListeners?: (count: number) => unknown;
     } | null;
     if (typeof emitter?.on !== 'function') return;
+    // Every publish waiting for its confirm holds one `close` listener and
+    // removes it, so Node's leak warning at ten would name load, not a leak.
+    emitter.setMaxListeners?.(0);
     emitter.on('close', () => this.#closedChannels.add(emitter));
     let reported = false;
     emitter.on('error', (error: unknown) => {

@@ -29,8 +29,8 @@ const OUTBOUND_REQUEST_REFUSED_NAME = 'OutboundRequestRefusedError';
  * import type-only, so its browser bundle carries none of that package's
  * runtime code, and a name also matches a second copy of the module in one
  * process. A refusal is PERMANENT — the guard would refuse the same request
- * again — whatever its `reason`, so the retry loop never repeats one and the
- * breaker does not count it against the origin.
+ * again — whatever its `reason`, so the retry loop never repeats one. The
+ * breaker counts one as a failure only when the origin answered a 5xx.
  *
  * @param error - A rejection from the fetch seam
  * @returns The refusal's rule, `''` for an unreadable one, or `undefined`

@@ -159,7 +159,7 @@ returns on Node, Bun and Deno (Workers omits the member); `GuardedFetchOptions` 
 `trustedOrigins`, `timeoutMs` (default 30 000), `maxResponseBytes` (default 1 048 576),
 `maxRequestBytes` (default 1 048 576) and `resolver` settings; `OutboundRequestRefusedError` — the
 one named refusal, carrying `origin` (scheme, host and port only, never the path or query) `address`
-for the address reason, and `status` for a redirect or a declared-length size refusal;
+for the address reason, and `status` for a redirect or a response-size refusal;
 `OutboundRefusalReason` —
 `'protocol' | 'address' | 'redirect' | 'response-too-large' | 'request-too-large' | 'credentials'`,
 the rule the refusal names.

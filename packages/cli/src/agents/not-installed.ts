@@ -31,10 +31,24 @@ export function hasPackage(facts: ProjectFacts, pkg: string): boolean {
 export function notInstalledAddables(facts: ProjectFacts): readonly (readonly [string, string])[] {
   const absent: (readonly [string, string])[] = [];
   for (const [name, { pkg }] of ADDABLE) {
-    const restriction = RUNTIME_RESTRICTIONS.get(pkg);
-    if (hasPackage(facts, pkg)) continue;
-    if (restriction !== undefined && !restriction.runtimes.includes(facts.runtime)) continue;
+    if (hasPackage(facts, pkg) || !canDeclare(facts, pkg)) continue;
     absent.push([name, pkg]);
   }
   return absent;
+}
+
+/**
+ * Whether a project's manifest declares a package, or `setu add` accepts it on the project's runtime.
+ *
+ * @param facts - The project facts the brief is rendered from
+ * @param pkg - The bare package name, such as `storage-plugin`
+ * @returns `false` when the package is undeclared and refused on this runtime
+ */
+export function canDeclare(facts: ProjectFacts, pkg: string): boolean {
+  const restriction = RUNTIME_RESTRICTIONS.get(pkg);
+  return (
+    facts.installed.has(pkg) ||
+    restriction === undefined ||
+    restriction.runtimes.includes(facts.runtime)
+  );
 }

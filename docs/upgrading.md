@@ -39,7 +39,7 @@ A network failure now rejects like `fetch`, with `TypeError('fetch failed')`. Re
 
 It now exits `1`, as `setu sync` does. Fix the reported finding.
 
-### Regenerate clients whose OpenAPI schemas carry an id
+### Regenerate clients when `openapi-plugin` schemas carry an id
 
 **Who:** API clients generated from schemas with an explicit id (`@setu-ts/openapi-plugin`).
 

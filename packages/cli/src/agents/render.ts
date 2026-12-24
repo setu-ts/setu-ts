@@ -4,7 +4,7 @@ import type { ProjectFacts } from './facts.ts';
 import type { WorkspaceManifest } from '../workspace/manifest.ts';
 import { cliInvocation } from '../templates/project-files.ts';
 import { STARTER_ARMS } from '../utils/starter-arms.ts';
-import { notInstalledAddables } from './not-installed.ts';
+import { canDeclare, notInstalledAddables } from './not-installed.ts';
 import { PACKAGE_DATA, TOOLING_PACKAGES } from './package-data.ts';
 import { RULE_BLOCKS, verificationCommands } from './rules.ts';
 import { CORRECTIONS } from './corrections.ts';
@@ -123,7 +123,13 @@ export function renderBrief(facts: ProjectFacts, member = false): string {
         `${index + 1}. ${rule.text.replace('{{verify}}', joinCommands(verificationCommands(facts)))}${addFirst(facts, rule.importsFrom)}`,
     ),
   );
-  const corrections = CORRECTIONS.filter((entry) => entry.applies(facts));
+  // A correction importing a package this project neither declares nor can add
+  // (`storage` on Workers) shows code it cannot use.
+  const corrections = CORRECTIONS.filter(
+    (entry) =>
+      entry.applies(facts) &&
+      (entry.importsFrom === undefined || canDeclare(facts, entry.importsFrom)),
+  );
   if (corrections.length > 0) {
     sections.push(
       '\n## Corrections\n',

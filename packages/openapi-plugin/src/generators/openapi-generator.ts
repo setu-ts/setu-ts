@@ -934,39 +934,10 @@ export class OpenApiGenerator {
   }
 
   /**
-   * Registers a named schema for deduplication.
-   *
-   * @param name - Schema name
-   * @param schema - The schema to register
-   * @throws {OpenApiDocumentOptionsError} reason `json-schema-defs` when the
-   *   schema is branded with `withJsonSchema` and carries `$defs` or `definitions`
+   * Removes what a previous `generate` call left behind, before the next
+   * document or registration can refer to it.
    */
-  addSchema(name: string, schema: unknown): void {
-    this.#registered.add(schema);
-    // Transformed under the reentrancy guard, so the hook does not answer this
-    // node with a `$ref` to the component it is in the middle of building.
-    this.#hoisting.add(schema);
-    // A contributor registration names one component and says nothing about
-    // which side uses it, so it keeps the output view it has always had. A
-    // request site that reaches the same schema transforms inline for its own
-    // side rather than pointing at a shape that is not its own.
-    const transformed = this.#transformer.transform(schema, 'output');
-    this.#hoisting.delete(schema);
-    this.#schemaMap.set(schema, { output: name });
-    this.#componentSchemas.set(name, transformed);
-    this.#registeredNames.add(name);
-  }
-
-  /**
-   * Generates an OpenAPI document from routes.
-   *
-   * @param routes - Array of route information
-   * @returns The complete OpenAPI 3.1 document
-   * @throws {OperationIdError} If an included declared id is blank or duplicated
-   * @throws {OpenApiDocumentOptionsError} reason `json-schema-defs` when a route
-   *   schema branded with `withJsonSchema` carries `$defs` or `definitions`
-   */
-  generate(routes: readonly RouteInfo[]): OpenApiDocument {
+  #dropPreviousDocument(): void {
     // Pre-registered schemas from `addSchema` must persist, so `#resolveSchema`
     // finds them by object identity and emits the contributor's chosen name.
     // Everything hoisted by a PREVIOUS `generate` call must not: it belongs to
@@ -995,6 +966,70 @@ export class OpenApiGenerator {
     // them; purge the separately-tracked per-document names instead.
     for (const name of this.#perDocComponents) this.#componentSchemas.delete(name);
     this.#perDocComponents.clear();
+    this.#schemaCounts.clear();
+    this.#reservedNames.clear();
+    this.#siteRootNames.clear();
+  }
+
+  /**
+   * Transforms a schema into the component `name`.
+   *
+   * Under the reentrancy guard, so the hook does not answer this node with a
+   * `$ref` to the component it is in the middle of building, and with the name
+   * pending, so a root the transformer hoists itself (one that carries an id or
+   * refers to itself) lands under `name` rather than under a second one.
+   *
+   * @param name - The component name
+   * @param schema - The schema to transform
+   * @param io - The side to document
+   */
+  #buildComponent(name: string, schema: unknown, io: SchemaIo): void {
+    const previousName = this.#pendingHoistName;
+    this.#pendingHoistName = name;
+    this.#hoisting.add(schema);
+    let transformed: OpenApiSchemaObject;
+    try {
+      transformed = this.#transformer.transform(schema, io);
+    } finally {
+      this.#hoisting.delete(schema);
+      this.#pendingHoistName = previousName;
+    }
+    if (transformed.$ref !== COMPONENT_REF_PREFIX + name) {
+      this.#componentSchemas.set(name, transformed);
+    }
+  }
+
+  /**
+   * Registers a named schema for deduplication.
+   *
+   * @param name - Schema name
+   * @param schema - The schema to register
+   * @throws {OpenApiDocumentOptionsError} reason `json-schema-defs` when the
+   *   schema is branded with `withJsonSchema` and carries `$defs` or `definitions`
+   */
+  addSchema(name: string, schema: unknown): void {
+    this.#dropPreviousDocument();
+    this.#registered.add(schema);
+    // A contributor registration names one component and says nothing about
+    // which side uses it, so it keeps the output view it has always had. A
+    // request site that reaches the same schema transforms inline for its own
+    // side rather than pointing at a shape that is not its own.
+    this.#buildComponent(name, schema, 'output');
+    this.#schemaMap.set(schema, { output: name });
+    this.#registeredNames.add(name);
+  }
+
+  /**
+   * Generates an OpenAPI document from routes.
+   *
+   * @param routes - Array of route information
+   * @returns The complete OpenAPI 3.1 document
+   * @throws {OperationIdError} If an included declared id is blank or duplicated
+   * @throws {OpenApiDocumentOptionsError} reason `json-schema-defs` when a route
+   *   schema branded with `withJsonSchema` carries `$defs` or `definitions`
+   */
+  generate(routes: readonly RouteInfo[]): OpenApiDocument {
+    this.#dropPreviousDocument();
     this.#generating = true;
     try {
       // Pass 1 counts how many sites reference each schema identity, INCLUDING
@@ -1003,9 +1038,6 @@ export class OpenApiGenerator {
       // count, the first occurrence has to be inlined and is never rewritten,
       // which is what made one shape appear both inline and as a `$ref`.
       this.#operationIds.clear();
-      this.#schemaCounts.clear();
-      this.#reservedNames.clear();
-      this.#siteRootNames.clear();
       this.#pass = 'count';
       for (const route of routes) {
         if (this.#isExcluded(route)) continue;
@@ -2173,14 +2205,10 @@ export class OpenApiGenerator {
     // component name as its id is hoisted under it at ANY count of one or
     // more. `addSchema`'s whole point is the name, and so is `.meta({ id })` —
     // a schema one route uses would otherwise be named after that route.
-    // Schemas without an id keep the gate: one use inlines. So does every
-    // schema `addSchema` reaches outside a `generate` call: a component hoisted
-    // there belongs to no document, so `generate` would purge it and leave the
-    // registered parent's `$ref` pointing at nothing.
+    // Schemas without an id keep the gate: one use inlines.
     const declared = schemaId(schema);
     const id = declared !== undefined && isComponentName(declared) ? declared : undefined;
-    const counted = (this.#schemaCounts.get(schema)?.[bucket] ?? 0) >= 2;
-    if (!counted && (id === undefined || !this.#generating)) {
+    if (id === undefined && (this.#schemaCounts.get(schema)?.[bucket] ?? 0) < 2) {
       return undefined;
     }
 
@@ -2208,6 +2236,10 @@ export class OpenApiGenerator {
       this.#nameHint = previousHint;
     }
 
+    // Hoisted by `addSchema`, not by a document: the registered parent refers to
+    // it, so it stays, and a route using the same schema finds it by identity.
+    if (!this.#generating && this.#componentSchemas.has(name)) this.#registered.add(schema);
+
     // Only a structural shape earns a component. A `$ref` to `{type:'string'}`
     // is larger than the schema it replaces, and `components/schemas` is where
     // a reader looks for MODELS — a reused `z.string().uuid()` hoisted under a
@@ -2219,6 +2251,7 @@ export class OpenApiGenerator {
 
     this.#schemaMap.set(schema, { ...this.#schemaMap.get(schema), [bucket]: name });
     this.#componentSchemas.set(name, transformed);
+    if (!this.#generating) this.#registered.add(schema);
     return { $ref: `#/components/schemas/${name}` };
   }
 
@@ -2278,13 +2311,7 @@ export class OpenApiGenerator {
     // does, which suffixes when the preference is taken and consults the
     // reserved set as well as the delivered one.
     const name = this.#claimComponentName(`${registeredName}Input`);
-    // Transformed under the reentrancy guard for the same reason `addSchema`
-    // uses one: without it the hook answers this node with a `$ref` to the
-    // component it is in the middle of building.
-    this.#hoisting.add(schema);
-    const transformed = this.#transformer.transform(schema, this.#io);
-    this.#hoisting.delete(schema);
-    this.#componentSchemas.set(name, transformed);
+    this.#buildComponent(name, schema, this.#io);
     // Recorded against the SCHEMA, so a second request site finds it by
     // identity rather than by rebuilding or by guessing at a name.
     this.#schemaMap.set(schema, { ...this.#schemaMap.get(schema), input: name });

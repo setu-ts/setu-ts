@@ -12,6 +12,8 @@ import {
  * These tests pin the wire properties and the confirm semantics; the restart
  * itself is proven against a real broker in `durability-real.test.ts`.
  */
+import { EventEmitter } from 'node:events';
+import process from 'node:process';
 import { describe, expect, it } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
 import {
@@ -235,6 +237,45 @@ describe('RabbitMqBroker durability', () => {
     await broker.disconnect();
   });
 
+  it('raises no listener-leak warning for many publishes waiting on a real emitter', async () => {
+    const warnings: Error[] = [];
+    const warned = (warning: Error): void => void warnings.push(warning);
+    process.on('warning', warned);
+    try {
+      const channel = new EventEmitter();
+      const confirms: ((error: unknown) => void)[] = [];
+      const client = {
+        createConfirmChannel: () =>
+          Promise.resolve(
+            Object.assign(channel, {
+              assertExchange: () => Promise.resolve({}),
+              prefetch: () => Promise.resolve({}),
+              publish: (...args: unknown[]) => {
+                confirms.push(args[4] as (error: unknown) => void);
+                return true;
+              },
+              close: () => Promise.resolve(),
+            }),
+          ),
+        createChannel: () => Promise.reject(new Error('unused')),
+        close: () => Promise.resolve(),
+        on: () => undefined,
+        off: () => undefined,
+      };
+      const broker = new RabbitMqBroker(createFakeRuntime(), new JsonSerializer(), { client });
+      await broker.connect();
+      const publishing = Array.from({ length: 40 }, (_, id) => broker.publish('orders', { id }));
+      await sleep(0);
+      expect(confirms).toHaveLength(40);
+      for (const confirm of confirms) confirm(null);
+      await Promise.all(publishing);
+      expect(warnings).toEqual([]);
+      await broker.disconnect();
+    } finally {
+      process.off('warning', warned);
+    }
+  });
+
   it('leaves no close listener behind when publish throws synchronously', async () => {
     const { broker, channel } = await connected({ rejectPublish: true });
     const baseline = channel.listenerCount('close');
@@ -352,6 +393,27 @@ describe('RabbitMqBroker durability', () => {
         await broker.disconnect();
       });
     }
+
+    it("answers 503 when the close frame refuses another publisher's message", async () => {
+      const { broker, channel } = await connected();
+      channel.holdDeclarations();
+      const publishing = broker.publish('orders.created', { id: 1 });
+      await sleep(0);
+      // amqplib gives the frame to the waiting declaration, though it names
+      // basic.publish (60, 40): this message was never sent.
+      const frame = Object.assign(new Error('Channel closed by server: 406'), {
+        code: 406,
+        classId: 60,
+        methodId: 40,
+      });
+      channel.settleDeclarations(frame);
+      channel.emitClose();
+      const error = await failureOf(publishing);
+      expect(error).toBeInstanceOf(BackendUnavailableError);
+      expect(httpStatusHintOf(error)?.status).toBe(503);
+      expect((error as Error).cause).toBe(frame);
+      await broker.disconnect();
+    });
 
     it('keeps a timeout, an unencodable name and an unconnected broker exactly as they were', async () => {
       const bounded = await connected({ withholdConfirms: true }, { publishTimeoutMs: 20 });

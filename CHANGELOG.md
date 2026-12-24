@@ -30,7 +30,7 @@ All notable changes to this project are documented here. The format follows
   name does not.
 - **cli** (PR pending) — The agent brief's corrections and plugin rules count a package the
   project's starter provides, so a starter-composed project no longer reads `setu add cache` for a
-  cache it has.
+  cache it has; code from an undeclared package says to run `setu add` for it first.
 - **cli, cloudflare-plugin** (PR pending) — The reply inbox's Durable Object migration uses
   `new_sqlite_classes`, in the microservice Workers scaffold, the cloudflare README and the example
   app, which the Workers Free plan accepts; a Worker already deployed keeps its `new_classes` entry.
@@ -39,7 +39,8 @@ All notable changes to this project are documented here. The format follows
 - **cli** (PR pending) — A Node or Bun workspace root declares `@setu-ts/cli`, so its `build` and
   `deploy` scripts find `setu` before the first member exists.
 - **cli** (PR pending) — `setu add` help, refusals and prompt list `custom` for `--broker` and
-  `messaging` for `--backplane`; `setu new` lists and accepts neither.
+  `messaging` for `--backplane`, which the prompt offers only with a message broker; `setu new`
+  lists and accepts neither.
 - **cli** (PR pending) — `setu new --agents --dry-run`, with or without `--example`, lists the
   `AGENTS.md` the real run writes.
 - **cli** (PR pending) — A valued flag given an empty token (`--dir ''`) is a missing value, refused
@@ -86,7 +87,8 @@ All notable changes to this project are documented here. The format follows
 - **cloudflare-plugin** (PR pending) — On D1, an empty create, a write of more than 100 values and a
   create without its key inside a transaction answer `400` instead of a masked `500`.
 - **openapi-plugin** (PR pending) — A schema with an explicit id becomes a component under that id
-  even when one route uses it, so a regenerated client can gain or rename a type.
+  even when one route uses it, so a regenerated client can gain or rename a type; `addSchema` of a
+  schema with an id adds no second component.
 - **cli** (PR pending) — `setu new --example` prints the setup, `.env` and demo steps the chosen
   example needs.
 - **cli** (PR pending) — A mistyped command with a flag suggests the command, and a mistyped

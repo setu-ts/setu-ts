@@ -3559,7 +3559,8 @@ async function hasMessageBroker(
  * followed by a refusal no answer could avoid. Each question offers only the
  * values a successful combination holds, given the answers already made. Past
  * the cap only the first combination (every first value, as Enter would pick)
- * is dry-run: nothing is asked when it fails, and nothing is narrowed.
+ * is dry-run: nothing is asked when it fails, and the dry run narrows nothing.
+ * `--backplane messaging` is never offered to a project with no message broker.
  *
  * @returns The flags with the answers added, or `undefined` when the user cancelled
  */
@@ -3579,7 +3580,10 @@ async function askOpenChoices(
     workers = (await detectTargetRuntime(deps.fs, dir)) === 'cloudflare-workers';
     standalone = !workers && (await workspaceMemberOf(deps.fs, dir)) === undefined;
     if (standalone && packages.includes('realtime-backplane-plugin')) {
-      const config = await readExistingText(deps.fs, joinPath(dir, CONFIG_MODULE));
+      // An unreadable config names no broker; the other questions still stand.
+      const config = await readExistingText(deps.fs, joinPath(dir, CONFIG_MODULE)).catch(
+        () => undefined,
+      );
       messageBroker = await hasMessageBroker(deps.fs, dir, config, packages);
     }
   } catch {
@@ -3608,7 +3612,7 @@ async function askOpenChoices(
     );
   // Every combination of offered values, in offering order, so the first is the
   // one Enter would pick at every prompt. Past the cap only that first one is
-  // dry-run (and nothing is narrowed), so a wide batch still gets its questions.
+  // dry-run (and it narrows nothing), so a wide batch still gets its questions.
   type Flags = Record<string, string | boolean | readonly string[]>;
   const combinations: Flags[] = [];
   let exceededLimit = false;
