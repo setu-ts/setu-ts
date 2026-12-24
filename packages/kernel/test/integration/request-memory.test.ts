@@ -1,7 +1,7 @@
 /**
  * Finished requests must be freed by V8's quick (young-generation) garbage
- * collections. A per-request object in V8's slow storage mode outlives them,
- * and every request then pays for the copying.
+ * collections. An accessor created per request that closes over the request
+ * keeps it alive past them, and every request then pays for the copying.
  *
  * A `WeakRef` cannot show this: quick collections never clear one. The heap
  * profiler can: it drops an allocation from its samples once a quick
@@ -19,8 +19,8 @@ import { runtimePlugin } from '../fixtures/runtime-plugin.ts';
 const WARM_UP = 5_000;
 /**
  * Whatever was allocated since the last quick collection is still counted when
- * sampling stops: up to about 15 MB here, however many requests ran. This many
- * requests spread it to 250 bytes each at most; at 20,000 it reached 740.
+ * sampling stops: up to about 17 MB here, however many requests ran. This many
+ * requests spread it to under 300 bytes each; at 20,000 it reached 740.
  */
 const MEASURED = 60_000;
 const CONCURRENT = 64;

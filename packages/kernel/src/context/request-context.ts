@@ -336,10 +336,11 @@ class RequestContext implements IRequestContext {
 /**
  * The handle, as a class so that its accessor lives on one shared prototype.
  *
- * V8 keeps an object literal that has an accessor in its slow storage mode, and
- * one built per request keeps finished requests alive past the quick garbage
- * collections. That form cost about 12% of the requests a second on a route
- * without a database. ESLint refuses it in this package.
+ * An accessor on an object literal is a new function for each object. When that
+ * function closes over the request, V8 keeps the finished request alive past the
+ * quick garbage collections; one installed with `Object.defineProperty` does the
+ * same. As a literal, this handle cost about 12% of the requests a second on a
+ * route without a database. ESLint refuses the literal form in this package.
  */
 class ContextHandle implements RequestContextHandle {
   readonly ctx: RequestContext;

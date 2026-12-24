@@ -97,8 +97,8 @@ export default tseslint.config(
     },
   },
   {
-    // The packages on every request's path. V8 keeps an object literal with an accessor in its slow
-    // storage mode, and one built per request keeps finished requests alive past the quick garbage
+    // The packages on every request's path. An accessor on an object literal is a new function for
+    // each object, and one that closes over a request keeps it alive past the quick garbage
     // collections. A class puts the accessor on one shared prototype instead.
     files: ['packages/{kernel,runtime,common}/src/**/*.ts'],
     rules: {
@@ -108,7 +108,7 @@ export default tseslint.config(
         {
           selector: 'ObjectExpression > Property[kind=/^[gs]et$/]',
           message:
-            'An accessor on an object literal is slow when the object is built per request. Declare it on a class.',
+            'Built per request, an accessor on an object literal keeps finished requests in memory. Declare it on a class.',
         },
       ],
     },
