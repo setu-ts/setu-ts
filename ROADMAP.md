@@ -18704,15 +18704,16 @@ changed file at the 90% per-file bar; `release:publish --dry-run` and `release:v
 **Source:** the full `0.14.0` smoke programme of 2026-12-22 to 24, recorded in `smoke/DEFECTS.md` as
 V14-1 … V14-175: the row re-run (`smoke/V0140-OVERLAY.md`), Parts 27 and 28
 (`smoke/X124-X131-FINDINGS.md`, `smoke/X132-X138-FINDINGS.md`), the re-drive of every retained
-exercise, Parts 24 to 26 with the retries, two rows found during the `0.14.1` hotfix and two by the
-review of the open fixes (`smoke/X106-X123-0140-FINDINGS.md`). It ran on a local registry built from
-the `v0.14.0` tag, because npm refused one of the 55 packages, so **it closes no row**: each is
-re-run on published packages.
+exercise (`smoke/V0140-REDRIVE.md`, `smoke/X112-X115-0140-FINDINGS.md`), Parts 24 to 26 with the
+retries, two rows found during the `0.14.1` hotfix and two by the review of the open fixes
+(`smoke/X106-X123-0140-FINDINGS.md`). It ran on a local registry built from the `v0.14.0` tag,
+because npm refused one of the 55 packages, so **it closes no row**: each is re-run on published
+packages.
 
-Of the 175 rows, two were withdrawn, two were fixed by #640, and 68 are handled on branches that
-merge before this milestone starts: one in the published `0.14.1`, one by #646 and 66 on three
-`fix/` branches. That leaves **103 rows (12 High, 41 Medium, 50 Low)**. Fifteen older rows, V12 and
-V13, that are still open or partly fixed join them.
+Of the 175 rows, two were withdrawn, two were fixed by #640, and 68 are already handled: one in the
+published `0.14.1`, one on `develop` by #646, and 66 on `fix/v14-smoke-fixes`, which merges before
+this milestone starts. That leaves **103 rows (12 High, 41 Medium, 50 Low)**. Fifteen older rows,
+V12 and V13, that are still open or partly fixed join them, listed by what is left of each.
 
 **What to expect when this milestone ships.** `0.15.0`, with no High row open. It gives no proof on
 a real cloud account: the Workers, Azure, Google and AWS rows are fixed against local `workerd`,
@@ -18725,34 +18726,36 @@ needs a change to the account directory interface.
 **Split and order.** Four letters, each its own branch, worktree and session, and all four can run
 at the same time: no package source file belongs to two of them.
 
-- The open `fix/` branches merge first: they touch the same files. Then all four start from the same
-  `develop`. None waits for another.
+- `fix/v14-smoke-fixes` merges first: it touches the same files. Then all four start from the same
+  `develop`. None waits for another to start; only two small pieces, marked in the table below, come
+  last.
 - `packages/cli` belongs to M152d alone, all 46 rows. Its commands share too many files (`add.ts`,
   `project-files.ts`, `transport.ts`, the file writer) to be worked on by two sessions.
 - `packages/common` is split by file: each capability has its own, and the letter that owns the
-  plugin owns that file.
+  plugin owns that file. A shared file no capability owns, such as `errors/problem-types.ts` or the
+  entry file of `cloudflare-plugin`, is settled at merge like the barrel.
 - Every letter edits `CHANGELOG.md`, `docs/upgrading.md`, `PUBLIC_API.md`, `ROADMAP.md`, `CLAUDE.md`
-  and the `packages/common` barrel. Those conflict at merge: the second letter to merge takes
+  and the `packages/common` barrel. Those conflict at merge: each letter after the first takes
   `develop` in, once, before its last review.
 - M152a and M152c are **security-audited** before they merge, and so is any other letter whose diff
   crosses a trust boundary.
 
-A few rows need a small piece in another letter. The pieces do not wait for each other; the row is
-done when all have merged.
+A few rows need a small piece in another letter. The row is done when all its pieces have merged.
 
-| Row     | Owner | Piece elsewhere                                                                |
-| ------- | ----- | ------------------------------------------------------------------------------ |
-| V14-12  | M152d | an optional sender on account mail (M152a) and on notifications (M152b)        |
-| V14-14  | M152a | the mail event source gets the same options (M152b)                            |
-| V14-78  | M152c | only if the peer range cannot fix it: what `add database` installs (M152d)     |
-| V14-87  | M152c | the generated telemetry preload (M152d)                                        |
-| V13-63  | M152c | exposing the configured API-key header, if `auth-plugin` has to change (M152a) |
-| V13-270 | M152d | the type parameter on `SubscriptionDefinition` (M152b)                         |
+| Row     | Owner | Piece elsewhere                                                                           |
+| ------- | ----- | ----------------------------------------------------------------------------------------- |
+| V14-12  | M152d | an optional sender on account mail (M152a) and on notifications (M152b)                   |
+| V14-14  | M152a | the mail event source gets the same options (M152b), once M152a's plan has named them     |
+| V14-78  | M152c | only if the peer range cannot fix it: what `add database` installs (M152d)                |
+| V14-87  | M152c | the generated telemetry preload (M152d)                                                   |
+| V13-63  | M152c | exposing the configured API-key header, if `auth-plugin` has to change (M152a)            |
+| V13-270 | M152d | the type parameter on `SubscriptionDefinition` (M152b), which merges before the generator |
 
 **Gates for the whole milestone.** Beside each letter's own gates:
 
-- every fix ships with a test that fails without it; for a CLI row that is a row in the
-  scaffold-and-boot gate, not only a unit test;
+- every code fix ships with a test that fails without it; for a CLI row that is a row in the
+  scaffold-and-boot gate, not only a unit test. A documentation row is checked by the docs-claims
+  pass;
 - a fix for a broker, database or provider row is proved against the backend, emulator or stand-in
   the row was found on;
 - after `0.15.0` is published, every row is re-run on it with `0.14.1` as the control.
@@ -18807,10 +18810,14 @@ have a named answer, and the docs match the adapters on MySQL.
 - **V14-47** — `FieldDecryptionError` names no row.
 - **V14-44** — A missing or short `fieldKeys` key is noticed only on first use.
 - **V14-5** — The mysql2 escaping note is stale.
-- **V13-50** — A pool acquire timeout is logged at `error` while the health row calls it saturation.
-- **V13-134** — The "Bounding a call" table has no row for Drizzle on mysql2 or the SQLite drivers.
-- **V13-183** — The docs do not say what order `findPage` returns without `orderBy`.
-- **V13-253** — The README's isolation advice does not hold on MySQL at `repeatable-read`.
+- **V13-50** — A refused pool acquire is still logged at `error` as "temporarily unavailable", once
+  per request.
+- **V13-134** — The "Bounding a call" table marks its mysql2 row unverified and has no row for the
+  SQLite drivers.
+- **V13-183** — The database agent card does not say what order `findPage` returns without
+  `orderBy`.
+- **V13-253** — Nothing says that Prisma on MySQL can return the row as it was before from
+  `update()`.
 
 ### Milestone 152b: Messaging, Workers and Providers
 
@@ -18853,7 +18860,8 @@ every send has a time bound; an outage has a named status.
 - **V14-162** — Slack, Twilio and FCM sends have no time bound and no option adds one.
 - **V14-85** — With `dnsTtlMs` set, an SMTP replica that draws an unreachable address never becomes
   Ready.
-- **V14-40** — `subscribeBatch` ignores `maxWaitMs` on Redis Streams and Kafka.
+- **V14-40** — Redis Streams and Kafka never gather up to `maxWaitMs`; the Redis JSDoc and the
+  brokers page say they do.
 - **V14-41** — The Redis queue runs jobs added in the same millisecond in random order.
 - **V14-56** — `MemoryQueue` slows as waiting jobs pile up.
 - **V14-72** — A RabbitMQ `.ready` queue without `x-max-priority` fails silently, not at start.
@@ -18875,8 +18883,8 @@ every send has a time bound; an outage has a named status.
 
 **Kind:** design. **Rows:** 26. **Packages:** `runtime`, `kernel`, `metrics-plugin`,
 `telemetry-plugin`, `openapi-plugin`, `sdk`, `decorator-plugin`, `websocket-plugin`, `grpc-plugin`,
-`worker-pool-plugin`, `static-plugin`, `exceptions`. Ships in `0.15.0`. **Security-audited** before
-it merges.
+`worker-pool-plugin`, `static-plugin`, `exceptions`, and the website's problem-type pages. Ships in
+`0.15.0`. **Security-audited** before it merges.
 
 **Outcome.** A fresh project installs with every database arm, the telemetry preload costs nothing
 when unused, and spans leave a Worker. A committed write is not reported as failed, a generated
@@ -18923,11 +18931,11 @@ schema leaves no wrong reference in the document, and Deno and Bun refuse a malf
 - **V14-23** — Problem `type` URIs have no page.
 - **V14-173** — On Bun, a malformed `Host` header answers 500 instead of 400.
 - **V14-175** — A copied `formFile()` field keeps only its description in the document.
-- **V13-41** — `maxMessageBytes: 0` and bounds above the runtime ceiling are silently capped on Bun.
-- **V13-61** — Following the README's Zod `.meta({ id })` advice turns every property into a
-  component.
-- **V13-63** — An API-key credential can be documented only as a security requirement.
-- **V13-320** — `raw.body` streams past `maxBodyBytes`, undocumented, with no bounded alternative.
+- **V13-41** — Bun caps WebSocket messages at 16 MiB even when `maxMessageBytes` is `0` or higher.
+- **V13-61** — A `.meta({ id })` root still turns its enum child and its `.optional().describe()`
+  child into components.
+- **V13-63** — No editable per-operation header is derived from the configured API-key header.
+- **V13-320** — `raw.body` streams past `maxBodyBytes`, with no bounded alternative.
 
 ### Milestone 152d: CLI
 
@@ -18996,13 +19004,17 @@ workspace commands work on what the CLI itself wrote.
 - **V14-22** — `llms.txt` leaves out the 38 `/examples/` walkthrough pages.
 - **V14-143** — The NATS topic warning misses calls with type arguments.
 - **V14-144** — `setu adopt --dry-run` misses a conflict the real run refuses.
-- **V12-125** — The agent brief goes stale after `g module`, `sync` and `devtool enable`.
-- **V13-16** — Generated Kubernetes and Compose operating values have no setting.
-- **V12-82** — `setu add database` writes no `DATABASE_URL` to `.env`/`.env.example`;
-  `drizzle.config.ts` falls back to `''`.
-- **V13-176** — The default `memory` arms of `add database` and `add vector-store` stay unwired.
-- **V13-270** — CLI gaps for the less common messaging shapes.
-- **V13-153** — An adopted member's `setu.config.ts` never calls its CLI-owned transport module.
+- **V12-125** — `setu check` exits 0 on a stale agent brief, and the generated `check` script does
+  not pass `--strict`.
+- **V13-16** — The Compose healthcheck `timeout` has no setting.
+- **V12-82** — `drizzle.config.ts` falls back to `''`, so drizzle-kit fails with an unnamed
+  `url: ''` error.
+- **V13-176** — The `memory` arm of `add vector-store` stays unwired, and `add session`, `add di`
+  and `add feature-flags` print a complete call instead of writing it.
+- **V13-270** — There is no subscription or responder generator, and `SubscriptionDefinition` has no
+  type parameter.
+- **V13-153** — `adopt` only prints the `setu.config.ts` lines; until they are added by hand,
+  `workspace broker` and `workspace rpc` refuse.
 
 **Deliverables:**
 
@@ -19333,7 +19345,7 @@ workspace commands work on what the CLI itself wrote.
 | 149       | ✅     | queue + messaging + worker-pool + notification + storage + mail — background work and app services                                                                                                                                                                                        |
 | 150       | ✅     | kernel + decorator + openapi + websocket + grpc + resilience + metrics + telemetry — HTTP, protocols and observability                                                                                                                                                                    |
 | 151       | ✅     | runtime + common + cli + apps/webhooks — outbound requests to user-supplied URLs, and webhooks                                                                                                                                                                                            |
-| 152a      | ⬜     | auth, audit, database, secrets — Accounts, Tenants and Database; 19 rows (security-audited)                                                                                                                                                                                               |
+| 152a      | ⬜     | auth, audit, database, secrets, cloudflare (D1) — Accounts, Tenants and Database; 19 rows (security-audited)                                                                                                                                                                              |
 | 152b      | ⬜     | queue, messaging, realtime-backplane, sse, cloudflare, storage, mail, notification — Messaging, Workers and Providers; 27 rows                                                                                                                                                            |
-| 152c      | ⬜     | runtime, kernel, metrics, telemetry, openapi, sdk, decorator, websocket, grpc, worker-pool, static, exceptions — HTTP, Observability and Clients; 26 rows (security-audited)                                                                                                              |
-| 152d      | ⬜     | cli, full-stack-starter — CLI; 46 rows                                                                                                                                                                                                                                                    |
+| 152c      | ⬜     | runtime, kernel, metrics, telemetry, openapi, sdk, decorator, websocket, grpc, worker-pool, static, exceptions, website — HTTP, Observability and Clients; 26 rows (security-audited)                                                                                                     |
+| 152d      | ⬜     | cli, full-stack-starter, website — CLI; 46 rows                                                                                                                                                                                                                                           |
