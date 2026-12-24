@@ -80,6 +80,8 @@ RuntimePlugin({ platform: 'node' });
 
 ## Options
 
+<!-- version:history -->
+
 | Option         | Type                      | Default           | Description                                                                                                                                                                                                                                                                                                                                                         |
 | -------------- | ------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `platform`     | `RuntimePlatform`         | `detectRuntime()` | Force a platform instead of auto-detecting.                                                                                                                                                                                                                                                                                                                         |
@@ -202,6 +204,8 @@ permissions or real runtime globals, not as application configuration.
 empty and `ConfigPlugin` reads nothing. Object bindings (KV, R2, D1, …) are filtered out here and
 published separately by `CloudflarePlugin`.
 
+<!-- version:history -->
+
 ## Chosen DNS servers (since 0.14.0)
 
 `IRuntimeServices.createDnsResolver(options)` returns a new `IDnsResolver` on Node, Bun and Deno;
@@ -252,6 +256,8 @@ On all four resolver implementations (default and chosen-server), `resolveHost` 
 AAAA. When both fail, the outer error has an `AggregateError` cause with `errors` in A-then-AAAA
 order. A single successful family still wins, even if it returns an empty list.
 
+<!-- version:history -->
+
 ## Guarded fetch (since 0.14.0)
 
 `IRuntimeServices.createGuardedFetch(options?)` returns a `GuardedFetch` — a `fetch`-compatible
@@ -278,6 +284,8 @@ sized up front and sent as one buffered multipart body; a refused call does not 
 produces, and a caller abort with its own reason. See
 [the outbound-requests guide](https://github.com/setu-ts/setu-ts/blob/main/docs/outbound-requests.md)
 for the full contract.
+
+<!-- version:history -->
 
 ## Worker transfer (since 0.14.0)
 
@@ -329,6 +337,8 @@ Node/Bun, no OS permissions.
 
 ## Reserved drain response
 
+<!-- version:history -->
+
 The response header `x-setu-unprocessed: shutdown` (`UNPROCESSED_HEADER` and `UNPROCESSED_SHUTDOWN`,
 since 0.14.0) is reserved for the kernel's pre-pipeline shutdown answer. No request lifecycle hook,
 middleware or handler ran; an error responder may format the answer. Its meaning is independent of
@@ -378,6 +388,8 @@ the response body. Existing configured-cap detail is unchanged. Even without `er
 kernel now serves 4xx hints with standard titles and explicit details at warn; unhinted and
 5xx-hinted failures retain its opaque 500/error fallback. The body cap's omission does not remove a
 native runtime's own limit.
+
+<!-- version:history -->
 
 ## Runtime differences, stated (since 0.14.0)
 

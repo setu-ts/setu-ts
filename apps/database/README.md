@@ -5,6 +5,8 @@ routes create, read, and update a note through the public repository interface. 
 opens a transaction, writes a row, throws, and confirms that the rollback leaves the row count
 unchanged.
 
+<!-- version:history -->
+
 The example also shows the 0.14.0 write-layer features:
 
 - **Nested transactions** — `POST /notes/rollback-check` runs an inner `db.transaction` that fails

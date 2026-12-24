@@ -730,6 +730,8 @@ the database: the jobs are removed, `dispatch()` becomes a no-op, and the in-fli
 within its deadline plus, when a pause made it overrun, one `storeTimeoutMs`. A failure caused by
 the application stopping is never counted against `maxAttempts`.
 
+<!-- version:history -->
+
 **RabbitMQ: a row is sent only when a queue took it.** Since 0.14.0 the relay publishes with
 `mandatory`, so a message no queue is bound for comes back, the publish rejects with
 `UnroutableMessageError` (naming the topic and routing key, never the payload), and the row is
@@ -1026,6 +1028,8 @@ eventually consistent, so a sequential duplicate inside the consistency window c
 
 Without `maxAttempts` (the default) a handler failure is rethrown and the broker's own budget
 applies:
+
+<!-- version:history -->
 
 | Broker        | On a handler failure                                                                                       |
 | ------------- | ---------------------------------------------------------------------------------------------------------- |

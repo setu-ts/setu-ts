@@ -29,7 +29,7 @@
     "nats": "npm:nats@2.x",
     "@aws-sdk/client-sqs": "npm:@aws-sdk/client-sqs@^3",
     "react-router": "npm:react-router@8",
-    "@hono/node-server": "npm:@hono/node-server@^2.0.0",
+    "@hono/node-server": "npm:@hono/node-server@^2.1.13",
     "ipaddr.js": "npm:ipaddr.js@^2.5.0",
     "@aws-sdk/client-secrets-manager": "npm:@aws-sdk/client-secrets-manager@^3",
     "@aws-sdk/client-s3": "npm:@aws-sdk/client-s3@^3",
