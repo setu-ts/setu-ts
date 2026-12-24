@@ -263,6 +263,16 @@ jobs:
         with:
           bun-version: 1.4.5
 
+      # website/ is a pnpm project of its own, so ci.yml's audit of the root lock never reads
+      # website/pnpm-lock.yaml. This audits the lock committed on develop, which reaches the deployed
+      # site with the next release.
+      # `node`, not `pnpm run`: pnpm installs missing dependencies before it runs a script, and the
+      # resolve step below would then reuse the committed versions that install left behind.
+      - name: Audit the website lockfile
+        id: website_audit
+        continue-on-error: true
+        run: node scripts/audit.ts website
+
       # Every gate below must see this week's resolution: installing the committed
       # pnpm-lock.yaml would test the locked versions and report a drifted ioredis,
       # amqplib, kafkajs, mongodb or AWS SDK as a green `test` row. The committed
@@ -471,6 +481,7 @@ jobs:
         id: report
         if: always()
         env:
+          WEBSITE_AUDIT_OUTCOME: ${{ steps.website_audit.outcome }}
           RESOLUTION_OUTCOME: ${{ steps.resolve.outcome }}
           FORMAT_OUTCOME: ${{ steps.fmt.outcome }}
           LINT_OUTCOME: ${{ steps.lint.outcome }}
@@ -492,7 +503,13 @@ jobs:
             "| lint | $LINT_OUTCOME |" \
             "| check | $CHECK_OUTCOME |" \
             "| test | $TEST_OUTCOME |" >> "$report"
+          printf '%s\n' '' '## Website lockfile audit' '' \
+            '| Lockfile | Audit |' '| --- | --- |' \
+            "| website/pnpm-lock.yaml | $WEBSITE_AUDIT_OUTCOME |" '' \
+            'A failure is a high or critical advisory, or a scan that could not finish. The log of the' \
+            'step "Audit the website lockfile" says which.' >> "$report"
           if grep -q '^| `' "$report" || [ "$RESOLUTION_OUTCOME" != success ] || \
+            [ "$WEBSITE_AUDIT_OUTCOME" != success ] || \
             [ "$FORMAT_OUTCOME" = failure ] || [ "$LINT_OUTCOME" = failure ] || \
             [ "$CHECK_OUTCOME" = failure ] || [ "$TEST_OUTCOME" = failure ]; then
             echo 'action_required=true' >> "$GITHUB_OUTPUT"
@@ -506,7 +523,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh label create dependency-drift --color B60205 --description 'Fresh dependency resolution changed or failed' --force
+          gh label create dependency-drift --color B60205 --description 'Fresh resolution changed or failed, or the website audit failed' --force
           issue=$(gh issue list --label dependency-drift --state open --limit 1 --json number --jq '.[0].number')
           if [ -z "$issue" ]; then
             gh issue create --title 'Dependency drift detected' --label dependency-drift \

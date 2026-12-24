@@ -463,7 +463,8 @@ committed lock, and the job installs the fresh lock with `--frozen-lockfile` and
 lint, type-check and test gates against it. It never modifies the committed lockfile and cannot
 block a pull request or release. A changed resolution or failed gate creates or updates one
 `dependency-drift` GitHub issue whose table names each package, specifier, and committed→fresh
-version.
+version. The job also audits `website/pnpm-lock.yaml`, which ci.yml's audit does not read; a failed
+audit opens or updates the same issue even when nothing drifted.
 
 The job declares the same backend containers as ci.yml's `node` job, and must: it re-runs that job's
 suite, so a backend it does not start is a guarded suite that skips there while passing on every PR
