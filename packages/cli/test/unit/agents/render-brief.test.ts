@@ -299,10 +299,14 @@ describe('corrections and the index sentence', () => {
     expect(text).not.toContain('createUploadMiddleware');
     expect(text).not.toContain('`setu add storage`');
     expect(correctionsOf(text)).toContain('Run `setu add auth` first.');
-    // `setu add` refuses cache there too, so the cache line names the binding's package.
+    // `setu add` refuses cache there too, so the cache line shows the KV binding.
     expect(text).not.toContain('`setu add cache`');
     expect(correctionsOf(renderBrief(agentFacts(facts)))).toBe(
-      '- Wrong: a module-level `Map` used as a cache. Right: `setu add cloudflare`',
+      "- Wrong: a module-level `Map` used as a cache. Right: `CloudflarePlugin({ env, cache: { binding: 'CACHE_KV' } })` Run `setu add cloudflare` first.",
+    );
+    const cloudflare = new Set(['common', 'runtime', 'cloudflare-plugin']);
+    expect(correctionsOf(renderBrief(agentFacts({ ...facts, installed: cloudflare })))).toBe(
+      "- Wrong: a module-level `Map` used as a cache. Right: `CloudflarePlugin({ env, cache: { binding: 'CACHE_KV' } })`",
     );
     // Declared by hand, the package is there to import.
     const declared = new Set([...starter, 'storage-plugin']);

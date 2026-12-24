@@ -13459,9 +13459,12 @@ hoisted, so a child cannot take it. Anonymous schemas still use their first site
 prior use can change that hint. Use an explicit id for names independent of operation order. A
 schema carrying an id is a component at any use count, a primitive included; when its request and
 response forms differ, the second one documented gets the next free name (`Order2`). A schema
-registered with `addSchema` keeps the registered name instead of its id. A nullable primitive stays
-inline. Regenerating a document/client may rename component types; inspect `setu client --check`
-output before replacing generated code.
+registered with `addSchema` keeps the registered name instead of its id, and its request form is
+`<name>Input`; when it carries an id, the registered name is a `$ref` to an extra component such as
+`Schema`. A schema with an id nested in a registered schema gets the next free name where a route
+uses it, even when the forms agree. A nullable primitive stays inline. Regenerating a
+document/client may rename component types; inspect `setu client --check` output before replacing
+generated code.
 
 <!-- version:history -->
 

@@ -87,9 +87,10 @@ All notable changes to this project are documented here. The format follows
 - **cloudflare-plugin** (PR pending) — On D1, an empty create, a write of more than 100 values and a
   create without its key inside a transaction answer `400` instead of a masked `500`.
 - **openapi-plugin** (PR pending) — A schema with an explicit id becomes a component under that id
-  even when one route uses it, so a regenerated client can gain or rename a type.
+  even when one route uses it, so a regenerated client can gain or rename a type; one that an
+  `addSchema` schema also contains gets the next free name, such as `Line2`.
 - **openapi-plugin** (PR pending) — A `.describe()` or `.meta()` copy of a component schema keeps
-  its own description and flags beside the `$ref`.
+  its own description and flags beside the `$ref`, wherever it is used.
 - **cli** (PR pending) — `setu new --example` prints the setup, `.env` and demo steps the chosen
   example needs.
 - **cli** (PR pending) — A mistyped command with a flag suggests the command, and a mistyped

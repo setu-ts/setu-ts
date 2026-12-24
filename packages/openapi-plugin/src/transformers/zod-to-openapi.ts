@@ -749,8 +749,11 @@ export class ZodToOpenApi {
   #zod4ConversionRoot: unknown = undefined;
   /** Nodes at each position, including wrappers and transparent parent clones. */
   #conversionNodes = new Map<string, unknown[]>();
-  /** What each node the hook replaced held before, for the clones that share it. */
-  #replacedNodes = new Map<unknown, Record<string, unknown>>();
+  /**
+   * What each node the hook replaced held before, and what each clone of one
+   * kept, for the clones made from them.
+   */
+  #heldNodes = new Map<unknown, Record<string, unknown>>();
   /** Paths already reported unrepresentable in the current conversion. */
   #reportedPaths = new Set<string>();
 
@@ -834,11 +837,11 @@ export class ZodToOpenApi {
   #transformZod4(schema: Zod4SchemaLike, io: SchemaIo): OpenApiSchemaObject {
     const previousRoot = this.#zod4ConversionRoot;
     const previousNodes = this.#conversionNodes;
-    const previousReplaced = this.#replacedNodes;
+    const previousHeld = this.#heldNodes;
     const previousReported = this.#reportedPaths;
     this.#zod4ConversionRoot = schema;
     this.#conversionNodes = new Map();
-    this.#replacedNodes = new Map();
+    this.#heldNodes = new Map();
     this.#reportedPaths = new Set();
     try {
       if (this.#onSchema !== undefined) {
@@ -869,9 +872,21 @@ export class ZodToOpenApi {
     } finally {
       this.#zod4ConversionRoot = previousRoot;
       this.#conversionNodes = previousNodes;
-      this.#replacedNodes = previousReplaced;
+      this.#heldNodes = previousHeld;
       this.#reportedPaths = previousReported;
     }
+  }
+
+  /** What the nearest original of a clone holds, among those that hold `key`. */
+  #nearestHeld(zodSchema: unknown, key: string): Record<string, unknown> | undefined {
+    type Node = { _zod?: { parent?: unknown } };
+    let node = (zodSchema as Node)._zod?.parent;
+    while (node !== undefined) {
+      const held = this.#heldNodes.get(node);
+      if (held !== undefined && key in held) return held;
+      node = (node as Node)._zod?.parent;
+    }
+    return undefined;
   }
 
   /**
@@ -894,7 +909,7 @@ export class ZodToOpenApi {
     if (nodes?.some((node) => node !== ctx.zodSchema && isCloneOf(node, ctx.zodSchema))) return;
     const replacement = isConversionRoot ? undefined : this.#onSchema?.(ctx.zodSchema, ctx.path);
     if (replacement !== undefined) {
-      this.#replacedNodes.set(ctx.zodSchema, { ...ctx.jsonSchema });
+      this.#heldNodes.set(ctx.zodSchema, { ...ctx.jsonSchema });
       replaceOwnKeys(ctx.jsonSchema, replacement);
       return;
     }
@@ -902,19 +917,20 @@ export class ZodToOpenApi {
     // `$ref` to its original, by comparing it with the original's node. That node
     // is a component `$ref` by now, so the comparison is repeated against what the
     // node held; otherwise the clone would carry a full copy of the component.
+    // The nearest original that holds a key decides: a farther one may hold the
+    // value this clone went back to.
     if (ctx.jsonSchema.$ref !== undefined) {
-      for (const [node, held] of this.#replacedNodes) {
-        if (!isCloneOf(ctx.zodSchema, node)) continue;
-        for (const key of Object.keys(ctx.jsonSchema)) {
-          if (
-            key !== '$ref' &&
-            key in held &&
-            JSON.stringify(ctx.jsonSchema[key]) === JSON.stringify(held[key])
-          ) {
-            delete ctx.jsonSchema[key];
-          }
+      for (const key of Object.keys(ctx.jsonSchema)) {
+        if (key === '$ref') continue;
+        const held = this.#nearestHeld(ctx.zodSchema, key);
+        if (
+          held !== undefined &&
+          JSON.stringify(ctx.jsonSchema[key]) === JSON.stringify(held[key])
+        ) {
+          delete ctx.jsonSchema[key];
         }
       }
+      this.#heldNodes.set(ctx.zodSchema, { ...ctx.jsonSchema });
     }
     // A clone (`.describe()`, `.meta()`, a refinement) carries only the
     // annotations it added over its original's empty node, so the check reads
@@ -1116,9 +1132,12 @@ export class ZodToOpenApi {
     findPaths(root, []);
     for (const key of reachable) findPaths(defs[key], paths.get(key) ?? []);
     const claimed = new Map<string, string>();
+    // Only a BARE `$ref` makes a definition the root itself; with an annotation
+    // beside it the root is a clone, and the definition keeps its own name.
+    const rootKey = Object.keys(root).length === 1 ? root.$ref : undefined;
     for (const key of reachable) {
       if (!aliases.has(key))
-        claimed.set(key, claim(key, paths.get(key), root.$ref === DEFS_REF_PREFIX + key));
+        claimed.set(key, claim(key, paths.get(key), rootKey === DEFS_REF_PREFIX + key));
     }
     const refTargetFor = (key: string): string => {
       const alias = aliases.get(key);

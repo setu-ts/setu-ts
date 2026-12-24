@@ -96,7 +96,10 @@ and client together and review the `setu client --check` diff. A schema carrying
 component at any use count, a primitive included, where an anonymous schema used once would inline.
 When its request and response forms differ, as a plain `z.object` does (only the response form
 closes it to extra fields), the second one documented gets the next free name, such as `Order2`. A
-schema registered with `addSchema` keeps the registered name instead of its id.
+schema registered with `addSchema` keeps the registered name instead of its id, and its request form
+is `<name>Input`; when it carries an id, the registered name is a `$ref` to an extra component such
+as `Schema`. A schema with an id nested in a registered schema gets the next free name where a route
+uses it, even when the forms agree.
 
 <!-- version:history -->
 

@@ -4,6 +4,28 @@ import type { ZodType } from 'zod-v4';
 import type { RouteInfo } from '@setu-ts/common';
 import { OpenApiGenerator } from '../../src/generators/openapi-generator.ts';
 import type { OpenApiDocument } from '../../src/generators/openapi-generator.ts';
+/** A GET route that responds with `schema`. */
+function response(path: string, schema: unknown): RouteInfo {
+  return {
+    method: 'GET',
+    path,
+    definition: { handler: (ctx) => ctx.response.send(), schema: { response: { 200: schema } } },
+  };
+}
+
+/** What the response at `path` says about its `ship` property, with every reference followed. */
+function deepShip(doc: OpenApiDocument, path: string): object {
+  const follow = (schema: { $ref?: string }): object => {
+    const { $ref, ...own } = schema;
+    if ($ref === undefined) return own;
+    const target = doc.components?.schemas?.[$ref.replace('#/components/schemas/', '')];
+    expect(target, $ref).toBeDefined();
+    return { ...follow(target as { $ref?: string }), ...own };
+  };
+  const text = JSON.stringify(doc.paths[path]?.get?.responses['200']);
+  return follow(JSON.parse(text).content['application/json'].schema.properties.ship);
+}
+
 function route(path: string, body: unknown): RouteInfo {
   return {
     method: 'POST',
@@ -410,6 +432,67 @@ describe('an id names its component however many sites reach the schema', () => 
     expect(schemasOf(doc)).toEqual(expect.arrayContaining(['Order', 'Box', 'Other']));
     for (const [, name] of JSON.stringify(doc).matchAll(/"#\/components\/schemas\/([^"]+)"/g))
       expect(schemasOf(doc)).toContain(name);
+  });
+
+  describe('a copy or wrapper of a component', () => {
+    const address = z.strictObject({ street: z.string() }).meta({ id: 'Address' });
+    const annotated = {
+      describe: [address.describe('Where to ship'), { description: 'Where to ship' }],
+      default: [address.default({ street: 'Main' }), { default: { street: 'Main' } }],
+      readonly: [address.readonly(), { readOnly: true }],
+      'copy of a copy': [
+        address.describe('Old').meta({ deprecated: true }),
+        { description: 'Old', deprecated: true },
+      ],
+      'copy with another flag': [
+        address.readonly().meta({ id: 'OldAddress', deprecated: true }).meta({ deprecated: false }),
+        { readOnly: true, deprecated: false },
+      ],
+    } satisfies Record<string, [ZodType, object]>;
+
+    it.each(Object.entries(annotated))('says the same at every site: %s', (_, [copy, expected]) => {
+      const doc = new OpenApiGenerator({}).generate(
+        ['/a', '/b', '/c'].map((path) => response(path, z.strictObject({ ship: copy }))),
+      );
+      for (const path of ['/a', '/b', '/c'])
+        expect(deepShip(doc, path), path).toMatchObject({
+          properties: { street: { type: 'string' } },
+          ...expected,
+        });
+      expect(schemasOf(doc)).toContain('Address');
+    });
+
+    it('keeps a value the copy went back to', () => {
+      const first = z.strictObject({ n: z.number() }).meta({ id: 'First', deprecated: false });
+      const second = first.meta({ id: 'Second', deprecated: true });
+      const ship = second.meta({ deprecated: false });
+      const doc = new OpenApiGenerator({}).generate([
+        response('/a', z.strictObject({ first, second, ship })),
+      ]);
+      expect(deepShip(doc, '/a')).toMatchObject({ deprecated: false });
+    });
+
+    it('never makes a component refer to itself', () => {
+      const copy = address.describe('Old').meta({ deprecated: true });
+      const doc = new OpenApiGenerator({}).generate([
+        response('/a', z.strictObject({ ship: copy })),
+        response('/b', copy),
+      ]);
+      for (const [name, component] of Object.entries(doc.components?.schemas ?? {}))
+        expect(JSON.stringify(component)).not.toContain(`"#/components/schemas/${name}"`);
+    });
+
+    it('leaves the registered schema it wraps in place for the next document', () => {
+      const generator = new OpenApiGenerator({});
+      generator.addSchema('Registered', address);
+      const wrapper = address.optional();
+      generator.generate([response('/a', wrapper)]);
+      generator.addSchema('Maybe', wrapper);
+      for (let run = 0; run < 2; run++)
+        expect(schemasOf(generator.generate([response('/b', address)]))).toEqual(
+          expect.arrayContaining(['Registered', 'Maybe']),
+        );
+    });
   });
 
   it.each([true, false])('registers a schema after a document used it, id=%s', (named) => {

@@ -651,6 +651,15 @@ export class OpenApiGenerator {
   readonly #schemaMap: Map<unknown, { input?: string; output?: string }>;
   readonly #componentSchemas: Map<string, OpenApiSchemaObject>;
   /**
+   * Per side, a schema that converts to a component `$ref` WITH keywords of its
+   * own beside it (a `.describe()` copy, a `.default()` wrapper). The component
+   * is not this schema's, so every site gets the whole answer, not its name.
+   */
+  readonly #annotatedRefs = new Map<
+    unknown,
+    { input?: OpenApiSchemaObject; output?: OpenApiSchemaObject }
+  >();
+  /**
    * Schemas registered through `addSchema`, as opposed to hoisted by a
    * `generate` call.
    *
@@ -735,7 +744,7 @@ export class OpenApiGenerator {
   #generating = false;
   /** Guards hoisting reentrancy: the node being hoisted must transform normally. */
   readonly #hoisting: Set<unknown>;
-  /** `'count'` fills `#schemaCounts`; `'emit'` hoists anything counted twice. */
+  /** `'count'` fills `#schemaCounts`; `'emit'` hoists anything counted twice or carrying an id. */
   #pass: 'count' | 'emit';
   /** Name hint for the schema currently being resolved, e.g. `PostOrdersBody`. */
   #nameHint: string;
@@ -957,9 +966,14 @@ export class OpenApiGenerator {
       }
       this.#schemaMap.delete(schema);
       for (const name of [names.input, names.output]) {
-        if (name !== undefined) this.#componentSchemas.delete(name);
+        // A wrapper such as `.optional()` is recorded under the component it
+        // wraps, which may be a registered one.
+        if (name !== undefined && !this.#registeredNames.has(name)) {
+          this.#componentSchemas.delete(name);
+        }
       }
     }
+    this.#annotatedRefs.clear();
 
     // Zod v4 `$defs` components were delivered straight to `#componentSchemas`
     // without ever entering `#schemaMap`, so the sweep above cannot remove
@@ -987,8 +1001,8 @@ export class OpenApiGenerator {
     this.#hoisting.add(schema);
     // A contributor registration names one component and says nothing about
     // which side uses it, so it keeps the output view it has always had. A
-    // request site that reaches the same schema transforms inline for its own
-    // side rather than pointing at a shape that is not its own.
+    // request site that reaches the same schema gets its own `<name>Input` twin
+    // (`#sideSibling`) when the two views differ.
     const transformed = this.#transformer.transform(schema, 'output');
     this.#hoisting.delete(schema);
     this.#schemaMap.set(schema, { output: name });
@@ -2106,6 +2120,10 @@ export class OpenApiGenerator {
     const ref = typeof result.$ref === 'string' ? result.$ref : undefined;
     if (ref === undefined || !ref.startsWith(COMPONENT_REF_PREFIX)) return result;
     const bucket = this.#bucket(schema);
+    if (Object.keys(result).length > 1) {
+      this.#annotatedRefs.set(schema, { ...this.#annotatedRefs.get(schema), [bucket]: result });
+      return result;
+    }
     const names = this.#schemaMap.get(schema) ?? {};
     if (names[bucket] === undefined) {
       this.#schemaMap.set(schema, { ...names, [bucket]: ref.slice(COMPONENT_REF_PREFIX.length) });
@@ -2170,6 +2188,8 @@ export class OpenApiGenerator {
     // M70m's property, now held per side rather than per schema.
     const mine = names?.[bucket];
     if (mine !== undefined) return { $ref: `#/components/schemas/${mine}` };
+    const annotated = this.#annotatedRefs.get(schema)?.[bucket];
+    if (annotated !== undefined) return structuredClone(annotated);
 
     // A CONTRIBUTOR-registered schema reached from the request side gets a twin
     // that keeps the chosen name: `addSchema`'s whole point is the name, and

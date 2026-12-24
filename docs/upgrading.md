@@ -43,7 +43,8 @@ It now exits `1`, as `setu sync` does. Fix the reported finding.
 
 **Who:** API clients generated from schemas with an explicit id (`@setu-ts/openapi-plugin`).
 
-A schema one route uses is now a component under its id. Regenerate the client and rename the types
+A schema one route uses is now a component under its id, or under the next free name (`Line2`) when
+a schema registered with `addSchema` also contains it. Regenerate the client and rename the types
 your code imports.
 
 ## 0.14.1

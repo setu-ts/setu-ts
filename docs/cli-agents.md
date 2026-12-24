@@ -53,15 +53,15 @@ setu agents --dir ./services/orders
   `- Wrong: … Right: …` with the right side in a code span. A correction or rule whose code imports
   from a package only the starter provides ends by telling the agent to run `setu add` for it first.
   A line appears only where the packages the project has make it apply — installed directly or
-  provided by its starter, as the _Provided by_ list names them, and not for a package `setu add`
-  refuses on the project's runtime unless the manifest declares it: rate limiting with
-  `rateLimitMiddleware` instead of a hand-kept `Map` of attempt times (`auth-plugin`; through
-  `pagePolicies` with an `intent` when `react-router-plugin` is present, otherwise as route
+  provided by its starter, as the _Provided by_ list names them, and, where its code imports from a
+  package `setu add` refuses on the project's runtime, only when the manifest declares it: rate
+  limiting with `rateLimitMiddleware` instead of a hand-kept `Map` of attempt times (`auth-plugin`;
+  through `pagePolicies` with an `intent` when `react-router-plugin` is present, otherwise as route
   middleware), upload checks with `createUploadMiddleware` instead of hand-written size and type
   checks (`storage-plugin`; the same two placements), a module-level `Map` cache replaced by
-  `ICacheStore` from `CAPABILITIES.CACHE` (`cache-plugin`) or `setu add cache`
-  (`setu add cloudflare` on Workers) where the project has no cache plugin, and a page calling its
-  own `/api` handlers through its `action` and `getService` (`react-router-plugin`). The
+  `ICacheStore` from `CAPABILITIES.CACHE` (`cache-plugin`) or `setu add cache` (on Workers,
+  `CloudflarePlugin` with its `cache` option) where the project has no cache plugin, and a page
+  calling its own `/api` handlers through its `action` and `getService` (`react-router-plugin`). The
   module-level-cache pair applies to every project, so a project brief always has the section; the
   workspace root's brief has none.
 - The line after `begin` reads "`setu agents` reads manifests and overwrites these markers'
