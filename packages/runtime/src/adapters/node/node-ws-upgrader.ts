@@ -259,6 +259,7 @@ export function toWsReadyState(state: number): WebSocketReadyState {
  */
 export function createWsTransport(socket: WsSocketLike): IWebSocketTransport {
   return {
+    // eslint-disable-next-line no-restricted-syntax -- one transport per connection, not per request
     get readyState(): WebSocketReadyState {
       return toWsReadyState(socket.readyState);
     },

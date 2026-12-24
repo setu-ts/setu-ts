@@ -233,6 +233,7 @@ export function bindCloudflareSocketToSink(
   });
 
   sink.onOpen({
+    // eslint-disable-next-line no-restricted-syntax -- one transport per connection, not per request
     get readyState(): WebSocketReadyState {
       return state;
     },
