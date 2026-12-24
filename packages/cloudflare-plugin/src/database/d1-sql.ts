@@ -295,8 +295,9 @@ export function buildSelect(target: D1Target, query: NormalizedQuery): D1Stateme
  * @param target - The entity the statement targets
  * @param id - The primary-key value
  * @param params - The parameter accumulator, appended to in place
- * @returns The predicate fragment including its leading space
- * @throws {CloudflareUnsupportedError} On an invalid identifier or parameter overflow
+ * @returns The predicate fragment including its leading space; the caller
+ *   checks the parameter budget, under its own statement kind
+ * @throws {CloudflareUnsupportedError} On an invalid identifier or a key missing a column
  */
 function buildCompositeKeyPredicate(target: D1Target, id: EntityKey, params: unknown[]): string {
   const parts: string[] = [];
@@ -319,7 +320,6 @@ function buildCompositeKeyPredicate(target: D1Target, id: EntityKey, params: unk
       params.push(id);
     }
   }
-  assertParamBudget(params, 'key predicate');
   return ` WHERE ${parts.join(' AND ')}`;
 }
 
@@ -329,7 +329,8 @@ function buildCompositeKeyPredicate(target: D1Target, id: EntityKey, params: unk
  * @param target - The table being queried
  * @param id - The primary-key value
  * @returns The statement and its parameters
- * @throws {CloudflareUnsupportedError} On an invalid identifier or a key missing a column
+ * @throws {CloudflareUnsupportedError} On an invalid identifier, a parameter
+ *   overflow or a key missing a column
  */
 export function buildSelectById(target: D1Target, id: EntityKey): D1Statement {
   const params: unknown[] = [];
@@ -337,6 +338,7 @@ export function buildSelectById(target: D1Target, id: EntityKey): D1Statement {
     `SELECT * FROM ${quoteIdentifier(target.table, 'table name')}` +
     buildCompositeKeyPredicate(target, id, params) +
     ' LIMIT 1';
+  assertParamBudget(params, 'key predicate');
   return { sql, params };
 }
 
@@ -430,7 +432,8 @@ export function buildUpdate(
  * @param target - The table being written
  * @param id - The primary-key value
  * @returns The statement and its parameters
- * @throws {CloudflareUnsupportedError} On an invalid identifier or a key missing a column
+ * @throws {CloudflareUnsupportedError} On an invalid identifier, a parameter
+ *   overflow or a key missing a column
  */
 export function buildDelete(target: D1Target, id: EntityKey): D1Statement {
   const params: unknown[] = [];
@@ -439,6 +442,7 @@ export function buildDelete(target: D1Target, id: EntityKey): D1Statement {
   const sql =
     `DELETE FROM ${quoteIdentifier(target.table, 'table name')}` +
     `${keyPred} RETURNING ${returningCols}`;
+  assertParamBudget(params, 'key predicate');
   return { sql, params };
 }
 
