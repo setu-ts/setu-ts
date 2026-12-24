@@ -108,7 +108,7 @@ export default tseslint.config(
         {
           selector: 'ObjectExpression > Property[kind=/^[gs]et$/]',
           message:
-            'Built per request, an accessor on an object literal keeps finished requests in memory. Declare it on a class.',
+            'Built per request, an accessor on an object literal can keep finished requests in memory. Declare it on a class.',
         },
       ],
     },
