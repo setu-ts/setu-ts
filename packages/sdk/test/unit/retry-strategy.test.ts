@@ -115,6 +115,21 @@ describe('runWithRetry', () => {
       expect(sleepCalls).toEqual([]);
     });
 
+    it('is not repeated when its reason throws on read', async () => {
+      const { timing } = createTiming();
+      const refusal = {
+        name: 'OutboundRequestRefusedError',
+        get reason(): never {
+          throw new Error('unreadable');
+        },
+      };
+      const fn = vi.fn(() => Promise.reject(refusal));
+      await expect(
+        runWithRetry(fn, { limit: 3, delay: 50, backoff: 'fixed' }, 'GET', timing),
+      ).rejects.toBe(refusal);
+      expect(fn).toHaveBeenCalledTimes(1);
+    });
+
     it('does not mistake a similarly named error, or a refusal-shaped value, for one', async () => {
       for (const error of [
         { name: 'OutboundRequestRefusedError2', reason: 'address' },

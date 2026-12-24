@@ -82,6 +82,16 @@ describe('classifyBreakerOutcome', () => {
       outcome: 'ignore',
     },
     {
+      name: 'a guard refusal whose reason throws when read',
+      error: {
+        name: 'OutboundRequestRefusedError',
+        get reason(): never {
+          throw new Error('unreadable');
+        },
+      },
+      outcome: 'ignore',
+    },
+    {
       name: 'a similarly named error is no refusal',
       error: { name: 'OutboundRequestRefusedError2', reason: 'address' },
       outcome: 'failure',

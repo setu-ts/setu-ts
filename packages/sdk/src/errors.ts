@@ -37,6 +37,7 @@ const OUTBOUND_REQUEST_REFUSED_NAME = 'OutboundRequestRefusedError';
  * @internal
  */
 export function outboundRefusalReasonOf(error: unknown): string | undefined {
+  let refused = false;
   try {
     if (
       typeof error !== 'object' ||
@@ -46,11 +47,12 @@ export function outboundRefusalReasonOf(error: unknown): string | undefined {
     ) {
       return undefined;
     }
+    refused = true;
     const reason: unknown = (error as { reason?: unknown }).reason;
     return typeof reason === 'string' ? reason : '';
   } catch {
-    // A revoked Proxy throws on every read: not a refusal the SDK can read.
-    return undefined;
+    // Only the name decides: a refusal whose `reason` throws is still one.
+    return refused ? '' : undefined;
   }
 }
 
