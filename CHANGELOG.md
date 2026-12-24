@@ -124,9 +124,8 @@ All notable changes to this project are documented here. The format follows
 - **database-plugin** (PR pending) — MySQL 1411, 1526, 1690 and 3854 errors no longer put the value
   they quote in the log; their status is unchanged.
 - **database-plugin** (PR pending) — mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals
-  (matched by message before mysql2 3.26.7) answer `503` `database-pool-saturated`, and a probe that
-  hits one while repository queries are completing keeps `/ready` at 200, with or without
-  `poolStats`.
+  (mysql2 3.26.7 or later) answer `503` `database-pool-saturated`, and a probe that hits one while
+  repository queries are completing keeps `/ready` at 200, with or without `poolStats`.
 - **database-plugin** (PR pending) — On Drizzle with mysql2's default pool, a probe that waits
   behind queued callers keeps `/ready` at 200 while repository queries are completing, without
   `poolStats`.

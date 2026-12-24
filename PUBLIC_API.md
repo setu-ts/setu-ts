@@ -2565,10 +2565,10 @@ hung pool without them fails `/ready`.
 
 The exact acquire-timeout message is `timeout exceeded when trying to connect`. pg-pool drops the
 waiter before rejecting it, so waiting may already be zero. A new-connection handshake timeout is
-not saturation. mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals (matched by message
-before mysql2 3.26.7, which has no codes for them) are saturation the same way, with or without a
-`poolStats` callback (mysql2 exposes no default counters), and follow the progress rule above. When
-the probe goes unanswered, a callback that throws or returns a malformed snapshot leaves the status
+not saturation. mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals (mysql2 3.26.7 or later,
+the first release with these codes) are saturation the same way, with or without a `poolStats`
+callback (mysql2 exposes no default counters), and follow the progress rule above. When the probe
+goes unanswered, a callback that throws or returns a malformed snapshot leaves the status
 `degraded`, as does a probe that simply times out with no sign of a full pool. When the probe
 answers, a broken callback only omits `data.capacity`. The vector-store plugin owns another pool and
 adds `totalCount >= options.max` to its saturation rule; it counts its own statements and reports

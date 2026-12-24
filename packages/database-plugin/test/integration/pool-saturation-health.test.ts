@@ -288,22 +288,6 @@ describe('mysql2 pool refusals under the probe are saturation', () => {
       }
     });
 
-    it(`"${message}" without a code, as mysql2 raised it before 3.26.7, keeps /ready at 200`, async () => {
-      const booted = await boot();
-      try {
-        const service = booted.app.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
-        await service.getRepository('Tenant').findAll();
-        booted.failWith(message);
-        const { ready, database } = await read(booted.app);
-
-        expect(database?.status).toBe('up');
-        expect(database?.data?.reachable).toBe('unknown');
-        expect(ready).toBe(200);
-      } finally {
-        await booted.stop();
-      }
-    });
-
     it(`${code} without poolStats keeps /ready at 200 while queries are completing`, async () => {
       const booted = await boot();
       try {

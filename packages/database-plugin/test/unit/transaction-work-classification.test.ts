@@ -432,7 +432,7 @@ describe('an HTTP-layer error under a Drizzle wrapper is not classified', () => 
   });
 });
 
-describe("mysql2's uncoded pool refusal texts in transaction work", () => {
+describe("mysql2's pool refusal texts on an application's own error", () => {
   class NoSeatsError extends Error {}
 
   it.each(['Queue limit reached.', 'No connections available.'])(
@@ -453,29 +453,32 @@ describe("mysql2's uncoded pool refusal texts in transaction work", () => {
     expect(httpStatusHintOf(thrown)?.status).toBe(503);
   });
 
-  it('a unit-of-work repository call still reads the uncoded refusal', async () => {
-    const failing: IDataSource = {
-      ...source,
-      findAll: () => Promise.reject(new Error('Queue limit reached.')),
-    };
-    const adapter: IDatabaseAdapter = {
-      connect: () => Promise.resolve(),
-      disconnect: () => Promise.resolve(),
-      isReady: () => true,
-      createDataSource: () => failing,
-      rawQuery: () => Promise.resolve([]),
-      beginTransaction: () =>
-        Promise.resolve({
-          createDataSource: () => failing,
-          commit: () => Promise.resolve(),
-          rollback: () => Promise.resolve(),
-        }),
-    };
-    const thrown = await new DatabaseService(adapter, () => failing, 'drizzle')
-      .transaction((uow) => uow.getRepository('Item').findAll())
-      .catch((error: unknown) => error);
-    expect(httpStatusHintOf(thrown)?.status).toBe(503);
-  });
+  // A Drizzle custom column's converter throws from inside the repository call.
+  it.each(['Queue limit reached.', 'No connections available.'])(
+    'a repository call that throws "%s" reaches the caller as itself, in a transaction or not',
+    async (message) => {
+      const error = new NoSeatsError(message);
+      const failing: IDataSource = { ...source, findAll: () => Promise.reject(error) };
+      const adapter: IDatabaseAdapter = {
+        connect: () => Promise.resolve(),
+        disconnect: () => Promise.resolve(),
+        isReady: () => true,
+        createDataSource: () => failing,
+        rawQuery: () => Promise.resolve([]),
+        beginTransaction: () =>
+          Promise.resolve({
+            createDataSource: () => failing,
+            commit: () => Promise.resolve(),
+            rollback: () => Promise.resolve(),
+          }),
+      };
+      const database = new DatabaseService(adapter, () => failing, 'drizzle');
+      await expect(database.getRepository('Item').findAll()).rejects.toBe(error);
+      await expect(database.transaction((uow) => uow.getRepository('Item').findAll())).rejects.toBe(
+        error,
+      );
+    },
+  );
 });
 
 describe('a real Cosmos SDK error keeps its classification', () => {

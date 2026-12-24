@@ -129,28 +129,6 @@ const MYSQL2_POOL_SATURATION_CODES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * mysql2's two refusals as versions before 3.26.7 raise them: with **no
- * code**, so only the whole message tells. An application error or a database
- * message can use the same words, so {@linkcode safeMembers} hides the text on
- * an error the server sent, and {@linkcode membersAtSite} on one that
- * transaction work threw.
- */
-const MYSQL2_UNCODED_REFUSAL_MESSAGES: ReadonlySet<unknown> = new Set([
-  'Queue limit reached.',
-  'No connections available.',
-]);
-
-/**
- * The pool refusals a driver raises with **no code**, by whole message: pg-pool's
- * wait for a busy client, and mysql2's before 3.26.7. They count only on a
- * chain with no string code.
- */
-const UNCODED_POOL_SATURATION_MESSAGES: ReadonlySet<unknown> = new Set([
-  PG_POOL_TIMEOUT_ANCHOR,
-  ...MYSQL2_UNCODED_REFUSAL_MESSAGES,
-]);
-
-/**
  * The connection-loss signals measured during the X94 outage cells (M128,
  * plan §3.2), each with the status rule that picks its class: a server
  * verdict that the statement did not run, or a refusal before anything was
@@ -358,7 +336,6 @@ export function prismaAdapterCause(node: object): DriverErrorMembers | undefined
  * @param error - The thrown value
  * @returns `true` when any error in the cause chain carries a mysql2
  *   pool-refusal code, or a chain with no string code carries a timeout anchor
- *   or an uncoded mysql2 refusal
  */
 export function isUnansweredConnect(error: unknown): boolean {
   const candidates = causeChainMembers(error);
@@ -382,11 +359,11 @@ export function isUnansweredConnect(error: unknown): boolean {
  * the waiter before rejecting, so `waitingCount` already reads 0. The message
  * is therefore the saturation evidence the pool counters no longer show. A
  * new-connection handshake timeout is a different text and does not count.
- * mysql2's two pool refusals are the same evidence, by code or, before
- * 3.26.7, by message: the pool refused before anything was sent.
+ * mysql2's two pool-refusal codes are the same evidence, code-carried: the
+ * pool refused before anything was sent.
  *
  * @param error - The thrown value
- * @returns `true` when a chain with no string code carries an uncoded refusal,
+ * @returns `true` when a chain with no string code carries the pool anchor,
  *   or any member carries a mysql2 pool-refusal code
  */
 export function isPoolAcquireTimeout(error: unknown, site?: 'transaction-work'): boolean {
@@ -399,7 +376,7 @@ export function isPoolAcquireTimeout(error: unknown, site?: 'transaction-work'):
     return true;
   }
   if (candidates.some(({ code }) => typeof code === 'string')) return false;
-  return candidates.some(({ message }) => UNCODED_POOL_SATURATION_MESSAGES.has(message));
+  return candidates.some(({ message }) => message === PG_POOL_TIMEOUT_ANCHOR);
 }
 
 /**
@@ -634,10 +611,7 @@ function classifyPgTimeout(
   hasStringCode: boolean,
 ): 'unavailable' | 'timeout' | null {
   if (hasStringCode) return null;
-  if (
-    UNCODED_POOL_SATURATION_MESSAGES.has(message) ||
-    message === PG_NEW_CONNECTION_TIMEOUT_ANCHOR
-  ) {
+  if (message === PG_POOL_TIMEOUT_ANCHOR || message === PG_NEW_CONNECTION_TIMEOUT_ANCHOR) {
     return 'unavailable';
   }
   if (message === PG_QUERY_TIMEOUT_ANCHOR) return 'timeout';
@@ -850,21 +824,13 @@ function safeMembers(value: object): DriverErrorMembers | undefined {
       name?: unknown;
       message?: unknown;
       errorLabels?: unknown;
-      errno?: unknown;
-      sqlState?: unknown;
     };
     const names = prototypeNames(value);
-    const { message } = candidate;
-    // mysql2's pool refuses before a server is involved, so an error with the
-    // server's number or state only repeats the words (a trigger's `SIGNAL`).
-    const repeated =
-      MYSQL2_UNCODED_REFUSAL_MESSAGES.has(message) &&
-      (candidate.errno !== undefined || candidate.sqlState !== undefined);
     return {
       code: candidate.code,
       name: names[0],
       names,
-      message: repeated ? undefined : message,
+      message: candidate.message,
       labels: Array.isArray(candidate.errorLabels) ? candidate.errorLabels : undefined,
     };
   } catch {
@@ -945,9 +911,7 @@ function membersAtSite(error: unknown, site?: 'transaction-work'): DriverErrorMe
     );
     // Drop only the foreign-call signals: Mongo labels and database-specific
     // names remain authoritative beside a numeric code or an errno.
-    // mysql2's uncoded refusal is only words, which an application may throw too.
-    const message = MYSQL2_UNCODED_REFUSAL_MESSAGES.has(own.message) ? undefined : own.message;
-    return { ...own, message, code: excludedCode ? undefined : code, names, name: names[0] };
+    return { ...own, code: excludedCode ? undefined : code, names, name: names[0] };
   });
 }
 

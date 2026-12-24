@@ -954,34 +954,14 @@ describe('mysql2 pool refusals are saturation', () => {
     }
   }
 
-  // mysql2 before 3.26.7 raises the same two refusals with no code.
+  // Any error can carry these words: an application's, a trigger's, or the
+  // refusal of a mysql2 before 3.26.7, which gave it no code.
   it.each(['Queue limit reached.', 'No connections available.'])(
-    'reads an uncoded "%s" as saturation, and only on a chain with no string code',
+    'does not read the words "%s" as a refusal without the code',
     (message) => {
-      for (const error of [new Error(message), drizzleWrapped(new Error(message))]) {
-        expect(classifyDriverError(error, 'drizzle')).toBe('unavailable');
-        expect(isPoolAcquireTimeout(error)).toBe(true);
-        expect(isUnansweredConnect(error)).toBe(true);
-      }
-      const foreign = Object.assign(new Error(message), { code: 'E_OTHER' });
-      expect(classifyDriverError(foreign, 'drizzle')).toBeNull();
-      expect(isPoolAcquireTimeout(foreign)).toBe(false);
-      expect(isUnansweredConnect(foreign)).toBe(false);
-      expect(isPoolAcquireTimeout(new Error(`${message} Retry.`))).toBe(false);
-    },
-  );
-
-  // A trigger's SIGNAL with a number mysql2 has no name for: `code` is undefined.
-  it.each(['Queue limit reached.', 'No connections available.'])(
-    'does not read "%s" as a refusal when the server sent it',
-    (message) => {
-      for (const answer of [
-        { code: undefined, errno: 30001, sqlState: '45000' },
-        { errno: 30001 },
-        { sqlState: '45000' },
-      ]) {
-        const sent = Object.assign(new Error(message), answer);
-        for (const error of [sent, drizzleWrapped(sent)]) {
+      for (const members of [{}, { code: 'E_OTHER' }, { errno: 30001, sqlState: '45000' }]) {
+        const worded = Object.assign(new Error(message), members);
+        for (const error of [worded, drizzleWrapped(worded)]) {
           expect(classifyDriverError(error, 'drizzle')).toBeNull();
           expect(isPoolAcquireTimeout(error)).toBe(false);
           expect(isUnansweredConnect(error)).toBe(false);
