@@ -226,6 +226,19 @@ describe('errorHandler logging and pure status prediction', () => {
       });
     });
 
+    it('keeps the count of aggregate members the serializer left out', async () => {
+      const logger = new FakeLogger();
+      const { ctx } = createFakeContext({ services: new Map([[CAPABILITIES.LOGGER, logger]]) });
+      const members = Array.from({ length: 10 }, (_, i) => new Error(`member ${i}`));
+      await errorHandler()(ctx, () => {
+        throw new HttpError(406, 'refused', undefined, new AggregateError(members, 'all refused'));
+      });
+      const cause = (logger.calls[0]?.meta as { cause: Record<string, unknown> }).cause;
+      expect(cause['errors']).toHaveLength(8);
+      expect(cause['omittedErrorCount']).toBe(2);
+      expect(JSON.stringify(cause)).not.toContain('stack');
+    });
+
     it('keeps every stack at 500 or more', async () => {
       const logger = new FakeLogger();
       const { ctx } = createFakeContext({ services: new Map([[CAPABILITIES.LOGGER, logger]]) });
