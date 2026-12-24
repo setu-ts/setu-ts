@@ -12,7 +12,7 @@ type Timing = NonNullable<StorageDeadline['timing']>;
  * carries a `408` status hint and is never reported as a backend outage.
  * Internal: not exported from the package barrel.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class UploadSourceStallError extends Error {
   override readonly name = 'UploadSourceStallError';
@@ -38,7 +38,7 @@ export class UploadSourceStallError extends Error {
  * read from the caller or the SDK reporting bytes sent, restarts the bound;
  * `requestTimeoutMs` with no progress at all rejects {@linkcode expired}.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface UploadWatchdog {
   /**
@@ -64,7 +64,7 @@ export interface UploadWatchdog {
  * @param deadline - The provider's bound
  * @param provider - The provider name, for the expiry message
  * @returns The armed watchdog
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function createUploadWatchdog(deadline: StorageDeadline, provider: string): UploadWatchdog {
   const { promise, reject } = Promise.withResolvers<never>();
@@ -113,7 +113,7 @@ export function createUploadWatchdog(deadline: StorageDeadline, provider: string
 /**
  * The wrapper a provider hands its SDK in place of the caller's body.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface UploadBody {
   /** The bounded stream the SDK reads. */
@@ -139,7 +139,7 @@ export interface UploadBody {
  * when its backend stops consuming it. Each chunk read counts as progress for
  * `watchdog`, when one is given, and a pending read is reported to it.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function idleUploadBody(
   body: ReadableStream<Uint8Array>,
@@ -216,7 +216,7 @@ export function idleUploadBody(
  * @param provider - The provider name
  * @param singleAttempt - Passed to `toStorageError`
  * @returns The error to throw
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function uploadFailure(
   error: unknown,
@@ -237,7 +237,7 @@ export function uploadFailure(
  *
  * @param body - Source bytes
  * @returns The collected bytes
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function collectUploadStream(body: ReadableStream<Uint8Array>): Promise<Uint8Array> {
   const reader = body.getReader();

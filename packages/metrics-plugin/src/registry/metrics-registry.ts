@@ -124,7 +124,7 @@ export class MetricsRegistry {
  *
  * @param name - The registered counter name
  * @returns The family name
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function counterFamilyOf(name: string): string {
   return name.endsWith('_total') ? name.slice(0, -'_total'.length) : name;

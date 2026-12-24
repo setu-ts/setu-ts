@@ -674,7 +674,7 @@ export interface RabbitMqQueueOptions {
 /**
  * Options for configuring MemoryQueue.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface MemoryQueueOptions {
   /**

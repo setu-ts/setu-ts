@@ -40,7 +40,7 @@ import { requireDecoratorMetadata } from '../metadata/symbol-metadata.ts';
 /**
  * Options for {@linkcode Transactional}.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface TransactionalOptions {
   /**
@@ -99,7 +99,7 @@ export interface TransactionalOptions {
  *   }
  * }
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function Transactional(options: TransactionalOptions = {}): InterceptingMethodDecorator {
   const token =

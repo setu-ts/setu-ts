@@ -28,7 +28,7 @@ export function nodeDevtoolDevScript(envFileFlag: string): string {
  *
  * @param envFiles - The env-file paths the project loads, in ConfigPlugin order
  * @returns One flag per file, each with its trailing space, ready before the entry
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function nodeDevtoolEnvFileFlag(envFiles: readonly string[] = ['.env']): string {
   return envFiles

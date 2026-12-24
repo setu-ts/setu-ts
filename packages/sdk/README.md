@@ -14,13 +14,13 @@ subpaths.
 
 ```bash
 # npm / pnpm / yarn
-npm install @setu-ts/sdk@^0.14.0
+npm install @setu-ts/sdk@^0.14.1
 
 # Bun
-bun add @setu-ts/sdk@^0.14.0
+bun add @setu-ts/sdk@^0.14.1
 
 # Deno
-deno add npm:@setu-ts/sdk@^0.14.0
+deno add npm:@setu-ts/sdk@^0.14.1
 ```
 
 ## Quick Start

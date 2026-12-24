@@ -118,6 +118,8 @@ Since 0.11.0, `createRequestLoggerMiddleware(options)` emits one `info` entry pe
 {"level":"info","time":1730000000000,"msg":"request completed","requestId":"req-1","method":"GET","path":"/users","status":200,"duration":12}
 ```
 
+<!-- version:history -->
+
 `request received` now logs at `debug`. Set `LoggerPlugin({ requestLogging: true, level: 'debug' })`
 to emit both arrival and completion again. When the child's exposed level excludes debug, the
 middleware skips building arrival metadata; if no level is readable, it delegates filtering to

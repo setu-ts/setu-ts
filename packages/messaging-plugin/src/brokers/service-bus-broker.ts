@@ -355,7 +355,7 @@ export interface IServiceBusSubscription {
  * One delivery from a Service Bus batch receiver (M149 D8): the payload,
  * the platform identity, and the settlement members the batch path uses.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface IServiceBusBatchMessage {
   /** The serialized message body. */
@@ -394,7 +394,7 @@ export interface IServiceBusBatchMessage {
  * A batch receiver opened on a topic subscription (M149 D8): pages of up to
  * `maxMessages` deliveries, each waited for up to `maxWaitMs`.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface IServiceBusBatchReceiver {
   /**

@@ -129,6 +129,7 @@ export function toTransportError(value: unknown): Error {
  */
 export function createWebSocketTransport(socket: WebSocketLike): IWebSocketTransport {
   return {
+    // eslint-disable-next-line no-restricted-syntax -- one transport per connection, not per request
     get readyState(): WebSocketReadyState {
       return toReadyState(socket.readyState);
     },

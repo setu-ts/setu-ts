@@ -23,7 +23,7 @@ import { VERSION } from './version.ts';
  * The starter's request-bound localizer token — `ILocalizer`, built per
  * request from the request's resolved locale.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export const REQUEST_LOCALIZER: RequestServiceToken<ILocalizer> = requestServiceToken<ILocalizer>(
   'starter.request-localizer',

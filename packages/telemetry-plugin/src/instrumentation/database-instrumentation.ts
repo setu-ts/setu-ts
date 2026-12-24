@@ -127,7 +127,7 @@ export function createPgInstrumentation(mod: Record<string, unknown>, configArg:
  *   `undefined` for defaults)
  * @param importFn - Import seam; defaults to the guarded literal package import
  * @returns The instrumentation instance and its package specifier
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function loadPgInstrumentation(
   configArg: unknown | undefined,
@@ -261,7 +261,7 @@ export function mysql2StatementMasker(
  * @param configArg - Opaque config forwarded on top of the masking default
  * @param importFn - Import seam; defaults to the guarded literal package import
  * @returns The instrumentation instance and its package specifier
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function loadMysql2Instrumentation(
   configArg: unknown | undefined,
@@ -314,7 +314,7 @@ export function createMongoDbInstrumentation(
  *   `undefined` for defaults)
  * @param importFn - Import seam; defaults to the guarded literal package import
  * @returns The instrumentation instance and its package specifier
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function loadMongoDbInstrumentation(
   configArg: unknown | undefined,

@@ -220,7 +220,7 @@ function printSchematics(installed: ReadonlySet<string>, log: (message: string) 
  * @param deps - Filesystem, clock, and output sinks
  * @returns `0` on success or explicit help, `1` on a runtime error,
  *   or `2` on a usage error, including a missing schematic
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function runGenerateCommand(
   args: ParsedArgs,

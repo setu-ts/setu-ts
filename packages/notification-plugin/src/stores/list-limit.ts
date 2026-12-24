@@ -20,7 +20,7 @@ export const MAX_LIST_LIMIT = 100;
  * @returns The page size to use
  * @throws {RangeError} When `limit` is not a whole number from 1 to 100; the
  *   message does not repeat the value
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function resolveListLimit(limit: number | undefined): number {
   if (limit === undefined) return DEFAULT_LIST_LIMIT;

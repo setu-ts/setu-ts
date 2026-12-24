@@ -6,7 +6,7 @@ import type { ISubscription, SubscribeOptions } from '@setu-ts/common';
  * @param options - Subscription options
  * @returns Whether independent delivery was requested
  * @throws {RangeError} When fanOut and queue are combined
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function wantsFanOut(options: SubscribeOptions | undefined): boolean {
   if (options?.fanOut !== true) return false;
@@ -21,7 +21,7 @@ export function wantsFanOut(options: SubscribeOptions | undefined): boolean {
  * @param independent - Whether the broker established independent delivery
  * @returns The handle with its optional confirmation marker
  * @throws Never
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function markFanOut(subscription: ISubscription, independent: boolean): ISubscription {
   return independent ? { ...subscription, fanOut: true } : subscription;
@@ -34,7 +34,7 @@ export function markFanOut(subscription: ISubscription, independent: boolean): I
  * @param serviceBus - Whether to fit Service Bus's 50-character limit
  * @returns A unique consumer name
  * @throws Never
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function fanOutName(prefix: string, id: string, serviceBus = false): string {
   if (!serviceBus) return `${prefix}-fanout-${id}`;
@@ -42,7 +42,7 @@ export function fanOutName(prefix: string, id: string, serviceBus = false): stri
   return `${owner}-fanout-${id.replaceAll('-', '').slice(0, 12)}`;
 }
 
-/** A classified Service Bus entity-name collision, never a generic conflict. @since 0.14.0 */
+/** A classified Service Bus entity-name collision, never a generic conflict. @since 0.14.1 */
 export class SubscriptionNameExistsError extends Error {
   /**
    * @param cause - The SDK's classified RestError

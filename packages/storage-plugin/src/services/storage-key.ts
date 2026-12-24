@@ -76,7 +76,7 @@ export function assertStorageKey(path: string): void {
  *
  * @param path - The object key
  * @returns An `Error` with a `400` status hint, or `undefined`
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function signedUploadKeyRefusal(path: unknown): Error | undefined {
   const refusal = storageKeyRefusal(path);

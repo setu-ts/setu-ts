@@ -55,7 +55,7 @@ export function validateCredentialsFileOptions(
 /**
  * Serves the credentials an encrypted file holds.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class CredentialsFileProvider implements SecretProvider {
   readonly #options: CredentialsFileOptions;

@@ -32,7 +32,7 @@ import { recipientRefusal } from '../stores/recipient.ts';
  * const inbox = ctx.services.get(CAPABILITIES.NOTIFICATION_INBOX);
  * const unread = await inbox.countUnread(principal.id);
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class NotificationInboxService implements INotificationInbox {
   readonly #store: INotificationStore;

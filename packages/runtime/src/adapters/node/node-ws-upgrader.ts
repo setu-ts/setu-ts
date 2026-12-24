@@ -259,6 +259,7 @@ export function toWsReadyState(state: number): WebSocketReadyState {
  */
 export function createWsTransport(socket: WsSocketLike): IWebSocketTransport {
   return {
+    // eslint-disable-next-line no-restricted-syntax -- one transport per connection, not per request
     get readyState(): WebSocketReadyState {
       return toWsReadyState(socket.readyState);
     },
@@ -364,15 +365,89 @@ export interface NodeIncomingMessage {
   readonly headers: Record<string, string | string[] | undefined>;
 }
 
+/** A lowercase host name, with a port in the range the fast path accepts. */
+const PLAIN_HOST = /^[a-z0-9._-]+(?::(?:[1-5]\d{3,4}|[6-9]\d{3}))?$/;
+/** An origin-form target the fast path keeps as written. */
+const PLAIN_TARGET = /^\/[!#$&-;=?-[\]_a-z~]*$/;
+/** A `.` or `..` path segment, which `URL` would resolve. */
+const DOT_SEGMENT = /\/\.\.?(?:[/?#]|$)/;
+/** A percent-encoded `.` or `..` path segment, which `URL` would also resolve. */
+const ENCODED_DOT_SEGMENT = /\/(?:%2e(?:\.|%2e)?|\.%2e)(?=[/?#]|$)/i;
+
+/**
+ * Refuses a target whose path `URL` would rewrite: a backslash, which it reads
+ * as `/`, or a percent-encoded dot segment, which it resolves.
+ *
+ * @param target - The request-target
+ */
+function validateRequestTarget(target: string): void {
+  const query = target.indexOf('?');
+  const backslash = target.indexOf('\\');
+  if (backslash !== -1 && (query === -1 || backslash < query)) {
+    throw new TypeError('Backslash in request path');
+  }
+  const path = query === -1 ? target : target.slice(0, query);
+  if (path.includes('%') && ENCODED_DOT_SEGMENT.test(path)) {
+    throw new TypeError('Encoded dot segment in request path');
+  }
+}
+
+/**
+ * Builds an upgrade request's URL from its `Host` and request-target with the
+ * rules of `@hono/node-server` 2.1.13's `buildUrl`, so the two entry points
+ * agree. It refuses a `Host` whose parsed hostname is not the `Host` itself
+ * (one that adds a path, query, fragment or userinfo, or does not parse), a
+ * backslash or percent-encoded dot segment in the path, and an origin-form
+ * target that does not start with `/`. An empty `Host` is refused too; the
+ * plain path reads one as the listen hostname, when the server has one.
+ *
+ * The copy is of 2.1.13 only: `node-ws-upgrader-upstream.test.ts` fingerprints
+ * the installed release's `src/url.ts` block and its WebSocket
+ * `createUpgradeRequest`, and fails when a newer release changes either.
+ *
+ * @param host - The `Host` value
+ * @param target - The request-target
+ * @returns The URL
+ * @throws {TypeError} When the host or target cannot form the URL
+ */
+function upgradeUrl(host: string, target: string): string {
+  if (target[0] !== '/' && (target.startsWith('http://') || target.startsWith('https://'))) {
+    validateRequestTarget(target);
+    return new URL(target).href;
+  }
+  const url = `http://${host}${target}`;
+  if (!PLAIN_HOST.test(host)) {
+    validateRequestTarget(target);
+    const parsed = new URL(url);
+    const bare = (host.includes(':') ? host.replace(/:\d+$/, '') : host).toLowerCase();
+    if (parsed.hostname !== bare) {
+      throw new TypeError('Invalid host header');
+    }
+    return parsed.href;
+  }
+  if (target.length === 0) return `${url}/`;
+  if (target[0] !== '/') throw new TypeError('Invalid URL');
+  if (!PLAIN_TARGET.test(target) || DOT_SEGMENT.test(target)) {
+    validateRequestTarget(target);
+    return new URL(url).href;
+  }
+  return url;
+}
+
 /**
  * Reconstructs a web-standard `Request` from Node's `upgrade` event arguments,
  * so the upgrade router sees the same shape on every runtime.
  *
- * An upgrade request never carries a body, so none is attached — which also
- * keeps the request undisturbed for the handshake.
+ * No body is attached, which keeps the request undisturbed for the handshake;
+ * the adapter refuses an upgrade that announces one. A missing `Host` reads as
+ * `localhost`; an empty one is refused. The URL follows the plain HTTP path's
+ * rules (`@hono/node-server` 2.1.13), so a `Host` that adds a path, query or
+ * fragment cannot change the path. An absolute-form target is the URL, and
+ * `Host` is ignored (RFC 9112 §3.2.2).
  *
  * @param incoming - The Node request from the `upgrade` event
  * @returns The equivalent web-standard request
+ * @throws {TypeError} When the `Host`, target or method cannot form a request
  * @since 0.2.0
  */
 export function createUpgradeRequest(incoming: NodeIncomingMessage): Request {
@@ -389,7 +464,7 @@ export function createUpgradeRequest(incoming: NodeIncomingMessage): Request {
 
   const hostHeader = headers.get('host') ?? 'localhost';
   const target = incoming.url ?? '/';
-  return new Request(`http://${hostHeader}${target}`, {
+  return new Request(upgradeUrl(hostHeader, target), {
     method: incoming.method ?? 'GET',
     headers,
   });

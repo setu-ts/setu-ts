@@ -94,6 +94,8 @@ inline. Explicit ids keep names independent of operation order; anonymous nodes 
 their first use site. This changes some component/type names from 0.11.0: regenerate the document
 and client together and review the `setu client --check` diff.
 
+<!-- version:history -->
+
 **Single-use and primitive anonymous definitions inline (0.14.0).** An anonymous definition
 referenced exactly once among the reachable references — or one whose content is a primitive, a
 nullable primitive or an enum, whatever its count — is inlined: the `$ref` node is replaced with the
@@ -166,11 +168,15 @@ throw `TypeError` at construction. `SwaggerUiOptions.assets` selects the same mo
 | `deriveErrorResponses` | `boolean`                        | `true`                                | Document the errors a route's own middleware answers with.   |
 | `errorSchema`          | `'rfc9457'`                      | —                                     | Give generated error responses an RFC 9457 body.             |
 
+<!-- version:history -->
+
 The remaining options come from `OpenApiGeneratorOptions` (title, version, servers,
 `securitySchemes`, and the rest of the document metadata). `OpenApiPluginOptions.documents` (a
 record of `OpenApiDocumentDefinition`) and `SwaggerOptions.primary` /
 `SwaggerOptions.persistAuthorization` (0.14.0) are described under
 [Several documents in one Swagger UI](#several-documents-in-one-swagger-ui-0140).
+
+<!-- version:history -->
 
 ### Several documents in one Swagger UI (0.14.0)
 
@@ -221,12 +227,16 @@ app.register(
 // GET /openapi/v1.json → the named document, listed in the same Swagger UI
 ```
 
+<!-- version:history -->
+
 `OpenApiGeneratorOptions.onWarning` (0.14.0) receives the generator's warnings — a reserved header
 name dropped from a route's parameters, an empty named document, and any other diagnostic the
 generator cannot surface in the document itself. Each distinct message fires at most once per
 generator instance. Unset, warnings are discarded: a standalone `OpenApiGenerator` user opts in by
 setting it. `OpenApiPlugin` sets it to the registered logger's `warn` when none is given and a
 logger is registered.
+
+<!-- version:history -->
 
 **The `Authorization` header parameter (0.14.0).** A header parameter named `Authorization`,
 `Accept` or `Content-Type` (case-insensitive) is dropped from the operation's parameters with one

@@ -147,7 +147,7 @@ export function parseSync(
  *
  * @param issue - The validator-specific issue
  * @returns The mapped issue
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function toValidationIssue(issue: SafeParseIssue): ValidationIssue {
   return {
@@ -164,7 +164,7 @@ export function toValidationIssue(issue: SafeParseIssue): ValidationIssue {
  * @typeParam T - The validated output type
  * @param parsed - The safeParse result
  * @returns `Ok` with the parsed value or `Err` with the issues
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function toValidationResult<T>(
   parsed:

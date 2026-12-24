@@ -27,7 +27,7 @@ import type { IAsyncContext } from '@setu-ts/common';
  * rollback has finished. A listener may return a promise; its rejection is
  * reported by the settling transaction, never rethrown into it.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type TxSettleListener = (committed: boolean) => void | Promise<void>;
 
@@ -38,7 +38,7 @@ export type TxSettleListener = (committed: boolean) => void | Promise<void>;
  * carries both members, so its contexts register here without this module
  * importing the service (the dependency runs the other way).
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface TxSettleState {
   /**
@@ -66,7 +66,7 @@ const contexts = new Set<IAsyncContext<TxSettleState>>();
  * Adds a live service's ambient transaction context to the registry.
  *
  * @param context - The service's ambient transaction context
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function registerTransactionContext(context: IAsyncContext<TxSettleState>): void {
   contexts.add(context);
@@ -78,7 +78,7 @@ export function registerTransactionContext(context: IAsyncContext<TxSettleState>
  * service is gone. Removing a context that is not registered is a no-op.
  *
  * @param context - The closed service's ambient transaction context
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function unregisterTransactionContext(context: IAsyncContext<TxSettleState>): void {
   contexts.delete(context);
@@ -90,7 +90,7 @@ export function unregisterTransactionContext(context: IAsyncContext<TxSettleStat
  * loop) without the registry being exported from the package barrel.
  *
  * @returns The registry's current size
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function transactionContextCount(): number {
   return contexts.size;
@@ -111,7 +111,7 @@ export function transactionContextCount(): number {
  *   ended; `true` only when every one committed
  * @returns `true` when at least one transaction was open and the callback
  *   was registered; `false` when none was
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function onSettled(callback: TxSettleListener): boolean {
   const open: TxSettleState[] = [];
@@ -157,7 +157,7 @@ export function onSettled(callback: TxSettleListener): boolean {
  *
  * @returns `true` when at least one transaction is open in the calling
  *   async context
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function isTransactionOpen(): boolean {
   for (const context of contexts) {

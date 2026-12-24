@@ -73,7 +73,7 @@ const NATS_MIN_FETCH_EXPIRES_MS = 1000;
  * @param streamName - The broker's JetStream stream name
  * @returns The stream's wildcard (what the stream captures) and the subject
  *   builder for one delayed publish (`_setu_sched.<stream>.<topic>.<uuid>`)
- * @since 0.14.0
+ * @since 0.14.1
  * @internal
  */
 export function scheduleSubjects(streamName: string): {
@@ -84,10 +84,10 @@ export function scheduleSubjects(streamName: string): {
   return { wildcard: `${space}>`, subject: (topic, id) => `${space}${topic}.${id}` };
 }
 
-/** The JetStream header carrying the schedule trigger. @since 0.14.0 */
+/** The JetStream header carrying the schedule trigger. @since 0.14.1 */
 const NATS_SCHEDULE_HEADER = 'Nats-Schedule';
 
-/** The JetStream header naming the subject a scheduled message is redelivered to. @since 0.14.0 */
+/** The JetStream header naming the subject a scheduled message is redelivered to. @since 0.14.1 */
 const NATS_SCHEDULE_TARGET_HEADER = 'Nats-Schedule-Target';
 
 /**
@@ -97,7 +97,7 @@ const NATS_SCHEDULE_TARGET_HEADER = 'Nats-Schedule-Target';
  *
  * @param streamName - The broker's JetStream stream name
  * @returns The refusal detail naming both settings
- * @since 0.14.0
+ * @since 0.14.1
  */
 function scheduleSettingsDetail(streamName: string): string {
   return `scheduled delivery needs both the ${JSON.stringify(
@@ -279,7 +279,7 @@ function describePublishRefusal(topic: string, error: unknown): string {
  * @param info - The value `streams.info` (or `streams.add`) resolved to
  * @param streamName - The broker's JetStream stream name
  * @returns `'supported'` when both settings are present, else `'unsupported'`
- * @since 0.14.0
+ * @since 0.14.1
  */
 function streamScheduleSupport(info: unknown, streamName: string): 'supported' | 'unsupported' {
   const config = (info as { config?: unknown } | null)?.config;

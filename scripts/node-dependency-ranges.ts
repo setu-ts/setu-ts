@@ -44,7 +44,7 @@ export const EXTERNAL_RANGES: Readonly<Record<string, string>> = {
   pg: '^8.0.0',
   '@qdrant/js-client-rest': '1.20.0',
   hono: '^4.12.30',
-  '@hono/node-server': '^2.0.0',
+  '@hono/node-server': '^2.1.13',
   '@opentelemetry/api': '~1.10.0',
   '@opentelemetry/context-async-hooks': '^3.1.2',
   '@opentelemetry/core': '^3.1.2',

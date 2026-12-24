@@ -54,7 +54,7 @@ const TEMPLATE_PROMPT_DEFAULT = 'minimal';
  * @param log - Echoes each accepted answer as normal output
  * @param validate - Checks the options after each answer, before the next question
  * @returns The filled-in arguments, cancellation, or a refusal
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function resolveNewChoices(
   args: ParsedArgs,

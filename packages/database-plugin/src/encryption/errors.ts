@@ -15,7 +15,7 @@
  * `normalize` cannot canonicalize, a blind-index value (after `normalize`)
  * that is not well-formed Unicode text, or an entity whose key is unknown.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class FieldEncryptionConfigError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */
@@ -39,7 +39,7 @@ export class FieldEncryptionConfigError extends Error {
 /**
  * The operation an {@linkcode EncryptedFieldQueryError} refused.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type EncryptedFieldOperation =
   'filter' | 'where' | 'precondition' | 'order' | 'select' | 'write' | 'key' | 'tenant';
@@ -56,7 +56,7 @@ export type EncryptedFieldOperation =
  * Unicode text, a write that changes a row's tenant, or an `update` whose row changed tenant
  * or was removed between the tenant read and the write.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class EncryptedFieldQueryError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */
@@ -95,7 +95,7 @@ export class EncryptedFieldQueryError extends Error {
  * - `plaintext` — the value carries no `sfe1:` prefix and `plaintextReads`
  *   is `'refuse'`.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type FieldDecryptionFailure = 'malformed' | 'unknown-key' | 'tampered' | 'plaintext';
 
@@ -103,7 +103,7 @@ export type FieldDecryptionFailure = 'malformed' | 'unknown-key' | 'tampered' | 
  * A stored value of an encrypted field did not decrypt. The message names the
  * entity, the field and the reason, never the stored value.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class FieldDecryptionError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */
