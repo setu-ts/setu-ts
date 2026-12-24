@@ -253,7 +253,7 @@ describe('M143d workspace documentation claims', () => {
     }
     const api = await document('PUBLIC_API.md');
     expect(api).toContain('rewrite CLI-managed barrels and workspace files');
-    expect(api).toContain('print the project or workspace files it would write');
+    expect(api).toContain('print the files it would write and the findings it would leave');
   });
 
   it('documents the member-name rule for the pods Service', async () => {

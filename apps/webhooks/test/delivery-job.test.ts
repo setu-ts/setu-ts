@@ -213,6 +213,56 @@ describe('the webhook delivery job', () => {
     assert.equal(box.queue.adds[0]?.options?.delayMs, RETRY_SCHEDULE_MS[0]);
   });
 
+  it('records the transport code of a refused connection, not the fetch envelope', async () => {
+    // The guarded fetch rejects a network failure as plain `fetch` does: a
+    // `TypeError('fetch failed')` whose cause is the runtime's error. Before,
+    // the row read "TypeError" for every such failure; it now keeps the code.
+    const socket = Object.assign(new Error('connect ECONNREFUSED 203.0.113.9:443'), {
+      code: 'ECONNREFUSED',
+    });
+    const box = harness(() => Promise.reject(new TypeError('fetch failed', { cause: socket })));
+    await box.seedEndpoint();
+    await box.seedDelivery();
+    await runOne(box, 'dlv-1');
+    const delivery = await box.deliveries.findById('dlv-1');
+    assert.equal(delivery?.status, 'pending');
+    assert.equal(delivery?.attempts, 1);
+    assert.equal(delivery?.lastStatus, 0);
+    assert.equal(delivery?.lastError, 'ECONNREFUSED');
+    assert.equal(box.queue.adds.length, 1);
+    // The message, which quotes the endpoint's host and port, never reaches the row.
+    assert.ok(!JSON.stringify(delivery).includes('203.0.113.9'));
+  });
+
+  it('keeps the rejection name when the cause carries no code, or nothing that is one', async () => {
+    const cases = [
+      [new TypeError('fetch failed'), 'TypeError'],
+      [new TypeError('fetch failed', { cause: new Error('socket hung up') }), 'TypeError'],
+      [
+        new TypeError('fetch failed', {
+          cause: Object.assign(new Error('x'), { code: 'refused' }),
+        }),
+        'TypeError',
+      ],
+      [new TypeError('fetch failed', { cause: { code: 111 } }), 'TypeError'],
+      [
+        new TypeError('fetch failed', {
+          cause: Object.assign(new Error('dns'), { code: 'ENOTFOUND' }),
+        }),
+        'ENOTFOUND',
+      ],
+      ['offline', 'error'],
+    ] as const;
+    for (const [error, expected] of cases) {
+      const box = harness(() => Promise.reject(error));
+      await box.seedEndpoint();
+      await box.seedDelivery();
+      await runOne(box, 'dlv-1');
+      const delivery = await box.deliveries.findById('dlv-1');
+      assert.equal(delivery?.lastError, expected);
+    }
+  });
+
   it('cancels the response body on every outcome', async () => {
     // Each outcome gets a Response whose body stream records its own cancel:
     // the job reads only status and headers, and must release the socket now

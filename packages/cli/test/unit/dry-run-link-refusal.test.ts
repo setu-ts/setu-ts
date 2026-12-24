@@ -60,6 +60,23 @@ describe('a dry run refuses a target behind a link, as the real run does', () =>
     expect(base.projectWrites.length).toBe(writes);
   });
 
+  it('sync refuses a linked transport module when the config cannot be read', async () => {
+    const member = '/w/ws/apps/orders';
+    const base = await workspace();
+    // A directory where the config should be: unreadable, so only the transport module is planned.
+    await base.rm(`${member}/setu.config.ts`);
+    await base.writeFile(`${member}/setu.config.ts/child`, new Uint8Array());
+    const fs = linkedFs(base, `${member}/src/transport`);
+    const dry = await run(fs, ['sync', '--dry-run'], member);
+    expect(dry.code, dry.out).toBe(1);
+    expect(dry.err).toContain('WOULD REFUSE:');
+    expect(dry.err).not.toContain('setu sync wrote');
+    const real = await run(fs, ['sync'], member);
+    expect(real.code, real.out).toBe(1);
+    expect(real.err).toContain('Cannot sync');
+    expect(real.err).not.toContain('setu sync wrote');
+  });
+
   it('workspace ports prints no advice before its refusal', async () => {
     const base = await workspace();
     // No recorded inspector port: the plan would advise setting start:debug.

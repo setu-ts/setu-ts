@@ -33,6 +33,29 @@ export const EXAMPLES = [
 /** One offered example directory. */
 export type ExampleName = (typeof EXAMPLES)[number];
 
+/**
+ * Examples that read a `.env` at start and ship their development values in
+ * `.env.example`: a downloaded copy needs the file copied into place before
+ * `npm start`.
+ */
+export const EXAMPLES_NEEDING_ENV: ReadonlySet<ExampleName> = new Set([
+  'teams',
+  'teams-class-based',
+  'webhooks',
+  'webhooks-decorators',
+]);
+
+/**
+ * Examples that are console demos: `npm start` runs them, prints and exits,
+ * where every other example serves until stopped.
+ */
+export const CONSOLE_DEMO_EXAMPLES: ReadonlySet<ExampleName> = new Set([
+  'cqrs',
+  'cqrs-decorators',
+  'microservices',
+  'microservices-decorators',
+]);
+
 /** Repository-dependent examples and the supported way to start instead. */
 export const EXCLUDED_EXAMPLES: Readonly<Record<string, string>> = {
   'ai-chat':

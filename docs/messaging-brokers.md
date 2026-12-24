@@ -50,7 +50,13 @@ Consumer-group queues are declared durable, and every message is published **per
 durable queue keeps only persistent messages across a broker restart. Before 0.9.0 messages were
 published transient, so a RabbitMQ restart emptied every group queue of the messages waiting in it.
 Publishes also go through a **confirm channel**: `publish()` resolves only once RabbitMQ has
-accepted the message, and rejects when it refuses it (or the channel closes first).
+accepted the message, and rejects when it refuses it (or the channel closes first). A publish on a
+stopped broker is not a masked `500`: when nothing was sent — the channel or the connection was
+gone, or the broker refused the message — it rejects with `BackendUnavailableError` (`503`, "The
+request was not applied."), and when the message was written before the channel closed, with
+`BackendOutcomeUnknownError` (`504`, it may be stored). A server that closes the channel for a
+protocol reason (`PRECONDITION_FAILED`, `ACCESS_REFUSED`, `NOT_FOUND`) is refused with that error
+unchanged. See [What the client receives](#publish-bounds).
 
 Each `publish()` is bounded by `publishTimeoutMs` (default `15000`, `0` unbounded; the Pub/Sub
 terminal dead-letter forward is the one exception, always bounded at 15,000 ms). The bound covers
@@ -117,12 +123,17 @@ retries, migrate any existing queues occupying `Q.dead` or `Q.retry.<delay>ms` i
 
 Deserialize failures and `IntegrationEventRejectedError` go straight to `Q.dead`. Other failures run
 the application classifier, then retry below the total attempt budget or dead-letter when exhausted.
-Retry copies preserve body bytes, messageId, timestamp and transport headers (including
-traceparent), adding `x-setu-attempt` (absent means initial attempt 1). Copies omit `expiration`,
-`userId` and the `CC`/`BCC` headers: RabbitMQ refuses another user's `user_id` by closing the
-channel, and CC/BCC would deliver the copy to the queues they name. Malformed attempt headers
-dead-letter immediately. Dead letters add `x-setu-attempts`, `x-setu-topic` and `x-setu-error`,
-rendered via `describeError` and bounded to 1 KiB UTF-8.
+Every failed delivery is logged once at `error` where it happened: one that is retried as
+`Message handler failed (attempt N of M): …`, one that is dead-lettered by its
+`RabbitMQ dead-lettered to …` line alone, and a failed batch as one
+`Message handler failed (batch of N): …` line, plus a dead-letter line for each message it
+dead-letters. A logger that throws does not change a delivery's outcome. Retry copies preserve body
+bytes, messageId, timestamp and transport headers (including traceparent), adding `x-setu-attempt`
+(absent means initial attempt 1). Copies omit `expiration`, `userId` and the `CC`/`BCC` headers:
+RabbitMQ refuses another user's `user_id` by closing the channel, and CC/BCC would deliver the copy
+to the queues they name. Malformed attempt headers dead-letter immediately. Dead letters add
+`x-setu-attempts`, `x-setu-topic` and `x-setu-error`, rendered via `describeError` and bounded to 1
+KiB UTF-8.
 
 Error descriptions and payloads may contain sensitive data: grant queue and diagnostic-log access
 only to readers trusted with that data, and apply retention policy. Dead-letter log lines normalize
@@ -405,10 +416,13 @@ refusal; every other aggregate is an outage, even with a final `SessionLockLost`
 
 For non-aggregate errors, outages are `retryable: true`, codes `ServiceCommunicationProblem`,
 `ServiceTimeout` or `ServiceBusy`, and socket codes `ECONNREFUSED`, `ECONNRESET`, `ETIMEDOUT`,
-`EHOSTUNREACH`, `ENETUNREACH`, `EPIPE`, `ENOTFOUND` and `EAI_AGAIN`. The fallback applies only when
-`code` and `retryable` are undefined and `statusCode` is not a number. Status-only errors with a
-numeric `statusCode` are returned unchanged without changing reachability evidence. Publish deadline
-expiry is `PublishTimeoutError` (504).
+`EHOSTUNREACH`, `ENETUNREACH`, `EPIPE`, `ENOTFOUND` and `EAI_AGAIN`. A socket code is read from
+`code` or from `errno`: the SDK reports a refused or reset socket as `GeneralError` with
+`retryable: false`, keeping the code only in `errno`, and that is an outage too. A refusal code
+still wins, and a `GeneralError` with no socket code is not an outage. The fallback applies only
+when `code` and `retryable` are undefined and `statusCode` is not a number. Status-only errors with
+a numeric `statusCode` are returned unchanged without changing reachability evidence. Publish
+deadline expiry is `PublishTimeoutError` (504).
 
 Since 0.14.0 a failing Service Bus handler is retried with a delay by default. The broker holds the
 message for the delay while the SDK renews its lock, then abandons it; on the final attempt, or when
@@ -477,6 +491,13 @@ failure is classified the same way. A refusal before any send — a refused or u
 connection, a closed or offline client, ioredis with its offline queue switched off — means the
 message was not sent: `BackendUnavailableError` from `@setu-ts/common`, `503` with "The request was
 not applied.".
+
+RabbitMQ answers by what reached the broker. A publish on a channel or connection that was already
+gone — the exchange declaration or the publish itself refused because the channel had closed — sent
+nothing, and rejects with `BackendUnavailableError` (`503`), as does a publish the broker explicitly
+refused. A message that was written before the channel closed may be stored, and rejects with
+`BackendOutcomeUnknownError` (`504`). Before `connect()` and after `disconnect()` the publish keeps
+its plain "is not connected" error.
 
 A lost connection (`MaxRetriesPerRequestError`, "Connection is closed.", a reset) or an expired
 bound (`Command timed out`) answers `BackendOutcomeUnknownError`, `504`, in every case: the message
@@ -726,7 +747,9 @@ built-in brokers, `timeoutMs` counts from the `request()` call, so it also bound
 inbox and publishing; `disconnect()` rejects a request still waiting for its inbox.
 `RequestTimeoutError.topic` and `.timeoutMs` name the request and its bound when created by the
 broker. The fixed timeout detail says the request may have been handled; the remote error text stays
-on `remoteMessage` and is never served in the response body.
+on `remoteMessage` and is never served in the response body. In the responder's own process the same
+failure is reported once, through the broker's warning sink (its `logger`'s `warn`, or `error` when
+it has no `warn`), as `Messaging responder failed on topic "<topic>": <error>`.
 
 Service Bus reply subscriptions use `autoDeleteOnIdleMs: 300000` (five idle minutes) so a crashed
 requester leaves no permanent inbox. A live receiver keeps it active, but a receive-side outage

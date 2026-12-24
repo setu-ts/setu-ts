@@ -26,6 +26,8 @@ class FakeTransport implements RequestReplyDeps {
   unsubscribeCalls = 0;
   openInboxCalls = 0;
   publishError: Error | null = null;
+  /** The responder's own reporter; unset unless a test records through it. */
+  warn?: (message: string) => void;
   #uuidN = 0;
 
   async publish(topic: string, message: unknown): Promise<void> {
@@ -146,6 +148,78 @@ describe('RequestReplyCore', () => {
     }
     expect(caught).toBeInstanceOf(RemoteHandlerError);
     expect((caught as RemoteHandlerError).remoteMessage).toBe('plain string failure');
+  });
+
+  it('reports a responder throw in its own process: the topic and the error, through warn', async () => {
+    const t = new FakeTransport();
+    const warnings: string[] = [];
+    t.warn = (message) => warnings.push(message);
+    const core = new RequestReplyCore(t);
+
+    await core.respond('orders.total', () => {
+      throw new Error('handler exploded');
+    });
+    let caught: unknown;
+    try {
+      await core.request('orders.total', {});
+    } catch (err) {
+      caught = err;
+    }
+    // The reply envelope is unchanged: the caller still learns the message only.
+    expect((caught as RemoteHandlerError).remoteMessage).toBe('handler exploded');
+    // Before, nothing was logged in the responder's process at all.
+    expect(warnings).toEqual([
+      'Messaging responder failed on topic "orders.total": Error: handler exploded',
+    ]);
+
+    // A thrown non-Error is rendered the same way, and a responder that
+    // succeeds reports nothing.
+    warnings.length = 0;
+    await core.respond('boom.string', () => {
+      throw 'plain string failure';
+    });
+    await core.request('boom.string', {}).catch(() => undefined);
+    expect(warnings).toEqual([
+      'Messaging responder failed on topic "boom.string": Error: plain string failure',
+    ]);
+    warnings.length = 0;
+    await core.respond('fine', () => 42);
+    expect(await core.request('fine', {})).toBe(42);
+    expect(warnings).toEqual([]);
+  });
+
+  it('normalises control characters in the topic it reports', async () => {
+    const t = new FakeTransport();
+    const warnings: string[] = [];
+    t.warn = (message) => warnings.push(message);
+    const core = new RequestReplyCore(t);
+    await core.respond('orders\r\nFORGED', () => {
+      throw new Error('handler exploded');
+    });
+    await core.request('orders\r\nFORGED', {}).catch(() => undefined);
+    expect(warnings).toEqual([
+      'Messaging responder failed on topic "orders FORGED": Error: handler exploded',
+    ]);
+    expect(warnings[0]).not.toMatch(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u);
+  });
+
+  it('still replies when the reporter itself throws', async () => {
+    const t = new FakeTransport();
+    t.warn = () => {
+      throw new Error('sink closed');
+    };
+    const core = new RequestReplyCore(t);
+    await core.respond('boom', () => {
+      throw new Error('handler exploded');
+    });
+    let caught: unknown;
+    try {
+      await core.request('boom', {});
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(RemoteHandlerError);
+    expect((caught as RemoteHandlerError).remoteMessage).toBe('handler exploded');
   });
 
   it('rejects with RequestTimeoutError when no reply arrives, then drops a late reply', async () => {

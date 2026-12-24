@@ -62,7 +62,9 @@ describe('real Drizzle diagnostics through a kernel error log', () => {
         expect(logged).toContain('insert into');
         expect(logged).toContain('users');
         expect(logged).toContain('$1');
-        expect(logged).toContain('stack');
+        // A client error's line carries no stack; a server error's keeps it.
+        if (status < 500) expect(logged).not.toContain('"stack"');
+        else expect(logged).toContain('"stack"');
         expect(logged).not.toContain('private-id-749');
         expect(logged).not.toContain('private-email-749');
         expect(logged).not.toContain('params:');

@@ -13,6 +13,9 @@
  * @module
  */
 
+import { createServer } from 'node:http';
+import type { ServerOptions } from 'node:http';
+import type { SecureServerOptions } from 'node:http2';
 import type {
   IHttpAdapter,
   IRequest,
@@ -36,6 +39,7 @@ import {
 import type { HttpAdapterOptions, Http2TlsOptions } from '../shared/adapter-options.ts';
 import type { PEER_ADDRESS } from './node-peer.ts';
 import { peerAddressOf } from './node-peer.ts';
+import { createRefusalHandler, createServeErrorHandler } from './refused-request.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
 import { ABNORMAL_CLOSURE } from '../shared/web-socket-transport.ts';
 import type { NodeIncomingMessage, RawUpgradeSocket, WsModuleLike } from './node-ws-upgrader.ts';
@@ -190,6 +194,14 @@ export interface NodeServeHost {
      * @since 0.13.0
      */
     http2?: true | Http2TlsOptions;
+    /**
+     * Answers and reports a request the server refuses before calling `fetch`,
+     * such as a path with an encoded dot segment. An injected host that ignores
+     * it answers with its own response.
+     *
+     * @since 0.14.1
+     */
+    refusalHandler?: (error: Error) => Response;
   }): Promise<NodeServer>;
 }
 
@@ -269,7 +281,17 @@ const defaultNodeServeHost: NodeServeHost = {
     const { http2, ...serveOptions } = options;
     if (http2 !== undefined) return serveHttp2(mod, serveOptions, http2);
     return new Promise<NodeServer>((resolve, reject) => {
-      const server = mod.serve({ ...serveOptions }, ready);
+      const server = mod.serve(
+        {
+          ...serveOptions,
+          createServer: ((serverOptions: ServerOptions) =>
+            createServer(
+              serverOptions,
+              requestListenerFor(mod, serveOptions),
+            )) as typeof createServer,
+        },
+        ready,
+      );
       function ready(): void {
         server.removeListener('error', failed);
         resolve(server);
@@ -290,6 +312,30 @@ const defaultNodeServeHost: NodeServeHost = {
 type ServeOptions = Omit<Parameters<NodeServeHost['serve']>[0], 'http2'>;
 
 /**
+ * Builds node-server's request listener with the adapter's `refusalHandler`.
+ * `serve()` builds one too but does not forward an `errorHandler`, so each server is
+ * created around this listener instead.
+ *
+ * @param mod - The loaded `@hono/node-server`
+ * @param options - The serve options
+ * @returns The request listener
+ */
+function requestListenerFor(
+  mod: typeof import('@hono/node-server'),
+  options: ServeOptions,
+): ReturnType<typeof mod.getRequestListener> {
+  return mod.getRequestListener(options.fetch, {
+    ...(options.hostname === undefined ? {} : { hostname: options.hostname }),
+    ...(options.overrideGlobalObjects === undefined
+      ? {}
+      : { overrideGlobalObjects: options.overrideGlobalObjects }),
+    ...(options.refusalHandler === undefined
+      ? {}
+      : { errorHandler: createServeErrorHandler(mod.RequestError, options.refusalHandler) }),
+  });
+}
+
+/**
  * Starts the HTTP/2 listener (M139b §3.4). The listener module, and with it
  * every `node:http2` builtin, is loaded only here — never by a Worker, never
  * by an application that did not ask for HTTP/2.
@@ -297,7 +343,7 @@ type ServeOptions = Omit<Parameters<NodeServeHost['serve']>[0], 'http2'>;
  * - TLS: node-server's own `serve()` over `http2.createSecureServer` with
  *   `allowHTTP1`, so ALPN picks `h2` or HTTP/1.1 and `upgrade` still fires.
  * - Cleartext: the shared-port listener, running the same request listener
- *   `serve()` builds (`getRequestListener(fetch, { hostname })`).
+ *   the other two use ({@link requestListenerFor}).
  *
  * @param mod - The loaded `@hono/node-server`
  * @param options - The serve options
@@ -315,7 +361,11 @@ async function serveHttp2(
       const server = mod.serve(
         {
           ...options,
-          createServer: listener.createSecureServer,
+          createServer: ((serverOptions: SecureServerOptions) =>
+            listener.createSecureServer(
+              serverOptions,
+              requestListenerFor(mod, options),
+            )) as typeof listener.createSecureServer,
           serverOptions: { key: http2.key, cert: http2.cert, allowHTTP1: true },
         },
         ready,
@@ -347,11 +397,7 @@ async function serveHttp2(
       server.once('error', failed);
     });
   }
-  const server = listener.createCleartextHttp2Server(
-    mod.getRequestListener(options.fetch, {
-      ...(options.hostname === undefined ? {} : { hostname: options.hostname }),
-    }),
-  );
+  const server = listener.createCleartextHttp2Server(requestListenerFor(mod, options));
   return new Promise<NodeServer>((resolve, reject) => {
     const failed = (error: Error): void => {
       server.close();
@@ -913,17 +959,19 @@ export function isNodeHttpServerHandle(handle: ServerHandle): handle is NodeHttp
  * @param host - Injected Node serve host (defaults to lazy @hono/node-server)
  * @param wsModule - Injected `ws` module (defaults to a lazy `ws` import)
  * @param options - Adapter options; `maxBodyBytes` bounds the framework's body readers (not `raw.body`) and
- * `reportError` receives a server-side handshake failure
+ * `reportError` receives a server-side handshake failure and each request refused before routing
  */
 export class NodeHttpAdapter implements IHttpAdapter {
   #host: NodeServeHost;
   #handle: NodeHttpServerHandle;
   readonly #http2: true | Http2TlsOptions | undefined;
+  readonly #reportError: HttpAdapterOptions['reportError'];
 
   constructor(host?: NodeServeHost, wsModule?: WsModuleLike, options?: HttpAdapterOptions) {
     this.#host = host ?? defaultNodeServeHost;
     this.#handle = new NodeHttpServerHandle(wsModule, options);
     this.#http2 = options?.http2;
+    this.#reportError = options?.reportError;
   }
 
   setHandler(handler: (request: IRequest) => IResponse | Promise<IResponse>): void {
@@ -945,6 +993,7 @@ export class NodeHttpAdapter implements IHttpAdapter {
       port,
       ...(hostname !== undefined && { hostname }),
       ...(this.#http2 !== undefined && { http2: this.#http2 }),
+      refusalHandler: createRefusalHandler(this.#reportError),
     });
     this.#handle.server = server;
     // Every listener shape (HTTP/1, TLS HTTP/2 with HTTP/1 fallback, h2c) is

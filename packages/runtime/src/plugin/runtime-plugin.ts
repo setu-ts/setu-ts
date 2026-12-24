@@ -273,7 +273,7 @@ export function RuntimePlugin(options?: RuntimeOptions): IPlugin {
 
       // Last-resort reporter for a server-side fault an adapter cannot answer
       // with a response — a Node WebSocket handshake with `ws` absent or `ws`
-      // itself throwing. Resolved at CALL time rather than registration time:
+      // itself throwing — and for a request Node refuses before routing. Resolved at CALL time rather than registration time:
       // this plugin registers first (HIGHEST priority), so a logger mounted
       // later is the one that must see it, and before that the runtime's own
       // stderr sink does. Guarded: reporting must never turn an already failing

@@ -14,12 +14,18 @@ import {
  */
 import { describe, expect, it } from 'vitest';
 import { createApplication } from '@setu-ts/kernel';
-import { CAPABILITIES } from '@setu-ts/common';
+import {
+  BackendOutcomeUnknownError,
+  BackendUnavailableError,
+  CAPABILITIES,
+  httpStatusHintOf,
+} from '@setu-ts/common';
 import type { IMessageBroker, IPlugin } from '@setu-ts/common';
 import { RabbitMqBroker } from '../../src/brokers/rabbitmq-broker.ts';
 import { MessagingPlugin } from '../../src/plugin/messaging-plugin.ts';
 import { JsonSerializer } from '../../src/serializers/json-serializer.ts';
 import type { IAmqpConnection, RabbitMqOptions } from '../../src/interfaces/index.ts';
+import { PublishTimeoutError, RequestTimeoutError } from '../../src/errors.ts';
 import {
   type FakeAmqpChannel,
   FakeAmqpConnection,
@@ -99,18 +105,25 @@ describe('RabbitMqBroker durability', () => {
     await broker.disconnect();
   });
 
-  it('rejects when the broker refuses the message, naming the destination and the cause', async () => {
-    const refusal = new Error('channel closed');
+  it('answers 503 when the broker refuses the message; the cause names the destination and the refusal', async () => {
+    // A confirm callback handed an error that no close follows is the broker's
+    // explicit refusal: nothing was applied, so a retry is safe.
+    const refusal = new Error('refused by the broker');
     const { broker } = await connected({ confirmError: refusal });
     const error = await broker.publish('orders.created', { id: 1 }).then(
       () => null,
       (e: unknown) => e,
     );
-    expect(error).toBeInstanceOf(Error);
-    expect((error as Error).message).toContain('exchange "messaging"');
-    expect((error as Error).message).toContain('routing key "orders.created"');
-    expect((error as Error).message).toContain('channel closed');
-    expect((error as Error).cause).toBe(refusal);
+    expect(error).toBeInstanceOf(BackendUnavailableError);
+    expect(httpStatusHintOf(error)?.status).toBe(503);
+    expect((error as BackendUnavailableError).source).toBe('messaging-plugin: rabbitmq publish');
+    // The fixed, caller-safe detail is served; the driver text stays on the cause for the log.
+    expect(httpStatusHintOf(error)?.detail).toBe('The request was not applied.');
+    const cause = (error as { cause: Error }).cause;
+    expect(cause.message).toContain('exchange "messaging"');
+    expect(cause.message).toContain('routing key "orders.created"');
+    expect(cause.message).toContain('refused by the broker');
+    expect((cause as { cause: unknown }).cause).toBe(refusal);
     await broker.disconnect();
   });
 
@@ -177,12 +190,21 @@ describe('RabbitMqBroker durability', () => {
     const baseline = channel.listenerCount('close');
     const publishing = broker.publish('orders.created', { id: 1 });
     await sleep(0);
-    expect(channel.listenerCount('close')).toBe(baseline + 1);
+    // Two per-publish listeners: the confirm's own, and the one the publish
+    // keeps to tell a channel that was gone from a server close frame.
+    expect(channel.listenerCount('close')).toBe(baseline + 2);
     channel.emitClose();
-    await expect(publishing).rejects.toThrow(
-      'RabbitMQ did not confirm the message published to exchange',
+    // The outcome is unknown: the message was written before the close. Only
+    // the publish's own close listener settles it (the fake drains nothing),
+    // and the cause keeps that diagnostic for the log.
+    const error = await publishing.then(
+      () => null,
+      (e: unknown) => e,
     );
-    await expect(publishing).rejects.toThrow('channel closed before the confirm arrived');
+    expect(error).toBeInstanceOf(BackendOutcomeUnknownError);
+    expect((error as { cause: Error }).cause.message).toBe(
+      'channel closed before the confirm arrived',
+    );
     expect(channel.listenerCount('close')).toBe(baseline);
     // A confirm arriving after the close cannot settle the publish a second time.
     channel.releaseConfirms();
@@ -205,6 +227,158 @@ describe('RabbitMqBroker durability', () => {
     await expect(broker.publish('orders.created', { id: 1 })).rejects.toThrow('Publish failed');
     expect(channel.listenerCount('close')).toBe(baseline);
     await broker.disconnect();
+  });
+
+  describe('an application publish on a stopped broker is an outage, not a masked 500', () => {
+    /** The error a publish rejected with, or `null` when it resolved. */
+    const failureOf = (publishing: Promise<void>): Promise<unknown> =>
+      publishing.then(
+        () => null,
+        (error: unknown) => error,
+      );
+
+    it('answers 503 when the channel had already closed: nothing was sent', async () => {
+      const { broker, channel } = await connected();
+      channel.emitClose();
+      const error = await failureOf(broker.publish('orders.created', { id: 1 }));
+      expect(error).toBeInstanceOf(BackendUnavailableError);
+      expect(httpStatusHintOf(error)?.status).toBe(503);
+      expect(httpStatusHintOf(error)?.detail).toBe('The request was not applied.');
+      expect((error as BackendUnavailableError).source).toBe('messaging-plugin: rabbitmq publish');
+      // amqplib's own refusal of a call on a closed channel, kept for the log.
+      expect((error as { cause: { name: string } }).cause.name).toBe('IllegalOperationError');
+      expect(publishedProperties(channel)).toHaveLength(0);
+      await broker.disconnect();
+    });
+
+    it('answers 503 when the connection is lost while the exchange declaration is pending', async () => {
+      const { broker, channel } = await connected();
+      channel.holdDeclarations();
+      const publishing = broker.publish('orders.created', { id: 1 });
+      await sleep(0);
+      // amqplib refuses the pending call, then closes the channel.
+      const refusal = new Error('Channel ended, no reply will be forthcoming');
+      channel.settleDeclarations(refusal);
+      channel.emitClose();
+      const error = await failureOf(publishing);
+      expect(error).toBeInstanceOf(BackendUnavailableError);
+      expect(httpStatusHintOf(error)?.status).toBe(503);
+      expect((error as { cause: unknown }).cause).toBe(refusal);
+      expect(publishedProperties(channel)).toHaveLength(0);
+      await broker.disconnect();
+    });
+
+    it('answers 503 when the channel closes between the declaration and the publish', async () => {
+      // The declaration succeeded, so the close lands on `channel.publish`
+      // itself, which throws synchronously.
+      const { broker, channel } = await connected();
+      const declare = channel.assertExchange.bind(channel);
+      channel.assertExchange = (exchange: string, type: string, options?: unknown) => {
+        const declared = declare(exchange, type, options);
+        channel.emitClose();
+        return declared;
+      };
+      const error = await failureOf(broker.publish('orders.created', { id: 1 }));
+      expect(error).toBeInstanceOf(BackendUnavailableError);
+      expect(httpStatusHintOf(error)?.status).toBe(503);
+      expect((error as { cause: { name: string } }).cause.name).toBe('IllegalOperationError');
+      expect(publishedProperties(channel)).toHaveLength(0);
+      await broker.disconnect();
+    });
+
+    it('answers 504 when the message was written and the channel closed before its confirm', async () => {
+      // amqplib's own close listener drains the confirm callback with its bare
+      // `Error('channel closed')` BEFORE the publish's close listener runs; the
+      // publish must still read as closed, not as a refusal.
+      const { broker, channel } = await connected({ withholdConfirms: true });
+      const publishing = broker.publish('orders.created', { id: 1 });
+      await sleep(0);
+      expect(publishedProperties(channel)).toHaveLength(1);
+      channel.closeWithDrain();
+      const error = await failureOf(publishing);
+      expect(error).toBeInstanceOf(BackendOutcomeUnknownError);
+      expect(httpStatusHintOf(error)?.status).toBe(504);
+      expect(httpStatusHintOf(error)?.detail).toBe(
+        'The backend did not answer; the request may have been applied.',
+      );
+      expect((error as { cause: { reason: string } }).cause.reason).toBe('closed');
+      await broker.disconnect();
+    });
+
+    it('answers 504 with the publish bound off, when only the close listener settles the publish', async () => {
+      const { broker, channel } = await connected(
+        { withholdConfirms: true },
+        { publishTimeoutMs: 0 },
+      );
+      const publishing = broker.publish('orders.created', { id: 1 });
+      await sleep(0);
+      channel.emitClose();
+      const error = await failureOf(publishing);
+      expect(error).toBeInstanceOf(BackendOutcomeUnknownError);
+      expect(httpStatusHintOf(error)?.status).toBe(504);
+      await broker.disconnect();
+    });
+
+    for (const code of [406, 403, 404]) {
+      it(`keeps the server's own close frame (reply code ${code}) verbatim`, async () => {
+        const { broker, channel } = await connected();
+        channel.holdDeclarations();
+        const publishing = broker.publish('orders.created', { id: 1 });
+        await sleep(0);
+        // amqplib hands the pending call the close frame as an Error carrying
+        // the numeric reply code, then closes the channel. A refused exchange
+        // declaration is the caller's or the topology's fault, not an outage.
+        const frame = Object.assign(
+          new Error(`Operation failed: exchange.declare; PRECONDITION_FAILED - ${code}`),
+          { code, classId: 40, methodId: 10 },
+        );
+        channel.settleDeclarations(frame);
+        channel.emitClose();
+        expect(await failureOf(publishing)).toBe(frame);
+        await broker.disconnect();
+      });
+    }
+
+    it('keeps a timeout, an unencodable name and an unconnected broker exactly as they were', async () => {
+      const bounded = await connected({ withholdConfirms: true }, { publishTimeoutMs: 20 });
+      expect(await failureOf(bounded.broker.publish('orders.created', { id: 1 }))).toBeInstanceOf(
+        PublishTimeoutError,
+      );
+      bounded.channel.releaseConfirms();
+      await bounded.broker.disconnect();
+
+      const { broker } = await connected();
+      expect(await failureOf(broker.publish('x'.repeat(256), { id: 1 }))).toBeInstanceOf(
+        RangeError,
+      );
+      await broker.disconnect();
+
+      const offline = new RabbitMqBroker(createFakeRuntime(), new JsonSerializer(), {
+        client: new FakeAmqpConnection(),
+      });
+      await expect(offline.publish('orders.created', { id: 1 })).rejects.toThrow(
+        'RabbitMqBroker is not connected',
+      );
+      await offline.connect();
+      await offline.disconnect();
+      await expect(offline.publish('orders.created', { id: 1 })).rejects.toThrow(
+        'RabbitMqBroker is not connected',
+      );
+    });
+
+    it('classifies the publish a request makes the same way', async () => {
+      const { broker, channel } = await connected();
+      // Opens the reply inbox while the channel is alive; the request itself
+      // waits out its bound, since the fake delivers no reply.
+      await expect(broker.request('compute', { n: 1 }, { timeoutMs: 10 })).rejects.toBeInstanceOf(
+        RequestTimeoutError,
+      );
+      channel.emitClose();
+      await expect(broker.request('compute', { n: 2 }, { timeoutMs: 10 })).rejects.toBeInstanceOf(
+        BackendUnavailableError,
+      );
+      await broker.disconnect();
+    });
   });
 
   it('defaults the bound to 15 s and refuses an out-of-range value', () => {

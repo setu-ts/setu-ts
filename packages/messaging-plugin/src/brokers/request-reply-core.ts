@@ -27,6 +27,7 @@ import type {
 } from '@setu-ts/common';
 import type { OpenInbox, ReplyInbox } from './inbox.ts';
 import { RemoteHandlerError, RequestTimeoutError } from '../errors.ts';
+import { describeError, describeLogText } from './describe-error.ts';
 
 /** Default reply wait budget when {@link RequestOptions.timeoutMs} is omitted. */
 const DEFAULT_TIMEOUT_MS = 5000;
@@ -70,9 +71,11 @@ interface ReplyEnvelope {
  */
 export interface RequestReplyDeps {
   /**
-   * Reports an ignored fanOut request on a responder, and an inbox cleanup
-   * wait in `close()` that ran past its bound.
-   * @param message - Fixed warning text, carrying no message values
+   * Reports an ignored fanOut request on a responder, a responder handler that
+   * threw (naming the topic and the failure), and an inbox cleanup wait in
+   * `close()` that ran past its bound.
+   * @param message - The diagnostic: fixed warning text, or one carrying the
+   *   request topic and the handler's rendered error — never a message value
    * @returns Nothing
    * @throws Never; failures are swallowed by the core
    * @since 0.14.0
@@ -274,7 +277,9 @@ export class RequestReplyCore {
   /**
    * Registers a responder for a request topic. The handler's resolved value is
    * sent back to the caller; a thrown error is propagated as a
-   * {@link RemoteHandlerError}.
+   * {@link RemoteHandlerError}, and is reported first through {@linkcode
+   * RequestReplyDeps.warn} in the responder's own process — one line naming
+   * the topic and the failure, when a reporter is configured.
    *
    * @param topic - The request topic to respond on
    * @param handler - Invoked per request; its result is returned to the caller
@@ -317,6 +322,21 @@ export class RequestReplyCore {
         } catch (err) {
           const remoteMessage = err instanceof Error ? err.message : String(err);
           response = { kind: 'rr-reply', correlationId, ok: false, error: remoteMessage };
+          // Report it where it happened. The caller learns only the message
+          // (`RemoteHandlerError`), so without this line the responder's own
+          // process holds no record of which topic failed or with what error.
+          // The topic is application text, so the whole line goes through the
+          // same normalising bound the dead-letter lines use; the reply
+          // envelope is built above and is unchanged by a reporter that throws.
+          try {
+            this.#deps.warn?.(
+              describeLogText(
+                `Messaging responder failed on topic "${topic}": ${describeError(err)}`,
+              ),
+            );
+          } catch {
+            /* Reporting cannot prevent the reply. */
+          }
         }
         await this.#deps.publish(replyTo, response);
       },

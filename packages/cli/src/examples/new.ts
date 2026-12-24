@@ -1,10 +1,17 @@
 import { maskUrlUserinfo } from '@setu-ts/common';
 import type { ParsedArgs } from '../args.ts';
 import { stringFlag } from '../args.ts';
+import { suggestName } from '../flags.ts';
 import { scaffoldCdPath } from '../commands/app.ts';
 import type { NewDependencies } from '../commands/new.ts';
 import { EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE, VERSION } from '../constants.ts';
-import { EXAMPLES, EXCLUDED_EXAMPLES, exampleTemplate } from './catalog.ts';
+import {
+  CONSOLE_DEMO_EXAMPLES,
+  EXAMPLES,
+  EXAMPLES_NEEDING_ENV,
+  EXCLUDED_EXAMPLES,
+  exampleTemplate,
+} from './catalog.ts';
 import type { ExampleName } from './catalog.ts';
 import { EXAMPLE_MANIFEST } from './manifest.ts';
 import {
@@ -136,12 +143,25 @@ export async function runExampleNew(
   }
   const rawExample = args.flags['example'];
   if (typeof rawExample !== 'string' || !(EXAMPLES as readonly string[]).includes(rawExample)) {
-    deps.error(
+    const excludedReason =
       typeof rawExample === 'string' && Object.hasOwn(EXCLUDED_EXAMPLES, rawExample)
-        ? `Example ${escapeName(rawExample)} is excluded: ${EXCLUDED_EXAMPLES[rawExample]}.`
-        : `Unknown example ${typeof rawExample === 'string' ? escapeName(rawExample) : '(missing name)'}. Offered: ${EXAMPLES.join(', ')}.`,
+        ? EXCLUDED_EXAMPLES[rawExample]
+        : undefined;
+    // Only an UNKNOWN name gets a suggestion: an excluded one already names
+    // the supported way to start instead.
+    const suggestion =
+      typeof rawExample === 'string' && excludedReason === undefined
+        ? suggestName(rawExample, EXAMPLES)
+        : undefined;
+    deps.error(
+      excludedReason !== undefined
+        ? `Example ${escapeName(String(rawExample))} is excluded: ${excludedReason}.`
+        : `Unknown example ${typeof rawExample === 'string' ? escapeName(rawExample) : '(missing name)'}. Offered: ${EXAMPLES.join(', ')}.` +
+            (suggestion === undefined ? '' : ` Did you mean \`${suggestion}\`?`),
     );
-    return EXIT_ERROR;
+    // The command line is wrong, not the project: the same exit code an
+    // unknown `--template` answers with.
+    return EXIT_USAGE;
   }
   const example = rawExample as ExampleName;
   const names = deriveNames(rawName);
@@ -266,18 +286,42 @@ export async function runExampleNew(
   deps.log(`Created ${names.kebab} from ${example}. Next:`);
   deps.log(`  cd ${scaffoldCdPath(deps.cwd, root)} && npm install`);
   deps.log("  npm run smoke   # the example's own proof; exits when done");
-  if (
-    startsFromBuild(files.find((file) => file.path === joinPath(root, 'package.json'))?.contents)
-  ) {
+  const manifest = files.find((file) => file.path === joinPath(root, 'package.json'))?.contents;
+  if (startsFromBuild(manifest)) {
     deps.log('  npm run build   # start runs the compiled output');
   }
-  deps.log('  npm start       # serves until stopped');
+  // Derive the one-time setup from the downloaded manifest, as the build step
+  // is derived: `accounts` and its decorator twin create their sealed
+  // credentials file and keys there, and `npm start` refuses without them.
+  if (hasSetupScript(manifest)) {
+    deps.log('  npm run setup   # once, before the first start');
+  }
+  // These examples read a `.env` at start; the copy carries the development
+  // values, as each one's README in the repository instructs.
+  if (EXAMPLES_NEEDING_ENV.has(example)) {
+    deps.log('  cp .env.example .env   # development values; a deployment injects its own');
+  }
+  deps.log(
+    CONSOLE_DEMO_EXAMPLES.has(example)
+      ? '  npm start       # runs the demo and exits'
+      : '  npm start       # serves until stopped',
+  );
   return EXIT_OK;
+}
+
+/** The downloaded manifest's scripts, or none when there is no manifest. */
+function scriptsOf(manifest: string | undefined): Record<string, string> {
+  if (manifest === undefined) return {};
+  return (JSON.parse(manifest) as { scripts?: Record<string, string> }).scripts ?? {};
 }
 
 /** Whether the downloaded manifest's `start` runs compiled `dist/` output its `build` writes. */
 function startsFromBuild(manifest: string | undefined): boolean {
-  if (manifest === undefined) return false;
-  const scripts = (JSON.parse(manifest) as { scripts?: Record<string, string> }).scripts ?? {};
+  const scripts = scriptsOf(manifest);
   return scripts['build'] !== undefined && /\bdist\//.test(scripts['start'] ?? '');
+}
+
+/** Whether the downloaded manifest declares a one-time `setup` script. */
+function hasSetupScript(manifest: string | undefined): boolean {
+  return scriptsOf(manifest)['setup'] !== undefined;
 }

@@ -1,11 +1,17 @@
 import { cliInvocation } from '../../src/templates/project-files.ts';
-import { readFile } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from '../../src/cli.ts';
 import type { CliDependencies } from '../../src/cli.ts';
 import { createArgs } from '../../../create/src/index.ts';
 import { createFakeFs, createRecorder } from '../fixtures/fake-fs.ts';
-import { EXAMPLES, EXCLUDED_EXAMPLES, exampleTemplate } from '../../src/examples/catalog.ts';
+import {
+  CONSOLE_DEMO_EXAMPLES,
+  EXAMPLES,
+  EXAMPLES_NEEDING_ENV,
+  EXCLUDED_EXAMPLES,
+  exampleTemplate,
+} from '../../src/examples/catalog.ts';
 import { EXAMPLE_MANIFEST } from '../../src/examples/manifest.ts';
 import { examplePaths, FETCH_TIMEOUT_MS, runExampleNew } from '../../src/examples/new.ts';
 import { parseArgs } from '../../src/args.ts';
@@ -295,7 +301,7 @@ describe('example scaffolding', () => {
       const h = harness();
       expect(
         await h.run(['new', 'demo', '--example', ...(value === undefined ? [] : [value])]),
-      ).toBe(value === undefined ? 2 : 1);
+      ).toBe(2);
       if (value === undefined) expect(h.err.text()).toContain('Option --example needs a value');
       else for (const offered of EXAMPLES) expect(h.err.text()).toContain(offered);
       expect(h.fs.writes).toEqual([]);
@@ -310,12 +316,57 @@ describe('example scaffolding', () => {
         error: direct.err.sink,
         secret: () => 'a'.repeat(64),
       }),
-    ).toBe(1);
+    ).toBe(2);
     for (const offered of EXAMPLES) expect(direct.err.text()).toContain(offered);
     for (const [name, reason] of Object.entries(EXCLUDED_EXAMPLES)) {
       const h = harness();
-      expect(await h.run(['new', 'demo', '--example', name])).toBe(1);
+      expect(await h.run(['new', 'demo', '--example', name])).toBe(2);
       expect(h.err.text()).toContain(reason);
+      // It already names the supported way to start.
+      expect(h.err.text()).not.toContain('Did you mean');
+    }
+  });
+  it('suggests the nearest example for a typo, and none for a name far from all', async () => {
+    const near = harness();
+    expect(await near.run(['new', 'demo', '--example', 'rest-apii'])).toBe(2);
+    expect(near.err.text()).toContain('Did you mean `rest-api`?');
+    const far = harness();
+    expect(await far.run(['new', 'demo', '--example', 'zzzzzzzzzz'])).toBe(2);
+    expect(far.err.text()).not.toContain('Did you mean');
+  });
+  it.each([
+    { example: 'accounts', setup: true, env: false, exits: false },
+    { example: 'teams', setup: false, env: true, exits: false },
+    { example: 'webhooks', setup: false, env: true, exits: false },
+    { example: 'cqrs', setup: false, env: false, exits: true },
+    { example: 'minimal', setup: false, env: false, exits: false },
+  ])('prints the steps $example needs before npm start', async ({ example, setup, env, exits }) => {
+    const h = harness();
+    expect(await h.run(['new', 'demo', '--example', example]), h.err.text()).toBe(0);
+    const lines = h.out.lines;
+    const at = (step: string): number => lines.findIndex((line) => line.startsWith(`  ${step}`));
+    const start = at('npm start');
+    expect(start).toBe(lines.length - 1);
+    expect(lines[start]).toContain(exits ? 'runs the demo and exits' : 'serves until stopped');
+    expect(at('npm run setup') !== -1).toBe(setup);
+    expect(at('cp .env.example .env') !== -1).toBe(env);
+    if (env) expect(h.fs.writes).toContain('/work/demo/.env.example');
+  });
+  it('lists only examples whose repository files bear the start steps out', async () => {
+    for (const example of EXAMPLES_NEEDING_ENV) {
+      expect(examplePaths(example), example).toContain('.env.example');
+      await access(new URL(`apps/${example}/.env.example`, root));
+    }
+    for (const example of CONSOLE_DEMO_EXAMPLES) {
+      // A demo stops what it started, so its process ends by itself.
+      const main = await readFile(new URL(`apps/${example}/main.ts`, root), 'utf8');
+      expect(main, example).toContain('.stop()');
+    }
+    for (const example of ['accounts', 'accounts-decorators']) {
+      const manifest = JSON.parse(
+        await readFile(new URL(`apps/${example}/package.json`, root), 'utf8'),
+      );
+      expect(manifest.scripts.setup, example).toBeDefined();
     }
   });
   it('does not write even when a late download fails, with URL and closest-template guidance', async () => {
