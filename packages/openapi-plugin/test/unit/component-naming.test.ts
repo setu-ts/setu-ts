@@ -573,6 +573,25 @@ describe('an id names its component however many sites reach the schema', () => 
       expect(schemasOf(doc)).not.toContain('GetAResponse200Copy2');
     });
 
+    it('keeps the fields of a recursive schema refined after its id', () => {
+      const category: ZodType = z
+        .object({
+          name: z.string(),
+          get children() {
+            return z.array(category);
+          },
+        })
+        .meta({ id: 'Category' })
+        .refine(() => true);
+      const doc = new OpenApiGenerator({}).generate([route('/a', category), route('/b', category)]);
+      const schemas = doc.components?.schemas ?? {};
+      for (const [name, component] of Object.entries(schemas))
+        expect(component.$ref).not.toBe(`#/components/schemas/${name}`);
+      expect(Object.values(schemas)).toContainEqual(
+        expect.objectContaining({ type: 'object', required: ['name', 'children'] }),
+      );
+    });
+
     it('claims the id of an annotated root when no component is waiting', () => {
       const claims: string[] = [];
       const transformer = new ZodToOpenApi(undefined, {

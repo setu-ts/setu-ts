@@ -1166,7 +1166,12 @@ export class ZodToOpenApi {
     // become the component waiting for the site's name. The definition then is
     // claimed like an anonymous one, or the component would refer to itself.
     // Without a hook, or for a root that stays inline, no component is waiting.
-    const rootIsShape = this.#onSchema !== undefined && isStructuralShape(root);
+    // A root that refers to itself always becomes a component.
+    let sawRootCycle = false;
+    collectRefs(root, (ref) => {
+      if (ref === '#') sawRootCycle = true;
+    });
+    const rootIsShape = this.#onSchema !== undefined && (sawRootCycle || isStructuralShape(root));
     for (const key of reachable) {
       if (aliases.has(key)) continue;
       const atRoot = root.$ref === DEFS_REF_PREFIX + key;
@@ -1190,10 +1195,6 @@ export class ZodToOpenApi {
     // Rewrite the main tree. A root-cycle `'#'` pointer force-hoists the whole
     // schema (R7): claim the name first, rewrite the pointer, deliver the
     // component and hand the caller a `$ref` instead.
-    let sawRootCycle = false;
-    collectRefs(root, (ref) => {
-      if (ref === '#') sawRootCycle = true;
-    });
     const rootName = sawRootCycle ? claim('Schema', [], true) : undefined;
 
     const mapped = mapRefs(root, (ref) => {
