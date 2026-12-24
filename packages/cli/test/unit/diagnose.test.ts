@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { renderCheckFindings } from '../../src/diagnostics/render.ts';
-import { diagnoseProject } from '../../src/diagnostics/diagnose.ts';
+import { diagnoseProject, readSnapshot } from '../../src/diagnostics/diagnose.ts';
 import { moduleActive, moduleSymbol } from '../../src/diagnostics/modules.ts';
 import { runCli } from '../../src/cli.ts';
 import { createFakeFs } from '../fixtures/fake-fs.ts';
@@ -155,6 +155,42 @@ it('answers a followed read of the config from the diagnosis snapshot', async ()
   );
   expect(opened).toContain('/app/src/lib.ts');
   expect(opened).not.toContain('/app/setu.config.ts');
+});
+
+it('answers the config from the snapshot at its real path behind a linked root', async () => {
+  const fs = createFakeFs({
+    '/app/setu.config.ts': "import * as lib from './src/lib.ts';\nObject.values(lib);\n",
+    '/app/src/lib.ts': "export * from '../setu.config.ts';\n",
+  });
+  // /app is a link to /real/app: every real path answers under /real.
+  const toReal = (path: string): string =>
+    path === '/app' ? '/real/app' : path.replace(/^\/app\//, '/real/app/');
+  const fromReal = (path: string): string => path.replace(/^\/real\/app/, '/app');
+  const opened: string[] = [];
+  await diagnoseProject(
+    {
+      ...fs,
+      realPath: async (path: string) => toReal(await fs.realPath!(path)),
+      readRegularFile: async (path: string) => {
+        opened.push(path);
+        if (path === '/real/app/setu.config.ts')
+          throw new Error('the config must come from the snapshot');
+        return await fs.readFile(fromReal(path));
+      },
+    },
+    '/app',
+    new Set(),
+  );
+  expect(opened).toContain('/real/app/src/lib.ts');
+  expect(opened).not.toContain('/real/app/setu.config.ts');
+});
+
+it('refuses a snapshot read larger than the caller bound', async () => {
+  const bytes = new Uint8Array(5);
+  await expect(readSnapshot(bytes, '/app/setu.config.ts', 5)).resolves.toBe(bytes);
+  await expect(readSnapshot(bytes, '/app/setu.config.ts', 4)).rejects.toThrow(
+    '/app/setu.config.ts: expected a regular file at most 4 bytes',
+  );
 });
 
 it('diagnoses inactive and internally broken functional modules, including a targeted scan', async () => {

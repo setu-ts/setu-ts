@@ -260,8 +260,13 @@ export class PathEscapesProjectError extends Error {
   }
 }
 
-/** `/`-separated, with `.` and `..` resolved lexically, so prefix comparison is sound. */
-function normalizeAbsolute(path: string): string {
+/**
+ * `/`-separated, with `.` and `..` resolved lexically, so prefix comparison is sound.
+ *
+ * @param path - An absolute path in any separator form
+ * @returns The path in the CLI's comparison form
+ */
+export function normalizeAbsolute(path: string): string {
   const parts: string[] = [];
   for (const part of path.replaceAll('\\', '/').split('/')) {
     if (part === '' || part === '.') continue;

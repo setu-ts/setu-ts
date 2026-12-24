@@ -26,6 +26,7 @@ import {
   assertRealPathInside,
   joinPath,
   MAX_EXISTING_FILE_BYTES,
+  normalizeAbsolute,
   readTextOrEmpty,
 } from './file-writer.ts';
 import type { ICliFileSystem } from './file-writer.ts';
@@ -201,10 +202,12 @@ async function resolveModuleFile(
 
 /**
  * Reads one followed project file's text. When the filesystem offers
- * `readRegularFile`, the real path resolved during resolution is opened
- * without following a link, and the size cap is enforced on the open handle, so
- * a file replaced by a link, a FIFO or a larger file after it was checked is
- * refused rather than read. Otherwise the checked read of `readTextOrEmpty`
+ * `readRegularFile`, the file is opened at its real path without following a
+ * link, and the size cap is enforced on the open handle, so a file replaced by
+ * a link, a FIFO or a larger file after it was checked is refused rather than
+ * read. The path opened is the one `realPath` answers, in the filesystem's own
+ * form (`C:\proj\src\x.ts` on Windows), and it must still normalize to the real
+ * path checked at resolution. Otherwise the checked read of `readTextOrEmpty`
  * applies.
  *
  * @param state - The follow pass state
@@ -218,8 +221,15 @@ async function readFollowedText(state: FollowState, file: string): Promise<strin
   const real = await realPathInside(state, absolute);
   if (real === undefined) return '';
   try {
+    let native = absolute;
+    if (state.fs.realPath !== undefined) {
+      state.lookups++;
+      native = await state.fs.realPath(absolute);
+      // A link changed since resolution: the checked real path no longer describes it.
+      if (normalizeAbsolute(native) !== real) return '';
+    }
     return new TextDecoder().decode(
-      await readRegularFile.call(state.fs, real, MAX_EXISTING_FILE_BYTES),
+      await readRegularFile.call(state.fs, native, MAX_EXISTING_FILE_BYTES),
     );
   } catch {
     return '';

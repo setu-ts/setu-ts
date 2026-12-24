@@ -598,4 +598,88 @@ describe('importOrigins', () => {
     );
     expect(origins).toEqual(new Map([['src/all.ts', origin([], true)]]));
   });
+
+  it('opens a followed file at the native path realPath answers', async () => {
+    // A Windows-shaped filesystem: realPath answers C:\\proj\\…, and only that form opens.
+    const base = createFakeFs(
+      seed({
+        'src/all.ts': "export { X } from './leaf.ts';\n",
+        'src/leaf.ts': "export { X } from './deeper.ts';\n",
+        'src/deeper.ts': 'export const X = 1;\n',
+      }),
+    );
+    const toNative = (path: string): string =>
+      path === DIR ? 'C:\\proj' : `C:\\proj${path.slice(DIR.length).replaceAll('/', '\\')}`;
+    const fromNative = (path: string): string =>
+      `${DIR}${path.slice('C:\\proj'.length).replaceAll('\\', '/')}`;
+    const opened: string[] = [];
+    const fs = {
+      ...base,
+      realPath: async (path: string) => toNative(await base.realPath!(path)),
+      readFile: () => Promise.reject(new Error('readFile must not be used')),
+      readRegularFile: async (path: string) => {
+        opened.push(path);
+        if (!path.startsWith('C:\\proj\\')) throw new Error(`cannot open ${path}`);
+        return await base.readFile(fromNative(path));
+      },
+    };
+    const origins = await originsFor({}, "import { X } from './src/all.ts';\nX();\n", fs);
+    expect(opened).toEqual([
+      'C:\\proj\\src\\all.ts',
+      'C:\\proj\\src\\leaf.ts',
+      'C:\\proj\\src\\deeper.ts',
+    ]);
+    expect(origins.get('src/deeper.ts')).toEqual(origin(['X']));
+  });
+
+  it('refuses a read whose real path changed since resolution', async () => {
+    const base = createFakeFs(
+      seed({
+        'src/all.ts': "export { X } from './leaf.ts';\n",
+        'src/leaf.ts': 'export const X = 1;\n',
+      }),
+    );
+    const calls = new Map<string, number>();
+    const opened: string[] = [];
+    const fs = {
+      ...base,
+      // The second answer for all.ts (at read time) points elsewhere in the project.
+      realPath: (path: string) => {
+        const count = (calls.get(path) ?? 0) + 1;
+        calls.set(path, count);
+        return path === '/app/src/all.ts' && count === 2
+          ? Promise.resolve('/app/src/leaf.ts')
+          : base.realPath!(path);
+      },
+      readRegularFile: async (path: string) => {
+        opened.push(path);
+        return await base.readFile(path);
+      },
+    };
+    const origins = await originsFor({}, "import { X } from './src/all.ts';\nX();\n", fs);
+    expect(opened).not.toContain('/app/src/all.ts');
+    expect(opened).not.toContain('/app/src/leaf.ts');
+    expect(origins.has('src/leaf.ts')).toBe(false);
+  });
+
+  it('opens the project path through readRegularFile when the filesystem cannot resolve links', async () => {
+    const base = createFakeFs(
+      seed({
+        'src/all.ts': "export { X } from './leaf.ts';\n",
+        'src/leaf.ts': 'export const X = 1;\n',
+      }),
+    );
+    const opened: string[] = [];
+    const fs = {
+      ...base,
+      readRegularFile: async (path: string) => {
+        opened.push(path);
+        return await base.readFile(path);
+      },
+    };
+    delete (fs as { realPath?: unknown }).realPath;
+    const origins = await originsFor({}, "import { X } from './src/all.ts';\nX();\n", fs);
+    expect(opened).toEqual(['/app/src/all.ts', '/app/src/leaf.ts']);
+    expect(origins.get('src/leaf.ts')).toEqual(origin(['X']));
+  });
 });

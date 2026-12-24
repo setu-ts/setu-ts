@@ -236,6 +236,26 @@ export interface ProjectDiagnosis {
   readonly rewriteLosses: ReadonlyMap<string, readonly string[]>;
 }
 
+/**
+ * Answers a bounded regular-file read from an in-memory snapshot, refusing it
+ * as the real reader would when the snapshot is larger than the bound (a config
+ * re-encoded from invalid UTF-8 can grow past the bytes on disk).
+ *
+ * @param bytes - The snapshot
+ * @param path - The path the caller asked for, named in the refusal
+ * @param maxBytes - The caller's bound
+ * @returns The snapshot, or a rejection when it exceeds the bound
+ */
+export function readSnapshot(
+  bytes: Uint8Array,
+  path: string,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  return bytes.length > maxBytes
+    ? Promise.reject(new Error(`${path}: expected a regular file at most ${maxBytes} bytes`))
+    : Promise.resolve(bytes);
+}
+
 /** Scans a project without writing, formatting, printing or booting it. */
 export async function diagnoseProject(
   fs: ICliFileSystem,
@@ -253,8 +273,8 @@ export async function diagnoseProject(
   // every finding in one diagnosis sees the same wiring and opens it only once.
   const configPath = joinPath(dir, 'setu.config.ts');
   const configBytes = new TextEncoder().encode(config);
-  // The import walk opens a followed file at its real path, so a chain that reaches the
-  // config through a linked project root is answered from the snapshot too.
+  // The import walk opens a followed file at the path `realPath` answers, so a chain that
+  // reaches the config through a linked project root is answered from the snapshot too.
   const realConfigPath =
     fs.realPath === undefined ? undefined : await fs.realPath(configPath).catch(() => undefined);
   const isConfig = (path: string): boolean => path === configPath || path === realConfigPath;
@@ -271,7 +291,7 @@ export async function diagnoseProject(
       : {
           readRegularFile: (path: string, maxBytes: number) =>
             isConfig(path)
-              ? Promise.resolve(configBytes)
+              ? readSnapshot(configBytes, path, maxBytes)
               : readRegularFile.call(fs, path, maxBytes),
         }),
   };

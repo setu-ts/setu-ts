@@ -287,7 +287,7 @@ module-rule test file, record which rows fail (exactly those whose columns diffe
 - **Reading project files beyond the config.** Mitigation: only files the config's relative imports
   reach, each link-checked at resolution and read through `readRegularFile` (no-follow open, size
   checked on the handle) where the filesystem offers it, else through the capped, link-checked
-  `readTextOrEmpty` read every other scanner uses, within depth, file, byte and lookup limits.
+  `readTextOrEmpty` read, within depth, file, byte and lookup limits.
 - **Slower scans.** Mitigation: each specifier is resolved and each file parsed at most once per
   scan, within the 256-visit and 1,024-lookup budgets, and one diagnosis runs the pass once.
 
@@ -324,9 +324,10 @@ code as the CI user, and a process rewriting the tree during the run (reduced, b
 filesystem allows it).
 
 **Approved budgets, per follow pass.** 8 re-export levels; 32 parsed files; 4 MiB of parsed source;
-1 MiB per file; 256 follow visits; 1,024 distinct filesystem lookups (each `stat` and each real-path
-resolution of a distinct path counts once). One pass per diagnosis when the scans share a filesystem
-view (`shareImportOrigins`); a filesystem that is not shared recomputes per call.
+1 MiB per file; 256 follow visits; 1,024 filesystem lookups (each `stat` and each real-path
+resolution of a distinct path counts once, and each file read through `readRegularFile` adds the
+real-path answer it is opened at). One pass per diagnosis when the scans share a filesystem view
+(`shareImportOrigins`); a filesystem that is not shared recomputes per call.
 
 **Obligations the implementation audit must meet.**
 
@@ -335,7 +336,8 @@ view (`shareImportOrigins`); a filesystem that is not shared recomputes per call
    Each is refused with nothing recorded and nothing quoted.
 2. Every budget above holds when reached, each shown with a negative control (raising or removing it
    makes the probe exceed it): the visit and lookup caps stop the whole pass, the depth limit stops
-   that chain, and the file and byte caps stop further parsing.
+   that chain, the file cap stops further parsing, and the byte cap skips any file that would exceed
+   it.
 3. A hostile tree (many missing star targets, many spellings of one path, deep nesting, a parser
    blow-up input) stays within the lookup and parse budgets, and a diagnosis with several modules
    runs the pass once.
