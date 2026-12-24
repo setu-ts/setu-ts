@@ -182,7 +182,7 @@ describe('RabbitMqBroker durability', () => {
   it('rejects a pending publish when the channel closes, even with publishTimeoutMs: 0', async () => {
     // amqplib 0.10.x can leave a publish callback uncalled on close (its drain
     // stops at a slot an out-of-order confirm already settled); emitClose()
-    // models exactly that, so only the per-publish close listener settles it.
+    // models exactly that, so only the confirm's close listener settles it.
     const { broker, channel } = await connected(
       { withholdConfirms: true },
       { publishTimeoutMs: 0 },
@@ -190,9 +190,9 @@ describe('RabbitMqBroker durability', () => {
     const baseline = channel.listenerCount('close');
     const publishing = broker.publish('orders.created', { id: 1 });
     await sleep(0);
-    // Two per-publish listeners: the confirm's own, and the one the publish
-    // keeps to tell a channel that was gone from a server close frame.
-    expect(channel.listenerCount('close')).toBe(baseline + 2);
+    // One listener per publish: a second would reach Node's leak warning at
+    // half as many concurrent publishes.
+    expect(channel.listenerCount('close')).toBe(baseline + 1);
     channel.emitClose();
     // The outcome is unknown: the message was written before the close. Only
     // the publish's own close listener settles it (the fake drains nothing),
@@ -217,6 +217,20 @@ describe('RabbitMqBroker durability', () => {
     for (let id = 0; id < 3; id += 1) {
       await broker.publish('orders.created', { id });
     }
+    expect(channel.listenerCount('close')).toBe(baseline);
+    await broker.disconnect();
+  });
+
+  it('adds one close listener per concurrent publish', async () => {
+    const { broker, channel } = await connected({ withholdConfirms: true });
+    const baseline = channel.listenerCount('close');
+    const publishing = Array.from({ length: 6 }, (_, id) =>
+      broker.publish('orders.created', { id }),
+    );
+    await sleep(0);
+    expect(channel.listenerCount('close')).toBe(baseline + 6);
+    channel.releaseConfirms();
+    await Promise.all(publishing);
     expect(channel.listenerCount('close')).toBe(baseline);
     await broker.disconnect();
   });

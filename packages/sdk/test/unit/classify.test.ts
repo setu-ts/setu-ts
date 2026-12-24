@@ -36,7 +36,7 @@ describe('classifyBreakerOutcome', () => {
     { name: 'a transport TypeError', error: new TypeError('fetch failed'), outcome: 'failure' },
     { name: 'a thrown string', error: 'boom', outcome: 'failure' },
     { name: 'null', error: null, outcome: 'failure' },
-    // A guarded fetch's refusal is never a failure: the guard refused, not the origin.
+    // A guarded fetch's refusal follows the origin's status, when the origin answered.
     {
       name: "a guard refusal after the origin answered ('redirect')",
       error: new OutboundRequestRefusedError('redirect', 'https://api.example.com', {
@@ -49,6 +49,18 @@ describe('classifyBreakerOutcome', () => {
       error: new OutboundRequestRefusedError('response-too-large', 'https://api.example.com'),
       outcome: 'success',
     },
+    ...[
+      { status: 503, outcome: 'failure' },
+      { status: 500, outcome: 'failure' },
+      { status: 404, outcome: 'success' },
+      { status: 200, outcome: 'success' },
+    ].map(({ status, outcome }) => ({
+      name: `an oversized ${status} response the guard refused`,
+      error: new OutboundRequestRefusedError('response-too-large', 'https://api.example.com', {
+        status,
+      }),
+      outcome,
+    })),
     {
       name: "a guard refusal from a second copy of its module ('redirect')",
       error: foreignRefusal('redirect'),

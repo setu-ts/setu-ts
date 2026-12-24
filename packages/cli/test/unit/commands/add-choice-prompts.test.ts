@@ -432,6 +432,25 @@ describe('setu add choice prompts', () => {
     expect(reads).toBeLessThan(200);
   });
 
+  it('never offers the messaging backplane without a broker, however wide the batch', async () => {
+    const batch = ['queue', 'cache', 'scheduler', 'realtime-backplane'];
+    const offeredTo = async (packages: readonly string[], manifest = '{}') => {
+      const prompt = recorder(({ values }) => ({ kind: 'answer', value: values[0]! }));
+      const run = deps(createFakeFs({ '/app/package.json': manifest }), prompt.ask);
+      expect(await runCli(['add', ...packages], run.deps), run.err.join('\n')).toBe(0);
+      return prompt.asked.find(({ question }) => question.startsWith('Choose the backplane'))!
+        .values;
+    };
+    // Past the 32-combination cap nothing is narrowed by the dry run.
+    expect(await offeredTo(['mail', 'storage', ...batch])).toEqual(['memory', 'redis']);
+    expect(await offeredTo(batch)).toEqual(['memory', 'redis']);
+    // An installed broker, or one the same batch adds, keeps it.
+    expect(
+      await offeredTo(batch, '{"dependencies":{"@setu-ts/messaging-plugin":"^0.14.0"}}'),
+    ).toEqual(['memory', 'redis', 'messaging']);
+    expect(await offeredTo(['messaging', ...batch])).toEqual(['memory', 'redis', 'messaging']);
+  });
+
   it('asks nothing when every offered database arm conflicts with an existing config', async () => {
     const prompt = recorder();
     const run = deps(

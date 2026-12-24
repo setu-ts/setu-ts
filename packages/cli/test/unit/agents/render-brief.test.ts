@@ -320,8 +320,8 @@ describe('corrections and the index sentence', () => {
     // The starter's plugins are not direct dependencies: `facts.installed` names the starter only.
     const text = renderBrief(agentFacts({ installed: new Set(['full-stack-starter']) }));
     expect(correctionsOf(text).split('\n')).toEqual([
-      "- Wrong: a `Map` of attempt times kept in a service or page action. Right: `const pagePolicies: Record<string, PagePolicy> = { invite: { on: 'action', intent: 'invite', middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })] } };`",
-      "- Wrong: hand-written size and type checks on a form file. Right: `const pagePolicies: Record<string, PagePolicy> = { upload: { on: 'action', middleware: [createUploadMiddleware({ maxSize: 5 * 1024 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })] } };`",
+      "- Wrong: a `Map` of attempt times kept in a service or page action. Right: `const pagePolicies: Record<string, PagePolicy> = { invite: { on: 'action', intent: 'invite', middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })] } };` Run `setu add auth` first.",
+      "- Wrong: hand-written size and type checks on a form file. Right: `const pagePolicies: Record<string, PagePolicy> = { upload: { on: 'action', middleware: [createUploadMiddleware({ maxSize: 5 * 1024 * 1024, allowedMimeTypes: ['image/png', 'image/jpeg'] })] } };` Run `setu add storage` first.",
       '- Wrong: a module-level `Map` used as a cache. Right: `const cache = ctx.services.get<ICacheStore>(CAPABILITIES.CACHE);`',
       "- Wrong: `fetch('/api/…')` from a page. Right: `export const action = async ({ context }: { context: RouterLoadContext }) => getService(context, TOKEN).invite();`",
     ]);
@@ -378,7 +378,7 @@ describe('corrections and the index sentence', () => {
     // rate-limit route form and keeps the add line.
     const rest = renderBrief(agentFacts({ installed: new Set(['rest-starter']) }));
     expect(correctionsOf(rest).split('\n')).toEqual([
-      '- Wrong: a `Map` of attempt times kept in a service or page action. Right: `const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })], handler };`',
+      '- Wrong: a `Map` of attempt times kept in a service or page action. Right: `const invite: RouteDefinition = { middleware: [rateLimitMiddleware({ windowMs: 60_000, max: 5 })], handler };` Run `setu add auth` first.',
       '- Wrong: a module-level `Map` used as a cache. Right: `setu add cache`',
     ]);
   });

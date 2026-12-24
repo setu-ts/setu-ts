@@ -343,6 +343,25 @@ describe('an id names its component however many sites reach the schema', () => 
     expect(doc.components!.schemas!.Thing2!.required).toEqual(['total']);
   });
 
+  it('resolves every reference of a registered schema whose child carries an id', () => {
+    const line = z.object({ sku: z.string() }).meta({ id: 'Line' });
+    const order = z.object({ lines: z.array(line) });
+    for (const routes of [
+      [],
+      [route('/orders', order)],
+      [route('/a', order), route('/b', order)],
+    ]) {
+      const generator = new OpenApiGenerator({});
+      generator.addSchema('Order', order);
+      const doc = generator.generate(routes);
+      const text = JSON.stringify(doc);
+      expect(Object.keys(doc.components!.schemas!)).toContain('Order');
+      for (const [, name] of text.matchAll(/"\$ref":"#\/components\/schemas\/([^"]+)"/g))
+        expect(Object.keys(doc.components!.schemas!), `${routes.length} routes`).toContain(name);
+      expect(text).toContain('"sku"');
+    }
+  });
+
   it('lets an addSchema registration win over the id, at any count', () => {
     const thing = z.object({ id: z.string() }).meta({ id: 'Thing' });
     const generator = new OpenApiGenerator({});

@@ -11,6 +11,8 @@ export interface ICorrection {
   readonly id: string;
   readonly packages: readonly string[];
   readonly applies: (facts: ProjectFacts) => boolean;
+  /** The addable package `right` imports from; one a starter provides may be undeclared. */
+  readonly importsFrom?: string;
   /** One short prose clause; may hold a code span. */
   readonly wrong: string;
   /**
@@ -32,6 +34,7 @@ export const CORRECTIONS: readonly ICorrection[] = [
   {
     id: 'rate-limit',
     packages: ['auth-plugin', 'react-router-plugin'],
+    importsFrom: 'auth-plugin',
     applies: (f) => hasPackage(f, 'auth-plugin') && hasPackage(f, 'react-router-plugin'),
     wrong: 'a `Map` of attempt times kept in a service or page action',
     right:
@@ -40,6 +43,7 @@ export const CORRECTIONS: readonly ICorrection[] = [
   {
     id: 'rate-limit',
     packages: ['auth-plugin'],
+    importsFrom: 'auth-plugin',
     applies: (f) => hasPackage(f, 'auth-plugin') && !hasPackage(f, 'react-router-plugin'),
     wrong: 'a `Map` of attempt times kept in a service or page action',
     right:
@@ -48,6 +52,7 @@ export const CORRECTIONS: readonly ICorrection[] = [
   {
     id: 'upload',
     packages: ['storage-plugin', 'react-router-plugin'],
+    importsFrom: 'storage-plugin',
     applies: (f) => hasPackage(f, 'storage-plugin') && hasPackage(f, 'react-router-plugin'),
     wrong: 'hand-written size and type checks on a form file',
     right:
@@ -56,6 +61,7 @@ export const CORRECTIONS: readonly ICorrection[] = [
   {
     id: 'upload',
     packages: ['storage-plugin'],
+    importsFrom: 'storage-plugin',
     applies: (f) => hasPackage(f, 'storage-plugin') && !hasPackage(f, 'react-router-plugin'),
     wrong: 'hand-written size and type checks on a form file',
     right:

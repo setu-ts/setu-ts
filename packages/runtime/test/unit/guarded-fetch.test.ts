@@ -689,6 +689,8 @@ describe('guarded fetch | response size', () => {
     }
     expect(error).toBeInstanceOf(OutboundRequestRefusedError);
     expect((error as OutboundRequestRefusedError).reason).toBe('response-too-large');
+    // The status the server answered with, as the declared length carries it.
+    expect((error as OutboundRequestRefusedError).status).toBe(response.status);
   });
 
   it('errors the body with the refusal even when cancelling the source fails', async () => {
@@ -1612,6 +1614,7 @@ describe('guarded fetch | timeout and abort', () => {
       () => {
         done = true;
       },
+      200,
     );
     const reader = wrapper.getReader();
     await expect(reader.read()).rejects.toBe(reason);

@@ -26,6 +26,8 @@ export interface IRuleBlock {
   readonly packages: readonly string[];
   readonly text: string;
   readonly applies: (facts: ProjectFacts) => boolean;
+  /** The addable package `text` imports from; one a starter provides may be undeclared. */
+  readonly importsFrom?: string;
 }
 
 /** Fixed order is the priority order in the generated brief. */
@@ -67,6 +69,7 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     id: 'functional-validation',
     packages: ['validation-plugin'],
     applies: (f) => f.style === 'functional' && hasPackage(f, 'validation-plugin'),
+    importsFrom: 'validation-plugin',
     text: 'Bind const body = validateBody(S); use body as middleware, read body.value(ctx).',
   },
   {

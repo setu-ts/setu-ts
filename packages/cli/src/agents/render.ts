@@ -38,6 +38,16 @@ export function renderMemberPointer(): string {
   return 'Read ../../AGENTS.md for workspace layout, ports and transport.\n';
 }
 
+/**
+ * The command that declares a package the text beside it imports from. A package the project has
+ * only through its starter is absent from its manifest, and importing it there fails on Deno and
+ * under a strict npm layout.
+ */
+function addFirst(facts: ProjectFacts, pkg: string | undefined): string {
+  if (pkg === undefined || facts.installed.has(pkg)) return '';
+  return ` Run \`setu add ${pkg.replace(/-plugin$/, '')}\` first.`;
+}
+
 function commandGloss(name: string, facts: ProjectFacts): string {
   switch (name) {
     case 'lint':
@@ -110,14 +120,17 @@ export function renderBrief(facts: ProjectFacts, member = false): string {
     '\n## Rules\n',
     ...RULE_BLOCKS.filter((rule) => rule.applies(facts)).map(
       (rule, index) =>
-        `${index + 1}. ${rule.text.replace('{{verify}}', joinCommands(verificationCommands(facts)))}`,
+        `${index + 1}. ${rule.text.replace('{{verify}}', joinCommands(verificationCommands(facts)))}${addFirst(facts, rule.importsFrom)}`,
     ),
   );
   const corrections = CORRECTIONS.filter((entry) => entry.applies(facts));
   if (corrections.length > 0) {
     sections.push(
       '\n## Corrections\n',
-      ...corrections.map((entry) => `- Wrong: ${entry.wrong}. Right: \`${entry.right}\``),
+      ...corrections.map(
+        (entry) =>
+          `- Wrong: ${entry.wrong}. Right: \`${entry.right}\`${addFirst(facts, entry.importsFrom)}`,
+      ),
     );
   }
   sections.push(

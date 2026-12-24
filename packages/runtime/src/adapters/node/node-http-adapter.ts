@@ -200,7 +200,7 @@ export interface NodeServeHost {
      * such as a path with an encoded dot segment. An injected host that ignores
      * it answers with its own response.
      *
-     * @since 0.14.1
+     * @since 0.15.0
      */
     refusalHandler?: (error: Error) => Response;
   }): Promise<NodeServer>;

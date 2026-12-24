@@ -3516,6 +3516,31 @@ function openChoices(
 const MAX_PREFLIGHT_COMBINATIONS = 32;
 
 /**
+ * Whether `--backplane messaging` has a message broker to transport over: the
+ * broker plugin is installed, is added by this same batch (whose dry-run pass
+ * has written nothing yet), or is registered by the starter the config
+ * composes through, without the package sitting in the manifest.
+ *
+ * @param fs - The filesystem
+ * @param dir - The project directory
+ * @param config - The source of `setu.config.ts`, when the project has one
+ * @param batch - The packages this command adds
+ * @returns `true` when the project has a broker, or gets one from this batch
+ */
+async function hasMessageBroker(
+  fs: AddCommandDependencies['fs'],
+  dir: string,
+  config: string | undefined,
+  batch: readonly string[],
+): Promise<boolean> {
+  return (
+    batch.includes('messaging-plugin') ||
+    (config !== undefined && composingStarter(config)?.arms.has('messaging-plugin') === true) ||
+    (await detectPlugins(fs, dir)).has('messaging-plugin')
+  );
+}
+
+/**
  * Asks, in a terminal, for every choice the selected packages leave open.
  *
  * Nothing is asked with `--yes`, without a prompter (no terminal), or for a flag
@@ -3549,9 +3574,14 @@ async function askOpenChoices(
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   let standalone: boolean;
   let workers: boolean;
+  let messageBroker = true;
   try {
     workers = (await detectTargetRuntime(deps.fs, dir)) === 'cloudflare-workers';
     standalone = !workers && (await workspaceMemberOf(deps.fs, dir)) === undefined;
+    if (standalone && packages.includes('realtime-backplane-plugin')) {
+      const config = await readExistingText(deps.fs, joinPath(dir, CONFIG_MODULE));
+      messageBroker = await hasMessageBroker(deps.fs, dir, config, packages);
+    }
   } catch {
     // The command reports an unreadable project itself; asking first would only delay that.
     return flags;
@@ -3571,6 +3601,11 @@ async function askOpenChoices(
   // judges the answer the command would really see; a value list keeps the value.
   const stored = (choice: (typeof open)[number]['choice'], value: string): string | boolean =>
     choice.boolean === true ? value === 'yes' : value;
+  // Dropped here rather than by the dry run, which narrows nothing past its cap.
+  const offered = (choice: AddChoice, given: Parameters<typeof offeredValues>[1]) =>
+    offeredValues(choice, given).filter(
+      (value) => messageBroker || choice.flag !== 'backplane' || value !== 'messaging',
+    );
   // Every combination of offered values, in offering order, so the first is the
   // one Enter would pick at every prompt. Past the cap only that first one is
   // dry-run (and nothing is narrowed), so a wide batch still gets its questions.
@@ -3589,7 +3624,7 @@ async function askOpenChoices(
       expand(position + 1, combination);
       return;
     }
-    for (const value of offeredValues(choice, combination))
+    for (const value of offered(choice, combination))
       expand(position + 1, { ...combination, [choice.flag]: stored(choice, value) });
   };
   expand(0, { ...flags });
@@ -3624,7 +3659,7 @@ async function askOpenChoices(
     const reachable = clean.filter((combination) =>
       answered.every((flag) => combination[flag] === flags[flag]),
     );
-    const values = offeredValues(choice, flags).filter(
+    const values = offered(choice, flags).filter(
       (value) =>
         exceededLimit ||
         reachable.some((combination) => combination[choice.flag] === stored(choice, value)),
@@ -4525,21 +4560,7 @@ async function addOne(
       return EXIT_ERROR;
     }
     if (flag === 'backplane' && args.flags[flag] === 'messaging') {
-      // The messaging backplane transports over the project's message broker,
-      // so the broker plugin must be installed — or added by this same batch,
-      // whose dry-run pass has written nothing yet. A starter-composed config
-      // registers MessagingPlugin on every project (the microservice tier's
-      // always-on set, which full-stack composes), so messaging is ready there
-      // without the package sitting in the manifest.
-      const installedNow = await detectPlugins(deps.fs, dir);
-      const starterMessaging =
-        initialConfig !== undefined &&
-        composingStarter(initialConfig)?.arms.has('messaging-plugin') === true;
-      if (
-        !installedNow.has('messaging-plugin') &&
-        !(batchPackages ?? []).includes('messaging-plugin') &&
-        !starterMessaging
-      ) {
+      if (!(await hasMessageBroker(deps.fs, dir, initialConfig, batchPackages ?? []))) {
         deps.error(
           '--backplane messaging needs a message broker: run setu add messaging first, or add both in one call (setu add messaging realtime-backplane --backplane messaging).',
         );

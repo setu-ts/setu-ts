@@ -50,9 +50,10 @@ const REFUSALS_THE_ORIGIN_ANSWERED: ReadonlySet<string> = new Set([
  * - A caller abort is `'ignore'`: the caller left, which says nothing about the
  *   origin.
  * - A refusal from a guarded outbound request (`OutboundRequestRefusedError`,
- *   recognised by its name) is never a `'failure'`: the guard refused the
- *   request, not the origin. `'redirect'` and `'response-too-large'` mean the
- *   origin answered, so they are a `'success'` like a 4xx; `'address'`,
+ *   recognised by its name) says the guard refused the request, not the origin.
+ *   `'redirect'` and `'response-too-large'` mean the origin answered, so they
+ *   follow the status it answered with, when the refusal carries one: a 5xx is a
+ *   `'failure'`, anything else a `'success'` like a 4xx. `'address'`,
  *   `'protocol'`, `'credentials'` and `'request-too-large'` were never sent,
  *   so they are `'ignore'` — as is a refusal whose reason cannot be read.
  * - Anything else (a transport rejection, an exhausted retry sequence) is a
@@ -65,7 +66,9 @@ export function classifyBreakerOutcome(error: unknown): BreakerOutcome {
   if (isAbortError(error)) return 'ignore';
   const refusal = outboundRefusalReasonOf(error);
   if (refusal !== undefined) {
-    return REFUSALS_THE_ORIGIN_ANSWERED.has(refusal) ? 'success' : 'ignore';
+    if (!REFUSALS_THE_ORIGIN_ANSWERED.has(refusal)) return 'ignore';
+    const { status } = error as { readonly status?: unknown };
+    return typeof status === 'number' && status >= 500 ? 'failure' : 'success';
   }
   return 'failure';
 }

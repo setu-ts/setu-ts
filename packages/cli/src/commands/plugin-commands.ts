@@ -353,11 +353,12 @@ export async function dispatchPluginCommand(
   // module exists does the flag check run, so nothing is written either way.
   const unknown = firstUnknownFlag(args.flags, PLUGIN_COMMAND_FLAGS);
   if (unknown !== undefined) {
-    // The flag check runs here, before the application boots (see above). When
-    // the first word is itself a typo of a built-in (`setu chek --json`), the
-    // refusal ends by suggesting that command and suggests no flag: the flags
-    // belong to the command the user did not type.
-    deps.error(unknownOptionMessage(escapeName(name), unknown, PLUGIN_COMMAND_FLAGS, suggestion));
+    // The flag check runs here, before the application boots (see above), so
+    // whether a plugin registers this command is not known yet. A first word near
+    // a built-in as a WHOLE (`setu chek --json`) gets that command suggested; one
+    // that only shares a `-` segment (`setu db-check`) reads as a plugin command.
+    const typo = suggestName(name, [...BUILT_IN_COMMANDS], false);
+    deps.error(unknownOptionMessage(escapeName(name), unknown, PLUGIN_COMMAND_FLAGS, typo));
     return EXIT_USAGE;
   }
 

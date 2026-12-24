@@ -276,10 +276,12 @@ function isIllegalOperation(error: unknown): boolean {
  *   the queue adapter answers it.
  *
  * A timeout, an unroutable mandatory publish, an unencodable name, a server
- * close frame and an already-classified fault keep their own error.
+ * close frame that answers the exchange declaration and an already-classified
+ * fault keep their own error. A close frame that answers the publish reads as
+ * a closed channel: it does not say which message it refused.
  *
  * @param error - What the publish rejected with
- * @param channelClosed - Whether the channel emitted `close` during the publish
+ * @param channelClosed - Whether the channel has emitted `close`
  * @returns The error the caller receives
  */
 function classifyPublishFailure(error: unknown, channelClosed: boolean): unknown {
@@ -644,6 +646,8 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
   #logger?: { error: (msg: string) => void; warn?: (msg: string) => void };
   #connection: IAmqpConnection | null = null;
   #channel: unknown | null = null;
+  /** The channels this broker opened that have emitted `close`. */
+  readonly #closedChannels = new WeakSet<object>();
   /**
    * Whether `#channel` is a confirm channel. Set by the ONE channel factory,
    * {@linkcode RabbitMqBroker.#createChannel}, so the drive-mode reconnect
@@ -1011,17 +1015,6 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     }
 
     const content = Buffer.from(serialized, 'utf8');
-    // One close listener for THIS publish, removed before it returns. Whether
-    // the channel closed while the declaration or the publish was in flight is
-    // what tells a channel that was gone (nothing was sent) from a refusal the
-    // server sent on purpose (a close frame the caller keeps verbatim), without
-    // reading the wording of amqplib's rejection.
-    let closedWhilePublishing = false;
-    const observable = isCloseObservable(realChannel) ? realChannel : null;
-    const onChannelClose = (): void => {
-      closedWhilePublishing = true;
-    };
-    observable?.on('close', onChannelClose);
     try {
       await this.#publishOn(
         realChannel,
@@ -1033,9 +1026,11 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
         requireRoute,
       );
     } catch (error) {
-      throw classifyPublishFailure(error, closedWhilePublishing);
-    } finally {
-      observable?.off('close', onChannelClose);
+      // Whether the channel has closed is what tells a channel that was gone
+      // (nothing was sent) from any other rejection, without reading the
+      // wording of amqplib's error. Recorded once per channel, not by a listener
+      // per publish, which would reach Node's leak warning at five at a time.
+      throw classifyPublishFailure(error, this.#closedChannels.has(realChannel));
     }
   }
 
@@ -1459,8 +1454,9 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
   }
 
   /**
-   * Gives a channel this broker opened an `'error'` listener that logs once
-   * and starts drive-mode recovery.
+   * Gives a channel this broker opened a `'close'` listener that records it as
+   * closed, and an `'error'` listener that logs once and starts drive-mode
+   * recovery.
    *
    * amqplib emits `'error'` on a channel the server closes (a refused
    * declaration, a publish to a deleted exchange, an unknown delivery tag),
@@ -1482,6 +1478,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
       on?: (event: string, listener: (error: unknown) => void) => unknown;
     } | null;
     if (typeof emitter?.on !== 'function') return;
+    emitter.on('close', () => this.#closedChannels.add(emitter));
     let reported = false;
     emitter.on('error', (error: unknown) => {
       if (reported) return;
@@ -1697,6 +1694,9 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     const { failed, failure, deterministic } = disposition;
     const properties = delivered.properties ?? {};
     const policy = this.#consumerOptions;
+    // Whether this delivery's own failure still has to be logged. A batch logs
+    // its failure once, for the whole batch.
+    let unreported = failed && !batch;
     try {
       if (!failed) {
         realChannel.ack(msg);
@@ -1704,7 +1704,8 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
       }
       if (!retry) {
         realChannel.nack(msg, false, false);
-        if (!batch) {
+        if (unreported) {
+          unreported = false;
           this.#reportFailure(`Message handler failed: ${describeError(failure)}`);
         }
         return;
@@ -1731,7 +1732,8 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
       // otherwise stay silent until it is dead-lettered — about 12 minutes at
       // the defaults — and a dead-lettered one is reported by the line below,
       // so it is not reported twice.
-      if (!dead && !batch) {
+      if (!dead && unreported) {
+        unreported = false;
         this.#reportFailure(
           `Message handler failed (attempt ${attempt} of ${policy.maxAttempts}): ${describeError(failure)}`,
         );
@@ -1759,6 +1761,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
       await this.#publishOn(realChannel, confirmed, '', target, delivered.content, copied, true);
       realChannel.ack(msg);
       if (dead) {
+        unreported = false;
         this.#reportFailure(
           describeLogText(
             `RabbitMQ dead-lettered to "${target}", topic "${topic}", attempts ${attempt}: ${deadLetterError(
@@ -1771,6 +1774,11 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
       // Leave the original unacked when disposition fails; channel closure
       // returns it to Q. A timed-out confirm can arrive late, so requeueing
       // immediately would create an unbounded duplicate loop.
+      // A dead-letter publish that failed never reached the line that names the
+      // handler's error, so it is named here.
+      if (unreported) {
+        this.#reportFailure(`Message handler failed: ${describeError(failure)}`);
+      }
       this.#reportFailure(
         `RabbitMQ disposition failed; original remains unacked: ${describeError(error)}`,
       );

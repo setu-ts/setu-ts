@@ -111,7 +111,8 @@ describe('RabbitMQ consumer retry', () => {
     await channel.deliver('1');
     expect(channel.calls.some((c) => ['publish', 'ack', 'nack'].includes(c.method))).toBe(false);
     expect(channel.listenerCount('return')).toBe(0);
-    expect(channel.listenerCount('close')).toBe(0);
+    // The broker keeps one listener of each kind per opened channel; a publish leaves none.
+    expect(channel.listenerCount('close')).toBe(channel.listenerCount('error'));
     await broker.disconnect();
   });
   it('a hung retry publish reaches its deadline without acking, then a late confirm does not ack', async () => {
@@ -142,7 +143,7 @@ describe('RabbitMQ consumer retry', () => {
     await clock.advance(1);
     await delivery;
     expect(channel.listenerCount('return')).toBe(0);
-    expect(channel.listenerCount('close')).toBe(0);
+    expect(channel.listenerCount('close')).toBe(channel.listenerCount('error'));
     channel.releaseConfirms();
     expect(channel.calls.some((c) => c.method === 'ack' || c.method === 'nack')).toBe(false);
     expect(logs.some((l) => l.includes('original remains unacked'))).toBe(true);
@@ -233,7 +234,7 @@ describe('RabbitMQ consumer retry', () => {
       '2',
     );
     expect(channel.listenerCount('return')).toBe(0);
-    expect(channel.listenerCount('close')).toBe(0);
+    expect(channel.listenerCount('close')).toBe(channel.listenerCount('error'));
     await broker.disconnect();
   });
 
@@ -408,7 +409,7 @@ describe('RabbitMQ consumer retry', () => {
       await channel.deliver('1', { headers: { 'x-setu-attempt': attempt } });
       expect(channel.calls.some((c) => c.method === 'ack' || c.method === 'nack')).toBe(false);
       expect(channel.listenerCount('return')).toBe(0);
-      expect(channel.listenerCount('close')).toBe(0);
+      expect(channel.listenerCount('close')).toBe(channel.listenerCount('error'));
       await broker.disconnect();
     });
   }
@@ -559,6 +560,32 @@ describe('RabbitMQ consumer retry', () => {
       await broker.disconnect();
     });
   }
+
+  it('names the handler error when the dead-letter publish fails', async () => {
+    const logs: string[] = [];
+    const client = new FakeAmqpConnection({ rejectPublish: true });
+    const broker = new RabbitMqBroker(createFakeRuntime(), new JsonSerializer(), {
+      client,
+      logger: { error: (text) => logs.push(text) },
+      consumerRetry: { maxAttempts: 1, delaysMs: [200] },
+    });
+    await broker.connect();
+    await broker.subscribe(
+      't',
+      () => {
+        throw Error('poison');
+      },
+      { queue: 'q' },
+    );
+    const channel = await client.createChannel();
+    await channel.deliver('1');
+    expect(channel.calls.some((call) => call.method === 'ack')).toBe(false);
+    expect(logs.filter((line) => line.includes('poison'))).toEqual([
+      expect.stringContaining('Message handler failed: Error: poison'),
+    ]);
+    expect(logs.some((line) => line.startsWith('RabbitMQ disposition failed'))).toBe(true);
+    await broker.disconnect();
+  });
 
   for (const [name, body, header, error, classifier, target, attempts] of [
     ['tier two', '1', 2, Error('temporary'), undefined, 'q.retry.800ms', 3],

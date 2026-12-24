@@ -543,16 +543,21 @@ function levenshtein(a: string, b: string): number {
  *
  * @param input - The flag, command or schematic name the user typed
  * @param candidates - The allowed names for this invocation
+ * @param segments - `false` compares the whole token only
  * @returns The suggestion, or `undefined` for no suggestion
  */
-export function suggestName(input: string, candidates: readonly string[]): string | undefined {
+export function suggestName(
+  input: string,
+  candidates: readonly string[],
+  segments = true,
+): string | undefined {
   if (input.length > 64) return undefined;
   let best: string | undefined;
   let bestDistance = SUGGESTION_MAX_DISTANCE + 1;
   for (const candidate of [...candidates].sort()) {
     if (candidate.length < 2) continue;
     let distance = levenshtein(input, candidate);
-    for (const segment of input.split('-')) {
+    for (const segment of segments ? input.split('-') : []) {
       distance = Math.min(distance, levenshtein(segment, candidate));
     }
     if (distance < bestDistance) {
@@ -566,14 +571,14 @@ export function suggestName(input: string, candidates: readonly string[]): strin
 /**
  * Builds the refusal for one unknown flag, naming the command and — when
  * something is close enough — what the user probably meant. That is the flag
- * nearest the one typed, unless `commandSuggestion` names a near command: the
- * first word itself is then the typo, and the flags belong to the command the
- * user did NOT type, so none of them is suggested.
+ * nearest the one typed. When `commandSuggestion` names a near command, the
+ * first word itself may be the typo: that command is suggested first, and a flag
+ * only when the whole token is near it.
  *
  * @param commandLabel - The command as the user's invocation names it
  * @param flag - The unknown flag name, without dashes
  * @param allowed - The inventory for this invocation
- * @param commandSuggestion - The near built-in command to suggest instead of a flag
+ * @param commandSuggestion - The built-in command the first word may be a typo of
  * @returns The message for the error sink
  */
 export function unknownOptionMessage(
@@ -583,11 +588,12 @@ export function unknownOptionMessage(
   commandSuggestion?: string,
 ): string {
   const refusal = `Unknown option \`--${escapeName(flag)}\` for \`${PROGRAM_NAME} ${commandLabel}\`.`;
-  if (commandSuggestion !== undefined) {
-    return `${refusal} Did you mean \`${PROGRAM_NAME} ${commandSuggestion}\`?`;
-  }
-  const suggestion = suggestName(flag, allowed);
-  return refusal + (suggestion === undefined ? '' : ` Did you mean \`--${suggestion}\`?`);
+  const suggestion = suggestName(flag, allowed, commandSuggestion === undefined);
+  const meant = [
+    ...(commandSuggestion === undefined ? [] : [`\`${PROGRAM_NAME} ${commandSuggestion}\``]),
+    ...(suggestion === undefined ? [] : [`\`--${suggestion}\``]),
+  ];
+  return refusal + (meant.length === 0 ? '' : ` Did you mean ${meant.join(' or ')}?`);
 }
 
 /**

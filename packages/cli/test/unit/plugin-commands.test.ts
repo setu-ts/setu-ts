@@ -603,6 +603,28 @@ describe('an unknown flag after a mistyped built-in command', () => {
     }
   });
 
+  it.each([
+    // One `-` segment naming a built-in is a plugin command, not a typo of it.
+    ['db-check', '--dirr=x', '`--dir`'],
+    ['user-add', '--dirr=x', '`--dir`'],
+    ['outbox-sync', '--dirr=x', '`--dir`'],
+    // A whole name near a built-in may be either, so both are suggested.
+    ['news', '--dirr=x', '`setu new` or `--dir`'],
+  ])('suggests for %s %s: %s', async (name, flag, meant) => {
+    const err = createRecorder();
+    const code = await dispatchPluginCommand(name, parseArgs([flag]), {
+      fs: createFakeFs({ [CONFIG]: 'x' }),
+      cwd: '/app',
+      log: () => {},
+      error: err.sink,
+      loadApp: () => Promise.resolve({ createApp: () => createFakeApp() }),
+    });
+    expect(code).toBe(2);
+    expect(err.lines).toEqual([
+      `Unknown option \`--dirr\` for \`setu ${name}\`. Did you mean ${meant}?`,
+    ]);
+  });
+
   it('still suggests the nearest flag when no built-in is near', async () => {
     const err = createRecorder();
     const code = await dispatchPluginCommand('db:migrate', parseArgs(['--dirr=x']), {

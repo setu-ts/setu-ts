@@ -609,6 +609,7 @@ export function createGuardedFetchWith(
         origin,
         controller.signal,
         dispose,
+        response.status,
       );
       try {
         return new Response(guardedBody, {
@@ -1083,6 +1084,7 @@ function headersOf(incoming: nodeHttp.IncomingMessage): Headers {
  * @param origin - The request origin, for the refusal error
  * @param signal - Aborted on timeout or caller abort; the body errors with its reason
  * @param onDone - Runs once when the body settles by any route
+ * @param status - The status the server answered with, for the refusal error
  * @returns The capped, abort-aware body stream
  */
 export function guardBody(
@@ -1091,6 +1093,7 @@ export function guardBody(
   origin: string,
   signal: AbortSignal,
   onDone: () => void,
+  status: number,
 ): ReadableStream<Uint8Array> {
   // Assigned in `start`, which the constructor runs synchronously — before an
   // abort observable here can exist.
@@ -1144,7 +1147,7 @@ export function guardBody(
         counted += next.value.byteLength;
         if (counted > cap) {
           finish();
-          const error = new OutboundRequestRefusedError('response-too-large', origin);
+          const error = new OutboundRequestRefusedError('response-too-large', origin, { status });
           void reader.cancel(error).catch(() => {});
           underlying.error(error);
           return;

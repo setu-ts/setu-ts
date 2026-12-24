@@ -2173,10 +2173,14 @@ export class OpenApiGenerator {
     // component name as its id is hoisted under it at ANY count of one or
     // more. `addSchema`'s whole point is the name, and so is `.meta({ id })` —
     // a schema one route uses would otherwise be named after that route.
-    // Schemas without an id keep the gate: one use inlines.
+    // Schemas without an id keep the gate: one use inlines. So does every
+    // schema `addSchema` reaches outside a `generate` call: a component hoisted
+    // there belongs to no document, so `generate` would purge it and leave the
+    // registered parent's `$ref` pointing at nothing.
     const declared = schemaId(schema);
     const id = declared !== undefined && isComponentName(declared) ? declared : undefined;
-    if (id === undefined && (this.#schemaCounts.get(schema)?.[bucket] ?? 0) < 2) {
+    const counted = (this.#schemaCounts.get(schema)?.[bucket] ?? 0) >= 2;
+    if (!counted && (id === undefined || !this.#generating)) {
       return undefined;
     }
 
