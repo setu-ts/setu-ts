@@ -485,10 +485,23 @@ it('renders each stable id with its severity and strict counts', () => {
         errors: error || strict ? 1 : 0,
         warnings: !error && !strict ? 1 : 0,
       });
-      expect(err.lines[0]).toBe(`${error ? 'error' : 'warning'} ${id}: ${expected[index]}`);
+      expect(err.lines[0]).toBe(
+        `${error || strict ? 'error' : 'warning'} ${id}: ${expected[index]}`,
+      );
       for (const remedy of err.lines.slice(1)) expect(remedy.startsWith('  ')).toBe(true);
     }
   }
+});
+
+it('labels a warning it counts as an error under strict in the text output, as --json does', () => {
+  const finding = { kind: 'no-config', barrels: ['src/controllers/index.ts'] } as const;
+  const lines: string[] = [];
+  const counts = renderCheckFindings([finding], (line) => lines.push(line), true);
+  expect(counts).toEqual({ errors: 1, warnings: 0 });
+  expect(lines[0]).toBe(
+    'error setu.W002: No setu.config.ts; cannot check wiring for src/controllers/index.ts.',
+  );
+  expect(lines.some((line) => line.startsWith('warning setu.W'))).toBe(false);
 });
 
 it('renders sided managed-file edits on separate indented lines', () => {
@@ -1099,7 +1112,7 @@ it('fails --strict at the root on a stale root brief, reports it under --no-sile
   const strictStart = h.err.lines.length;
   expect(await h.run(['check', '--strict'])).toBe(1);
   expect(h.err.lines.slice(strictStart)).toContain(
-    'warning setu.W008: AGENTS.md holds a stale setu agents section; this CLI renders different content.',
+    'error setu.W008: AGENTS.md holds a stale setu agents section; this CLI renders different content.',
   );
   // Silencing setu.W008 in the ROOT's own check.json silences it.
   await h.fs.mkdir('/app/.setu-ts', { recursive: true });

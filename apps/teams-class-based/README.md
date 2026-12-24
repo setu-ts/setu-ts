@@ -108,8 +108,20 @@ deployment injects its own.
 
 ## Running it
 
-Every command below runs from the REPOSITORY ROOT (`pnpm --dir` sets the app's working directory, so
-the app reads `apps/teams/.env`):
+A project made with `npx @setu-ts/cli new` is a standalone npm project:
+
+```bash
+npx @setu-ts/cli new my-teams --example teams-class-based
+cd my-teams
+npm install
+cp .env.example .env   # development secrets; a deployment injects its own
+npm run smoke          # the end-to-end pass over real HTTP
+npm test               # the rule tests, positive and negative
+npm start              # the server on :3000, seeding ada, bo and cy once
+```
+
+Inside this repository, run the same steps from the REPOSITORY ROOT (`pnpm --dir` sets the app's
+working directory, so the app reads `apps/teams-class-based/.env`):
 
 ```sh
 pnpm install
@@ -121,11 +133,12 @@ pnpm --dir apps/teams-class-based run start              # the server on :3000, 
 
 The example has no sign-up route; `start` seeds three demo users (`ada`, `bo`, `cy` with
 `ada@example.com`, `bo@example.com`, `cy@example.com`) the first time it runs on an empty database.
-`scripts/token.ts` prints ONLY the token on stdout (the app's logs go to stderr), so a command
-substitution captures one line:
+`scripts/token.ts` prints ONLY the token on stdout (the app's logs go to stderr); `npm run -s`
+silences npm's banner so a command substitution captures the token alone (inside this repository,
+`pnpm --silent --dir apps/teams-class-based run token ada`):
 
 ```sh
-TOKEN=$(pnpm --dir apps/teams-class-based run token ada)   # a one-hour JWT for ada
+TOKEN=$(npm run -s token ada)   # a one-hour JWT for ada
 curl -s -X POST localhost:3000/workspaces \
   -H "authorization: Bearer $TOKEN" -H 'content-type: application/json' \
   -d '{"id":"acme","name":"Acme"}'
@@ -141,7 +154,7 @@ and the token. A client URL-DECODES the link's `invitation` value before sending
 percent-encodes the row id's `:`):
 
 ```sh
-BO_TOKEN=$(pnpm --dir apps/teams-class-based run token bo)
+BO_TOKEN=$(npm run -s token bo)
 curl -s -X POST localhost:3000/invitations/accept \
   -H "authorization: Bearer $BO_TOKEN" -H 'x-tenant-id: acme' -H 'content-type: application/json' \
   -d '{"invitationId":"acme:…","token":"sv1.…"}'

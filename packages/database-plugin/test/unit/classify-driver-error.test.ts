@@ -16,6 +16,7 @@ import {
   classifyDriverError,
   isConnectionLostMidCall,
   isPoolAcquireTimeout,
+  isStatementRefusal,
   isUnansweredConnect,
   isLockTimeout,
   refusedInputOf,
@@ -188,10 +189,18 @@ describe('driver condition signals', () => {
     ...['LengthMismatch', 'ValueOutOfRange'].map(
       (kind) => [kind, adapterCause(kind), adapterCause(kind + 'x')] as const,
     ),
-    ...['ER_DATA_TOO_LONG', 'ER_WARN_DATA_OUT_OF_RANGE'].map(
-      (code) => [code, { code }, { code: code + 'x' }] as const,
-    ),
+    ...[
+      'ER_DATA_TOO_LONG',
+      'ER_WARN_DATA_OUT_OF_RANGE',
+      'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
+      'ER_TRUNCATED_WRONG_VALUE',
+      'ER_WRONG_VALUE',
+      'WARN_DATA_TRUNCATED',
+    ].map((code) => [code, { code }, { code: code + 'x' }] as const),
     ['adapter originalCode', adapterCause('postgres', '22001'), adapterCause('postgres', '22012')],
+    ['mariadb 1366', adapterCause('mysql', '1366'), adapterCause('postgres', '1366')],
+    ['mariadb 1292', adapterCause('mysql', '1292'), adapterCause('postgres', '1292')],
+    ['mariadb 1525', adapterCause('mysql', '1525'), adapterCause('postgres', '1525')],
   ] as const) {
     it(`value refusal ${label} with a negative control`, () => {
       expect(refusedInputOf(input)).toEqual({ kind: 'value' });
@@ -200,6 +209,13 @@ describe('driver condition signals', () => {
       expect(isValueTypeRefusal(negative)).toBe(false);
     });
   }
+
+  it('reads mariadb value-refusal codes only from the MySQL adapter cause', () => {
+    for (const code of ['1366', '1292', '1525']) {
+      expect(isValueTypeRefusal({ code })).toBe(false);
+      expect(refusedInputOf({ code })).toBeNull();
+    }
+  });
 });
 
 describe('MySQL driver signals', () => {
@@ -919,4 +935,95 @@ describe('isPoolAcquireTimeout (M139f V8-3)', () => {
       ),
     ).toBe(false);
   });
+});
+
+describe('mysql2 pool refusals are saturation', () => {
+  for (const [code, message] of [
+    ['POOL_ENQUEUELIMIT', 'Queue limit reached.'],
+    ['POOL_CONNLIMIT', 'No connections available.'],
+  ] as const) {
+    for (const [shape, error] of [
+      ['bare', Object.assign(new Error(message), { code })],
+      ['drizzleWrapped', drizzleWrapped(Object.assign(new Error(message), { code }))],
+    ] as const) {
+      it(`${code} ${shape} is unavailable saturation the probe rethrows`, () => {
+        expect(classifyDriverError(error, 'drizzle')).toBe('unavailable');
+        expect(isPoolAcquireTimeout(error)).toBe(true);
+        expect(isUnansweredConnect(error)).toBe(true);
+      });
+    }
+  }
+
+  it('leaves another POOL_ code alone', () => {
+    const error = { code: 'POOL_OTHER' };
+    expect(classifyDriverError(error)).toBeNull();
+    expect(isPoolAcquireTimeout(error)).toBe(false);
+    expect(isUnansweredConnect(error)).toBe(false);
+  });
+});
+
+describe('isStatementRefusal: the server answered with its own refusal', () => {
+  for (const code of [
+    // PostgreSQL class 22 and 23
+    '22P02',
+    '22012',
+    '23505',
+    '23503',
+    '23502',
+    '23514',
+    '23P01',
+    '54000',
+    'P0001',
+    // mysql2
+    'ER_DUP_ENTRY',
+    'ER_NO_REFERENCED_ROW',
+    'ER_NO_REFERENCED_ROW_2',
+    'ER_ROW_IS_REFERENCED',
+    'ER_ROW_IS_REFERENCED_2',
+    'ER_BAD_NULL_ERROR',
+    'ER_NO_DEFAULT_FOR_FIELD',
+    'ER_CHECK_CONSTRAINT_VIOLATED',
+    'ER_SIGNAL_EXCEPTION',
+    'ER_WRONG_VALUE_FOR_TYPE',
+    'ER_NO_PARTITION_FOR_GIVEN_VALUE',
+    'ER_DATA_OUT_OF_RANGE',
+    'ER_CANNOT_CONVERT_STRING',
+    'ER_INVALID_JSON_TEXT',
+    'ER_INVALID_JSON_TEXT_IN_PARAM',
+    'ER_JSON_KEY_TOO_BIG',
+    'ER_JSON_DOCUMENT_TOO_DEEP',
+    'WARN_DATA_TRUNCATED',
+    'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
+    'ER_TRUNCATED_WRONG_VALUE',
+    'ER_WRONG_VALUE',
+    'ER_DATA_TOO_LONG',
+    'ER_WARN_DATA_OUT_OF_RANGE',
+  ]) {
+    it(`${code} is one, bare and behind Drizzle's wrapper`, () => {
+      const error = Object.assign(new Error('refused'), { code });
+      expect(isStatementRefusal(error)).toBe(true);
+      expect(isStatementRefusal(drizzleWrapped(error))).toBe(true);
+    });
+  }
+
+  for (const [reason, error] of [
+    ['a pool refusal', { code: 'POOL_CONNLIMIT' }],
+    ["a trigger's own ERRCODE", { code: 'PX001' }],
+    ['a cancelled statement', { code: '57014' }],
+    ['MariaDB error 4025', { code: 'ER_INNODB_AUTOEXTEND_SIZE_OUT_OF_RANGE' }],
+    ['a full pool queue', { code: 'POOL_ENQUEUELIMIT' }],
+    ['a pg-pool acquire timeout', new Error('timeout exceeded when trying to connect')],
+    ['a pg client read timeout', new Error('Query read timeout')],
+    ['a lost connection', { code: 'PROTOCOL_CONNECTION_LOST' }],
+    ['a query timeout', { code: 'PROTOCOL_SEQUENCE_TIMEOUT' }],
+    ['a refused connection', { code: 'ECONNREFUSED' }],
+    ['a connection exception', { code: '08006' }],
+    ['a longer code that starts alike', { code: '23505-ORDER' }],
+    ['an ordinary error', new Error('no')],
+    ['nothing', undefined],
+  ] as const) {
+    it(`${reason} is not one`, () => {
+      expect(isStatementRefusal(error)).toBe(false);
+    });
+  }
 });

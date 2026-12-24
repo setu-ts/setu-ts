@@ -99,13 +99,13 @@ closes it to extra fields), the second one documented gets the next free name, s
 
 **Single-use and primitive anonymous definitions inline (0.14.0).** An anonymous definition
 referenced exactly once among the reachable references — or one whose content is a primitive, a
-nullable primitive or an enum, whatever its count — is inlined: the `$ref` node is replaced with the
-definition, with any sibling keys already on the ref node (a `description`) kept and winning. Every
-other anonymous definition (an object or array referenced twice or more, or a recursive one) stays
-and is hoisted as before; named definitions (`.meta({ id })`, registry ids) stay components.
-Documents therefore lose components named `<Root><Property>` that were single-use, and their content
-moves inline: a generated client that imported such a type name loses it, and the way out is
-`.meta({ id })` on that child.
+nullable primitive or an enum, whatever its count (a reused `formFile()` schema keeps one component)
+— is inlined: the `$ref` node is replaced with the definition, with any sibling keys already on the
+ref node (a `description`) kept and winning. Every other anonymous definition (an object or array
+referenced twice or more, or a recursive one) stays and is hoisted as before; named definitions
+(`.meta({ id })`, registry ids) stay components. Documents therefore lose components named
+`<Root><Property>` that were single-use, and their content moves inline: a generated client that
+imported such a type name loses it, and the way out is `.meta({ id })` on that child.
 
 ## Options
 
@@ -185,8 +185,7 @@ document is served at its own endpoint (default `/openapi/<name>.json`), exclude
 document, and built at start-up with the whole document; the built documents are the cached ones the
 spec routes serve (a later `addSchema` invalidates them as today).
 `OpenApiService.getDocument(name)` returns one (unknown name → `OpenApiDocumentOptionsError`);
-`getDocument` is a method on the class, not on the `IOpenApiService` interface a capability lookup
-returns, so it is reached through the class instance.
+`getDocument` is on the `IOpenApiService` interface, so a capability lookup reaches it.
 
 `OpenApiDocumentDefinition` is
 `{ prefixes, endpoint?, title?, version?, description?, servers?, securitySchemes?, security?, deriveSecurity? }`,
@@ -416,14 +415,14 @@ as `multipart/form-data` only, whether or not it declares a body schema. The gen
 upload brand each upload middleware carries, and every one adds its field as a binary file:
 `{ type: 'string', format: 'binary', contentMediaType: 'application/octet-stream' }`, or an array of
 it unless `maxFiles` is exactly 1. The field is not required (the middleware accepts zero files)
-unless the declared body lists it as required, and a `mimeTypes` allow-list becomes the field's
-`encoding` `contentType`. The declared body's properties are merged into one flat object, never
-`allOf`, so a body schema shared by several upload routes still generates a client; a component that
-inlining leaves unreferenced is not emitted. A body that is not a plain object (a union or a
-nullable object; an intersection of objects is merged with no warning) is documented by its file
-fields alone, with one `onWarning` naming the route. A validation body brand without `forms: true`
-keeps the document multipart and warns once, naming the route: that validator answers a multipart
-request `415` until `forms: true` is added.
+unless the declared body lists it as required, and an `allowedMimeTypes` allow-list (which the brand
+records as `mimeTypes`) becomes the field's `encoding` `contentType`. The declared body's properties
+are merged into one flat object, never `allOf`, so a body schema shared by several upload routes
+still generates a client; a component that inlining leaves unreferenced is not emitted. A body that
+is not a plain object (a union or a nullable object; an intersection of objects is merged with no
+warning) is documented by its file fields alone, with one `onWarning` naming the route. A validation
+body brand without `forms: true` keeps the document multipart and warns once, naming the route: that
+validator answers a multipart request `415` until `forms: true` is added.
 
 A route whose multipart body has a file field **and** a `formJson()` field generates a typed client:
 the generated client sends the `formJson()` field as a JSON part — a `Blob` with the field's JSON

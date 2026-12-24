@@ -28,7 +28,8 @@ import * as nodeFs from 'node:fs/promises';
  * (Bun), which add files and change no existing hash; and the reply inbox's SQLite-backed
  * migration and the queue consumer's dead-letter note, which change the three Workers
  * `wrangler.toml` hashes (the microservice Workers `README.md` hash changes with the one-inbox
- * `Calling another Worker` guidance):
+ * `Calling another Worker` guidance); and the Deno image's removal of the CLI pin, which
+ * changes only the Deno `Dockerfile` hash (reversing it reproduces the previous one):
  *
  *   node packages/cli/test/fixtures/capture-template-baseline.ts
  *

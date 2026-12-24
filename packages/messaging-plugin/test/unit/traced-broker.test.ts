@@ -157,6 +157,7 @@ describe('TracedBroker', () => {
     // is summarized by its own trace while staying linked to each message.
     const receiveSpans = host.recordedSpans.filter((span) => span.name === 'receive orders');
     expect(receiveSpans).toHaveLength(1);
+    expect(receiveSpans[0]?.attributes['messaging.batch.message_count']).toBe(2);
     const options = recordedSpanOptions(host, 'receive orders');
     expect(options.root).toBe(true);
     expect(options.parentContext).toBeUndefined();
@@ -212,6 +213,7 @@ describe('TracedBroker', () => {
     // with nothing propagating a context, carries no links.
     const receiveSpans = host.recordedSpans.filter((span) => span.name === 'receive orders');
     expect(receiveSpans).toHaveLength(1);
+    expect(receiveSpans[0]?.attributes['messaging.batch.message_count']).toBe(2);
     expect(receiveSpans[0]?.context.traceId).toHaveLength(32);
     const options = recordedSpanOptions(host, 'receive orders');
     expect(options.root).toBe(true);
@@ -538,6 +540,8 @@ describe('TracedBroker branch coverage', () => {
     expect(span?.attributes['messaging.message.id']).toBeUndefined();
     expect(span?.attributes['messaging.system']).toBe('memory');
     expect(span?.attributes['messaging.operation']).toBe('receive');
+    // A single-message span carries no batch count.
+    expect(span?.attributes).not.toHaveProperty('messaging.batch.message_count');
     expect(span?.ended).toBe(true);
   });
 

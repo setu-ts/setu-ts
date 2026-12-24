@@ -12,6 +12,14 @@ All notable changes to this project are documented here. The format follows
   `unsupportedMediaType(message, details?)` a `415`, completing the factory set; both take optional
   details and carry the 4xx status hint like their neighbours.
 
+### Changed
+
+- **kernel** (PR pending) — The "Server listening" log line names the bind address `host`, so it no
+  longer repeats the logger's own `hostname` field.
+- **cli** (PR pending) — `setu add logger` registers `LoggerPlugin()` like the other
+  zero-configuration providers, and `setu check` reports an installed logger nothing registers
+  (`setu.W006`).
+
 ### Fixed
 
 - **cli** (#643) — `setu.E005` also counts an artifact's own export, default export or namespace
@@ -33,6 +41,17 @@ All notable changes to this project are documented here. The format follows
   `AGENTS.md` the real run writes.
 - **cli** (PR pending) — A valued flag given an empty token (`--dir ''`) is a missing value, refused
   like `--dir=`, instead of handing the command the empty string.
+- **database-plugin** (PR pending) — A lost-connection `504` (`database-connection-lost`) now says
+  the connection closed, instead of the timeout's detail.
+- **cli** (PR pending) — `setu sync`'s "rewriting it removes" warning prints each removed comment as
+  the file writes it, one line per source line, instead of one escaped line.
+- **cli** (PR pending) — `setu add database --type drizzle` and `--type prisma` say the client goes
+  in its own module that `setu.config.ts` imports.
+- **cli** (PR pending) — `setu generate module` prints `add testing` when the tests it writes import
+  `@setu-ts/testing` and the project lacks it.
+- **cli** (PR pending) — The `test/support/pages.ts` a full-stack page module writes passes the type
+  check on Deno.
+- **cli** (PR pending) — The Deno image no longer ships the Setu CLI, esbuild and Prettier.
 - **cli** (#638) — `setu.E005` no longer counts an artifact named only in a comment, an import or a
   type position as registered by hand; a string, an object key or a use through an import alias
   still counts.
@@ -69,6 +88,41 @@ All notable changes to this project are documented here. The format follows
   `--example` the nearest example; an unknown or excluded example exits `2`.
 - **cli** (PR pending) — `setu sync --dry-run` prints the findings the sync would leave and exits
   with its code; before, it exited `0` without them.
+- **kernel** (PR pending) — The raw-`#` route refusal names `%23` as the way to write a literal
+  hash.
+- **cli** (PR pending) — `setu check --strict` labels a warning it counts as an error `error`, as
+  `--json` does.
+- **decorator-plugin, common** (PR pending) — The `@SubscribeBatch` refusal for a broker without
+  `subscribeBatch` names the class, method and topic.
+- **database-plugin** (PR pending) — On Drizzle with MySQL, a wrong-type value (MySQL 1366 or 1265)
+  answers `400` `invalid-field-value` instead of `500`.
+- **database-plugin** (PR pending) — MySQL's wrong-type (1366) and duplicate-entry (1062) errors no
+  longer put the submitted value in the log, and neither do Prisma's `P2010` and `P2039` errors that
+  embed them or a PostgreSQL data exception.
+- **database-plugin** (PR pending) — MySQL's truncated-value (1292, `ER_TRUNCATED_WRONG_VALUE`) and
+  wrong-value (1525, `ER_WRONG_VALUE`, a non-date value in a date filter) errors answer `400`
+  `invalid-field-value` on repository calls, and their quoted values stay out of the log.
+- **database-plugin** (PR pending) — MySQL 1366, 1292 and 1525 (`ER_WRONG_VALUE`, a non-date value
+  in a date filter) through Prisma's MySQL adapter answer `400` `invalid-field-value` on repository
+  calls instead of `500`.
+- **database-plugin** (PR pending) — MySQL 1411, 1526, 1690 and 3854 errors no longer put the value
+  they quote in the log; their status is unchanged.
+- **database-plugin** (PR pending) — mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals
+  answer `503` `database-pool-saturated`, and a probe that hits one while repository queries are
+  completing keeps `/ready` at 200, with or without `poolStats`.
+- **database-plugin** (PR pending) — On Drizzle with mysql2's default pool, a probe that waits
+  behind queued callers keeps `/ready` at 200 while repository queries are completing, without
+  `poolStats`.
+- **database-plugin** (PR pending) — On Drizzle, a statement the database refuses (a duplicate, a
+  refused value, a constraint) counts as progress, so a flood of them no longer fails `/ready`.
+- **database-plugin** (PR pending) — MongoDB's duplicate-key error (11000) no longer puts the
+  submitted value in the log or on `cause`; it keeps its code and the index name.
+- **database-plugin** (PR pending) — Driver errors grouped by `Promise.any` in transaction work no
+  longer put their bound values in the log.
+- **messaging-plugin** (PR pending) — On Service Bus, `subscribeBatch` waits at most 5 s for the
+  subscription's `maxDeliveryCount`, as `subscribe` does, instead of without a limit.
+- **messaging-plugin** (PR pending) — The batch consumer span carries
+  `messaging.batch.message_count`, the number of messages in the batch.
 
 ## [0.14.0] — 2026-12-20
 
@@ -207,9 +261,9 @@ All notable changes to this project are documented here. The format follows
   oversized document gets a parse error, never a 500, and the graphql peer range is now `^16.6.0`
   ([upgrade step](docs/upgrading.md#maxtokens-and-maxnestingdepth-bound-documents)).
 - **BREAKING — sse-plugin, common** (M143u, !15) — A string `data` is split into `data:` lines at
-  every line terminator, and an `id` or `event` holding a line break or NUL, a non-string `id` or
-  `event`, or a bad `retry` is refused: `send`, `publish` and `comment` throw a `TypeError` and
-  write nothing
+  every line terminator, and an `id` holding a line break or NUL, an `event` holding a line break, a
+  non-string `id` or `event`, or a bad `retry` is refused: `send`, `publish` and `comment` throw a
+  `TypeError` and write nothing
   ([upgrade step](docs/upgrading.md#sse-messages-with-line-breaks-in-id-or-event-are-refused)).
 - **BREAKING — graphql-plugin** (M143u, !15) — Depth now counts through fragment spreads, so a deep
   query written with fragments can no longer bypass `maxDepth`; a `maxDepth` that is not a
@@ -1102,9 +1156,10 @@ All notable changes to this project are documented here. The format follows
   with `OpenApiDocumentOptionsError` reason `document-security`; the way out is to declare the
   scheme or name a declared one.
 - **openapi-plugin** (M143l, !3) — Documents lose components named `<Root><Property>`: an anonymous
-  definition referenced exactly once is now inlined, and a generated client that imported such a
-  name loses it — the way out is `.meta({ id })` on that child. A hand-declared `Authorization`,
-  `Accept` or `Content-Type` header parameter is dropped; the way out is a security scheme.
+  object or array referenced once is inlined, and an anonymous primitive or enum (not `formFile()`)
+  everywhere; a client importing such a name loses it — `.meta({ id })` keeps it. A hand-declared
+  `Authorization`, `Accept` or `Content-Type` header parameter is dropped; the way out is a security
+  scheme.
 - **auth-plugin** (M143l, !3) — A `401` to a request that carried the API-key header gets no
   `WWW-Authenticate: Bearer` challenge; `requireAuth({ strategies: ['api-key'] })` makes a route
   accept only API keys. On a grant-source outage the scoped and policy guards answer `503` instead

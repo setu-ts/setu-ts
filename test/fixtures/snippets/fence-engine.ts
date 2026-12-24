@@ -939,6 +939,16 @@ export async function writeProjectStubs(scratchDir: string, aiMarkdown?: string)
     '}\n';
   await mkdir(`${scratchDir}/generated/prisma`, { recursive: true });
   await writeFile(`${scratchDir}/generated/prisma/client.ts`, prisma);
+  // The database README's Drizzle pool recipe keeps the pool and its driver
+  // imports in `src/database.ts`, which `setu.config.ts` imports. Stub that
+  // module beside the scratch directory so the relative import resolves;
+  // `drizzleInstance` is typed as the real `DrizzleDatabaseIdentity` so the
+  // `DatabasePlugin` call still checks against the actual contract.
+  const databaseModule =
+    "import type { DrizzleDatabaseIdentity } from '@setu-ts/database-plugin';\n" +
+    'export declare const drizzleInstance: DrizzleDatabaseIdentity;\n';
+  await mkdir(`${scratchDir}/src`, { recursive: true });
+  await writeFile(`${scratchDir}/src/database.ts`, databaseModule);
   // The auth-plugin README's full-stack sign-in recipe imports its module's
   // token from a page through the template's `~kernel/*` alias (a page may
   // import only `src/modules/<m>/*.token.ts` by value, setu.E017) and the

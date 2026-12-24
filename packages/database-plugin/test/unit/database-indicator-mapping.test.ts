@@ -19,6 +19,7 @@ import { DatabasePlugin } from '../../src/plugin/database-plugin.ts';
 import {
   DATABASE_POOL_CAPACITY,
   DATABASE_QUERY_PROGRESS,
+  DATABASE_UNCOUNTED_QUERIES,
 } from '../../src/health/database-capacity.ts';
 import type { DatabasePoolCapacity } from '../../src/interfaces/index.ts';
 import { BigtableAdapter, CosmosAdapter, DynamoAdapter } from '../../src/index.ts';
@@ -39,7 +40,9 @@ interface Row {
   readonly probe: boolean | 'reject';
   readonly capacity: DatabasePoolCapacity | undefined;
   /** Completed-query counts the adapter reports on successive reads. */
-  readonly completed: ReadonlyArray<number | null> | undefined;
+  readonly completed: ReadonlyArray<number> | undefined;
+  /** Whether a native handle hides queries from that count. */
+  uncounted?: true;
   readonly status: 'up' | 'degraded' | 'down';
   readonly reachable: true | false | 'unknown';
 }
@@ -70,18 +73,20 @@ const ROWS: ReadonlyArray<Row> = [
     reachable: 'unknown',
   },
   {
-    name: 'no answer + saturated + progress unobservable (typed seam in use) → up',
+    name: 'no answer + saturated + queries uncounted (typed seam in use) → up',
     probe: 'reject',
     capacity: SATURATED,
-    completed: [null, null],
+    completed: [0, 0],
+    uncounted: true,
     status: 'up',
     reachable: 'unknown',
   },
   {
-    name: 'no answer + idle capacity + progress unobservable → degraded',
+    name: 'no answer + idle capacity + queries uncounted → degraded',
     probe: 'reject',
     capacity: IDLE,
-    completed: [null, null],
+    completed: [0, 0],
+    uncounted: true,
     status: 'degraded',
     reachable: 'unknown',
   },
@@ -135,7 +140,8 @@ function adapterFor(row: Row): IDatabaseAdapter {
   const counts = [...(row.completed ?? [])];
   const adapter: IDatabaseAdapter & {
     [DATABASE_POOL_CAPACITY]?: () => DatabasePoolCapacity;
-    [DATABASE_QUERY_PROGRESS]?: () => number | null;
+    [DATABASE_QUERY_PROGRESS]?: () => number;
+    [DATABASE_UNCOUNTED_QUERIES]?: () => boolean;
   } = {
     connect: () => Promise.resolve(),
     disconnect: () => Promise.resolve(),
@@ -160,6 +166,9 @@ function adapterFor(row: Row): IDatabaseAdapter {
   if (row.completed !== undefined) {
     // Each read consumes the next count; the last one repeats.
     adapter[DATABASE_QUERY_PROGRESS] = () => (counts.length > 1 ? counts.shift()! : counts[0]!);
+  }
+  if (row.uncounted === true) {
+    adapter[DATABASE_UNCOUNTED_QUERIES] = () => true;
   }
   return adapter;
 }

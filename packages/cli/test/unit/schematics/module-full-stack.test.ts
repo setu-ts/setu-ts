@@ -640,7 +640,8 @@ describe('page test support', () => {
     expect(pages).toContain('body: new URLSearchParams({ ...fields, _csrf: session.token })');
     expect(pages).toContain("redirect: 'manual'");
     expect(pages).toContain("'.data?_routes=' + encodeURIComponent(routeId)");
-    expect(pages).toContain('await decodeViaTurboStream(response.body, globalThis)');
+    expect(pages).toContain('globalThis as unknown as Parameters<typeof decodeViaTurboStream>[1]');
+    expect(pages).not.toContain('decodeViaTurboStream(response.body, globalThis)');
     expect(pages).toContain("!('data' in route)");
   });
 });

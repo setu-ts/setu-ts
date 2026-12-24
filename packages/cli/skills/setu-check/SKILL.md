@@ -12,9 +12,10 @@ finding prints one line, then indented fix lines the check has already shaped fo
     error setu.E003: src/controllers/index.ts has barrel drift: unlisted src/controllers/admin.controller.ts; stale (none).
       Run `setu sync` to rewrite src/controllers/index.ts from src/controllers.
 
-The first line is `<severity> <id>: <what the check saw>`; the id's letter is its severity, so
-`setu.E…` ids are errors and fail the run (exit 1) while `setu.W…` ids are warnings. With
-`--strict`, warnings fail too. The summary line counts errors, warnings and silenced findings.
+The first line is `<severity> <id>: <what the check saw>`; the id's letter is its default severity,
+so `setu.E…` ids are errors and fail the run (exit 1) while `setu.W…` ids are warnings. With
+`--strict`, a `setu.W…` finding is printed as `error` and fails the run too. The summary line counts
+errors, warnings and silenced findings.
 
 The first finding of each id in a run — of `setu check`, `setu build` or `setu sync` — also prints
 two pointer lines — `Docs:`, the repair page on the site, and `Repair:`, this file installed at the

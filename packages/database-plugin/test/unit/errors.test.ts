@@ -52,6 +52,27 @@ describe('database condition errors', () => {
     expect(new DatabaseUnavailableError('diagnostic').reason).toBe('unreachable');
     expect(new DatabaseTimeoutError('diagnostic').reason).toBe('bound');
   });
+
+  it('serves a connection-lost detail distinct from the timeout detail', () => {
+    expect(httpStatusHintOf(new DatabaseTimeoutError('x', { reason: 'connection-lost' }))).toEqual({
+      status: 504,
+      title: 'Gateway Timeout',
+      detail: 'The database connection closed before the call completed.',
+      problem: {
+        type: 'https://setu-ts.dev/errors/database-connection-lost',
+        title: 'Database Connection Lost',
+      },
+    });
+    expect(httpStatusHintOf(new DatabaseTimeoutError('x'))).toEqual({
+      status: 504,
+      title: 'Gateway Timeout',
+      detail: 'The database did not answer in time.',
+      problem: {
+        type: 'https://setu-ts.dev/errors/database-timeout',
+        title: 'Database Timeout',
+      },
+    });
+  });
 });
 
 describe('UnknownPayloadFieldError diagnostic', () => {

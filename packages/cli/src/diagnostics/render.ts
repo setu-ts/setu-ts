@@ -423,7 +423,7 @@ export function renderGenerateFindings(
 }
 
 /**
- * One check finding prepared for output: its identity, its id's own severity
+ * One check finding prepared for output: its identity, its effective severity
  * and its rendered lines split into the message and the fix hints. The text
  * and `--json` paths share this preparation, so they sort, count and word
  * every finding identically.
@@ -435,7 +435,7 @@ export interface ICheckFindingView {
   readonly finding: Finding;
   /** The stable identity, for example `setu.E001`. */
   readonly id: string;
-  /** The id's own severity; `--strict` promotes warnings only in the counts. */
+  /** The effective severity; `--strict` promotes warnings to errors. */
   readonly severity: 'error' | 'warning';
   /**
    * The first rendered line, with the ` (<barrel>)` suffix an unwired finding
@@ -472,8 +472,8 @@ export function prepareCheckFindings(
     (a, b) => findingPath(a).localeCompare(findingPath(b)) || a.kind.localeCompare(b.kind),
   )) {
     const id = findingId(finding);
-    const severity = id.startsWith('setu.E') ? 'error' : 'warning';
-    if (severity === 'error' || strict) errors++;
+    const severity = id.startsWith('setu.E') || strict ? 'error' : 'warning';
+    if (severity === 'error') errors++;
     else warnings++;
     const rendered = lines(finding);
     views.push({
@@ -645,7 +645,10 @@ export function renderHeldBarrel(
  * statements and comments the rewrite removes (plan §3.6): each statement on disk
  * that appears nowhere in the render, then each comment the render lacks. A file
  * whose rewrite only restores or reorders statements gets no warning: nothing of
- * the developer's is lost.
+ * the developer's is lost. A multi-line entry prints one indented line per source
+ * line, so a removed block comment stays readable instead of escaping its
+ * newlines; every piece still passes `escapeName`, which escapes the other
+ * control characters (terminal escape injection from file contents).
  *
  * @param losses - The diagnosis's `rewriteLosses`, by project-relative path
  * @param dir - The project root the planned paths are under
@@ -666,7 +669,8 @@ export function renderEditWarnings(
     sink(
       `warning: ${escapeName(relative)} differs from what setu sync writes; rewriting it removes:`,
     );
-    for (const line of removed) sink(`    ${escapeName(line)}`);
+    for (const entry of removed)
+      for (const piece of entry.split(/\r?\n/)) sink(`    ${escapeName(piece)}`);
   }
 }
 

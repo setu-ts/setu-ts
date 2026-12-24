@@ -26,6 +26,7 @@ it('keeps every moved factory entry and verifies each package exports its factor
     'openapi-plugin',
     'sse-plugin',
     'realtime-backplane-plugin',
+    'logger-plugin',
   ]);
   for (const [pkg, { symbol }] of ZERO_CONFIG_WIRINGS) {
     const source = await fs.readFile(

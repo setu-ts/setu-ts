@@ -858,7 +858,10 @@ export class DatabaseTimeoutError extends Error {
         DATABASE_PROBLEM_TYPES[
           this.reason === 'connection-lost' ? 'database-connection-lost' : 'database-timeout'
         ],
-      detail: 'The database did not answer in time.',
+      detail:
+        this.reason === 'connection-lost'
+          ? 'The database connection closed before the call completed.'
+          : 'The database did not answer in time.',
     });
   }
 }

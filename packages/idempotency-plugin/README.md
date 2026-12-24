@@ -63,6 +63,11 @@ app.router.post('/payments', {
 await app.start({ port: 3000 });
 ```
 
+The route needs an authenticated principal (`ctx.request.user`), so put the application's
+authentication middleware before `idempotent()` (see [Placement](#placement)). A route with no
+authentication answers `401` until it sets `idempotent({ principal: 'optional' })`; read step 4 of
+[The HTTP check order](#the-http-check-order) first — anonymous callers share one scope.
+
 ## Placement
 
 **List `idempotent()` LAST in the route's `middleware` array — after guards and validation.** An

@@ -8,8 +8,9 @@
  * pg counters are available or the application configured a
  * {@linkcode DatabasePoolCapacity}-producing `poolStats` callback, and the
  * plugin feature-detects that symbol. Absent, the
- * health indicator carries no capacity fields; nothing else about the
- * indicator changes.
+ * health indicator carries no capacity fields and reads saturation from the
+ * probe's own acquire timeout or pool refusal, or from callers queueing in a
+ * mysql2 pool (`pool-queue.ts`).
  *
  * NOT exported from `src/index.ts` — the published surface is the
  * {@linkcode DatabasePoolCapacity} type and the `DrizzleAdapterOptions.poolStats`
@@ -69,12 +70,12 @@ export function isDatabasePoolCapacity(value: unknown): value is DatabasePoolCap
  *
  * A malformed snapshot — the application's callback returning a partial or
  * non-numeric object — is `undefined`, exactly like an adapter without the
- * seam: "cannot report capacity" and "no capacity configured" are the same
- * observable answer, and neither may publish a wrong number. A callback
+ * seam: neither may publish a wrong number ({@linkcode hasPoolCapacitySource}
+ * tells the two apart). A callback
  * that THROWS (a getter over a closed or faulty pool, a driver error) is
- * handled the same way: capacity is data, never a threshold, so the failure
+ * handled the same way: the failure
  * is folded into the same `undefined` answer instead of rejecting the
- * health indicator that is only collecting it.
+ * health indicator.
  *
  * @param adapter - The connected adapter
  * @returns The validated snapshot, or `undefined` when unavailable
@@ -89,9 +90,25 @@ export function readPoolCapacity(adapter: IDatabaseAdapter): DatabasePoolCapacit
     return isDatabasePoolCapacity(snapshot) ? snapshot : undefined;
   } catch {
     // Handled above: a throwing application callback means "capacity is
-    // unavailable this poll", never "the database changed status".
+    // unavailable this poll".
     return undefined;
   }
+}
+
+/**
+ * Whether the adapter has a capacity source at all.
+ *
+ * It separates "no `poolStats` and no default counters" from a source that
+ * exists and could not be read: the second is broken evidence, and the
+ * indicator reports it as `degraded` rather than guessing.
+ *
+ * @param adapter - The connected adapter
+ * @returns `true` when the adapter exposes the capacity seam
+ */
+export function hasPoolCapacitySource(adapter: IDatabaseAdapter): boolean {
+  return (
+    typeof (adapter as unknown as Record<symbol, unknown>)[DATABASE_POOL_CAPACITY] === 'function'
+  );
 }
 
 /**
@@ -124,9 +141,10 @@ export class PoolSaturatedProbeSkipped extends Error {
  *
  * pg-pool removes the waiter before it rejects, so `waiting` reads 0 by the
  * time the indicator looks: the timeout itself is the saturation evidence.
- * Attached beside {@linkcode DATABASE_POOL_CAPACITY} and
- * {@linkcode DATABASE_QUERY_PROGRESS}, because only the progress count can
- * then tell a saturated pool from a hung database.
+ * Attached with {@linkcode DATABASE_QUERY_PROGRESS}, because only the progress
+ * count can then tell a saturated pool from a hung database, and whether or
+ * not a capacity source exists: mysql2 exposes no counters, and its refusal
+ * alone says the pool was full.
  */
 export const DATABASE_PROBE_ACQUIRE_TIMEOUT: unique symbol = Symbol.for(
   'setu-ts.database-plugin.probe-acquire-timeout',
@@ -155,10 +173,9 @@ export function probeHitAcquireTimeout(adapter: IDatabaseAdapter): boolean {
 /**
  * Symbol key under which an adapter exposes a monotonically increasing count
  * of the queries it has seen COMPLETE (M101a V8-3 review fix): adapter calls
- * that resolved and, on pg-pool, client releases without an error. The two can
- * overlap, so the count is progress evidence, not a query metric. Attached beside
- * {@linkcode DATABASE_POOL_CAPACITY}, by the same adapter, for the same reason:
- * a saturated pool and a hung database both show `idle === 0 && waiting > 0`,
+ * that resolved or whose statement the server refused itself and, on pg-pool,
+ * client releases without an error. The two can overlap, so the count is
+ * progress evidence, not a query metric. Needed because a saturated pool and a hung database both show `idle === 0 && waiting > 0`,
  * and only the second stops completing queries.
  */
 export const DATABASE_QUERY_PROGRESS: unique symbol = Symbol.for(
@@ -176,35 +193,41 @@ export const DATABASE_QUERY_PROGRESS: unique symbol = Symbol.for(
 export const QUERY_PROGRESS_WINDOW_MS = 10_000;
 
 /**
- * The reading an adapter returns from its {@linkcode DATABASE_QUERY_PROGRESS}
- * reader when it can no longer see every query the application runs — for
- * the Drizzle adapter, once the typed query seam has handed out the native
- * instance, whose queries never cross the adapter. On pg-pool the plugin's
- * release observer replaces this reading with the release count.
+ * Symbol key under which an adapter says that queries run which its
+ * {@linkcode DATABASE_QUERY_PROGRESS} count does not include — for the Drizzle
+ * adapter, once the typed query seam has handed out the native instance. A count
+ * that does not move then proves nothing; one that moves is still progress. On
+ * pg-pool the plugin's release observer sees those queries and clears it.
  */
-export const QUERY_PROGRESS_UNOBSERVABLE = 'unobservable';
+export const DATABASE_UNCOUNTED_QUERIES: unique symbol = Symbol.for(
+  'setu-ts.database-plugin.uncounted-queries',
+);
 
 /**
  * Reads the completed-query count from an adapter that exposes the seam.
  *
  * @param adapter - The connected adapter
- * @returns The count; {@linkcode QUERY_PROGRESS_UNOBSERVABLE} when the reader
- *   returns `null` (the adapter cannot see all traffic, so a count that does
- *   not move proves nothing); or `undefined` when the adapter does not report
- *   progress or the reader returns anything else
+ * @returns The count, or `undefined` when the adapter does not report progress
+ *   or the reader returns anything but a count
  */
-export function readQueryProgress(
-  adapter: IDatabaseAdapter,
-): number | typeof QUERY_PROGRESS_UNOBSERVABLE | undefined {
+export function readQueryProgress(adapter: IDatabaseAdapter): number | undefined {
   const reader = (adapter as unknown as Record<symbol, unknown>)[DATABASE_QUERY_PROGRESS];
   if (typeof reader !== 'function') {
     return undefined;
   }
   const count = (reader as () => unknown)();
-  if (count === null) {
-    return QUERY_PROGRESS_UNOBSERVABLE;
-  }
   return typeof count === 'number' && Number.isFinite(count) && count >= 0 ? count : undefined;
+}
+
+/**
+ * Whether the adapter's completed-query count misses queries.
+ *
+ * @param adapter - The connected adapter
+ * @returns `true` when the adapter exposes {@linkcode DATABASE_UNCOUNTED_QUERIES} and it says so
+ */
+export function hasUncountedQueries(adapter: IDatabaseAdapter): boolean {
+  const reader = (adapter as unknown as Record<symbol, unknown>)[DATABASE_UNCOUNTED_QUERIES];
+  return typeof reader === 'function' && (reader as () => unknown)() === true;
 }
 
 /**
@@ -223,8 +246,8 @@ export class QueryProgressTracker {
    * progress now, so a pool saturated at the first poll gets one window's
    * benefit of the doubt; a zero count records nothing.
    *
-   * @param count - A {@linkcode readQueryProgress} reading; anything but a
-   *   count records nothing
+   * @param count - A {@linkcode readQueryProgress} reading; `undefined` records
+   *   nothing
    * @param nowMs - A monotonic reading (`runtime.hrtime()`)
    */
   observe(count: ReturnType<typeof readQueryProgress>, nowMs: number): void {

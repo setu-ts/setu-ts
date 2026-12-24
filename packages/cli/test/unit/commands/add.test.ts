@@ -2931,6 +2931,30 @@ describe('resolveAddablePackage', () => {
       expect(h.read('/app/setu.config.ts')).toBe(config);
     });
   }
+  it('registers LoggerPlugin() and imports its package on add logger', async () => {
+    const h = harness({
+      '/app/deno.json': DENO_MANIFEST,
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+    expect(await h.run(['logger'])).toBe(0);
+    const config = h.read('/app/setu.config.ts');
+    expect(config).toContain('LoggerPlugin(),');
+    expect(config).toContain("import { LoggerPlugin } from '@setu-ts/logger-plugin';");
+  });
+  it('leaves a starter config unchanged on add logger: the starter registers the logger', async () => {
+    for (const [pkg, symbol] of [
+      ['rest-starter', 'createRestApp'],
+      ['microservice-starter', 'createMicroserviceApp'],
+    ]) {
+      const starter = `import { ${symbol} } from '@setu-ts/${pkg}';\nexport function createApp() {\n  return ${symbol}({});\n}\n`;
+      const h = harness({ '/app/deno.json': DENO_MANIFEST, '/app/setu.config.ts': starter });
+      expect(await h.run(['logger']), pkg).toBe(0);
+      expect(h.read('/app/setu.config.ts'), pkg).toBe(starter);
+      expect(h.out.join('\n'), pkg).toContain(
+        `${symbol} owns this plugin; configure its logger arm in setu.config.ts.`,
+      );
+    }
+  });
   for (const [name, line] of [
     ['localization', "LocalizationPlugin({ supportedLocales: ['en'], catalogues: { en: {} } })"],
   ]) {

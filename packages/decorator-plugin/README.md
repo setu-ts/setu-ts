@@ -100,6 +100,14 @@ app.register(IdempotencyPlugin());
 app.register(DecoratorPlugin({ controllers: [ToolController] }));
 ```
 
+`@Idempotent()` needs an authenticated principal (`ctx.request.user`), so put the application's
+authentication middleware before it (see
+[Placement](https://github.com/setu-ts/setu-ts/blob/main/packages/idempotency-plugin/README.md#placement));
+a route with no authentication answers `401` until it sets `@Idempotent({ principal: 'optional' })`,
+and then read step 4 of
+[The HTTP check order](https://github.com/setu-ts/setu-ts/blob/main/packages/idempotency-plugin/README.md#the-http-check-order)
+first — anonymous callers share one scope.
+
 `@UseGuards`, `@UseInterceptors`, `@UseFilters` and `@UseMiddleware` also accept a capability token
 — the branded string `createCapabilityToken` (or `serviceToken`) returns. A token is resolved ONCE
 PER APPLICATION at `onInit`, after every plugin has registered: the route's middleware slot calls
@@ -677,6 +685,34 @@ arguments — and the cache service's keys carry no tenant segment, so a tenant-
 tenant in its key. A hit returns the stored value without running the method body, so the key must
 include every identity the result depends on, and a per-caller check belongs before the cached call
 or in a route guard, never inside the cached method.
+
+**Caching `key` parameters.** The `key` of `@Cacheable` and `@CacheEvict` must declare exactly the
+decorated method's parameters, in order, including ones it does not use. Leaving out a required
+parameter fails to compile with TS1241 (`Unable to resolve signature of method decorator…`), whose
+message does not mention `key`. Leaving out an optional, defaulted or rest parameter compiles, and
+calls that differ only in it then share one cache entry. Declare the unused parameter too — an
+underscore prefix marks it intentional:
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IDatabaseService } from '@setu-ts/database-plugin';
+import { CacheEvict, Inject, Injectable } from '@setu-ts/decorator-plugin';
+
+interface Report {
+  readonly id: string;
+}
+
+@Injectable()
+@Inject(CAPABILITIES.DATABASE)
+class ReportService {
+  constructor(readonly db: IDatabaseService) {}
+
+  @CacheEvict({ key: (id: string, _next: Report) => `report:${id}` })
+  async replace(id: string, next: Report): Promise<Report | null> {
+    return this.db.getRepository<Report>('Report').update(id, next);
+  }
+}
+```
 
 **Inheritance.** An undecorated subclass inherits its base's decorated methods; a subclass override
 WITHOUT the decorator is not intercepted (the base's replacement stays reachable through `super`). A

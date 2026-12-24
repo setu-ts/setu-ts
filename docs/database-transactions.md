@@ -139,9 +139,13 @@ export async function editArticle(
   Bigtable conditional write must be the unit of work's only write. Inside a transaction on MongoDB,
   and on SQL at `repeatable-read` or `serializable`, a lost race raises `SerializationConflictError`
   (`409`, safe to retry the whole transaction) from the conflicting write, so one retry loop catches
-  both shapes.
+  both shapes. MySQL at `repeatable-read`, its default, is the exception: the lost race raises
+  `VersionConflictError` (`409`), so retry the whole transaction on that error too.
 - On a miss the record is read once to choose the error, so a delete that lands in between is
-  reported as not found.
+  reported as not found (`404`) outside a transaction and at `read-committed`. Inside a transaction
+  whose snapshot predates the delete — `repeatable-read` or `serializable` on PostgreSQL,
+  `repeatable-read` on MySQL, any MongoDB transaction — the read still sees the deleted record, so
+  the answer is `VersionConflictError` (`409`). Nothing is written in either case.
 - An invalid expected version (a missing `?version` read with `Number(...)` is `NaN`) or a payload
   that sets the version field answers `400 Bad Request`, as every refused conditional-write
   precondition does.
@@ -370,6 +374,49 @@ column and its value passes through on update exactly as on create.
 background job — leaves the `*By` fields unset rather than forged. Time is read once per write from
 the runtime's clock. The caller's data object is never mutated: the layer stamps a copy. Stamped
 values reach the data-change hooks' `after`.
+
+`actor()` takes no arguments, so to stamp the signed-in user the application keeps the current
+request in an async context of its own:
+
+```typescript
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { IRequestContext } from '@setu-ts/common';
+import { DatabasePlugin } from '@setu-ts/database-plugin';
+import { createApplication } from '@setu-ts/kernel';
+import { RuntimePlugin } from '@setu-ts/runtime';
+
+const currentRequest = new AsyncLocalStorage<IRequestContext | undefined>();
+
+const app = createApplication({
+  plugins: [
+    RuntimePlugin(),
+    DatabasePlugin({
+      type: 'memory',
+      stamps: {
+        entities: ['Post'],
+        actor: () => currentRequest.getStore()?.request.user?.id,
+      },
+    }),
+  ],
+});
+
+app.middleware.add((ctx, next) => currentRequest.run(ctx, next), {
+  priority: 15,
+  name: 'current-request',
+});
+```
+
+The context holds the request itself, so a user that authentication sets later is seen when the
+write runs. Priority 15 is inside the error handler (0) and outside authentication (300). A write
+outside a request, such as a queue job, or with no signed-in user gets `undefined`, so the `*By`
+fields stay unset. Return a fixed id there instead if jobs should be named.
+
+The in-memory message broker and the events plugin call their handlers inside the request that
+published, so a handler's write is stamped with that request's user. A networked broker delivers
+outside it. An in-memory `subscribeBatch` handler runs once for messages from several requests,
+inside only one of them, so take the author from each message instead. To leave such writes
+unstamped everywhere, run the handler's work without the request:
+`await currentRequest.run(undefined, () => handle(message))`.
 
 `value` is the form a timestamp is written in: `'date'` (a `Date`, the default), `'iso-string'` or
 `'epoch-ms'`. D1's `bind()` takes primitives, so a D1 deployment needs `'iso-string'` or

@@ -40,4 +40,7 @@ pnpm --dir apps/webhooks-decorators run start   # serves on http://localhost:300
 ```
 
 Read the [example deep dive](../../docs/examples.md#webhooks) for the concept and source
-walkthrough; this folder shows the same application in the class-based style.
+walkthrough; this folder shows the same application in the class-based style. The original's limits
+apply here too: one delivery job runs at a time, and twenty consecutive failed attempts disable an
+endpoint, with no route to re-enable it
+([the delivery job](../../docs/webhooks.md#the-delivery-job)).
