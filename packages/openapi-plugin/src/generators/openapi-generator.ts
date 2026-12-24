@@ -2309,10 +2309,14 @@ export class OpenApiGenerator {
     const name = this.#claimComponentName(`${registeredName}Input`);
     // Transformed under the reentrancy guard for the same reason `addSchema`
     // uses one: without it the hook answers this node with a `$ref` to the
-    // component it is in the middle of building.
+    // component it is in the middle of building. A parent may be mid-hoist, and
+    // the name waiting for it must not go to a definition of this schema.
+    const pendingName = this.#pendingHoistName;
+    this.#pendingHoistName = undefined;
     this.#hoisting.add(schema);
     const transformed = this.#transformer.transform(schema, this.#io);
     this.#hoisting.delete(schema);
+    this.#pendingHoistName = pendingName;
     this.#componentSchemas.set(name, transformed);
     // Recorded against the SCHEMA, so a second request site finds it by
     // identity rather than by rebuilding or by guessing at a name.

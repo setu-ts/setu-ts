@@ -918,8 +918,9 @@ export class ZodToOpenApi {
     // is a component `$ref` by now, so the comparison is repeated against what the
     // node held; otherwise the clone would carry a full copy of the component.
     // The nearest original that holds a key decides: a farther one may hold the
-    // value this clone went back to.
-    if (ctx.jsonSchema.$ref !== undefined) {
+    // value this clone went back to. Without a hook nothing was replaced, and
+    // zod's own comparison stands.
+    if (this.#onSchema !== undefined && ctx.jsonSchema.$ref !== undefined) {
       for (const key of Object.keys(ctx.jsonSchema)) {
         if (key === '$ref') continue;
         const held = this.#nearestHeld(ctx.zodSchema, key);
@@ -1132,12 +1133,15 @@ export class ZodToOpenApi {
     findPaths(root, []);
     for (const key of reachable) findPaths(defs[key], paths.get(key) ?? []);
     const claimed = new Map<string, string>();
-    // Only a BARE `$ref` makes a definition the root itself; with an annotation
-    // beside it the root is a clone, and the definition keeps its own name.
-    const rootKey = Object.keys(root).length === 1 ? root.$ref : undefined;
+    // A root that is a clone of a definition may carry the shape itself and
+    // become the component waiting for the site's name. The definition then is
+    // claimed like an anonymous one, or the component would refer to itself.
+    const rootIsShape = ['type', 'enum', 'anyOf', 'oneOf', 'allOf'].some((key) => key in root);
     for (const key of reachable) {
-      if (!aliases.has(key))
-        claimed.set(key, claim(key, paths.get(key), rootKey === DEFS_REF_PREFIX + key));
+      if (aliases.has(key)) continue;
+      const atRoot = root.$ref === DEFS_REF_PREFIX + key;
+      const hint = atRoot && rootIsShape ? '__schema0' : key;
+      claimed.set(key, claim(hint, paths.get(key), atRoot && !rootIsShape));
     }
     const refTargetFor = (key: string): string => {
       const alias = aliases.get(key);
