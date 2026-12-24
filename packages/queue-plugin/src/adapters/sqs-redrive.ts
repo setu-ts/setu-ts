@@ -13,13 +13,13 @@ const TARGET_TEXT: Readonly<Record<SqsDeadLetterTargetMissingReason, string>> = 
   'target-unresolvable': "the RedrivePolicy target's queue URL could not be resolved",
 };
 
-/** Resolved target and optional native receive budget. @since 0.14.0 */
+/** Resolved target and optional native receive budget. @since 0.14.1 */
 export interface ISqsRedriveTarget {
   readonly url: string | false;
   readonly maxReceiveCount?: number;
 }
 
-/** Owns bounded preparation reads, including their shutdown boundary. @since 0.14.0 */
+/** Owns bounded preparation reads, including their shutdown boundary. @since 0.14.1 */
 export class SqsRedrive {
   readonly #timers = new Map<TimerHandle, () => void>();
   #closed = false;

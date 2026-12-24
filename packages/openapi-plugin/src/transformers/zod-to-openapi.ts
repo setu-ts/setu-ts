@@ -671,7 +671,7 @@ export type SchemaIo = 'input' | 'output';
  *
  * @param value - The value to copy and freeze
  * @returns The deep-frozen copy
- * @since 0.14.0
+ * @since 0.14.1
  */
 function deepFreezeCopy<T>(value: T): T {
   if (typeof value !== 'object' || value === null) return value;

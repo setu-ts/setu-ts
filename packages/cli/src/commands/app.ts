@@ -150,7 +150,7 @@ export interface AppDependencies {
  * @param cwd - The caller's working directory
  * @param root - The scaffold destination
  * @returns The relative path for the next-step cd command
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function scaffoldCdPath(cwd: string, root: string): string {
   const path = posix.relative(cwd, root) || '.';
@@ -497,7 +497,7 @@ function planMember(
  * relative to the directory the command was invoked from.
  *
  * @param args - Arguments after the `generate` verb, already parsed
- * @since 0.14.0
+ * @since 0.14.1
  * @param deps - Filesystem, workspace root, and output sinks
  * @returns `0` on success, `1` on a runtime error, `2` on a usage error
  */

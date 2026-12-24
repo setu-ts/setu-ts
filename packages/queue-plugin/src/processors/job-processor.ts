@@ -664,7 +664,7 @@ export async function notifyFailed<T>(
  * @param result - The processor's resolved value (`undefined` when a
  *   behaviour short-circuited the chain — plan M149 R1)
  * @param report - Sink for a failure inside the callback itself
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function notifyCompleted<T>(
   hooks: JobRunnerHooks<T> | undefined,

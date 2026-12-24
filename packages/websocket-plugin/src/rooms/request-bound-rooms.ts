@@ -31,7 +31,7 @@ export type MembershipCheck = (room: string, conn: IWebSocketConnection) => bool
  * Request-bound room delivery: one link per connection, a publishing link
  * chosen per broadcast, and local delivery only to the caller's own connection.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class RequestBoundRooms {
   readonly #backplane: IRealtimeLinkBackplane;

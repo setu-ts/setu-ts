@@ -59,7 +59,7 @@ export class WebSocketUnavailableError extends Error {
  * ```typescript
  * app.register(CloudflarePlugin({ env, waitUntil, durableObject: { binding: 'REALTIME' } }));
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class WebSocketRoomsUnavailableError extends Error {
   /**

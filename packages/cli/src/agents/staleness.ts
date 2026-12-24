@@ -17,7 +17,7 @@ import { briefSection, normalizeBrief } from './brief-file.ts';
  * `setu check` matches this refusal by class and stays quiet about it;
  * `setu agents` reports it loudly.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class MalformedBriefMarkersError extends Error {
   /**
@@ -39,7 +39,7 @@ const VERSION_STAMP = 'setu-agents-version-stamp';
 /**
  * How an on-disk brief compares with the section this CLI renders for it.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type BriefState =
   /** The section matches after whitespace folding. */
@@ -52,7 +52,7 @@ export type BriefState =
 /**
  * One brief's comparison, by the path of its AGENTS.md.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface IBriefState {
   /** The brief's AGENTS.md, absolute. */
@@ -83,7 +83,7 @@ export interface IBriefState {
  * @returns One state per brief, in the order given
  * @throws {MalformedBriefMarkersError} When a brief's markers are malformed, prefixed with its path
  * @throws {PathEscapesProjectError} When a brief's AGENTS.md resolves outside `root`
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function collectBriefStates(
   fs: IFileSystem,

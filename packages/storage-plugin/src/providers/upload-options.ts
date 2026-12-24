@@ -6,7 +6,7 @@ import type { PutObjectOptions, SignedUploadUrlOptions } from '@setu-ts/common';
  * SigV4 and GCS V4 allow up to seven days. Azure's SAS has no equivalent limit
  * imposed by the existing signer.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function assertUploadSigningOptions(
   options: SignedUploadUrlOptions,
@@ -21,7 +21,7 @@ export function assertUploadSigningOptions(
   }
 }
 
-/** Refuses explicit null attributes before consuming a stream. @since 0.14.0 */
+/** Refuses explicit null attributes before consuming a stream. @since 0.14.1 */
 export function assertStreamOptions(options: PutObjectOptions | undefined): void {
   if (options === null || options?.contentType === null || options?.metadata === null) {
     throw new TypeError('putStream options and attributes cannot be null');

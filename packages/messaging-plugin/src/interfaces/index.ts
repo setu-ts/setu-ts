@@ -876,7 +876,7 @@ export interface CustomMessagingOptions extends MessagingCommonOptions {
   instance: ICustomMessageBroker;
 }
 
-/** A custom broker with an optional framework trace-header channel. @since 0.14.0 */
+/** A custom broker with an optional framework trace-header channel. @since 0.14.1 */
 export interface ICustomMessageBroker extends IMessageBroker {
   /**
    * Carries framework headers to MessageMetadata.headers on delivery.

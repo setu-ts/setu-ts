@@ -38,7 +38,7 @@ import {
 /**
  * Receives the pathname and stderr diagnostic for a skipped ancestor manifest.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type AncestorManifestWarning = (path: string, message: string) => void;
 
@@ -53,7 +53,7 @@ export type AncestorManifestWarning = (path: string, message: string) => void;
  *   a refusal for unreadable target text
  * @returns The manifest, or undefined when it is missing, refused or invalid
  * @throws {WorkspaceManifestReadError} A target errno failure or a requested unreadable-target refusal
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function readBoundedManifest(
   fs: IFileSystem,
@@ -113,7 +113,7 @@ export async function readBoundedManifest(
  *   workspace root (e.g. `setu add`)
  * @param warn - Receives ancestor errno warnings for the command
  * @returns A link or filesystem refusal, or undefined when neither was found
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function refuseSymlinkedMember(
   fs: IFileSystem,

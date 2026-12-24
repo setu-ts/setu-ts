@@ -137,7 +137,7 @@ function cannotReadDotenvFile(path: string): string {
  *   the bounded reader refuses (a symbolic link, over 1 MiB, not UTF-8), or a
  *   declared path whose real resolution leaves the project, is reported once
  *   and that file is skipped, without refusing the command
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function loadProjectDotenv(
   deps: IProjectDotenvDependencies,

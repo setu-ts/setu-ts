@@ -188,7 +188,7 @@ function hrTimeOf(ms: number): [number, number] {
  * @param clocks - The epoch clocks: the series start, and the wall-clock
  *   reader called once per translation for the end time
  * @returns The metric list of one scope
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function translateSnapshots(
   snapshots: readonly MetricSnapshot[],
@@ -309,7 +309,7 @@ function histogramPointsOf(
  * @param clocks - The epoch clocks: the series start, and the wall-clock
  *   reader called once per collect for the point's end time
  * @returns A producer shaped exactly like sdk-metrics' `MetricProducer`
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function createRegistryMetricProducer(
   source: MetricSnapshotSource,
@@ -358,7 +358,7 @@ export interface OtlpMetricsExport {
  *   every collect for the point's end time
  * @returns The export handle; `shutdown()` runs the final export
  * @throws {OptionalDependencyUnavailableError} When a peer is not installed
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function createOtlpMetricsExport(
   source: MetricSnapshotSource,

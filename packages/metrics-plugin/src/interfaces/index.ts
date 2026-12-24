@@ -154,7 +154,7 @@ export interface MetricsPluginOptions {
 /**
  * The OTLP export configuration.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface MetricsExportOptions {
   /** Push the registry to a collector over OTLP/HTTP. */
@@ -164,7 +164,7 @@ export interface MetricsExportOptions {
 /**
  * The collector endpoint configuration.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface OtlpEndpointOptions {
   /** The collector's OTLP/HTTP metrics endpoint. */

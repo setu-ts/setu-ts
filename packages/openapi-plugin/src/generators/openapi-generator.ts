@@ -370,7 +370,7 @@ export interface OpenApiMediaTypeObject {
  * {@linkcode OpenApiMediaTypeObject}, the `schema` is optional: an entry with
  * no `schema` is the OpenAPI 3.1 form for raw bytes (e.g. `application/pdf`).
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface OpenApiResponseMediaTypeObject {
   /** The media type's body schema; absent for raw bytes. @since 0.14.0 */

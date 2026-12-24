@@ -137,7 +137,7 @@ function sweepOne(conn: WebSocketConnection, now: number, options: HeartbeatOpti
  * @param options - Heartbeat configuration
  * @param conn - The connection
  * @returns Stops the interval; a no-op when no interval was started
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function startConnectionHeartbeat(
   runtime: IRuntimeServices,

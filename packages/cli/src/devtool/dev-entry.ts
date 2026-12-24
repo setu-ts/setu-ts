@@ -410,7 +410,7 @@ function isDevEntryPath(path: string): boolean {
  * @param report - Receives one line per file Prettier could not format
  * @param load - Loads Prettier; defaults to the real package
  * @returns The files to write, in the planned order
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function formatForWriter(
   files: readonly GeneratedFile[],
