@@ -12,16 +12,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
-- **database-plugin** — The README no longer quotes an SQL injection string, which made the
+- **database-plugin** (#642) — The README no longer quotes an SQL injection string, which made the
   registry's firewall refuse the package's publish request.
-- **runtime** — On Node, a WebSocket upgrade whose `Host` or path `@hono/node-server` 2.1.13
+- **runtime** (#642) — On Node, a WebSocket upgrade whose `Host` or path `@hono/node-server` 2.1.13
   refuses, whose `Host` is empty, or that is not a GET, is refused with 400. Before, some of these
   ended the process and others reached a different path.
-- **runtime** — On Node, with a WebSocket router installed, a request with `Upgrade` and
+- **runtime** (#642) — On Node, with a WebSocket router installed, a request with `Upgrade` and
   `Connection: Upgrade` headers that announces a body is refused with 400, where its body used to be
   dropped.
-- **runtime** — `@hono/node-server` is required at 2.1.13 or later, whose `Host` check no longer
-  lets a `Host` change the request path.
+- **runtime** (#642) — `@hono/node-server` is required at 2.1.13 or later, whose `Host` check no
+  longer lets a `Host` change the request path.
 
 ## [0.14.0] — 2026-12-20
 
