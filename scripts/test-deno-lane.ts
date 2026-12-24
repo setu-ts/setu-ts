@@ -5,8 +5,15 @@ import { isNotFound } from './lib/run.ts';
 import { DENO_LANE_TESTS, DENO_ONLY_SOURCES, denoLaneGroup } from './test-lanes.ts';
 import { belowThreshold, parseCoverageTable, validateTargetSet } from './deno-lane-coverage.ts';
 
-/** Runs the native-runtime proofs in their owning members permission scopes. */
+/**
+ * Runs the native-runtime proofs in their owning members permission scopes.
+ *
+ * `coverageDir` is deleted before the tests run. It has no default, so a unit
+ * test has to name a folder of its own and cannot delete the data of a lane
+ * running in the same checkout.
+ */
 export async function runDenoLane(
+  coverageDir: string,
   args: readonly string[] = [],
   run: (
     command: string,
@@ -38,7 +45,7 @@ export async function runDenoLane(
     { inherit: true, env },
   );
   if (prepared.code !== 0) return prepared.code;
-  await rm('coverage-deno-lane', { recursive: true }).catch((error) => {
+  await rm(coverageDir, { recursive: true }).catch((error) => {
     if (!isNotFound(error)) throw error;
   });
   const groups = new Map<string, string[]>();
@@ -63,9 +70,9 @@ export async function runDenoLane(
         '--allow-write',
         '--config=test/deno-lane/lane.config.json',
         '--frozen',
-        '--coverage=coverage-deno-lane',
+        `--coverage=${coverageDir}`,
         '--coverage-raw-data-only',
-        `--junit-path=coverage-deno-lane/${member}.xml`,
+        `--junit-path=${coverageDir}/${member}.xml`,
         ...tests,
         ...args,
       ],
@@ -75,7 +82,7 @@ export async function runDenoLane(
   }
   const report = await run(
     'deno',
-    ['coverage', 'coverage-deno-lane', `--include=${DENO_ONLY_SOURCES.join('|')}`],
+    ['coverage', coverageDir, `--include=${DENO_ONLY_SOURCES.join('|')}`],
     { env },
   );
   const text = report.stdout;
@@ -88,4 +95,6 @@ export async function runDenoLane(
   return testCode || report.code || (errors.length || below.length ? 1 : 0);
 }
 
-if (import.meta.main) process.exitCode = await runDenoLane(process.argv.slice(2));
+if (import.meta.main) {
+  process.exitCode = await runDenoLane('coverage-deno-lane', process.argv.slice(2));
+}
