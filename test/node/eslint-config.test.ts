@@ -189,6 +189,37 @@ describe('ESLint configuration parity with deno lint', () => {
     expect(await rulesFor('console.log(1);\n', 'scripts/sample.ts')).toContain('no-console');
   });
 
+  describe.each(['kernel', 'runtime', 'common'])('in packages/%s/src', (name) => {
+    const filePath = `packages/${name}/src/nested/sample.ts`;
+
+    it.each([
+      ['a getter', 'export const o = {\n  get v() {\n    return 1;\n  },\n};\n'],
+      ['a setter', 'export const o = {\n  set v(_next: number) {},\n};\n'],
+    ])('reports %s on an object literal', async (_name, code) => {
+      expect(await rulesFor(code, filePath)).toEqual(['no-restricted-syntax']);
+    });
+
+    it('accepts accessors on a class and methods on an object literal', async () => {
+      const code =
+        'export class C {\n  get v() {\n    return 1;\n  }\n  set v(_next: number) {}\n}\nexport const o = {\n  a: 1,\n  v() {\n    return 1;\n  },\n};\n';
+      expect(await rulesFor(code, filePath)).toEqual([]);
+    });
+
+    it.each([
+      ['the Function constructor', "export const f = new Function('return 1');\n"],
+      ['an empty enum', 'export enum Empty {}\n'],
+    ])('still reports %s', async (_name, code) => {
+      expect(await rulesFor(code, filePath)).toEqual(['no-restricted-syntax']);
+    });
+  });
+
+  it('accepts an accessor on an object literal outside the request-path sources', async () => {
+    const code = 'export const o = {\n  get v() {\n    return 1;\n  },\n};\n';
+    for (const path of ['packages/cli/src/sample.ts', 'packages/kernel/test/unit/sample.ts']) {
+      expect(await rulesFor(code, path)).toEqual([]);
+    }
+  });
+
   it('declares Node globals for JavaScript modules', async () => {
     expect(await rulesFor('export const env = process.env.HOME;\n', 'scripts/sample.mjs')).toEqual(
       [],

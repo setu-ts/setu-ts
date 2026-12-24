@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **kernel** (#646) — Finished requests are freed by V8's quick garbage collections again, as in
+  0.13.0. In 0.14.0 and 0.14.1 they were not, which cost about 12% of the requests a second on a
+  route with no database and about 4% on a 20-row database page.
 - **cli and 22 more packages** (#644) — `@since` names 0.14.1, not 0.14.0, in the packages whose
   0.14.0 never reached npm. `setu sync` updates that one comment in a workspace member's
   `src/transport/index.ts`.
