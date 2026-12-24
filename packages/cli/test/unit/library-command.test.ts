@@ -99,6 +99,14 @@ describe('setu generate --dir on a workspace', () => {
     );
   });
 
+  it('names the workspace in the usage of g app, and where to install after g library', async () => {
+    expect(await dispatch('app')).toContain('setu workspace broker <name> --dir=../acme`.');
+    expect(await dispatch('app', '--help')).toContain('workspace broker <name> --dir=../acme`.');
+    const npm = harness(undefined, true, 'node');
+    expect(await npm.run(['library', 'money'])).toBe(0);
+    expect(npm.out.text()).toContain('in the workspace root first');
+  });
+
   it('names a member below the workspace a schematic was pointed at', async () => {
     expect(await dispatch('service', 'tax')).toContain("Pass --dir='../acme/apps/<member>'.");
   });

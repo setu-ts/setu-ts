@@ -284,8 +284,10 @@ export async function runLibraryCommand(
   // Deno needs nothing: it resolves a member from the manifest glob directly.
   if (profile.manifestKind === 'npm') {
     deps.log('');
-    deps.log(`Run \`${profile.install}\` first — a workspace package is linked into node_modules`);
-    deps.log(`by the install, so the import above cannot resolve until it does.`);
+    deps.log(
+      `Run \`${profile.install}\` in the workspace root first — a workspace package is linked`,
+    );
+    deps.log(`into node_modules by the install, so the import above cannot resolve until it does.`);
   }
   await reportAgentsHint(deps, deps.dir, profile.runtime, deps.at);
   return EXIT_OK;

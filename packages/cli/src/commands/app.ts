@@ -199,7 +199,7 @@ function readRpcFlag(
  *
  * @param log - Output sink
  */
-function printUsage(log: (message: string) => void): void {
+function printUsage(log: (message: string) => void, at = ''): void {
   log(
     `Usage: ${PROGRAM_NAME} generate ${APP_VERB} <name> [--template <name>] ` +
       `[--port <n>] [--dir <path>]`,
@@ -238,7 +238,7 @@ function printUsage(log: (message: string) => void): void {
   log('');
   log(`The broker is the workspace's, recorded in ${WORKSPACE_MANIFEST}, and every member`);
   log('inherits it — services can only talk over a bus they share. Change it for every');
-  log(`member with \`${PROGRAM_NAME} workspace broker <name>\`.`);
+  log(`member with \`${PROGRAM_NAME} workspace broker <name>${at}\`.`);
 }
 
 /**
@@ -505,13 +505,13 @@ function planMember(
  */
 export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Promise<number> {
   if (args.flags['help'] === true || args.flags['h'] === true) {
-    printUsage(deps.log);
+    printUsage(deps.log, deps.at);
     return EXIT_OK;
   }
 
   const rawName = args.positionals[1];
   if (rawName === undefined) {
-    printUsage(deps.error);
+    printUsage(deps.error, deps.at);
     return EXIT_USAGE;
   }
 
