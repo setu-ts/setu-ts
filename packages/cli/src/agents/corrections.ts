@@ -16,8 +16,9 @@ export interface ICorrection {
   /** One short prose clause; may hold a code span. */
   readonly wrong: string;
   /**
-   * ONE TypeScript expression or statement of the right shape — or a
-   * `setu add <name>` command when the providing package is not installed.
+   * ONE TypeScript expression or statement of the right shape, or a
+   * `setu add <name>` command. With `importsFrom`, the brief adds the
+   * `setu add` step itself when the manifest does not declare the package.
    * Every code form is compiled against the real packages by
    * `test/brief-fence-compiler.test.ts`; the command form carries no code.
    */

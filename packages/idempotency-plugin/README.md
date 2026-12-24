@@ -66,7 +66,9 @@ await app.start({ port: 3000 });
 The route needs an authenticated principal (`ctx.request.user`), so put the application's
 authentication middleware before `idempotent()` (see [Placement](#placement)). A route with no
 authentication answers `401` until it sets `idempotent({ principal: 'optional' })`; read step 4 of
-[The HTTP check order](#the-http-check-order) first — anonymous callers share one scope.
+[The HTTP check order](#the-http-check-order) first — anonymous callers share one scope. With
+`required: false`, a request without a key reaches the handler with no principal check, so guard the
+route itself; `idempotent()` is not an access check.
 
 ## Placement
 

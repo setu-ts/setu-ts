@@ -2565,13 +2565,14 @@ hung pool without them fails `/ready`.
 
 The exact acquire-timeout message is `timeout exceeded when trying to connect`. pg-pool drops the
 waiter before rejecting it, so waiting may already be zero. A new-connection handshake timeout is
-not saturation. mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals are saturation the same
-way, with or without a `poolStats` callback (mysql2 exposes no default counters), and follow the
-progress rule above. When the probe goes unanswered, a callback that throws or returns a malformed
-snapshot leaves the status `degraded`, as does a probe that simply times out with no sign of a full
-pool. When the probe answers, a broken callback only omits `data.capacity`. The vector-store plugin
-owns another pool and adds `totalCount >= options.max` to its saturation rule; it counts its own
-statements and reports stale progress as down rather than degraded.
+not saturation. mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals (matched by message
+before mysql2 3.26.7, which has no codes for them) are saturation the same way, with or without a
+`poolStats` callback (mysql2 exposes no default counters), and follow the progress rule above. When
+the probe goes unanswered, a callback that throws or returns a malformed snapshot leaves the status
+`degraded`, as does a probe that simply times out with no sign of a full pool. When the probe
+answers, a broken callback only omits `data.capacity`. The vector-store plugin owns another pool and
+adds `totalCount >= options.max` to its saturation rule; it counts its own statements and reports
+stale progress as down rather than degraded.
 
 <!-- version:history -->
 
@@ -13456,27 +13457,32 @@ A hoisted schema uses its own Zod `.meta({ id })` / registry id when present. Ot
 combines the first site's hint and its path inside that schema, such as `PostOrdersBodyLinesItems`.
 A root's `<operation>Body` / `<operation>Response200` name is reserved before its descendants are
 hoisted, so a child cannot take it. Anonymous schemas still use their first site's hint; adding a
-prior use can change that hint. Use an explicit id for names independent of operation order. A
-schema carrying an id is a component at any use count, a primitive included; when its request and
-response forms differ, the second one documented gets the next free name (`Order2`). A schema
-registered with `addSchema` keeps the registered name instead of its id, and its request form is
-`<name>Input`; when it carries an id, the registered name is a `$ref` to an extra component such as
-`Schema`. A schema with an id nested in a registered schema gets the next free name where a route
-uses it, even when the forms agree. A nullable primitive stays inline. Regenerating a
-document/client may rename component types; inspect `setu client --check` output before replacing
-generated code.
+prior use can change that hint. Use an explicit id for a base name independent of operation order. A
+schema carrying an id is a component at any use count, a primitive included. The id names the first
+component documented from the schema. These get the next free name, such as `Order2`: its other
+form, when the request and response forms differ, as a plain `z.object`'s do (only the response form
+closes it to extra fields); each `params`, `query` or `headers` schema that uses it; and a route's
+use of a schema nested in an `addSchema` schema. The first use documented keeps the id, so the order
+of operations decides which one gets a suffix. A `.describe()` or `.meta()` copy that is a whole
+body or response is named after its route instead, such as `PostOrdersBody`. In bodies and
+responses, a schema registered with `addSchema` keeps the registered name instead of its id, and its
+request form, when it differs, is `<name>Input`; when it carries an id, each of those names is a
+`$ref` to an extra component such as `Schema`. A nullable primitive without an id stays inline.
+Regenerating a document/client may rename component types; inspect `setu client --check` output
+before replacing generated code.
 
 <!-- version:history -->
 
 **Single-use and primitive anonymous definitions inline (0.14.0).** An anonymous definition
-referenced exactly once among the reachable references — or one whose content is a primitive, a
-nullable primitive or an enum, whatever its count (a reused `formFile()` schema keeps one component)
-— is inlined: the `$ref` node is replaced with the definition, with any sibling keys already on the
-ref node (a `description`) kept and winning. Every other anonymous definition (an object or array
-referenced twice or more, or a recursive one) stays and is hoisted as before; named definitions
-(`.meta({ id })`, registry ids) stay components. Documents therefore lose components named
-`<Root><Property>` that were single-use, and their content moves inline: a generated client that
-imported such a type name loses it, and the way out is `.meta({ id })` on that child.
+referenced exactly once among the reachable references — or one whose content is a primitive or a
+nullable primitive, whatever its count, or an enum repeated inside one body or response (a reused
+`formFile()` schema keeps one component) — is inlined: the `$ref` node is replaced with the
+definition, with any sibling keys already on the ref node (a `description`) kept and winning. Every
+other anonymous definition (an object or array referenced twice or more, or a recursive one) stays
+and is hoisted as before, and so is one enum schema that separate bodies or responses use; named
+definitions (`.meta({ id })`, registry ids) stay components. Documents therefore lose components
+named `<Root><Property>` that were single-use, and their content moves inline: a generated client
+that imported such a type name loses it, and the way out is `.meta({ id })` on that child.
 
 `SchemaNodeHook` receives `(schema, path?)`, where path is a readonly JSON Schema position array,
 empty for the conversion root. The optional transformer definition-claim callback receives

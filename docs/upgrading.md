@@ -836,9 +836,10 @@ An operation naming a scheme the document's `securitySchemes` do not declare fai
 (`@setu-ts/openapi-plugin`).
 
 - An anonymous object or array definition referenced exactly once is now inlined, and an anonymous
-  primitive or enum (a reused date string, for example) is inlined wherever it is used, except a
-  reused `formFile()` schema, which keeps one component. A component nothing references is dropped,
-  so a generated client that imported such a type name loses it.
+  primitive (a reused date string, for example) is inlined wherever it is used, except a reused
+  `formFile()` schema, which keeps one component. An anonymous enum is inlined unless separate
+  bodies or responses use the same enum schema. A component nothing references is dropped, so a
+  generated client that imported such a type name loses it.
 - The way out is `.meta({ id })` on that child, or registering the schema with `addSchema`, which is
   always kept.
 

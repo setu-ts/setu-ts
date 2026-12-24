@@ -326,7 +326,7 @@ export function isStructuralShape(schema: OpenApiSchemaObject): boolean {
  * A nullable object or array is still one: a `z.object().nullable()` def is
  * `{ anyOf: [{ type: 'object', … }, { type: 'null' }] }`, so the check looks
  * through a single `anyOf`/`oneOf`/`allOf` combinator. A primitive, a nullable
- * primitive and an enum are NOT, so they inline whatever their reference count
+ * primitive and an enum are NOT, so within one conversion they inline whatever their reference count
  * is.
  *
  * @param node - The definition's content
@@ -1109,8 +1109,8 @@ export class ZodToOpenApi {
       if (aliases.has(key) || isRecursive(key)) continue;
       // Inline a single-use definition, and — whatever its count — an
       // anonymous definition whose content is NOT an object or array schema
-      // (M143l §3.4, the primitive arm): a primitive, a nullable primitive or
-      // an enum is small enough that a `$ref` to it is never smaller than the
+      // (M143l §3.4, the primitive arm), within this one conversion: a
+      // primitive, a nullable primitive or an enum is small enough that a `$ref` to it is never smaller than the
       // schema it replaces, and hoisting it would only add a component a
       // reader looks at for MODELS. A binary FILE definition is a model, not a
       // primitive: a reused file still shares one binary component.

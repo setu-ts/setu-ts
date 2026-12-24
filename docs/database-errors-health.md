@@ -336,12 +336,12 @@ saturated replica out of rotation at once. **Since 0.13.0** a probe that timed o
 pool client (node-postgres's `timeout exceeded when trying to connect`) is the same evidence:
 pg-pool removes the timed-out waiter before it rejects, so with `connectionTimeoutMillis` under the
 2-second probe bound the snapshot already reads `waiting: 0`. mysql2's `POOL_ENQUEUELIMIT` and
-`POOL_CONNLIMIT` refusals are the same evidence, code-carried: the pool refused before anything was
-sent. mysql2 exposes no default counters, but its default pool queues callers without a limit, and
-it emits an event when one has to queue. So without `poolStats` a refusal, or an unanswered probe
-with a caller queued since that probe started (the probe itself counts), is the evidence: with
-recent progress the indicator is `up` with `reachable: 'unknown'` and no `data.capacity`, and
-without it `degraded`.
+`POOL_CONNLIMIT` refusals are the same evidence, by code, or by message before mysql2 3.26.7, which
+has no codes for them: the pool refused before anything was sent. mysql2 exposes no default
+counters, but its default pool queues callers without a limit, and it emits an event when one has to
+queue. So without `poolStats` a refusal, or an unanswered probe with a caller queued since that
+probe started (the probe itself counts), is the evidence: with recent progress the indicator is `up`
+with `reachable: 'unknown'` and no `data.capacity`, and without it `degraded`.
 
 An explicit `poolStats` callback wins. Without it, a Drizzle instance whose public `$client` has
 numeric `totalCount`, `idleCount` and `waitingCount` gets pg-pool counters by default. mysql2 and

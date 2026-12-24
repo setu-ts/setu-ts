@@ -106,7 +106,9 @@ authentication middleware before it (see
 a route with no authentication answers `401` until it sets `@Idempotent({ principal: 'optional' })`,
 and then read step 4 of
 [The HTTP check order](https://github.com/setu-ts/setu-ts/blob/main/packages/idempotency-plugin/README.md#the-http-check-order)
-first — anonymous callers share one scope.
+first — anonymous callers share one scope. With `required: false`, a request without a key reaches
+the handler with no principal check, so guard the route itself; `@Idempotent()` is not an access
+check.
 
 `@UseGuards`, `@UseInterceptors`, `@UseFilters` and `@UseMiddleware` also accept a capability token
 — the branded string `createCapabilityToken` (or `serviceToken`) returns. A token is resolved ONCE

@@ -135,7 +135,7 @@ The example has no sign-up route; `start` seeds three demo users (`ada`, `bo`, `
 `ada@example.com`, `bo@example.com`, `cy@example.com`) the first time it runs on an empty database.
 `scripts/token.ts` prints ONLY the token on stdout (the app's logs go to stderr); `npm run -s`
 silences npm's banner so a command substitution captures the token alone (inside this repository,
-`pnpm --silent --dir apps/teams-class-based run token ada`):
+use `pnpm --silent --dir apps/teams-class-based run token <user>` here and below):
 
 ```sh
 TOKEN=$(npm run -s token ada)   # a one-hour JWT for ada

@@ -32,8 +32,9 @@ All notable changes to this project are documented here. The format follows
   imported from its file and used under any name, including through re-exports; a helper imported by
   name does not.
 - **cli** (PR pending) — The agent brief's corrections and plugin rules count a package the
-  project's starter provides, so a starter-composed project no longer reads `setu add cache` for a
-  cache it has; code from an undeclared package says to run `setu add` for it first.
+  project's starter provides, so it no longer names `setu add cache` for a cache the project has;
+  code from an undeclared package says to run `setu add` first. On Workers the cache correction
+  shows `CloudflarePlugin`, because `setu add cache` is refused there.
 - **cli, cloudflare-plugin** (PR pending) — The reply inbox's Durable Object migration uses
   `new_sqlite_classes`, in the microservice Workers scaffold, the cloudflare README and the example
   app, which the Workers Free plan accepts; a Worker already deployed keeps its `new_classes` entry.
@@ -59,6 +60,8 @@ All notable changes to this project are documented here. The format follows
 - **cli** (PR pending) — The `test/support/pages.ts` a full-stack page module writes passes the type
   check on Deno.
 - **cli** (PR pending) — The Deno image no longer ships the Setu CLI, esbuild and Prettier.
+- **cli** (PR pending) — A command `setu generate --dir <path>` advises carries the folder, so it
+  runs against the same project.
 - **cli** (#638) — `setu.E005` no longer counts an artifact named only in a comment, an import or a
   type position as registered by hand; a string, an object key or a use through an import alias
   still counts.
@@ -121,8 +124,9 @@ All notable changes to this project are documented here. The format follows
 - **database-plugin** (PR pending) — MySQL 1411, 1526, 1690 and 3854 errors no longer put the value
   they quote in the log; their status is unchanged.
 - **database-plugin** (PR pending) — mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals
-  answer `503` `database-pool-saturated`, and a probe that hits one while repository queries are
-  completing keeps `/ready` at 200, with or without `poolStats`.
+  (matched by message before mysql2 3.26.7) answer `503` `database-pool-saturated`, and a probe that
+  hits one while repository queries are completing keeps `/ready` at 200, with or without
+  `poolStats`.
 - **database-plugin** (PR pending) — On Drizzle with mysql2's default pool, a probe that waits
   behind queued callers keeps `/ready` at 200 while repository queries are completing, without
   `poolStats`.
@@ -1186,9 +1190,9 @@ All notable changes to this project are documented here. The format follows
   with `OpenApiDocumentOptionsError` reason `document-security`; the way out is to declare the
   scheme or name a declared one.
 - **openapi-plugin** (M143l, !3) — Documents lose components named `<Root><Property>`: an anonymous
-  object or array referenced once is inlined, and an anonymous primitive or enum (not `formFile()`)
-  everywhere; a client importing such a name loses it — `.meta({ id })` keeps it. A hand-declared
-  `Authorization`, `Accept` or `Content-Type` header parameter is dropped; the way out is a security
+  object or array referenced once is inlined, a primitive (not `formFile()`) everywhere, an enum
+  unless separate bodies or responses share it; `.meta({ id })` keeps the name. A hand-declared
+  `Authorization`, `Accept` or `Content-Type` header parameter is dropped: declare a security
   scheme.
 - **auth-plugin** (M143l, !3) — A `401` to a request that carried the API-key header gets no
   `WWW-Authenticate: Bearer` challenge; `requireAuth({ strategies: ['api-key'] })` makes a route
