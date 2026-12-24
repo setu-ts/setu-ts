@@ -18860,8 +18860,8 @@ every send has a time bound; an outage has a named status.
 - **V14-162** — Slack, Twilio and FCM sends have no time bound and no option adds one.
 - **V14-85** — With `dnsTtlMs` set, an SMTP replica that draws an unreachable address never becomes
   Ready.
-- **V14-40** — Redis Streams and Kafka never gather up to `maxWaitMs`; the Redis JSDoc and the
-  brokers page say they do.
+- **V14-40** — Redis Streams and Kafka never gather up to `maxWaitMs`; the Redis JSDoc says it does,
+  and the brokers page does not say that both deliver at once.
 - **V14-41** — The Redis queue runs jobs added in the same millisecond in random order.
 - **V14-56** — `MemoryQueue` slows as waiting jobs pile up.
 - **V14-72** — A RabbitMQ `.ready` queue without `x-max-priority` fails silently, not at start.
@@ -18934,7 +18934,8 @@ schema leaves no wrong reference in the document, and Deno and Bun refuse a malf
 - **V13-41** — Bun caps WebSocket messages at 16 MiB even when `maxMessageBytes` is `0` or higher.
 - **V13-61** — A `.meta({ id })` root still turns its enum child and its `.optional().describe()`
   child into components.
-- **V13-63** — No editable per-operation header is derived from the configured API-key header.
+- **V13-63** — No editable per-operation header is derived from the configured API-key header, and
+  the auth README says nothing about Swagger.
 - **V13-320** — `raw.body` streams past `maxBodyBytes`, with no bounded alternative.
 
 ### Milestone 152d: CLI
