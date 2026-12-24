@@ -18699,6 +18699,335 @@ changed file at the 90% per-file bar; `release:publish --dry-run` and `release:v
 
 ---
 
+## Milestone 152: The `v0.14.0` Smoke Closeout
+
+**Source:** the full `0.14.0` smoke programme of 2026-12-22 to 24, recorded in `smoke/DEFECTS.md` as
+V14-1 … V14-175: the row re-run (`smoke/V0140-OVERLAY.md`), Parts 27 and 28
+(`smoke/X124-X131-FINDINGS.md`, `smoke/X132-X138-FINDINGS.md`), the re-drive of every retained
+exercise (`smoke/V0140-REDRIVE.md`, `smoke/X112-X115-0140-FINDINGS.md`), Parts 24 to 26 with the
+retries, two rows found during the `0.14.1` hotfix and two by the review of the open fixes
+(`smoke/X106-X123-0140-FINDINGS.md`). It ran on a local registry built from the `v0.14.0` tag,
+because npm refused one of the 55 packages, so **it closes no row**: each is re-run on published
+packages.
+
+Of the 175 rows, two were withdrawn, two were fixed by #640, and 68 are already handled: one in the
+published `0.14.1`, one on `develop` by #646, and 66 on `fix/v14-smoke-fixes`, which merges before
+this milestone starts. That leaves **103 rows (12 High, 41 Medium, 50 Low)**. Fifteen older rows,
+V12 and V13, that are still open or partly fixed join them, listed by what is left of each.
+
+**What to expect when this milestone ships.** `0.15.0`, with no High row open. It gives no proof on
+a real cloud account: the Workers, Azure, Google and AWS rows are fixed against local `workerd`,
+emulators and stand-ins (`smoke/V0140-NOT-COMPLETED.md` lists what that leaves untested).
+
+**Decision (maintainer, 2026-12-24).** Every remaining row ships in `0.15.0`; no High-only patch
+release and no rows held back. There are no outside users before the public announcement, and V14-11
+needs a change to the account directory interface.
+
+**Split and order.** Four letters, each its own branch, worktree and session, and all four can run
+at the same time: no package source file belongs to two of them.
+
+- `fix/v14-smoke-fixes` merges first: it touches the same files. Then all four start from the same
+  `develop`. None waits for another to start; only two small pieces, marked in the table below, come
+  last.
+- `packages/cli` belongs to M152d alone, all 46 rows. Its commands share too many files (`add.ts`,
+  `project-files.ts`, `transport.ts`, the file writer) to be worked on by two sessions.
+- `packages/common` is split by file: each capability has its own, and the letter that owns the
+  plugin owns that file. A shared file no capability owns, such as `errors/problem-types.ts` or the
+  entry file of `cloudflare-plugin`, is settled at merge like the barrel.
+- Every letter edits `CHANGELOG.md`, `docs/upgrading.md`, `PUBLIC_API.md`, `ROADMAP.md`, `CLAUDE.md`
+  and the `packages/common` barrel. Those conflict at merge: each letter after the first takes
+  `develop` in, once, before its last review.
+- M152a and M152c are **security-audited** before they merge, and so is any other letter whose diff
+  crosses a trust boundary.
+
+A few rows need a small piece in another letter. The row is done when all its pieces have merged.
+
+| Row     | Owner | Piece elsewhere                                                                           |
+| ------- | ----- | ----------------------------------------------------------------------------------------- |
+| V14-12  | M152d | an optional sender on account mail (M152a) and on notifications (M152b)                   |
+| V14-14  | M152a | the mail event source gets the same options (M152b), once M152a's plan has named them     |
+| V14-78  | M152c | only if the peer range cannot fix it: what `add database` installs (M152d)                |
+| V14-87  | M152c | the generated telemetry preload (M152d)                                                   |
+| V13-63  | M152c | exposing the configured API-key header, if `auth-plugin` has to change (M152a)            |
+| V13-270 | M152d | the type parameter on `SubscriptionDefinition` (M152b), which merges before the generator |
+
+**Gates for the whole milestone.** Beside each letter's own gates:
+
+- every code fix ships with a test that fails without it; for a CLI row that is a row in the
+  scaffold-and-boot gate, not only a unit test. A documentation row is checked by the docs-claims
+  pass;
+- a fix for a broker, database or provider row is proved against the backend, emulator or stand-in
+  the row was found on;
+- after `0.15.0` is published, every row is re-run on it with `0.14.1` as the control.
+
+| Letter    | Kind   | Shape                            | High | Medium | Low | Older |
+| --------- | ------ | -------------------------------- | ---- | ------ | --- | ----- |
+| **M152a** | design | Accounts, Tenants and Database   | 4    | 5      | 6   | 4     |
+| **M152b** | design | Messaging, Workers and Providers | 4    | 8      | 14  | 1     |
+| **M152c** | design | HTTP, Observability and Clients  | 2    | 8      | 12  | 4     |
+| **M152d** | fix    | CLI                              | 2    | 20     | 18  | 6     |
+
+### Milestone 152a: Accounts, Tenants and Database
+
+**Kind:** design. **Rows:** 19. **Packages:** `auth-plugin`, `audit-plugin`, `database-plugin`,
+`secrets-plugin`, and the D1 data source in `cloudflare-plugin`. Ships in `0.15.0`.
+**Security-audited** before it merges.
+
+**Outcome.** A password reset, a verification and an access token are bound to their tenant and end
+on time. Replaying an old refresh token does not stall the process. A sign-in flood cannot push
+successful sign-ins out of the audit. A refused value, a missing key and an unmet write concern each
+have a named answer, and the docs match the adapters on MySQL.
+
+**The plan settles:**
+
+- V14-11: how an account directory learns the tenant, and binding the token to it.
+- V14-67: a default lifetime, or refusing to start without one.
+- V14-66: cap or index the in-memory store, and whether to ship a Redis or database refresh store.
+- V14-168: re-check ownership before a write, or require a binary collation on the tenant column.
+- V14-14/69: what is dropped first when audit events flood.
+- V14-14: the option names, which M152b reuses for the mail event source.
+- V14-169: 504 "may have been applied" for an unmet write concern and an interrupted write.
+- V14-77: what `update()` on a missing key answers.
+
+**The rows:**
+
+- **V14-11** (High) — Password reset crosses tenants.
+- **V14-66** (High) — Replaying one old refresh token stalls the whole process.
+- **V14-67** (High) — `RefreshTokenService` access tokens never expire unless
+  `accessToken.expiresIn` is set.
+- **V14-168** (High) — On MySQL's default collation, a tenant can change and delete the rows of a
+  tenant whose id differs only in case.
+- **V14-13** — Access tokens minted by `RefreshTokenService` nest custom claims.
+- **V14-14** — Authentication-event bounds are fixed, with the audit listener behind application
+  listeners.
+- **V14-69** — A failed-sign-in flood keeps every successful sign-in out of the audit.
+- **V14-52** — The database-per-tenant pool thrashes at its default `maxOpen` of 16.
+- **V14-169** — A MongoDB write that is stored but misses its write concern answers a masked 500.
+- **V14-110** — On Prisma×MySQL a value refused with error 1265 (`WARN_DATA_TRUNCATED`) answers a
+  masked 500, not 400.
+- **V14-77** — `IRepository.update()` on a missing key is a masked 500.
+- **V14-91** — Drizzle on MySQL in a transaction returns the pre-write row from `update`.
+- **V14-47** — `FieldDecryptionError` names no row.
+- **V14-44** — A missing or short `fieldKeys` key is noticed only on first use.
+- **V14-5** — The mysql2 escaping note is stale.
+- **V13-50** — A refused pool acquire is still logged at `error` as "temporarily unavailable", once
+  per request.
+- **V13-134** — The "Bounding a call" table marks its mysql2 row unverified and has no row for the
+  SQLite drivers.
+- **V13-183** — The database agent card does not say what order `findPage` returns without
+  `orderBy`.
+- **V13-253** — Nothing says that Prisma on MySQL can return the row as it was before from
+  `update()`.
+
+### Milestone 152b: Messaging, Workers and Providers
+
+**Kind:** design. **Rows:** 27. **Packages:** `queue-plugin`, `messaging-plugin`,
+`realtime-backplane-plugin`, `sse-plugin`, `cloudflare-plugin` (realtime), `storage-plugin`,
+`mail-plugin`, `notification-plugin`. Ships in `0.15.0`.
+
+**Outcome.** A subscription does not slow publishing on Redis Streams or RabbitMQ. Two SQS job names
+never dead-letter each other, and shutdown or a duplicate delivery does not spend or fail a good
+job. A Worker that publishes or only holds SSE streams stays connected to the hub, and reconnects
+after the hub restarts. A late or cut provider answer never ends the process or hangs a caller;
+every send has a time bound; an outage has a named status.
+
+**The plan settles:**
+
+- V14-153: return an unknown job name to the queue, or refuse two names on one URL at start.
+- V14-59: a separate Redis connection per subscription.
+- V14-33: the default Redis queue throughput.
+- V14-111/112: who keeps the hub connection open and re-opens it.
+- V14-162: the default time bound for Slack, Twilio and FCM.
+
+**The rows:**
+
+- **V14-59** (High) — The Redis Streams broker collapses to about 2 messages a second at 1,000
+  published, with no error.
+- **V14-153** (High) — Two job names mapped to one SQS queue URL dead-letter each other's valid
+  jobs.
+- **V14-111** (High) — An SSE publish from a Worker with no stream cuts it off from the hub for
+  good.
+- **V14-160** (High) — On the `gcs` storage arm, an answer that arrives after `requestTimeoutMs`
+  ends the process.
+- **V14-60** — RabbitMQ publishes hit the 15 s publish timeout at 200 messages a second once a
+  subscriber is attached.
+- **V14-33** — A backlogged Redis queue drains about one job per second by default.
+- **V14-154** — On SQS, a shutdown drain that times out spends a job attempt.
+- **V14-155** — The same job id delivered twice at once on SQS reports a successful job as failed.
+- **V14-112** — After the hub object restarts, a Worker that only holds SSE streams hears nothing
+  from the others.
+- **V14-161** — A GCS upload answered 500, 502, 503 or 504 is a masked 500.
+- **V14-162** — Slack, Twilio and FCM sends have no time bound and no option adds one.
+- **V14-85** — With `dnsTtlMs` set, an SMTP replica that draws an unreachable address never becomes
+  Ready.
+- **V14-40** — Redis Streams and Kafka never gather up to `maxWaitMs`; the Redis JSDoc says it does,
+  and the brokers page does not say that both deliver at once.
+- **V14-41** — The Redis queue runs jobs added in the same millisecond in random order.
+- **V14-56** — `MemoryQueue` slows as waiting jobs pile up.
+- **V14-72** — A RabbitMQ `.ready` queue without `x-max-priority` fails silently, not at start.
+- **V14-94** — The Kafka backplane delivers one sender's frames out of order across replicas.
+- **V14-157** — Starting while SQS is down switches off the redrive protection until the next
+  restart.
+- **V14-158** — A cancelled idle SQS long poll can still take a message after exit; the README says
+  it cannot.
+- **V14-159** — A `.fifo` queue is accepted at start, but every `add` answers 500.
+- **V14-163** — A GCS `getStream` whose connection is lost mid-body never ends.
+- **V14-164** — An Azure `get` whose connection is cut mid-body answers a masked 500, not 503.
+- **V14-165** — A refused credential on `exists` logs no reason on `azure` and `b2`.
+- **V14-166** — The `sms` channel drops `subject` silently.
+- **V14-156** — Most mail outages still answer a masked 500.
+- **V14-170** — Two docs disagree on whether the MySQL outbox table is verified.
+- **V13-267** — A consume-only service never reports a dead Service Bus.
+
+### Milestone 152c: HTTP, Observability and Clients
+
+**Kind:** design. **Rows:** 26. **Packages:** `runtime`, `kernel`, `metrics-plugin`,
+`telemetry-plugin`, `openapi-plugin`, `sdk`, `decorator-plugin`, `websocket-plugin`, `grpc-plugin`,
+`worker-pool-plugin`, `static-plugin`, `exceptions`, and the website's problem-type pages. Ships in
+`0.15.0`. **Security-audited** before it merges.
+
+**Outcome.** A fresh project installs with every database arm, the telemetry preload costs nothing
+when unused, and spans leave a Worker. A committed write is not reported as failed, a generated
+client reaches its own version, handler failures are logged once, at the right level, a recursive
+schema leaves no wrong reference in the document, and Deno and Bun refuse a malformed `Host` with a
+400, as Node does.
+
+**The plan settles:**
+
+- V14-114: how a span is flushed before the Worker ends.
+- V14-87: when the preload registers its hook, and what pool workers inherit.
+- V14-54: what a committed write answers when its cache eviction fails.
+- V14-7: how a per-version client selects its version.
+- V14-28: which gRPC codes log at `error`.
+- V14-172/173: one `Host` rule for the three adapters, including what an empty `Host` answers,
+  checked by one shared test on Node, Deno and Bun, for plain requests and upgrades.
+- V14-174: how a reference to the schema itself is rewritten without making a component refer to
+  itself. Done means no `#` reference and no such component across a table of recursive shapes and
+  uses, and a generated client that compiles.
+
+**The rows:**
+
+- **V14-78** (High) — Regression: `npm install` fails after `setu add database --type bigtable`.
+- **V14-87** (High) — The telemetry preload is inherited by every Node pool worker and leaks per
+  worker.
+- **V14-32** — Built-in HTTP metrics never carry exemplars.
+- **V14-114** — With the OTLP exporter on Workers, a request's span never leaves the Worker.
+- **V14-7** — Per-version clients cannot call their version under header or media-type versioning.
+- **V14-24** — A decorated gateway handler that throws is logged nowhere.
+- **V14-54** — A committed write answers 503 when its `@CacheEvict` fails.
+- **V14-88** — The worker-pool sizing advice does not stop rotation.
+- **V14-172** — On Deno, a crafted `Host` header changes the request path.
+- **V14-174** — A recursive schema with an id can leave `"$ref": "#"` in the document.
+- **V14-35** — OTLP metrics report `service.name` "hono-app".
+- **V14-36** — Every 4xx server span is marked Error.
+- **V14-38** — A collector outage is silent.
+- **V14-51** — The batch span processor takes no options.
+- **V14-28** — Every gRPC handler error is logged at `error` with a full stack.
+- **V14-64** — `grpcClient` does not resend a call whose connection was refused.
+- **V14-75** — The drain 503 keeps the connection alive.
+- **V14-71** — Every start and every `setu client` run warns about description-only response
+  declarations.
+- **V14-46** — A static-file miss or refusal answers 404 with an empty body.
+- **V14-23** — Problem `type` URIs have no page.
+- **V14-173** — On Bun, a malformed `Host` header answers 500 instead of 400.
+- **V14-175** — A copied `formFile()` field keeps only its description in the document.
+- **V13-41** — Bun caps WebSocket messages at 16 MiB even when `maxMessageBytes` is `0` or higher.
+- **V13-61** — A `.meta({ id })` root still turns its enum child and its `.optional().describe()`
+  child into components.
+- **V13-63** — No editable per-operation header is derived from the configured API-key header, and
+  the auth README says nothing about Swagger.
+- **V13-320** — `raw.body` streams past `maxBodyBytes`, with no bounded alternative.
+
+### Milestone 152d: CLI
+
+**Kind:** fix. **Rows:** 46. **Packages:** `cli`, `full-stack-starter`, and the website's `llms.txt`
+builder. Ships in `0.15.0`.
+
+**Outcome.** Each `add` and `new` answer produces wiring that works or a refusal, and an interrupted
+prompt leaves the project usable. Every ordinary name generates a project that builds and starts,
+and an upgraded project loses no file to `sync`. `adopt` loses no hand-written file, and the
+workspace commands work on what the CLI itself wrote.
+
+**The plan settles:**
+
+- V14-100: how a fresh clone gets its signing secret.
+- V14-134: refuse colliding names, or generate code that cannot collide.
+- V14-79/90: what `sync` does with registrars it no longer writes.
+- V14-138: keep, merge or refuse an existing Compose file.
+
+**The rows:**
+
+- **V14-134** (High) — `setu g module` names collide with the template's own imports, so the build
+  stops.
+- **V14-138** (High) — `setu adopt` replaces the project's own `docker/compose.yaml`, unmentioned.
+- **V14-12** — Account mail fails in a project wired by `setu add mail --provider smtp`.
+- **V14-2** — Every new Workers project installs a `ws` with a High advisory.
+- **V14-119** — `add messaging sse realtime-backplane --broker nats --backplane messaging` writes a
+  backplane that delivers nothing.
+- **V14-120** — `add mail --provider ses` turns the project's own tests red, unwarned.
+- **V14-121** — On a minimal project `add http-security` registers nothing and `check` is silent.
+- **V14-122** — On full-stack, `add idempotency --store redis` prints a step that cannot be
+  followed.
+- **V14-128** — Closing the terminal window at a `setu add` question crashes the CLI and leaves the
+  project locked.
+- **V14-129** — `--dry-run=true` performs the write and exits 0.
+- **V14-130** — On a Drizzle project, `setu add database --yes` writes the memory database.
+- **V14-100** — A fresh clone cannot run its own `npm test`: the signing secret exists only in the
+  git-ignored `.env`.
+- **V14-135** — `setu g plugin health` on a REST project exits 0, and the project no longer starts.
+- **V14-136** — On Deno, ordinary `generate` output fails the project's own `deno fmt --check`.
+- **V14-79** — `setu sync` deletes registrars on a project upgraded from the 0.10–0.12 layout.
+- **V14-90** — Regression: a 0.10.0 project upgraded by the guide does not compile, and `setu check`
+  passes it.
+- **V14-139** — `setu workspace rpc <member> grpc` exits 1 on a workspace the CLI just wrote.
+- **V14-140** — `setu adopt` leaves files the CLI wrote at the root.
+- **V14-141** — A Bun project adopted before its first `bun install` is recorded as Node.
+- **V14-142** — An adopted microservice cannot find a service added after it.
+- **V14-145** — `setu sync` recreates files for a member whose folder was removed.
+- **V14-146** — `workspace broker`, `workspace rpc` and `devtool enable` take no project lock.
+- **V14-123** — On a minimal project the transport guidance names the wrong things.
+- **V14-132** — `setu new` offers answers its own flags make illegal, usually as the default.
+- **V14-103** — `setu new --runtime deno --broker service-bus --devtool` writes a `setu.config.ts`
+  that fails `deno fmt --check`.
+- **V14-147** — Two `setu new` runs into one absent folder both exit 0 and mix two templates.
+- **V14-148** — A mistyped `setu workspace` operation prints only the usage of `ports`.
+- **V14-149** — On a full disk seven commands print `ENOSPC` without the path.
+- **V14-151** — `setu add` does not say that it could not read `setu.config.ts`.
+- **V14-152** — Any command in a deleted directory dies with a Node stack trace.
+- **V14-116** — `setu add static` on Workers prints a registration that serves nothing.
+- **V14-34** — `setu add telemetry` instruments only the first database driver a member declares.
+- **V14-137** — `g module --adopt-controllers` can leave a moved controller that fails the format
+  check.
+- **V14-101** — W005 advice suggests a placeholder export name and cites a missing file.
+- **V14-150** — `check` refuses a `setu.config.ts` that uses a factory from another module.
+- **V14-84** — The full-stack scaffold's `/favicon.svg` answers 404 in `start:dev`.
+- **V14-118** — No document says how one feature module should call another.
+- **V14-22** — `llms.txt` leaves out the 38 `/examples/` walkthrough pages.
+- **V14-143** — The NATS topic warning misses calls with type arguments.
+- **V14-144** — `setu adopt --dry-run` misses a conflict the real run refuses.
+- **V12-125** — `setu check` exits 0 on a stale agent brief, and the generated `check` script does
+  not pass `--strict`.
+- **V13-16** — The Compose healthcheck `timeout` has no setting.
+- **V12-82** — `drizzle.config.ts` falls back to `''`, so drizzle-kit fails with an unnamed
+  `url: ''` error.
+- **V13-176** — The `memory` arm of `add vector-store` stays unwired, and `add session`, `add di`
+  and `add feature-flags` print a complete call instead of writing it.
+- **V13-270** — There is no subscription or responder generator, and `SubscriptionDefinition` has no
+  type parameter.
+- **V13-153** — `adopt` only prints the `setu.config.ts` lines; until they are added by hand,
+  `workspace broker` and `workspace rpc` refuse.
+
+**Deliverables:**
+
+- [ ] **M152a** — Accounts, Tenants and Database
+- [ ] **M152b** — Messaging, Workers and Providers
+- [ ] **M152c** — HTTP, Observability and Clients
+- [ ] **M152d** — CLI
+- [ ] Every row re-run on published `0.15.0`
+- [x] **ROADMAP.md** — this section and the Progress Tracking rows `152a` to `152d`
+
+---
+
 ## Progress Tracking
 
 | Milestone | Status | Package                                                                                                                                                                                                                                                                                   |
@@ -19017,3 +19346,7 @@ changed file at the 90% per-file bar; `release:publish --dry-run` and `release:v
 | 149       | ✅     | queue + messaging + worker-pool + notification + storage + mail — background work and app services                                                                                                                                                                                        |
 | 150       | ✅     | kernel + decorator + openapi + websocket + grpc + resilience + metrics + telemetry — HTTP, protocols and observability                                                                                                                                                                    |
 | 151       | ✅     | runtime + common + cli + apps/webhooks — outbound requests to user-supplied URLs, and webhooks                                                                                                                                                                                            |
+| 152a      | ⬜     | auth, audit, database, secrets, cloudflare (D1) — Accounts, Tenants and Database; 19 rows (security-audited)                                                                                                                                                                              |
+| 152b      | ⬜     | queue, messaging, realtime-backplane, sse, cloudflare, storage, mail, notification — Messaging, Workers and Providers; 27 rows                                                                                                                                                            |
+| 152c      | ⬜     | runtime, kernel, metrics, telemetry, openapi, sdk, decorator, websocket, grpc, worker-pool, static, exceptions, website — HTTP, Observability and Clients; 26 rows (security-audited)                                                                                                     |
+| 152d      | ⬜     | cli, full-stack-starter, website — CLI; 46 rows                                                                                                                                                                                                                                           |
