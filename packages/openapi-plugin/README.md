@@ -95,7 +95,8 @@ their first use site. This changes some component/type names from 0.11.0: regene
 and client together and review the `setu client --check` diff. A schema carrying an id is a
 component at any use count, a primitive included, where an anonymous schema used once would inline.
 When its request and response forms differ, as a plain `z.object` does (only the response form
-closes it to extra fields), the second one documented gets the next free name, such as `Order2`.
+closes it to extra fields), the second one documented gets the next free name, such as `Order2`. A
+schema registered with `addSchema` keeps the registered name instead of its id.
 
 <!-- version:history -->
 

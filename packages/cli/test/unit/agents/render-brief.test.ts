@@ -299,6 +299,11 @@ describe('corrections and the index sentence', () => {
     expect(text).not.toContain('createUploadMiddleware');
     expect(text).not.toContain('`setu add storage`');
     expect(correctionsOf(text)).toContain('Run `setu add auth` first.');
+    // `setu add` refuses cache there too, so the cache line names the binding's package.
+    expect(text).not.toContain('`setu add cache`');
+    expect(correctionsOf(renderBrief(agentFacts(facts)))).toBe(
+      '- Wrong: a module-level `Map` used as a cache. Right: `setu add cloudflare`',
+    );
     // Declared by hand, the package is there to import.
     const declared = new Set([...starter, 'storage-plugin']);
     expect(renderBrief(agentFacts({ ...facts, installed: declared }))).toContain(

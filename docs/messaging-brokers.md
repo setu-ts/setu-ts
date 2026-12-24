@@ -130,13 +130,14 @@ Every failed delivery is logged once at `error` where it happened: one that is r
 is dead-lettered by its `RabbitMQ dead-lettered to …` line alone, and a failed batch as one
 `Message handler failed (batch of N): …` line, plus a dead-letter line for each message it
 dead-letters. When a dead-letter copy cannot be published, `Message handler failed: …` is logged
-beside `RabbitMQ disposition failed; original remains unacked: …`. A logger that throws does not
-change a delivery's outcome. Retry copies preserve body bytes, messageId, timestamp and transport
-headers (including traceparent), adding `x-setu-attempt` (absent means initial attempt 1). Copies
-omit `expiration`, `userId` and the `CC`/`BCC` headers: RabbitMQ refuses another user's `user_id` by
-closing the channel, and CC/BCC would deliver the copy to the queues they name. Malformed attempt
-headers dead-letter immediately. Dead letters add `x-setu-attempts`, `x-setu-topic` and
-`x-setu-error`, rendered via `describeError` and bounded to 1 KiB UTF-8.
+beside `RabbitMQ disposition failed; original remains unacked: …`, except for a failed batch, whose
+`(batch of N)` line already named the error. A logger that throws does not change a delivery's
+outcome. Retry copies preserve body bytes, messageId, timestamp and transport headers (including
+traceparent), adding `x-setu-attempt` (absent means initial attempt 1). Copies omit `expiration`,
+`userId` and the `CC`/`BCC` headers: RabbitMQ refuses another user's `user_id` by closing the
+channel, and CC/BCC would deliver the copy to the queues they name. Malformed attempt headers
+dead-letter immediately. Dead letters add `x-setu-attempts`, `x-setu-topic` and `x-setu-error`,
+rendered via `describeError` and bounded to 1 KiB UTF-8.
 
 Error descriptions and payloads may contain sensitive data: grant queue and diagnostic-log access
 only to readers trusted with that data, and apply retention policy. Dead-letter log lines normalize
@@ -509,7 +510,9 @@ not applied.".
 RabbitMQ answers by what reached the broker. A publish on a channel or connection that was already
 gone — the exchange declaration or the publish itself refused because the channel had closed — sent
 nothing, and rejects with `BackendUnavailableError` (`503`), as does a publish the broker explicitly
-refused. A message that was written before the channel closed may be stored, and rejects with
+refused. A server that refuses the exchange declaration itself (`PRECONDITION_FAILED`,
+`ACCESS_REFUSED`, `NOT_FOUND`) is the exception: its error is returned unchanged and answers a
+masked `500`. A message that was written before the channel closed may be stored, and rejects with
 `BackendOutcomeUnknownError` (`504`). Before `connect()` and after `disconnect()` the publish keeps
 its plain "is not connected" error.
 

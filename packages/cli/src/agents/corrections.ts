@@ -77,9 +77,17 @@ export const CORRECTIONS: readonly ICorrection[] = [
   {
     id: 'module-cache',
     packages: ['cache-plugin'],
-    applies: (f) => !hasPackage(f, 'cache-plugin'),
+    applies: (f) => !hasPackage(f, 'cache-plugin') && f.runtime !== 'cloudflare-workers',
     wrong: 'a module-level `Map` used as a cache',
     right: 'setu add cache',
+  },
+  {
+    // `setu add` refuses the cache plugin on Workers; the KV binding is the cache there.
+    id: 'module-cache',
+    packages: ['cloudflare-plugin'],
+    applies: (f) => !hasPackage(f, 'cache-plugin') && f.runtime === 'cloudflare-workers',
+    wrong: 'a module-level `Map` used as a cache',
+    right: 'setu add cloudflare',
   },
   {
     id: 'own-api',

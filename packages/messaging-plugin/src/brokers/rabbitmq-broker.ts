@@ -239,8 +239,8 @@ function errorNameOf(error: unknown): string | undefined {
  * Whether the server closed the channel for a protocol reason. amqplib hands
  * the pending call the close frame as an `Error` carrying the AMQP reply code
  * as a NUMBER (`406` PRECONDITION_FAILED, `403` ACCESS_REFUSED, `404`
- * NOT_FOUND): the caller's or the topology's fault, which the caller keeps
- * verbatim rather than reading as an outage.
+ * NOT_FOUND). A publish keeps it verbatim when it answers its own exchange
+ * declaration; {@linkcode refusesAnotherCall} tells the rest apart.
  */
 function isServerCloseFrame(error: unknown): boolean {
   try {
@@ -965,6 +965,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    *   the connection, or explicitly refused the publish — so a retry is safe (503)
    * @throws {BackendOutcomeUnknownError} When the message was written and the channel closed
    *   before its confirm, so it may be stored (504)
+   * @throws {Error} The server's own close error, when it refuses the exchange declaration
    * @since 0.1.0
    */
   publish<T>(topic: string, message: T, options?: PublishOptions): Promise<void> {
@@ -983,6 +984,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
    *   the connection, or explicitly refused the publish — so a retry is safe (503)
    * @throws {BackendOutcomeUnknownError} When the message was written and the channel closed
    *   before its confirm, so it may be stored (504)
+   * @throws {Error} The server's own close error, when it refuses the exchange declaration
    * @internal
    */
   async publishWithHeaders<T>(

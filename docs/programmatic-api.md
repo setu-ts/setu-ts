@@ -466,16 +466,21 @@ The built-in HTTP collectors track their own metrics (`http_requests_total`,
 
 ### `addSchema(name, schema)`
 
-Contribute an OpenAPI schema.
+Contribute an OpenAPI schema: a Zod schema, or JSON Schema wrapped in `withJsonSchema`.
 
 ```typescript
-ctx.openapi.addSchema('User', {
-  type: 'object',
-  properties: {
-    id: { type: 'string' },
-    name: { type: 'string' },
-  },
-});
+import { withJsonSchema } from '@setu-ts/common';
+
+ctx.openapi.addSchema(
+  'User',
+  withJsonSchema({
+    type: 'object',
+    properties: {
+      id: { type: 'string' },
+      name: { type: 'string' },
+    },
+  }),
+);
 ```
 
 ## CLI Contributions

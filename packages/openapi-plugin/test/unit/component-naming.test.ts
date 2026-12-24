@@ -362,30 +362,54 @@ describe('an id names its component however many sites reach the schema', () => 
     }
   });
 
-  it('gives a registered parent and the routes one component per child', () => {
-    const line = z.object({ sku: z.string() }).meta({ id: 'Line' });
-    const generator = new OpenApiGenerator({});
-    generator.addSchema('Order', z.object({ lines: z.array(line) }));
-    const read: RouteInfo = {
-      method: 'GET',
-      path: '/lines',
-      definition: { handler: (ctx) => ctx.response.send(), schema: { response: { 200: line } } },
-    };
-    expect(schemasOf(generator.generate([read])).sort()).toEqual(['Line', 'Order']);
-    // The request side of the child is its `Input` twin, with nothing beside it.
-    const both = generator.generate([read, route('/lines', line)]);
-    expect(schemasOf(both).sort()).toEqual(['Line', 'LineInput', 'Order']);
-    expect(both.components!.schemas!.LineInput).toMatchObject({ type: 'object' });
-    expect(schemasOf(generator.generate([])).sort()).toEqual(['Line', 'Order']);
+  it.each([
+    [
+      'describe',
+      (schema: ZodType) => schema.describe('Where to ship'),
+      { description: 'Where to ship' },
+    ],
+    [
+      'meta',
+      (schema: ZodType) => schema.meta({ description: 'Old', deprecated: true }),
+      { description: 'Old', deprecated: true },
+    ],
+  ] as const)('keeps what a .%s() copy adds beside the reference', (_, copy, added) => {
+    const address = z.object({ street: z.string() }).meta({ id: 'Address' });
+    for (const parentId of [undefined, 'Order'])
+      for (const paths of [['/a'], ['/a', '/b']])
+        for (const registered of [false, true]) {
+          const plain = z.object({ billing: address, shipping: copy(address) });
+          const parent = parentId === undefined ? plain : plain.meta({ id: parentId });
+          const generator = new OpenApiGenerator({});
+          if (registered) generator.addSchema('Contributed', parent);
+          const doc = generator.generate(paths.map((path) => route(path, parent)));
+          const holders: Record<string, unknown>[] = [];
+          JSON.stringify(doc, (_key, value) => {
+            if (value?.properties?.shipping !== undefined) holders.push(value.properties);
+            return value;
+          });
+          expect(holders.length).toBeGreaterThan(0);
+          for (const { billing, shipping } of holders)
+            expect(shipping, `${parentId} ${paths} ${registered}`).toEqual({
+              ...(billing as object),
+              ...added,
+            });
+        }
   });
 
-  it('registers a schema that carries an id under the registered name alone', () => {
-    const line = z.object({ sku: z.string() }).meta({ id: 'Line' });
+  it('documents a registered schema whose child wraps another registered one', () => {
+    const order = z.strictObject({ n: z.number() }).meta({ id: 'Order' });
     const generator = new OpenApiGenerator({});
-    generator.addSchema('Row', line);
-    const { schemas } = generator.generate([]).components!;
-    expect(Object.keys(schemas!)).toEqual(['Row']);
-    expect(schemas!.Row).toMatchObject({ type: 'object', properties: { sku: expect.any(Object) } });
+    generator.addSchema('Order', order);
+    generator.addSchema(
+      'Box',
+      z.strictObject({ last: order.optional().meta({ id: 'LastOrder' }) }),
+    );
+    generator.addSchema('Other', z.strictObject({ ok: z.boolean() }));
+    const doc = generator.generate([route('/orders', order)]);
+    expect(schemasOf(doc)).toEqual(expect.arrayContaining(['Order', 'Box', 'Other']));
+    for (const [, name] of JSON.stringify(doc).matchAll(/"#\/components\/schemas\/([^"]+)"/g))
+      expect(schemasOf(doc)).toContain(name);
   });
 
   it.each([true, false])('registers a schema after a document used it, id=%s', (named) => {

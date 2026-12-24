@@ -749,6 +749,8 @@ export class ZodToOpenApi {
   #zod4ConversionRoot: unknown = undefined;
   /** Nodes at each position, including wrappers and transparent parent clones. */
   #conversionNodes = new Map<string, unknown[]>();
+  /** What each node the hook replaced held before, for the clones that share it. */
+  #replacedNodes = new Map<unknown, Record<string, unknown>>();
   /** Paths already reported unrepresentable in the current conversion. */
   #reportedPaths = new Set<string>();
 
@@ -832,9 +834,11 @@ export class ZodToOpenApi {
   #transformZod4(schema: Zod4SchemaLike, io: SchemaIo): OpenApiSchemaObject {
     const previousRoot = this.#zod4ConversionRoot;
     const previousNodes = this.#conversionNodes;
+    const previousReplaced = this.#replacedNodes;
     const previousReported = this.#reportedPaths;
     this.#zod4ConversionRoot = schema;
     this.#conversionNodes = new Map();
+    this.#replacedNodes = new Map();
     this.#reportedPaths = new Set();
     try {
       if (this.#onSchema !== undefined) {
@@ -865,6 +869,7 @@ export class ZodToOpenApi {
     } finally {
       this.#zod4ConversionRoot = previousRoot;
       this.#conversionNodes = previousNodes;
+      this.#replacedNodes = previousReplaced;
       this.#reportedPaths = previousReported;
     }
   }
@@ -889,8 +894,27 @@ export class ZodToOpenApi {
     if (nodes?.some((node) => node !== ctx.zodSchema && isCloneOf(node, ctx.zodSchema))) return;
     const replacement = isConversionRoot ? undefined : this.#onSchema?.(ctx.zodSchema, ctx.path);
     if (replacement !== undefined) {
+      this.#replacedNodes.set(ctx.zodSchema, { ...ctx.jsonSchema });
       replaceOwnKeys(ctx.jsonSchema, replacement);
       return;
+    }
+    // Zod leaves a `.describe()` or `.meta()` clone only what it adds beside the
+    // `$ref` to its original, by comparing it with the original's node. That node
+    // is a component `$ref` by now, so the comparison is repeated against what the
+    // node held; otherwise the clone would carry a full copy of the component.
+    if (ctx.jsonSchema.$ref !== undefined) {
+      for (const [node, held] of this.#replacedNodes) {
+        if (!isCloneOf(ctx.zodSchema, node)) continue;
+        for (const key of Object.keys(ctx.jsonSchema)) {
+          if (
+            key !== '$ref' &&
+            key in held &&
+            JSON.stringify(ctx.jsonSchema[key]) === JSON.stringify(held[key])
+          ) {
+            delete ctx.jsonSchema[key];
+          }
+        }
+      }
     }
     // A clone (`.describe()`, `.meta()`, a refinement) carries only the
     // annotations it added over its original's empty node, so the check reads
@@ -974,7 +998,10 @@ export class ZodToOpenApi {
       if (known !== undefined) return known;
       if (resolving.has(key)) return undefined;
       const raw = defs[key];
-      const ref = raw && typeof raw.$ref === 'string' ? raw.$ref : undefined;
+      // Only a BARE `$ref` is an alias: one with an annotation beside it (a
+      // `.describe()` clone) says more than its target, so it stays a definition.
+      const ref =
+        raw && typeof raw.$ref === 'string' && Object.keys(raw).length === 1 ? raw.$ref : undefined;
       if (ref === undefined) return undefined;
       let target: string | undefined;
       resolving.add(key);

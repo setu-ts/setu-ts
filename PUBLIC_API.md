@@ -13458,9 +13458,10 @@ A root's `<operation>Body` / `<operation>Response200` name is reserved before it
 hoisted, so a child cannot take it. Anonymous schemas still use their first site's hint; adding a
 prior use can change that hint. Use an explicit id for names independent of operation order. A
 schema carrying an id is a component at any use count, a primitive included; when its request and
-response forms differ, the second one documented gets the next free name (`Order2`). A nullable
-primitive stays inline. Regenerating a document/client may rename component types; inspect
-`setu client --check` output before replacing generated code.
+response forms differ, the second one documented gets the next free name (`Order2`). A schema
+registered with `addSchema` keeps the registered name instead of its id. A nullable primitive stays
+inline. Regenerating a document/client may rename component types; inspect `setu client --check`
+output before replacing generated code.
 
 <!-- version:history -->
 
