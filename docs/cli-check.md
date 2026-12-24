@@ -11,7 +11,7 @@ files the CLI owns. The [finding table](#findings) lists every id `setu check` r
 | Fail on warnings too                       | `setu check --strict`              |
 | Get findings as JSON                       | `setu check --json`                |
 | Rewrite the CLI-owned barrels              | `setu sync`                        |
-| See what `sync` would write                | `setu sync --dry-run`              |
+| See what `sync` would write and leave      | `setu sync --dry-run`              |
 | Check a pull request you have not reviewed | `setu check --strict --no-silence` |
 
 ## Wiring check (`setu check` and `setu sync`)
@@ -26,7 +26,7 @@ setu check --no-silence          # ignore .setu-ts/check.json
 setu check --json                # print findings as one JSON document on stdout
 setu check --dir apps/orders
 setu sync                        # rewrite managed barrels; at a workspace root also regenerate workspace files
-setu sync --dry-run              # print every managed file it would write
+setu sync --dry-run              # print the files it would write and the findings it would leave
 ```
 
 - It reads files and writes nothing. It does not start the app, so it needs no database or broker.
@@ -90,7 +90,8 @@ and exits with the worst result.
 `src/modules/index.ts`, each module `index.ts` that starts with the CLI's marker line, and a
 workspace member's `src/transport/index.ts`. It restores a deleted module `index.ts`, and prints
 what it would remove from a file edited by hand before rewriting it. Afterwards it prints whatever
-findings remain, and exits `1` if an error does.
+findings remain, and exits `1` if an error does. `--dry-run` writes nothing, prints the plan and the
+same remaining findings, and exits with the same code.
 
 At a workspace root, `setu sync` also regenerates the workspace files from `setu.workspace.json`.
 Run it after editing the manifest.

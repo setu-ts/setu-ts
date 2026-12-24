@@ -40,7 +40,9 @@ describe('help output', () => {
 
   it('describes workspace-root regeneration in sync help', async () => {
     const text = await helpText(['sync', '--help']);
-    expect(text).toContain('Print the project or workspace file plan, write nothing');
+    expect(text).toContain(
+      'Print the file plan and the findings a sync would leave, write nothing',
+    );
     expect(text).toContain('workspace');
   });
 

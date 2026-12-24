@@ -42,6 +42,8 @@ All notable changes to this project are documented here. The format follows
   example needs.
 - **cli** (PR pending) — A mistyped command with a flag suggests the command, and a mistyped
   `--example` the nearest example; an unknown or excluded example exits `2`.
+- **cli** (PR pending) — `setu sync --dry-run` prints the findings the sync would leave and exits
+  with its code; before, it exited `0` without them.
 
 ## [0.14.0] — 2026-12-20
 
