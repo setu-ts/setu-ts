@@ -95,7 +95,7 @@ const PLUGIN_NAME = 'database-plugin';
  * Internal — not exported from the package barrel.
  *
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface ConstructionLogger {
   /** One debug line, with optional metadata. */
@@ -110,7 +110,7 @@ export interface ConstructionLogger {
  * Internal — not exported from the package barrel.
  *
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface ConstructedDatabaseService {
   /** The adapter the service reads and writes through. */
@@ -156,7 +156,7 @@ export interface ConstructedDatabaseService {
  *   given
  * @throws {FieldEncryptionConfigError} When `encryption` names two entities
  *   whose names the adapter keys alike
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function constructDatabaseService(
   options: DatabasePluginOptions | undefined,
@@ -739,7 +739,7 @@ function buildAdapterOptions(opts?: DatabaseAdapterOptions): DatabaseAdapterOpti
  *
  * @param services - The registry to read `'logger'` from
  * @returns The logger if available, otherwise `undefined`
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function resolveLogger(services: IServiceRegistry): ConstructionLogger | undefined {
   if (services.has('logger')) {

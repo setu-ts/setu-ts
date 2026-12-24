@@ -35,7 +35,7 @@ import { constructDatabaseService, type ConstructionLogger } from '../plugin/dat
  * absent.
  *
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 export const DEFAULT_MAX_OPEN = 16;
 
@@ -44,7 +44,7 @@ export const DEFAULT_MAX_OPEN = 16;
  * option is absent.
  *
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 export const DEFAULT_ACQUIRE_TIMEOUT_MS = 30_000;
 
@@ -118,7 +118,7 @@ interface TenantDatabaseEntry {
 /**
  * Holds at most `maxOpen` per-tenant `DatabaseService`s, keyed by tenant id.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class TenantDatabases {
   readonly #databases: (tenantId: string) => DatabasePluginOptions;

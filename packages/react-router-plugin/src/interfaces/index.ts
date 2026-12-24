@@ -145,7 +145,7 @@ export type PopulateLoadContext = (ctx: IRequestContext, context: RouterLoadCont
 /**
  * Policy for files served from the client-build root (`publicFiles`).
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface ReactRouterPublicFilesOptions {
   /**

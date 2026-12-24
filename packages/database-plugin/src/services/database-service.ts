@@ -393,7 +393,7 @@ class InternalRepo<Entity, Id extends EntityKey = string> extends BaseRepository
  * Internal — not exported from the package barrel.
  *
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 interface TxState {
   /** The outer call's unit of work, handed to every nested call. */
@@ -438,7 +438,7 @@ interface TxState {
  *   through `event.scope` is not called again.
  *
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 type EmitMode =
   | { readonly kind: 'outer' }
@@ -463,7 +463,7 @@ type EmitMode =
  * not exported from the package barrel.
  *
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 interface ScopedSourceRegistry {
   /**
@@ -484,7 +484,7 @@ interface ScopedSourceRegistry {
  * reaching into `InternalRepo` privates.
  *
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 const SCOPED_SOURCES = new WeakMap<IUnitOfWork, ScopedSourceRegistry>();
 
@@ -501,7 +501,7 @@ const SCOPED_SOURCES = new WeakMap<IUnitOfWork, ScopedSourceRegistry>();
  * @returns The wrapped scoped data source bound to this unit of work's
  *   transaction
  * @throws {Error} When `uow` is not a unit of work this service built
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function scopedDataSourceOf(uow: IUnitOfWork, entity: string): DataSource {
   const registry = SCOPED_SOURCES.get(uow);
@@ -529,7 +529,7 @@ export function scopedDataSourceOf(uow: IUnitOfWork, entity: string): DataSource
  * @param source - The wrapped scoped data source to guard
  * @param isEnded - Reads the transaction's ended flag
  * @returns A data source that refuses every call once `isEnded()` is `true`
- * @since 0.14.0
+ * @since 0.14.1
  */
 function guardEndedSource(source: DataSource, isEnded: () => boolean): DataSource {
   return new Proxy(source, {
@@ -556,7 +556,7 @@ function guardEndedSource(source: DataSource, isEnded: () => boolean): DataSourc
  * or `null`.
  *
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 const ENCRYPTED_FIELD_MARKER = '[encrypted]';
 
@@ -575,7 +575,7 @@ const ENCRYPTED_FIELD_MARKER = '[encrypted]';
  * @param plan - The entity's validated encryption plan
  * @param row - The event's `before` or `after` row
  * @returns A masked shallow copy of `row`
- * @since 0.14.0
+ * @since 0.14.1
  */
 function maskEncryptedFields(
   plan: EntityEncryptionPlan,

@@ -26,7 +26,7 @@ export class StaleClaimError extends Error {
  * - `target-unresolvable`: the policy names a target but the transport has no
  *   `getQueueUrl`, or resolving it failed (the error is the `cause`).
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type SqsDeadLetterTargetMissingReason =
   'no-target' | 'policy-unreadable' | 'attributes-unavailable' | 'target-unresolvable';
@@ -40,7 +40,7 @@ const TARGET_MISSING_TEXT: Readonly<Record<SqsDeadLetterTargetMissingReason, str
 
 /**
  * A consumer has no proven dead-letter target. Raised before its first poll.
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class SqsDeadLetterTargetMissingError extends Error {
   /** Why no target could be proved. @since 0.14.0 */

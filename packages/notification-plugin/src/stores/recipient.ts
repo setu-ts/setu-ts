@@ -15,7 +15,7 @@
  * @param method - The refusing method, named in the message
  * @returns The `TypeError` to reject with, or `undefined` when `recipient` is
  *   a non-empty string
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function recipientRefusal(recipient: unknown, method: string): TypeError | undefined {
   if (typeof recipient === 'string' && recipient !== '') return undefined;

@@ -63,6 +63,8 @@ and `actionData?.error`. `app/routes/_app/products._index.tsx` in the template i
 
 ## One intent of an action
 
+<!-- version:history -->
+
 A page policy can name the action intents it guards (0.14.0). `PagePolicy.intent` takes one intent
 or a list of them; when set, the policy runs only on action requests whose body names one of those
 intents, and `on` must be `'action'` or unset. The intent is read the way the action reads its body:

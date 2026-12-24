@@ -21,7 +21,7 @@ import type { JobProgress, JobState, JobStateRecord } from '@setu-ts/common';
  * not kept because it does not round-trip as JSON within the result bound
  * (plan M149 R3).
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export const JOB_RESULT_NOT_SERIALIZABLE = 'JobResultNotSerializableError';
 
@@ -29,7 +29,7 @@ export const JOB_RESULT_NOT_SERIALIZABLE = 'JobResultNotSerializableError';
  * The default bound on one stored result, in bytes of JSON
  * (`QueuePluginOptions.results.maxBytes`).
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export const DEFAULT_RESULT_MAX_BYTES: number = 65_536;
 
@@ -37,7 +37,7 @@ export const DEFAULT_RESULT_MAX_BYTES: number = 65_536;
  * The bound on one stored progress value, in bytes of JSON
  * (`JobProgress`'s object arm).
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export const PROGRESS_MAX_BYTES: number = 4_096;
 
@@ -45,7 +45,7 @@ export const PROGRESS_MAX_BYTES: number = 4_096;
  * The largest `timeoutMs` a runtime timer accepts (2^31 − 1 ms), and the
  * upper bound the queue refuses a job or processor timeout above.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export const MAX_TIMEOUT_MS: number = 2_147_483_647;
 
@@ -213,7 +213,7 @@ export function decodeJobRecord(fields: JobRecordFields): JobStateRecord | null 
  * The resolved `QueuePluginOptions.results`: the bounds the record-keeping
  * adapters apply, or `false` when no records are kept at all.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface QueueResultsOptions {
   /**
@@ -259,7 +259,7 @@ export const DEFAULT_MAX_RECORDS: number = 1000;
  * @returns The resolved bounds, `false` when records are disabled, or
  *   `undefined` when the option was not supplied
  * @throws {RangeError} For any supplied value outside its declared range
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function resolveResultsOptions(
   results: QueueResultsOptions | false | undefined,

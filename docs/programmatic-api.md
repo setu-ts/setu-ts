@@ -577,10 +577,14 @@ runtime still exits as it would have and prints its own report. The kernel subsc
 application runs and writes one `fatal` line, `Process failed`, through the registered logger. It is
 absent on Cloudflare Workers.
 
+<!-- version:history -->
+
 `createDnsResolver` (since 0.14.0) returns a new resolver that asks the given IP-literal name
 servers and bounds each whole lookup by a positive `timeoutMs` (zero leaves only the runtime's own
 timeout); invalid options throw `RangeError`. Node, Bun and Deno provide it; it is absent on
 Cloudflare Workers.
+
+<!-- version:history -->
 
 `createGuardedFetch` (since 0.14.0) returns a `GuardedFetch` — a `fetch`-compatible function for
 URLs a user or tenant supplied — that refuses internal addresses at the moment the socket picks its
@@ -588,6 +592,8 @@ address, refuses IP-literal targets before connecting, refuses redirects, and bo
 time, request size and response size. Node, Bun and Deno provide it; Cloudflare Workers omit it —
 their platform refuses private, loopback and link-local targets itself. See
 [Outbound requests to user-supplied URLs](./outbound-requests.md) for the full contract.
+
+<!-- version:history -->
 
 `createAsyncContext` (since 0.14.0) returns a new async context: `run(value, fn)` makes `value` what
 `get()` returns inside `fn` and everything it awaits or schedules. Every runtime adapter provides it

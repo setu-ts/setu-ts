@@ -119,6 +119,8 @@ handler (0) builds from a throw after priority 10.
 
 ## Defaults
 
+<!-- version:history -->
+
 - **Security headers:** ON by default (even when `headers` option is omitted), including
   `Cross-Origin-Opener-Policy: same-origin-allow-popups` since 0.14.0
 - **CORS / CSRF / Request-size / IP-security:** Opt-in (register only when the option block is

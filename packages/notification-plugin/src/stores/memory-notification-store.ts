@@ -102,7 +102,7 @@ function isAfter(entry: Anchor, anchor: Anchor): boolean {
  *   },
  * });
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class MemoryNotificationStore implements INotificationStore {
   readonly #runtime: Pick<IRuntimeServices, 'now'>;

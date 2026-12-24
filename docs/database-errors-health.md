@@ -63,6 +63,8 @@ themselves, and it carries the targeted `entity` when the failing call names one
 at `commit()` (D1's batch, a Cosmos transactional batch, a DynamoDB `TransactWriteItems` cancelled
 by a create's guard, a buffered memory or Bigtable create) is mapped too.
 
+<!-- version:history -->
+
 Since 0.14.0 a DynamoDB, Cosmos DB or Bigtable commit whose precondition failed (a conditional
 write, or a buffered plain update of a row deleted meanwhile) or that DynamoDB cancelled with a
 `TransactionConflict` reason is `SerializationConflictError` (`409`): each of those primitives
@@ -70,6 +72,8 @@ applies nothing when it refuses. Commit also maps serialization and lock conflic
 violations, and NOT NULL violations: each is a server refusal. An `UnknownTransactionCommitResult`
 label always passes through, as do unavailable and timeout failures, because their outcome can be
 unknown.
+
+<!-- version:history -->
 
 **Through `query()` on MySQL (since 0.14.0).** Prisma reports a raw statement's failure as `P2010`,
 with the driver error under `meta.driverAdapterError.cause`. Its `kind` is read on every connector:
@@ -87,6 +91,8 @@ connection dropped under a statement in flight, with no answer, it is `DatabaseT
 (`504`), because a write's outcome is then unknown. One exception: a bare `ECONNRESET`, `EPIPE` or
 `MongoNetworkError` also answers `503`, even for a write already sent (see below), so retry a write
 after a `503` only when it is idempotent.
+
+<!-- version:history -->
 
 | Driver        | `503` (not applied, for the signals listed)                                                                                  | `504` (outcome unknown)                                                                       |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
@@ -106,6 +112,8 @@ transaction has no `'error'` listener of its own, so a backend killed mid-transa
 the process. The plugin attaches one to every checked-out client of the pool behind your
 `drizzleInstance` (through pg-pool's `'acquire'`/`'release'` events) and logs the event at `warn`;
 the transaction's next statement answers `503`.
+
+<!-- version:history -->
 
 **Database errors from transaction work (since 0.14.0).** Inside `db.transaction(async (uow) => …)`,
 a driver error thrown by a native handle, including `getDrizzleTransaction`, is classified from its
@@ -251,6 +259,8 @@ connection lost under a statement is answered the same way for the same reason, 
 the connection closed before the call completed, so the log does not claim a bound fired (since
 0.13.0).
 
+<!-- version:history -->
+
 | Adapter                                     | The driver's own call bound                                                                                                                                                                                                                                                                       | Status                         |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
 | Drizzle on node-postgres                    | Set `query_timeout` and `connectionTimeoutMillis` on the `Pool` you pass Drizzle                                                                                                                                                                                                                  | **verified** (M113g)           |
@@ -269,6 +279,8 @@ Inside `service.transaction(...)` the bound applies twice. The timed-out stateme
 own bound expires, so the caller receives `DatabaseTimeoutError` after about twice `query_timeout`
 (measured: about 2.03 s with `query_timeout: 1000` against a paused PostgreSQL 16), still while the
 database is paused. It is a bound on each statement, not a deadline on the transaction.
+
+<!-- version:history -->
 
 **`requestTimeoutMs` (DynamoDB, Cosmos DB, Bigtable, since 0.14.0)** bounds the whole call, retries
 included, and applies by default: a call still running after 15 000 ms rejects with
@@ -382,6 +394,8 @@ succeeded). An adapter that ships **no probe** is the opposite case: a probe tha
 is evidence of nothing, so the payload omits `reachable` and the status is today's: a probe that was
 never written says nothing about the backend.
 
+<!-- version:history -->
+
 Shipped probes: MongoDB (`db.command({ ping: 1 })` through the optional `IMongoDatabase.command?`
 facade member), Prisma and Drizzle (`SELECT 1`; Drizzle omits the probe for instances without
 `execute()`), memory (its own connection state — the process is the backend), and since 0.14.0
@@ -394,6 +408,8 @@ the service stops waiting; a probe that expires rejects, which the indicator rep
 | Cosmos DB | `database.read()`, the call `connect()` already requires                            | `401`, `403`, `404`, or an unreachable service                                                                 |
 | DynamoDB  | `GetItem` of the absent key `'__setu_readiness__'` on the `readinessEntity`'s table | `ResourceNotFoundException`, `AccessDeniedException`, `UnrecognizedClientException`, or an unreachable service |
 | Bigtable  | a read of the absent row `'__setu_readiness__'` on the `readinessEntity`'s table    | gRPC `NOT_FOUND`, `PERMISSION_DENIED`, `UNAVAILABLE`, `UNAUTHENTICATED`                                        |
+
+<!-- version:history -->
 
 `readinessEntity` (DynamoDB and Bigtable) names the entity whose mapped table the probe reads, so
 the probe needs only the read permission the application already holds. It defaults to the first

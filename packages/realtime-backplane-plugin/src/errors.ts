@@ -1,6 +1,6 @@
 /** Startup refusals for backplane transports. @module */
 
-/** A messaging broker did not confirm independent frame delivery. @since 0.14.0 */
+/** A messaging broker did not confirm independent frame delivery. @since 0.14.1 */
 export class BackplaneFanOutUnsupportedError extends Error {
   /**
    * @param options - Optional cause when cleanup of the refused subscription failed

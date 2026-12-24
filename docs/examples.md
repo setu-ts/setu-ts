@@ -453,6 +453,8 @@ a successful write response.
 `DatabasePlugin` on the in-memory adapter, behind a `notes` repository: create, read, update, and a
 transaction that is rolled back.
 
+<!-- version:history -->
+
 The write layer shows its 0.14.0 features on the same notes. `POST /notes/rollback-check` runs an
 inner `db.transaction` whose failure the outer work catches: the joined transaction is rollback-only
 anyway, so the route answers 500 and neither row exists. `notes.locked-note-guard.ts` subscribes to

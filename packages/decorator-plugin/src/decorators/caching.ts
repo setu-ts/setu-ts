@@ -49,7 +49,7 @@ import { requireDecoratorMetadata } from '../metadata/symbol-metadata.ts';
  * parameters, in that order, because the replacement passes the method's
  * arguments straight through.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface CacheableOptions<A extends unknown[]> {
   /**
@@ -83,7 +83,7 @@ export interface CacheableOptions<A extends unknown[]> {
  * exactly one arm. Both set (or neither) is refused at start, with the class
  * and method named.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface CacheEvictByKeyOptions<A extends unknown[]> {
   /**
@@ -108,7 +108,7 @@ export interface CacheEvictByKeyOptions<A extends unknown[]> {
  * store deletes only its prefixed keys, but a `store: 'custom'` cache clears the
  * whole wrapped store.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface CacheEvictAllEntriesOptions {
   /** The literal `true`: clear the whole cache instance instead of one key. */
@@ -126,7 +126,7 @@ export interface CacheEvictAllEntriesOptions {
  * Options for {@linkcode CacheEvict}: the by-key arm or the whole-instance
  * arm, never both.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type CacheEvictOptions<A extends unknown[]> =
   CacheEvictByKeyOptions<A> | CacheEvictAllEntriesOptions;
@@ -205,7 +205,7 @@ function cacheKeyOf<A extends unknown[]>(
  *   }
  * }
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function Cacheable<A extends unknown[]>(
   options: CacheableOptions<A>,
@@ -289,7 +289,7 @@ export function Cacheable<A extends unknown[]>(
  *   }
  * }
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function CacheEvict<A extends unknown[]>(
   options: CacheEvictOptions<A>,

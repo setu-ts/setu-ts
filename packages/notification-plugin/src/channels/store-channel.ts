@@ -19,7 +19,7 @@ import { recipientRefusal } from '../stores/recipient.ts';
  * a function, a class instance, a non-finite number, a cycle — fails the send
  * on this channel with a `TypeError` naming the path, and nothing is stored.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class StoreChannel implements NotificationChannel {
   readonly name: string;

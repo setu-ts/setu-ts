@@ -28,6 +28,7 @@ import type {
 } from '@setu-ts/common';
 import {
   isPromiseLike,
+  isWebSocketUpgradeRequest,
   OptionalDependencyUnavailableError,
   serializeError,
   upgradeIntentOf,
@@ -333,6 +334,19 @@ function requestListenerFor(
       ? {}
       : { errorHandler: createServeErrorHandler(mod.RequestError, options.refusalHandler) }),
   });
+}
+
+/**
+ * Whether a request's headers announce a body: any `Transfer-Encoding`, or a
+ * `Content-Length` other than zero.
+ *
+ * @param headers - Node's lowercase-keyed request headers
+ * @returns `true` when the request carries a body
+ */
+function hasBody(headers: Readonly<Record<string, string | string[] | undefined>>): boolean {
+  if (headers['transfer-encoding'] !== undefined) return true;
+  const length = headers['content-length'];
+  return length !== undefined && !/^\s*0+\s*$/.test(String(length));
 }
 
 /**
@@ -677,6 +691,8 @@ export class NodeHttpServerHandle {
       socket.on?.('error', () => socket.destroy());
       // The listener cannot be async — Node ignores a returned promise — so the
       // rejection is handled here rather than escaping as an unhandled one.
+      // `#handleUpgrade` is async, so a synchronous throw inside it also
+      // arrives here instead of ending the process.
       void this.#handleUpgrade(incoming, socket, head).catch(() => {
         rejectRawUpgrade(socket, 500);
       });
@@ -689,22 +705,46 @@ export class NodeHttpServerHandle {
    * uniformly. The socket is raw here (not a fetch path), so we create the
    * web Request, map it to IRequest (threading raw), call the framework
    * handler, then check for UPGRADE_INTENT.
+   *
+   * The `Host` and target must form a URL the plain HTTP path would accept, a
+   * WebSocket upgrade must be a GET, and no upgrade may carry a body, which
+   * the rebuilt request would drop; anything else is refused with 400 before
+   * the pipeline runs.
    */
-  #handleUpgrade(
+  async #handleUpgrade(
     incoming: NodeIncomingMessage & {
       readonly socket?: { readonly remoteAddress?: string | undefined };
     },
     socket: RawUpgradeSocket,
     head: unknown,
   ): Promise<void> {
-    const request = createUpgradeRequest(incoming);
+    let request: Request;
+    try {
+      request = createUpgradeRequest(incoming);
+    } catch {
+      rejectRawUpgrade(socket, 400);
+      return;
+    }
+    // A WebSocket handshake is a GET (RFC 6455 §4.1). Another protocol's
+    // upgrade (h2c, say) also arrives here once a router is installed, and
+    // keeps its method.
+    if (request.method !== 'GET' && isWebSocketUpgradeRequest(request.headers)) {
+      rejectRawUpgrade(socket, 400);
+      return;
+    }
+    // The upgrade request carries no body, so one that has a body is refused
+    // rather than handed on without it.
+    if (hasBody(incoming.headers)) {
+      rejectRawUpgrade(socket, 400);
+      return;
+    }
     const frameworkRequest = mapWebRequestToFrameworkRequest(
       request,
       this.#maxBodyBytes,
       incoming.socket?.remoteAddress,
       { scheme: this.#scheme },
     );
-    return this.#handleUpgradePipeline(incoming, frameworkRequest, socket, head);
+    await this.#handleUpgradePipeline(incoming, frameworkRequest, socket, head);
   }
 
   async #handleUpgradePipeline(

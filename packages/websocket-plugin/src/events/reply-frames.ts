@@ -21,7 +21,7 @@ import type { IWebSocketConnection } from '@setu-ts/common';
  * The status and title an error reply carries. Nothing else from the thrown
  * value is disclosed — no message, no stack.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface AckErrorBody {
   /** The HTTP status the thrower's status hint names, or `500` when masked. */
@@ -34,7 +34,7 @@ export interface AckErrorBody {
  * The answer for a failure with nothing to disclose: a masked throw, or a
  * reply value that could not be serialized.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export const MASKED_ACK_ERROR: AckErrorBody = { status: 500, title: 'Internal Server Error' };
 
@@ -51,7 +51,7 @@ export const MASKED_ACK_ERROR: AckErrorBody = { status: 500, title: 'Internal Se
  * sendAck(conn, '7', { accepted: true });
  * // → {"id":"7","data":{"accepted":true}}
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function sendAck(conn: IWebSocketConnection, id: string, data?: unknown): void {
   conn.sendJson({ id, ...(data === undefined ? {} : { data }) });
@@ -74,7 +74,7 @@ export function sendAck(conn: IWebSocketConnection, id: string, data?: unknown):
  * sendAckError(conn, '7', 404, 'Not Found');
  * // → {"id":"7","error":{"status":404,"title":"Not Found"}}
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function sendAckError(
   conn: IWebSocketConnection,

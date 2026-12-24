@@ -416,16 +416,18 @@ outside `LIMIT`. The adapter detects MySQL from the instance's class name; pass 
 cannot name it, or a `contains` keeps the backslash form and an `offset` with no `limit` sends
 invalid MySQL.
 
+<!-- version:history -->
+
 **`NO_BACKSLASH_ESCAPES` is refused on mysql2.** Drizzle on mysql2 does not support it for bound
 values: mysql2 before 3.25.0 writes each bound string into the query text, escaping `'` as `\'`, and
-under that mode the quote ends the literal, so a value such as `' OR 1=1 -- ` changes the statement
-(GHSA-f763-mv98-7rv9). The application supplies mysql2, so the refusal holds on every version. Since
-0.14.0 the adapter refuses it. `connect()` reads `@@SESSION.sql_mode`, on the primary and on every
-replica of a `withReplicas()` instance, and throws `UnsupportedSqlModeError` when any of them
-reports the mode. It also throws `UnsupportedSqlModeError` when a read fails or gets no answer
-within a fixed 2000 ms (the readiness probe's default bound; `requestTimeoutMs` does not change it),
-with the driver error or the expiry as its `cause`. So `connect()` now fails when MySQL is
-unreachable or stalls. A result with no `sql_mode`, or a `withReplicas()` wrapper whose members
+under that mode the quote ends the literal, so a value that contains a quote can change the
+statement (GHSA-f763-mv98-7rv9). The application supplies mysql2, so the refusal holds on every
+version. Since 0.14.0 the adapter refuses it. `connect()` reads `@@SESSION.sql_mode`, on the primary
+and on every replica of a `withReplicas()` instance, and throws `UnsupportedSqlModeError` when any
+of them reports the mode. It also throws `UnsupportedSqlModeError` when a read fails or gets no
+answer within a fixed 2000 ms (the readiness probe's default bound; `requestTimeoutMs` does not
+change it), with the driver error or the expiry as its `cause`. So `connect()` now fails when MySQL
+is unreachable or stalls. A result with no `sql_mode`, or a `withReplicas()` wrapper whose members
 cannot all be read, is refused the same way, with no `cause`: a configuration fault a retry does not
 fix. Every such unread case sets the error's `unreadReason`; a session that reported the mode does
 not. A `withReplicas()` wrapper is recognised by its `$primary`/`$replicas` shape, nested wrappers

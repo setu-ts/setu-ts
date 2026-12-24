@@ -333,6 +333,8 @@ not recoverable by splitting. A derived or supplied name over 255 characters is 
 
 ### Pub/Sub retries and dead letters
 
+<!-- version:history -->
+
 Since 0.14.0 a failing Pub/Sub handler is retried with a delay by default (`consumerRetry`), as on
 RabbitMQ and Redis Streams. Pub/Sub has no per-message delay, so the broker sets the subscription's
 own policies when it creates a subscription:
@@ -344,6 +346,8 @@ own policies when it creates a subscription:
 | `consumerRetry.isRetryable` | absent            | `false` forwards the message to `deadLetterTopic` with `setu-dead-letter-reason: not-retryable` and acks it once the forward is published (always bounded at 15,000 ms, even with `publishTimeoutMs: 0`); refused without `deadLetterTopic` |
 | `deadLetterTopic`           | absent            | `deadLetterPolicy.deadLetterTopic`; without it a failing message is redelivered without limit, and `connect()` warns once                                                                                                                   |
 | `consumerRetry`             | enabled           | `false` restores the immediate nack; a `deadLetterTopic` is then ignored, with one warning                                                                                                                                                  |
+
+<!-- version:history -->
 
 The policies apply only when the broker **creates** the subscription. An existing subscription keeps
 its settings; when they differ from the configured ones, the broker warns once naming it. A
@@ -423,6 +427,8 @@ still wins, and a `GeneralError` with no socket code is not an outage. The fallb
 when `code` and `retryable` are undefined and `statusCode` is not a number. Status-only errors with
 a numeric `statusCode` are returned unchanged without changing reachability evidence. Publish
 deadline expiry is `PublishTimeoutError` (504).
+
+<!-- version:history -->
 
 Since 0.14.0 a failing Service Bus handler is retried with a delay by default. The broker holds the
 message for the delay while the SDK renews its lock, then abandons it; on the final attempt, or when

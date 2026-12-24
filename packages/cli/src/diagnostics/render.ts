@@ -428,7 +428,7 @@ export function renderGenerateFindings(
  * and `--json` paths share this preparation, so they sort, count and word
  * every finding identically.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface ICheckFindingView {
   /** The finding this view renders. */
@@ -455,7 +455,7 @@ export interface ICheckFindingView {
  * @param findings - The findings to prepare, in any order
  * @param strict - Whether warnings count as errors
  * @returns The sorted views and the effective error/warning counts
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function prepareCheckFindings(
   findings: readonly Finding[],

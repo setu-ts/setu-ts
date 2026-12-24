@@ -315,7 +315,8 @@ ws.route('/ws', handlers, { protocols: ['chat', 'json'] });
   the runtime's own `101`, so security headers and `Set-Cookie` set on `ctx.response` are not
   carried onto the handshake response. The pipeline still _runs_, which is what lets a guard refuse;
   it just has no response left to decorate once the socket is taken over. A refused upgrade is an
-  ordinary HTTP response and carries everything.
+  ordinary HTTP response and carries everything, except the `400` the Node adapter answers before
+  the pipeline runs to a malformed upgrade (a refused `Host` or path, or a body).
 - **Authenticate inside `onOpen` — a cookie session is verifiable there.** Browsers cannot set
   headers on a `WebSocket` constructor, so a bearer header never arrives — but a cookie does, and
   the framework now reads it. When `@setu-ts/auth-plugin` runs with a `session` arm (see

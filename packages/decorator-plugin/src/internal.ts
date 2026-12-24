@@ -36,7 +36,7 @@ export type MiddlewareLike = MiddlewareFunction | (new () => IMiddleware) | Capa
  *
  * Internal: not exported from the package barrel.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type MiddlewareEntry = MiddlewareFunction | CapabilityToken;
 

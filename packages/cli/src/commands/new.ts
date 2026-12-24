@@ -898,7 +898,7 @@ function plannedBrief(root: string, args: ParsedArgs): readonly GeneratedFile[] 
  * @param args - Arguments after the `new` verb, already parsed
  * @param deps - Filesystem and output sinks
  * @returns `0` on success, `1` on a runtime error, `2` on a usage error, or `130` on cancellation
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Promise<number> {
   const usage =

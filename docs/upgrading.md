@@ -25,6 +25,16 @@ Read `host` instead of `hostname`; `hostname` is now only the logger's machine n
 `setu check` now warns `setu.W006`, and `setu check --strict` fails. Add `LoggerPlugin()` to
 `setu.config.ts`, or remove the package.
 
+## 0.14.1
+
+### Send request bodies without `Upgrade` on Node
+
+With a WebSocket router installed, a Node server now answers 400 to an upgrade request that carries
+a body, such as a POST asking for `h2c`, instead of dropping the body. A client that sends one
+should send the same request without the `Upgrade` and `Connection: Upgrade` headers.
+
+<!-- version:history -->
+
 ## 0.14.0
 
 ### Use a non-blank `@Subscribe` topic
@@ -2228,6 +2238,8 @@ const app = await boot().catch((error: unknown) => {
 });
 ```
 
+<!-- version:history -->
+
 `describeError` comes from `@setu-ts/common`. The `StartCancelledError` branch a project created now
 also carries is its own 0.14.0 step,
 [`start()` rejects with `StartCancelledError`](#start-rejects-with-startcancellederror).
@@ -2781,7 +2793,7 @@ A Workers project with a build keeps its build first. In a Deno project, add a `
 ```json
 {
   "tasks": {
-    "check": "deno check main.ts setu.config.ts && deno run -A npm:@setu-ts/cli@^0.14.0 check"
+    "check": "deno check main.ts setu.config.ts && deno run -A npm:@setu-ts/cli@^0.14.1 check"
   }
 }
 ```

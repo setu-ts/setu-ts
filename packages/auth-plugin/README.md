@@ -387,6 +387,8 @@ The decorator form is `@ScopedRoles`/`@ScopedPermissions` in `@setu-ts/decorator
 guide:
 [Scoped Roles](https://github.com/setu-ts/setu-ts/blob/main/docs/authorization.md#scoped-roles).
 
+<!-- version:history -->
+
 **A grant source that cannot answer is an outage, not a refusal (0.14.0).** When a scoped grant
 source times out, fails, or exceeds its grant limit, the scoped guards (`requireScopedRole`,
 `requireScopedPermission`) answer `503` `Service Unavailable`

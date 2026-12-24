@@ -70,7 +70,7 @@ const RESPONSE_SCHEMA = withJsonSchema({
  * @returns The route schema: the branded JSON-RPC request body and the
  *   `200` (both content arms), `202`, `400`, `401`, `403`, `406`, `413`, `415`
  *   and `500` responses
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function mcpDocumentSchema(): RouteSchema {
   return {

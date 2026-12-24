@@ -16,7 +16,7 @@ import { MASKED_ACK_ERROR, type AckErrorBody } from './reply-frames.ts';
 /**
  * What a text frame means for a route whose `events` table is non-empty.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type GatewayFrameRoute =
   | {
@@ -67,7 +67,7 @@ export type GatewayFrameRoute =
  * const routed = routeEventFrame('{"event":"chat.send"}', events);
  * if (routed.kind === 'event') await routed.handler(conn, routed.request.data);
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function routeEventFrame(
   frame: string,
@@ -102,7 +102,7 @@ export function routeEventFrame(
  * acknowledgementErrorFor(notFound('no such room')); // { status: 404, title: 'Not Found' }
  * acknowledgementErrorFor(new Error('db down'));     // { status: 500, title: 'Internal Server Error' }
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function acknowledgementErrorFor(error: unknown): AckErrorBody {
   const hint = httpStatusHintOf(error);

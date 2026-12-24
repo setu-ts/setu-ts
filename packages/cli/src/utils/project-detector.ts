@@ -29,7 +29,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * @param fs - The filesystem to inspect
  * @param dir - The requested project directory
  * @returns The refusal when the path is known to be non-directory
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function projectDirectoryRefusal(
   fs: IFileSystem,

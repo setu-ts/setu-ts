@@ -114,7 +114,7 @@ export const Options: HttpMethodDecorator = createMethodDecorator('OPTIONS');
  *   show(id: string) { return { id }; }
  * }
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function RouteName(name: string): SetuMethodDecorator {
   return methodDecorator((store, target, handler) => {

@@ -123,7 +123,7 @@ export function examplePaths(example: ExampleName): readonly string[] {
  * @param args - Parsed flags including the example selection.
  * @param deps - Filesystem, fetch and output boundaries.
  * @returns The CLI exit status.
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function runExampleNew(
   rawName: string,

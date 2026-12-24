@@ -37,7 +37,7 @@ import { carrierOwner } from './pending.ts';
  * The error every replacement method rejects with on an instance
  * `DecoratorPlugin` never bound.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class DecoratedMethodUnboundError extends Error {
   /** A stable `name`, so a `catch` can branch without string matching. */
@@ -68,7 +68,7 @@ export class DecoratedMethodUnboundError extends Error {
  * time through the SAME resolver is the idempotent re-entry every registration
  * path makes, while a second application's resolver is refused.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type BindingResolver = {
   /** Whether a provider exists for `token` in this application. */
@@ -90,7 +90,7 @@ export type BindingResolver = {
  * lookup that caches each resolved provider on the binding after its first
  * decorated call.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type InstanceBinding = {
   /** The application's resolver; another resolver's rebind is refused. */
@@ -339,7 +339,7 @@ export function bindByRuntimeConstructor(
  * the method's `this`, arguments and `Promise` result, and refuses any method
  * that is not `async` at compile time.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type InterceptingMethodDecorator = <This, Args extends unknown[], R>(
   value: (this: This, ...args: Args) => Promise<R>,
@@ -368,7 +368,7 @@ export function rejectably<T>(step: () => Promise<T>): Promise<T> {
  * cacheable. `Promise<T | null>` compiles: a stored `null` reads back as a
  * miss and the method re-runs.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type CacheableMethodDecorator<A extends unknown[]> = <
   This,
@@ -385,7 +385,7 @@ export type CacheableMethodDecorator<A extends unknown[]> = <
  * {@linkcode CacheableMethodDecorator}, any resolved type is accepted — an
  * eviction's result is never stored.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type CacheEvictMethodDecorator<A extends unknown[]> = <This, R>(
   value: (this: This, ...args: A) => Promise<R>,

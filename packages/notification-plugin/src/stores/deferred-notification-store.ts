@@ -18,7 +18,7 @@ import type {
  * plugin's `onInit` resolved its `RegistryFactory` store. `send` wraps the
  * delivery's refusal as the `cause` of its `AggregateError` member.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class NotificationStoreNotReadyError extends Error {
   /**
@@ -39,7 +39,7 @@ export class NotificationStoreNotReadyError extends Error {
  * supplies, and rejects every call with {@linkcode NotificationStoreNotReadyError}
  * until then. Internal: not exported from the package.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class DeferredNotificationStore implements INotificationStore {
   #store: INotificationStore | undefined;

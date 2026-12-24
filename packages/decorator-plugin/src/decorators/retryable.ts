@@ -80,7 +80,7 @@ import { requireDecoratorMetadata } from '../metadata/symbol-metadata.ts';
  * });
  * await app.start();
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function Retryable(policy?: Partial<RetryPolicy>): InterceptingMethodDecorator {
   // A bare `@Retryable()` passes `retry: true` — the plugin's `defaultRetry`

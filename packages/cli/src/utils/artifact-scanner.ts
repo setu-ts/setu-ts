@@ -184,7 +184,7 @@ export type WalkBlockingReason = (typeof WALK_BLOCKING_REASONS)[number];
  *
  * @param reason - Why a path could not be read
  * @returns Whether the reason blocks a walk
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function blocksWalk(
   reason: UnreadableArtifact['reason'] | 'outside-link',

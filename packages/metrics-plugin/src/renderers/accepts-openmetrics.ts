@@ -74,7 +74,7 @@ function better(current: RangeMatch | undefined, candidate: RangeMatch): RangeMa
  *
  * @param accept - The request's `Accept` header, or `null` when absent
  * @returns Whether to serve OpenMetrics
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function acceptsOpenMetrics(accept: string | null): boolean {
   let openMetrics: RangeMatch | undefined;

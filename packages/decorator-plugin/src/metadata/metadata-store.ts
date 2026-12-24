@@ -45,7 +45,7 @@ import type { MiddlewareEntry } from '../internal.ts';
  * is the decorator factory's own type parameter, so the key is recorded
  * erased.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface RecordedCacheableOptions {
   /** Named cache suffix; absent means the bare `CAPABILITIES.CACHE` token. */
@@ -60,7 +60,7 @@ export interface RecordedCacheableOptions {
  * on the decorator factory); the whole-instance arm carries `allEntries`;
  * both or neither is refused at start.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface RecordedCacheEvictOptions {
   /** Named cache suffix; absent means the bare `CAPABILITIES.CACHE` token. */

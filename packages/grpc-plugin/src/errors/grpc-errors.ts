@@ -80,7 +80,7 @@ export class GrpcUnavailableError extends Error {
  *
  * Sizes follow RFC 7541 §4.1: each field counts its name and value octets plus
  * 32.
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class GrpcHeaderListTooLargeError extends Error {
   /** The request's header list size, in octets. */
@@ -116,7 +116,7 @@ export class GrpcHeaderListTooLargeError extends Error {
  * it sent, and is not sent to another one. It reaches the caller as the `cause`
  * of a `ConnectError` with code `ResourceExhausted` (grpc-go's mapping of the
  * code); the original stream error is its own `cause`.
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class GrpcExcessiveLoadError extends Error {
   /** @param cause - The stream error the reset produced */

@@ -31,7 +31,7 @@ export type SecretsProviderType =
 /**
  * Where the `credentials-file` provider finds its file and key.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface CredentialsFileOptions {
   /** The file, read once at start through `runtime.fs`. Exactly one of `path` and `contents`. */
@@ -244,7 +244,7 @@ export interface SecretsProviderOptions {
  *   },
  * });
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface SecretsFieldKeysOptions {
   /** The key id new values are encrypted under; must name an entry of `keys`. */

@@ -402,7 +402,7 @@ export interface DatabaseConnectionOptions {
  *   },
  * });
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface WriteStampOptions {
   /**
@@ -472,7 +472,7 @@ export interface WriteStampOptions {
  *   },
  * });
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface DatabaseEncryptionOptions {
   /** The encrypted fields, by entity name (the name passed to `getRepository`). */
@@ -496,7 +496,7 @@ export interface DatabaseEncryptionOptions {
 /**
  * The encrypted fields of one entity.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface EncryptedEntityOptions {
   /**
@@ -525,7 +525,7 @@ export interface EncryptedEntityOptions {
  * (`where`, a filter `eq` or `in`, a write precondition) without decrypting.
  * Rows with equal values share a blind-index value; the index leaks that much.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface EncryptedFieldOptions {
   /** The blind-index column and how a value is canonicalized for it. */

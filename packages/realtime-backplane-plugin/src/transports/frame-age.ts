@@ -1,7 +1,7 @@
 /** Wire-only timestamps and opt-in frame age filtering. @module */
 import type { IRealtimeHandlerErrorReporter, RealtimeFrame } from '@setu-ts/common';
 
-/** Existing handler reporter with an optional transport diagnostic sink. @since 0.14.0 */
+/** Existing handler reporter with an optional transport diagnostic sink. @since 0.14.1 */
 export type BackplaneReporter = IRealtimeHandlerErrorReporter & {
   /**
    * Reports value-free frame transport diagnostics.
@@ -13,7 +13,7 @@ export type BackplaneReporter = IRealtimeHandlerErrorReporter & {
   readonly warn?: (message: string) => void;
 };
 
-/** Shared, clock-injected wire framing policy. Internal to the package. @since 0.14.0 */
+/** Shared, clock-injected wire framing policy. Internal to the package. @since 0.14.1 */
 export class FrameAge {
   readonly #max: number;
   readonly #now: (() => number) | undefined;
