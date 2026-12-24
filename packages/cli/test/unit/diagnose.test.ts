@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { renderCheckFindings } from '../../src/diagnostics/render.ts';
-import { diagnoseProject } from '../../src/diagnostics/diagnose.ts';
+import { diagnoseProject, readSnapshot } from '../../src/diagnostics/diagnose.ts';
 import { moduleActive, moduleSymbol } from '../../src/diagnostics/modules.ts';
 import { runCli } from '../../src/cli.ts';
 import { createFakeFs } from '../fixtures/fake-fs.ts';
@@ -105,6 +105,121 @@ it('opens the capped config only once across every family and module scan', asyn
     new Set(),
   );
   expect(reads).toBe(1);
+});
+
+it('follows the config imports once across every family and module scan', async () => {
+  const fs = createFakeFs({
+    '/app/setu.config.ts':
+      "import * as lib from './src/lib.ts';\nregisterModules;\nObject.values(lib);\n",
+    '/app/src/lib.ts': "export * from './plugins/audit.plugin.ts';\n",
+    '/app/src/plugins/audit.plugin.ts': 'export function AuditPlugin() {}',
+    '/app/src/modules/orders/orders.controller.ts': 'export function registerOrdersRoutes() {}',
+    '/app/src/modules/orders/index.ts': 'export function registerOrdersModule() {}',
+    '/app/src/modules/users/users.controller.ts': 'export function registerUsersRoutes() {}',
+    '/app/src/modules/users/index.ts': 'export function registerUsersModule() {}',
+  });
+  let reads = 0;
+  await diagnoseProject(
+    {
+      ...fs,
+      readFile: (path) => {
+        if (path === '/app/src/lib.ts') reads++;
+        return fs.readFile(path);
+      },
+    },
+    '/app',
+    new Set(),
+  );
+  expect(reads).toBe(1);
+});
+
+it('answers a followed read of the config from the diagnosis snapshot', async () => {
+  const fs = createFakeFs({
+    '/app/setu.config.ts': "import * as lib from './src/lib.ts';\nObject.values(lib);\n",
+    '/app/src/lib.ts': "export * from '../setu.config.ts';\n",
+    '/app/src/plugins/audit.plugin.ts': 'export function AuditPlugin() {}',
+  });
+  const opened: string[] = [];
+  await diagnoseProject(
+    {
+      ...fs,
+      readRegularFile: async (path: string) => {
+        opened.push(path);
+        if (path === '/app/setu.config.ts')
+          throw new Error('the config must come from the snapshot');
+        return await fs.readFile(path);
+      },
+    },
+    '/app',
+    new Set(),
+  );
+  expect(opened).toContain('/app/src/lib.ts');
+  expect(opened).not.toContain('/app/setu.config.ts');
+});
+
+it('answers the config from the snapshot at its real path behind a linked root', async () => {
+  const fs = createFakeFs({
+    '/app/setu.config.ts': "import * as lib from './src/lib.ts';\nObject.values(lib);\n",
+    '/app/src/lib.ts': "export * from '../setu.config.ts';\n",
+  });
+  // /app is a link to /real/app: every real path answers under /real.
+  const toReal = (path: string): string =>
+    path === '/app' ? '/real/app' : path.replace(/^\/app\//, '/real/app/');
+  const fromReal = (path: string): string => path.replace(/^\/real\/app/, '/app');
+  const opened: string[] = [];
+  await diagnoseProject(
+    {
+      ...fs,
+      realPath: async (path: string) => toReal(await fs.realPath!(path)),
+      readRegularFile: async (path: string) => {
+        opened.push(path);
+        if (path === '/real/app/setu.config.ts')
+          throw new Error('the config must come from the snapshot');
+        return await fs.readFile(fromReal(path));
+      },
+    },
+    '/app',
+    new Set(),
+  );
+  expect(opened).toContain('/real/app/src/lib.ts');
+  expect(opened).not.toContain('/real/app/setu.config.ts');
+});
+
+it('answers the config from the snapshot when realPath answers in Windows form', async () => {
+  const fs = createFakeFs({
+    '/app/setu.config.ts': "import * as lib from './src/lib.ts';\nObject.values(lib);\n",
+    '/app/src/lib.ts': "export * from '../setu.config.ts';\n",
+  });
+  const toNative = (path: string): string =>
+    path === '/app' ? 'C:\\proj' : `C:\\proj${path.slice('/app'.length).replaceAll('/', '\\')}`;
+  const fromNative = (path: string): string =>
+    `/app${path.slice('C:\\proj'.length).replaceAll('\\', '/')}`;
+  const opened: string[] = [];
+  await diagnoseProject(
+    {
+      ...fs,
+      realPath: async (path: string) => toNative(await fs.realPath!(path)),
+      readRegularFile: async (path: string) => {
+        opened.push(path);
+        if (!path.startsWith('C:\\proj\\')) throw new Error(`cannot open ${path}`);
+        if (path === 'C:\\proj\\setu.config.ts')
+          throw new Error('the config must come from the snapshot');
+        return await fs.readFile(fromNative(path));
+      },
+    },
+    '/app',
+    new Set(),
+  );
+  expect(opened).toContain('C:\\proj\\src\\lib.ts');
+  expect(opened).not.toContain('C:\\proj\\setu.config.ts');
+});
+
+it('refuses a snapshot read larger than the caller bound', async () => {
+  const bytes = new Uint8Array(5);
+  await expect(readSnapshot(bytes, '/app/setu.config.ts', 5)).resolves.toBe(bytes);
+  await expect(readSnapshot(bytes, '/app/setu.config.ts', 4)).rejects.toThrow(
+    '/app/setu.config.ts: expected a regular file at most 4 bytes',
+  );
 });
 
 it('diagnoses inactive and internally broken functional modules, including a targeted scan', async () => {
