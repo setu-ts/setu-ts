@@ -3599,8 +3599,7 @@ yours does, following the `plugin:command` convention (`ICliApi.register`).
   `^0.9.0` under `"@setu-ts/<pkg>"`, delete the `@jsr:registry=…` line from `.npmrc` (or the file if
   it was the only line), and reinstall.
 - **Deno project.** Replace each `jsr:@setu-ts/<pkg>@…` import with `npm:@setu-ts/<pkg>@^0.9.0`, add
-  `"nodeModulesDir": "auto"` to the Deno workspace root's `deno.json` (or the project's) and run
-  `deno install`.
+  `"nodeModulesDir": "auto"` where the CLI's refusal says, and run `deno install`.
 - **An adopted project.** `setu adopt` rewrites both pre-0.9 forms onto npm and reports each pin
   changed.
 
