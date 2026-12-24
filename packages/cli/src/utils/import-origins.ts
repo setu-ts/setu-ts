@@ -5,9 +5,12 @@
  * Each origin records whether the binding reaches the file as a namespace and
  * the value names it reaches the file under. Reads stay inside the project and
  * are bounded by depth, file count, visit count, a 4 MiB parse budget and a cap
- * on filesystem lookups (each distinct `stat` and link resolution counts once,
- * and each file opened through `readRegularFile` counts the real path it is
- * opened at; no lookup runs once the cap is spent).
+ * on filesystem lookups: each distinct `stat` and link resolution counts once,
+ * a file opened through `readRegularFile` on a filesystem with `realPath`
+ * counts the real path it is opened at, and no counted lookup runs once the cap
+ * is spent. Two kinds are outside the cap: resolving the project root, which
+ * each containment check repeats, and the checked `readTextOrEmpty` read of a
+ * filesystem without `readRegularFile`.
  * Each `(fromFile, specifier)` lookup is memoized. Each `(file, name)` pair
  * records its smallest depth and is revisited only when reached at a smaller
  * depth, so a cycle ends without hiding a shorter path. A filesystem registered
@@ -209,8 +212,8 @@ async function resolveModuleFile(
  * a link, a FIFO or a larger file after it was checked is refused rather than
  * read. The path opened is the one `realPath` answers, in the filesystem's own
  * form (`C:\proj\src\x.ts` on Windows), and it must still normalize to the real
- * path checked at resolution; a path that no longer does, or a read after the
- * lookups are spent, is refused. A filesystem without `readRegularFile` uses
+ * path checked at resolution. With `realPath`, a path that no longer does, or a
+ * read after the lookups are spent, is refused. A filesystem without `readRegularFile` uses
  * the checked read of `readTextOrEmpty`, and one without `realPath` opens the
  * project path.
  *
