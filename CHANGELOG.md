@@ -8,17 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
-- **exceptions** (PR pending) — `payloadTooLarge(message, details?)` returns a `413` and
+- **exceptions** (#648) — `payloadTooLarge(message, details?)` returns a `413` and
   `unsupportedMediaType(message, details?)` a `415`, completing the factory set; both take optional
   details and carry the 4xx status hint like their neighbours.
 
 ### Changed
 
-- **kernel** (PR pending) — The "Server listening" log line names the bind address `host`, so it no
-  longer repeats the logger's own `hostname` field.
-- **cli** (PR pending) — `setu add logger` registers `LoggerPlugin()` like the other
-  zero-configuration providers, and `setu check` reports an installed logger nothing registers
-  (`setu.W006`).
+- **kernel** (#648) — The "Server listening" log line names the bind address `host`, so it no longer
+  repeats the logger's own `hostname` field.
+- **cli** (#648) — `setu add logger` registers `LoggerPlugin()` like the other zero-configuration
+  providers, and `setu check` reports an installed logger nothing registers (`setu.W006`).
 
 ### Fixed
 
@@ -31,37 +30,37 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#643) — `setu.E005` also counts an artifact's own export, default export or namespace
   imported from its file and used under any name, including through re-exports; a helper imported by
   name does not.
-- **cli** (PR pending) — The agent brief's corrections and plugin rules count a package the
-  project's starter provides, so it no longer names `setu add cache` for a cache the project has;
-  validation, auth and storage code says to run `setu add` first when undeclared. On Workers the
-  cache correction shows `CloudflarePlugin`, because `setu add cache` is refused there.
-- **cli, cloudflare-plugin** (PR pending) — The reply inbox's Durable Object migration uses
+- **cli** (#648) — The agent brief's corrections and plugin rules count a package the project's
+  starter provides, so it no longer names `setu add cache` for a cache the project has; validation,
+  auth and storage code says to run `setu add` first when undeclared. On Workers the cache
+  correction shows `CloudflarePlugin`, because `setu add cache` is refused there.
+- **cli, cloudflare-plugin** (#648) — The reply inbox's Durable Object migration uses
   `new_sqlite_classes`, in the microservice Workers scaffold, the cloudflare README and the example
   app, which the Workers Free plan accepts; a Worker already deployed keeps its `new_classes` entry.
-- **cloudflare-plugin** (PR pending) — The Workers queue's "job exhausted its attempts" and "job
+- **cloudflare-plugin** (#648) — The Workers queue's "job exhausted its attempts" and "job
   discarded" warnings name the error, as the retry warning does.
-- **cli** (PR pending) — A Node or Bun workspace root declares `@setu-ts/cli`, so its `build` and
-  `deploy` scripts find `setu` before the first member exists.
-- **cli** (PR pending) — `setu add` help, refusals and prompt list `custom` for `--broker` and
-  `messaging` for `--backplane`, which the prompt offers only with a message broker; `setu new`
-  lists and accepts neither.
-- **cli** (PR pending) — `setu new --agents --dry-run`, with or without `--example`, lists the
-  `AGENTS.md` the real run writes.
-- **cli** (PR pending) — A valued flag given an empty token (`--dir ''`) is a missing value, refused
-  like `--dir=`, instead of handing the command the empty string.
-- **database-plugin** (PR pending) — A lost-connection `504` (`database-connection-lost`) now says
-  the connection closed, instead of the timeout's detail.
-- **cli** (PR pending) — `setu sync`'s "rewriting it removes" warning prints each removed comment as
-  the file writes it, one line per source line, instead of one escaped line.
-- **cli** (PR pending) — `setu add database --type drizzle` and `--type prisma` say the client goes
-  in its own module that `setu.config.ts` imports.
-- **cli** (PR pending) — `setu generate module` prints `add testing` when the tests it writes import
+- **cli** (#648) — A Node or Bun workspace root declares `@setu-ts/cli`, so its `build` and `deploy`
+  scripts find `setu` before the first member exists.
+- **cli** (#648) — `setu add` help, refusals and prompt list `custom` for `--broker` and `messaging`
+  for `--backplane`, which the prompt offers only with a message broker; `setu new` lists and
+  accepts neither.
+- **cli** (#648) — `setu new --agents --dry-run`, with or without `--example`, lists the `AGENTS.md`
+  the real run writes.
+- **cli** (#648) — A valued flag given an empty token (`--dir ''`) is a missing value, refused like
+  `--dir=`, instead of handing the command the empty string.
+- **database-plugin** (#648) — A lost-connection `504` (`database-connection-lost`) now says the
+  connection closed, instead of the timeout's detail.
+- **cli** (#648) — `setu sync`'s "rewriting it removes" warning prints each removed comment as the
+  file writes it, one line per source line, instead of one escaped line.
+- **cli** (#648) — `setu add database --type drizzle` and `--type prisma` say the client goes in its
+  own module that `setu.config.ts` imports.
+- **cli** (#648) — `setu generate module` prints `add testing` when the tests it writes import
   `@setu-ts/testing` and the project lacks it.
-- **cli** (PR pending) — The `test/support/pages.ts` a full-stack page module writes passes the type
-  check on Deno.
-- **cli** (PR pending) — The Deno image no longer ships the Setu CLI, esbuild and Prettier.
-- **cli** (PR pending) — The next commands `setu generate --dir <path>` suggests carry the folder,
-  so they run against the same project; a printed check finding still says plain `setu sync`.
+- **cli** (#648) — The `test/support/pages.ts` a full-stack page module writes passes the type check
+  on Deno.
+- **cli** (#648) — The Deno image no longer ships the Setu CLI, esbuild and Prettier.
+- **cli** (#648) — The next commands `setu generate --dir <path>` suggests carry the folder, so they
+  run against the same project; a printed check finding still says plain `setu sync`.
 - **cli** (#638) — `setu.E005` no longer counts an artifact named only in a comment, an import or a
   type position as registered by hand; a string, an object key or a use through an import alias
   still counts.
@@ -70,75 +69,73 @@ All notable changes to this project are documented here. The format follows
 - **cli** (#638) — `setu.W001` names the literal rewrite when `Object` stopped classification.
 - **database-plugin** (#639) — The `NO_BACKSLASH_ESCAPES` refusal names mysql2 before 3.25.0
   (GHSA-f763-mv98-7rv9) as the driver that ends a literal; the refusal still holds on every version.
-- **messaging-plugin** (PR pending) — RabbitMQ logs every failed delivery when it fails, with its
-  attempt number when retries are on, and a failed batch once; before, a retried message stayed
-  silent until it was dead-lettered.
-- **messaging-plugin** (PR pending) — A request handler that throws is logged in the responder's own
+- **messaging-plugin** (#648) — RabbitMQ logs every failed delivery when it fails, with its attempt
+  number when retries are on, and a failed batch once; before, a retried message stayed silent until
+  it was dead-lettered.
+- **messaging-plugin** (#648) — A request handler that throws is logged in the responder's own
   process, with its topic.
-- **messaging-plugin** (PR pending) — A RabbitMQ publish on a closed channel or connection answers
-  `503` when nothing was sent and `504` when the message may be stored, instead of a masked `500`; a
+- **messaging-plugin** (#648) — A RabbitMQ publish on a closed channel or connection answers `503`
+  when nothing was sent and `504` when the message may be stored, instead of a masked `500`; a
   publish the broker refuses answers `504` too.
-- **messaging-plugin** (PR pending) — A refused Service Bus connection counts as an outage when the
-  SDK reports it as `GeneralError`.
-- **runtime** (PR pending) — `createGuardedFetch` rejects a network failure like `fetch`: a
+- **messaging-plugin** (#648) — A refused Service Bus connection counts as an outage when the SDK
+  reports it as `GeneralError`.
+- **runtime** (#648) — `createGuardedFetch` rejects a network failure like `fetch`: a
   `TypeError('fetch failed')` with the runtime's error, and its `code`, as `cause`.
-- **runtime** (PR pending) — On Node, a request refused before routing (an encoded dot segment or a
+- **runtime** (#648) — On Node, a request refused before routing (an encoded dot segment or a
   backslash in the path) answers a problem `400` and logs a warning, instead of an empty, silent
   `400`.
-- **sdk** (PR pending) — A request the guarded fetch refuses is never retried, and counts as a
+- **sdk** (#648) — A request the guarded fetch refuses is never retried, and counts as a
   circuit-breaker failure only when the origin answered a 5xx.
-- **runtime** (PR pending) — An `OutboundRequestRefusedError` for a response over the size cap
-  always carries the server's `status`, not only when the length was declared.
-- **exceptions** (PR pending) — The log line of an error served below 500 carries its cause without
+- **runtime** (#648) — An `OutboundRequestRefusedError` for a response over the size cap always
+  carries the server's `status`, not only when the length was declared.
+- **exceptions** (#648) — The log line of an error served below 500 carries its cause without
   stacks; at 500 and above the stacks stay.
-- **cloudflare-plugin** (PR pending) — On D1, an empty create, a write of more than 100 values and a
+- **cloudflare-plugin** (#648) — On D1, an empty create, a write of more than 100 values and a
   create without its key inside a transaction answer `400` instead of a masked `500`.
-- **openapi-plugin** (PR pending) — A schema with an explicit id becomes a component under that id
-  even when one route uses it, so a regenerated client can gain or rename a type; one that an
-  `addSchema` schema also contains gets the next free name, such as `Line2`.
-- **openapi-plugin** (PR pending) — A `.describe()` or `.meta()` copy of a component schema keeps
-  its own description and flags beside the `$ref`, wherever it is used.
-- **cli** (PR pending) — `setu new --example` prints the setup, `.env` and demo steps the chosen
-  example needs.
-- **cli** (PR pending) — A mistyped command with a flag suggests the command, and a mistyped
-  `--example` the nearest example; an unknown or excluded example exits `2`.
-- **cli** (PR pending) — `setu sync --dry-run` prints the findings the sync would leave and exits
-  with its code; before, it exited `0` without them.
-- **kernel** (PR pending) — The raw-`#` route refusal names `%23` as the way to write a literal
-  hash.
-- **cli** (PR pending) — `setu check --strict` labels a warning it counts as an error `error`, as
-  `--json` does.
-- **decorator-plugin, common** (PR pending) — The `@SubscribeBatch` refusal for a broker without
+- **openapi-plugin** (#648) — A schema with an explicit id becomes a component under that id even
+  when one route uses it, so a regenerated client can gain or rename a type; one that an `addSchema`
+  schema also contains gets the next free name, such as `Line2`.
+- **openapi-plugin** (#648) — A `.describe()` or `.meta()` copy of a component schema keeps its own
+  description and flags beside the `$ref`, wherever it is used.
+- **cli** (#648) — `setu new --example` prints the setup, `.env` and demo steps the chosen example
+  needs.
+- **cli** (#648) — A mistyped command with a flag suggests the command, and a mistyped `--example`
+  the nearest example; an unknown or excluded example exits `2`.
+- **cli** (#648) — `setu sync --dry-run` prints the findings the sync would leave and exits with its
+  code; before, it exited `0` without them.
+- **kernel** (#648) — The raw-`#` route refusal names `%23` as the way to write a literal hash.
+- **cli** (#648) — `setu check --strict` labels a warning it counts as an error `error`, as `--json`
+  does.
+- **decorator-plugin, common** (#648) — The `@SubscribeBatch` refusal for a broker without
   `subscribeBatch` names the class, method and topic.
-- **database-plugin** (PR pending) — On Drizzle with MySQL, a wrong-type value (MySQL 1366 or 1265)
+- **database-plugin** (#648) — On Drizzle with MySQL, a wrong-type value (MySQL 1366 or 1265)
   answers `400` `invalid-field-value` instead of `500`.
-- **database-plugin** (PR pending) — MySQL's wrong-type (1366) and duplicate-entry (1062) errors no
-  longer put the submitted value in the log, and neither do Prisma's `P2010` and `P2039` errors that
-  embed them or a PostgreSQL data exception.
-- **database-plugin** (PR pending) — MySQL's truncated-value (1292, `ER_TRUNCATED_WRONG_VALUE`) and
+- **database-plugin** (#648) — MySQL's wrong-type (1366) and duplicate-entry (1062) errors no longer
+  put the submitted value in the log, and neither do Prisma's `P2010` and `P2039` errors that embed
+  them or a PostgreSQL data exception.
+- **database-plugin** (#648) — MySQL's truncated-value (1292, `ER_TRUNCATED_WRONG_VALUE`) and
   wrong-value (1525, `ER_WRONG_VALUE`, a non-date value in a date filter) errors answer `400`
   `invalid-field-value` on repository calls, and their quoted values stay out of the log.
-- **database-plugin** (PR pending) — MySQL 1366, 1292 and 1525 (`ER_WRONG_VALUE`, a non-date value
-  in a date filter) through Prisma's MySQL adapter answer `400` `invalid-field-value` on repository
-  calls instead of `500`.
-- **database-plugin** (PR pending) — MySQL 1411, 1526, 1690 and 3854 errors no longer put the value
-  they quote in the log; their status is unchanged.
-- **database-plugin** (PR pending) — mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals
-  (mysql2 3.26.7 or later) answer `503` `database-pool-saturated`, and a probe that hits one while
+- **database-plugin** (#648) — MySQL 1366, 1292 and 1525 (`ER_WRONG_VALUE`, a non-date value in a
+  date filter) through Prisma's MySQL adapter answer `400` `invalid-field-value` on repository calls
+  instead of `500`.
+- **database-plugin** (#648) — MySQL 1411, 1526, 1690 and 3854 errors no longer put the value they
+  quote in the log; their status is unchanged.
+- **database-plugin** (#648) — mysql2's `POOL_ENQUEUELIMIT` and `POOL_CONNLIMIT` refusals (mysql2
+  3.26.7 or later) answer `503` `database-pool-saturated`, and a probe that hits one while
   repository queries are completing keeps `/ready` at 200, with or without `poolStats`.
-- **database-plugin** (PR pending) — On Drizzle with mysql2's default pool, a probe that waits
-  behind queued callers keeps `/ready` at 200 while repository queries are completing, without
-  `poolStats`.
-- **database-plugin** (PR pending) — On Drizzle, a statement the database refuses (a duplicate, a
-  refused value, a constraint) counts as progress, so a flood of them no longer fails `/ready`.
-- **database-plugin** (PR pending) — MongoDB's duplicate-key error (11000) no longer puts the
-  submitted value in the log or on `cause`; it keeps its code and the index name.
-- **database-plugin** (PR pending) — Driver errors grouped by `Promise.any` in transaction work no
-  longer put their bound values in the log.
-- **messaging-plugin** (PR pending) — On Service Bus, `subscribeBatch` waits at most 5 s for the
+- **database-plugin** (#648) — On Drizzle with mysql2's default pool, a probe that waits behind
+  queued callers keeps `/ready` at 200 while repository queries are completing, without `poolStats`.
+- **database-plugin** (#648) — On Drizzle, a statement the database refuses (a duplicate, a refused
+  value, a constraint) counts as progress, so a flood of them no longer fails `/ready`.
+- **database-plugin** (#648) — MongoDB's duplicate-key error (11000) no longer puts the submitted
+  value in the log or on `cause`; it keeps its code and the index name.
+- **database-plugin** (#648) — Driver errors grouped by `Promise.any` in transaction work no longer
+  put their bound values in the log.
+- **messaging-plugin** (#648) — On Service Bus, `subscribeBatch` waits at most 5 s for the
   subscription's `maxDeliveryCount`, as `subscribe` does, instead of without a limit.
-- **messaging-plugin** (PR pending) — The batch consumer span carries
-  `messaging.batch.message_count`, the number of messages in the batch.
+- **messaging-plugin** (#648) — The batch consumer span carries `messaging.batch.message_count`, the
+  number of messages in the batch.
 
 ## [0.14.1] — 2026-12-24
 
