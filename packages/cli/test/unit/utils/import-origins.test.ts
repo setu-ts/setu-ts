@@ -682,4 +682,36 @@ describe('importOrigins', () => {
     expect(opened).toEqual(['/app/src/all.ts', '/app/src/leaf.ts']);
     expect(origins.get('src/leaf.ts')).toEqual(origin(['X']));
   });
+
+  it('runs no read-time lookup once resolution has spent the last one', async () => {
+    // all.ts costs 2 lookups to resolve and 1 to read; each missing star costs 1; leaf.ts costs 2
+    // to resolve. Around the boundary, leaf.ts resolves on the last lookup and must not be read.
+    for (let missing = 1015; missing <= 1022; missing++) {
+      const stars = Array.from(
+        { length: missing },
+        (_, index) => `export * from './gone${index}.ts';\n`,
+      );
+      const base = createFakeFs(
+        seed({
+          'src/all.ts': `${stars.join('')}export * from './leaf.ts';\n`,
+          'src/leaf.ts': 'export const X = 1;\n',
+        }),
+      );
+      let lookups = 0;
+      const fs = {
+        ...base,
+        stat: (path: string) => {
+          lookups++;
+          return base.stat(path);
+        },
+        realPath: (path: string) => {
+          if (path !== DIR) lookups++;
+          return base.realPath!(path);
+        },
+        readRegularFile: async (path: string) => await base.readFile(path),
+      };
+      await originsFor({}, "import { X } from './src/all.ts';\nX();\n", fs);
+      expect([missing, lookups <= 1024]).toEqual([missing, true]);
+    }
+  }, 60_000);
 });

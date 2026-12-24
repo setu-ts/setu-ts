@@ -325,9 +325,10 @@ filesystem allows it).
 
 **Approved budgets, per follow pass.** 8 re-export levels; 32 parsed files; 4 MiB of parsed source;
 1 MiB per file; 256 follow visits; 1,024 filesystem lookups (each `stat` and each real-path
-resolution of a distinct path counts once, and each file read through `readRegularFile` adds the
-real-path answer it is opened at). One pass per diagnosis when the scans share a filesystem view
-(`shareImportOrigins`); a filesystem that is not shared recomputes per call.
+resolution of a distinct path counts once, each file read through `readRegularFile` on a filesystem
+with `realPath` adds the real-path answer it is opened at, and nothing runs once the cap is spent).
+One pass per diagnosis when the scans share a filesystem view (`shareImportOrigins`); a filesystem
+that is not shared recomputes per call.
 
 **Obligations the implementation audit must meet.**
 
@@ -343,19 +344,20 @@ real-path answer it is opened at). One pass per diagnosis when the scans share a
    runs the pass once.
 4. Where the filesystem offers `readRegularFile`, a followed file is opened without following a
    link, with the size checked on the open handle, so a file swapped for a link, a special file or
-   an oversized file between check and read is refused. A directory on the path swapped for a link,
-   or one regular file swapped for another, is not; that needs a writer inside the project during
-   the run, and nothing read is quoted.
+   an oversized file between check and read is refused, and so is a path whose real path changed
+   between resolution and the read. A directory swapped for a link between that last real-path
+   answer and the open, or one regular file swapped for another, is not; that needs a writer inside
+   the project during the run, and nothing read is quoted.
 5. Names taken from followed files (`__proto__`, `constructor`) cannot change any object the scanner
    reads, and no followed text reaches a finding.
 
 **Findings table.**
 
-| Threat                                                      | Resolution                                                                                                                                                                                                                                   |
-| ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Path escape through a specifier or link                     | Relative specifiers only; `assertRealPathInside` on every resolved file, memoized per path; failure records nothing                                                                                                                          |
-| Lookup amplification (missing star targets, path spellings) | 1,024-lookup cap per pass; resolution and real path memoized per path; direct imports resolved before any chain                                                                                                                              |
-| Repetition per module scan                                  | `shareImportOrigins` on the diagnosis's scan view; one pass per root and config source                                                                                                                                                       |
-| Parse cost                                                  | 32 files, 4 MiB and 1 MiB per file, through its own 4 MiB parse budget per pass                                                                                                                                                              |
-| Check-then-read swap                                        | `readRegularFile` (no-follow open, handle size check) on the real path when available, the config itself answered from the diagnosis snapshot; else the checked `readTextOrEmpty` read. A directory swapped for a link mid-run is not caught |
-| Prototype keys in names                                     | Names held in `Set` and `Map`, never as object keys                                                                                                                                                                                          |
+| Threat                                                      | Resolution                                                                                                                                                                                                                                                                                                              |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Path escape through a specifier or link                     | Relative specifiers only; `assertRealPathInside` on every resolved file, memoized per path; failure records nothing                                                                                                                                                                                                     |
+| Lookup amplification (missing star targets, path spellings) | 1,024-lookup cap per pass, checked before every lookup; resolution and its real path memoized per path, one more real-path answer per file read; direct imports resolved before any chain                                                                                                                               |
+| Repetition per module scan                                  | `shareImportOrigins` on the diagnosis's scan view; one pass per root and config source                                                                                                                                                                                                                                  |
+| Parse cost                                                  | 32 files, 4 MiB and 1 MiB per file, through its own 4 MiB parse budget per pass                                                                                                                                                                                                                                         |
+| Check-then-read swap                                        | `readRegularFile` (no-follow open, handle size check) on the real path when available, the config itself answered from the diagnosis snapshot; else the checked `readTextOrEmpty` read. A real path that changed since resolution is refused; a directory swapped between the last real-path answer and the open is not |
+| Prototype keys in names                                     | Names held in `Set` and `Map`, never as object keys                                                                                                                                                                                                                                                                     |

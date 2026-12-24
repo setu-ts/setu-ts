@@ -185,6 +185,35 @@ it('answers the config from the snapshot at its real path behind a linked root',
   expect(opened).not.toContain('/real/app/setu.config.ts');
 });
 
+it('answers the config from the snapshot when realPath answers in Windows form', async () => {
+  const fs = createFakeFs({
+    '/app/setu.config.ts': "import * as lib from './src/lib.ts';\nObject.values(lib);\n",
+    '/app/src/lib.ts': "export * from '../setu.config.ts';\n",
+  });
+  const toNative = (path: string): string =>
+    path === '/app' ? 'C:\\proj' : `C:\\proj${path.slice('/app'.length).replaceAll('/', '\\')}`;
+  const fromNative = (path: string): string =>
+    `/app${path.slice('C:\\proj'.length).replaceAll('\\', '/')}`;
+  const opened: string[] = [];
+  await diagnoseProject(
+    {
+      ...fs,
+      realPath: async (path: string) => toNative(await fs.realPath!(path)),
+      readRegularFile: async (path: string) => {
+        opened.push(path);
+        if (!path.startsWith('C:\\proj\\')) throw new Error(`cannot open ${path}`);
+        if (path === 'C:\\proj\\setu.config.ts')
+          throw new Error('the config must come from the snapshot');
+        return await fs.readFile(fromNative(path));
+      },
+    },
+    '/app',
+    new Set(),
+  );
+  expect(opened).toContain('C:\\proj\\src\\lib.ts');
+  expect(opened).not.toContain('C:\\proj\\setu.config.ts');
+});
+
 it('refuses a snapshot read larger than the caller bound', async () => {
   const bytes = new Uint8Array(5);
   await expect(readSnapshot(bytes, '/app/setu.config.ts', 5)).resolves.toBe(bytes);

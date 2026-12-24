@@ -238,8 +238,9 @@ export interface ProjectDiagnosis {
 
 /**
  * Answers a bounded regular-file read from an in-memory snapshot, refusing it
- * as the real reader would when the snapshot is larger than the bound (a config
- * re-encoded from invalid UTF-8 can grow past the bytes on disk).
+ * when the snapshot is larger than the bound. A config re-encoded from invalid
+ * UTF-8 can grow past the bytes on disk, so this can refuse a snapshot whose
+ * file the real reader would accept.
  *
  * @param bytes - The snapshot
  * @param path - The path the caller asked for, named in the refusal

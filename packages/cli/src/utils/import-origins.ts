@@ -5,7 +5,9 @@
  * Each origin records whether the binding reaches the file as a namespace and
  * the value names it reaches the file under. Reads stay inside the project and
  * are bounded by depth, file count, visit count, a 4 MiB parse budget and a cap
- * on filesystem lookups (each distinct `stat` and link resolution counts once).
+ * on filesystem lookups (each distinct `stat` and link resolution counts once,
+ * and each file opened through `readRegularFile` counts the real path it is
+ * opened at; no lookup runs once the cap is spent).
  * Each `(fromFile, specifier)` lookup is memoized. Each `(file, name)` pair
  * records its smallest depth and is revisited only when reached at a smaller
  * depth, so a cycle ends without hiding a shorter path. A filesystem registered
@@ -48,7 +50,7 @@ const MAX_IMPORT_FILES = 32;
 const MAX_IMPORT_VISITS = 256;
 /** Total bytes the follow pass may parse. */
 const IMPORT_PARSE_BUDGET_BYTES: number = 4 * 1024 * 1024;
-/** Maximum number of distinct filesystem lookups (`stat` or link resolution) for one pass. */
+/** Maximum number of filesystem lookups (`stat` or link resolution) for one pass. */
 const MAX_IMPORT_LOOKUPS = 1024;
 
 /** Origins already computed per filesystem, for filesystems that opted in. */
@@ -207,8 +209,10 @@ async function resolveModuleFile(
  * a link, a FIFO or a larger file after it was checked is refused rather than
  * read. The path opened is the one `realPath` answers, in the filesystem's own
  * form (`C:\proj\src\x.ts` on Windows), and it must still normalize to the real
- * path checked at resolution. Otherwise the checked read of `readTextOrEmpty`
- * applies.
+ * path checked at resolution; a path that no longer does, or a read after the
+ * lookups are spent, is refused. A filesystem without `readRegularFile` uses
+ * the checked read of `readTextOrEmpty`, and one without `realPath` opens the
+ * project path.
  *
  * @param state - The follow pass state
  * @param file - The project-relative file to read
@@ -223,6 +227,7 @@ async function readFollowedText(state: FollowState, file: string): Promise<strin
   try {
     let native = absolute;
     if (state.fs.realPath !== undefined) {
+      if (lookupsSpent(state)) return '';
       state.lookups++;
       native = await state.fs.realPath(absolute);
       // A link changed since resolution: the checked real path no longer describes it.
