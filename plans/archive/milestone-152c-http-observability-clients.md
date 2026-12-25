@@ -1,10 +1,10 @@
 # Milestone 152c — HTTP, Observability and Clients (14 packages)
 
-> **Status:** Planned; in plan review. Branch: `feat/152c-http-observability-clients`. All work
-> stays on this one branch until it merges via a single PR. Ships in `0.15.0`. Security-audited
-> before it merges. The design decisions D1–D12 are the recommended options of §10, taken 2026-12-25
-> under the user's delegation, as relayed by the coordinating session; the user reviews them
-> afterwards. Each lands in its own commit, so one can be changed alone.
+> **Status:** Built. Branch: `feat/152c-http-observability-clients`. All work stays on this one
+> branch until it merges via a single PR. Ships in `0.15.0`. Security-audited before it merges. The
+> design decisions D1–D12 are the recommended options of §10, taken 2026-12-25 under the user's
+> delegation, as relayed by the coordinating session; the user reviews them afterwards. Each lands
+> in its own commit, so one can be changed alone.
 
 ## 0. Objective & scope
 

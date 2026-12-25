@@ -71,8 +71,8 @@ All notable changes to this project are documented here. The format follows
 - **openapi-plugin** (M152c) — An anonymous object or array schema is a component when two places
   use it and inline when one does, and a copy of a schema with an id no longer gets a second
   component among request bodies, or among responses. Some component names change.
-- **openapi-plugin** (M152c) — A `params`, `query`, `headers` or upload body schema that is a copy
-  with an id of its own keeps its fields in the document.
+- **openapi-plugin** (M152c) — An object schema given as `params`, `query`, `headers` or an upload
+  body keeps its fields in the document when it is a copy with an id of its own.
 - **openapi-plugin** (M152c) — A `formFile()` field keeps its title, examples and other annotations.
 - **kernel** (M152c) — The start warning about response schemas that cannot be enforced leaves out
   responses that declare no schema.
