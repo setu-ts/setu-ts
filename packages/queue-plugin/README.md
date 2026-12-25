@@ -668,9 +668,9 @@ user may not declare it (403), the adapter throws `RabbitMqQueueRefusedError`, w
 `code` say which and why. A processor in `QueuePlugin({ processors })` makes `app.start()` fail with
 it; one registered later is reported once and its name is not polled until the application restarts,
 while other names keep working. `add()` throws it too, and checks again on the next call. Any other
-failure to declare is treated as an outage and tried again. This process cannot empty a queue it
-refuses: let the version that declared it, or another consumer, finish the waiting jobs, then delete
-the queue and restart.
+failure to declare is treated as an outage and tried again. On a 406 for an existing queue, let the
+version that declared it, or another consumer, finish the waiting jobs, then delete the queue and
+restart; this process cannot empty it. On a 403, grant the user the permission.
 
 ### SqsQueue
 

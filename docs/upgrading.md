@@ -92,9 +92,10 @@ on `error.cause` for these two.
 **Who:** clients and alerts that read a masked `500` from a route that sends notifications
 (`@setu-ts/notification-plugin`).
 
-Expect `503` when no channel could be reached, and `504` when only outages failed but the
-notification may have gone out on some channel. Neither says that repeating the request is safe: the
-handler may have done other work first. The `AggregateError` itself is unchanged.
+Expect `503` when an outage stopped every channel, and `504` when only outages failed but the
+notification may have gone out on some channel. A database error in a `store` channel still answers
+`500`. Neither says that repeating the request is safe: the handler may have done other work first.
+The `AggregateError` itself is unchanged.
 
 ### `requestTimeoutMs` bounds a notification send at 15 seconds
 

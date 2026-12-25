@@ -158,18 +158,19 @@ with care. A refused connection, or a bound that ended before the message was po
 webhook URL is a secret. The bound aborts the `signal` an injected `http` receives as the optional
 fourth argument of `post`, and holds even when `http` ignores it.
 
-`sendSettled` reports these errors per channel. `send` throws an `AggregateError`; a route that does
-not catch it answers:
+`sendSettled` reports these errors per channel. `send` throws an `AggregateError`; with
+`errorHandler` from `@setu-ts/exceptions`, a route that does not catch it answers:
 
-| Channels                                                                                           | Answer       |
-| -------------------------------------------------------------------------------------------------- | ------------ |
-| every one failed with `BackendUnavailableError`                                                    | `503`        |
-| only outages failed, and one succeeded or failed with `BackendOutcomeUnknownError`                 | `504`        |
-| any other failure, such as a missing address, an unknown channel name or a refusal by the provider | masked `500` |
+| Channels                                                                                                                                                   | Answer       |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
+| every one failed with `BackendUnavailableError`                                                                                                            | `503`        |
+| only outages failed, and one succeeded or failed with `BackendOutcomeUnknownError`                                                                         | `504`        |
+| any other failure, such as a missing address, an unknown channel name, an error answer from Twilio, FCM or Slack, or a database error in a `store` channel | masked `500` |
 
-A `503` means the notification was not sent; a `504` means it may have been, on some channels.
-Neither body names a channel or an error. To answer differently, or to retry only the channels that
-failed, use `sendSettled`.
+A `503` means the notification was not sent; a `504` means it may have been, on some channels. The
+email channel follows the mail plugin's own table, where a temporary refusal by the provider (`429`,
+`503` or an SMTP `4xx`) also counts as an outage. Neither body names a channel or an error. To
+answer differently, or to retry only the channels that failed, use `sendSettled`.
 
 ## Semantics
 

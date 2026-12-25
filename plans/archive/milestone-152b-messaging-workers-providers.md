@@ -226,8 +226,8 @@ refused provider answer has a bound and a named status.
     the message was posted is 503.
   - `INotificationHttp.post` takes an optional fourth argument, `{ signal }`. An implementation that
     ignores it is bounded all the same.
-  - `sendSettled` reports these errors per channel. `send` still throws an `AggregateError`, which a
-    route answers with a masked 500; the README says so.
+  - `sendSettled` reports these errors per channel. `send` still throws an `AggregateError`; §3.20
+    gives it a status.
 - **Why:** It is the mail providers' option, default and error pair.
 - **Test home:** `notification-send-bound.test.ts`, one table over the three providers;
   `service-account-token-source.test.ts`.
@@ -528,7 +528,7 @@ mail event listeners that are no longer skipped are behaviour changes, ship in m
 | `queue-plugin/src/adapters/sqs-queue.ts`, `sqs-redrive.ts`; `sns/sns-publisher.ts`                                                                                                            | §3.1, §3.9, §3.10, V14-155, V14-157 |
 | `queue-plugin/src/adapters/redis-queue-scripts.ts`                                                                                                                                            | V14-41                              |
 | `queue-plugin/src/adapters/memory-job-store.ts` (new), `memory-queue.ts`                                                                                                                      | V14-56                              |
-| `queue-plugin/src/adapters/rabbitmq-queue.ts`, `src/errors.ts`, `src/index.ts`                                                                                                                | §3.4, V14-72                        |
+| `queue-plugin/src/adapters/rabbitmq-queue.ts`, `src/errors.ts`, `src/index.ts`                                                                                                                | §3.4, §3.21, V14-72                 |
 | `sse-plugin/src/services/sse-service.ts`, `sse-links.ts` (new), `src/channels/channel-registry.ts`, `src/connection/sse-connection.ts`, `src/plugin/sse-plugin.ts`                            | §3.5                                |
 | `cloudflare-plugin/src/realtime/durable-object-backplane.ts`, `connection-link.ts`; the comment at `src/plugin/cloudflare-plugin.ts:296`                                                      | §3.5                                |
 | `cloudflare-plugin/package.json` (`@setu-ts/sse-plugin`, development only), `pnpm-lock.yaml`, `test/e2e/fixtures/workerd-realtime/`                                                           | §3.5's test                         |
@@ -538,6 +538,7 @@ mail event listeners that are no longer skipped are behaviour changes, ship in m
 | `mail-plugin/src/events/mail-event-source.ts`, `src/interfaces/index.ts`, `src/plugin/mail-plugin.ts`, `src/index.ts`                                                                         | §3.18                               |
 | `notification-plugin/src/providers/bounded-post.ts` (new), the three providers, `token-source.ts`, `src/http/default-http.ts`, `src/interfaces/index.ts`, `src/plugin/notification-plugin.ts` | §3.6                                |
 | `notification-plugin/src/channels/email-channel.ts`                                                                                                                                           | §3.17                               |
+| `notification-plugin/src/services/notification-service.ts`                                                                                                                                    | §3.20                               |
 | `common/src/redis/node-redis-adapter.ts`, `services/notification.ts`; JSDoc in `services/messaging.ts`, `services/realtime-links.ts`                                                          | §3.2, §3.17, C6, §3.5               |
 
 ### 5.1 Documentation deliverables
@@ -678,7 +679,5 @@ No row changes authentication, authorization or tenancy.
 - Several job names on one SQS queue, and FIFO support: no milestone yet.
 - `packages/cli`: M152d.
 - The Service Bus emulator's missing management endpoint: a limit of the emulator.
-- Found by the review and not in the 27 rows, for the maintainer to place: `notifier.send`'s
-  `AggregateError` has no status of its own; `RabbitMqQueue` keys receipts by job id alone, as SQS
-  did; and `decorator-plugin`'s `@Subscription` calls a definition's handler detached from it
-  (`ingress-registration.ts:1681`, M152c's package).
+- `decorator-plugin`'s `@Subscription` calls a definition's handler detached from it
+  (`ingress-registration.ts:1681`): M152c's package, and its work.

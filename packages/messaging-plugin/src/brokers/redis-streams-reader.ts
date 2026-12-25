@@ -66,7 +66,11 @@ export interface StreamReader {
   readonly unreachable: boolean;
   /** Ends reading and reporting; the connection stays open for a read in flight. */
   stop(): void;
-  /** Closes the connection, by force when a read is still in flight. Never rejects. */
+  /**
+   * Closes the connection. With a read still in flight it does not wait: it
+   * closes by force, or by `quit()` on a client without `disconnect()`. Never
+   * rejects.
+   */
   close(): Promise<void>;
 }
 

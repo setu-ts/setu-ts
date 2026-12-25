@@ -10026,10 +10026,10 @@ returned a job, the next reserve starts as soon as a slot is free; `concurrency`
 or `deadLetterQueues` URL ends in `.fifo`; `SnsPublisher` throws for a `.fifo` topic ARN. A job a
 shutdown stops is sent again to its own queue with a `setu-spent-attempts` attribute and the
 original deleted, so the interrupted delivery does not count; this needs `sqs:SendMessage` on that
-queue and, from an injected transport, `SqsReceivedMessage.messageAttributes`. Without either, the
-delivery counts and one warning says so. A redrive policy that could not be read for a passing
-reason is read again beside later polls. On SQS and RabbitMQ, two messages that carry one job id
-settle apart.
+queue and, from an injected transport, `SqsReceivedMessage.messageAttributes`. Without either, or
+after more than 1000 spent attempts, the delivery counts and one warning says so. A redrive policy
+that could not be read for a passing reason is read again beside later polls. On SQS and RabbitMQ,
+two messages that carry one job id settle apart.
 
 Reserve failures warn once per name and episode and recover at info with `failures`; poll and
 recurring-enqueue failures follow the same rule. RabbitMQ publish paths use the operation-specific
@@ -11375,17 +11375,18 @@ The plugin ships five named providers plus a first-class B2 preset that reuses S
 <!-- version:history -->
 
 Since 0.14.0 every cloud provider bounds each call with `requestTimeoutMs` (default `30000`; `0`
-disables; the SDK's own retries included; `getStream` up to the first chunk). A read that fails on
-the network, expires, or gets a `500`/`502`/`503`/`504` rejects with `BackendUnavailableError`
-(`503`); a `put` or `delete` rejects with `BackendUnavailableError` when refused before it was sent
-or answered `503` on the SDK's only attempt, and with `BackendOutcomeUnknownError` (`504`) when it
-may have been applied, including HTTP `500`/`502`/`504` and any refusal after the SDK retried, or
-from an injected client, whose attempts are unknown. Any other failure is an `Error` whose message
-starts `storage-plugin (<provider>): <call> failed:` and ends with the backend's status and code
-when it gave them. `exists` is `false` only when the object was absent, and `delete` is `false` only
-when the provider knows no object was there — on every provider; S3/B2 check with a `HEAD` first,
-since `DeleteObject` cannot tell (an object removed between the two still resolves `true`). A `403`
-on that `HEAD`, whatever its cause, leaves presence unknown, so the delete goes ahead: it resolves
+disables; the SDK's own retries included; `getStream` up to the first chunk, and on `gcs` each later
+wait for a chunk too). A read that fails on the network, expires, or gets a `500`/`502`/`503`/`504`
+rejects with `BackendUnavailableError` (`503`); a `put` or `delete` rejects with
+`BackendUnavailableError` when refused before it was sent or answered `503` on the SDK's only
+attempt, and with `BackendOutcomeUnknownError` (`504`) when it may have been applied, including HTTP
+`500`/`502`/`504` and any refusal after the SDK retried, or from an injected client, whose attempts
+are unknown. Any other failure is an `Error` whose message starts
+`storage-plugin (<provider>): <call> failed:` and ends with the backend's status and code when it
+gave them. `exists` is `false` only when the object was absent, and `delete` is `false` only when
+the provider knows no object was there — on every provider; S3/B2 check with a `HEAD` first, since
+`DeleteObject` cannot tell (an object removed between the two still resolves `true`). A `403` on
+that `HEAD`, whatever its cause, leaves presence unknown, so the delete goes ahead: it resolves
 `true` when it succeeds and rejects when it fails. S3 without `s3:ListBucket` answers that `403` for
 a missing key, so `delete()` resolves `true` there; grant `s3:ListBucket` for exact answers. A
 generic `HEAD` `404` is absence, as above (`false`); a named error such as `NoSuchBucket` rejects
@@ -11901,15 +11902,15 @@ through `CAPABILITIES.MAIL`.
 
 <!-- version:history -->
 
-- `INotifier` has exactly one method, `send`. There is no `sendEmail` / `sendSms` / `sendSlack` —
-  single-channel dispatch is `send({ channels: ['sms'], … })`.
+- `INotifier` has `send` and the optional `sendSettled`. There is no `sendEmail` / `sendSms` /
+  `sendSlack` — single-channel dispatch is `send({ channels: ['sms'], … })`.
 - Channels dispatch in parallel via `Promise.allSettled`: one failing channel never aborts the
   others. When any fail, `send` throws an `AggregateError` (message
   `'One or more notification channels failed'`) whose `errors` are always `Error` instances, one per
   failed channel, including unknown channel names. Uncaught in a route, it answers `503` when every
   channel failed with `BackendUnavailableError`, `504` when only outages failed but a channel
-  succeeded or failed with `BackendOutcomeUnknownError`, and otherwise a masked `500`. An empty
-  `channels` array resolves without dispatching.
+  succeeded or failed with `BackendOutcomeUnknownError`, and otherwise a masked `500`, a database
+  error in a `store` channel included. An empty `channels` array resolves without dispatching.
 - Each channel reads its own address key out of `to` and throws when it is absent: `to.email`
   (email), `to.phone` (sms), `to.token` (push). Slack's `to.channel` is optional — omitted, the
   webhook's default channel applies. `subject` becomes the mail subject (defaulting to

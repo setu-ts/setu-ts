@@ -31,9 +31,9 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#imaileventsource-listeners-are-no-longer-skipped)).
 - **mail-plugin** (M152b) — A mail outage answers `503` when the message was not accepted and `504`
   when it may have gone out ([upgrade step](docs/upgrading.md#a-mail-outage-answers-503-or-504)).
-- **notification-plugin** (M152b) — An uncaught `notifier.send` failure answers `503` when no
-  channel could be reached and `504` when only outages failed but it may have gone out, not `500`
-  ([upgrade step](docs/upgrading.md#an-outage-in-notifiersend-answers-503-or-504)).
+- **notification-plugin** (M152b) — An uncaught `notifier.send` failure answers `503` when an outage
+  stopped every channel, and `504` when only outages failed but the notification may have gone out,
+  instead of `500` ([upgrade step](docs/upgrading.md#an-outage-in-notifiersend-answers-503-or-504)).
 - **queue-plugin** (M152b) — `SqsDeadLetterTargetMissingError` shows only the path of the queue URL.
 - **queue-plugin** (M152b) — `SqsQueue` refuses two job names on one queue URL, and `.fifo` queues
   and topics, at construction

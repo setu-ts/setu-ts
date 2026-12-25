@@ -91,7 +91,7 @@ async function dispatch(
  *
  * @param error - The error `send` is about to throw
  * @param outcomes - One outcome per requested channel
- * @returns The same error, with a `503` hint when no channel could be reached,
+ * @returns The same error, with a `503` hint when every channel was unavailable,
  *   a `504` hint when the notification may have gone out, and none otherwise
  */
 function withOutageStatus(
@@ -102,7 +102,7 @@ function withOutageStatus(
     return withHttpStatusHint(error, {
       status: 503,
       title: 'Service Unavailable',
-      detail: 'The notification was not sent: no channel could be reached.',
+      detail: 'The notification was not sent: every channel was unavailable.',
     });
   }
   const onlyOutages = outcomes.every(
@@ -116,7 +116,7 @@ function withOutageStatus(
     status: 504,
     title: 'Gateway Timeout',
     detail:
-      'The notification may have been sent on some channels; at least one could not be reached or did not answer.',
+      'The notification may have been sent on some channels; at least one was unavailable or did not confirm it.',
   });
 }
 
