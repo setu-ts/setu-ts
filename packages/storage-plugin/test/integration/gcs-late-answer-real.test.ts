@@ -201,11 +201,13 @@ describe('a GCS body cut off half way', () => {
       setTimeout(() => res.end(Buffer.alloc(10, 2)), 450);
     }, 200);
     const reader = (await provider.getStream('k'))!.getReader();
-    expect((await reader.read()).value).toEqual(new Uint8Array(10).fill(1));
+    // The SDK yields a `Buffer`, which `toEqual` tells apart from a `Uint8Array`.
+    const chunk = async (): Promise<number[]> => [...((await reader.read()).value ?? [])];
+    expect(await chunk()).toEqual(Array(10).fill(1));
 
     await sleep(600);
 
-    expect((await reader.read()).value).toEqual(new Uint8Array(10).fill(2));
+    expect(await chunk()).toEqual(Array(10).fill(2));
     expect((await reader.read()).done).toBe(true);
   });
 
