@@ -1544,6 +1544,9 @@ skip fails the job unless the app is in the `ALLOW_SKIP` list; see
 
 ## Contributing an example
 
+Only repository collaborators can open pull requests. To propose an example, start a discussion; see
+[`CONTRIBUTING.md`](../CONTRIBUTING.md). On a repository branch:
+
 1. Create it under `apps/<name>/` with a private `package.json` declaring `start`, `smoke` and
    `check` scripts and a `tsconfig.json` extending `../../tsconfig.apps.json`, laid out as
    [above](#how-every-example-is-laid-out). A workspace example keeps its members under

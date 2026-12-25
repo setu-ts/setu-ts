@@ -21,7 +21,6 @@ body:
     attributes:
       label: Suggested correction
       description:
-        Explain the behaviour the documentation should describe. A pull request is welcome once the
-        correction is clear.
+        Explain the behaviour the documentation should describe. Share suggested wording here.
     validations:
       required: true
