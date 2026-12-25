@@ -55,8 +55,8 @@ Raise `maxOpen`, or set `minOpenMs: 0` for the earlier behavior.
 `AuthenticationEvent` in a test.
 
 Events carry a required `occurredAt` (epoch milliseconds); add it to the ones you build. A listener
-now gets every event, one at a time, also after a slow call: store `occurredAt`, not the time of the
-call.
+gets its events one at a time, and a slow call no longer makes it miss the next ones: store
+`occurredAt`, not the time of the call.
 
 ### End the access tokens that never expire
 
@@ -89,9 +89,11 @@ directly, not under a nested `claims`.
 
 Pass `{ tenant }` as the last argument of `requestPasswordReset`, `resetPassword`,
 `sendEmailVerification` and `verifyEmail`, or `{ tenant: null }` when all tenants share the
-accounts; a call without it now throws. Use the tenant your directory receives in every query, and
-return it as `tenant` on each record. Links mailed before the upgrade are `invalid` once a tenant is
-passed.
+accounts. With `MultiTenancyPlugin` registered, a call without it throws. Without that plugin such a
+call finds only records that name no tenant: for the others `sendEmailVerification` throws,
+`requestPasswordReset` logs a `warn` and sends nothing, and the other two answer `invalid`. Use the
+tenant your directory receives in every query, and return it as `tenant` on each record. Links
+mailed before the upgrade are `invalid` once a tenant is passed.
 
 ### The "Server listening" log line names the bind address `host`
 

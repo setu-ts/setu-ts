@@ -5,8 +5,9 @@
  * `data-changes.<connection>` token when a named `DatabasePlugin` instance is
  * named), and against auth-plugin's `CAPABILITIES.AUTH_EVENTS`
  * for `record.authentication` — each sign-in completion, refusal
- * and sign-out the source delivers (best-effort: the source drops events
- * past its backlog cap and skips a listener whose call outlived its limit),
+ * and sign-out the source delivers (best-effort: the source queues
+ * events per listener and drops one only when that queue is full, when its
+ * request has ended on Workers, or at shutdown),
  * as `{ action, resource: 'session', result, userId?,
  * metadata: { method, occurredAt, reason?, tenantId? } }`.
  *

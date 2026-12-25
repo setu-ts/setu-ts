@@ -351,14 +351,16 @@ script on one key:
 
 ```typescript
 import { RedisRefreshTokenStore } from '@setu-ts/auth-plugin';
+import type { IRefreshTokenRedisClient } from '@setu-ts/auth-plugin';
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IApplication } from '@setu-ts/common';
-import { Redis } from 'ioredis';
 
 declare const app: IApplication;
+// With ioredis: new Redis(process.env.REDIS_URL!, { commandTimeout: 2_000 })
+declare const redis: IRefreshTokenRedisClient;
 
 const store = new RedisRefreshTokenStore({
-  client: new Redis(process.env.REDIS_URL!, { commandTimeout: 2_000 }),
+  client: redis,
   namespace: 'shop',
   runtime: app.services.get(CAPABILITIES.RUNTIME),
 });
@@ -367,7 +369,8 @@ const store = new RedisRefreshTokenStore({
 - A node-redis client is passed through `fromNodeRedis` from `@setu-ts/common`. The application
   bounds the client's commands and closes it; the store does neither.
 - A failed command throws `RefreshTokenStoreUnavailableError`, which `errorHandler` answers with
-  a 503. The sign-in is not ended, so the client may try again.
+  a 503. The client may try again. If Redis had already rotated the token when the command failed,
+  as after a timeout, the retry counts as reuse and ends that sign-in.
 - The principal must survive JSON. A `Date`, `Map` or getter in it throws a `TypeError` naming the
   member, before anything is consumed. Records are not encrypted.
 - A failover to a Redis replica can lose the last writes. A lost revocation reopens the family until

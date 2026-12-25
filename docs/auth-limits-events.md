@@ -294,8 +294,9 @@ gets the next event as usual.
   so store this value.
 - **Slow listeners.** A call still running after `listenerTimeoutMs` is reported at `warn`, at most
   once a minute, and is not cancelled. The next event waits for it; nothing is skipped.
-- **Drops.** An event is dropped for a listener only when `maxPending` events of its kind already
-  wait there. A `warn` gives the count, at most once a minute per kind.
+- **Drops.** While the application runs, an event is dropped for a listener only when `maxPending`
+  events of its kind already wait there, or on Workers when its request has ended (after 25 s). A
+  `warn` gives the count, at most once a minute per kind.
 - **Shutdown.** The application waits for the listeners in `onStopping` and again in `onShutdown`,
   after the last request, each for at most `drainTimeoutMs`. What is left then is discarded with one
   `warn` giving the count.

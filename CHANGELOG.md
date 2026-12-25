@@ -36,8 +36,8 @@ All notable changes to this project are documented here. The format follows
 - **database-plugin, cloudflare-plugin, common** (M152a) — `update()` of a missing record throws
   `EntityNotFoundError` (404), not a plain error (500), on every adapter; the class is now exported
   by `@setu-ts/common`, not `@setu-ts/database-plugin`.
-- **auth-plugin** (M152a) — `RefreshTokenOptions.accessToken.expiresIn` defaults to `'15m'`, and an
-  empty value throws; without it, access tokens never expired.
+- **auth-plugin** (M152a) — `RefreshTokenOptions.accessToken.expiresIn` defaults to `'15m'`, and a
+  value that is empty or under one second throws; without it, access tokens never expired.
 - **kernel** (#648) — The "Server listening" log line names the bind address `host`, so it no longer
   repeats the logger's own `hostname` field.
 - **cli** (#648) — `setu add logger` registers `LoggerPlugin()` like the other zero-configuration
@@ -53,15 +53,15 @@ All notable changes to this project are documented here. The format follows
   tenant `Acme` can no longer change or delete rows of `acme` on a column that ignores case.
 - **database-plugin** (M152a) — With schema or database isolation, updating an unknown id answers
   `null`, as column isolation does, instead of throwing.
-- **database-plugin, common** (M152a) — A MongoDB write whose write concern was not met, or that a
-  server shutdown interrupted, answers 504 `database-unconfirmed`, not a 503 saying it was not
-  applied or a 500.
-- **database-plugin** (M152a) — A value too long for a MySQL column answers 400 through Prisma also
-  where MySQL reports it as truncated data (1265), for example an unknown `ENUM` value.
+- **database-plugin, common** (M152a) — A MongoDB write whose write concern was not met, or that the
+  server interrupted (`11601`, as `killOp` does), answers 504 `database-unconfirmed`, not a 503
+  saying it was not applied or a 500.
+- **database-plugin** (M152a) — A value MySQL refuses as truncated data (1265), such as an unknown
+  `ENUM` value, answers 400 through Prisma too.
 - **database-plugin** (M152a) — On MySQL through Drizzle, `update()` returns the row's newest
   committed values also when another transaction changed it first.
 - **database-plugin** (M152a) — A waiting tenant is served in order of arrival, and one stuck
-  `onClose` no longer makes every new tenant wait for its timeout.
+  `onClose` no longer blocks new tenants while another idle service can be closed.
 - **auth-plugin** (M152a) — Each authentication-event listener has its own queue, so a slow or hung
   one no longer makes the audit trail lose sign-ins, and events are not skipped after a timeout.
 - **auth-plugin** (M152a) — `MemoryRefreshTokenStore.revokeFamily()` reads only its own family, so a
