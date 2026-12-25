@@ -5,7 +5,7 @@ contact_links:
     about: Use GitHub Discussions for support, adoption questions, and feedback.
   - name: Propose an idea
     url: https://github.com/setu-ts/setu-ts/discussions/categories/ideas
-    about: Discuss API, plugin, and product ideas before opening a pull request.
+    about: Share API, plugin, and product ideas or proposed patches in GitHub Discussions.
   - name: Report a security vulnerability privately
     url: https://github.com/setu-ts/setu-ts/security/advisories/new
     about: Do not disclose security issues in a public issue or discussion.
