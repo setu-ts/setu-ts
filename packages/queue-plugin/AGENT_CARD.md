@@ -44,7 +44,7 @@ export function createReceiptJobProcessor(
 
 - `add` returns the ID. `delayMs` delays eligibility. `priority` runs higher values first (0–9, SQS,
   Workers and Redis without scripting refuse positive values).
-- The worker polls every `pollIntervalMs` (default 1000 ms), so tests must wait after `add`.
+- An empty queue is polled every `pollIntervalMs` (default 1000 ms), so tests must wait after `add`.
 - Factories resolve at startup. Processor `options` set concurrency (default 1), callbacks and
   limits.
 - `job.attempts` starts at 1. Throws retry; `onFailed` runs only after the last attempt.
@@ -57,11 +57,13 @@ export function createReceiptJobProcessor(
 ## Options
 
 - `adapter`: memory, redis or rabbitmq (`url`), sqs (`sqs`); node-redis uses `client`.
-- SQS consumed names require `deadLetterQueues[name]` (URL or false) or a redrive policy.
+- SQS consumed names require `deadLetterQueues[name]` (URL or false) or a redrive policy. One
+  standard queue per name; `.fifo` is refused.
 - Memory and Redis with scripting support `limiter: { max, durationMs }` per job name and
   `getJob(name, id)` for state, progress and bounded JSON results. Records carry no owner: check the
   caller first.
 - `results` sets maxBytes, retainCompletedMs and retainFailedMs, plus maxRecords for memory. False
   disables records. RabbitMQ/SQS refuse the option. Unsupported reads throw
-  `JobStateUnavailableError` from @setu-ts/common. RabbitMQ .ready queues need x-max-priority: 9.
+  `JobStateUnavailableError` from @setu-ts/common. A RabbitMQ .ready queue without x-max-priority: 9
+  fails the start with `RabbitMqQueueRefusedError`: delete it.
 - `schedule` adds recurring jobs; `behaviors` wraps processors.

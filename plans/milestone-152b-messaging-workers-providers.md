@@ -237,7 +237,8 @@ refused provider answer has a bound and a named status.
   second more for others. It covers `messaging-plugin`; the Workers broker's own rule is already
   documented.
 - **Why:** Under load a read already returns full batches; without it, waiting only adds delay.
-- **Test home:** `batch-gathering-conformance.test.ts` holds that table as data.
+- **Test home:** `test/integration/batch-gathering-conformance.test.ts` holds that table as data,
+  and runs each broker for real.
 
 ### 3.8 Kafka keeps the order of one ordering key (V14-94)
 
@@ -335,8 +336,9 @@ refused provider answer has a bound and a named status.
 
 - **Why:** A caller can retry a 503 safely and must take care with a 504. The SES client retries on
   its own, so a last refusal may follow an attempt that delivered; that rule exists today. Its
-  status is read from `$metadata.httpStatusCode`, since a 429 may carry no known name. `EDNS` is
-  added to the status mapping only; which failures move to the next address stays as it is.
+  status is read from `$metadata.httpStatusCode`, since a 429 may carry no known name. Measured: the
+  SDK also retries `LimitExceededException`, so through the real SDK it answers 504. `EDNS` is added
+  to the status mapping only; which failures move to the next address stays as it is.
 - **Test home:** `mail-fault-status.test.ts` holds the table; SES runs the real SDK against a local
   server, with an untyped 429 among its answers.
 
@@ -402,10 +404,11 @@ refused provider answer has a bound and a named status.
   limit is reported and only its own queue waits: nothing is skipped, which changes today's rule. An
   event is dropped only when that listener's queue is full. Drop and slow-listener warnings each
   repeat at most once a minute while the condition lasts, with the count. An event emitted before a
-  listener unsubscribed is still delivered to it. Each emission hands one promise to `waitUntil`.
-  The drain runs at `onStopping` and again at `onShutdown`, each within `drainTimeoutMs`, and events
-  left after the second are reported in one warning with their count. An out-of-range option throws
-  `RangeError` at construction.
+  listener unsubscribed is still delivered to it. Each emission hands one promise to `waitUntil`,
+  and where the runtime has `waitUntil` an event is given up 25 s after its dispatch, as in M152a's
+  plugin: its request has ended by then. The drain runs at `onStopping` and again at `onShutdown`,
+  each within `drainTimeoutMs`, and events left after the second are reported in one warning with
+  their count. An out-of-range option throws `RangeError` at construction.
 - **Why:** The same option means the same thing in both plugins.
 - **Test home:** `mail-events.test.ts`.
 
@@ -539,7 +542,7 @@ emulator or SDK; one that needs a server is guarded by that backend's own variab
 | `messaging-plugin/test/integration/real-rabbitmq-publish-latency.test.ts`                                                                                         | `rabbitmq-broker.ts`                                 | Through a 5 ms relay, at least 900 of 1000 a second are delivered (221 with `noDelay` alone, 151 today without a relay)                                                                                                                                                                                                                                                                  |
 | `messaging-plugin/test/unit/service-bus-consume-only-health.test.ts`; `integration/service-bus-outage-real.test.ts`                                               | `service-bus-broker.ts`                              | Recovery by peek after a hung and after an absent management probe; none while it answers; a newer failure wins; no `peekMessages`; bounded; dropped by disconnect                                                                                                                                                                                                                       |
 | `messaging-plugin/test/unit/service-bus-broker-batch.test.ts`                                                                                                     | `service-bus-broker.ts`                              | §3.15, for both calls                                                                                                                                                                                                                                                                                                                                                                    |
-| `messaging-plugin/test/unit/batch-gathering-conformance.test.ts`                                                                                                  | the brokers                                          | The table of §3.7                                                                                                                                                                                                                                                                                                                                                                        |
+| `messaging-plugin/test/integration/batch-gathering-conformance.test.ts`                                                                                           | the brokers                                          | The table of §3.7                                                                                                                                                                                                                                                                                                                                                                        |
 | `messaging-plugin/test/unit/subscription-definition.types.test.ts`, `messaging-plugin.test.ts`                                                                    | `interfaces/index.ts`, `plugin/messaging-plugin.ts`  | `SubscriptionDefinition<Order>` and a factory of one fit `subscriptions`; a wrong second argument does not; a handler reads `this`                                                                                                                                                                                                                                                       |
 | `queue-plugin/test/unit/queue-service-continuation.test.ts`                                                                                                       | `queue-service.ts`                                   | Aborted jobs settle inside the drain's bound; continues after one job; fills free slots; waits after none; limiter, refused names, drain (no timer left) and a timer elsewhere still firing                                                                                                                                                                                              |
 | `queue-plugin/test/integration/real-redis-queue-throughput.test.ts`; `unit/redis-queue.test.ts`                                                                   | the service, `redis-queue-scripts.ts`                | A backlog drains at job speed; same-millisecond jobs run in order, after some were taken too                                                                                                                                                                                                                                                                                             |

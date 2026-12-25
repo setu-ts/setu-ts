@@ -120,6 +120,13 @@ satisfy the synchronous getter. A message a remote replica publishes that this r
 unencodable message) is dropped and logged at `warn` (`sse: refused backplane message`, with the
 channel and the reason, not the content); local members do not receive it.
 
+**On Cloudflare Workers** use the Durable Object backplane of
+[`@setu-ts/cloudflare-plugin`](https://github.com/setu-ts/setu-ts/blob/main/packages/cloudflare-plugin/README.md).
+Each stream then holds its own socket to the hub, opened by the stream's own request, and a stream
+whose socket cannot open is closed, so the browser reconnects. Keep `heartbeatMs` above `0` there: a
+departed client is noticed only when something is written to it, and until then its stream and hub
+socket stay open.
+
 When no backplane is registered this plugin logs one `info` line at startup stating the limitation.
 If you are running a single replica, that line is informational and safe to ignore — and if you have
 decided single-replica fan-out is correct for this deployment, `scalingNotice: false` silences it:

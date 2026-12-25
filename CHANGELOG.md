@@ -11,8 +11,31 @@ All notable changes to this project are documented here. The format follows
 - **exceptions** (#648) — `payloadTooLarge(message, details?)` returns a `413` and
   `unsupportedMediaType(message, details?)` a `415`, completing the factory set; both take optional
   details and carry the 4xx status hint like their neighbours.
+- **notification-plugin, common** (M152b) — A notification may carry `from: { email }`, the sender
+  of its email channel.
+- **notification-plugin** (M152b) — `requestTimeoutMs` bounds a whole Twilio, FCM or Slack send
+  (default 15 seconds), and an outage fails with `BackendUnavailableError` or
+  `BackendOutcomeUnknownError`.
+- **mail-plugin** (M152b) — `events` sets the limits of mail event delivery (`MailEventOptions`:
+  `maxPending`, `listenerTimeoutMs`, `drainTimeoutMs`).
+- **messaging-plugin** (M152b) — `SubscriptionDefinition<T>` types its handler's message, and the
+  handler is called on its definition.
+- **queue-plugin** (M152b) — `RabbitMqQueueRefusedError` names a queue RabbitMQ refuses to declare.
+  It fails the start instead of closing the publishing channel.
 
 ### Changed
+
+- **mail-plugin** (M152b) — Each mail event listener has its own queue of up to 10,000 events. A
+  slow one delays only itself and misses nothing
+  ([upgrade step](docs/upgrading.md#mail-event-listeners-are-no-longer-skipped)).
+- **mail-plugin** (M152b) — A mail outage answers `503` when the message was not accepted and `504`
+  when it may have gone out ([upgrade step](docs/upgrading.md#a-mail-outage-answers-503-or-504)).
+- **queue-plugin** (M152b) — `SqsQueue` refuses two job names on one queue URL, and `.fifo` queues
+  and topics, at construction
+  ([upgrade step](docs/upgrading.md#give-each-sqs-job-name-its-own-standard-queue)).
+- **cloudflare-plugin** (M152b) — `DurableObjectBackplane.publish()` never opens a socket; only
+  `connect()` does
+  ([upgrade step](docs/upgrading.md#call-connect-before-subscribing-to-the-durable-object-backplane)).
 
 - **kernel** (#648) — The "Server listening" log line names the bind address `host`, so it no longer
   repeats the logger's own `hostname` field.
@@ -21,6 +44,28 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **messaging-plugin, common** (M152b) — Each Redis Streams subscription reads on its own
+  connection, so idle subscriptions no longer delay publishes and deliveries
+  ([upgrade step](docs/upgrading.md#allow-one-redis-connection-per-streams-subscription)).
+- **messaging-plugin, queue-plugin** (M152b) — RabbitMQ publishes no longer wait on packet batching
+  or declare the exchange with every message.
+- **messaging-plugin, realtime-backplane-plugin** (M152b) — Kafka keeps the call order of
+  overlapping publishes with one `orderingKey`, and backplane frames carry one per instance.
+- **messaging-plugin** (M152b) — A service that only consumes from Service Bus reports ready again
+  after an outage, without a delivery.
+- **sse-plugin, cloudflare-plugin** (M152b) — On Workers each SSE stream has its own link to the
+  hub, so streams keep receiving frames from other isolates and a publish no longer hangs.
+- **queue-plugin** (M152b) — A worker takes the next job as soon as a slot is free, instead of one
+  job per poll interval.
+- **queue-plugin** (M152b) — An SQS job stopped by a shutdown keeps its attempt, two messages with
+  one job id settle apart, and an unreadable redrive policy is read again.
+- **queue-plugin** (M152b) — Redis runs jobs added in the same millisecond in order, and the memory
+  queue stays fast with a large backlog.
+- **storage-plugin** (M152b) — A Google Cloud Storage download that answers late no longer ends the
+  process, and one cut mid-body ends with an error instead of hanging.
+- **storage-plugin** (M152b) — A connection lost during an Azure download answers `503`, and an
+  unclassified storage failure names the backend's status and code in the log.
+- **mail-plugin** (M152b) — The SMTP health probe tries the host's other addresses, as a send does.
 - **kernel** (#646) — Finished requests are freed by V8's quick garbage collections again, as in
   0.13.0. In 0.14.0 and 0.14.1 they were not, which cost about 12% of the requests a second on a
   route with no database and about 4% on a 20-row database page.

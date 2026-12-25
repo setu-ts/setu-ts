@@ -111,9 +111,24 @@ release whose `SendEmailCommand` accepts `Content.Simple.Attachments`.
   (default `15000`, `0` disables). That is the provider's own bound; the mail health indicator also
   gives each probe 2 s (cached 5 s) and reads a slower answer as unreachable, whatever
   `requestTimeoutMs` says. A send that does not settle in time rejects with
-  `BackendOutcomeUnknownError` (`504`): the message may have gone out, so retry with care. A refused
-  connection rejects with `BackendUnavailableError` (`503`), unless the SES client had already
-  retried (`$metadata.attempts` above 1): an earlier attempt may have delivered, so that is a `504`.
+  `BackendOutcomeUnknownError` (`504`): the message may have gone out, so retry with care.
+- An outage answers by what may have happened to the message. A `503` (`BackendUnavailableError`)
+  means it was not accepted and can be sent again; a `504` (`BackendOutcomeUnknownError`) means it
+  may have gone out:
+
+  | Provider   | Failure                                                                                 | Answer       |
+  | ---------- | --------------------------------------------------------------------------------------- | ------------ |
+  | `smtp`     | refused, unknown host, or a connect or greeting timeout                                 | `503`        |
+  | `smtp`     | a temporary refusal (a `4xx` reply, the greeting included)                              | `503`        |
+  | `smtp`     | any other lost or stalled connection                                                    | `504`        |
+  | `sendgrid` | refused, `429`, `503`                                                                   | `503`        |
+  | `sendgrid` | `500`, `502`, `504`                                                                     | `504`        |
+  | `ses`      | refused, `429`, `503`, or a throttling or limit error, on the SDK's only attempt        | `503`        |
+  | `ses`      | `500`, `502`, `504`, or any refusal after the SDK retried, since one may have delivered | `504`        |
+  | all        | any other refusal, such as a bad address or credential                                  | masked `500` |
+
+  The SES SDK retries throttling and limit errors by default, so those usually answer `504`.
+
 - `ses` takes `options.endpoint` (a private endpoint, or a local stand-in); without it the SDK
   addresses AWS. Its readiness probe is SES v2 `GetAccount` and reads reachable when SES answers
   below `500`.
@@ -133,7 +148,9 @@ release whose `SendEmailCommand` accepts `Content.Simple.Attachments`.
   address at most once and at most four in all; the last failure is the answer. A connection dropped
   or stalled after that is never retried, since the server may have accepted the message. A send
   that fails over can take about `connectionTimeoutMs` (or `greetingTimeoutMs`) times the addresses
-  tried, so set those timeouts with that in mind.
+  tried, so set those timeouts with that in mind. The health probe moves on in the same way, so one
+  dead address does not read as an outage; a silent one can hold the probe for
+  `connectionTimeoutMs`, and the health indicator reads an answer later than 2 s as unreachable.
 
 SES v2 has no local stand-in the project's runs could use (LocalStack community answers `501`), so
 the `ses` arm was proved only against an in-test capture server: what it sends and where, not that
@@ -156,6 +173,15 @@ their boolean results and return false on failure or timeout.
 | `defaults`     | `{ from?: string }`                      | —       | Applied when a message omits the field.                                                                                                      |
 | `templates`    | `Record<string, MailTemplate>`           | —       | Named bodies available to `sendTemplate`: `{{ variable }}` strings, or view components rendered through `CAPABILITIES.VIEW` (see Templates). |
 | `interceptors` | `readonly MailInterceptor[]`             | —       | App-owned hooks run in order before a send; each returns the message or `false` to cancel (see below).                                       |
+| `events`       | `MailEventOptions`                       | —       | Limits of the mail event delivery (next table).                                                                                              |
+
+| `events` field      | Default  | Description                                                                          |
+| ------------------- | -------- | ------------------------------------------------------------------------------------ |
+| `maxPending`        | `10_000` | The most events waiting for one listener; a whole number from 1.                     |
+| `listenerTimeoutMs` | `5000`   | When a listener call still running is reported; a whole number from 1 to 2147483647. |
+| `drainTimeoutMs`    | `5000`   | How long each of the two shutdown drains waits; a whole number from 1 to 2147483647. |
+
+Any other value is a `RangeError` when `MailPlugin(...)` is called.
 
 `LogProvider.messages` retains the most recent 1,000 outgoing messages in send order, attachment
 bytes included (its log line never carries them), so keep it to development and tests. The optional
@@ -288,13 +314,21 @@ const stop = events.subscribe((event) => {
 });
 ```
 
-The plugin's event source delivers events in emission order and awaits each listener for up to 5000
-ms per call. A listener that times out logs a warning and is skipped until its call settles. A
-rejecting listener logs a warning and delivery continues. The source drops new events while 1000
-deliveries are pending. The unsubscribe function is idempotent. Stop drains the source on
-`onStopping` and again on `onShutdown`, after the kernel's request drain, so it also waits for
-events emitted by in-flight requests. A drain that reaches its 5 s bound abandons the remaining
-deliveries with one `warn`.
+Each listener has its own queue and gets one event at a time, in emission order, so a slow listener
+delays only itself. A function subscribed twice shares one queue. A call still running at
+`listenerTimeoutMs` is reported and goes on, and that listener's next events wait for it; none is
+skipped. An event that arrives at a listener's full queue is dropped for that listener. Both
+warnings repeat at most once a minute, with a count. A rejecting listener logs a warning and
+delivery continues. An event emitted before a listener unsubscribed is still delivered to it, and
+the unsubscribe function is idempotent.
+
+On Workers an event must be handled while its request is open: each one is handed to `waitUntil` and
+given up 25 seconds after it was emitted.
+
+Stop drains the source on `onStopping` and again on `onShutdown`, after the kernel's request drain,
+so it also waits for events emitted by in-flight requests. Each drain waits at most
+`drainTimeoutMs`, so a hanging listener can hold a stop for twice that. Events left after the second
+are discarded with one `warn` giving their count.
 
 ## Health indicator
 
@@ -343,6 +377,7 @@ that wants a mail outage to drain its replicas restores the previous behaviour w
 | `ISmtpTransport`          | interface |
 | `LogProviderOptions`      | interface |
 | `MailComponentTemplate`   | interface |
+| `MailEventOptions`        | interface |
 | `MailMessage`             | interface |
 | `MailPluginOptions`       | interface |
 | `MailProviderOptions`     | interface |

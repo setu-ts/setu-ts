@@ -67,6 +67,19 @@ capability throws during `register()`. See [Channels](#channels) for what each o
 
 \* optional.
 
+What each channel sends:
+
+| Channel | `subject`                                          | Sender                                            |
+| ------- | -------------------------------------------------- | ------------------------------------------------- |
+| `email` | the subject line                                   | `from.email`, else `MailPlugin`'s `defaults.from` |
+| `sms`   | not sent: SMS has no subject, only `body` goes out | the configured `options.from`                     |
+| `push`  | the title                                          | —                                                 |
+| `slack` | a bold first line                                  | —                                                 |
+| `store` | stored beside `body`                               | —                                                 |
+
+An empty `from.email`, or one with a line break, fails the email channel before it reaches the
+mailer.
+
 ## Store channel and inbox
 
 A `{ provider: 'store', store }` channel keeps each notification as a row for `to.user` instead of
@@ -134,6 +147,20 @@ On `slack` a non-empty `subject` leads the posted text in bold (`*subject*`, the
 next line); the subject is escaped (`&`, `<`, `>`), so it cannot mention a channel. The body is
 posted as given. The Slack wire shape is proved against an in-test capture server only; no live
 Slack workspace was used.
+
+## Time bound
+
+`twilio`, `fcm` and `slack` take `options.requestTimeoutMs` (default `15000`, `0` for none), a bound
+on one whole send, FCM's token refresh included. An expired send fails with
+`BackendOutcomeUnknownError`: the message may have gone out, so retry with care. A refused
+connection, or a bound that ended before the message was posted, fails with
+`BackendUnavailableError`. Neither error, nor its cause, carries the request URL, because a Slack
+webhook URL is a secret. The bound aborts the `signal` an injected `http` receives as the optional
+fourth argument of `post`, and holds even when `http` ignores it.
+
+`sendSettled` reports these errors per channel. `send` throws an `AggregateError`, which a route
+answers with a masked `500`, also when every channel was unreachable; use `sendSettled` to answer
+the client differently.
 
 ## Semantics
 

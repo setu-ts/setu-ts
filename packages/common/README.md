@@ -1344,8 +1344,13 @@ idempotency and the auth rate-limit store.
   that imports `redis` has already loaded it, so those commands record no spans. Pass a factory
   instead of a client and `redis` loads on the first connect:
   `fromNodeRedis(async () => (await import('redis')).createClient({ url }))`. The factory runs once
-  (a failure is retried on the next connect), and `on`/`off` listeners registered before it wait for
-  the client. A `setu new --redis-client node-redis` project does this in `src/node-redis.ts`.
+  per connection (a failure is retried on the next connect), and `on`/`off` listeners registered
+  before it wait for the client. A `setu new --redis-client node-redis` project does this in
+  `src/node-redis.ts`.
+- **Second connections.** Redis Streams messaging reads each subscription on a connection of its
+  own, made with the adapter's `duplicate()`. The adapter has one when the client you pass has a
+  `duplicate()`, as node-redis clients do, or when you pass a factory, which must return a new
+  client on each call. Keep `commandTimeoutMs` above that broker's `blockSizeMs`.
 - **RESP3.** node-redis 6 speaks RESP3 by default, where some replies are maps. The adapter turns
   map replies back into the RESP2 shapes the plugins read, so either protocol works.
 - **Closing.** `quit()` closes the client (falling back to `destroy()` when that exceeds the bound)

@@ -44,12 +44,14 @@ await notifier.send({
 - `send` waits for all channels and throws an `AggregateError` for failures.
 - `sendSettled` returns results in requested channel order without rejecting for channel failures.
   Retry only failed channels.
-- Email uses the mail capability, `to.email` and plain text `body`.
+- Email uses the mail capability, `to.email` and plain text `body`. `from: { email }` overrides the
+  mail plugin's default sender. SMS sends `body` only.
 - Configure one channel with `{ provider: 'store', store }` and send to `to.user`. Use
   `MemoryNotificationStore` or `createDatabaseNotificationStore` from @setu-ts/database-plugin.
 
 ## Other options
 
+- `requestTimeoutMs` in the options of twilio, slack and fcm bounds a send (default 15000 ms).
 - `'twilio'` reads `to.phone` and requires `accountSid`, `authToken` and `from` in `options`.
 - `'slack'` requires `options.webhookUrl` and bolds `subject` first; `'fcm'` reads `to.token` and
   uses `subject` as its title.

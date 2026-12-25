@@ -82,6 +82,11 @@ with a `TypeError` naming the method, Service Bus without the `Manage` right wit
 authorization error. Configuring the transport with no messaging capability registered also throws
 during `register()` rather than failing silently per request.
 
+Each instance publishes its frames with one ordering key, an id the plugin generates, so a broker
+that honours `orderingKey` delivers one instance's frames in the order they were sent. Kafka does.
+Pub/Sub does when `enableMessageOrdering` is on, and then accepts at most 1 MB a second from one
+instance.
+
 ### `'redis'`
 
 ```typescript

@@ -6436,6 +6436,9 @@ The memory, messaging, and Redis transports retain the most recent 100 subscribe
   plugin confirms it; Cloudflare's `WorkersBroker` does not (use the Durable Object backplane
   there), and a `custom` broker must set the marker itself. Before 0.14.0 a shared consumer group
   handed each frame to one replica on Kafka, NATS, Redis Streams, Pub/Sub and Service Bus.
+- **Frames of one replica keep their order.** `createBackplane` generates an ordering key per
+  instance and passes it as `MessagingBackplane`'s last, optional constructor argument; every frame
+  is published with it. Without it a frame carries no key.
 - **Frames carry `sentAtMs` (0.14.0).** `createBackplane`, `MessagingBackplane` and `RedisBackplane`
   take an optional `now?: () => number` clock (the plugin passes `runtime.now`); with it, every
   published frame carries the sender's wall-clock `sentAtMs`, removed before a handler sees the
@@ -8373,8 +8376,12 @@ construction. No `consumerRetry: false` arm exists. Injected `IRedisStreamsClien
 `([id, fields] | null)[]`, and `xinfo(...args)` returning consumer field/value arrays, plus `xgroup`
 accepting `DELCONSUMER` and returning a number for that command. Redis 6.2 null claims of trimmed
 entries are acknowledged; Redis 7 removes them server-side. Empty race-loser claims are never
-acknowledged. See the [messaging brokers guide](./docs/messaging-brokers.md#redis-streams-recovery)
-for defaults, retention, ordering, and command cost.
+acknowledged. Since 0.15.0 each subscription reads on its own connection, made with the optional
+`IRedisStreamsClient.duplicate?(): IRedisStreamsClient`; a client without it is read without
+blocking on each `pollIntervalMs`, with one warning
+([connection count](./docs/messaging-brokers.md#redis-streams-connections)). See the
+[messaging brokers guide](./docs/messaging-brokers.md#redis-streams-recovery) for defaults,
+retention, ordering, and command cost.
 
 ### Plugin Options
 
@@ -8424,9 +8431,9 @@ interface RedisStreamsMessagingOptions extends MessagingCommonOptions {
   client?: IRedisStreamsClient;
   /** Default consumer group / queue name. */
   defaultQueue?: string;
-  /** XREADGROUP poll interval in ms. */
+  /** How soon a stopped reader starts again, default 100 ms. */
   pollIntervalMs?: number;
-  /** XREADGROUP block timeout in ms. */
+  /** How long one blocking read waits, default 100 ms; 0 means 5000. */
   blockSizeMs?: number;
   /** Total delivery budget, including initial delivery. Default 5. */
   consumerRetry?: ConsumerRetryOptions;
@@ -8805,7 +8812,7 @@ Every `MessagingPluginOptions` arm also inherits these ingress-registration opti
 
 | Option                | Type                                                                 | Behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | --------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `subscriptions`       | `readonly SubscriptionEntry[]`                                       | Declarative `subscribe()` calls. A `SubscriptionDefinition` is `{ topic, handler, options? }`; factory entries resolve during async `onInit`, so subscriptions are established before the application serves. When a `behaviors` factory is declared, DELIVERY is held until `onInit` has resolved the chain, so no message reaches a handler through a partial one.                                                                                                                                                                                                                                                                |
+| `subscriptions`       | `readonly SubscriptionEntry[]`                                       | Declarative `subscribe()` calls. A `SubscriptionDefinition<T = unknown>` is `{ topic, handler, options? }`, whose `handler(message: T, metadata)` is called on the definition; factory entries resolve during async `onInit`, so subscriptions are established before the application serves. When a `behaviors` factory is declared, DELIVERY is held until `onInit` has resolved the chain, so no message reaches a handler through a partial one.                                                                                                                                                                                |
 | `behaviors`           | `readonly (IIngressBehavior \| RegistryFactory<IIngressBehavior>)[]` | Wraps subscribe handlers in declared order with `kind: 'messaging'`, topic, message payload, and available headers. No delivery attempt is invented. With no behaviours, no decorator is applied.                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `chainReadyTimeoutMs` | `number`                                                             | Bounds a dispatch held on the behaviour-chain gate (armed only when a `behaviors` FACTORY is declared). A held dispatch past the bound rejects with `ChainGateTimeoutError`, whose message names `register()`; the gate itself stays, so later dispatches refuse the same way rather than delivering through a partial chain. Default `10_000`; `0` waits forever. Must be finite, non-negative, and no greater than `2_147_483_647` — `NaN`, a negative value, `Infinity`, or a larger value throws a `RangeError` naming the option at registration. Ignored when no factory is configured, because the gate is then never armed. |
 
@@ -8917,12 +8924,14 @@ and the array as the payload; behaviours matching `'messaging'` do not run on ba
 
 Every built-in broker implements it — native where the client batches (Kafka `eachBatch`, Redis
 Streams `XREADGROUP COUNT`, NATS `fetch`, Service Bus `receiveMessages`, the Cloudflare platform
-batch) and accumulated under `maxWaitMs` on RabbitMQ, Pub/Sub and memory. On Workers, publishes to a
-topic with a batch subscriber go only to batch subscribers. A delivery larger than `maxSize` is
-split by the one shared `chunkBatch` (a 250-message delivery reaches the handler as 100, 100, 50). A
-custom broker without the method exposes none (it must exist when the instance is handed to the
-plugin): a direct caller checks `broker.subscribeBatch === undefined`, and a `@SubscribeBatch`
-method refuses `start()` with `BatchConsumptionUnsupportedError`.
+batch) and accumulated on RabbitMQ, Pub/Sub and memory. `maxWaitMs` gathers messages until it has
+passed on memory, RabbitMQ, Pub/Sub and NATS; Service Bus waits that long for the first message and
+at most one second more for others; Redis Streams and Kafka deliver what one read returned. On
+Workers, publishes to a topic with a batch subscriber go only to batch subscribers. A delivery
+larger than `maxSize` is split by the one shared `chunkBatch` (a 250-message delivery reaches the
+handler as 100, 100, 50). A custom broker without the method exposes none (it must exist when the
+instance is handed to the plugin): a direct caller checks `broker.subscribeBatch === undefined`, and
+a `@SubscribeBatch` method refuses `start()` with `BatchConsumptionUnsupportedError`.
 
 ### Request-Reply (RPC)
 
@@ -9272,16 +9281,16 @@ throw the same error. The outbox refuses a `delayMs` above 0 in `OutboxWriteInpu
 (`ScheduledDeliveryUnsupportedError` naming `outbox`), because a future-dated row blocks its
 ordering key.
 
-| Broker          | `orderingKey`                                         | `deduplicationId`                                                      |
-| --------------- | ----------------------------------------------------- | ---------------------------------------------------------------------- |
-| Kafka           | message `key` → one partition, in order               | header only                                                            |
-| Pub/Sub         | native `orderingKey` (needs an ordering subscription) | header only                                                            |
-| NATS            | header only                                           | `Nats-Msg-Id` → server de-duplicates within the stream's dedup window  |
-| Service Bus     | header only                                           | `messageId` → de-duplicated only on an entity with duplicate detection |
-| RabbitMQ        | header only                                           | header, and the `messageId` property                                   |
-| Redis Streams   | header only                                           | header only                                                            |
-| In-memory       | header only                                           | header only                                                            |
-| `WorkersBroker` | envelope field, surfaced as the header                | envelope field, surfaced as the header                                 |
+| Broker          | `orderingKey`                                            | `deduplicationId`                                                      |
+| --------------- | -------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Kafka           | message `key` → one partition, in `publish()` call order | header only                                                            |
+| Pub/Sub         | native `orderingKey` (needs an ordering subscription)    | header only                                                            |
+| NATS            | header only                                              | `Nats-Msg-Id` → server de-duplicates within the stream's dedup window  |
+| Service Bus     | header only                                              | `messageId` → de-duplicated only on an entity with duplicate detection |
+| RabbitMQ        | header only                                              | header, and the `messageId` property                                   |
+| Redis Streams   | header only                                              | header only                                                            |
+| In-memory       | header only                                              | header only                                                            |
+| `WorkersBroker` | envelope field, surfaced as the header                   | envelope field, surfaced as the header                                 |
 
 **What `orderingKey` promises.** It decides **placement** — the same key reaches the same partition,
 retry queue or ordered subscription where the broker has one — not the order handlers **finish** in.
@@ -9931,7 +9940,9 @@ a whole number from 0 to 2147483647, `0` does not wait, and anything else throws
 synchronously at `QueuePlugin(...)`. On `app.stop()` the queue stops intake and, in its own
 `onStopping` hook while the application still serves (stopping hooks run in reverse registration
 order), waits up to the bound for the in-flight reserve tasks, recurring ticks and dispatched
-processors; an idle SQS long poll is cancelled when the drain starts rather than waited out. The
+processors; an idle SQS long poll is cancelled when the drain starts rather than waited out. Jobs
+still running are aborted one second before the bound ends (halfway through a bound under two
+seconds, at once with `0`), so one that stops in time is requeued without spending an attempt. The
 adapter disconnects at `onClose`, and `add()` keeps working until then. Past the bound one
 `queue drain timed out` warning carries the number of running processors and the bound; Redis, SQS
 and RabbitMQ redeliver those jobs — after the visibility timeout or on the channel close — and the
@@ -10003,6 +10014,18 @@ available; otherwise reachability is unknown. `ISnsTransport.publish(topicArn, b
 queues; a 403 still proves reachability, so readiness can pass without that permission.
 Redrive-policy reads retain their permission requirements.
 
+`pollIntervalMs` (default 1000) is how often an empty queue is polled. While a name's last reserve
+returned a job, the next reserve starts as soon as a slot is free; `concurrency` (default 1) and a
+`limiter` apply unchanged.
+
+`SqsQueue` throws at construction when two names in `queues` have the same URL, and when a `queues`
+or `deadLetterQueues` URL ends in `.fifo`; `SnsPublisher` throws for a `.fifo` topic ARN. A job a
+shutdown stops is sent again to its own queue with a `setu-spent-attempts` attribute and the
+original deleted, so the interrupted delivery does not count; this needs `sqs:SendMessage` on that
+queue and, from an injected transport, `SqsReceivedMessage.messageAttributes`. Without either, the
+delivery counts and one warning says so. A redrive policy that could not be read for a passing
+reason is read again beside later polls. Two messages that carry one job id settle apart.
+
 Reserve failures warn once per name and episode and recover at info with `failures`; poll and
 recurring-enqueue failures follow the same rule. RabbitMQ publish paths use the operation-specific
 sources `queue-plugin: rabbitmq enqueue`, `queue-plugin: rabbitmq requeue`,
@@ -10034,7 +10057,13 @@ reserve does not reject for that move, and the warning does not expose driver te
   records need the client's `eval`) and `reportWarning?` (receives the one warning a differing
   limiter registration emits)
 - **`RabbitMqQueue`** — RabbitMQ queue adapter via amqplib (polling via basicGet, TTL+DLX for
-  delays)
+  delays). Since 0.15.0 `prepareConsumer(name: string): Promise<void>` declares a name's queues
+  before it is consumed: it throws `RabbitMqQueueRefusedError` when RabbitMQ refuses one and
+  `BackendUnavailableError` for any other failure, which the service retries
+- **`RabbitMqQueueRefusedError`** (since 0.15.0) — RabbitMQ refused to declare a queue: it exists
+  with other settings (`code` 406) or the user may not declare it (403). Carries `queue` and `code`,
+  and the driver error as `cause`. It fails the start for a declared processor, is reported once for
+  one registered later, and `add()` throws it
 - **`RabbitMqQueueOptions`** — RabbitMQ adapter configuration (includes `url`, `client`, `prefix?`,
   `persistentMessages?`, `publishTimeoutMs?`, `reportWarning?`)
 - **`SqsQueue`** — AWS SQS queue adapter via `@aws-sdk/client-sqs` (receipt-handle bookkeeping,
@@ -10076,9 +10105,9 @@ reserve does not reject for that move, and the warning does not expose driver te
     revives an expired claim.
   - `abortReserves(): void` aborts every in-flight long poll and answers later `reserve` calls with
     no jobs until the next `connect()`. `QueueService` calls it when its shutdown drain starts, so
-    an idle `waitTimeSeconds` neither holds the drain nor receives a message after intake stops; an
-    application has no reason to call it. A message whose receive is aborted mid-response becomes
-    visible again after the visibility timeout, as on `disconnect()`.
+    an idle `waitTimeSeconds` does not hold the drain; an application has no reason to call it. An
+    abort cannot recall a message SQS is already handing over: it becomes visible again after the
+    visibility timeout, and the receive counts, as on `disconnect()`.
 
 <!-- version:history -->
 
@@ -11317,12 +11346,12 @@ stream eagerly with no demand signal (cancelling releases the upstream stream, b
 has already been drained); `GcsProvider` (since 0.14.0) waits for the first chunk before it answers,
 so an absent object is `null` and a refused credential or an outage found by that first read rejects
 before a response begins (a failure after the first chunk arrives mid-response and cannot), then
-reads the SDK stream on demand (not measured), while its `get()` buffers the whole object into one
-`Uint8Array`, so use `getStream` for a large GCS download; and `MemoryProvider` and
-`LocalStorageProvider` have no native `getStream` at all and take `StorageService`'s buffered
-fallback. The storage-plugin README carries the per-provider table. Note also that process RSS does
-not measure any of this — a large download raises the allocator high-water mark while retaining
-nothing, and importing the AWS SDK costs ~29 MiB by itself.
+reads the SDK stream on demand (not measured), each wait for a chunk bounded by `requestTimeoutMs`,
+while its `get()` buffers the whole object into one `Uint8Array`, so use `getStream` for a large GCS
+download; and `MemoryProvider` and `LocalStorageProvider` have no native `getStream` at all and take
+`StorageService`'s buffered fallback. The storage-plugin README carries the per-provider table. Note
+also that process RSS does not measure any of this — a large download raises the allocator
+high-water mark while retaining nothing, and importing the AWS SDK costs ~29 MiB by itself.
 
 ### Providers
 
@@ -11346,20 +11375,23 @@ the network, expires, or gets a `500`/`502`/`503`/`504` rejects with `BackendUna
 or answered `503` on the SDK's only attempt, and with `BackendOutcomeUnknownError` (`504`) when it
 may have been applied, including HTTP `500`/`502`/`504` and any refusal after the SDK retried, or
 from an injected client, whose attempts are unknown. Any other failure is an `Error` whose message
-starts `storage-plugin (<provider>): <call> failed:`. `exists` is `false` only when the object was
-absent, and `delete` is `false` only when the provider knows no object was there — on every
-provider; S3/B2 check with a `HEAD` first, since `DeleteObject` cannot tell (an object removed
-between the two still resolves `true`). A `403` on that `HEAD`, whatever its cause, leaves presence
-unknown, so the delete goes ahead: it resolves `true` when it succeeds and rejects when it fails. S3
-without `s3:ListBucket` answers that `403` for a missing key, so `delete()` resolves `true` there;
-grant `s3:ListBucket` for exact answers. A generic `HEAD` `404` is absence, as above (`false`); a
-named error such as `NoSuchBucket` rejects even with status `404`, and so does every other `HEAD`
-failure but the `403` above. A missing object read by `get`/`getStream` throws
-`StorageObjectNotFoundError` (`404`, `@setu-ts/common`). A directly constructed `GcsProvider` or
-`AzureBlobProvider` takes `now` as its second argument; without one `getSignedUrl` rejects (an Azure
-client with its own `getSignedUrl` needs none). The GCS and Azure readiness probes
-(`bucket.exists()`, the container's `exists()`) read reachable when the backend answers below `500`;
-the storage indicator caches its probe for 5 s and bounds it at 2 s.
+starts `storage-plugin (<provider>): <call> failed:` and ends with the backend's status and code
+when it gave them. `exists` is `false` only when the object was absent, and `delete` is `false` only
+when the provider knows no object was there — on every provider; S3/B2 check with a `HEAD` first,
+since `DeleteObject` cannot tell (an object removed between the two still resolves `true`). A `403`
+on that `HEAD`, whatever its cause, leaves presence unknown, so the delete goes ahead: it resolves
+`true` when it succeeds and rejects when it fails. S3 without `s3:ListBucket` answers that `403` for
+a missing key, so `delete()` resolves `true` there; grant `s3:ListBucket` for exact answers. A
+generic `HEAD` `404` is absence, as above (`false`); a named error such as `NoSuchBucket` rejects
+even with status `404`, and so does every other `HEAD` failure but the `403` above. A missing object
+read by `get`/`getStream` throws `StorageObjectNotFoundError` (`404`, `@setu-ts/common`). A directly
+constructed `GcsProvider` or `AzureBlobProvider` takes `now` as its second argument; without one
+`getSignedUrl` rejects (an Azure client with its own `getSignedUrl` needs none). The GCS and Azure
+readiness probes (`bucket.exists()`, the container's `exists()`) read reachable when the backend
+answers below `500`; the storage indicator caches its probe for 5 s and bounds it at 2 s.
+
+A connection lost while an object is read is `BackendUnavailableError` (`503`) on GCS and Azure,
+also in a stream already handed over; that stream then errors.
 
 S3 `get`/`getStream` `NoSuchBucket`, Azure `ContainerNotFound` and a GCS `ENOENT` (a local file
 error) reject rather than becoming object misses. An S3 `HEAD` and a GCS `404` cannot tell a missing
@@ -11578,7 +11610,7 @@ app.router.post('/users', async (ctx) => {
 | `options.client`                                                        | `ses`             | Injected `ISesClient` facade (bypasses the lazy SDK import).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `options.endpoint`                                                      | `ses`             | Since 0.14.0. SES v2 endpoint for the lazy client (default AWS).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `options.apiKey` / `endpoint`                                           | `sendgrid`        | SendGrid API key (Bearer) and endpoint (default v3 send URL).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `options.requestTimeoutMs`                                              | `ses`, `sendgrid` | Since 0.14.0. Bound on one send and on the readiness probe, in ms; `0` disables; default `15000`. An expired send rejects with `BackendOutcomeUnknownError` (`504`); a refused connection with `BackendUnavailableError` (`503`), or `504` once the SES client has retried (its default).                                                                                                                                                                                                                                                                                                                                           |
+| `options.requestTimeoutMs`                                              | `ses`, `sendgrid` | Since 0.14.0. Bound on one send and on the readiness probe, in ms; `0` disables; default `15000`. An expired send rejects with `BackendOutcomeUnknownError` (`504`); a refused connection or a throttled answer with `BackendUnavailableError` (`503`), or `504` once the SES client has retried (its default). The mail plugin README has the full table.                                                                                                                                                                                                                                                                          |
 | `options.http`                                                          | `sendgrid`        | Injected `fetch`-shaped function (defaults to global `fetch`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `options.sink`                                                          | `log`             | Called with each sent `OutgoingMail` — a read-back seam.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `interceptors`                                                          | all               | Since 0.14.0. Application-owned `readonly MailInterceptor[]`, run in array order after template rendering and before the mailer fills defaults and validates attachments, so validation applies to the final message. Each receives the previous one's output and returns the message to send (the same one or a new one) or `false` to cancel the send; a cancelled `send` resolves without sending. An interceptor that throws, or returns neither a message nor `false` (a `TypeError` naming its position), fails the send. Validated when the plugin is created: a non-array value or a non-function element is a `TypeError`. |
@@ -11609,10 +11641,10 @@ health probes retain boolean results and return false on deadline or rejection.
 - `adaptNodemailerModule` / `loadNodemailerModule` / `toNodemailerMessage` /
   `validateSmtpTransport`, `adaptSesModule` / `loadSesModule` / `toSesInput` / `validateSesClient`,
   `toSendGridBody` — provider adapter/mapper/validator helpers.
-- `MailServiceOptions`, `MailPluginOptions`, `MailProviderType`, `MailProviderOptions`,
-  `MailTemplate`, `MailStringTemplate`, `MailComponentTemplate`, `OutgoingMail`, `RenderedTemplate`,
-  `LogProviderOptions`, `SmtpProviderOptions`, `NodemailerModule`, `SesProviderOptions`,
-  `SesSdkModule`, `SendGridProviderOptions` — types.
+- `MailServiceOptions`, `MailPluginOptions`, `MailEventOptions` (since 0.15.0), `MailProviderType`,
+  `MailProviderOptions`, `MailTemplate`, `MailStringTemplate`, `MailComponentTemplate`,
+  `OutgoingMail`, `RenderedTemplate`, `LogProviderOptions`, `SmtpProviderOptions`,
+  `NodemailerModule`, `SesProviderOptions`, `SesSdkModule`, `SendGridProviderOptions` — types.
 - `MailServiceOptions.interceptors?: readonly MailInterceptor[]` runs interceptors in order after
   template rendering and before defaults and attachment validation. Returning `false` cancels the
   send.
@@ -11701,14 +11733,20 @@ filename, type and byte count only.
   and provider `failed` envelopes describe that message, one envelope shared by all three.
   Attachment bytes (`Uint8Array` content) are passed through, not copied, so the envelope's `size`
   is their length when the message is sent. `subscribe(listener)` returns the unsubscribe function.
-  A throwing listener is logged at `warn` and never changes a send's outcome. The runtime's timer
-  bounds each listener call to 5000 ms. Later events skip a timed-out listener until its call
-  settles, with one warning per skipped run. Calls to the same listener never overlap. Stop drains
-  the source on `onStopping` and again on `onShutdown`, after the kernel's request drain, so it also
-  waits for events emitted by in-flight requests. A drain that reaches its 5 s bound abandons the
-  remaining deliveries with one `warn`. `MailPluginOptions.interceptors` (the table above) is the
-  one hook that CAN change or stop a message: it runs after template rendering and before defaults
-  and attachment validation, in array order, and a cancelled send resolves without sending.
+  A throwing listener is logged at `warn` and never changes a send's outcome. Since 0.15.0 each
+  listener has its own queue and gets one event at a time, in emission order; a listener subscribed
+  twice shares one queue. `MailPluginOptions.events?: MailEventOptions` sets `maxPending` (default
+  10,000 events waiting per listener; a whole number from 1), `listenerTimeoutMs` and
+  `drainTimeoutMs` (default 5000 ms each; whole numbers from 1 to 2147483647), else `RangeError`
+  when `MailPlugin(...)` is called. A call still running at `listenerTimeoutMs` is reported and only
+  its own listener's events wait for it: none is skipped. An event arriving at a full queue is
+  dropped for that listener. Both warnings repeat at most once a minute per listener, with a count.
+  Where the runtime has `waitUntil` (Workers), an event is given up 25 s after it was emitted. Stop
+  drains the source on `onStopping` and again on `onShutdown`, after the kernel's request drain,
+  each for at most `drainTimeoutMs`; what the second leaves is discarded with one `warn` giving the
+  count. `MailPluginOptions.interceptors` (the table above) is the one hook that CAN change or stop
+  a message: it runs after template rendering and before defaults and attachment validation, in
+  array order, and a cancelled send resolves without sending.
 
 ---
 
@@ -11804,7 +11842,8 @@ app.router.post('/orders', async (ctx) => {
 | `options.clientEmail` / `privateKey`        | `fcm`                    | Service-account email and PEM PKCS#8 key that sign the OAuth2 assertion; required unless `tokenSource` is supplied.                                                                                                                                                                                                                       |
 | `options.tokenSource`                       | `fcm`                    | Overrides token acquisition (e.g. a GCP metadata server); when set the credential fields above are unused.                                                                                                                                                                                                                                |
 | `options.webhookUrl`                        | `slack`                  | Slack incoming-webhook URL; required (construction throws). Since 0.14.0 a non-empty `subject` leads the posted text in bold (`*subject*`, escaped), the body on the next line.                                                                                                                                                           |
-| `options.http`                              | `twilio`, `fcm`, `slack` | Injected `INotificationHttp` (defaults to `createDefaultNotificationHttp()`, i.e. global `fetch`).                                                                                                                                                                                                                                        |
+| `options.requestTimeoutMs`                  | `twilio`, `fcm`, `slack` | Since 0.15.0. Bound on one whole send, FCM's token refresh included, in ms: a whole number from 0 to 2147483647, default `15000`, `0` for none, else `RangeError`. An expired send is `BackendOutcomeUnknownError` (`504`), a refused connection, or a bound that ended before the message was posted, `BackendUnavailableError` (`503`). |
+| `options.http`                              | `twilio`, `fcm`, `slack` | Injected `INotificationHttp` (defaults to `createDefaultNotificationHttp()`, i.e. global `fetch`). Since 0.15.0 `post` takes an optional fourth argument, `{ signal }`, aborted when the send's bound ends.                                                                                                                               |
 
 The `mail` arm takes no `options`: email transport is configured on MailPlugin (M29) and resolved
 through `CAPABILITIES.MAIL`.
@@ -11845,9 +11884,10 @@ through `CAPABILITIES.MAIL`.
   `SlackProviderOptions` — configuration types.
 - `INotificationHttp`, `NotificationHttpResponse`, `SmsTransport`, `SmsMessage`, `PushTransport`,
   `PushMessage`, `SlackTransport`, `SlackMessage` — injection/transport types.
-- `INotifier`, `NotificationMessage` — re-exported from `@setu-ts/common`. Since 0.14.0 the store
-  port and the read side too: `INotificationStore`, `INotificationInbox`, `StoredNotification`,
-  `NotificationListOptions` and `NotificationPage`.
+- `INotifier`, `NotificationMessage` — re-exported from `@setu-ts/common`. Since 0.15.0 a message
+  may carry `from: { email }`, the sender of its email channel; without it `MailPlugin`'s
+  `defaults.from` applies. Since 0.14.0 the store port and the read side too: `INotificationStore`,
+  `INotificationInbox`, `StoredNotification`, `NotificationListOptions` and `NotificationPage`.
 
 ### Notes
 
@@ -16566,7 +16606,9 @@ wraps a node-redis client (`redis` v5/v6) in one ioredis-shaped adapter that eve
 plugin's `client` option accepts (`IRedisClient`, `IRedisQueueClient`, `IRedisStreamsClient`,
 `IRedisBackplaneClient`, `IRedisLockClient`, `IRedisIdempotencyClient`, `IRateLimitRedisClient`).
 Since 0.14.0 the adapter also has `xread` and `xrevrange`, which a Redis Streams fan-out
-subscription needs. `NodeRedisClientLike` is structural — `isOpen`, `isReady`, `connect()`,
+subscription needs. Since 0.15.0 it has `duplicate()`, a second adapter with the same options, when
+it was given a factory or a client whose own optional `duplicate()` makes one; a factory must return
+a new client on each call. `NodeRedisClientLike` is structural — `isOpen`, `isReady`, `connect()`,
 `sendCommand(args)`, `close()`, `destroy()`, `on`/`off`, `subscribe(channel, listener)`,
 `unsubscribe(channel)` — and no package imports `redis`. Commands go through `sendCommand` with
 ioredis's argument rule (`undefined` dropped, arrays spread one level, numbers as strings).
@@ -20170,21 +20212,25 @@ once, each frame excluding that connection (the sender already has its copy, or 
 close; those frames can arrive out of order. When a reopen then succeeds it logs
 `cloudflare: backplane link restored` at `info`. The connection stays open meanwhile, and frames
 other replicas publish during the outage are not delivered to it. Its connection's `close()` clears
-the pending reopen. The isolate socket (`connect`/`subscribe`) stays for `sse-plugin` and receives
-only: it opens lazily (on `connect` or the first `publish`), and a socket that reports a close or an
-error is retired and closed rather than left open at the hub, so the next call reopens it.
-`publish(frame)` sends through `POST /publish`, never over that socket, so publishes from different
-requests never touch a socket another request owns; a failed POST is logged as
-`cloudflare: backplane publish failed`, never thrown: a refused frame (413, 400) each time, and a
-hub fault (a rejected call, or any other failing status, such as a 5xx or a 426 from a binding that
-is not the hub) once per run of them, logged again after a POST succeeds, since while the hub is
-down every broadcast falls back here. The hub fans the POST out to every socket, the publisher's own
-included, and the replica drops a frame whose `origin` is its own (the rule every backplane
-transport applies, along with dropping a frame that is not well-formed). A replica hears a frame
-only once its socket has joined the hub. The socket belongs to the request that opened it: on local
-workerd it keeps receiving after that request has answered, which is unverified on the platform.
-Each publish is its own call to the hub and the platform orders calls only within one stub, so other
-replicas may receive one replica's frames out of order.
+the pending reopen. `sse-plugin` opens one link per stream the same way, since 0.15.0. A link's
+`close()` called from another request signals the request that opened its socket, which closes it;
+this needs a compatibility date of 2024-10-14 or later. The isolate socket (`connect`/`subscribe`)
+is for an application that subscribes itself, and receives only: only `connect()` opens it, kept
+alive through `waitUntil` and, given `timers`, bounded at 10 s, and a socket that reports a close or
+an error is retired and closed rather than left open at the hub, so the next `connect()` reopens it.
+After `close()`, `publish` sends nothing until `connect()` is called again. `publish(frame)` sends
+through `POST /publish`, never over that socket, so publishes from different requests never touch a
+socket another request owns; a failed POST is logged as `cloudflare: backplane publish failed`,
+never thrown: a refused frame (413, 400) each time, and a hub fault (a rejected call, or any other
+failing status, such as a 5xx or a 426 from a binding that is not the hub) once per run of them,
+logged again after a POST succeeds, since while the hub is down every broadcast falls back here. The
+hub fans the POST out to every socket, the publisher's own included, and the replica drops a frame
+whose `origin` is its own (the rule every backplane transport applies, along with dropping a frame
+that is not well-formed). A stream or a subscriber hears a frame only once its socket has joined the
+hub. The socket belongs to the request that opened it: on local workerd it keeps receiving after
+that request has answered, which is unverified on the platform. Each publish is its own call to the
+hub and the platform orders calls only within one stub, so other replicas may receive one replica's
+frames out of order.
 
 **Lock.** `DurableObjectLock` is taken from Worker code (a route, a queue or cron handler, another
 Durable Object): a Durable Object binding exists only inside a Worker, and `SchedulerPlugin` refuses

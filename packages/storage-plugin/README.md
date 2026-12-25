@@ -127,7 +127,7 @@ The cloud arms share one bound and take an endpoint:
 
 | Option             | Arms                       | Default                                       | Description                                                                                                                                                                                                                                                                                      |
 | ------------------ | -------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `requestTimeoutMs` | `s3`, `b2`, `gcs`, `azure` | `30000`                                       | Bound on each call, the SDK's own retries included. `0` disables it. Raise it for large `put`/`get`; `getStream` is bounded only until the stream is handed back.                                                                                                                                |
+| `requestTimeoutMs` | `s3`, `b2`, `gcs`, `azure` | `30000`                                       | Bound on each call, the SDK's own retries included. `0` disables it. Raise it for large `put`/`get`; `getStream` is bounded until the stream is handed back; on `gcs` each later wait for a chunk is bounded too.                                                                                |
 | `endpoint`         | `s3`, `b2`                 | AWS                                           | S3-compatible endpoint (MinIO, R2, B2). Requests use path-style addressing.                                                                                                                                                                                                                      |
 | `endpoint`         | `gcs`                      | Google                                        | Passed to the SDK as `apiEndpoint`. Refused with `RangeError` while `STORAGE_EMULATOR_HOST` is set (the SDK sends JSON requests to the variable and uploads here); set one or the other. An injected `client` is not checked. Set `endpointAuth: false` with an emulator.                        |
 | `endpointAuth`     | `gcs`                      | `true`                                        | Send credentials to a custom `endpoint`. The SDK sends none to one unless told to; set `false` only for an emulator that checks none. With it on, `put` uploads in one multipart request: the SDK's resumable upload sends no credential to a host outside Google's domain (measured on 7.22.0). |
@@ -261,8 +261,8 @@ An outage is an error, never "not there". On every cloud arm:
   `504` and cancels the request that opens its resumable session; an upload already streaming its
   data, and a single-request upload (`resumable: false`), is not cancelled and may still finish.
 - Anything else — a refused credential, a missing bucket — rejects with an `Error` whose message
-  starts `storage-plugin (<provider>): <call> failed:`, so the masked `500` names the backend in the
-  log.
+  starts `storage-plugin (<provider>): <call> failed:` and ends with the backend's status and code
+  when it gave them, so the masked `500` names the backend and the reason in the log.
 - `get` and `getStream` of a missing object throw `StorageObjectNotFoundError` (`404`, from
   `@setu-ts/common`); the key is in `message`, never in the response.
 
@@ -328,9 +328,18 @@ providers buffer the whole object.
 
 `GcsProvider` waits for the first chunk before it answers, so a missing object is `null` and a
 refused credential or an outage rejects before a response begins; after that it reads the SDK stream
-on demand. For the Azure provider and the two fallbacks a large object is resident in memory
-regardless of how slowly the client reads; cancelling an Azure download releases the upstream stream
-but cannot undo the bytes already drained. Only the S3 path is measured for a large-object relay.
+on demand.
+
+**A download cut short.** On `gcs` and `azure`, a connection lost after the stream was handed back
+errors the stream with `BackendUnavailableError`, and rejects `get` with it. On `gcs` a wait for the
+next chunk longer than `requestTimeoutMs` ends the stream the same way; time your code takes to read
+does not count. On `s3`, `b2` and `azure` a backend that stops sending without closing the
+connection is not bounded once the stream is handed back, so bound the response yourself where that
+matters.
+
+For the Azure provider and the two fallbacks a large object is resident in memory regardless of how
+slowly the client reads; cancelling an Azure download releases the upstream stream but cannot undo
+the bytes already drained. Only the S3 path is measured for a large-object relay.
 
 Measured for `S3Provider` against real MinIO: it stays 2-3 MiB ahead of the reader — 3.1 MiB at 1
 MiB/s, 1.9-2.5 MiB at 2 MiB/s — and that figure is constant, moving by at most 0.30 MiB over an

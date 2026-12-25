@@ -47,6 +47,56 @@ A schema one route uses is now a component under its id, or under the next free 
 a schema registered with `addSchema` also contains it. Regenerate the client and rename the types
 your code imports.
 
+### Allow one Redis connection per Streams subscription
+
+**Who:** applications using `MessagingPlugin({ broker: 'redis-streams' })`
+(`@setu-ts/messaging-plugin`).
+
+Each subscription, responder and reply inbox now opens its own Redis connection. Check the server's
+`maxclients` and any proxy limit. If you pass a node-redis factory to `fromNodeRedis`, return a new
+client on each call; returning a shared one is refused.
+
+### Give each SQS job name its own standard queue
+
+**Who:** `QueuePlugin({ adapter: 'sqs' })` with two job names on one URL, or a `.fifo` queue or SNS
+topic (`@setu-ts/queue-plugin`).
+
+Both now throw at construction. Create one standard queue per name.
+
+### Allow a consumer to send to its own SQS queue
+
+**Who:** SQS consumers with a restricted IAM policy (`@setu-ts/queue-plugin`).
+
+Grant `sqs:SendMessage` on the source queue, and `kms:GenerateDataKey` when it is encrypted. Without
+them a job stopped by a shutdown still spends an attempt.
+
+### Mail event listeners are no longer skipped
+
+**Who:** code that subscribes to `CAPABILITIES.MAIL_EVENTS` (`@setu-ts/mail-plugin`).
+
+A slow listener now gets every event, later. A listener that never settles can hold a stop for two
+`events.drainTimeoutMs`, 10 seconds by default. Make listeners settle, or lower the bound.
+
+### A mail outage answers 503 or 504
+
+**Who:** clients and alerts that read a masked `500` as a mail outage (`@setu-ts/mail-plugin`).
+
+Expect `503` when the message was not accepted, and `504` when it may have gone out. Retry only the
+first without a duplicate check.
+
+### Call `connect()` before subscribing to the Durable Object backplane
+
+**Who:** code that calls `subscribe()` on `DurableObjectBackplane` itself
+(`@setu-ts/cloudflare-plugin`).
+
+A publish no longer opens the socket. Call `connect()` from the request that subscribes.
+
+### Set a compatibility date of 2024-10-14 or later for SSE on Workers
+
+**Who:** Workers that serve SSE through the Durable Object backplane (`@setu-ts/sse-plugin`).
+
+Raise `compatibility_date` in `wrangler.toml` if it is older.
+
 ## 0.14.1
 
 ### Send request bodies without `Upgrade` on Node

@@ -75,8 +75,10 @@ through the logger) but still applies the de-duplication id as nats.js's native 
 ### What `orderingKey` promises
 
 `orderingKey` decides **placement** — the same key reaches the same partition, retry queue or
-ordered subscription where the broker has one — not the order handlers **finish** in. Measured
-2026-10-07 against real backends:
+ordered subscription where the broker has one — not the order handlers **finish** in. Kafka keeps
+the call order of overlapping publishes with one key
+([how](https://setu-ts.dev/docs/messaging-brokers/#kafka-order-within-a-key)). Measured 2026-10-07
+against real backends:
 
 <!-- version:history -->
 
@@ -181,6 +183,9 @@ queue.process<{ orderId: string }>('publish-order-placed', async (job) => {
 Omitting `name` registers under the bare `CAPABILITIES.MESSAGING` token as plugin
 `messaging-plugin`. Supplying one derives both — token `messaging.<name>`, plugin
 `messaging-plugin.<name>` — so several brokers can coexist in one application.
+
+A `SubscriptionDefinition<T>` types its handler's message, and the handler is called on the
+definition, so it may read `this`.
 
 Every other option is arm-specific — `url`/`client` for `'redis-streams'`, credentials for the cloud
 arms, an injected `ICustomMessageBroker` for `'custom'`. A missing per-arm field is a compile error

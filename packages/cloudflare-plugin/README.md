@@ -563,18 +563,27 @@ when that connection is a member of the room. Without the arm, `ws.room()` and `
   reopen then succeeds it logs `cloudflare: backplane link restored` at `info`. The connection stays
   open meanwhile, and frames other replicas publish during the outage are not delivered to it.
 
-**SSE channels** use one isolate-level socket to the hub, for receiving only. A channel publish is
-POSTed to the hub, so publishes from concurrent requests never touch a socket another request owns.
-The hub sends the frame back to the publisher's socket too, and the replica drops it by its own
-`origin`. Three limits remain:
+**SSE channels** work the same way: each stream opens its own link to the hub, from the request that
+serves the stream, and receives the frames of the channels it joined. A channel publish reaches this
+isolate's streams directly and is POSTed to the hub for the others, so it never opens a socket or
+touches one another request owns. A stream whose link cannot open is closed, and the browser
+reconnects. Set the Worker's `compatibility_date` to `2024-10-14` or later: closing a stream from
+another request signals the request that owns its socket, and earlier dates do not allow that
+signal. Four limits remain:
 
-- A replica hears frames only once its socket has joined the hub. The socket opens on the first SSE
-  stream or publish, so frames published before then do not reach it.
-- The socket belongs to the request that opened it. On local workerd it keeps receiving after that
-  request has answered. That is unverified on the platform.
+- A stream hears other isolates only once its link has joined the hub; frames published before that
+  do not reach it.
+- Every open stream holds one hub socket. Limit streams per client at the edge if clients can open
+  them freely.
+- workerd reports a departed client only when something is written to it. Keep `SsePlugin`'s
+  `heartbeatMs` above `0`, or its stream and hub socket stay open.
 - Other replicas may receive one replica's frames out of order. Each publish is its own call to the
   hub, and the platform orders calls only within one stub. A stub, like a socket, cannot be kept
   across requests: reusing one lost frames on local workerd.
+
+`DurableObjectBackplane.publish()` never opens a socket, and sends nothing after `close()` until
+`connect()` is called again. Code that calls `subscribe()` on the backplane itself must also call
+`connect()`, which opens the isolate's own socket, waiting at most 10 seconds.
 
 Two applications sharing one namespace must set different `topic` values, or each receives the
 other's frames.
