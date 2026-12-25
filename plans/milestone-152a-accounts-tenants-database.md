@@ -213,9 +213,9 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
   - A listener still running past its limit is reported and only its own queue waits; nothing is
     skipped. One that never settles stops only its own queue, except as said for Workers below. An
     event emitted before a listener unsubscribed is still delivered to it.
-  - An event is dropped only when that listener's queue for its class is full. Drop and
-    slow-listener warnings each repeat at most once a minute while the condition lasts, with the
-    count.
+  - An event is dropped only when that listener's queue for its class is full, or when it expires on
+    Workers as said below. Drop and slow-listener warnings each repeat at most once a minute while
+    the condition lasts, with the count.
   - `signIn.events` sets `maxPending` (default 10,000 per listener and class), `listenerTimeoutMs`
     (default 5000) and `drainTimeoutMs` (default 5000).
   - `emit()` stamps `AuthenticationEvent.occurredAt` (epoch ms, required, from `runtime.now()`). The
