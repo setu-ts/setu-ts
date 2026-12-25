@@ -25,6 +25,7 @@ import type { TargetRuntime } from '../constants.ts';
 import type { DerivedNames } from '../utils/names.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
 import { MODULES_DIR } from '../utils/module-scanner.ts';
+import { templateIdentifiers } from '../utils/template-identifiers.ts';
 import {
   MODULE_SERVICE_ARTIFACTS,
   renderFunctionalModuleBarrel,
@@ -241,6 +242,10 @@ function listBody(fields?: readonly Field[]): string {
 function service(names: DerivedNames, fields?: readonly Field[]): string {
   const p = names.pascal;
   const [raw, input, text, partial, apply] = PARSE_LOCAL_NAMES;
+  // The record type may be named after a global this file reads as a type.
+  const own = templateIdentifiers([p, `${p}Input`, `${p}Service`]);
+  const Partial = own.global('Partial');
+  const Promise = own.global('Promise');
   const parseComment =
     fields === undefined
       ? "Parses a client's name, trimming it or returning a validation message."
@@ -308,15 +313,15 @@ export interface ${p}Service {
   /** ${parseComment} */
   parse(value: ${parseParam(fields)}): ${p}Input | string;
   /** ${parsePatchComment} */
-  parsePatch(value: ${parseParam(fields)}): Partial<${p}Input> | string;
+  parsePatch(value: ${parseParam(fields)}): ${Partial}<${p}Input> | string;
   /** ${listComment} */
-  list(): Promise<readonly ${p}[]>;
+  list(): ${Promise}<readonly ${p}[]>;
   /** One record, or undefined. */
-  get(id: string): Promise<${p} | undefined>;
+  get(id: string): ${Promise}<${p} | undefined>;
   /** Creates a record from parsed input. */
-  create(input: ${p}Input): Promise<${p}>;
+  create(input: ${p}Input): ${Promise}<${p}>;
   /** Updates from parsed input, or answers undefined when the record does not exist. */
-  update(id: string, input: Partial<${p}Input>): Promise<${p} | undefined>;
+  update(id: string, input: ${Partial}<${p}Input>): ${Promise}<${p} | undefined>;
 }
 
 /**
@@ -351,7 +356,7 @@ ${parseImpl}
       if (message !== undefined) return message;
 ${parseCompletion}
     },
-    parsePatch: (${raw}): Partial<${p}Input> | string => {
+    parsePatch: (${raw}): ${Partial}<${p}Input> | string => {
       const ${input}: ${fieldsType} = {};
       const message = ${apply}(${raw}, true, ${input});
       if (message !== undefined) return message;
@@ -518,14 +523,23 @@ function listItem(fields?: readonly Field[]): string {
 
 function page(names: DerivedNames, fields?: readonly Field[]): string {
   const p = names.pascal;
-  return `import { Form, redirect, useActionData, useLoaderData } from 'react-router';
+  const own = templateIdentifiers([p, names.screaming]);
+  const Form = own.local('Form', 'RouterForm');
+  const Card = own.local('Card', 'UiCard');
+  const CardContent = own.local('CardContent', 'UiCardContent');
+  const AppLoadContext = own.local('AppLoadContext', 'RouteLoadContext');
+  const Request = own.global('Request');
+  // `x` and `v2` spell their type and their token alike.
+  const type = templateIdentifiers([names.screaming]);
+  const record = type.local(p, `${p}Record`);
+  return `import { ${own.specifier('Form', 'RouterForm')}, redirect, useActionData, useLoaderData } from 'react-router';
 import { getService } from '@setu-ts/react-router-plugin';
 
-import { Card, CardContent } from '~/components/ui/card.tsx';
-import type { AppLoadContext } from '~/lib/load-context.ts';
+import { ${own.specifier('Card', 'UiCard')}, ${own.specifier('CardContent', 'UiCardContent')} } from '~/components/ui/card.tsx';
+import type { ${own.specifier('AppLoadContext', 'RouteLoadContext')} } from '~/lib/load-context.ts';
 import { requireUser } from '~/server/require-user.server.ts';
 import { getCsrfToken } from '~/server/session.server.ts';
-import type { ${p} } from '~kernel/modules/${names.kebab}/${names.kebab}.types.ts';
+import type { ${type.specifier(p, `${p}Record`)} } from '~kernel/modules/${names.kebab}/${names.kebab}.types.ts';
 import { ${names.screaming} } from '~kernel/modules/${names.kebab}/${names.kebab}.token.ts';
 
 /** Only a signed-in user reaches this page. */
@@ -536,8 +550,8 @@ export const middleware = [requireUser];
  * action. Only the type and the token are imported from
  * \`~kernel/*\`; \`setu check\` refuses any other value import (setu.E017), except from src/shared/ data modules and in React Router .server modules.
  */
-export async function loader({ context }: { context: AppLoadContext }) {
-  const items: readonly ${p}[] = await getService(context, ${names.screaming}).list();
+export async function loader({ context }: { context: ${AppLoadContext} }) {
+  const items: readonly ${record}[] = await getService(context, ${names.screaming}).list();
   return { items, csrfToken: getCsrfToken(context) };
 }
 
@@ -546,7 +560,7 @@ export async function loader({ context }: { context: AppLoadContext }) {
  * other guard, use pagePolicies in setu.config.ts with the literal key
  * 'routes/_app/${names.kebab}._index' and on: 'action'.
  */
-export async function action({ request, context }: { request: Request; context: AppLoadContext }) {
+export async function action({ request, context }: { request: ${Request}; context: ${AppLoadContext} }) {
   const form = await request.formData();
   const service = getService(context, ${names.screaming});
   const input = service.parse(${actionParse(fields)});
@@ -559,20 +573,20 @@ export default function ${p}Page() {
   const { items, csrfToken } = useLoaderData<typeof loader>();
   const result = useActionData<typeof action>();
   return (
-    <Card>
-      <CardContent className='grid gap-4'>
+    <${Card}>
+      <${CardContent} className='grid gap-4'>
         <h1 className='text-2xl font-semibold'>${p} ({items.length})</h1>
         <ul data-list='${names.kebab}' className='list-disc space-y-1 pl-5'>
           {items.map((item) => <li key={item.id}>${listItem(fields)}</li>)}
         </ul>
-        <Form method='post'>
+        <${Form} method='post'>
           <input type='hidden' name='_csrf' value={csrfToken} />
 ${formInputs(fields)}
           <button type='submit'>Create</button>
           {result?.error && <p role='alert'>{result.error}</p>}
-        </Form>
-      </CardContent>
-    </Card>
+        </${Form}>
+      </${CardContent}>
+    </${Card}>
   );
 }
 `;

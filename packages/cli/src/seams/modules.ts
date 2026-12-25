@@ -16,6 +16,7 @@ import { artifactNames } from '../utils/artifact-path.ts';
 import type { DerivedNames } from '../utils/names.ts';
 import type { GeneratorMode } from '../utils/generator-mode.ts';
 import { renderImport, seamNames, type SeamArtifacts } from './seam-spec.ts';
+import { templateIdentifiers } from '../utils/template-identifiers.ts';
 import { FUNCTION_CONTROLLER_ARTIFACTS, routeRegistrarSymbol } from './http.ts';
 
 /** Application-level functional module registrar. */
@@ -58,10 +59,14 @@ function renderRegistrar(
           ['type IRouterApi', 'type IServiceRegistry', 'requestService'],
           '@setu-ts/common',
         );
+  // A module named `request` exports `requestService`, the helper this index
+  // imports: the module's factory takes the alias, so the registration call
+  // keeps the shape `registersService` (utils/module-switch.ts) looks for.
+  const own = templateIdentifiers(['requestService']);
   const serviceImports =
     service === undefined
       ? ''
-      : `import { ${service.factory} } from './${service.kebab}.service.ts';\n` +
+      : `import { ${own.specifier(service.factory, `${service.kebab}ModuleService`)} } from './${service.kebab}.service.ts';\n` +
         `import { ${service.token} } from './${service.kebab}.token.ts';\n`;
   // Without the registry the module's token would be silently unregistered and
   // every page resolving it would fail far from the cause.
@@ -74,7 +79,7 @@ function renderRegistrar(
           `      '${symbol} needs the service registry: call registerModules(app.router, app.services).',`,
           '    );',
           '  }',
-          `  services.register(${service.token}, requestService(${service.factory}));`,
+          `  services.register(${service.token}, requestService(${own.local(service.factory, `${service.kebab}ModuleService`)}));`,
         ];
   const calls = entries.map((entry) => `  ${entry.symbol}(router, services);`);
   const body =

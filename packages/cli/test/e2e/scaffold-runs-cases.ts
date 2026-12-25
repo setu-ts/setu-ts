@@ -1441,6 +1441,9 @@ await app.stop();
           const project = `${root}/shop`;
           expect(await run(['g', 'module', 'articles', '--page', '--dir', project])).toBe(0);
           expect(await run(['g', 'module', 'notes', '--page', '--api', '--dir', project])).toBe(0);
+          // Names the page template and the module index use themselves.
+          expect(await run(['g', 'module', 'form', '--page', '--dir', project])).toBe(0);
+          expect(await run(['g', 'module', 'request', '--dir', project])).toBe(0);
           const overlay = await startOverlay();
           try {
             if (target === 'deno') {
