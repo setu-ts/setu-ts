@@ -247,6 +247,7 @@ const ADD: ICommandFlagSpec = spec('add', [
   // The two account-flow choices.
   'signed-values',
   'remember',
+  'dimensions',
 ]);
 
 /** Opt-in agent brief creation and read-only freshness checking. */

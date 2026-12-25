@@ -104,6 +104,8 @@ export const VALUE_FLAGS: ReadonlySet<string> = new Set([
   'queue',
   // `setu add session --remember`: the remember-me lifetime, in seconds.
   'remember',
+  // `setu add vector-store --dimensions <n>`.
+  'dimensions',
   // Redis arm flags (M131a X88-1), named after each plugin's own option.
   'store',
   'lock',

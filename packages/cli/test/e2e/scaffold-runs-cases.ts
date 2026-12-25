@@ -4639,6 +4639,85 @@ try {
         }
       }, 900_000);
 
+      it('a minimal project serves what the packages added to it register', async () => {
+        const IMPORTS = `import { CAPABILITIES, type IConfig } from '@setu-ts/common';
+import { NotFoundException } from '@setu-ts/exceptions';
+`;
+        const ROUTES = `  app.router.get('/probe', (ctx) =>
+    ctx.response.json({
+      value: ctx.services.get<IConfig>(CAPABILITIES.CONFIG).get<string>('PROBE_VALUE'),
+      session: ctx.services.has(CAPABILITIES.SESSION),
+      flags: ctx.services.has(CAPABILITIES.FEATURE_FLAGS),
+      vectors: ctx.services.has(CAPABILITIES.VECTOR_STORE),
+    }),
+  );
+  app.router.get('/missing', () => {
+    throw new NotFoundException('no such thing');
+  });
+
+`;
+        /** Adds the probe routes to the project's own configuration. */
+        const probe = async (project: string): Promise<void> => {
+          const path = `${project}/setu.config.ts`;
+          const config = await nodeFs.readFile(path, 'utf8');
+          expect(config.split('  return app;\n')).toHaveLength(2);
+          await nodeFs.writeFile(
+            path,
+            IMPORTS + config.replace('  return app;\n', `${ROUTES}  return app;\n`),
+          );
+        };
+        const added = ['http-security', 'config', 'exceptions', 'session', 'di', 'feature-flags'];
+        const served = { value: 'from-dotenv', session: true, flags: true, vectors: true };
+        /** Scaffolds a minimal project and adds each package to it. */
+        const extended = async (runtime: string): Promise<string> => {
+          expect(await run(['new', runtime, '--runtime', runtime])).toBe(0);
+          const project = `${root}/${runtime}`;
+          for (const pkg of added) expect(await run(['add', pkg, '--dir', project])).toBe(0);
+          expect(await run(['add', 'vector-store', '--dimensions', '3', '--dir', project])).toBe(0);
+          await nodeFs.appendFile(`${project}/.env`, 'PROBE_VALUE=from-dotenv\n');
+          return project;
+        };
+
+        const node = await extended('node');
+        const overlay = await startOverlay();
+        try {
+          const installed = await npmInstall(node, overlay);
+          expect(installed.code, installed.output).toBe(0);
+          for (const script of ['check', 'format:check']) {
+            const checked = await npmRun(node, script);
+            expect(checked.code, checked.output).toBe(0);
+            expect(checked.output).not.toContain('W006');
+          }
+          await probe(node);
+          const built = await npmRun(node, 'build');
+          expect(built.code, built.output).toBe(0);
+          const booted = await withNodeServer(node, async (origin) => {
+            const probe = await fetch(`${origin}/probe`);
+            const missing = await fetch(`${origin}/missing`);
+            return {
+              body: await probe.json(),
+              sniffing: probe.headers.get('x-content-type-options'),
+              missing: [missing.status, missing.headers.get('content-type')],
+              problem: await missing.json(),
+            };
+          });
+          expect(booted.result.body, booted.output).toEqual(served);
+          expect(booted.result.sniffing).toBe('nosniff');
+          expect(booted.result.missing).toEqual([404, 'application/problem+json']);
+          expect(booted.result.problem).toMatchObject({ status: 404, detail: 'no such thing' });
+        } finally {
+          await overlay.close();
+        }
+
+        // Under Deno the generated start task must be allowed to read `.env`.
+        const deno = await extended('deno');
+        await useWorkspacePackages(deno);
+        await probe(deno);
+        const booted = await bootWithGeneratedPermissions(deno, ['/probe']);
+        expect(booted.statuses['/probe'], booted.output).toBe(200);
+        expect(JSON.parse(booted.bodies['/probe'] ?? 'null')).toEqual(served);
+      }, 900_000);
+
       it('V12-85 g job then add queue leaves a clean check', async () => {
         expect(await run(['new', '--runtime', 'node', 'shop', '--template', 'rest'])).toBe(0);
         const project = `${root}/shop`;

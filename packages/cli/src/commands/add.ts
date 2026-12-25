@@ -1,4 +1,5 @@
 import type { CommandRunner } from '../utils/run-command.ts';
+import { startTaskReads, withReadGrant } from '../utils/deno-read-grant.ts';
 import { ZERO_CONFIG_WIRINGS } from '../utils/plugin-wirings.ts';
 /**
  * `setu add <plugin>` — installing a framework package into a project.
@@ -589,12 +590,27 @@ export function addSeam(
   return { args, imports: seamLocalImports(specs), files: seamFiles(specs, artifacts) };
 }
 
+/** The memory vector store's registration, for vectors of the given length. */
+function memoryVectorStoreCall(dimensions: number): string {
+  return `VectorStorePlugin({ adapter: new MemoryVectorStore(), collections: [{ name: 'documents', dimensions: ${dimensions} }] })`;
+}
+
+/** The store class {@linkcode memoryVectorStoreCall} reads, from the plugin's own package. */
+const MEMORY_VECTOR_STORE_IMPORT: readonly LocalImport[] = [
+  { symbols: ['MemoryVectorStore'], from: '@setu-ts/vector-store-plugin' },
+];
+
 /** The concrete registration to show when configuration belongs to the application. */
 function registrationLine(
   bare: string,
   signedValues = false,
   rememberSeconds?: number,
+  runtime?: TargetRuntime,
 ): string | undefined {
+  // The two whose whole call depends on nothing the application owns: the text
+  // printed is the text this command writes where it can.
+  if (runtime !== undefined && (bare === 'http-security-plugin' || bare === 'config-plugin'))
+    return backendCallRegistration(bare, '', runtime);
   const zero = ZERO_CONFIG_WIRINGS.get(bare);
   if (zero !== undefined) return `${zero.symbol}()`;
   if (bare === 'mcp-plugin') return 'McpPlugin({})';
@@ -633,7 +649,7 @@ function registrationLine(
   }
   if (bare === 'multi-tenancy-plugin') return "MultiTenancyPlugin({ resolver: 'header' })";
   if (bare === 'vector-store-plugin') {
-    return "VectorStorePlugin({ adapter: new MemoryVectorStore(), collections: [{ name: 'documents', dimensions: 768 }] })";
+    return memoryVectorStoreCall(768);
   }
   if (bare === 'service-discovery-plugin') {
     return "ServiceDiscoveryPlugin({ provider: 'static', services: {} })";
@@ -1298,6 +1314,7 @@ function printWorkersIdempotencyNote(log: (line: string) => void): void {
  * @param optionCallWritten - Whether the parser found an `AuthPlugin` or
  *   `SessionPlugin` factory call (renamed imports included), or could not
  *   decide, so a call may exist
+ * @param runtime - The project's target runtime, for the calls that differ by it
  */
 function printWiringNote(
   source: string | undefined,
@@ -1312,6 +1329,7 @@ function printWiringNote(
   sessionOptions?: SessionOptionsFact,
   optionSource?: FactSource,
   optionCallWritten = false,
+  runtime?: TargetRuntime,
 ): void {
   if (bare === 'mcp-plugin') {
     log(
@@ -1452,7 +1470,7 @@ function printWiringNote(
         (GATED_STARTER_ARMS.has(bare) ||
           (bare === 'session-plugin' && rememberSeconds !== undefined)) &&
         !(bare === 'auth-plugin' && fullStack)
-          ? registrationLine(bare, signedValues, rememberSeconds)
+          ? registrationLine(bare, signedValues, rememberSeconds, runtime)
           : undefined;
       if (line !== undefined) {
         // `static` is a full-stack arm only, where React Router already serves GET /*.
@@ -1489,7 +1507,7 @@ function printWiringNote(
       return;
     }
   }
-  const registration = registrationLine(bare, signedValues, rememberSeconds);
+  const registration = registrationLine(bare, signedValues, rememberSeconds, runtime);
   const factory = registration?.slice(0, registration.indexOf('('));
   // Guidance is suppressed only by a real call in code. Inserting refuses on any
   // possible use (fail closed); guidance must not ALSO go quiet then, or a mention
@@ -1548,14 +1566,22 @@ function printWiringNote(
           : registration;
     log(
       starter === undefined
-        ? // The memory vector store is the one §3.1 backend the CLI never writes:
-          // its collections and dimensions are the application's (M135 §3.13).
+        ? // The memory vector store's length belongs to the application's embedding
+          // model, so its call is written only when `--dimensions` names it.
           bare === 'vector-store-plugin'
           ? `  Register it yourself; this is the one step left: ${call}`
           : `  Register ${call} in setu.config.ts.`
         : `  Register it after the factory returns: app.register(${call});`,
     );
     for (const line of registrationImports(call, bare)) log(line);
+    if (
+      bare === 'vector-store-plugin' &&
+      transactionalCall === undefined &&
+      runtime !== 'cloudflare-workers'
+    )
+      log(
+        "  Or run it with --dimensions <n>, your embedding model's vector length, to have the memory store registered.",
+      );
     for (const item of seam?.imports ?? []) {
       log(`  Import ${item.symbols.join(', ')} from '${item.from}' for it.`);
     }
@@ -2070,10 +2096,12 @@ const WRITTEN_PROVIDERS: ReadonlyMap<string, string> = new Map([
   ['database-plugin', 'DatabasePlugin'],
   ['auth-plugin', 'AuthPlugin'],
   ['telemetry-plugin', 'TelemetryPlugin'],
-  // `setu add session --remember <seconds>` writes the call, so the
-  // writer must accept its arguments. A plain `add session` passes none and
-  // keeps printing the registration, exactly as before.
   ['session-plugin', 'SessionPlugin'],
+  ['http-security-plugin', 'HttpSecurityPlugin'],
+  ['config-plugin', 'ConfigPlugin'],
+  ['di-plugin', 'DiPlugin'],
+  ['feature-flags-plugin', 'FeatureFlagsPlugin'],
+  ['vector-store-plugin', 'VectorStorePlugin'],
 ]);
 
 /** One extra import merged into a configuration, and the new import lines the merge added. */
@@ -2409,9 +2437,17 @@ function withRegistration(
   factoryMode = false,
   extraImports?: readonly LocalImport[],
 ): string | undefined {
+  // What the call reads from the plugin's own package joins the plugin's import:
+  // a second import of that package would hide the call from every later run.
+  const own = (extraImports ?? []).filter((item) => item.from === `@setu-ts/${bare}`);
+  if (own.length > 0 && packageSpecifierCount(maskComments(source) ?? source, bare) !== 0)
+    return undefined;
   // The extra imports merge before anything reads an offset: a merged clause
   // shifts every later position in the file.
-  const extra = mergeConfigImports(source, extraImports);
+  const extra = mergeConfigImports(
+    source,
+    extraImports?.filter((item) => !own.includes(item)),
+  );
   if (extra === undefined) return undefined;
   source = extra.source;
   const provider =
@@ -2455,7 +2491,9 @@ function withRegistration(
   if (code === undefined || anchorMatch === null || code.split(anchor).length !== 2) {
     return undefined;
   }
-  const providerImport = `import { ${provider.symbol} } from '@setu-ts/${bare}';`;
+  const providerImport = `import { ${[...own.flatMap((item) => item.symbols), provider.symbol].join(
+    ', ',
+  )} } from '@setu-ts/${bare}';`;
   const importedBinding = providerBinding(source, bare, provider.symbol);
   // Exactly the one recognized import, or none: any other import form (`* as ns`,
   // double quotes, a second declaration) can use the package without the binding
@@ -3311,8 +3349,7 @@ const TRANSACTIONAL_STORE_IMPORT: readonly LocalImport[] = [
  * Only what the CLI can render without an application-owned value: SendGrid
  * stays printed because an empty `SENDGRID_API_KEY` stops the app at startup,
  * the database's credential arms name identifiers only the project has, and
- * the vector store's collections and dimensions are the application's
- * (M135 §3.13). The bare `TelemetryPlugin()` carries no options, so it is
+ * the vector store's dimensions are the application's, given as `--dimensions`. The bare `TelemetryPlugin()` carries no options, so it is
  * never a starter arm value.
  *
  * @param bare - Bare package name of the provider
@@ -3330,7 +3367,81 @@ function backendCallRegistration(
   if (bare === 'auth-plugin') return 'AuthPlugin({ jwt: {}, rbac: { roles: {} } })';
   if (bare === 'telemetry-plugin') return 'TelemetryPlugin()';
   if (bare === 'websocket-plugin') return WEBSOCKET_CONNECTION_CALL;
+  // The request bound every template carries.
+  if (bare === 'http-security-plugin')
+    return 'HttpSecurityPlugin({ requestSize: { maxBodySize: 1_048_576 } })';
+  // A Worker has no filesystem: its configuration comes from the `env` binding.
+  if (bare === 'config-plugin')
+    return runtime === 'cloudflare-workers'
+      ? 'ConfigPlugin()'
+      : `ConfigPlugin({ envFilePath: '${CONFIG_ENV_FILE}', envFileOptional: true })`;
+  if (bare === 'session-plugin') return 'SessionPlugin()';
+  if (bare === 'di-plugin') return 'DiPlugin()';
+  if (bare === 'feature-flags-plugin') return "FeatureFlagsPlugin({ provider: 'memory' })";
   return undefined;
+}
+
+/** The dotenv file the ConfigPlugin call `setu add config` writes declares. */
+const CONFIG_ENV_FILE = '.env';
+
+/** The middleware line every template that carries `@setu-ts/exceptions` registers. */
+const ERROR_HANDLER_CALL =
+  "app.middleware.add(errorHandler({ format: 'rfc9457' }), { priority: 0, name: 'error-handler' });";
+
+/** The import {@linkcode ERROR_HANDLER_CALL} reads. */
+const ERROR_HANDLER_IMPORT: readonly LocalImport[] = [
+  { symbols: ['errorHandler'], from: '@setu-ts/exceptions' },
+];
+
+/**
+ * Whether a configuration already uses `errorHandler`, or composes through a
+ * starter, which adds it itself.
+ */
+function hasErrorHandler(source: string): boolean {
+  return (
+    composingStarter(source) !== undefined ||
+    referencesIdentifier(maskComments(source) ?? source, 'errorHandler')
+  );
+}
+
+/**
+ * The configuration with the error-handler middleware added before the one
+ * statement that registers the generated routes.
+ *
+ * `@setu-ts/exceptions` ships a middleware rather than a plugin, so no plugin
+ * list can hold it.
+ *
+ * @param source - The configuration source
+ * @returns The edited configuration, or `undefined` when the middleware is there
+ *   already or the factory is not one the CLI recognises
+ */
+function withErrorHandler(source: string): string | undefined {
+  if (hasErrorHandler(source)) return undefined;
+  const merged = mergeConfigImports(source, ERROR_HANDLER_IMPORT);
+  if (merged === undefined) return undefined;
+  const scope = factoryScope(merged.source);
+  if (scope === undefined) return undefined;
+  const body = scope.code.slice(scope.start, scope.end);
+  const statements = [
+    ...body.matchAll(/^[ \t]*(?:await )?register(?:GeneratedRoutes|Modules)\(/gm),
+  ];
+  if (statements.length !== 1 || !/\bconst app = createApplication\(/.test(body)) return undefined;
+  const at = scope.start + statements[0]!.index;
+  const indent = /^[ \t]*/.exec(statements[0]![0])![0];
+  return (
+    merged.lines.map((line) => `${line}\n`).join('') +
+    `${merged.source.slice(0, at)}${indent}${ERROR_HANDLER_CALL}\n${merged.source.slice(at)}`
+  );
+}
+
+/**
+ * Prints the error-handler middleware for a configuration the CLI did not edit;
+ * nothing when it is there already.
+ */
+function printErrorHandlerNote(source: string | undefined, log: (message: string) => void): void {
+  if (source !== undefined && hasErrorHandler(source)) return;
+  log(`  In setu.config.ts, before your routes: ${ERROR_HANDLER_CALL}`);
+  log("  Import { errorHandler } from '@setu-ts/exceptions' for it.");
 }
 
 /**
@@ -3353,9 +3464,17 @@ function backendCallRegistration(
 function workersWritesRegistration(bare: string, arm: string, secretUsable: boolean): boolean {
   if (bare === 'mail-plugin') return arm === 'log';
   if (bare === 'telemetry-plugin' || bare === 'websocket-plugin') return true;
-  if (bare === 'auth-plugin') return secretUsable;
-  return false;
+  if (bare === 'auth-plugin' || bare === 'session-plugin') return secretUsable;
+  return WORKERS_COMPLETE_CALLS.has(bare);
 }
+
+/** Packages whose complete call runs in an isolate as it does everywhere else. */
+const WORKERS_COMPLETE_CALLS: ReadonlySet<string> = new Set([
+  'http-security-plugin',
+  'config-plugin',
+  'di-plugin',
+  'feature-flags-plugin',
+]);
 
 /**
  * The argument text of a rendered call, without the factory and parentheses.
@@ -3378,6 +3497,8 @@ const ARM_WRITABLE: ReadonlySet<string> = new Set([
   'auth-plugin',
   'websocket-plugin',
   'realtime-backplane-plugin',
+  'di-plugin',
+  'feature-flags-plugin',
 ]);
 
 /** The flags that select a transport arm. */
@@ -3968,6 +4089,7 @@ const ADD_FLAG_PACKAGES: Readonly<Record<string, readonly string[]>> = {
   // The two account-flow choices, one package each.
   'signed-values': ['auth-plugin'],
   remember: ['session-plugin'],
+  dimensions: ['vector-store-plugin'],
 };
 
 /**
@@ -4009,6 +4131,25 @@ function rememberRefusal(value: string | boolean | readonly string[]): string | 
   if (!Number.isSafeInteger(seconds) || seconds <= 0)
     return `--remember needs a positive whole number of seconds; got ${text === '' ? '(nothing)' : escapeName(text)}.`;
   return undefined;
+}
+
+/**
+ * Why `--dimensions` cannot apply, or `undefined` when it can.
+ *
+ * @param value - The raw `--dimensions` flag value
+ * @param adapter - The vector-store adapter the run selects
+ * @returns The message for the error sink, or `undefined`
+ */
+function dimensionsRefusal(
+  value: string | boolean | readonly string[],
+  adapter: string,
+): string | undefined {
+  const text = typeof value === 'string' ? value : '';
+  if (!/^[1-9]\d*$/.test(text) || !Number.isSafeInteger(Number(text)))
+    return `--dimensions needs a positive whole number; got ${text === '' ? '(nothing)' : escapeName(text)}.`;
+  return adapter === 'memory'
+    ? undefined
+    : `--dimensions applies only to the memory adapter: set the length of the ${adapter} collections in the registration this command prints.`;
 }
 
 /**
@@ -4495,9 +4636,9 @@ async function addOne(
   const specifier = `@setu-ts/${bare}`;
 
   // A single-package request reaches this function without the batch
-  // dispatcher's allowlist pass, so the two account-flow flags are judged here
+  // dispatcher's allowlist pass, so these flags are judged here
   // too — the same wording, and before any write.
-  for (const flag of ['signed-values', 'remember'] as const) {
+  for (const flag of ['signed-values', 'remember', 'dimensions'] as const) {
     const applicable = ADD_FLAG_PACKAGES[flag]!;
     if (args.flags[flag] !== undefined && !applicable.includes(bare)) {
       deps.error(packageFlagRefusal(flag, applicable));
@@ -4514,6 +4655,16 @@ async function addOne(
   }
   const rememberSeconds =
     typeof args.flags.remember === 'string' ? Number(args.flags.remember) : undefined;
+  const dimensionsProblem =
+    args.flags.dimensions === undefined
+      ? undefined
+      : dimensionsRefusal(args.flags.dimensions, backendArm);
+  if (dimensionsProblem !== undefined) {
+    deps.error(dimensionsProblem);
+    return EXIT_USAGE;
+  }
+  const dimensions =
+    typeof args.flags.dimensions === 'string' ? Number(args.flags.dimensions) : undefined;
 
   const workspaceMarker = await findWorkspaceMarker(deps.fs, dir);
   if (workspaceMarker !== undefined) {
@@ -4571,6 +4722,12 @@ async function addOne(
     deps.error(`Cannot add ${specifier} to a ${runtime} project: ${restriction.reason}.`);
     // The project's runtime refuses the package: its answer, not the command
     // line's.
+    return EXIT_ERROR;
+  }
+  if (dimensions !== undefined && runtime === 'cloudflare-workers') {
+    deps.error(
+      '--dimensions cannot apply on Cloudflare Workers: it registers the memory store, which a Worker loses between requests. Register VectorizeVectorStore instead (setu add vector-store prints how).',
+    );
     return EXIT_ERROR;
   }
   if (
@@ -5050,7 +5207,7 @@ async function addOne(
   // fails at boot with a duplicate plugin name.
   const registrationUnconfirmed =
     (signedValuesRequested && optionFacts?.authSignedValuesSource === 'unconfirmed') ||
-    (rememberSeconds !== undefined && sessionOptions?.source === 'unconfirmed');
+    (bare === 'session-plugin' && optionFacts?.sessionOptions.source === 'unconfirmed');
   // A remember-me lifetime shorter than the session's own `maxAge`
   // is refused by SessionPlugin at construction, so the command refuses it here
   // — before any write — naming both numbers. The project's own configuration
@@ -5112,7 +5269,11 @@ async function addOne(
       : { kind: 'absent' };
   const transactionalSatisfied = transactionalState.kind === 'set';
   const transactionalWrite = transactionalIdempotency && !transactionalSatisfied;
-  const extraConfigImports = transactionalWrite ? TRANSACTIONAL_STORE_IMPORT : undefined;
+  const extraConfigImports = transactionalWrite
+    ? TRANSACTIONAL_STORE_IMPORT
+    : dimensions !== undefined
+      ? MEMORY_VECTOR_STORE_IMPORT
+      : undefined;
   const artifactSeam = addSeam(
     bare,
     installedAfter,
@@ -5193,9 +5354,18 @@ async function addOne(
       const secret = dotenvSecret(existing ?? '', variableName, runtime);
       const secretBytes =
         secret.kind === 'value' ? new TextEncoder().encode(secret.value).length : 0;
-      secretUsable = env.added || secretBytes >= 32;
-      if (!secretUsable)
-        deps.log(secretAdvice(secret, variableName, envFile, refuses, secretBytes));
+      const secretHeld = env.added || secretBytes >= 32;
+      // A Deno start task without the read permission starts the app as if the
+      // file were missing, so a call written beside it would stop at startup.
+      const unreadableIn =
+        runtime === 'deno' ? await startTaskBlocks(deps, dir, envFile) : undefined;
+      if (unreadableIn === null) return EXIT_ERROR;
+      secretUsable = secretHeld && unreadableIn === undefined;
+      if (!secretHeld) deps.log(secretAdvice(secret, variableName, envFile, refuses, secretBytes));
+      else if (unreadableIn !== undefined)
+        deps.log(
+          `The start task in ${unreadableIn} cannot read ${escapeName(envFile)}: add --allow-read to it, then run this again.`,
+        );
       if (signedValuesRequested) {
         const signingName = 'SIGNING_SECRET';
         // The JWT secret's effective value: the one this run generated and wrote,
@@ -5277,7 +5447,9 @@ async function addOne(
           else if (!signingUsable) {
             deps.log(secretAdvice(signingSecret, signingName, envFile, refuses, signingBytes));
             signedValuesProblem = `SIGNING_SECRET in ${escapeName(envFile)} does not hold a secret ${refuses} can load, so signedValues was not added.`;
-          } else if (!secretUsable)
+          } else if (unreadableIn !== undefined)
+            signedValuesProblem = `The start task in ${unreadableIn} cannot read ${escapeName(envFile)}, so signedValues was not added.`;
+          else if (!secretUsable)
             signedValuesProblem = `${variableName} in ${escapeName(envFile)} does not hold a secret ${refuses} can load, so signedValues was not added.`;
           else signedValuesUsable = true;
         }
@@ -5417,13 +5589,13 @@ async function addOne(
   // whole: the call inserted into a non-starter config, the option value a
   // full-stack starter arm carries. On Workers the isolate has no threads, no
   // Redis and no socket, so most registrations stay printed; only
-  // {@linkcode workersWritesRegistration} writes the whole call. AuthPlugin
-  // waits for a JWT_SECRET the planning above left usable in a dotenv file, on
-  // every runtime.
+  // {@linkcode workersWritesRegistration} writes the whole call. AuthPlugin and
+  // SessionPlugin wait for a secret the planning above left usable in a dotenv
+  // file, on every runtime.
   const writtenCall =
     (runtime === 'cloudflare-workers' &&
       !workersWritesRegistration(bare, backendArm, secretUsable)) ||
-    (bare === 'auth-plugin' && !secretUsable)
+    ((bare === 'auth-plugin' || bare === 'session-plugin') && !secretUsable)
       ? undefined
       : messagingBackplane
         ? MESSAGING_BACKPLANE_CALL
@@ -5439,7 +5611,9 @@ async function addOne(
             ? 'AuthPlugin({ jwt: {}, rbac: { roles: {} }, signedValues: {} })'
             : bare === 'session-plugin' && rememberSeconds !== undefined
               ? `SessionPlugin({ rememberMaxAge: ${rememberSeconds} })`
-              : backendCallRegistration(bare, backendArm, runtime);
+              : dimensions !== undefined
+                ? memoryVectorStoreCall(dimensions)
+                : backendCallRegistration(bare, backendArm, runtime);
   const writtenArgs = writtenCall === undefined ? undefined : callArgumentText(writtenCall);
   // The option `signedValues: {}` merges into an existing
   // AuthPlugin call's object literal through the same merge a transport option
@@ -5451,7 +5625,8 @@ async function addOne(
       : undefined;
   // The starter arm value (§3.1, §3.21): only the providers whose arm exists
   // and whose registration is not bare.
-  const armLiteral = writtenArgs !== undefined && ARM_WRITABLE.has(bare) ? writtenArgs : undefined;
+  const armLiteral =
+    writtenArgs !== undefined && ARM_WRITABLE.has(bare) ? writtenArgs || '{}' : undefined;
   // What a plain `setu add mail` writes: a later provider choice replaces it.
   const ownArgs =
     bare === 'mail-plugin' ? callArgumentText(mailRegistration('log', runtime)) : undefined;
@@ -5513,51 +5688,59 @@ async function addOne(
             ? withStarterWiring(config, bare, artifactSeam, transportArgs, armLiteral, ownArgs)
             : bare === 'cloudflare-plugin'
               ? withCloudflareWiring(config)
-              : (signedValuesEdit ??
-                (starter
-                  ? withFactoryRegistration(
-                      config,
-                      bare,
-                      transportArgs === undefined ? writtenArgs : seam?.args,
-                      extraConfigImports,
-                    )
-                  : withPluginWiring(
-                      config,
-                      bare,
-                      seam,
-                      transportArgs === undefined ? writtenArgs : seam?.args,
-                      extraConfigImports,
-                    )) ??
-                (transportArgs === undefined
-                  ? // §3.1: the bare MailPlugin() an earlier add wrote is upgraded to
-                    // the chosen provider; any other existing call, bare or not, is
-                    // reported under §3.20 instead. Beside agent-runs the
-                    // transactional option merges into the configured call's
-                    // literal; a spread or a computed key refuses, and the note
-                    // below reports the option by hand.
-                    writtenArgs === undefined
-                    ? undefined
-                    : (rewroteBareCall =
-                        withUpgradedCall(config, bare, writtenArgs, extraConfigImports, ownArgs) ??
-                        (transactionalWrite
-                          ? withCallImportsBefore(
-                              config,
-                              bare,
-                              { args: writtenArgs, imports: [], files: [] },
-                              extraConfigImports,
-                            )
-                          : undefined))
-                  : // §3.3: a transport merges into the existing call's object
-                    // literal; the printed guidance is the fallback. The imports
-                    // the merged text reads go in FIRST: a call rewritten to
-                    // reference them would make a later import merge see an
-                    // unimported reference and refuse.
-                    (rewroteBareCall = withCallImportsBefore(
-                      config,
-                      bare,
-                      seam!,
-                      extraConfigImports,
-                    ))));
+              : bare === 'exceptions'
+                ? withErrorHandler(config)
+                : (signedValuesEdit ??
+                  (starter
+                    ? withFactoryRegistration(
+                        config,
+                        bare,
+                        transportArgs === undefined ? writtenArgs : seam?.args,
+                        extraConfigImports,
+                      )
+                    : withPluginWiring(
+                        config,
+                        bare,
+                        seam,
+                        transportArgs === undefined ? writtenArgs : seam?.args,
+                        extraConfigImports,
+                      )) ??
+                  (transportArgs === undefined
+                    ? // §3.1: the bare MailPlugin() an earlier add wrote is upgraded to
+                      // the chosen provider; any other existing call, bare or not, is
+                      // reported under §3.20 instead. Beside agent-runs the
+                      // transactional option merges into the configured call's
+                      // literal; a spread or a computed key refuses, and the note
+                      // below reports the option by hand.
+                      writtenArgs === undefined
+                      ? undefined
+                      : (rewroteBareCall =
+                          withUpgradedCall(
+                            config,
+                            bare,
+                            writtenArgs,
+                            extraConfigImports,
+                            ownArgs,
+                          ) ??
+                          (transactionalWrite
+                            ? withCallImportsBefore(
+                                config,
+                                bare,
+                                { args: writtenArgs, imports: [], files: [] },
+                                extraConfigImports,
+                              )
+                            : undefined))
+                    : // §3.3: a transport merges into the existing call's object
+                      // literal; the printed guidance is the fallback. The imports
+                      // the merged text reads go in FIRST: a call rewritten to
+                      // reference them would make a later import merge see an
+                      // unimported reference and refuse.
+                      (rewroteBareCall = withCallImportsBefore(
+                        config,
+                        bare,
+                        seam!,
+                        extraConfigImports,
+                      ))));
       // A member's options come from its transport module, which imports the
       // node-redis helper itself; the config only needs the module's export.
       const viaModule =
@@ -5581,6 +5764,34 @@ async function addOne(
   } catch {
     // `setu add` remains useful for non-scaffolded projects: a wiring step that
     // throws leaves the text known, and the printed guidance takes over.
+  }
+
+  // The ConfigPlugin call this run wrote, or prints for the developer to add,
+  // declares a dotenv file, and ConfigPlugin treats one it may not read like a
+  // missing one. A call the project already has keeps the tasks it was written for.
+  const readGrantNotes: string[] = [];
+  if (
+    bare === 'config-plugin' &&
+    runtime === 'deno' &&
+    (configText === undefined ||
+      (composingStarter(configText) === undefined &&
+        !factoryCallsProvider(configText, bare, 'ConfigPlugin')))
+  ) {
+    const manifest = await denoManifest(deps, dir);
+    if (manifest === null) return EXIT_ERROR;
+    if (manifest !== undefined) {
+      const path = joinPath(dir, manifest.file);
+      const planned = edits.findIndex((edit) => edit.path === path);
+      const grant = withReadGrant(edits[planned]?.contents ?? manifest.source, CONFIG_ENV_FILE);
+      if (grant.contents !== (edits[planned]?.contents ?? manifest.source)) {
+        if (planned >= 0) edits.splice(planned, 1);
+        edits.push({ path, contents: grant.contents });
+      }
+      if (grant.byHand.length > 0)
+        readGrantNotes.push(
+          `  Add --allow-read to the ${grant.byHand.join(', ')} ${grant.byHand.length === 1 ? 'task' : 'tasks'} in ${manifest.file}: without it ConfigPlugin treats ${CONFIG_ENV_FILE} as missing.`,
+        );
+    }
   }
 
   // The member's transport module, regenerated for the packages it now has, so the
@@ -6269,7 +6480,8 @@ async function addOne(
   // CLI's own default is not their choice, and with no flag nothing is compared.
   const armFlagGiven =
     ARM_FLAGS.some((flag) => args.flags[flag] !== undefined) ||
-    BACKEND_FLAGS.some((flag) => args.flags[flag] !== undefined);
+    BACKEND_FLAGS.some((flag) => args.flags[flag] !== undefined) ||
+    dimensions !== undefined;
   // The comparison target for a backend or memory arm: the written registration's
   // options, or the bare call for a `memory` transport arm. The transport arm's
   // own target is `transportArgs`, handled inside the note.
@@ -6457,6 +6669,7 @@ async function addOne(
           sessionOptions,
           optionRegistration,
           optionCallWritten,
+          runtime,
         );
       } else if (customBroker) printMessagingCustomNote(configSource, deps.log);
       else if (bare === 'messaging-plugin' && runtime === 'cloudflare-workers')
@@ -6473,16 +6686,19 @@ async function addOne(
           seam,
           transportArgs,
           armArgs,
-          transactionalWrite ? writtenCall : undefined,
+          transactionalWrite || dimensions !== undefined ? writtenCall : undefined,
           signedValuesUsable,
           rememberSeconds,
           sessionOptions,
           optionRegistration,
           optionCallWritten,
+          runtime,
         );
       printNodeRedisImportNote(configSource, transport?.clients ?? [], deps.log);
     }
     if (topicNote !== undefined) deps.log(topicNote);
+    for (const line of readGrantNotes) deps.log(line);
+    if (bare === 'exceptions') printErrorHandlerNote(configSource, deps.log);
     if (summary && args.flags['dry-run'] !== true) await reportAgentsHint(deps, dir, runtime);
     return EXIT_OK;
   }
@@ -6529,7 +6745,12 @@ async function addOne(
     // Whether the configuration already calls the provider: an existing call turns
     // the §3.20 comparison into the report, and the printed registration is not
     // also needed for it.
-    const printedRegistration = registrationLine(bare, signedValuesUsable, rememberSeconds);
+    const printedRegistration = registrationLine(
+      bare,
+      signedValuesUsable,
+      rememberSeconds,
+      runtime,
+    );
     const printedFactory = printedRegistration?.slice(0, printedRegistration.indexOf('('));
     const existingCall =
       configSource !== undefined &&
@@ -6607,6 +6828,7 @@ async function addOne(
         sessionOptions,
         optionRegistration,
         optionCallWritten,
+        runtime,
       );
     else if (backendLine !== undefined && wiredArm === undefined)
       for (const guidance of backendGuidance(backendLine, configSource, bare, backendArm))
@@ -6641,6 +6863,7 @@ async function addOne(
           sessionOptions,
           optionRegistration,
           optionCallWritten,
+          runtime,
         );
       } else if (customBroker) printMessagingCustomNote(configSource, deps.log);
       else if (bare === 'messaging-plugin' && runtime === 'cloudflare-workers')
@@ -6657,15 +6880,27 @@ async function addOne(
           seam,
           transportArgs,
           armArgs,
-          transactionalWrite ? writtenCall : undefined,
+          transactionalWrite || dimensions !== undefined ? writtenCall : undefined,
           signedValuesUsable,
           rememberSeconds,
           sessionOptions,
           optionRegistration,
           optionCallWritten,
+          runtime,
         );
     }
     if (topicNote !== undefined) deps.log(topicNote);
+    for (const line of readGrantNotes) deps.log(line);
+    if (bare === 'exceptions') {
+      if (configWired)
+        deps.log(
+          say(
+            '  setu.config.ts now adds the errorHandler middleware.',
+            '  setu.config.ts would add the errorHandler middleware.',
+          ),
+        );
+      else printErrorHandlerNote(configSource, deps.log);
+    }
     // A `maxAge` the CLI could not read is not a floor it can prove: the run wrote
     // as usual and names the unconfirmed relationship once, so the developer knows
     // SessionPlugin still checks it at boot.
@@ -6963,6 +7198,47 @@ function secretAdvice(
 }
 
 /**
+ * A Deno project's manifest, for its tasks.
+ *
+ * @param deps - The filesystem and error sink
+ * @param dir - The project directory
+ * @returns The first manifest's name and text, `undefined` without one, or
+ *   `null` after reporting one that cannot be read
+ */
+async function denoManifest(
+  deps: Pick<AddCommandDependencies, 'fs' | 'log' | 'error'>,
+  dir: string,
+): Promise<{ readonly file: string; readonly source: string } | undefined | null> {
+  for (const file of ['deno.json', 'deno.jsonc']) {
+    const source = await readProjectText(deps, joinPath(dir, file), file);
+    if (source === null) return null;
+    if (source !== undefined) return { file, source };
+  }
+  return undefined;
+}
+
+/**
+ * The manifest whose `start` task cannot read a dotenv file.
+ *
+ * @param deps - The filesystem and error sink
+ * @param dir - The project directory
+ * @param envFile - The dotenv file, relative to the project
+ * @returns The manifest's name, `undefined` when nothing keeps the file from the
+ *   app, or `null` after reporting a manifest that cannot be read
+ */
+async function startTaskBlocks(
+  deps: Pick<AddCommandDependencies, 'fs' | 'log' | 'error'>,
+  dir: string,
+  envFile: string,
+): Promise<string | undefined | null> {
+  const manifest = await denoManifest(deps, dir);
+  if (manifest === null) return null;
+  return manifest === undefined || startTaskReads(manifest.source, envFile)
+    ? undefined
+    : manifest.file;
+}
+
+/**
  * The line a run prints for a signing secret when the project loads no dotenv
  * file at all: where to set it instead, and why the CLI could not write it.
  *
@@ -7083,6 +7359,8 @@ function printAddHelp(log: (message: string) => void): void {
   log('--remember <seconds> gives SessionPlugin a remember-me lifetime: any positive whole');
   log('number of seconds, at least the session maxAge (7200 unless the call sets one). The');
   log('prompt offers unset, 1 day, 7 days and 30 days; --yes leaves it unset.');
+  log('--dimensions <n> registers the memory vector store for vectors of that length, your');
+  log("embedding model's; without it, or with another adapter, the call is printed.");
   log('In a terminal, each of these that is left out is asked, default first; a workspace member');
   log('and a Workers project are not asked for a transport backend, nor Workers for the');
   log('vector-store adapter (only memory applies there). A given --dialect sqlite offers only');

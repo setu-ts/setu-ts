@@ -3707,8 +3707,8 @@ describe('runAddCommand', () => {
     ]) {
       const h = harness({ '/app/deno.json': DENO_MANIFEST });
       expect(await h.run([pkg!]), h.err.join('\n')).toBe(0);
-      // The memory vector store is the one §3.1 backend the CLI never writes:
-      // its print names the remaining step instead.
+      // The memory vector store's length is the application's: its print names
+      // the remaining step instead.
       expect(h.out.join('\n')).toContain(
         pkg === 'vector-store' ? `one step left: ${factory}({` : `Register ${factory}({`,
       );
@@ -5829,7 +5829,6 @@ it('prints the shape of a gated starter arm, with a prefix for full-stack static
   const arms: readonly (readonly [string, string])[] = [
     ['graphql', "graphql: { typeDefs: '<your-schema>', resolvers: {} }"],
     ['static', "static: { root: '<public-directory>', urlPrefix: '/files' }"],
-    ['feature-flags', "featureFlags: { provider: 'memory' }"],
     // The websocket arm the CLI can build whole is written, not printed.
     [
       'websocket',
@@ -5837,20 +5836,26 @@ it('prints the shape of a gated starter arm, with a prefix for full-stack static
     ],
     // The database arm the CLI can build whole is written, not printed.
     ['database', "database: { type: 'memory' }"],
+    ['feature-flags', "featureFlags: { provider: 'memory' }"],
+    ['di', 'di: {}'],
   ];
+  const written: Readonly<Record<string, string>> = {
+    websocket: 'realtime.websocket',
+    database: 'database',
+    'feature-flags': 'featureFlags',
+    di: 'di',
+  };
   for (const [pkg, arm] of arms) {
     h.out.length = 0;
     expect(await h.run([pkg, '--dir', '/app/shop', '--yes']), h.err.join('\n')).toBe(0);
-    if (pkg === 'websocket' || pkg === 'database') {
+    if (written[pkg] !== undefined) {
       const config = h.read('/app/shop/setu.config.ts');
       // The websocket literal is rendered wrapped; whitespace and the trailing
       // commas a wrapped literal carries removed.
       expect(
         pkg === 'websocket' ? config.replace(/\s+/g, ' ').replace(/,(\s*})/g, '$1') : config,
       ).toContain(arm);
-      expect(h.out).toContain(
-        `wired ${pkg === 'websocket' ? 'realtime.websocket' : 'database'} in setu.config.ts`,
-      );
+      expect(h.out).toContain(`wired ${written[pkg]} in setu.config.ts`);
     } else expect(h.out).toContain(`  Its arm: ${arm}`);
     expect(h.out.some((line) => line.includes('The urlPrefix is required here'))).toBe(
       pkg === 'static',
@@ -8769,11 +8774,6 @@ export function createApp() {
   });
 
   it('prints rememberMaxAge wherever the session registration is printed', async () => {
-    const workers = project({ files: { '/app/wrangler.toml': 'name = "edge"\n' } });
-    expect(await workers.run(['session', '--remember', '86400']), workers.err.join('\n')).toBe(0);
-    expect(workers.out.join('\n')).toContain(
-      'Register SessionPlugin({ rememberMaxAge: 86400 }) in setu.config.ts.',
-    );
     const bare = harness({ '/app/package.json': '{}' });
     expect(await bare.run(['session', '--remember', '86400']), bare.err.join('\n')).toBe(0);
     expect(bare.out.join('\n')).toContain(
