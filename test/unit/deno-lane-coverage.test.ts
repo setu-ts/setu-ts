@@ -18,7 +18,11 @@
 
 import { SCRIPT_TARGETS } from '../../scripts/script-targets.ts';
 import { run as runProcess } from '../../scripts/lib/run.ts';
-import { describe, expect, it } from 'vitest';
+import { existsSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { runDenoLane } from '../../scripts/test-deno-lane.ts';
 import { DENO_LANE_TESTS, DENO_ONLY_SOURCES } from '../../scripts/test-lanes.ts';
 import type { RunOptions } from '../../scripts/lib/run.ts';
@@ -43,9 +47,19 @@ const HEADER =
   'File\n| File                         | Branch % | Function % | Line % |\n| ---------------------------- | -------- | ---------- | ------ |';
 
 describe('Deno lane invocations', () => {
+  let coverageDir: string;
+
+  beforeEach(async () => {
+    coverageDir = await mkdtemp(join(tmpdir(), 'deno-lane-coverage-'));
+  });
+
+  afterEach(async () => {
+    await rm(coverageDir, { recursive: true, force: true });
+  });
+
   it('checks the config and runs disjoint member groups with their named grants and a root group without -P', async () => {
     const calls: { command: string; args: readonly string[]; options?: RunOptions }[] = [];
-    const code = await runDenoLane(['--no-check'], (command, args, options) => {
+    const code = await runDenoLane(coverageDir, ['--no-check'], (command, args, options) => {
       calls.push({ command, args, ...(options === undefined ? {} : { options }) });
       return Promise.resolve({
         code: 0,
@@ -87,17 +101,30 @@ describe('Deno lane invocations', () => {
       expect(call.args.filter((arg) => arg.startsWith('-P'))).toEqual(
         path.startsWith('packages/') ? [`-P=${path.split('/')[1]}`] : [],
       );
-      expect(call.args).toContain('--coverage=coverage-deno-lane');
+      expect(call.args).toContain(`--coverage=${coverageDir}`);
       expect(call.args).toContain('--no-check');
       junit.add(call.args.find((arg) => arg.startsWith('--junit-path='))!);
     }
     expect(junit.size).toBe(6);
+    expect([...junit].every((arg) => arg.startsWith(`--junit-path=${coverageDir}/`))).toBe(true);
+    expect(calls.at(-1)?.args.slice(0, 2)).toEqual(['coverage', coverageDir]);
+  });
+
+  it('deletes stale data from the folder it is given, before the tests run', async () => {
+    const stale = join(coverageDir, 'stale.json');
+    await writeFile(stale, '{}');
+    const staleAtTest: boolean[] = [];
+    await runDenoLane(coverageDir, [], (_command, args) => {
+      if (args[0] === 'test') staleAtTest.push(existsSync(stale));
+      return Promise.resolve({ code: 0, stdout: '', stderr: '' });
+    });
+    expect(staleAtTest).toEqual(Array.from({ length: 6 }, () => false));
   });
 
   it('stops after a failed source check', async () => {
     let calls = 0;
     expect(
-      await runDenoLane([], () => {
+      await runDenoLane(coverageDir, [], () => {
         calls++;
         return Promise.resolve({ code: 2, stdout: '', stderr: '' });
       }),
@@ -107,7 +134,7 @@ describe('Deno lane invocations', () => {
 
   it('retains a test failure while collecting the combined coverage', async () => {
     expect(
-      await runDenoLane([], (_command, args) =>
+      await runDenoLane(coverageDir, [], (_command, args) =>
         Promise.resolve({
           code: args[0] === 'test' ? 3 : 0,
           stdout: '',
@@ -120,7 +147,7 @@ describe('Deno lane invocations', () => {
   it('stops before testing when preparation fails', async () => {
     const calls: string[] = [];
     expect(
-      await runDenoLane([], (_command, args) => {
+      await runDenoLane(coverageDir, [], (_command, args) => {
         calls.push(args[0]!);
         return Promise.resolve({ code: args[0] === 'install' ? 4 : 0, stdout: '', stderr: '' });
       }),
