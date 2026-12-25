@@ -187,7 +187,8 @@ export interface IAuthEventSource {
    * own queue and gets one event at a time, so a slow listener delays only its
    * own events. Sign-ins and sign-outs are delivered before waiting failures,
    * except that after ten in a row one waiting failure goes next; a consumer
-   * that needs the exact order across the two reads `occurredAt`. A listener that
+   * that needs the order across the two sorts by `occurredAt`, which counts
+   * milliseconds, so two events of the same millisecond stay unordered. A listener that
    * throws or rejects is logged at `warn` by the source, never changes the
    * outcome, and gets the next event as usual.
    *

@@ -313,9 +313,9 @@ AuthPlugin({
 
 On Cloudflare Workers, a request's leftover work ends about 30 s after its response. An event not
 delivered 25 s after it happened is therefore dropped and counted, and a call still running then
-gives up its turn; only there can two calls of one listener overlap. This needs `waitUntil` passed
-to `RuntimePlugin`, as the generated Worker entry does: without it a call can end with its request
-and leave that listener's queue waiting.
+gives up its turn once another event needs it; only there can two calls of one listener overlap.
+This needs `waitUntil` passed to `RuntimePlugin`, as the generated Worker entry does: without it a
+call can end with its request and leave that listener's queue waiting.
 
 Any unauthenticated client can produce failed sign-ins, and one account can sign in repeatedly, so a
 flood can still fill its own kind's queue. A `rateLimitMiddleware` keyed per client and limited to

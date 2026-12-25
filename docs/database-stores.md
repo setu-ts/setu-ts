@@ -175,11 +175,13 @@ Store tenant ids unchanged, and give the column a case-sensitive collation witho
 database has one. A column encoder, an `ObjectId` mapping or a blind index's `normalize` that turns
 two ids into one stored value makes them one tenant.
 
-A custom data source without them falls back to an ownership read followed by a key-addressed write:
-if the row is deleted and a row from another tenant is created under the same caller-supplied key in
-between, the write lands on that row (a `delete` still reports `true`; an `update` refuses to return
-the foreign row, but has already written it). Generated keys never reuse a key, so let the backend
-generate them, or implement the two members.
+Without those two members the store reads the row's tenant and then writes by key alone. That covers
+a custom data source that lacks them, and D1 inside a unit of work or for an entity with data-change
+listeners. If the row is deleted in between and another tenant's row takes its key, the write lands
+on that row. A `delete` still reports `true`. An `update` refuses to return the foreign row after
+writing it, and on D1, which writes at commit, it reports success. Use keys that are never issued
+twice, such as UUIDs: SQLite and D1 reuse the key of a deleted last row unless the column is
+`AUTOINCREMENT`.
 
 The **schema and database arms** are served by the same factory through
 `DatabaseTenantDataStoreOptions` —

@@ -2918,9 +2918,10 @@ refused before it is buffered, and before any read when the calls run one after 
 The tenant and inbox bridges use the conditional path when offered and fall back only on absence or
 that named refusal. The outbox requires native conditional writes and refuses unsupported sources at
 startup. Other errors propagate. On that fallback the tenant bridge reads ownership and then writes
-by key, so a delete-and-recreate under a reused caller-supplied key in between can move the write
-onto another tenant's row; generated keys avoid the reuse. Bigtable reads an updated row back
-separately; the tenant bridge checks the returned tenant on both paths before returning it.
+by key, so a delete-and-recreate under a reused key in between can move the write onto another
+tenant's row; only keys that are never issued twice, such as UUIDs, avoid it. Bigtable reads an
+updated row back separately; the tenant bridge checks the returned tenant on both paths before
+returning it.
 
 <!-- version:history -->
 
@@ -4145,11 +4146,11 @@ event with a counted `warn`), `listenerTimeoutMs` (5000; a call past it is repor
 minute, not cancelled, and nothing is skipped) and `drainTimeoutMs` (5000; each of the drains in
 `onStopping` and `onShutdown`, the last of which discards what is left with one counted `warn`). On
 a runtime with `waitUntil`, an event undelivered 25 s after `emit` is dropped and counted, and a
-call running then gives up its turn. A listener throw or rejection logs one fixed `warn`. A failure
-event NEVER carries the submitted identifier or secret; `userId` appears only when the server knew
-the identity independently of the submission (the signed-in principal, a stored credential's owner,
-a pending record's principal). `tenantId` rides along when multi-tenancy resolved one. Which path
-emits which event:
+call running then gives up its turn once another event needs it, so two calls can overlap. A
+listener throw or rejection logs one fixed `warn`. A failure event NEVER carries the submitted
+identifier or secret; `userId` appears only when the server knew the identity independently of the
+submission (the signed-in principal, a stored credential's owner, a pending record's principal).
+`tenantId` rides along when multi-tenancy resolved one. Which path emits which event:
 
 | Method     | Emission paths                                                                                                                                                                                                                                                                                                                                                 |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

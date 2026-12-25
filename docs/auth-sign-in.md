@@ -1101,7 +1101,12 @@ export function registerTenantPasswordRoute(router: IRouterApi): void {
     const body = await ctx.request.json<unknown>();
     const email = (body as { email?: unknown } | null)?.email;
     if (typeof email !== 'string') return ctx.response.status(400).json({ error: 'email' });
-    await ctx.services.get(CAPABILITIES.ACCOUNT_FLOWS).requestPasswordReset(email, { tenant });
+    try {
+      await ctx.services.get(CAPABILITIES.ACCOUNT_FLOWS).requestPasswordReset(email, { tenant });
+    } catch (error) {
+      if (error instanceof RangeError) return ctx.response.status(400).json({ error: 'email' });
+      throw error;
+    }
     return ctx.response.status(202).json({ ok: true });
   });
 }

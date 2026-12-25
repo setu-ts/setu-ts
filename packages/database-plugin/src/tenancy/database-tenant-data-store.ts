@@ -53,9 +53,10 @@
  * can still be written.
  *
  * Every built-in non-transactional data source supports them. A source lacking
- * the members keeps the ownership-read then key-write fallback: a
- * delete-and-recreate under the same caller-supplied key can then retarget the
- * write to another tenant. Generated keys avoid that reuse. Both update paths
+ * the members, as D1's transactions do, keeps the ownership-read then key-write
+ * fallback: a delete-and-recreate under the same key can then retarget the
+ * write to another tenant. Only a key that is never issued twice avoids that:
+ * SQLite and D1 reuse a deleted last row's key without `AUTOINCREMENT`. Both update paths
  * check the returned tenant column before returning it, including Bigtable's
  * separate read-back.
  *

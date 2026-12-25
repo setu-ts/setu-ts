@@ -83,9 +83,8 @@ V14-69 (§3.6), V14-168 (§3.7), V14-169 (§3.8), V14-77 (§3.10), V14-52 (§3.1
 V14-47 (§3.14), V13-50 (§3.15), V14-177 and the floor test (§3.16). The plan review raised four more
 tables (a directory that ignores the tenant, the family inside the token id, `amr`, the default
 queue size) and changed three (V14-168, V14-169, V14-52). For each: recommended option taken
-2026-12-25 under the user's delegation, as relayed by the coordinating session; the maintainer still
-reviews them, so each is built in its own commit. V14-176 was decided by the maintainer directly on
-2026-12-24.
+2026-12-25 under the maintainer's delegation, and confirmed by the maintainer the same day. Each is
+built in its own commit. V14-176 was decided by the maintainer directly on 2026-12-24.
 
 ### 3.1 Account flows belong to a tenant (V14-11)
 
