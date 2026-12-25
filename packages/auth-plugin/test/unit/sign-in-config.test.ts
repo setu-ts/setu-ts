@@ -60,6 +60,31 @@ function refusal(input: SignInConfig): string {
 }
 
 describe('compileSignIn', () => {
+  it('applies the event limits, their defaults, and refuses what no queue or timer can use', () => {
+    const defaults = { maxPending: 10_000, listenerTimeoutMs: 5_000, drainTimeoutMs: 5_000 };
+    expect(compileSignIn({ providers: [] }).events).toEqual(defaults);
+    expect(compileSignIn({ providers: [], events: { drainTimeoutMs: 1 } }).events).toEqual({
+      ...defaults,
+      drainTimeoutMs: 1,
+    });
+    const largest = { maxPending: 1, listenerTimeoutMs: 2_147_483_647, drainTimeoutMs: 1 };
+    expect(compileSignIn({ providers: [], events: largest }).events).toEqual(largest);
+    for (const name of ['maxPending', 'listenerTimeoutMs', 'drainTimeoutMs'] as const) {
+      const bad = [0, -1, 1.5, NaN, Infinity, '5', null, 2 ** 53];
+      if (name !== 'maxPending') bad.push(2_147_483_648);
+      for (const value of bad) {
+        expect(() =>
+          compileSignIn({ providers: [], events: { [name]: value } as Record<string, never> }),
+        ).toThrow(`signIn.events.${name} must be an integer from 1`);
+      }
+    }
+    for (const events of [null, 7]) {
+      expect(() => compileSignIn({ providers: [], events: events as never })).toThrow(
+        'signIn.events must be an object',
+      );
+    }
+  });
+
   it('applies the default base path and derives route paths', () => {
     const compiled = compileSignIn(config([oidc()]));
     expect(compiled.basePath).toBe(DEFAULT_SIGN_IN_BASE_PATH);

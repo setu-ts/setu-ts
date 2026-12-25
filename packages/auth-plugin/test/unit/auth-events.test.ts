@@ -14,6 +14,7 @@
  *
  * @module
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
 import type {
@@ -25,17 +26,14 @@ import type {
 } from '@setu-ts/common';
 import type { IKernelApplication } from '@setu-ts/kernel';
 import { AUTH_SESSION_KEY, AuthSessionService } from '../../src/sign-in/auth-session-service.ts';
+import { AuthEventSource, discardedWarning, eventMethodOf } from '../../src/events/auth-events.ts';
+import type { ReportedAuthenticationEvent } from '../../src/events/auth-events.ts';
 import {
-  AuthEventSource,
-  BACKLOG_FULL_WARNING,
-  DRAIN_TIMED_OUT_WARNING,
-  eventMethodOf,
+  droppedWarning,
   LISTENER_FAILED_WARNING,
-  LISTENER_BUSY_WARNING,
-  LISTENER_TIMED_OUT_WARNING,
-  FAILED_BACKLOG_FULL_WARNING,
-  MAX_PENDING_DELIVERIES,
-} from '../../src/events/auth-events.ts';
+  slowListenerWarning,
+} from '../../src/events/listener-queue.ts';
+import type { AuthEventOptions } from '../../src/index.ts';
 import { AuthService, LocalStrategy } from '../../src/services/auth-service.ts';
 import { TotpService } from '../../src/mfa/totp-service.ts';
 import { MemoryTotpStore } from '../../src/stores/totp-store.ts';
@@ -62,12 +60,15 @@ import type { SamlHarness, TestSigningKey } from '../fixtures/saml-idp.ts';
 
 /** Collects the events a source delivers, for assertions. */
 interface EventLog {
-  readonly events: AuthenticationEvent[];
+  readonly events: ReportedAuthenticationEvent[];
 }
 
-/** A listener that records every event it receives and resolves. */
-function recorder(into: AuthenticationEvent[]): (event: AuthenticationEvent) => Promise<void> {
-  return (event) => {
+/** A listener that records every event it receives, without the time it must carry. */
+function recorder(
+  into: ReportedAuthenticationEvent[],
+): (event: AuthenticationEvent) => Promise<void> {
+  return ({ occurredAt, ...event }) => {
+    expect(occurredAt).toBeGreaterThan(0);
     into.push(event);
     return Promise.resolve();
   };
@@ -76,7 +77,7 @@ function recorder(into: AuthenticationEvent[]): (event: AuthenticationEvent) => 
 /** Subscribes a recorder to the app's auth-event source. */
 function recordOn(app: IKernelApplication): EventLog {
   const source = app.services.get(CAPABILITIES.AUTH_EVENTS);
-  const events: AuthenticationEvent[] = [];
+  const events: ReportedAuthenticationEvent[] = [];
   source.subscribe(recorder(events));
   return { events };
 }
@@ -86,645 +87,566 @@ function recordOn(app: IKernelApplication): EventLog {
 // ─────────────────────────────────────────────────────────────────────────────
 
 describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () => {
-  /** The fake runtime gives `drain` real timers and `emit` a real `waitUntil`. */
-  const sourceRuntime = (): IRuntimeServices => createFakeRuntime();
+  type Listener = (event: AuthenticationEvent) => Promise<void>;
+  const signIn = (userId?: string): ReportedAuthenticationEvent => ({
+    type: 'signed-in',
+    method: 'password',
+    ...(userId === undefined ? {} : { userId }),
+  });
+  const failure = (userId?: string): ReportedAuthenticationEvent => ({
+    ...signIn(userId),
+    type: 'sign-in-failed',
+    reason: 'invalid-credentials',
+  });
+  const forever = (): Promise<void> => new Promise(() => {});
+
+  /** Runs every promise continuation that is ready. */
+  const settle = async (): Promise<void> => {
+    for (let hop = 0; hop < 60; hop++) await Promise.resolve();
+  };
 
   /**
-   * Flushes the microtask hops a fired timer unblocked — the limit firing
-   * lets `#deliver` warn, return, advance `#chain`, and deliver the next
-   * event, each step one microtask. Deterministic: no sleeps, no timers.
+   * A source on a clock the test moves. `waitUntil` collects what each emission
+   * hands over, as a runtime whose requests end does.
    */
-  async function flushDelivery(): Promise<void> {
-    for (let hop = 0; hop < 50; hop++) await Promise.resolve();
-  }
-
-  /** Starts the delivery and waits for it (and every earlier one) to settle. */
-  async function emitAndDrain(source: AuthEventSource, event: AuthenticationEvent): Promise<void> {
-    source.emit(event);
-    await source.drain();
-  }
-
-  it('delivers events to every live listener in subscription order', async () => {
-    const source = new AuthEventSource(undefined, sourceRuntime());
-    const order: string[] = [];
-    source.subscribe(() => {
-      order.push('first');
-      return Promise.resolve();
-    });
-    source.subscribe(() => {
-      order.push('second');
-      return Promise.resolve();
-    });
-    await emitAndDrain(source, { type: 'signed-in', method: 'password' });
-    expect(order).toEqual(['first', 'second']);
-  });
-
-  it('stops delivering after unsubscribe, and a second unsubscribe is a no-op', async () => {
-    const source = new AuthEventSource(undefined, sourceRuntime());
-    const events: AuthenticationEvent[] = [];
-    const unsubscribe = source.subscribe(recorder(events));
-    await emitAndDrain(source, { type: 'signed-in', method: 'password' });
-    unsubscribe();
-    unsubscribe();
-    await emitAndDrain(source, { type: 'signed-in', method: 'password' });
-    expect(events).toHaveLength(1);
-  });
-
-  it('unsubscribing one of two registrations of the same function removes exactly that one', async () => {
-    const source = new AuthEventSource(undefined, sourceRuntime());
-    const order: string[] = [];
-    const a = (): Promise<void> => {
-      order.push('A');
-      return Promise.resolve();
+  function setup(options: AuthEventOptions & { requestsEnd?: boolean } = {}) {
+    const { requestsEnd = false, ...limits } = options;
+    let time = 1_000_000;
+    let ids = 0;
+    const timers = new Map<number, { at: number; fn: () => void }>();
+    const handed: Promise<unknown>[] = [];
+    const runtime: IRuntimeServices = {
+      ...createFakeRuntime(),
+      now: () => time + 5,
+      hrtime: () => time,
+      setTimeout: (fn, ms) => {
+        timers.set(++ids, { at: time + ms, fn });
+        return { id: ids } as never;
+      },
+      clearTimeout: (handle) => {
+        timers.delete((handle as unknown as { id: number }).id);
+      },
+      ...(requestsEnd
+        ? {
+            waitUntil: (work: Promise<unknown>): void => {
+              handed.push(work);
+            },
+          }
+        : {}),
     };
-    source.subscribe(a);
-    source.subscribe(() => {
-      order.push('B');
-      return Promise.resolve();
-    });
-    const offSecondA = source.subscribe(a);
-    offSecondA();
-    await emitAndDrain(source, { type: 'signed-in', method: 'password' });
-    // The FIRST registration of `a` keeps its place ahead of B.
-    expect(order).toEqual(['A', 'B']);
-  });
-
-  it('snapshots the list: a subscription removed during an emit still receives that event, not the next', async () => {
-    const source = new AuthEventSource(undefined, sourceRuntime());
-    const seen: string[] = [];
-    // A holder rather than a `let`: the first listener needs the second
-    // subscription's unsubscribe, which does not exist when it is written.
-    const holder: { offSecond: (() => void) | undefined } = { offSecond: undefined };
-    source.subscribe(() => {
-      seen.push('first');
-      holder.offSecond?.();
-      return Promise.resolve();
-    });
-    holder.offSecond = source.subscribe(() => {
-      seen.push('second');
-      return Promise.resolve();
-    });
-    await emitAndDrain(source, { type: 'signed-in', method: 'password' });
-    expect(seen).toEqual(['first', 'second']);
-    await emitAndDrain(source, { type: 'signed-in', method: 'password' });
-    expect(seen).toEqual(['first', 'second', 'first']);
-  });
-
-  it('warns once about a throwing listener, keeps delivering, and never rejects', async () => {
     const warnings: string[] = [];
-    const source = new AuthEventSource((message) => {
-      warnings.push(message);
-    }, sourceRuntime());
-    const seen: string[] = [];
-    // A synchronous throw: the source catches it exactly like a rejection.
-    source.subscribe(() => {
-      throw new Error('listener text must never surface');
+    const source = new AuthEventSource((message) => warnings.push(message), runtime, {
+      maxPending: 100,
+      listenerTimeoutMs: 5_000,
+      drainTimeoutMs: 5_000,
+      ...limits,
     });
-    source.subscribe(() => {
-      seen.push('after');
-      return Promise.resolve();
-    });
-    await emitAndDrain(source, { type: 'signed-in', method: 'password' });
-    expect(seen).toEqual(['after']);
-    expect(warnings).toEqual([LISTENER_FAILED_WARNING]);
+    const advance = async (ms: number): Promise<void> => {
+      await settle();
+      const end = time + ms;
+      for (;;) {
+        const due = [...timers].filter(([, timer]) => timer.at <= end);
+        if (due.length === 0) break;
+        const [id, timer] = due.reduce((a, b) => (b[1].at < a[1].at ? b : a));
+        timers.delete(id);
+        time = Math.max(time, timer.at);
+        timer.fn();
+        await settle();
+      }
+      time = end;
+    };
+    /** Moves the clock in one step: no timer and no continuation runs. */
+    const skip = (ms: number): void => {
+      time += ms;
+    };
+    return { source, warnings, timers, handed, runtime, advance, skip, now: () => time };
+  }
+
+  /** A listener whose calls the test finishes one at a time. */
+  function gated() {
+    const calls: string[] = [];
+    const finish: (() => void)[] = [];
+    const listener: Listener = (event) => {
+      calls.push(event.userId ?? event.type);
+      return new Promise((resolve) => finish.push(resolve));
+    };
+    return { calls, finish, listener };
+  }
+
+  it('stamps the time of the event and delivers it to every listener, never synchronously', async () => {
+    const { source, runtime } = setup();
+    const seen: [string, AuthenticationEvent][] = [];
+    source.subscribe((event) => Promise.resolve(void seen.push(['first', event])));
+    source.subscribe((event) => Promise.resolve(void seen.push(['second', event])));
+    source.emit(signIn('alice'));
+    expect(seen).toEqual([]);
+    await settle();
+    const event = { ...signIn('alice'), occurredAt: runtime.now() };
+    expect(seen).toEqual([
+      ['first', event],
+      ['second', event],
+    ]);
   });
 
-  it('warns once about a rejecting listener, keeps delivering, and never rejects', async () => {
-    const warnings: string[] = [];
-    const source = new AuthEventSource((message) => {
-      warnings.push(message);
-    }, sourceRuntime());
-    const seen: string[] = [];
-    source.subscribe(() => Promise.reject(new Error('listener text must never surface')));
-    source.subscribe(() => {
-      seen.push('after');
-      return Promise.resolve();
+  it('keeps the time of the event when it is delivered later', async () => {
+    const { source, runtime, advance } = setup();
+    const times: number[] = [];
+    const finish: (() => void)[] = [];
+    source.subscribe(({ occurredAt }) => {
+      times.push(occurredAt);
+      return new Promise((resolve) => finish.push(resolve));
     });
-    await emitAndDrain(source, { type: 'signed-in', method: 'password' });
-    expect(seen).toEqual(['after']);
-    expect(warnings).toEqual([LISTENER_FAILED_WARNING]);
+    const first = runtime.now();
+    source.emit(signIn());
+    await advance(100);
+    const second = runtime.now();
+    source.emit(signIn());
+    await advance(3_000);
+    finish[0]();
+    await settle();
+    expect(times).toEqual([first, second]);
   });
 
-  it('drops the line when the warn reporting itself throws', async () => {
-    const source = new AuthEventSource(() => {
-      throw new Error('logger down');
-    }, sourceRuntime());
-    source.subscribe(() => {
-      throw new Error('x');
-    });
-    await emitAndDrain(source, { type: 'signed-in', method: 'password' });
-  });
-
-  it('never rejects for a failing listener when no warn reporting is configured', async () => {
-    const source = new AuthEventSource(undefined, sourceRuntime());
-    const seen: string[] = [];
-    source.subscribe(() => {
-      throw new Error('listener text must never surface');
-    });
-    source.subscribe(() => {
-      seen.push('after');
-      return Promise.resolve();
-    });
-    await emitAndDrain(source, { type: 'signed-in', method: 'password' });
-    expect(seen).toEqual(['after']);
+  it('delivers what was emitted before a listener left, and nothing after; leaving twice is a no-op', async () => {
+    const { source } = setup();
+    const { calls, finish, listener } = gated();
+    const off = source.subscribe(listener);
+    const again = source.subscribe(listener);
+    source.emit(signIn('one'));
+    off();
+    off();
+    source.emit(signIn('two'));
+    again();
+    source.emit(signIn('three'));
+    await settle();
+    // The same function subscribed twice shares one queue: one call at a time.
+    expect(calls).toEqual(['one']);
+    for (let i = 0; i < 3; i++) {
+      finish[i]?.();
+      await settle();
+    }
+    expect(calls).toEqual(['one', 'one', 'two']);
   });
 
   it('does nothing at all when nobody is subscribed', async () => {
-    const warnings: string[] = [];
-    const source = new AuthEventSource((message) => {
-      warnings.push(message);
-    }, sourceRuntime());
-    source.emit({ type: 'signed-in', method: 'password' });
-    // Nothing was queued, so the drain has nothing to wait for either.
-    await source.drain();
-    expect(warnings).toEqual([]);
-  });
-
-  it('detaches the delivery: a never-settling listener times out and later events still reach the other listeners', async () => {
-    vi.useFakeTimers();
-    try {
-      const warnings: string[] = [];
-      const source = new AuthEventSource((message) => {
-        warnings.push(message);
-      }, sourceRuntime());
-      const hungCalls: string[] = [];
-      const delivered: string[] = [];
-      // The first listener never settles; the second records every event.
-      source.subscribe((event) => {
-        hungCalls.push(event.type);
-        return new Promise<void>(() => {});
-      });
-      source.subscribe((event) => {
-        delivered.push(event.type);
-        return Promise.resolve();
-      });
-      // The delivery starts on a microtask (the flush), parks on the hung
-      // call's 5000 ms limit, and the limit fires: one timeout warn, and the
-      // second listener receives the event. The second event is emitted
-      // after that and reaches the second listener too.
-      source.emit({ type: 'signed-in', method: 'password' });
-      await flushDelivery();
-      vi.runAllTimers();
-      await flushDelivery();
-      source.emit({ type: 'signed-out', method: 'password' });
-      await flushDelivery();
-      expect(delivered).toEqual(['signed-in', 'signed-out']);
-      // The hung listener is skipped while its first call is pending.
-      expect(hungCalls).toEqual(['signed-in']);
-      expect(warnings).toEqual([LISTENER_TIMED_OUT_WARNING, LISTENER_BUSY_WARNING]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('a listener whose call timed out is skipped until that call settles, then receives events again', async () => {
-    vi.useFakeTimers();
-    try {
-      const warnings: string[] = [];
-      const source = new AuthEventSource((message) => {
-        warnings.push(message);
-      }, sourceRuntime());
-      const calls: string[] = [];
-      const finished: string[] = [];
-      let releaseFirst: (() => void) | undefined;
-      source.subscribe(async (event) => {
-        calls.push(event.type);
-        if (calls.length === 1) {
-          await new Promise<void>((resolve) => {
-            releaseFirst = resolve;
-          });
-        }
-        finished.push(event.type);
-      });
-      source.emit({ type: 'signed-in', method: 'password' });
-      await flushDelivery();
-      vi.runAllTimers(); // the first call outlives its limit
-      await flushDelivery();
-      // Two events while the first call is still running: both skipped, ONE
-      // busy warn for the run, and no second call overlaps the first.
-      source.emit({ type: 'sign-in-failed', method: 'password', reason: 'invalid-credentials' });
-      source.emit({ type: 'sign-in-failed', method: 'password', reason: 'invalid-credentials' });
-      await flushDelivery();
-      expect(calls).toEqual(['signed-in']);
-      expect(warnings).toEqual([LISTENER_TIMED_OUT_WARNING, LISTENER_BUSY_WARNING]);
-      // The first call settles: the listener is back, and its writes stay in
-      // emission order (the sign-in finished before the sign-out).
-      releaseFirst?.();
-      await flushDelivery();
-      source.emit({ type: 'signed-out', method: 'password' });
-      await flushDelivery();
-      expect(calls).toEqual(['signed-in', 'signed-out']);
-      expect(finished).toEqual(['signed-in', 'signed-out']);
-      expect(warnings).toEqual([LISTENER_TIMED_OUT_WARNING, LISTENER_BUSY_WARNING]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('a never-settling listener holds exactly one call however many events follow', async () => {
-    vi.useFakeTimers();
-    try {
-      const source = new AuthEventSource(() => {}, sourceRuntime());
-      let inFlight = 0;
-      source.subscribe(() => {
-        inFlight++;
-        return new Promise<void>(() => {});
-      });
-      source.emit({ type: 'signed-in', method: 'password' });
-      await flushDelivery();
-      vi.runAllTimers();
-      await flushDelivery();
-      for (let index = 0; index < 20; index++) {
-        source.emit({ type: 'signed-in', method: 'password' });
-      }
-      await flushDelivery();
-      vi.runAllTimers();
-      await flushDelivery();
-      expect(inFlight).toBe(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('a busy listener that unsubscribes and comes back is still skipped until its call settles', async () => {
-    vi.useFakeTimers();
-    try {
-      const warnings: string[] = [];
-      const source = new AuthEventSource((message) => {
-        warnings.push(message);
-      }, sourceRuntime());
-      let calls = 0;
-      let releaseFirst: (() => void) | undefined;
-      const listener = (): Promise<void> => {
-        calls++;
-        return calls === 1
-          ? new Promise<void>((resolve) => {
-              releaseFirst = resolve;
-            })
-          : Promise.resolve();
-      };
-      const off = source.subscribe(listener);
-      source.emit({ type: 'signed-in', method: 'password' });
-      await flushDelivery();
-      vi.runAllTimers();
-      await flushDelivery();
-      off();
-      source.subscribe(listener);
-      source.emit({ type: 'signed-out', method: 'password' });
-      await flushDelivery();
-      // The first call is still running: the returning listener is skipped,
-      // never given a second, overlapping call.
-      expect(calls).toBe(1);
-      expect(warnings).toEqual([LISTENER_TIMED_OUT_WARNING, LISTENER_BUSY_WARNING]);
-      releaseFirst?.();
-      await flushDelivery();
-      source.emit({ type: 'signed-out', method: 'password' });
-      await flushDelivery();
-      expect(calls).toBe(2);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('a listener that unsubscribes mid-delivery is not called again while its timed-out call runs', async () => {
-    vi.useFakeTimers();
-    try {
-      const source = new AuthEventSource(() => {}, sourceRuntime());
-      let calls = 0;
-      const holder: { off: (() => void) | undefined } = { off: undefined };
-      const listener = (): Promise<void> => {
-        calls++;
-        return new Promise<void>(() => {}); // never settles
-      };
-      // Subscribed FIRST: on the second event it unsubscribes the listener
-      // below, which that delivery has already listed.
-      source.subscribe((event) => {
-        if (event.type === 'signed-out') holder.off?.();
-        return Promise.resolve();
-      });
-      holder.off = source.subscribe(listener);
-      source.emit({ type: 'signed-in', method: 'password' });
-      await flushDelivery();
-      vi.runAllTimers(); // the listener's first call outlives its limit
-      await flushDelivery();
-      source.emit({ type: 'signed-out', method: 'password' });
-      await flushDelivery();
-      vi.runAllTimers();
-      await flushDelivery();
-      // The second delivery listed the listener before it left, yet it is
-      // skipped: its first call is still running.
-      expect(calls).toBe(1);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('a later timeout after the listener recovered starts a new run that warns again', async () => {
-    vi.useFakeTimers();
-    try {
-      const warnings: string[] = [];
-      const source = new AuthEventSource((message) => {
-        warnings.push(message);
-      }, sourceRuntime());
-      const releases: (() => void)[] = [];
-      source.subscribe(
-        () =>
-          new Promise<void>((resolve) => {
-            releases.push(resolve);
-          }),
-      );
-      const timeoutThenSkip = async (): Promise<void> => {
-        source.emit({ type: 'signed-in', method: 'password' });
-        await flushDelivery();
-        vi.runAllTimers(); // the call outlives its limit
-        await flushDelivery();
-        source.emit({ type: 'signed-out', method: 'password' }); // skipped
-        await flushDelivery();
-      };
-      await timeoutThenSkip();
-      releases.shift()?.(); // the first abandoned call settles
-      await flushDelivery();
-      await timeoutThenSkip();
-      expect(warnings).toEqual([
-        LISTENER_TIMED_OUT_WARNING,
-        LISTENER_BUSY_WARNING,
-        LISTENER_TIMED_OUT_WARNING,
-        LISTENER_BUSY_WARNING,
-      ]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('events past the backlog cap are dropped with ONE warn per run, a run ending only when the backlog drains', async () => {
-    // Fake timers keep the per-call limits mocked (never fired here), so the
-    // only wake-ups are the gates and the drain.
-    vi.useFakeTimers();
-    try {
-      const warnings: string[] = [];
-      const source = new AuthEventSource((message) => {
-        warnings.push(message);
-      }, sourceRuntime());
-      const delivered: string[] = [];
-      // One gate per delivery, released one at a time to model a sustained
-      // flood where deliveries finish while new events keep arriving.
-      const gates: (() => void)[] = [];
-      source.subscribe((event) => {
-        delivered.push(event.type);
-        return new Promise<void>((resolve) => {
-          gates.push(resolve);
-        });
-      });
-      for (let index = 0; index < MAX_PENDING_DELIVERIES; index++) {
-        source.emit({ type: 'signed-in', method: 'password' });
-      }
-      source.emit({ type: 'signed-out', method: 'password' }); // dropped
-      expect(warnings).toEqual([BACKLOG_FULL_WARNING]);
-      // Sustained flood: each finished delivery lets one event in, and the
-      // next event is dropped again — still the same run, no second warn.
-      for (let round = 0; round < 5; round++) {
-        await flushDelivery();
-        gates.shift()?.();
-        await flushDelivery();
-        source.emit({ type: 'signed-in', method: 'password' }); // accepted
-        source.emit({ type: 'signed-out', method: 'password' }); // dropped
-      }
-      expect(warnings).toEqual([BACKLOG_FULL_WARNING]);
-      // Drain to empty: the run ends.
-      for (;;) {
-        await flushDelivery();
-        const next = gates.shift();
-        if (next === undefined) break;
-        next();
-      }
-      await source.drain();
-      expect(warnings).toEqual([BACKLOG_FULL_WARNING]);
-      // A second flood is a second run: exactly two warns in total.
-      for (let index = 0; index <= MAX_PENDING_DELIVERIES; index++) {
-        source.emit({ type: 'signed-in', method: 'password' });
-      }
-      expect(warnings).toEqual([BACKLOG_FULL_WARNING, BACKLOG_FULL_WARNING]);
-      expect(delivered.filter((type) => type === 'signed-out')).toHaveLength(0);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('A1: a flood of failed sign-ins never drops a sign-in or a sign-out', async () => {
-    const warnings: string[] = [];
-    const source = new AuthEventSource((message) => {
-      warnings.push(message);
-    }, sourceRuntime());
-    const delivered: string[] = [];
-    let open: () => void = () => {};
-    const gate = new Promise<void>((resolve) => {
-      open = resolve;
-    });
-    source.subscribe(async (event) => {
-      await gate;
-      delivered.push(event.type);
-    });
-    // An unauthenticated client fills the failure class and overflows it.
-    for (let index = 0; index <= MAX_PENDING_DELIVERIES; index++) {
-      source.emit({ type: 'sign-in-failed', method: 'password', reason: 'invalid-credentials' });
-    }
-    expect(warnings).toEqual([FAILED_BACKLOG_FULL_WARNING]);
-    // A real user's sign-in and sign-out still get in.
-    source.emit({ type: 'signed-in', method: 'password', userId: 'alice' });
-    source.emit({ type: 'signed-out', method: 'password', userId: 'alice' });
-    open();
-    await source.drain();
-    expect(delivered.filter((type) => type === 'sign-in-failed')).toHaveLength(
-      MAX_PENDING_DELIVERIES,
-    );
-    expect(delivered.slice(-2)).toEqual(['signed-in', 'signed-out']);
-  });
-
-  it('A1: each class warns its own run — a sign-in overflow during a failure flood is not hidden', async () => {
-    const warnings: string[] = [];
-    const source = new AuthEventSource((message) => {
-      warnings.push(message);
-    }, sourceRuntime());
-    let open: () => void = () => {};
-    const gate = new Promise<void>((resolve) => {
-      open = resolve;
-    });
-    source.subscribe(async () => {
-      await gate;
-    });
-    for (let index = 0; index <= MAX_PENDING_DELIVERIES; index++) {
-      source.emit({ type: 'sign-in-failed', method: 'password', reason: 'invalid-credentials' });
-    }
-    expect(warnings).toEqual([FAILED_BACKLOG_FULL_WARNING]);
-    for (let index = 0; index <= MAX_PENDING_DELIVERIES; index++) {
-      source.emit({ type: 'signed-in', method: 'password' });
-    }
-    expect(warnings).toEqual([FAILED_BACKLOG_FULL_WARNING, BACKLOG_FULL_WARNING]);
-    // Neither line names an event.
-    expect(warnings.join('\n')).not.toMatch(/password|invalid-credentials/);
-    open();
-    await source.drain();
-  });
-
-  for (const [first, second, firstLine] of [
-    ['signed-in', 'sign-in-failed', 'sign-in'],
-    ['sign-in-failed', 'signed-in', 'failure'],
-  ] as const) {
-    it(`A1: the ${firstLine} class re-arms its warn once it drains, while the other class is still pending`, async () => {
-      const warnings: string[] = [];
-      const source = new AuthEventSource((message) => {
-        warnings.push(message);
-      }, sourceRuntime());
-      const gates = new Map<string, () => void>();
-      const opened = new Map<string, Promise<void>>();
-      for (const type of [first, second]) {
-        opened.set(
-          type,
-          new Promise<void>((resolve) => {
-            gates.set(type, resolve);
-          }),
-        );
-      }
-      const delivered: string[] = [];
-      source.subscribe(async (event) => {
-        await opened.get(event.type);
-        delivered.push(event.type);
-      });
-      const emit = (type: typeof first | typeof second): void => {
-        source.emit(
-          type === 'sign-in-failed'
-            ? { type, method: 'password', reason: 'invalid-credentials' }
-            : { type, method: 'password' },
-        );
-      };
-      const line = first === 'sign-in-failed' ? FAILED_BACKLOG_FULL_WARNING : BACKLOG_FULL_WARNING;
-      // The first class overflows once, then the other class queues behind it.
-      for (let index = 0; index <= MAX_PENDING_DELIVERIES; index++) emit(first);
-      emit(second);
-      expect(warnings).toEqual([line]);
-      // Only the first class is delivered: it drains to empty while the other
-      // class is still pending.
-      gates.get(first)?.();
-      await vi.waitFor(() => expect(delivered).toHaveLength(MAX_PENDING_DELIVERIES));
-      // A second overflow of the first class is a new run: a second warn.
-      for (let index = 0; index <= MAX_PENDING_DELIVERIES; index++) emit(first);
-      expect(warnings).toEqual([line, line]);
-      gates.get(second)?.();
-      await source.drain();
-    });
-  }
-
-  it('without a runtime: calls are awaited unbounded and drain returns at once', async () => {
-    const source = new AuthEventSource();
-    const seen: string[] = [];
-    let release: (() => void) | undefined;
-    source.subscribe((event) => {
-      seen.push(event.type);
-      return new Promise<void>((resolve) => {
-        release = resolve;
-      });
-    });
-    source.emit({ type: 'signed-in', method: 'password' });
-    await flushDelivery();
-    expect(seen).toEqual(['signed-in']);
-    // drain(): without a runtime there is no bound — it returns at once
-    // instead of hanging on the parked delivery.
-    await source.drain();
-    release?.();
-  });
-
-  it('a drain that gives up with deliveries still pending warns once', async () => {
-    vi.useFakeTimers();
-    try {
-      const warnings: string[] = [];
-      const source = new AuthEventSource((message) => {
-        warnings.push(message);
-      }, sourceRuntime());
-      source.subscribe(() => new Promise<void>(() => {})); // never settles
-      source.emit({ type: 'signed-in', method: 'password' });
-      await flushDelivery(); // the delivery starts and parks on its call
-      const drained = source.drain().then(
-        (): string => 'settled',
-        (): string => 'rejected',
-      );
-      // The bound wins: the delivery is abandoned and one warn is logged.
-      // runAllTimers fires the hung call's own limit too — its timed-out warn
-      // comes first, the abandoned-drain warn second.
-      vi.runAllTimers();
-      await flushDelivery();
-      expect(await drained).toBe('settled');
-      expect(warnings).toEqual([LISTENER_TIMED_OUT_WARNING, DRAIN_TIMED_OUT_WARNING]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('hands each delivery to the runtime waitUntil, tracked until it settles', async () => {
-    const handed: Promise<unknown>[] = [];
-    const base = createFakeRuntime();
-    const runtime = Object.assign(Object.create(base) as IRuntimeServices, {
-      waitUntil: (promise: Promise<unknown>): void => {
-        handed.push(promise);
-      },
-    });
-    const source = new AuthEventSource(undefined, runtime);
-    const events: AuthenticationEvent[] = [];
-    source.subscribe(recorder(events));
-    source.emit({ type: 'signed-in', method: 'password' });
-    expect(handed.length).toBe(1); // handed synchronously, with the emit
-    await source.drain();
-    expect(events).toHaveLength(1); // and the delivery really settled
-  });
-
-  it('a throwing waitUntil changes nothing: the delivery still runs', async () => {
-    const base = createFakeRuntime();
-    const runtime = Object.assign(Object.create(base) as IRuntimeServices, {
-      waitUntil: (): void => {
-        throw new Error('host does not support waitUntil');
-      },
-    });
-    const source = new AuthEventSource(undefined, runtime);
-    const events: AuthenticationEvent[] = [];
-    source.subscribe(recorder(events));
-    expect(() => source.emit({ type: 'signed-in', method: 'password' })).not.toThrow();
-    await source.drain();
-    expect(events).toHaveLength(1);
-  });
-
-  it('delivers two quick events in emission order even when the first listener is slow', async () => {
-    const source = new AuthEventSource(undefined, sourceRuntime());
-    const order: string[] = [];
-    let releaseFirst: (() => void) | undefined;
-    source.subscribe(async (event) => {
-      if (order.length === 0) {
-        // The FIRST delivery is slow: the second must queue behind it, not
-        // overtake it — an audit trail never records a sign-out before its
-        // sign-in.
-        await new Promise<void>((resolve) => {
-          releaseFirst = resolve;
-        });
-      }
-      order.push(event.type);
-    });
-    source.emit({ type: 'signed-in', method: 'password' });
-    source.emit({ type: 'signed-out', method: 'password' });
-    await new Promise((resolve) => {
-      globalThis.setTimeout(resolve, 10);
-    });
-    expect(order).toEqual([]); // nothing ran past the slow first listener
-    releaseFirst?.();
-    await source.drain();
-    expect(order).toEqual(['signed-in', 'signed-out']);
+    const { source, handed, timers, warnings } = setup({ requestsEnd: true });
+    source.emit(signIn());
+    await source.drain(true);
+    expect([handed.length, timers.size, warnings.length]).toEqual([0, 0, 0]);
   });
 
   it('refuses a non-function listener before registering anything', async () => {
-    const source = new AuthEventSource(undefined, sourceRuntime());
+    const { source } = setup();
     expect(() => source.subscribe(undefined as never)).toThrow(TypeError);
-    // The registry is untouched: a real subscription still receives events.
-    const events: AuthenticationEvent[] = [];
+    const events: ReportedAuthenticationEvent[] = [];
     source.subscribe(recorder(events));
-    await emitAndDrain(source, { type: 'signed-in', method: 'password' });
+    source.emit(signIn());
+    await settle();
     expect(events).toHaveLength(1);
+  });
+
+  it.each([
+    [
+      'throws',
+      (): Promise<void> => {
+        throw new Error('listener text must never surface');
+      },
+    ],
+    ['rejects', () => Promise.reject(new Error('listener text must never surface'))],
+  ])('warns with a fixed line about a listener that %s, and goes on', async (_how, broken) => {
+    const { source, warnings } = setup();
+    const events: ReportedAuthenticationEvent[] = [];
+    source.subscribe(broken);
+    source.subscribe(recorder(events));
+    source.emit(signIn('one'));
+    source.emit(signIn('two'));
+    await settle();
+    expect(events).toEqual([signIn('one'), signIn('two')]);
+    expect(warnings).toEqual([LISTENER_FAILED_WARNING, LISTENER_FAILED_WARNING]);
+  });
+
+  it('survives a warn that throws, and none at all', async () => {
+    const throwing = (): void => {
+      throw new Error('logger down');
+    };
+    for (const warn of [undefined, throwing]) {
+      const source = new AuthEventSource(warn, createFakeRuntime());
+      const events: ReportedAuthenticationEvent[] = [];
+      source.subscribe(() => Promise.reject(new Error('x')));
+      source.subscribe(recorder(events));
+      source.emit(signIn());
+      await source.drain(true);
+      expect(events).toHaveLength(1);
+    }
+  });
+
+  it('a hung listener delays nobody else, is called once, and is reported once a minute', async () => {
+    const { source, warnings, advance } = setup();
+    let hungCalls = 0;
+    const events: ReportedAuthenticationEvent[] = [];
+    source.subscribe(() => {
+      hungCalls += 1;
+      return forever();
+    });
+    source.subscribe(recorder(events));
+    source.emit(signIn('one'));
+    source.emit(signIn('two'));
+    source.emit(failure());
+    await settle();
+    expect(events).toHaveLength(3);
+    await advance(4_999);
+    expect(warnings).toEqual([]);
+    await advance(1);
+    expect(warnings).toEqual([slowListenerWarning(2)]);
+    source.emit(signIn('three'));
+    await advance(59_999);
+    expect(warnings).toHaveLength(1);
+    await advance(1);
+    expect(warnings).toEqual([slowListenerWarning(2), slowListenerWarning(3)]);
+    expect(hungCalls).toBe(1);
+    expect(warnings.join()).not.toMatch(/alice|password|one|invalid-credentials/);
+  });
+
+  it('skips nothing: a listener past its limit gets every event once its call settles', async () => {
+    const { source, warnings, timers, advance } = setup();
+    const { calls, finish, listener } = gated();
+    source.subscribe(listener);
+    source.emit(signIn('one'));
+    source.emit(signIn('two'));
+    await advance(6_000);
+    expect(calls).toEqual(['one']);
+    finish[0]();
+    await settle();
+    expect(calls).toEqual(['one', 'two']);
+    // The second call is slow as well, but the minute has not passed.
+    await advance(6_000);
+    expect(warnings).toEqual([slowListenerWarning(1)]);
+    finish[1]();
+    await settle();
+    expect(timers.size).toBe(0);
+  });
+
+  it('delivers a sign-in before queued failures, and one failure after ten in a row', async () => {
+    const { source } = setup();
+    const { calls, finish, listener } = gated();
+    source.subscribe(listener);
+    source.emit(failure('f0'));
+    for (let i = 1; i <= 3; i++) source.emit(failure(`f${i}`));
+    for (let i = 1; i <= 22; i++) source.emit(signIn(`s${i}`));
+    for (let i = 0; i < 26; i++) {
+      await settle();
+      finish[i]?.();
+    }
+    const signIns = (from: number, to: number) =>
+      Array.from({ length: to - from + 1 }, (_, i) => `s${from + i}`);
+    expect(calls).toEqual([
+      'f0',
+      ...signIns(1, 10),
+      'f1',
+      ...signIns(11, 20),
+      'f2',
+      's21',
+      's22',
+      'f3',
+    ]);
+  });
+
+  it('keeps a sign-in through a flood of failures, and a failure through a flood of sign-ins', async () => {
+    for (const [flood, rare] of [
+      [failure, signIn],
+      [signIn, failure],
+    ] as const) {
+      const { source, warnings } = setup();
+      const { calls, finish, listener } = gated();
+      source.subscribe(listener);
+      for (let i = 0; i < 500; i++) source.emit(flood('flood'));
+      source.emit(rare('rare'));
+      for (let i = 0; i < 12; i++) {
+        await settle();
+        finish[i]?.();
+      }
+      expect(calls).toContain('rare');
+      expect(warnings).toEqual([droppedWarning(flood === failure, 1)]);
+    }
+  });
+
+  it('drops only what a full queue cannot hold, for that listener and kind, and counts it', async () => {
+    const { source, warnings, advance } = setup({ maxPending: 2 });
+    const { calls, finish, listener } = gated();
+    const others: ReportedAuthenticationEvent[] = [];
+    source.subscribe(listener);
+    source.subscribe(recorder(others));
+    // One runs, two wait, the rest are dropped.
+    for (const id of ['1', '2', '3', '4', '5', '6']) {
+      source.emit(signIn(id));
+      await settle();
+    }
+    source.emit(failure('f'));
+    await settle();
+    expect(others).toHaveLength(7);
+    expect(warnings).toEqual([droppedWarning(false, 1)]);
+    await advance(60_000);
+    source.emit(signIn('7'));
+    expect(warnings.filter((line) => line.includes('missed'))).toEqual([
+      droppedWarning(false, 1),
+      droppedWarning(false, 2),
+    ]);
+    for (let i = 0; i < 4; i++) {
+      finish[i]?.();
+      await settle();
+    }
+    expect(calls).toEqual(['1', '2', '3', 'f']);
+    // Drops nobody has reported yet are reported at the end.
+    await source.drain(true);
+    expect(warnings.at(-1)).toBe(droppedWarning(false, 1));
+  });
+
+  it('forgets the queue of a listener that left once it is idle', async () => {
+    const { source, timers } = setup();
+    const sizes = vi.spyOn(Map.prototype, 'delete');
+    const { calls, finish, listener } = gated();
+    try {
+      const off = source.subscribe(listener);
+      source.emit(signIn('one'));
+      await settle();
+      off();
+      expect(sizes.mock.calls.some(([key]) => key === listener)).toBe(false);
+      finish[0]();
+      await settle();
+      expect(sizes.mock.calls.some(([key]) => key === listener)).toBe(true);
+      source.subscribe(listener)();
+      source.subscribe(listener);
+      source.emit(signIn('two'));
+      await settle();
+      expect(calls).toEqual(['one', 'two']);
+      finish[1]();
+      await settle();
+      expect(timers.size).toBe(0);
+    } finally {
+      sizes.mockRestore();
+    }
+  });
+
+  describe('drain', () => {
+    it('waits for every event, also one emitted meanwhile', async () => {
+      const { source, warnings, timers } = setup();
+      const { finish, listener } = gated();
+      source.subscribe(listener);
+      source.emit(signIn());
+      let drained = false;
+      const draining = source.drain(true).then(() => {
+        drained = true;
+      });
+      source.emit(signIn());
+      await settle();
+      finish[0]();
+      await settle();
+      expect(drained).toBe(false);
+      finish[1]();
+      await draining;
+      expect([warnings.length, timers.size]).toEqual([0, 0]);
+    });
+
+    it('gives up at its bound, keeping the events until the last drain discards them', async () => {
+      const { source, warnings, timers, advance } = setup({
+        drainTimeoutMs: 700,
+        listenerTimeoutMs: 60_000,
+      });
+      let calls = 0;
+      source.subscribe(() => {
+        calls += 1;
+        return forever();
+      });
+      for (let i = 0; i < 4; i++) source.emit(i === 3 ? failure() : signIn());
+      const first = source.drain();
+      await advance(699);
+      await advance(1);
+      await first;
+      expect(warnings).toEqual([]);
+      const last = source.drain(true);
+      await advance(700);
+      await last;
+      expect(warnings).toEqual([discardedWarning(4)]);
+      expect([calls, timers.size]).toEqual([1, 0]);
+      // A call that settles after that starts nothing.
+      await source.drain(true);
+      expect(warnings).toHaveLength(2);
+    });
+  });
+
+  describe('on a runtime whose requests end (waitUntil)', () => {
+    const settled = async (promise: Promise<unknown>): Promise<boolean> => {
+      let done = false;
+      void promise.then(() => {
+        done = true;
+      });
+      await settle();
+      return done;
+    };
+
+    it('hands over one promise per event, settled once every listener has had it', async () => {
+      const { source, handed, timers } = setup({ requestsEnd: true });
+      const { finish, listener } = gated();
+      const events: ReportedAuthenticationEvent[] = [];
+      source.subscribe(listener);
+      source.subscribe(recorder(events));
+      source.emit(signIn());
+      expect(handed).toHaveLength(1);
+      expect(await settled(handed[0])).toBe(false);
+      expect(events).toHaveLength(1);
+      finish[0]();
+      expect(await settled(handed[0])).toBe(true);
+      expect(timers.size).toBe(0);
+    });
+
+    it('settles that promise after 25 s when a listener hangs', async () => {
+      const { source, handed, advance } = setup({ requestsEnd: true });
+      source.subscribe(forever);
+      source.emit(signIn());
+      await advance(24_999);
+      expect(await settled(handed[0])).toBe(false);
+      await advance(1);
+      expect(await settled(handed[0])).toBe(true);
+    });
+
+    it('delivers when waitUntil throws', async () => {
+      const runtime: IRuntimeServices = {
+        ...createFakeRuntime(),
+        waitUntil: () => {
+          throw new Error('no request');
+        },
+      };
+      const source = new AuthEventSource(undefined, runtime);
+      const events: ReportedAuthenticationEvent[] = [];
+      source.subscribe(recorder(events));
+      expect(() => source.emit(signIn())).not.toThrow();
+      await source.drain();
+      expect(events).toHaveLength(1);
+    });
+
+    it("starts each call in its own event's request, whoever hands out the turn", async () => {
+      const { source } = setup({ requestsEnd: true });
+      const request = new AsyncLocalStorage<string>();
+      const ranIn: [string | undefined, string | undefined][] = [];
+      const finish: (() => void)[] = [];
+      source.subscribe((event) => {
+        ranIn.push([event.userId, request.getStore()]);
+        return new Promise((resolve) => finish.push(resolve));
+      });
+      for (const id of ['a', 'b', 'c']) request.run(id, () => source.emit(signIn(id)));
+      for (let i = 0; i < 3; i++) {
+        await settle();
+        finish[i]();
+      }
+      expect(ranIn).toEqual([
+        ['a', 'a'],
+        ['b', 'b'],
+        ['c', 'c'],
+      ]);
+    });
+
+    it('gives the turn of a hung call to the one event waiting, with no further emission', async () => {
+      const { source, warnings, timers, advance } = setup({ requestsEnd: true });
+      const { calls, finish, listener } = gated();
+      source.subscribe(listener);
+      source.emit(signIn('hung'));
+      await advance(10_000);
+      source.emit(signIn('next'));
+      await advance(14_999);
+      expect(calls).toEqual(['hung']);
+      await advance(1);
+      expect(calls).toEqual(['hung', 'next']);
+      finish[1]();
+      await settle();
+      expect(warnings.filter((line) => line.includes('missed'))).toEqual([]);
+      expect(timers.size).toBe(0);
+    });
+
+    it('drops the events whose requests ended, and only those', async () => {
+      const { source, warnings, advance } = setup({ requestsEnd: true });
+      const { calls, listener } = gated();
+      source.subscribe(listener);
+      source.emit(signIn('hung'));
+      for (const id of ['a', 'b', 'c']) source.emit(failure(id));
+      await advance(5_000);
+      source.emit(signIn('live'));
+      await advance(20_000);
+      expect(calls).toEqual(['hung', 'live']);
+      await advance(60_000);
+      source.emit(failure('later'));
+      await settle();
+      expect(calls).toEqual(['hung', 'live', 'later']);
+      const missed = warnings.filter((line) => line.includes('missed'));
+      expect(missed).toEqual([droppedWarning(true, 1), droppedWarning(true, 2)]);
+    });
+
+    it('reaches a third event when the first call finishes and the second hangs', async () => {
+      const { source, advance } = setup({ requestsEnd: true });
+      const { calls, finish, listener } = gated();
+      source.subscribe(listener);
+      source.emit(signIn('one'));
+      await advance(1_000);
+      source.emit(signIn('two'));
+      await advance(1_000);
+      source.emit(signIn('three'));
+      await advance(1_000);
+      finish[0]();
+      await settle();
+      expect(calls).toEqual(['one', 'two']);
+      await advance(23_000);
+      expect(calls).toEqual(['one', 'two', 'three']);
+    });
+
+    it('serves a sign-in between two hung failures without losing the second', async () => {
+      const { source, advance } = setup({ requestsEnd: true });
+      const { calls, finish, listener } = gated();
+      source.subscribe(listener);
+      source.emit(failure('f1'));
+      await advance(1_000);
+      source.emit(failure('f2'));
+      await advance(1_000);
+      source.emit(signIn('s'));
+      await advance(1_000);
+      source.emit(failure('f3'));
+      await advance(22_000);
+      expect(calls).toEqual(['f1', 's']);
+      finish[1]();
+      await settle();
+      expect(calls).toEqual(['f1', 's', 'f2']);
+      await advance(1_000);
+      expect(calls).toEqual(['f1', 's', 'f2', 'f3']);
+    });
+
+    it('a call that finishes after losing its turn starts nothing', async () => {
+      const { source, advance } = setup({ requestsEnd: true });
+      const { calls, finish, listener } = gated();
+      source.subscribe(listener);
+      source.emit(signIn('late'));
+      await advance(20_000);
+      source.emit(signIn('two'));
+      source.emit(signIn('three'));
+      await advance(5_000);
+      expect(calls).toEqual(['late', 'two']);
+      finish[0]();
+      await settle();
+      expect(calls).toEqual(['late', 'two']);
+      finish[1]();
+      await settle();
+      expect(calls).toEqual(['late', 'two', 'three']);
+    });
+
+    it('counts an event whose request ended between getting its turn and being called', async () => {
+      const { source, warnings, skip } = setup({ requestsEnd: true });
+      const { calls, listener } = gated();
+      source.subscribe(listener);
+      source.emit(signIn('lost'));
+      // No continuation ran: the request ended at once.
+      skip(25_000);
+      source.emit(signIn('next'));
+      await settle();
+      expect(calls).toEqual(['next']);
+      expect(warnings).toEqual([droppedWarning(false, 1)]);
+    });
   });
 
   it('maps the recorded methods to the event method by the LAST factor', () => {
@@ -1194,7 +1116,7 @@ interface PasskeyHarness {
 }
 
 function buildPasskeyHarness(options: { mfaRequired?: boolean } = {}): PasskeyHarness {
-  const runtime = createFakeRuntime(0);
+  const runtime = createFakeRuntime(1_000);
   const session = createFakeSession();
   // Enrolment needs a signed-in session: the registration gate refuses an
   // anonymous one. The seeded record is the first factor a FIRST credential

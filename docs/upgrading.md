@@ -12,6 +12,15 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Read `occurredAt` from authentication events
+
+**Who:** applications that subscribe to `CAPABILITIES.AUTH_EVENTS`, or build an
+`AuthenticationEvent` in a test.
+
+Events carry a required `occurredAt` (epoch milliseconds); add it to the ones you build. A listener
+now gets every event, one at a time, also after a slow call: store `occurredAt`, not the time of the
+call.
+
 ### End the access tokens that never expire
 
 **Who:** applications that create `RefreshTokenService` (`@setu-ts/auth-plugin`) without

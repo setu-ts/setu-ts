@@ -1173,6 +1173,38 @@ export interface SignInConfig {
    * @since 0.8.0
    */
   readonly passkeys?: PasskeyOptions;
+  /**
+   * How sign-in events are delivered to `CAPABILITIES.AUTH_EVENTS` listeners.
+   *
+   * @since 0.15.0
+   */
+  readonly events?: AuthEventOptions;
+}
+
+/**
+ * Limits of the authentication-event delivery (`signIn.events`). Each listener
+ * has its own queue and gets one event at a time.
+ *
+ * @since 0.15.0
+ */
+export interface AuthEventOptions {
+  /**
+   * The most events waiting for one listener, counted separately for failed
+   * sign-ins and for sign-ins and sign-outs together (default 10,000). An event
+   * arriving at a full queue is dropped for that listener, with a warning.
+   */
+  readonly maxPending?: number;
+  /**
+   * When a listener call still running is reported, in milliseconds (default
+   * 5000). The call goes on, and that listener's next event waits for it.
+   */
+  readonly listenerTimeoutMs?: number;
+  /**
+   * How long each of the two drains at shutdown waits for listeners, in
+   * milliseconds (default 5000). What the last one leaves is discarded, with a
+   * warning giving the count.
+   */
+  readonly drainTimeoutMs?: number;
 }
 
 /**

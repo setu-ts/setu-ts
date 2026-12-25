@@ -660,6 +660,7 @@ MIT
 | `AccountRecord`                     | interface |
 | `AccountScope`                      | interface |
 | `ApiKeyOptions`                     | interface |
+| `AuthEventOptions`                  | interface |
 | `AuthMiddlewareOption`              | interface |
 | `AuthorizationDiagnosticsOptions`   | interface |
 | `AuthPluginOptions`                 | interface |

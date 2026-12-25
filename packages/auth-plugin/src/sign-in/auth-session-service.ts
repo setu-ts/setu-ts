@@ -28,7 +28,7 @@ import type {
 import { readGrant } from '../scoped/model.ts';
 import type { RefreshPrincipal } from '../interfaces/index.ts';
 import { AuthPluginConfigurationError } from '../errors.ts';
-import type { AuthEventSource } from '../events/auth-events.ts';
+import type { AuthEventSource, ReportedAuthenticationEvent } from '../events/auth-events.ts';
 import { eventMethodOf } from '../events/auth-events.ts';
 import { digestSessionStamp, sessionStampMatches } from './session-stamp.ts';
 import type { SessionStampCheck } from './session-stamp.ts';
@@ -892,7 +892,7 @@ export class AuthSessionService implements IFederatedSignInOwner {
    * @param event - The sign-in outcome to deliver
    * @since 0.14.0
    */
-  reportSignInEvent(event: AuthenticationEvent): void {
+  reportSignInEvent(event: ReportedAuthenticationEvent): void {
     this.#events?.emit(event);
   }
 }
@@ -913,7 +913,7 @@ export interface SignInEventReporter {
    *
    * @param event - The sign-in outcome to deliver
    */
-  reportSignInEvent(event: AuthenticationEvent): void;
+  reportSignInEvent(event: ReportedAuthenticationEvent): void;
 }
 
 /**
@@ -944,7 +944,10 @@ export function asSignInEventReporter(service: IAuthSessionService): SignInEvent
  * @param event - The sign-in outcome to deliver
  * @since 0.14.0
  */
-export function reportSignInEvent(service: IAuthSessionService, event: AuthenticationEvent): void {
+export function reportSignInEvent(
+  service: IAuthSessionService,
+  event: ReportedAuthenticationEvent,
+): void {
   const reporter = asSignInEventReporter(service);
   if (reporter === null) return;
   reporter.reportSignInEvent(event);

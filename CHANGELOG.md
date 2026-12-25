@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- **auth, common, audit** (M152a) — `AuthenticationEvent.occurredAt` says when an event happened,
+  also in audit metadata; `signIn.events` (`AuthEventOptions`) sets the delivery limits.
 - **exceptions** (#648) — `payloadTooLarge(message, details?)` returns a `413` and
   `unsupportedMediaType(message, details?)` a `415`, completing the factory set; both take optional
   details and carry the 4xx status hint like their neighbours.
@@ -31,6 +33,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **auth-plugin** (M152a) — Each authentication-event listener has its own queue, so a slow or hung
+  one no longer makes the audit trail lose sign-ins, and events are not skipped after a timeout.
 - **auth-plugin** (M152a) — `MemoryRefreshTokenStore.revokeFamily()` reads only its own family, so a
   logout or a replayed token no longer blocks the process while a large store is scanned.
 - **auth-plugin** (M152a) — `RefreshTokenService` writes custom claims at the top level of the
