@@ -10028,7 +10028,8 @@ shutdown stops is sent again to its own queue with a `setu-spent-attempts` attri
 original deleted, so the interrupted delivery does not count; this needs `sqs:SendMessage` on that
 queue and, from an injected transport, `SqsReceivedMessage.messageAttributes`. Without either, the
 delivery counts and one warning says so. A redrive policy that could not be read for a passing
-reason is read again beside later polls. Two messages that carry one job id settle apart.
+reason is read again beside later polls. On SQS and RabbitMQ, two messages that carry one job id
+settle apart.
 
 Reserve failures warn once per name and episode and recover at info with `failures`; poll and
 recurring-enqueue failures follow the same rule. RabbitMQ publish paths use the operation-specific
@@ -11905,8 +11906,10 @@ through `CAPABILITIES.MAIL`.
 - Channels dispatch in parallel via `Promise.allSettled`: one failing channel never aborts the
   others. When any fail, `send` throws an `AggregateError` (message
   `'One or more notification channels failed'`) whose `errors` are always `Error` instances, one per
-  failed channel, including unknown channel names. An empty `channels` array resolves without
-  dispatching.
+  failed channel, including unknown channel names. Uncaught in a route, it answers `503` when every
+  channel failed with `BackendUnavailableError`, `504` when only outages failed but a channel
+  succeeded or failed with `BackendOutcomeUnknownError`, and otherwise a masked `500`. An empty
+  `channels` array resolves without dispatching.
 - Each channel reads its own address key out of `to` and throws when it is absent: `to.email`
   (email), `to.phone` (sms), `to.token` (push). Slack's `to.channel` is optional — omitted, the
   webhook's default channel applies. `subject` becomes the mail subject (defaulting to

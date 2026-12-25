@@ -1,8 +1,8 @@
 # Milestone 152b — Messaging, Workers and Providers
 
-> **Status:** Planning; revised after a four-part plan review, before implementation. The options in
-> §3.1 to §3.14 and §3.16 to §3.18 are the recommended ones, taken 2026-12-25 under the user's
-> delegation, for the maintainer to confirm. §3.15 is added scope and waits for the maintainer.
+> **Status:** Built; revised after a four-part plan review, before implementation. The options in
+> §3.1 to §3.14 and §3.16 to §3.18 are the recommended ones; the maintainer confirmed them as built
+> on 2026-12-25. §3.15, §3.20 and §3.21 are added scope, approved by the maintainer the same day.
 > Branch: `feat/152b-messaging-workers-providers`, targeting `develop`. All work (code and fixes)
 > stays on this one branch until it merges via a single PR.
 
@@ -379,12 +379,12 @@ refused provider answer has a bound and a named status.
 
 ### 3.15 Two older `subscribeBatch` problems on Service Bus
 
-- **Decision:** Both join this milestone, once the maintainer agrees. `subscribe` and
-  `subscribeBatch` refuse a call while the broker is disconnecting, as Redis Streams does: today
-  both can return a subscription nothing will close. A fan-out subscription `subscribeBatch` created
-  is deleted when the call ends early.
+- **Decision:** Both join this milestone (maintainer, 2026-12-25). `subscribe` and `subscribeBatch`
+  refuse a call while the broker is disconnecting, as Redis Streams does: today both can return a
+  subscription nothing will close. A fan-out subscription `subscribeBatch` created is deleted when
+  the call ends early.
 - **Why:** One change in a file this milestone already edits.
-- **Test home:** `service-bus-broker-batch.test.ts`.
+- **Test home:** `service-bus-subscribe-while-disconnecting.test.ts`.
 
 ### 3.16 A typed `SubscriptionDefinition` (V13-270's piece)
 
@@ -463,6 +463,27 @@ refused provider answer has a bound and a named status.
   - V14-158, V14-170: documentation (C5, C1).
 - **Why:** Each has a documented or sibling behaviour to match.
 - **Test home:** §6 names one per item.
+
+### 3.20 The status of a failed `notifier.send` (added scope, maintainer 2026-12-25)
+
+- **Decision:** The `AggregateError` and its members stay. It gains a status hint: `503` when every
+  requested channel failed with `BackendUnavailableError`; `504` when every failure is an outage and
+  a channel succeeded or failed with `BackendOutcomeUnknownError`; none otherwise, which is today's
+  masked `500`. Both details are fixed text about the notification, naming no channel, and neither
+  says a retry is safe, because the handler may have done other work. `sendSettled` is unchanged.
+- **Why:** An outage read as the application's own fault, and mail and storage already answer one
+  with these statuses.
+- **Test home:** `notification-send-status.test.ts`.
+
+### 3.21 Two RabbitMQ messages with one job id (added scope, maintainer 2026-12-25)
+
+- **Decision:** `RabbitMqQueue` keeps a held message by its claim token, not its job id alone, as
+  `SqsQueue` does since V14-155. A settlement still names the job id, and one whose id does not
+  match its claim is a `StaleClaimError`. `requeue` and `deadLetter` forget only their own delivery
+  after they wait.
+- **Why:** Keyed by id, the second message replaced the first, whose settlement was then refused, so
+  a job that had run was delivered again.
+- **Test home:** `rabbitmq-duplicate-job-id.test.ts`.
 
 ## 4. Exported surface — every symbol names its consumer
 
@@ -556,7 +577,9 @@ emulator or SDK; one that needs a server is guarded by that backend's own variab
 | `messaging-plugin/test/unit/rabbitmq-broker.test.ts`                                                                                                              | `rabbitmq-broker.ts`                                 | One declaration for 100 publishes; again on a new channel; not remembered when it failed; `noDelay`                                                                                                                                                                                                                                                                                      |
 | `messaging-plugin/test/integration/real-rabbitmq-publish-latency.test.ts`                                                                                         | `rabbitmq-broker.ts`                                 | Through a 5 ms relay, at least 900 of 1000 a second are delivered (221 with `noDelay` alone, 151 today without a relay)                                                                                                                                                                                                                                                                  |
 | `messaging-plugin/test/unit/service-bus-consume-only-health.test.ts`; `integration/service-bus-outage-real.test.ts`                                               | `service-bus-broker.ts`                              | Recovery by peek after a hung and after an absent management probe; none while it answers; a newer failure wins; no `peekMessages`; bounded; dropped by disconnect                                                                                                                                                                                                                       |
-| `messaging-plugin/test/unit/service-bus-broker-batch.test.ts`                                                                                                     | `service-bus-broker.ts`                              | §3.15, for both calls                                                                                                                                                                                                                                                                                                                                                                    |
+| `messaging-plugin/test/unit/service-bus-subscribe-while-disconnecting.test.ts`                                                                                    | `service-bus-broker.ts`                              | §3.15, for both calls                                                                                                                                                                                                                                                                                                                                                                    |
+| `notification-plugin/test/unit/notification-send-status.test.ts`                                                                                                  | `notification-service.ts`                            | §3.20: every mix of sent, unreachable, unknown and refused channels, and the exact details                                                                                                                                                                                                                                                                                               |
+| `queue-plugin/test/unit/rabbitmq-duplicate-job-id.test.ts`                                                                                                        | `rabbitmq-queue.ts`                                  | §3.21: two deliveries under one id, for each settlement, also while a publish waits                                                                                                                                                                                                                                                                                                      |
 | `messaging-plugin/test/integration/batch-gathering-conformance.test.ts`                                                                                           | the brokers                                          | The table of §3.7                                                                                                                                                                                                                                                                                                                                                                        |
 | `messaging-plugin/test/unit/subscription-definition.types.test.ts`, `messaging-plugin.test.ts`                                                                    | `interfaces/index.ts`, `plugin/messaging-plugin.ts`  | `SubscriptionDefinition<Order>` and a factory of one fit `subscriptions`; a wrong second argument does not; a handler reads `this`                                                                                                                                                                                                                                                       |
 | `queue-plugin/test/unit/queue-service-continuation.test.ts`                                                                                                       | `queue-service.ts`                                   | Aborted jobs settle inside the drain's bound; continues after one job; fills free slots; waits after none; limiter, refused names, drain (no timer left) and a timer elsewhere still firing                                                                                                                                                                                              |

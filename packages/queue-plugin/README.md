@@ -594,9 +594,10 @@ during the fault window. An injected connection receives a fresh channel only; t
 reconnecting that connection. Queues are re-declared lazily after recovery. RabbitMQ returns unacked
 jobs for at-least-once redelivery: a job can run twice across an outage, and its redelivery can
 carry the original attempt count. Make processors idempotent. Disconnect stops scheduled reconnects
-and removes listeners. Each delivery has a fresh claim token; a pre-outage delivery cannot settle
-the redelivered message. A late ack, retry or dead-letter rejects with the internal
-`StaleClaimError`, reported by the service as a failed settlement.
+and removes listeners. Each delivery has a fresh claim token: two messages with one job id settle
+apart, and a pre-outage delivery cannot settle the redelivered message. A late ack, retry or
+dead-letter rejects with the internal `StaleClaimError`, reported by the service as a failed
+settlement.
 
 ### RedisQueue
 
@@ -667,7 +668,9 @@ user may not declare it (403), the adapter throws `RabbitMqQueueRefusedError`, w
 `code` say which and why. A processor in `QueuePlugin({ processors })` makes `app.start()` fail with
 it; one registered later is reported once and its name is not polled until the application restarts,
 while other names keep working. `add()` throws it too, and checks again on the next call. Any other
-failure to declare is treated as an outage and tried again.
+failure to declare is treated as an outage and tried again. This process cannot empty a queue it
+refuses: let the version that declared it, or another consumer, finish the waiting jobs, then delete
+the queue and restart.
 
 ### SqsQueue
 
@@ -767,13 +770,13 @@ dead-lettered again (SQS ignores a delete through a superseded receipt handle).
 SQS counts every receive and cannot take one back, so a job stopped by a shutdown would lose an
 attempt. The adapter instead sends an unchanged copy to the same queue with a `setu-spent-attempts`
 attribute holding the attempts really spent, then deletes the original. The next delivery adds that
-number to SQS's own count. `disconnect()` waits for the send and the delete, each bounded by
-`requestTimeoutMs` (10 seconds when that is `0`).
+number to SQS's own count. `disconnect()` waits for the send, a claim renewal still in flight and
+the delete, each bounded by `requestTimeoutMs` (10 seconds when that is `0`).
 
 If the copy cannot be sent, the original is released, that delivery counts as an attempt, and one
 warning says so. The same happens with an injected transport whose `receive` does not report
-`messageAttributes`. A processor that ignores its signal keeps its message until the visibility
-timeout, and that delivery counts too.
+`messageAttributes`, and to a job that has spent more than 1000 attempts. A processor that ignores
+its signal keeps its message until the visibility timeout, and that delivery counts too.
 
 #### SQS Retry and DLQ
 

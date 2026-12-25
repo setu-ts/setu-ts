@@ -201,6 +201,8 @@ over this broker. Set the server's `maxclients` and any proxy limit to fit.
 - A read that does not answer within its wait plus 5 seconds, or whose connection fails, closes that
   reader; a new one opens after a pause that grows from 100 ms to 2 seconds. Meanwhile
   `reachability()` answers `false`. The first failed read and the recovery are logged, not each try.
+  Give a client of your own a `disconnect()` on its duplicates: without one the reader can only be
+  asked to `quit()`, which a dead connection never answers.
 - An injected client without `duplicate()` is read without blocking on each `pollIntervalMs`, and
   one warning says so. `fromNodeRedis` has it when it is given a factory, or a client with a
   `duplicate()` of its own.
