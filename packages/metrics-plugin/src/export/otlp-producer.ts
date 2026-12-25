@@ -83,6 +83,8 @@ export interface SdkMetricsModule {
     readonly DELTA: 0;
     readonly CUMULATIVE: 1;
   };
+  /** Present from 2.x on, where the OTLP exporter reads it. */
+  AggregationType: unknown;
 }
 
 /** The loaded `@opentelemetry/exporter-metrics-otlp-http` surface. @internal */
@@ -404,10 +406,19 @@ export async function createOtlpMetricsExport(
   );
 }
 
+/** The error for a loaded 1.x package, naming the version to install. */
+function unsupportedSdkError(dependency: string): Error {
+  return new Error(
+    `MetricsPlugin: '${dependency}' resolved to version 1.x, which cannot export metrics. ` +
+      `Install '${dependency}@^3.1.2' where '@setu-ts/metrics-plugin' is installed.`,
+  );
+}
+
 /**
  * The seam-isolated constructor: loaded modules in, export handle out. The
  * experimental `metricProducers` reader option is named HERE and nowhere else.
  *
+ * @throws {Error} When the loaded SDK is 1.x, naming the package and the version to install
  * @internal
  */
 export function buildOtlpMetricsExport(
@@ -418,6 +429,12 @@ export function buildOtlpMetricsExport(
   exporterMod: OtlpMetricsExporterModule,
   resources: OtlpResourcesModule,
 ): OtlpMetricsExport {
+  // The peer ranges admit 1.x so that a library hoisting it does not refuse
+  // the install; exporting needs 2.x or later.
+  if (sdk.AggregationType === undefined) throw unsupportedSdkError('@opentelemetry/sdk-metrics');
+  if (typeof resources.resourceFromAttributes !== 'function') {
+    throw unsupportedSdkError('@opentelemetry/resources');
+  }
   const producer = createRegistryMetricProducer(
     source,
     { dataPointType: sdk.DataPointType, temporality: sdk.AggregationTemporality },

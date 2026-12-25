@@ -71,6 +71,11 @@ defaults to `'hono-app'`. A supplied `intervalMs` outside the integer range 1–
 `@opentelemetry/resources@^3.1.2` and `@opentelemetry/exporter-metrics-otlp-http@^0.302.0`. The
 plugin flushes a final export during shutdown.
 
+The optional peers also accept 1.30 and 2.x, so the plugin installs beside libraries that bring
+them, such as `@google-cloud/bigtable` 6. Exporting with 1.x loaded is refused at start with an
+error naming the package. When npm refuses to add this plugin to a project that already has such a
+library, run `npm install @opentelemetry/api@~1.10.0` first.
+
 OTLP omits non-finite points. A non-finite observation that leaves a counter total or histogram
 aggregate non-finite keeps that series out of later OTLP exports. A gauge can reappear after a
 finite update.

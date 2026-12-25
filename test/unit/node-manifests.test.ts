@@ -11,7 +11,7 @@
 
 import { mkdir, mkdtemp, writeFile, readFile, rm, stat } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
-import { EXTERNAL_RANGES } from '../../scripts/node-dependency-ranges.ts';
+import { EXTERNAL_RANGES, PEER_RANGES } from '../../scripts/node-dependency-ranges.ts';
 import {
   basePackageName,
   checkDecoratorSideEffects,
@@ -102,8 +102,10 @@ describe('classifyMember — the §3.1 classification table', () => {
 
   it('makes a type-only or dynamic external import an optional peer plus a dev mirror', () => {
     for (const name of ['@opentelemetry/api', '@aws-sdk/client-s3']) {
-      expect(classified.peerDependencies.has(name)).toBe(true);
-      expect(classified.devDependencies.get(name)).toBe(classified.peerDependencies.get(name));
+      expect(classified.peerDependencies.get(name)).toBe(
+        PEER_RANGES[name] ?? EXTERNAL_RANGES[name],
+      );
+      expect(classified.devDependencies.get(name)).toBe(EXTERNAL_RANGES[name]);
       expect(classified.dependencies.has(name)).toBe(false);
     }
   });
@@ -379,6 +381,36 @@ describe('externalAliases — the member import map (§10, correction 10)', () =
       ].join('\n'),
     });
     expect(externalAliases(quiet).size).toBe(0);
+  });
+});
+
+describe('a package with a separate peer range', () => {
+  const metrics = member('packages/metrics-plugin', '@setu-ts/metrics-plugin', {
+    'src/otlp.ts': "const resources = await import('@opentelemetry/resources');",
+  });
+
+  it('declares the wide range as the peer and builds against the one range of the table', () => {
+    const { classified, refusals } = classifyMember(metrics, new Map());
+    expect(refusals).toEqual([]);
+    expect(classified.peerDependencies.get('@opentelemetry/resources')).toBe(
+      PEER_RANGES['@opentelemetry/resources'],
+    );
+    expect(classified.devDependencies.get('@opentelemetry/resources')).toBe(
+      EXTERNAL_RANGES['@opentelemetry/resources'],
+    );
+  });
+
+  it('writes every npm alias as one range, because Deno refuses a comparator range', () => {
+    const everything = member('packages/kernel', '@setu-ts/kernel', {
+      'src/all.ts': Object.keys(EXTERNAL_RANGES)
+        .map((name) => `await import('${name}');`)
+        .join('\n'),
+    });
+    const aliases = [...externalAliases(everything).values()];
+    expect(aliases.length).toBe(Object.keys(EXTERNAL_RANGES).length);
+    for (const target of aliases) {
+      expect(target).toMatch(/^npm:(?:@[^/]+\/)?[^@/\s]+@[~^]?\d[^\s<>|*]*$/);
+    }
   });
 });
 

@@ -340,6 +340,19 @@ describe('buildTracerHost (via fake modules)', () => {
     }
   });
 
+  it('refuses a 1.x resources package by name, with the version to install', () => {
+    // 1.x has the `Resource` class and no `resourceFromAttributes`.
+    const oneDotX = { Resource: class {} } as unknown as OtelResourcesModule;
+    expect(() =>
+      buildTracerHost({
+        sdkMod: createFakeSdkModule(),
+        resourcesMod: oneDotX,
+        pluginOptions: { exporter: 'console' },
+        consoleExporterCtor: class {} as never,
+      }),
+    ).toThrow(/'@opentelemetry\/resources'.*1\.x.*\^3\.1\.2/);
+  });
+
   it('should throw when exporter is neither otlp nor console', async () => {
     try {
       await buildTracerHost({

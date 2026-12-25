@@ -53,6 +53,7 @@ import { REPOSITORY_URL } from './npm-release-gate.ts';
 import { auditSideEffects, SIDE_EFFECT_MODULES } from './side-effects.ts';
 import {
   EXTERNAL_RANGES,
+  PEER_RANGES,
   type Override,
   OVERRIDES,
   WORKSPACE_SCOPE,
@@ -288,7 +289,7 @@ export function classifyMember(
     if (edge.mode === 'value') {
       dependencies.set(packageName, range);
     } else if (!dependencies.has(packageName)) {
-      peerDependencies.set(packageName, range);
+      peerDependencies.set(packageName, PEER_RANGES[packageName] ?? range);
       devDependencies.set(packageName, range);
     }
   }

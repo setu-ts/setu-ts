@@ -18,6 +18,14 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 Read `host` instead of `hostname`; `hostname` is now only the logger's machine name.
 
+### Add a telemetry or metrics plugin beside an existing Bigtable or Sentry
+
+**Who:** projects that install `@setu-ts/telemetry-plugin` or `@setu-ts/metrics-plugin` after
+`@google-cloud/bigtable` 6 or `@sentry/node` 10.
+
+npm can still refuse that one order. Run `npm install @opentelemetry/api@~1.10.0`, then install the
+plugin.
+
 ### `setu check` reports a logger nothing registers
 
 **Who:** projects that ran `setu add logger` without registering `LoggerPlugin()` (`@setu-ts/cli`).

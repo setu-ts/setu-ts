@@ -23,8 +23,12 @@ every runtime; the microservice template lists these four peers too. It also rec
 has a `pg`, `mysql2` or `mongodb` driver, that driver's instrumentation. See
 [Optional peers in a workspace](https://setu-ts.dev/docs/plugins/#optional-peers-in-a-workspace).
 
-An application that also uses `@google-cloud/bigtable` must list `@opentelemetry/resources@^3.1.2`
-itself because Bigtable pulls version 1; the CLI writes this pin.
+The optional peers also accept the older versions that other libraries bring, so the plugin installs
+beside `@google-cloud/bigtable` 6 and `@sentry/node` 10. Exporting needs 2.x or later: with
+`@opentelemetry/resources` 1.x loaded, `app.start()` rejects and names `^3.1.2`. An application that
+exports beside Bigtable therefore lists `@opentelemetry/resources@^3.1.2` itself; the CLI writes it.
+When npm refuses to add this plugin to a project that already has one of the two libraries, run
+`npm install @opentelemetry/api@~1.10.0` first.
 
 ## Installation
 

@@ -254,6 +254,7 @@ describe('buildOtlpMetricsExport — the experimental seam, pinned', () => {
   const enums = {
     DataPointType: { HISTOGRAM: 0, EXPONENTIAL_HISTOGRAM: 1, GAUGE: 2, SUM: 3 } as const,
     AggregationTemporality: { DELTA: 0, CUMULATIVE: 1 } as const,
+    AggregationType: { DEFAULT: 0 },
   };
   const fakeSdk = (captured: { reader?: unknown; provider?: unknown }): SdkMetricsModule => ({
     ...enums,
@@ -279,6 +280,27 @@ describe('buildOtlpMetricsExport — the experimental seam, pinned', () => {
   const fakeResources: OtlpResourcesModule = {
     resourceFromAttributes: (attrs) => attrs,
   };
+  it('refuses a 1.x SDK by package name, with the version to install', () => {
+    const build = (sdk: SdkMetricsModule, resources: OtlpResourcesModule) => () =>
+      buildOtlpMetricsExport(
+        { snapshot: () => [] },
+        { endpoint: 'http://collector:4318/v1/metrics' },
+        { startMs: 0, readNowMs: () => 0 },
+        sdk,
+        fakeExporter({}),
+        resources,
+      );
+    // 1.x of `resources` has no `resourceFromAttributes`, 1.x of `sdk-metrics` no `AggregationType`.
+    const oneDotX: Partial<SdkMetricsModule> = fakeSdk({});
+    delete oneDotX.AggregationType;
+    expect(build(oneDotX as SdkMetricsModule, fakeResources)).toThrow(
+      /'@opentelemetry\/sdk-metrics'.*1\.x.*\^3\.1\.2/,
+    );
+    expect(build(fakeSdk({}), { Resource: class {} } as unknown as OtlpResourcesModule)).toThrow(
+      /'@opentelemetry\/resources'.*1\.x.*\^3\.1\.2/,
+    );
+  });
+
   it('defaults serviceName to the telemetry plugin default, and the option wins', () => {
     // No option: the telemetry plugin's own default, so one application's
     // traces and metrics carry the same service.name.

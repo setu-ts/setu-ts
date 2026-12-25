@@ -253,6 +253,14 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
     ParentBasedSampler,
   } = sdkMod;
   const { resourceFromAttributes } = resourcesMod;
+  // The peer range admits 1.x so that a library hoisting it does not refuse the
+  // install; exporting needs 2.x or later.
+  if (typeof resourceFromAttributes !== 'function') {
+    throw new Error(
+      `TelemetryPlugin: '@opentelemetry/resources' resolved to version 1.x, which cannot export ` +
+        `traces. Install '@opentelemetry/resources@^3.1.2' where '@setu-ts/telemetry-plugin' is installed.`,
+    );
+  }
 
   const { serviceName = 'hono-app', serviceVersion = '1.0.0' } = pluginOptions;
 

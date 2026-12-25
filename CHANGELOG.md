@@ -21,6 +21,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **telemetry-plugin, metrics-plugin** (M152c) — The optional OpenTelemetry peers accept the
+  versions `@google-cloud/bigtable` 6 and `@sentry/node` 10 bring, so `npm install` no longer fails
+  beside them; exporting with a 1.x SDK is refused at start by name.
 - **kernel** (#646) — Finished requests are freed by V8's quick garbage collections again, as in
   0.13.0. In 0.14.0 and 0.14.1 they were not, which cost about 12% of the requests a second on a
   route with no database and about 4% on a 20-row database page.

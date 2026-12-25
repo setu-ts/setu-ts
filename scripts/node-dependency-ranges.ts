@@ -120,6 +120,27 @@ export const EXTERNAL_RANGES: Readonly<Record<string, string>> = {
 };
 
 /**
+ * The packages whose optional PEER range is wider than the range this
+ * repository builds against.
+ *
+ * npm checks an optional peer against whatever version is already hoisted,
+ * even when nothing uses it, so a narrow range refuses the whole install
+ * beside a library that brings an older one: `@google-cloud/bigtable` 6 hoists
+ * `resources` 1.30, and `@sentry/node` 10 the 2.x SDK with API 1.9. Exporting
+ * needs 2.x or later, which the plugins check when they load the package.
+ *
+ * Only the peer is wide. The devDependency and the `npm:` alias of a member's
+ * `deno.json` keep the one range of {@linkcode EXTERNAL_RANGES}: Deno refuses
+ * a comparator range in an alias.
+ */
+export const PEER_RANGES: Readonly<Record<string, string>> = {
+  '@opentelemetry/api': '>=1.9.0 <1.11.0',
+  '@opentelemetry/resources': '>=1.30.0 <4.0.0',
+  '@opentelemetry/sdk-metrics': '>=1.30.0 <4.0.0',
+  '@opentelemetry/sdk-trace': '>=2.0.0 <4.0.0',
+};
+
+/**
  * A classification exception. `kind` selects the rule the generator applies
  * instead of the one the import scan produced; `reason` is required and is
  * printed with any failure naming this override.
