@@ -1058,8 +1058,8 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
   /** Ends each pending `maxDeliveryCount` read at once; `disconnect` calls them. */
   readonly #inspections = new Map<TimerHandle, () => void>();
   #generation = 0;
-  /** True from the start of `disconnect()` until the next `connect()`. */
-  #disconnecting = false;
+  /** How many `disconnect()` calls are running; a subscribe is refused above 0. */
+  #disconnecting = 0;
   #transport: IServiceBusTransport | null = null;
   #ready = false;
   #subscriptions: Map<string, HeldSubscription>;
@@ -1230,7 +1230,6 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
 
   async connect(): Promise<void> {
     if (this.#ready) return;
-    this.#disconnecting = false;
 
     assertNotCloudflareWorkers(this.#runtime, 'Azure Service Bus', '@azure/service-bus');
 
@@ -1265,7 +1264,15 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
   }
 
   async disconnect(): Promise<void> {
-    this.#disconnecting = true;
+    this.#disconnecting++;
+    try {
+      await this.#closeAll();
+    } finally {
+      this.#disconnecting--;
+    }
+  }
+
+  async #closeAll(): Promise<void> {
     this.#generation++;
     await this.#rr.close({ retireBoundMs: SERVICE_BUS_RECOVERY_CALL_MS });
 
@@ -1549,7 +1556,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     if (transport === null) throw new Error('ServiceBusBroker is not connected');
     // The transport is still set while `disconnect()` closes what it has seen;
     // nothing would close a subscription opened now.
-    if (this.#disconnecting) throw new Error('ServiceBusBroker disconnected while subscribing');
+    if (this.#disconnecting > 0) throw new Error('ServiceBusBroker disconnected while subscribing');
     const generation = this.#generation;
     const subscriptionId = this.#runtime.uuid();
     let queue = independent
@@ -1939,7 +1946,8 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
         throw new Error('ServiceBusBroker disconnected while subscribing');
       await openReceiver(receiverGeneration);
     } catch (error) {
-      if (independent && !created && !(error instanceof SubscriptionNameExistsError))
+      // `created` is also false once a disconnect has deleted the subscription.
+      if (independent && !created && active() && !(error instanceof SubscriptionNameExistsError))
         this.#write(
           unauthorized(error)
             ? 'Service Bus fanOut subscription creation was refused; the identity needs Manage rights'
@@ -2171,7 +2179,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     const independent = wantsFanOut(options);
     const transport = this.#transport;
     if (transport === null) throw new Error('ServiceBusBroker is not connected');
-    if (this.#disconnecting) throw new Error('ServiceBusBroker disconnected while subscribing');
+    if (this.#disconnecting > 0) throw new Error('ServiceBusBroker disconnected while subscribing');
     const openBatch = transport.openBatch?.bind(transport);
     if (openBatch === undefined) {
       throw new Error(

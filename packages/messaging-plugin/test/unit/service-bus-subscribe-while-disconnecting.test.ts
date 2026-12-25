@@ -67,8 +67,37 @@ describe('Service Bus subscribe while disconnecting', () => {
       });
     }
 
+    it(`${name} works again after a disconnect whose close failed`, async () => {
+      const { broker, transport, opens, batches } = await connected();
+      vi.mocked(transport.close).mockRejectedValueOnce(new Error('close refused'));
+      await expect(broker.disconnect()).rejects.toThrow('close refused');
+      // The broker still holds its transport, so it is as usable as before.
+      expect(broker.isReady()).toBe(true);
+      await call(broker);
+      expect([...opens, ...batches]).toHaveLength(1);
+      await broker.disconnect();
+      await expect(call(broker)).rejects.toThrow('not connected');
+    });
+
+    it(`${name} is refused when a connect overlaps a running disconnect`, async () => {
+      const { runtime } = clockRuntime();
+      const { transport, opens, batches } = serviceBusTransport();
+      const broker = new ServiceBusBroker(runtime, new JsonSerializer(), { client: transport });
+      const closing = Promise.withResolvers<void>();
+      vi.mocked(transport.close).mockReturnValueOnce(closing.promise);
+      // The disconnect began first, and closes the transport the connect set.
+      const disconnecting = broker.disconnect();
+      await broker.connect();
+      await flushCloud();
+      expect(transport.close).toHaveBeenCalledOnce();
+      await expect(call(broker)).rejects.toThrow(REFUSED);
+      closing.resolve();
+      await disconnecting;
+      expect([...opens, ...batches]).toHaveLength(0);
+    });
+
     it(`${name} deletes a fan-out subscription created after disconnect`, async () => {
-      const { broker, transport, opens, batches, names } = await connected();
+      const { broker, transport, opens, batches, logger, names } = await connected();
       const creating = Promise.withResolvers<void>();
       vi.mocked(transport.createSubscription).mockReturnValueOnce(creating.promise);
       const refusal = expect(call(broker, { fanOut: true })).rejects.toThrow(REFUSED);
@@ -81,6 +110,8 @@ describe('Service Bus subscribe while disconnecting', () => {
       expect(names().created).toHaveLength(1);
       expect(names().deleted).toEqual(names().created);
       expect([...opens, ...batches]).toHaveLength(0);
+      // Creation succeeded, so nothing says that it failed.
+      expect(logger.warn).not.toHaveBeenCalled();
     });
 
     it(`${name} deletes a fan-out subscription when disconnect ends the delivery-count read`, async () => {
