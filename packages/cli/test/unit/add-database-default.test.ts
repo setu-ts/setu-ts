@@ -110,6 +110,12 @@ describe('setu add database without --type', () => {
       const config = p.fs.read('/work/svc/drizzle.config.ts');
       expect(config).toContain(`dialect: '${dialect}'`);
       expect(config).not.toContain('drizzle-kit');
+      // The tool lays its snapshots out in its own way, which a format check would reject.
+      const manifest = JSON.parse(p.fs.read('/work/svc/deno.json')) as {
+        fmt: { exclude: string[]; singleQuote: boolean };
+      };
+      expect(manifest.fmt.exclude.filter((entry) => entry === 'drizzle/')).toHaveLength(1);
+      expect(manifest.fmt.singleQuote).toBe(true);
       // A later run keeps the file, and follows the dialect it names.
       await p.fs.writeFile(
         '/work/svc/drizzle.config.ts',
@@ -122,6 +128,24 @@ describe('setu add database without --type', () => {
       expect(p.out).toContain(`db:migrate: ${base} ${needs} npm:drizzle-kit@0.31 migrate`);
     },
   );
+
+  it.each([
+    ["out: './migrations'", '--allow-write=migrations', 'migrations/'],
+    // A folder this cannot read is not guessed: the grant stays open rather than wrong.
+    ["out: ['a', 'b'].join('/')", '--allow-write', 'drizzle/'],
+    ["out: './my migrations'", '--allow-write', 'drizzle/'],
+  ])('lets drizzle-kit write where a kept config says: %s', async (out, grant, folder) => {
+    const p = await project(
+      { 'drizzle.config.ts': `export default { dialect: 'sqlite', ${out} };\n` },
+      {},
+      { runtime: 'deno' },
+    );
+    expect(await p.run(['add', 'database', '--type', 'drizzle', '--yes'])).toBe(0);
+    expect(p.out).toContain(
+      `db:generate: deno run --allow-env --allow-read --allow-sys ${grant} npm:drizzle-kit@0.31 generate`,
+    );
+    expect(p.fs.read('/work/svc/deno.json')).toContain(`"${folder}"`);
+  });
 
   it('writes the Prisma config on Deno, which its migrate commands need', async () => {
     const p = await project({}, {}, { runtime: 'deno' });

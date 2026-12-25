@@ -28,6 +28,7 @@ import {
   type SessionOptionsFact,
 } from '../diagnostics/config-ast.ts';
 import {
+  drizzleOutput,
   existingDrizzleDialect,
   existingSchemaTool,
   type ExistingSchemaTool,
@@ -5079,8 +5080,14 @@ async function addOne(
     }
     if (bare === 'database-plugin' && (target.file === 'package.json') === (runtime !== 'deno')) {
       updated =
-        withDatabaseScripts(updated ?? source, backendArm, schemaDialect, runtime, deps.log) ??
-        updated;
+        withDatabaseScripts(
+          updated ?? source,
+          backendArm,
+          schemaDialect,
+          runtime,
+          deps.log,
+          await drizzleOutput(deps.fs, dir),
+        ) ?? updated;
     }
     if (updated === undefined) continue;
     edits.push({ path, contents: updated });

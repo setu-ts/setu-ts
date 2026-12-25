@@ -41,16 +41,18 @@ export function prismaSpec(name: string): string {
 /**
  * A schema tool's command as Deno runs it, where nothing installs the tool.
  *
- * drizzle-kit gets the permissions it uses: it writes migrations to `drizzle/`, and
+ * drizzle-kit gets the permissions it uses: it writes migrations to one folder, and
  * migrates over the network, or through a native library for a SQLite file. Prisma
  * downloads and starts a native engine, which named permissions would not contain.
+ *
+ * @param output - The folder migrations are written to, when it is known
  */
-function denoCommand(command: string, dialect: string): string {
+function denoCommand(command: string, dialect: string, output: string | undefined): string {
   const [tool, ...rest] = command.split(' ');
   if (tool === 'prisma') return `deno run -A npm:${prismaSpec('prisma')} ${rest.join(' ')}`;
   const needs =
     rest[0] === 'generate'
-      ? '--allow-write=drizzle'
+      ? `--allow-write${output === undefined ? '' : `=${output}`}`
       : dialect === 'sqlite'
         ? '--allow-ffi'
         : '--allow-net';
@@ -255,7 +257,27 @@ export async function existingDrizzleDialect(
   dir: string,
 ): Promise<string | undefined> {
   const existing = await readExistingText(fs, joinPath(dir, 'drizzle.config.ts'));
-  if (existing === undefined) return undefined;
+  return existing === undefined ? undefined : await configString(existing, 'dialect');
+}
+
+/**
+ * The folder drizzle-kit writes migrations to: the one a kept `drizzle.config.ts` names, or
+ * the one the CLI's own config does.
+ *
+ * @param fs - The filesystem to read through
+ * @param dir - The project directory
+ * @returns The folder, or `undefined` when a kept config names none this can read, or one a
+ *   shell would not take as a plain word
+ */
+export async function drizzleOutput(fs: IFileSystem, dir: string): Promise<string | undefined> {
+  const existing = await readExistingText(fs, joinPath(dir, 'drizzle.config.ts'));
+  if (existing === undefined) return 'drizzle';
+  const output = (await configString(existing, 'out'))?.replace(/^\.\//, '');
+  return output !== undefined && /^[\w./-]+$/.test(output) ? output : undefined;
+}
+
+/** One string a `drizzle.config.ts` sets, under the rules of {@linkcode existingDrizzleDialect}. */
+async function configString(existing: string, name: string): Promise<string | undefined> {
   const file = parseFile(await loadConfigParser(), existing);
   if (file === undefined || mentionsModule(file.program)) return undefined;
   const body = nodeList(field(file.program, 'body'));
@@ -263,32 +285,32 @@ export async function existingDrizzleDialect(
   const declaration = declared === undefined ? undefined : field(declared, 'declaration');
   if (!isNode(declaration)) return undefined;
   const value = unwrapExpression(declaration);
-  if (value.type === 'ObjectExpression') return objectLiteralDialect(value);
+  if (value.type === 'ObjectExpression') return literalString(value, name);
   if (value.type !== 'CallExpression') return undefined;
   const callee = identifierName(field(value, 'callee'));
   if (callee === undefined || callee !== importedDefineConfig(body)) return undefined;
   const [argument, ...rest] = nodeList(field(value, 'arguments'));
   return argument?.type === 'ObjectExpression' && rest.length === 0
-    ? objectLiteralDialect(argument)
+    ? literalString(argument, name)
     : undefined;
 }
 
 /**
- * The `dialect` string literal an object literal names, when every property is
- * a plain, non-computed `name: value` pair and exactly one is `dialect`. A
- * spread, a computed or quoted key, a method or getter may set the dialect
- * itself, so a literal holding one names none.
+ * The string literal an object literal gives one name, when every property is
+ * a plain, non-computed `name: value` pair and exactly one has that name. A
+ * spread, a computed or quoted key, a method or getter may set the name
+ * itself, so a literal holding one gives none.
  */
-function objectLiteralDialect(object: AstNode): string | undefined {
-  const dialects: unknown[] = [];
+function literalString(object: AstNode, name: string): string | undefined {
+  const values: unknown[] = [];
   for (const property of nodeList(field(object, 'properties'))) {
     if (property.type !== 'ObjectProperty' || field(property, 'computed') === true)
       return undefined;
     const key = identifierName(field(property, 'key'));
     if (key === undefined) return undefined;
-    if (key === 'dialect') dialects.push(field(property, 'value'));
+    if (key === name) values.push(field(property, 'value'));
   }
-  return dialects.length === 1 ? stringValue(dialects[0]) : undefined;
+  return values.length === 1 ? stringValue(values[0]) : undefined;
 }
 
 /**
@@ -369,6 +391,27 @@ function mentionsModule(node: unknown): boolean {
 }
 
 /**
+ * Keeps `deno fmt` off drizzle-kit's folder, as `.prettierignore` does elsewhere: the tool
+ * writes its snapshots in a JSON layout of its own, which a format check would reject.
+ *
+ * @returns The new manifest, or `undefined` when it already leaves the folder out
+ */
+function withoutDenoFormatting(
+  source: string,
+  folder: string,
+  log: (line: string) => void,
+): string | undefined {
+  const parsed = JSON.parse(source) as Record<string, unknown>;
+  const fmt = parsed['fmt'] ?? {};
+  const excluded = (fmt as Record<string, unknown>)['exclude'] ?? [];
+  if (typeof fmt !== 'object' || !Array.isArray(excluded) || excluded.includes(folder))
+    return undefined;
+  log(`Added ${folder} to fmt.exclude: drizzle-kit writes the migrations there.`);
+  const next = { ...parsed, fmt: { ...fmt, exclude: [...(excluded as unknown[]), folder] } };
+  return `${JSON.stringify(next, null, 2)}\n`;
+}
+
+/**
  * Adds missing backend scripts and its CLI, preserving every existing script
  * and pin, and pins `@types/pg` beside the tool for the PostgreSQL dialects.
  */
@@ -378,6 +421,7 @@ export function withDatabaseScripts(
   dialect: string,
   runtime: TargetRuntime,
   log: (line: string) => void,
+  output?: string,
 ): string | undefined {
   if (!['drizzle', 'prisma'].includes(type) || runtime === 'cloudflare-workers') return undefined;
   const commands =
@@ -390,8 +434,10 @@ export function withDatabaseScripts(
         };
   if (runtime === 'deno') {
     for (const [name, command] of Object.entries(commands))
-      log(`${name}: ${denoCommand(command, dialect)}`);
-    return undefined;
+      log(`${name}: ${denoCommand(command, dialect, output)}`);
+    return type === 'drizzle'
+      ? withoutDenoFormatting(source, `${output ?? 'drizzle'}/`, log)
+      : undefined;
   }
   const parsed = JSON.parse(source) as Record<string, unknown>;
   const scripts = parsed['scripts'];
@@ -461,7 +507,23 @@ export function databaseConfig(
       readonly localUrl: string;
     }
   | undefined {
-  const loadEnv = `import { existsSync } from 'node:fs';
+  // Deno's own loadEnvFile replaces a variable the shell set, so a migration would run
+  // against the file's database instead: there the file fills only what is unset.
+  const loadEnv =
+    runtime === 'deno'
+      ? `import { existsSync, readFileSync } from 'node:fs';
+import process from 'node:process';
+import { parseEnv } from 'node:util';
+
+// A variable that is already set wins, and an earlier file wins over a later one.
+for (const file of ${JSON.stringify(envFiles)}) {
+  if (!existsSync(file)) continue;
+  for (const [name, value] of Object.entries(parseEnv(readFileSync(file, 'utf8')))) {
+    process.env[name] ??= value;
+  }
+}
+`
+      : `import { existsSync } from 'node:fs';
 import process from 'node:process';
 
 for (const file of ${JSON.stringify(envFiles)}) {

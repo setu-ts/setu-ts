@@ -42,6 +42,12 @@ describe('the schema tools of a Deno project', () => {
     await nodeFs.writeFile(join(dir, 'deno.json'), JSON.stringify(manifest));
     await nodeFs.mkdir(join(dir, schemaPath, '..'), { recursive: true });
     await nodeFs.writeFile(join(dir, schemaPath), schema);
+    // The shell's DATABASE_URL must win over this one. Nothing listens on port 2, so a tool that
+    // read the file after all cannot reach a database that happens to run on this machine.
+    await nodeFs.writeFile(
+      join(dir, '.env'),
+      'DATABASE_URL=postgresql://file:file@127.0.0.1:2/file\n',
+    );
 
     /** Runs one printed line, with no terminal to grant a permission on. */
     const paste = async (line: string, url: string): Promise<{ code: number; text: string }> => {
@@ -51,6 +57,7 @@ describe('the schema tools of a Deno project', () => {
         args,
         cwd: dir,
         stdin: 'null',
+        signal: AbortSignal.timeout(120_000),
         env: { DATABASE_URL: url, NO_COLOR: '1' },
       });
       const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
@@ -98,12 +105,13 @@ describe('the schema tools of a Deno project', () => {
         'datasource db {\n  provider = "postgresql"\n}\nmodel User {\n  id Int @id\n}\n',
     );
     expect(Object.keys(scripts)).toEqual(['db:generate', 'db:migrate', 'db:deploy']);
-    // Nothing listens on port 1, so reaching for it is as far as a migration gets.
+    // Nothing listens on port 1 either, so reaching for it is as far as a migration gets.
     const url = 'postgresql://user:pass@127.0.0.1:1/app';
     const generated = await paste(scripts['db:generate']!, url);
     expect(generated.code, generated.text).toBe(0);
     expect(await nodeFs.readdir(join(dir, 'src/generated'))).toContain('client.ts');
     const deployed = await paste(scripts['db:deploy']!, url);
     expect(deployed.text).toContain('P1001');
+    expect(deployed.text).toContain('127.0.0.1:1`');
   }, 300_000);
 });
