@@ -137,6 +137,13 @@ Close the 26 smoke rows ROADMAP gives this letter, two of them High. Each was re
   table asserts that every reference resolves, none is `#`, no component refers to itself, and the
   generated client compiles.
 
+- **Comparison first:** before the first schema fix (this one, V14-175, V13-61), a seeded random
+  comparison is built. It generates schemas, uses each as a response, a request body and a
+  parameter, and compares the document of `develop` with the branch's. Every difference must be one
+  a row asks for. It runs after each of the three fixes. The committed test keeps the generator and
+  the rules that need no old output: references resolve, no `#`, no self-reference, annotations
+  kept.
+
 ### 3.9 D9 — The service name on OTLP metrics (V14-35)
 
 - **Decision:** The order is the option, the telemetry service's name, `OTEL_SERVICE_NAME`, then
@@ -246,21 +253,21 @@ for applications (D3, D6, D7, V14-36), and they ship in minor 0.15.0.
 
 Each test is written first and seen to fail. §3 names the assertion of each.
 
-| Test file                                                                | src covered                          | Key assertions                                        |
-| ------------------------------------------------------------------------ | ------------------------------------ | ----------------------------------------------------- |
-| `runtime/test/unit/host-header.test.ts`, `integration/host-rule.test.ts` | `host-header.ts`, three adapters     | one table, three runtimes, plain and upgrade          |
-| `runtime/test/unit/body-stream.test.ts`                                  | `fetch-mapping.ts`                   | bound, own bound, cancel, empty body                  |
-| `kernel` router, versioning and response-schema unit tests               | `router.ts`, `response-schemas.ts`   | selector per strategy; no warning without a schema    |
-| `telemetry-plugin/test/unit/reporting-exporter.test.ts`                  | `reporting-exporter.ts`              | one line per change; each export held by `waitUntil`  |
-| `telemetry-plugin` tracer, middleware, factory tests                     | `tracer.ts`, middleware, factory     | §3.9, V14-36, V14-51                                  |
-| `metrics-plugin/test/unit/{otlp-producer,push-report}.test.ts`           | `otlp-producer.ts`, `push-report.ts` | name order, 1.x refusal, one line per change          |
-| `metrics-plugin/test/integration/exemplars.test.ts`                      | collector, exemplar store            | a built-in HTTP metric carries the request's trace id |
-| `openapi-plugin` recursive, version, form and naming tests               | transformer and generators           | §3.5, §3.8, §3.10                                     |
-| `sdk` codegen tests                                                      | `openapi-codegen.ts`                 | fixed header sent; versioned `Accept` sent            |
-| `decorator-plugin/test/integration/caching.test.ts`                      | `caching.ts`                         | the result returns, one `warn`                        |
-| `websocket-plugin/test/integration/gateway-events.test.ts`               | `websocket-service.ts`               | logged once; silent when `onError` is set             |
-| `grpc-plugin` logging and client tests                                   | builder, client                      | sixteen codes; one resend, streaming never resent     |
-| `static-plugin/test/unit/static-handler.test.ts`                         | `static-handler.ts`                  | configured error body on each refusal                 |
+| Test file                                                                 | src covered                          | Key assertions                                        |
+| ------------------------------------------------------------------------- | ------------------------------------ | ----------------------------------------------------- |
+| `runtime/test/unit/host-header.test.ts`, `integration/host-rule.test.ts`  | `host-header.ts`, three adapters     | one table, three runtimes, plain and upgrade          |
+| `runtime/test/unit/body-stream.test.ts`                                   | `fetch-mapping.ts`                   | bound, own bound, cancel, empty body                  |
+| `kernel` router, versioning and response-schema unit tests                | `router.ts`, `response-schemas.ts`   | selector per strategy; no warning without a schema    |
+| `telemetry-plugin/test/unit/reporting-exporter.test.ts`                   | `reporting-exporter.ts`              | one line per change; each export held by `waitUntil`  |
+| `telemetry-plugin` tracer, middleware, factory tests                      | `tracer.ts`, middleware, factory     | §3.9, V14-36, V14-51                                  |
+| `metrics-plugin/test/unit/{otlp-producer,push-report}.test.ts`            | `otlp-producer.ts`, `push-report.ts` | name order, 1.x refusal, one line per change          |
+| `metrics-plugin/test/integration/exemplars.test.ts`                       | collector, exemplar store            | a built-in HTTP metric carries the request's trace id |
+| `openapi-plugin` recursive, random-schema, version, form and naming tests | transformer and generators           | §3.5, §3.8, §3.10                                     |
+| `sdk` codegen tests                                                       | `openapi-codegen.ts`                 | fixed header sent; versioned `Accept` sent            |
+| `decorator-plugin/test/integration/caching.test.ts`                       | `caching.ts`                         | the result returns, one `warn`                        |
+| `websocket-plugin/test/integration/gateway-events.test.ts`                | `websocket-service.ts`               | logged once; silent when `onError` is set             |
+| `grpc-plugin` logging and client tests                                    | builder, client                      | sixteen codes; one resend, streaming never resent     |
+| `static-plugin/test/unit/static-handler.test.ts`                          | `static-handler.ts`                  | configured error body on each refusal                 |
 
 ## 7. Verification gates
 
@@ -274,6 +281,11 @@ setu-suite-queue timeout 3000 pnpm run ci:local   # shards one after another; de
 pnpm run release:publish --dry-run
 pnpm run release:verify 0.14.1                    # manifests change
 ```
+
+`--shard deno-lane` on its own runs every shard, so it is paired with `static`.
+
+Docs-claims checks the edge cases of each changed sentence (empty, zero, missing, each runtime), not
+only its usual case.
 
 Then code-review and docs-claims, CodeRabbit once the maintainer agrees, `develop` merged in once,
 and the security audit in a fresh context on the commit to merge.
