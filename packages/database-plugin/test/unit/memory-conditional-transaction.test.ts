@@ -172,6 +172,21 @@ describe('memory transaction: conditional writes at the commit', () => {
     });
   }
 
+  it('refuses a condition on its own plain write when the row changed or is gone', async () => {
+    for (const meanwhile of [
+      (stored: IDataSource) => stored.delete('n1'),
+      (stored: IDataSource) => stored.update('n1', { status: 'used' }),
+    ]) {
+      const { stored, tx, source } = await open({ id: 'n1', status: 'pending' });
+      await source.update('n1', { status: 'held' });
+      expect(await source.updateWhere!('n1', { status: 'held' }, { status: 'done' })).toBeTruthy();
+      await meanwhile(stored);
+      const left = await all(stored);
+      await expect(tx.commit()).rejects.toBeInstanceOf(SerializationConflictError);
+      expect(await all(stored)).toEqual(left);
+    }
+  });
+
   it('refuses a second versioned write after another request took the version', async () => {
     const { stored, tx, source } = await open({ id: 'n1', version: 1, balance: 100 });
     await source.updateWhere!('n1', { version: 1 }, { version: 2, balance: 90 });

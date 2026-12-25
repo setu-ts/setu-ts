@@ -419,9 +419,10 @@ export class DatabaseNotificationStore implements INotificationStore {
   }
 
   /**
-   * Whether a refused write lost its row: a listener's transaction checks the
-   * recipient again at the commit, so a row that is gone, moved or marked by
-   * then fails there. Any other error, or a read that fails, is not that.
+   * Whether a refused write has nothing left to do: a listener's transaction
+   * checks the recipient again at the commit, so a row that is gone or moved by
+   * then fails there. A row another request has marked needs no write either.
+   * Any other error, or a read that fails, is not that.
    */
   async #lostRow(
     error: unknown,

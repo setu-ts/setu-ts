@@ -84,9 +84,9 @@ interface EntityStore {
  * - **Delete tombstones** (`tombstones` Map) mark primary-keys as deleted
  *   within this transaction.
  *
- * Both keep in `expected` the condition values of `updateWhere` and
- * `deleteWhere` that the stored row must still hold. `commit()` refuses the
- * whole transaction when one no longer does. Otherwise it writes the changed columns, so two transactions
+ * Both keep in `expected` the columns that `updateWhere` and `deleteWhere` put
+ * a condition on, with the values first found there. `commit()` refuses the
+ * whole transaction when the stored row no longer holds one. Otherwise it writes the changed columns, so two transactions
  * that set the same column without a condition are last-write-wins.
  * `rollback()` discards the overlay entirely.
  *
@@ -604,10 +604,11 @@ export class MemoryAdapter implements IDatabaseAdapter {
     };
 
     /**
-     * What the stored row must still hold at the commit, judged by the row as
-     * this transaction first found it. A condition on a value the transaction
-     * wrote itself says nothing about the stored row, and is left out. The
-     * stored row of now is no guide: another request may have changed it.
+     * What the stored row must still hold at the commit: in every column a
+     * condition named, the value this transaction first found there. A later
+     * condition may name a value the transaction wrote itself, which the
+     * stored row never held. The stored row of now is no guide either: another
+     * request may have changed it.
      */
     const reliedOn = (
       key: string,
@@ -616,8 +617,8 @@ export class MemoryAdapter implements IDatabaseAdapter {
     ): Pick<OverlayRow, 'expected'> & { readonly base: Readonly<Row> } => {
       const shadow = overlay.shadows.get(key);
       const base = shadow?.base ?? { ...target };
-      const kept = Object.entries(where ?? {}).filter(([field, value]) => base[field] === value);
-      return { base, expected: { ...shadow?.expected, ...Object.fromEntries(kept) } };
+      const found = Object.keys(where ?? {}).map((field) => [field, base[field]]);
+      return { base, expected: { ...shadow?.expected, ...Object.fromEntries(found) } };
     };
 
     /** A copy of the key: the commit reads it later, when the caller may have reused its object. */

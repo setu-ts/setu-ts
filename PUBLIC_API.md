@@ -2918,13 +2918,14 @@ unsupported sources at startup. Other errors propagate. Since 0.15.0 the D1 and 
 sources carry the members too, and before that they omitted them. Both check the condition at the
 call (D1 against the committed row, memory against the transaction's own view) and against the
 stored row at the commit, which throws `SerializationConflictError` and saves nothing when it no
-longer holds. Memory does not check a value there that only the transaction itself wrote. They
-accept several writes to one row; on D1 a second condition on a column the transaction already
-changed misses at the call or fails the commit. When a custom source lacks the members, the tenant
-bridge reads ownership and then writes by key, so a delete-and-recreate under a reused key in
-between can move the write onto another tenant's row; only keys that are never issued twice, such as
-UUIDs, avoid it. Bigtable reads an updated row back separately; the tenant bridge checks the
-returned tenant on both paths before returning it.
+longer holds. When a memory condition names a value the transaction itself wrote, the commit checks
+that the column still holds what the transaction first found there. They accept several writes to
+one row; on D1 a second condition on a column the transaction already changed misses at the call or
+fails the commit. When a custom source lacks the members, the tenant bridge reads ownership and then
+writes by key, so a delete-and-recreate under a reused key in between can move the write onto
+another tenant's row; only keys that are never issued twice, such as UUIDs, avoid it. Bigtable reads
+an updated row back separately; the tenant bridge checks the returned tenant on both paths before
+returning it.
 
 <!-- version:history -->
 
