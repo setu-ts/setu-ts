@@ -1975,7 +1975,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     waiting.catch(() => undefined);
     await settled();
     const deadline = armed.at(-1);
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 8; i++) {
       tick(1_000);
       await settled();
     }
@@ -1991,7 +1991,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
   });
 
   it('closes a service again after a while when hung closes never finish', async () => {
-    const { tenants, closed, tick, armed } = clockedPool(
+    const { tenants, closed, tick } = clockedPool(
       { maxOpen: 4 },
       {
         onClose: (tenantId) => (['a', 'b'].includes(tenantId) ? new Promise(() => {}) : undefined),
@@ -1999,16 +1999,16 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     );
     for (const id of ['a', 'b', 'c', 'd']) (await tenants.acquire(id)).release();
     tick(100);
-    const refused = tenants.acquire('e');
-    refused.catch(() => undefined);
+    const waiting = tenants.acquire('e');
     await settled();
     tick(1_000);
     await settled();
-    tick(28_000);
+    tick(8_000);
     await settled();
     expect(closed).toEqual(['a', 'b']);
-    armed.at(-1)?.fire();
-    await expect(refused).rejects.toThrow();
+    tick(1_000);
+    (await waiting).release();
+    tick(100);
     // The next tenants arrive one at a time; `a` and `b` keep their two slots.
     for (const id of ['f', 'g', 'h']) {
       const lease = tenants.acquire(id);
@@ -2017,7 +2017,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
       (await lease).release();
       tick(100);
     }
-    expect(closed).toEqual(['a', 'b', 'c', 'd', 'f']);
+    expect(closed).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
   });
 
   it('stops closing services for new tenants when no close ever finishes', async () => {
@@ -2045,7 +2045,9 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     }
     for (const id of ['f', 'g', 'h']) (await tenants.acquire(id)).release();
     expect(closed).toHaveLength(5);
-    expect(warnings).toEqual([expect.stringContaining('hold 5 of its 8 slots')]);
+    expect([...new Set(warnings)]).toEqual([
+      expect.stringContaining('5 of its closes have not finished (maxOpen 8)'),
+    ]);
   });
 
   it('tries one close at a time after a hang, however many tenants are in line', async () => {
@@ -2056,7 +2058,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     for (let i = 0; i < 16; i++) (await tenants.acquire(`t${i}`)).release();
     tick(100);
     for (let i = 0; i < 300; i++) {
-      // One tenant finds the pool full at first, ten more join before the retry.
+      // One tenant finds the pool full at first, ten more join around the retry.
       if (i === 0 || (i >= 5 && i < 15)) tenants.acquire(`new${i}`).catch(() => undefined);
       await settled();
       tick(1_000);
@@ -2064,30 +2066,79 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     expect(closed).toHaveLength(9);
   });
 
-  it('still returns to maxOpen while closing does not work', async () => {
+  it('starts no second close for tenants that join while one runs after a hang', async () => {
     const { tenants, closed, tick } = clockedPool(
-      { maxOpen: 4 },
+      { maxOpen: 16 },
       { onClose: () => new Promise(() => {}) },
     );
-    const ids = Array.from({ length: 10 }, (_, i) => `t${i}`);
-    const leases = await Promise.all(ids.map((id) => tenants.acquire(id)));
+    for (let i = 0; i < 16; i++) (await tenants.acquire(`t${i}`)).release();
     tick(100);
-    for (const lease of leases) {
-      lease.release();
+    tenants.acquire('first').catch(() => undefined);
+    await settled();
+    tick(1_000);
+    for (let i = 0; i < 5; i++) {
+      tenants.acquire(`new${i}`).catch(() => undefined);
       await settled();
-      tick(1_000);
-      await settled();
+      tick(100);
     }
-    // Six over the bound close; the tenant in line takes no further service.
-    tenants.acquire('new').catch(() => undefined);
-    for (let i = 0; i < 100; i++) {
-      await settled();
-      tick(1_000);
-    }
-    expect(closed).toHaveLength(6);
+    expect(closed).toEqual(['t0', 't1']);
   });
 
-  it('warns again when closing stops working a second time', async () => {
+  it('closes nothing for a new tenant while hung closes hold every slot', async () => {
+    const finish: (() => void)[] = [];
+    const { tenants, closed, tick } = clockedPool(
+      { maxOpen: 4 },
+      { onClose: () => new Promise((resolve) => void finish.push(resolve)) },
+    );
+    const ids = Array.from({ length: 9 }, (_, i) => `t${i}`);
+    const leases = await Promise.all(ids.map((id) => tenants.acquire(id)));
+    tick(100);
+    for (const lease of leases) lease.release();
+    await settled();
+    expect(closed).toHaveLength(5);
+    // The last one finishes; the other four hold the slots.
+    tick(500);
+    finish[4]();
+    await settled();
+    tick(500);
+    tenants.acquire('new').catch(() => undefined);
+    await settled();
+    expect(closed).toHaveLength(5);
+  });
+
+  it.each(['one by one', 'together'])(
+    'returns to maxOpen while closing does not work, released %s',
+    async (how) => {
+      const { tenants, closed, tick } = clockedPool(
+        { maxOpen: 4 },
+        { onClose: () => new Promise(() => {}) },
+      );
+      const ids = Array.from({ length: 10 }, (_, i) => `t${i}`);
+      const [first, ...others] = await Promise.all(ids.map((id) => tenants.acquire(id)));
+      tick(100);
+      first.release();
+      await settled();
+      tick(1_000);
+      for (const lease of others) {
+        lease.release();
+        if (how === 'together') continue;
+        await settled();
+        tick(1_000);
+        await settled();
+      }
+      // Six over the bound close at once; a tenant in line takes no further service.
+      await settled();
+      expect(closed).toHaveLength(6);
+      tenants.acquire('new').catch(() => undefined);
+      for (let i = 0; i < 100; i++) {
+        await settled();
+        tick(1_000);
+      }
+      expect(closed).toHaveLength(6);
+    },
+  );
+
+  it('warns once a minute that closing does not work', async () => {
     const warnings: string[] = [];
     const logger = { warn: (message: string) => void warnings.push(message) } as ConstructionLogger;
     const finish: (() => void)[] = [];
@@ -2095,7 +2146,8 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
       { maxOpen: 1 },
       { onClose: () => new Promise((resolve) => void finish.push(resolve)), logger },
     );
-    for (const id of ['a', 'b', 'c']) {
+    for (const id of ['a', 'b', 'c', 'd']) {
+      if (id === 'd') tick(60_000);
       const lease = tenants.acquire(id);
       await settled();
       tick(1_000);
@@ -2104,8 +2156,8 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
       (await lease).release();
       tick(100);
     }
-    // One slot, held by the hung close: the first two evictions each reported it.
-    expect(warnings.filter((line) => line.includes('hold 1 of its 1 slots'))).toHaveLength(2);
+    // Each of the three evictions held the only slot for a second.
+    expect(warnings.filter((line) => line.includes('closes have not finished'))).toHaveLength(2);
   });
 
   it('keeps serving new tenants when a close hangs now and then', async () => {
