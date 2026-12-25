@@ -22,7 +22,7 @@ import {
 import type { ReserveOptions } from './queue-adapter.ts';
 import { resolveSqsRequestTimeout, toSqsFault } from './sqs-faults.ts';
 import { decodeSqsEnvelope, encodeSqsEnvelope } from './sqs-envelope.ts';
-import { assertSqsLayout } from './sqs-layout.ts';
+import { assertSqsLayout, withoutUserinfo } from './sqs-layout.ts';
 import { SqsRedrive } from './sqs-redrive.ts';
 import type { ISqsRedriveTarget } from './sqs-redrive.ts';
 import type { QueueAdapter } from './queue-adapter.ts';
@@ -253,7 +253,8 @@ export async function loadSqsModule(): Promise<SqsSdkModule> {
 }
 
 /**
- * Adapts the real AWS SQS SDK v3 module to the domain port.
+ * Adapts the real AWS SQS SDK v3 module to the domain port. The SDK never
+ * receives a user name or password written in a queue URL, which it can print.
  *
  * @param mod - The loaded SDK module
  * @param options - Client constructor options
@@ -273,7 +274,7 @@ export function adaptSqsModule(
   const transport: ISqsTransport = {
     send: async (queueUrl, body, delaySeconds, attributes, callOptions): Promise<void> => {
       const input: Record<string, unknown> = {
-        QueueUrl: queueUrl,
+        QueueUrl: withoutUserinfo(queueUrl),
         MessageBody: body,
       };
       if (delaySeconds !== undefined) {
@@ -291,7 +292,7 @@ export function adaptSqsModule(
     ): Promise<readonly SqsReceivedMessage[]> => {
       const result = await client.send(
         new mod.ReceiveMessageCommand({
-          QueueUrl: queueUrl,
+          QueueUrl: withoutUserinfo(queueUrl),
           MaxNumberOfMessages: max,
           VisibilityTimeout: visibilitySeconds,
           ...(waitTimeSeconds === undefined ? {} : { WaitTimeSeconds: waitTimeSeconds }),
@@ -327,7 +328,7 @@ export function adaptSqsModule(
     ): Promise<void> => {
       await client.send(
         new mod.DeleteMessageCommand({
-          QueueUrl: queueUrl,
+          QueueUrl: withoutUserinfo(queueUrl),
           ReceiptHandle: receiptHandle,
         }),
         callOptions,
@@ -341,7 +342,7 @@ export function adaptSqsModule(
     ): Promise<void> => {
       await client.send(
         new mod.ChangeMessageVisibilityCommand({
-          QueueUrl: queueUrl,
+          QueueUrl: withoutUserinfo(queueUrl),
           ReceiptHandle: receiptHandle,
           VisibilityTimeout: seconds,
         }),
@@ -351,7 +352,7 @@ export function adaptSqsModule(
     getQueueAttributes: async (queueUrl, names, callOptions) => {
       const result = await client.send(
         new mod.GetQueueAttributesCommand({
-          QueueUrl: queueUrl,
+          QueueUrl: withoutUserinfo(queueUrl),
           AttributeNames: names,
         }),
         callOptions,
@@ -377,7 +378,10 @@ export function adaptSqsModule(
   };
   probeReaders.set(transport, async (queueUrl, names, callOptions) => {
     const result = await probeClient.send(
-      new mod.GetQueueAttributesCommand({ QueueUrl: queueUrl, AttributeNames: names }),
+      new mod.GetQueueAttributesCommand({
+        QueueUrl: withoutUserinfo(queueUrl),
+        AttributeNames: names,
+      }),
       callOptions,
     );
     return (result as { Attributes?: Record<string, string> }).Attributes ?? {};

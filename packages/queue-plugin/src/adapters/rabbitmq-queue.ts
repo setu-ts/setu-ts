@@ -123,11 +123,80 @@ async function resolveClient(
   } catch (error) {
     if (expired) {
       attempt.then(
-        (late) => late.close().catch(() => undefined),
+        (late) => closeWithin(runtime, null, late),
         () => undefined,
       );
     }
     throw error;
+  }
+}
+
+/** Bound on one close, of a channel or of a connection, in ms. */
+const CLOSE_TIMEOUT_MS = 5_000;
+
+/**
+ * Closes a channel and then a connection, waiting at most
+ * {@linkcode CLOSE_TIMEOUT_MS} for each. Never rejects: a fault can already have
+ * closed either one, and amqplib settles a close only on RabbitMQ's answer, so a
+ * connection lost here would otherwise be waited for without end.
+ *
+ * Both ignore their `'error'` event meanwhile, since the adapter's own listeners
+ * may be gone and an unlistened one ends the process. The connection needs it
+ * from the start: amqplib reports a lost socket there, not on the channel.
+ *
+ * A connection that did not answer has its socket ended. amqplib would keep it,
+ * and the process, until its heartbeat gave up three minutes later.
+ */
+async function closeWithin(
+  runtime: IRuntimeServices,
+  channel: IAmqpQueueChannel | null,
+  connection: IAmqpQueueConnection | null,
+): Promise<void> {
+  const listenAgain = [ignoreErrors(channel), ignoreErrors(connection)] as const;
+  const answers = async (target: { close(): Promise<void> }): Promise<boolean> => {
+    let expired = false;
+    try {
+      await withDeadline(() => target.close(), {
+        timeoutMs: CLOSE_TIMEOUT_MS,
+        onTimeout: () => {
+          expired = true;
+          return new Error(`RabbitMQ did not answer the close within ${CLOSE_TIMEOUT_MS} ms`);
+        },
+        timing: resolveProbeTiming(runtime),
+      });
+    } catch {
+      // Closed already, or not answered: either way there is nothing to wait for.
+    }
+    return !expired;
+  };
+  // An unanswered target keeps its listener: its error can still come.
+  if (channel !== null && (await answers(channel))) listenAgain[0]();
+  if (connection === null) return;
+  if (await answers(connection)) listenAgain[1]();
+  else endSocket(connection);
+}
+
+/** Ignores a target's `'error'` event until the returned function is called. */
+function ignoreErrors(target: unknown): () => void {
+  const emitter = target as {
+    on?: (event: 'error', listener: () => void) => void;
+    off?: (event: 'error', listener: () => void) => void;
+  } | null;
+  if (typeof emitter?.on !== 'function') return () => {};
+  const ignore = (): void => {};
+  emitter.on('error', ignore);
+  return () => emitter.off?.('error', ignore);
+}
+
+/** Fails the socket under an amqplib connection, where the driver exposes one. */
+function endSocket(connection: unknown): void {
+  const { connection: driver } = connection as {
+    connection?: { stream?: { destroy?: (error: Error) => void } };
+  };
+  try {
+    driver?.stream?.destroy?.(new Error('RabbitMQ did not answer the connection close'));
+  } catch {
+    // Best effort; the heartbeat ends it later.
   }
 }
 
@@ -783,38 +852,32 @@ export class RabbitMqQueue implements QueueAdapter {
     };
   }
 
-  /** Re-open only the channel for caller-owned connections. */
+  /**
+   * Re-open only the channel for caller-owned connections.
+   *
+   * A shutdown can overtake an attempt at any wait, and a later `connect()` can
+   * then have replaced the channel, the connection and the supervisor. Such an
+   * attempt closes what it opened itself and changes nothing else.
+   */
   async #reconnect(): Promise<void> {
-    if (this.#channel !== null) {
-      try {
-        await this.#channel.close();
-      } catch {
-        // A fault can already have closed it.
-      }
-    }
-    if (this.#injectedClient === undefined) {
-      if (this.#connection !== null) {
-        try {
-          await this.#connection.close();
-        } catch {
-          // A fault can already have closed it.
-        }
-      }
-      const connection = await resolveClient(this.#url, undefined, this.#runtime);
-      if (this.#closing) {
-        await connection.close();
+    const supervisor = this.#supervisor;
+    const overtaken = (): boolean => this.#closing || this.#supervisor !== supervisor;
+    const owned = this.#injectedClient === undefined;
+    await closeWithin(this.#runtime, this.#channel, owned ? this.#connection : null);
+    if (overtaken()) return;
+    if (owned) {
+      const opened = await resolveClient(this.#url, undefined, this.#runtime);
+      if (overtaken()) {
+        await closeWithin(this.#runtime, null, opened);
         return;
       }
-      this.#connection = connection;
+      this.#connection = opened;
       this.#installConnectionFaultListener();
     }
     const connection = this.#connection!;
     const channel = await this.#openChannel(connection);
-    if (this.#closing) {
-      this.#disposeConnectionFault();
-      this.#disposeChannelFault();
-      await channel.close();
-      if (this.#injectedClient === undefined) await connection.close();
+    if (overtaken()) {
+      await closeWithin(this.#runtime, channel, owned ? connection : null);
       return;
     }
     this.#channel = channel;
@@ -832,28 +895,13 @@ export class RabbitMqQueue implements QueueAdapter {
     // Clear asserted queues so they are re-asserted on next connect
     this.#forgetDeclarations();
     delete this.isHealthy;
-    // Close channel. Best-effort: after a backend outage amqplib has already
-    // torn the channel down, so `close()` throws `IllegalOperationError:
-    // Channel closed`. A `disconnect()` must not throw on a faulted
-    // connection — the channel is already gone and there is nothing to close.
-    if (this.#channel) {
-      try {
-        await this.#channel.close();
-      } catch {
-        // Already closed by the fault; nothing to do.
-      }
-      this.#channel = null;
-    }
-    // Close connection only if not injected (lazy-loaded). Same best-effort
-    // rationale as the channel above.
-    if (this.#connection && !this.#injectedClient) {
-      try {
-        await this.#connection.close();
-      } catch {
-        // Already closed by the fault; nothing to do.
-      }
-      this.#connection = null;
-    }
+    // Best-effort and bounded: after an outage amqplib has already closed both,
+    // and one that is lost during this never answers. A caller's own connection
+    // stays open.
+    const owned = this.#injectedClient === undefined;
+    await closeWithin(this.#runtime, this.#channel, owned ? this.#connection : null);
+    this.#channel = null;
+    if (owned) this.#connection = null;
     this.#ready = false;
   }
 

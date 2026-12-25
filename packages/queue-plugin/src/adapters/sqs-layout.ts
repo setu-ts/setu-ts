@@ -2,7 +2,21 @@
 
 /** What an error shows of a queue URL: its path, never its userinfo or query. */
 export function queuePath(url: string): string {
-  return URL.canParse(url) ? new URL(url).pathname : 'not a URL';
+  const shown = withoutUserinfo(url);
+  return URL.canParse(shown) ? new URL(shown).pathname : 'not a URL';
+}
+
+/**
+ * A queue URL without its user name and password.
+ *
+ * The AWS SDK prints the whole URL when its host is not the region's own, and
+ * connects to the host alone. Everything between the scheme and the last `@`
+ * goes, rather than only what the URL parser calls userinfo: a password with an
+ * unescaped `/`, `?` or `#` makes the text unparsable or puts its rest in the
+ * path. A queue URL has no `@` of its own, since queue names cannot contain one.
+ */
+export function withoutUserinfo(url: string): string {
+  return url.replace(/^([a-z][a-z\d+.-]*:\/\/)?.*@/is, '$1');
 }
 
 /** Whether a queue URL or topic ARN names a FIFO resource, whose names must end this way. */

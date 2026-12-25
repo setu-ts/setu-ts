@@ -24,6 +24,10 @@ import {
  * in-process data structures. All methods are wrapped in Promises
  * to match the async adapter interface.
  *
+ * Job ids must be unique within a name. Two running jobs with one id share one
+ * entry, so when both are retried only one comes back. `QueuePlugin` gives every
+ * job a new UUID; code that calls this class directly has to do the same.
+ *
  * Job records (plan M149 D2) are kept when a clock is supplied, bounded by
  * the `results` option: at most `maxRecords` finished records per name,
  * oldest finished first out, and a finished record past its retention is
@@ -348,8 +352,7 @@ export class MemoryQueue implements QueueAdapter {
     if (!this.#connected) {
       throw new Error('MemoryQueue is not connected');
     }
-    const dead = this.#getOrCreateDead(name);
-    return [...dead] as readonly StoredJob<T>[];
+    return [...(this.#dead.get(name) ?? [])] as readonly StoredJob<T>[];
   }
 
   #getOrCreateReady(name: string): ReadyJobs {

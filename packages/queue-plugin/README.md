@@ -571,6 +571,10 @@ discard work that was only waiting to run.
 
 In-memory queue for testing and local development. Jobs are lost on restart.
 
+If you call `MemoryQueue` directly, give every job of a name its own id. Two running jobs with one
+id share one entry, so when both are retried only one comes back. `QueuePlugin` gives every job a
+new UUID.
+
 ### Redis key namespaces
 
 Set `keyPrefix` on `QueuePlugin({ adapter: 'redis', keyPrefix: 'orders:' })` or
@@ -594,10 +598,11 @@ during the fault window. An injected connection receives a fresh channel only; t
 reconnecting that connection. Queues are re-declared lazily after recovery. RabbitMQ returns unacked
 jobs for at-least-once redelivery: a job can run twice across an outage, and its redelivery can
 carry the original attempt count. Make processors idempotent. Disconnect stops scheduled reconnects
-and removes listeners. Each delivery has a fresh claim token: two messages with one job id settle
-apart, and a pre-outage delivery cannot settle the redelivered message. A late ack, retry or
-dead-letter rejects with the internal `StaleClaimError`, reported by the service as a failed
-settlement.
+and removes listeners. It waits at most 5 seconds each for RabbitMQ to answer the channel's and the
+connection's close, then ends a connection the adapter opened; a reconnect closes the old pair the
+same way. Each delivery has a fresh claim token: two messages with one job id settle apart, and a
+pre-outage delivery cannot settle the redelivered message. A late ack, retry or dead-letter rejects
+with the internal `StaleClaimError`, reported by the service as a failed settlement.
 
 ### RedisQueue
 
@@ -676,12 +681,14 @@ restart; this process cannot empty it. On a 403, grant the user the permission.
 
 AWS SQS-backed queue using the AWS SDK `@aws-sdk/client-sqs`. The adapter never creates queues:
 create every queue this process enqueues to or consumes, and any dead-letter queues and their
-redrive policies, before starting — `queues` and `deadLetterQueues` name existing queues by URL.
-Supports visibility timeouts, delayed jobs (up to 15 minutes via `DelaySeconds`), claim renewal and
-dead-letter forwarding. Attempts are SQS's own `ApproximateReceiveCount`, plus the attempts recorded
-when a shutdown put a job back (see [Shutdown and attempts](#shutdown-and-attempts)). Requires the
-`@aws-sdk/client-sqs` package at runtime (or an injected transport). The health probe reads each
-configured queue with `GetQueueAttributes` and reports a missing queue as down.
+redrive policies, before starting — `queues` and `deadLetterQueues` name existing queues by URL. A
+user name or password in a queue URL is removed before the SDK sees it: SQS does not use them, and
+the SDK can print the URL. Pass `credentials` instead. Supports visibility timeouts, delayed jobs
+(up to 15 minutes via `DelaySeconds`), claim renewal and dead-letter forwarding. Attempts are SQS's
+own `ApproximateReceiveCount`, plus the attempts recorded when a shutdown put a job back (see
+[Shutdown and attempts](#shutdown-and-attempts)). Requires the `@aws-sdk/client-sqs` package at
+runtime (or an injected transport). The health probe reads each configured queue with
+`GetQueueAttributes` and reports a missing queue as down.
 
 | `sqs` option               | Default  | Meaning                                                                                                                                                                                                                                                                                                                              |
 | -------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
