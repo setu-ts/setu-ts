@@ -1054,11 +1054,11 @@ here.
   `plans/archive/`, `plans/evidence/` and `plans/reviews/` for good.
 - **Milestone 152b** (`messaging-plugin` + `queue-plugin` + `realtime-backplane-plugin` +
   `sse-plugin` + `cloudflare-plugin` + `storage-plugin` + `mail-plugin` + `notification-plugin` +
-  additive `common` — messaging, Workers and providers: Redis Streams and RabbitMQ consumers that
-  keep up at 1,000 messages a second, broker outages answered 503/504, SQS and RabbitMQ start
-  refusals that name the queue, Workers realtime links that reopen and leave no socket behind, mail
-  events with a queue per listener, and per-channel notification senders; 27 V14/V13 rows) —
-  complete (PR pending).
+  additive `common` — messaging, Workers and providers: Redis Streams subscriptions and RabbitMQ
+  publishes that keep up at 1,000 messages a second, mail, storage and notification outages answered
+  503/504, SQS and RabbitMQ start refusals that name the queue, Workers realtime links that reopen
+  and leave no socket behind, mail events with a queue per listener, and a sender per email
+  notification; 27 V14/V13 rows) — complete (PR pending).
 - **Next milestone** — not yet chosen.
 
 ## Verification (run before declaring any work done)
