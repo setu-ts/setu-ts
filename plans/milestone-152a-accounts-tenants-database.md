@@ -231,8 +231,10 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
     as dropped, by their own time and not by a timer of their request; one whose call was running
     gives up its turn, and a call frees a turn only while it still holds it. A waiting event also
     arms one timer in its own `emit()` for the moment the running call expires, and runs the same
-    step then, so a live event is not lost behind a dead call. That is the only case where two calls
-    of one listener can overlap.
+    step then. If the event still waits, that callback arms the timer again for the call that now
+    holds the turn; it is cleared when the event gets its turn or is dropped. So a live event is not
+    lost behind a dead call. Expired means 25 s or more. That is the only case where two calls of
+    one listener can overlap.
   - Workers without `waitUntil` passed to `RuntimePlugin` can lose a call with its request and stop
     that listener's queue; the docs say to pass it, as the generated entry does.
   - `drain()` runs at `onStopping` and again at `onShutdown`, each within `drainTimeoutMs`. What the
@@ -243,8 +245,9 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
   client can produce must never cost a real sign-in.
 - **Test home:** `auth-events.test.ts` (new: the second event's call starts from its own
   continuation; several expired events ahead of a live sign-in do not delay it; one hung call, one
-  waiting event and no further emission; a late finish starts nothing; changed: the cases that
-  assert the shared chain, skipping, the old bound, one warning per run or a missing runtime),
+  waiting event and no further emission; a first call that finishes, a second that hangs and a third
+  event delivered; a late finish starts nothing; changed: the cases that assert the shared chain,
+  skipping, the old bound, one warning per run or a missing runtime),
   `audit-plugin/test/integration/auto-record-auth.test.ts`; the smoke loss measurement is repeated.
 
 ### 3.7 Column isolation writes compare the tenant exactly (V14-168)
@@ -273,8 +276,9 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
   index use. When the encoded value is a string or an SQL expression, whatever the column type, a
   fragment around the same encoded value is added: PostgreSQL `col::text COLLATE "C" = ($n)::text`;
   MySQL `CAST(CONVERT(col USING utf8mb4) AS BINARY) = CAST(CONVERT(? USING utf8mb4) AS BINARY)`;
-  SQLite `col COLLATE BINARY = ?`. A number or bytes need none; any other encoded value refuses the
-  write by name.
+  SQLite `col COLLATE BINARY = ?`. A number, a bigint or bytes need none, nor does a MySQL `binary`,
+  `varbinary` or `blob` column, where plain equality is already exact and `CONVERT` would give
+  `NULL`. Any other encoded value refuses the write by name.
 - **MongoDB:** a value that is still a string after the id mapping becomes
   `{ $eq: v, $regex: '\A<escaped v>\z' }`, because a collection may have a case-insensitive default
   collation and a regular expression ignores it. For a part of a compound `_id`, the expression goes
@@ -363,12 +367,12 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
     waiter starts the build, so `databases(tenantId)` runs in a request for that tenant (a reserved
     tenant counts as building, so a later acquire joins it, and a woken waiter that does not build
     gives the slot back and runs the step again; the step also reclaims a reservation past its
-    waiter's deadline, for which each waiting group arms the pool's timer, the group's other waiters
-    keep their place, and a waiter that wakes late first checks that it still owns the reservation);
-    then close or await as many victims as the remaining groups need, arming one timer for a
-    too-young victim. The step runs after every new waiter, lease, release, settled close, settled
-    or failed build, expired waiter and timer. The same step closes services over the bound after an
-    overshoot.
+    waiter's deadline, for which the pool's one timer is set, on every step, to the earlier of that
+    deadline and the victim's age, the group's other waiters keep their place, and a waiter that
+    wakes late first checks that it still owns the reservation); then close or await as many victims
+    as the remaining groups need, arming one timer for a too-young victim. The step runs after every
+    new waiter, lease, release, settled close, settled or failed build, expired waiter and timer.
+    The same step closes services over the bound after an overshoot.
   - **Deadline:** each `acquire` keeps its one `acquireTimeoutMs` for the wait. A group whose
     waiters have all expired leaves the queue; one whose build has started is served.
   - **`close()`** rejects every waiter at once and clears the timer.
@@ -563,7 +567,7 @@ must hold.
 | `database-plugin/test/unit/database-tenant-data-store.test.ts`                                        | `database-tenant-data-store.ts`                  | `null` for an unknown id in all three arms, inside an ambient transaction too, which still commits; a unit-of-work view                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `database-plugin/test/unit/tenant-precondition.test.ts`                                               | `exact-text.ts`, `database-tenant-data-store.ts` | `ExactText` reaches the source through encryption, stamps, an audited entity, a decorated source and a unit of work; every source that does not know it refuses; each dialect's fragment, also on `citext`, a domain and `numeric`; an encoder returning bytes or SQL; a tenant column with a blind index; the store reads first for Prisma, a custom adapter, a proxied service, another service's unit of work, a subclass with its own `getRepository`, an unknown dialect and no `sql`, and refuses `ACME`; a plain text condition is unchanged |
 | `database-plugin/test/integration/tenant-precondition-postgres.test.ts`                               | `drizzle-adapter.ts`                             | `text`, `citext` and nondeterministic columns: four writes, case, accent and trailing-space variants                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `database-plugin/test/integration/store-conformance-mysql.test.ts`                                    | the same, on MySQL 8.4                           | `ACME` against `acme` on the default collation, Drizzle and Prisma                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| `database-plugin/test/integration/store-conformance-mysql.test.ts`                                    | the same, on MySQL 8.4                           | `ACME` against `acme` on the default collation, Drizzle and Prisma; a `binary(16)` tenant column encoded with `UUID_TO_BIN` still updates and deletes its own rows                                                                                                                                                                                                                                                                                                                                                                                  |
 | `database-plugin/test/unit/tenant-database.test.ts`                                                   | `tenant-databases.ts`                            | Builds stay within `maxOpen` per `minOpenMs` outside overshoot; the cases of §3.12; deadline still honoured                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | `database-plugin/test/unit/classify-driver-error.test.ts`                                             | `errors/classify.ts`                             | 1265; `MongoWriteConcernError` alone, with `10107` and with the commit label; 11601                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `database-plugin/test/unit/conditional-write-conformance.test.ts`                                     | every adapter's data source                      | `update` on a missing key is `EntityNotFoundError`, with no id in the message                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
