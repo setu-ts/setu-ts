@@ -66,3 +66,14 @@ export function toSqsFault(error: unknown, source: string): unknown {
   }
   return error;
 }
+
+/**
+ * Whether an SQS failure passes on its own: a lost connection, an expired
+ * bound, a throttle or an answered 5xx. A refusal (access denied) does not.
+ * @param error - Original SDK failure
+ * @returns `true` when repeating the call can succeed
+ */
+export function isTransientSqsFault(error: unknown): boolean {
+  const fault = toSqsFault(error, 'queue-plugin: sqs read');
+  return fault instanceof BackendUnavailableError || fault instanceof BackendOutcomeUnknownError;
+}

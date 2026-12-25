@@ -71,8 +71,8 @@ export interface IRealtimeLinkBackplane extends IRealtimeBackplane {
    * Opens a link for one connection. Must be called from the request that owns
    * the connection; `deliver` then runs in that request too.
    *
-   * @param connectionId - The connection's own id (`IWebSocketConnection.id`),
-   *   not a label: an implementation may exclude it from frames it sends on
+   * @param connectionId - The connection's own id (`IWebSocketConnection.id` or
+   *   `ISseConnection.id`), not a label: an implementation may exclude it from frames it sends on
    *   the connection's behalf, and it names the link in diagnostics
    * @param deliver - Receives every frame the hub sends this link, unfiltered;
    *   the caller decides whether its connection should see it

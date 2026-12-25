@@ -129,4 +129,13 @@ describe('SQS dead-letter refusal reasons', () => {
     expect(error.reason).toBe('no-target');
     expect('cause' in error).toBe(false);
   });
+
+  it('shows the path of the queue URL, never its credentials', () => {
+    const { message } = new SqsDeadLetterTargetMissingError(
+      'build',
+      'https://user:planted-secret@sqs.internal/1/work?key=planted-secret',
+    );
+    expect(message).toContain('SQS job "build" at "/1/work" has no dead-letter target');
+    expect(message).not.toMatch(/planted-secret|sqs\.internal/);
+  });
 });

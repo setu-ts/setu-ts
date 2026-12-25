@@ -380,15 +380,29 @@ describe('GCS failed first read releases an iterator without awaiting return', (
   });
   it('handles a rejected iterator return without losing the first-read error', async () => {
     const error = new Error('read refused');
-    const release = vi.fn(() => Promise.reject(new Error('return refused')));
+    let released = 0;
+    // A plain function: a spy would mark the promise it returns as handled.
+    const release = (): Promise<never> => {
+      released++;
+      return Promise.reject(new Error('return refused'));
+    };
     const provider = gcs({
       createReadStream: () => ({
         [Symbol.asyncIterator]: () => ({ next: () => Promise.reject(error), return: release }),
       }),
     });
     await provider.connect();
-    await expect(provider.getStream('k')).rejects.toMatchObject({ cause: error });
-    expect(release).toHaveBeenCalledOnce();
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown): void => void unhandled.push(reason);
+    process.on('unhandledRejection', record);
+    try {
+      await expect(provider.getStream('k')).rejects.toMatchObject({ cause: error });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      process.off('unhandledRejection', record);
+    }
+    expect(released).toBe(1);
+    expect(unhandled).toEqual([]);
   });
 });
 

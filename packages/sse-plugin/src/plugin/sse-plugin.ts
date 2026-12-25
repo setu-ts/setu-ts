@@ -18,6 +18,7 @@ import {
   CAPABILITIES,
   compileRealtimeDiagnosticsAlias,
   createRealtimeObservationCollector,
+  hasConnectionLinks,
   PLUGIN_PRIORITY,
 } from '@setu-ts/common';
 import {
@@ -129,8 +130,10 @@ export function SsePlugin(options?: SsePluginOptions): IPlugin {
         }),
       );
 
+      // With per-stream links each stream hears the hub on its own; a shared
+      // subscription as well would deliver every frame twice.
       const unsubscribe =
-        backplane === undefined
+        backplane === undefined || hasConnectionLinks(backplane)
           ? undefined
           : await backplane.subscribe((frame) => {
               sseService.deliverRemoteFrame(frame);

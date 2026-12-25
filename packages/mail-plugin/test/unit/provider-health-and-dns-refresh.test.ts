@@ -13,13 +13,14 @@ const fake = vi.hoisted(() => ({
   onCreate: undefined as (() => void) | undefined,
   send: undefined as (() => Promise<unknown>) | undefined,
   sendTo: undefined as ((host: unknown) => Promise<unknown>) | undefined,
+  verifyAt: undefined as ((host: unknown) => Promise<unknown>) | undefined,
 }));
 vi.mock('nodemailer', () => ({
   createTransport(config: Record<string, unknown>) {
     const entry = { host: config.host, closed: false, transport: {} as ISmtpTransport };
     entry.transport = {
       sendMail: () => fake.sendTo?.(config.host) ?? fake.send?.() ?? Promise.resolve({}),
-      verify: () => Promise.resolve(true),
+      verify: () => fake.verifyAt?.(config.host) ?? Promise.resolve(true),
       close: () => {
         entry.closed = true;
       },
@@ -51,6 +52,7 @@ beforeEach(() => {
   fake.onCreate = undefined;
   fake.send = undefined;
   fake.sendTo = undefined;
+  fake.verifyAt = undefined;
 });
 
 describe('injected SES health is bounded', () => {
@@ -377,6 +379,12 @@ const FAILURE_PHASES: readonly { name: string; error: object; retried: boolean }
   { name: 'refused envelope', error: { code: 'EENVELOPE', command: 'MAIL FROM' }, retried: false },
 ];
 
+const failureOf = (sending: Promise<void>): Promise<Error> =>
+  sending.then(
+    () => new Error('sent'),
+    (error: Error) => error,
+  );
+
 const addressFailure = (host: unknown, shape: object): Error =>
   Object.assign(new Error(`failed on ${String(host)}`), shape);
 
@@ -402,12 +410,59 @@ describe('SMTP failover across resolved addresses', () => {
         expect(fake.created.map((entry) => entry.host)).toEqual(['10.0.0.1', '10.0.0.2']);
         expect(fake.created[0]!.closed).toBe(true);
       } else {
-        await expect(provider.send(mail)).rejects.toThrow('failed on 10.0.0.1');
+        const error = await failureOf(provider.send(mail));
+        // A refusal reaches the caller as it is; an outage carries it as its cause.
+        const original = phase.name === 'refused envelope' ? error : error.cause;
+        expect(original).toMatchObject({ message: 'failed on 10.0.0.1' });
         expect(fake.created).toHaveLength(1);
       }
       await provider.disconnect();
     });
   }
+  for (const phase of FAILURE_PHASES) {
+    it(`health after ${phase.name} on the first address agrees with send`, async () => {
+      fake.verifyAt = (host) =>
+        host === '10.0.0.1'
+          ? Promise.reject(addressFailure(host, phase.error))
+          : Promise.resolve(true);
+      const provider = new SmtpProvider(
+        { host: 'smtp.test', dnsTtlMs: 60_000 },
+        runtime(
+          () => Promise.resolve(['10.0.0.1', '10.0.0.2']),
+          () => 0,
+          () => 0,
+        ),
+      );
+      await provider.connect();
+      expect(await provider.isHealthy!()).toBe(phase.retried);
+      if (phase.retried) {
+        // The next send starts on the address the probe found.
+        const used: unknown[] = [];
+        fake.sendTo = (host) => {
+          used.push(host);
+          return Promise.resolve({});
+        };
+        await provider.send(mail);
+        expect(used).toEqual(['10.0.0.2']);
+      }
+      await provider.disconnect();
+    });
+  }
+  it('is unhealthy when no address answers', async () => {
+    fake.verifyAt = (host) => Promise.reject(addressFailure(host, FAILURE_PHASES[0]!.error));
+    const provider = new SmtpProvider(
+      { host: 'smtp.test', dnsTtlMs: 60_000 },
+      runtime(
+        () => Promise.resolve(['10.0.0.1', '10.0.0.2']),
+        () => 0,
+        () => 0,
+      ),
+    );
+    await provider.connect();
+    expect(await provider.isHealthy!()).toBe(false);
+    expect(fake.created.map((entry) => entry.host)).toEqual(['10.0.0.1', '10.0.0.2']);
+    await provider.disconnect();
+  });
   it('rejects with the last error when every address refuses', async () => {
     fake.sendTo = (host) => Promise.reject(addressFailure(host, FAILURE_PHASES[0]!.error));
     const provider = new SmtpProvider(
@@ -419,7 +474,10 @@ describe('SMTP failover across resolved addresses', () => {
       ),
     );
     await provider.connect();
-    await expect(provider.send(mail)).rejects.toThrow('failed on 10.0.0.3');
+    expect((await failureOf(provider.send(mail))).cause).toHaveProperty(
+      'message',
+      'failed on 10.0.0.3',
+    );
     expect(fake.created.map((entry) => entry.host)).toEqual(['10.0.0.1', '10.0.0.2', '10.0.0.3']);
     await provider.disconnect();
   });
@@ -435,7 +493,8 @@ describe('SMTP failover across resolved addresses', () => {
       ),
     );
     await provider.connect();
-    await expect(provider.send(mail)).rejects.toThrow(
+    expect((await failureOf(provider.send(mail))).cause).toHaveProperty(
+      'message',
       `failed on ${addresses[SMTP_MAX_ADDRESS_TRIES - 1]}`,
     );
     expect(fake.created).toHaveLength(SMTP_MAX_ADDRESS_TRIES);
@@ -467,7 +526,10 @@ describe('SMTP failover across resolved addresses', () => {
       ),
     );
     await provider.connect();
-    await expect(provider.send(mail)).rejects.toThrow('failed on 10.0.0.1');
+    expect((await failureOf(provider.send(mail))).cause).toHaveProperty(
+      'message',
+      'failed on 10.0.0.1',
+    );
     expect(fake.created).toHaveLength(1);
     await provider.disconnect();
   });

@@ -47,7 +47,8 @@ sse.peek('deploys')?.publish({ id: '412', event: 'deployment', data: { build: 41
   preserves local delivery; channel size still counts only local connections.
 - `heartbeatMs` defaults to 30000 milliseconds; `0` disables its comment heartbeat. `retryMs` is
   omitted by default and sends the browser's reconnect delay when configured. Both must be whole
-  numbers from 0 to 2147483647; anything else is refused at registration.
+  numbers from 0 to 2147483647; anything else is refused at registration. On Workers keep
+  `heartbeatMs` above 0: a departed client is noticed only when something is written to it.
 
 ## Other options
 

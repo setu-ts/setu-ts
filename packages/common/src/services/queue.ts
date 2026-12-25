@@ -105,8 +105,8 @@ export interface IJob<T = unknown> {
   readonly headers?: Readonly<Record<string, string>>;
   /**
    * Aborted when the attempt runs past its `timeoutMs` (reason: a
-   * `JobTimeoutError`) or when the queue's shutdown drain runs out of time
-   * (reason: a `QueueShutdownError`). Pass it to `fetch`, drivers and loops so
+   * `JobTimeoutError`) or shortly before the queue's shutdown drain runs out of
+   * time (reason: a `QueueShutdownError`). Pass it to `fetch`, drivers and loops so
    * the work actually stops: the queue settles a timed-out attempt as failed at
    * the deadline, but cannot stop a processor that ignores the signal.
    *
@@ -157,7 +157,10 @@ export interface QueueRateLimit {
  * @since 0.1.0
  */
 export interface AddJobOptions {
-  /** Delay before the job becomes available, in milliseconds. */
+  /**
+   * Delay before the job becomes available, in milliseconds. `QueuePlugin`'s
+   * queue refuses a value that is not a finite number with a `RangeError`.
+   */
   readonly delayMs?: number;
   /** Maximum attempts before the job is dead-lettered. */
   readonly maxAttempts?: number;

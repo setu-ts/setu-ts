@@ -8,6 +8,7 @@
  *
  * @module
  */
+import process from 'node:process';
 import { describe, expect, it } from 'vitest';
 import { attachConnectionErrorReporter, createConnectionErrorReporter } from '../../src/index.ts';
 import type {
@@ -49,6 +50,20 @@ function fakeEmitter() {
       return listeners.get(event)?.length ?? 0;
     },
   };
+}
+
+/** Runs `work` and returns the rejections nothing handled meanwhile. */
+async function unhandledDuring(work: () => void): Promise<unknown[]> {
+  const unhandled: unknown[] = [];
+  const record = (reason: unknown): void => void unhandled.push(reason);
+  process.on('unhandledRejection', record);
+  try {
+    work();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  } finally {
+    process.off('unhandledRejection', record);
+  }
+  return unhandled;
 }
 
 describe('createConnectionErrorReporter', () => {
@@ -209,6 +224,24 @@ describe('createConnectionErrorReporter', () => {
       viaLogger.recovered();
       viaAccessor.report(new Error('a'));
     }).not.toThrow();
+  });
+
+  it('handles a logger whose methods reject', async () => {
+    const lines: string[] = [];
+    // Plain functions: a spy would mark the promise it returns as handled.
+    const reject = (message: string): Promise<void> => {
+      lines.push(message);
+      return Promise.reject(new Error('sink down'));
+    };
+    const logger = { warn: reject, info: reject, debug: reject } as ConnectionErrorLogger;
+    const reporter = createConnectionErrorReporter({ source: 's', logger: () => logger });
+    const unhandled = await unhandledDuring(() => {
+      reporter.report(new Error('a'));
+      reporter.report(new Error('a'));
+      reporter.recovered();
+    });
+    expect(lines).toHaveLength(3);
+    expect(unhandled).toEqual([]);
   });
 
   it('logs a non-Error value by its rendered description', () => {

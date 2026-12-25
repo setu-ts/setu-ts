@@ -1398,6 +1398,46 @@ describe('GcsProvider getStream cancellation safety', () => {
   });
 });
 
+describe('GcsProvider getStream of a source with no destroy()', () => {
+  for (const [how, returned] of [
+    ['rejects', (): Promise<unknown> => Promise.reject(new Error('teardown'))],
+    [
+      'throws',
+      (): never => {
+        throw new Error('teardown');
+      },
+    ],
+  ] as const) {
+    it(`returns the iterator when a later chunk never comes, also when that ${how}`, async () => {
+      let returns = 0;
+      let reads = 0;
+      const iterator = {
+        next: () =>
+          reads++ === 0
+            ? Promise.resolve({ done: false, value: new Uint8Array([1]) })
+            : new Promise<never>(() => {}),
+        return: () => {
+          returns += 1;
+          return returned();
+        },
+      };
+      const source = { [Symbol.asyncIterator]: () => iterator };
+      const provider = new GcsProvider({
+        bucket: 'b',
+        requestTimeoutMs: 20,
+        client: {
+          bucket: () => ({ file: () => ({ createReadStream: () => source }) }),
+        } as unknown as IGcsClient,
+      });
+      await provider.connect();
+      const reader = (await provider.getStream('stalls'))!.getReader();
+      expect((await reader.read()).done).toBe(false);
+      await expect(reader.read()).rejects.toMatchObject({ name: 'BackendUnavailableError' });
+      expect(returns).toBe(1);
+    });
+  }
+});
+
 // ── Injected-client stream shapes (the 0.8.0 compat guarantee) ─────────────
 
 describe('GcsProvider getStream — injected client stream shapes', () => {

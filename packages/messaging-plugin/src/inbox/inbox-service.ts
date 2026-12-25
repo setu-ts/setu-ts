@@ -26,6 +26,7 @@ import {
   withDeadline,
 } from '@setu-ts/common';
 
+import { writeLogLine } from '../brokers/broker-logger.ts';
 import { describeError } from '../brokers/describe-error.ts';
 import type { IntegrationEventDefinition } from '../integration/definition.ts';
 import type { IntegrationEventEnvelope } from '../integration/envelope.ts';
@@ -185,11 +186,7 @@ export class InboxService implements IInbox {
    * error text and, when parking, the whole envelope payload.
    */
   #warn(message: string, metadata: Record<string, unknown>): void {
-    try {
-      this.#deps.logger()?.warn(message, metadata);
-    } catch {
-      // A logger failure must never turn into the delivery's outcome.
-    }
+    writeLogLine(() => this.#deps.logger()?.warn(message, metadata));
   }
 
   /**

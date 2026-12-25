@@ -59,6 +59,16 @@ export class FakeRedisStreamsClient implements IRedisStreamsClient {
     this.#quitCalled = false;
     this.#connectCalled = false;
   }
+  /** A second connection to the same data: its reads are recorded here too. */
+  duplicate(): IRedisStreamsClient {
+    const facade: Partial<IRedisStreamsClient> = {
+      xread: (...args) => this.xread(...args),
+      xreadgroup: (...args) => this.xreadgroup(...args),
+      connect: () => Promise.resolve(),
+      quit: () => Promise.resolve(),
+    };
+    return facade as IRedisStreamsClient;
+  }
   resetStreams(): void {
     this.#streams.clear();
     this.#groups.clear();

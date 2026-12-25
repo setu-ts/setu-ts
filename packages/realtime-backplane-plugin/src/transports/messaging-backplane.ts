@@ -93,6 +93,7 @@ export class MessagingBackplane implements IRealtimeBackplane {
   readonly origin: string;
   readonly #broker: IMessageBroker;
   readonly #topic: string;
+  readonly #orderingKey: string | undefined;
   readonly #handlers = new Set<RealtimeFrameHandler>();
   /** The most recent 100 errors thrown by subscribers during delivery, oldest first. */
   readonly #handlerErrors: Error[] = [];
@@ -129,6 +130,8 @@ export class MessagingBackplane implements IRealtimeBackplane {
    * @param reporter - Optional subscriber and transport diagnostic sink; history is always retained
    * @param now - Optional wall clock for timestamps and frame age checks
    * @param maxFrameAgeMs - Maximum frame age, default 0 (disabled)
+   * @param orderingKey - Ordering key of every published frame, so a broker that
+   *   honours one keeps this instance's frames in order. None by default
    * @returns The messaging transport
    * @throws {RangeError} When maxFrameAgeMs is outside the finite timer range
    * @since 0.14.0
@@ -140,10 +143,12 @@ export class MessagingBackplane implements IRealtimeBackplane {
     reporter?: BackplaneReporter,
     now?: () => number,
     maxFrameAgeMs = 0,
+    orderingKey?: string,
   ) {
     this.#broker = broker;
     this.origin = origin;
     this.#topic = topic;
+    this.#orderingKey = orderingKey;
     this.#handlerReporter = createTransportHandlerReporter(this.#handlerErrors, reporter);
     this.#frameAge = new FrameAge(maxFrameAgeMs, now, reporter?.warn?.bind(reporter));
     // Captured into a local before the guard: the delegation below must call
@@ -222,7 +227,10 @@ export class MessagingBackplane implements IRealtimeBackplane {
   /** The publication itself: handed to the broker on the shared topic. */
   async #publish(frame: RealtimeFrame): Promise<void> {
     try {
-      await this.#broker.publish(this.#topic, this.#frameAge.stamp(frame));
+      const stamped = this.#frameAge.stamp(frame);
+      await (this.#orderingKey === undefined
+        ? this.#broker.publish(this.#topic, stamped)
+        : this.#broker.publish(this.#topic, stamped, { orderingKey: this.#orderingKey }));
     } catch (error) {
       // A publish timeout or an outcome-unknown backend fault (including a raw
       // connection error after the write) means the broker may still deliver

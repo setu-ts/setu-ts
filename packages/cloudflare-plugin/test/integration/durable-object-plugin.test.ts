@@ -151,9 +151,9 @@ describe('CloudflarePlugin durableObject arm', () => {
       data: 'hi',
     });
 
-    // One lookup opens the receiving socket, one POSTs the frame to the hub.
-    expect(namespace.requestedNames).toEqual(['realtime', 'realtime']);
-    expect(namespace.states.get('realtime')?.accepted).toHaveLength(1);
+    // The one lookup POSTs the frame to the hub; publishing opens no socket.
+    expect(namespace.requestedNames).toEqual(['realtime']);
+    expect(namespace.states.get('realtime')?.accepted).toHaveLength(0);
     await app.stop();
   });
 

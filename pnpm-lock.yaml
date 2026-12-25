@@ -2463,6 +2463,9 @@ importers:
       '@setu-ts/session-plugin':
         specifier: workspace:^
         version: link:../session-plugin
+      '@setu-ts/sse-plugin':
+        specifier: workspace:^
+        version: link:../sse-plugin
       '@setu-ts/testing':
         specifier: workspace:^
         version: link:../testing

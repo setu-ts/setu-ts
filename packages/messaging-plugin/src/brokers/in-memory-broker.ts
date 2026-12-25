@@ -17,6 +17,7 @@ import type { IRuntimeServices } from '@setu-ts/common';
 import type { InMemoryBrokerOptions } from '../interfaces/index.ts';
 import type { ISerializer } from '../serializers/serializer.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
+import { writeLogLine } from './broker-logger.ts';
 import { createTopicInbox } from './inbox.ts';
 import { buildTransportHeaders, validatePublishOptions } from './publish-options.ts';
 import { RequestReplyCore } from './request-reply-core.ts';
@@ -87,7 +88,7 @@ export class InMemoryBroker implements MessageBrokerAdapter {
     this.#batchQueueCursors = new Map();
     this.#pendingDeliveries = new Set();
     this.#rr = new RequestReplyCore({
-      warn: (message) => this.#options?.warn?.(message),
+      warn: (message) => writeLogLine(() => this.#options?.warn?.(message)),
       publish: (topic, message, headers) => this.publishWithHeaders(topic, message, headers ?? {}),
       subscribe: (topic, handler, options) => this.subscribe(topic, handler, options),
       uuid: () => this.#runtime.uuid(),

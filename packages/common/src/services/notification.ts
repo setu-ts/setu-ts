@@ -17,7 +17,20 @@ export interface NotificationMessage {
   readonly channels: readonly string[];
   /** Recipient addresses keyed by channel (e.g. `{ email: '…', phone: '…' }`). */
   readonly to: Readonly<Record<string, string>>;
-  /** Subject/title, for channels that support one. */
+  /**
+   * Sender per channel. Only the email channel reads one: `email` replaces the
+   * mailer's default sender for this notification. It is exactly one address,
+   * with or without a display name.
+   *
+   * @since 0.15.0
+   */
+  readonly from?: { readonly email?: string };
+  /**
+   * Subject or title. The email channel sends it as the subject (without one,
+   * `(no subject)`), push as the title, Slack in bold above the body, and the
+   * store keeps it. The sms channel does not send it: an SMS has no subject, and
+   * a longer text can cost another segment.
+   */
   readonly subject?: string;
   /** Notification body. */
   readonly body: string;
@@ -180,7 +193,10 @@ export interface INotifier {
    * Dispatches a notification on every requested channel.
    *
    * @param notification - The notification to send
-   * @throws {AggregateError} If one or more channels fail
+   * @throws {AggregateError} If one or more channels fail. The plugin's
+   *   notifier lets an uncaught one answer `503` when every channel failed with
+   *   `BackendUnavailableError`, `504` when only outages failed but the
+   *   notification may have gone out, and otherwise a masked `500`
    */
   send(notification: NotificationMessage): Promise<void>;
   /**

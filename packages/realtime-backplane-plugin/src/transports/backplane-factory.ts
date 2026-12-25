@@ -60,6 +60,8 @@ export function createBackplane(
         reporter,
         now,
         options.maxFrameAgeMs ?? 0,
+        // Never the configured `origin`, which may be text a key refuses.
+        origin,
       );
     }
 

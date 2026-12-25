@@ -173,7 +173,7 @@ export interface NotificationHttpResponse {
 /**
  * Injectable HTTP seam for notification providers.
  *
- * Providers call `post(url, body, headers)` to issue their HTTP request.
+ * Providers call `post(url, body, headers, { signal })` to issue their HTTP request.
  * The default implementation (`createDefaultNotificationHttp`) delegates to
  * web-standard `fetch`.
  *
@@ -186,13 +186,18 @@ export interface INotificationHttp {
    * @param url - The target URL
    * @param body - The serialized body string
    * @param headers - Headers to include
+   * @param options - `signal` ends the request at the provider's
+   *   `requestTimeoutMs` (since 0.15.0). An implementation may ignore it: the
+   *   provider stops waiting all the same.
    * @returns The mapped response
-   * @throws {Error} When the request fails
+   * @throws {Error} When the request fails. The provider keeps only the error's
+   *   name and `code`, because runtimes put the request URL in its text.
    */
   post(
     url: string,
     body: string,
     headers: Record<string, string>,
+    options?: { readonly signal: AbortSignal },
   ): Promise<NotificationHttpResponse>;
 }
 
@@ -325,6 +330,15 @@ export interface TwilioProviderOptions {
   authToken: string;
   from: string;
   http?: INotificationHttp;
+  /**
+   * Bound on one send, in milliseconds. Default `15000`; `0` removes it. A send
+   * that ends at the bound rejects with a `504` error when its message was
+   * posted, and with a `503` error when it was not. `INotifier.send` reports it
+   * as the `cause` of the channel's failure.
+   *
+   * @since 0.15.0
+   */
+  requestTimeoutMs?: number;
 }
 
 /**
@@ -358,6 +372,15 @@ export interface FcmProviderOptions {
    */
   tokenSource?: FcmTokenSource;
   http?: INotificationHttp;
+  /**
+   * Bound on one send, its wait for an access token included, in milliseconds.
+   * Default `15000`; `0` removes it. A send that ends at the bound rejects with a
+   * `504` error when its message was posted, and with a `503` error when it was
+   * not. `INotifier.send` reports it as the `cause` of the channel's failure.
+   *
+   * @since 0.15.0
+   */
+  requestTimeoutMs?: number;
 }
 
 /**
@@ -368,4 +391,13 @@ export interface FcmProviderOptions {
 export interface SlackProviderOptions {
   webhookUrl: string;
   http?: INotificationHttp;
+  /**
+   * Bound on one send, in milliseconds. Default `15000`; `0` removes it. A send
+   * that ends at the bound rejects with a `504` error when its message was
+   * posted, and with a `503` error when it was not. `INotifier.send` reports it
+   * as the `cause` of the channel's failure.
+   *
+   * @since 0.15.0
+   */
+  requestTimeoutMs?: number;
 }

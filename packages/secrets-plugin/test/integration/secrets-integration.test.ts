@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { ISecretManager } from '@setu-ts/common';
+import { CAPABILITIES } from '@setu-ts/common';
+import type { ILogger, IPlugin, ISecretManager } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 
@@ -32,6 +33,27 @@ describe('Secrets integration (through a real kernel app)', () => {
     } finally {
       delete process.env['INTEGRATION_DB_PASSWORD'];
     }
+  });
+
+  it('starts with a logger registered by hand that throws', async () => {
+    const lines: string[] = [];
+    const logger = {
+      debug: (message: string) => {
+        lines.push(message);
+        throw new Error('sink');
+      },
+    } as unknown as ILogger;
+    const handmade: IPlugin = {
+      name: 'handmade-logger',
+      version: '1.0.0',
+      provides: [CAPABILITIES.LOGGER],
+      register: (ctx) => ctx.services.register(CAPABILITIES.LOGGER, logger),
+    };
+    const app = createApplication({ plugins: [RuntimePlugin(), handmade, SecretsPlugin()] });
+    await app.start();
+    expect(lines).toEqual(['SecretsPlugin registered']);
+    expect(app.services.has(CAPABILITIES.SECRETS)).toBe(true);
+    await app.stop();
   });
 
   it('supports an injected cloud client end-to-end (aws-kms)', async () => {

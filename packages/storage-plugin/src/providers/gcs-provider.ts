@@ -13,6 +13,7 @@ import type {
   SignedUploadUrlOptions,
 } from '@setu-ts/common';
 import {
+  BackendUnavailableError,
   OptionalDependencyUnavailableError,
   StorageOperationUnsupportedError,
 } from '@setu-ts/common';
@@ -24,13 +25,7 @@ import {
 } from './provider-stream.ts';
 import { hasMethods } from './shape.ts';
 import type { StorageDeadline, StorageOperation } from './fault.ts';
-import {
-  answeredBelow500,
-  destroyOnAbort,
-  resolveRequestTimeout,
-  runBounded,
-  toStorageError,
-} from './fault.ts';
+import { answeredBelow500, resolveRequestTimeout, runBounded, toStorageError } from './fault.ts';
 import { signedUploadKeyRefusal, storageKeyRefusal } from '../services/storage-key.ts';
 import { createUploadWatchdog, idleUploadBody, uploadFailure } from './upload-stream.ts';
 import { assertStreamOptions, assertUploadSigningOptions } from './upload-options.ts';
@@ -189,7 +184,8 @@ export interface GcsProviderOptions {
    * it restarts on each chunk read from the producer, each chunk the SDK
    * write stream accepts and each `progress` event it emits. A demanded
    * chunk the producer holds for the bound fails as a source stall
-   * (`408`), not a backend fault.
+   * (`408`), not a backend fault. For `getStream`, it bounds each wait for the
+   * next chunk; the time the consumer takes between reads does not count.
    *
    * @default 30000
    * @since 0.14.0
@@ -278,8 +274,15 @@ export function adaptGcsModule(
               });
             },
             async download(signal?: AbortSignal) {
+              readRequestTimeout(file, deadline);
               const readable = file.createReadStream();
-              if (signal !== undefined) destroyOnAbort(readable, signal);
+              // Listening from before the first read, so an answer that is
+              // already attached when the bound expires is known.
+              const release = releaseWhenAttached(readable);
+              if (signal !== undefined) {
+                if (signal.aborted) release();
+                else signal.addEventListener('abort', release, { once: true });
+              }
               const chunks: Uint8Array[] = [];
               let size = 0;
               for await (const chunk of readable as AsyncIterable<unknown>) {
@@ -363,6 +366,7 @@ export function adaptGcsModule(
               },
             }),
             createReadStream() {
+              readRequestTimeout(file, deadline);
               return (file as { createReadStream(): NodeJS.ReadableStream }).createReadStream();
             },
           };
@@ -416,15 +420,17 @@ export async function loadGcsModule(): Promise<GcsSdkModule> {
 /**
  * Google Cloud Storage provider.
  *
- * Buffered downloads destroy their SDK stream when the request deadline
- * aborts. A `put` past its bound rejects with `BackendOutcomeUnknownError`
+ * Downloads give up their SDK stream when the request deadline expires: at
+ * once when the answer has arrived, otherwise as soon as it does, and an
+ * unanswered request ends about a second after the bound. A `put` past its bound rejects with `BackendOutcomeUnknownError`
  * and cancels the request that opens its resumable session; an upload
  * already streaming its data, or a single-request upload
  * (`resumable: false`), is not cancelled and may still finish. Every
  * failure other than GCS's not-found answer is classified by `toStorageError`. `getStream` waits for the first
  * chunk before it answers, so an absent object, a refused credential or an
  * outage surfaces before a response is sent; the stream after that is pulled,
- * not drained eagerly.
+ * not drained eagerly, and errors with `BackendUnavailableError` when the next
+ * chunk does not arrive within the bound or the connection is lost.
  *
  * @since 0.1.0
  */
@@ -581,6 +587,7 @@ export class GcsProvider implements StorageProvider {
       return await runBounded(this.#deadline, 'gcs', operation, run);
     } catch (error) {
       if (notFound !== undefined && isGcsNotFound(error)) return notFound.value;
+      if (operation === 'get') throw toGcsReadError(error, operation);
       throw toStorageError(error, 'gcs', operation, this.#options.client === undefined);
     }
   }
@@ -887,43 +894,42 @@ export class GcsProvider implements StorageProvider {
   async #peekedStream(
     readable: AsyncIterable<unknown>,
   ): Promise<ReadableStream<Uint8Array> | null> {
+    const deadline = this.#deadline;
+    const release = releaseWhenAttached(readable);
     const iterator = readable[Symbol.asyncIterator]();
-    let released = false;
-    const release = (): void => {
-      if (released) return;
-      released = true;
-      destroySource(readable);
+    // Lets go of a source whose read failed. Never awaited, and never in place
+    // of the read's own error, whether `return()` throws or rejects.
+    const abandon = (): void => {
+      release();
+      if (typeof (readable as { destroy?: unknown }).destroy === 'function') return;
+      void Promise.resolve()
+        .then(() => iterator.return?.())
+        .catch(() => {});
     };
     let first: IteratorResult<unknown>;
     try {
-      first = await runBounded(this.#deadline, 'gcs', 'getStream', () => iterator.next());
+      first = await runBounded(deadline, 'gcs', 'getStream', () => iterator.next());
     } catch (error) {
-      release();
-      if (typeof (readable as { destroy?: unknown }).destroy !== 'function') {
-        // Cleanup never replaces the first-read error, whether `return()`
-        // throws synchronously or rejects.
-        try {
-          void Promise.resolve(iterator.return?.()).catch(() => {});
-        } catch {
-          // Ignored: the first-read error is the one reported.
-        }
-      }
+      abandon();
       if (isGcsNotFound(error)) return null;
-      throw toStorageError(error, 'gcs', 'getStream');
+      throw toGcsReadError(error, 'getStream');
     }
-    return new ReadableStream<Uint8Array>({
+    const source: UnderlyingDefaultSource<Uint8Array> = {
       start(controller): void {
         if (first.done === true) controller.close();
         else controller.enqueue(toBytes(first.value));
       },
       async pull(controller): Promise<void> {
         try {
-          const next = await iterator.next();
+          // The SDK reports nothing when a body with a `Content-Length` is cut
+          // short, so each wait for a chunk is bounded. The time the consumer
+          // takes between reads is not part of any wait.
+          const next = await runBounded(deadline, 'gcs', 'getStream', () => iterator.next());
           if (next.done === true) controller.close();
           else controller.enqueue(toBytes(next.value));
         } catch (error) {
-          release();
-          controller.error(error);
+          abandon();
+          controller.error(toGcsReadError(error, 'getStream'));
         }
       },
       async cancel(): Promise<void> {
@@ -935,7 +941,10 @@ export class GcsProvider implements StorageProvider {
         // that read settles, as `createReadStream()` documents.
         await iterator.return?.();
       },
-    });
+    };
+    // No read ahead: a chunk is asked for, and its bound starts, only when the
+    // consumer reads.
+    return new ReadableStream<Uint8Array>(source, { highWaterMark: 0 });
   }
 }
 
@@ -956,6 +965,88 @@ export function sessionRequestSignal(file: unknown, signal: AbortSignal): void {
   interceptors.push({
     request: (requestOptions: Record<string, unknown>) => ({ ...requestOptions, signal }),
   });
+}
+
+/** How much later than the provider's bound a read request ends on its own. */
+const READ_REQUEST_GRACE_MS = 1000;
+
+/**
+ * Ends an unanswered download request a little after the provider's bound. A
+ * read stream given up before its answer cannot be destroyed yet
+ * ({@linkcode releaseWhenAttached}), and the SDK would otherwise hold the
+ * request for its own 60 seconds. Like {@linkcode sessionRequestSignal}, it goes
+ * through the interceptors of a `File` built for this one call. The SDK's timer
+ * covers the wait for the answer only, so a slow body is not cut.
+ *
+ * @param file - The SDK file handle this download reads through
+ * @param deadline - The provider's bound
+ */
+function readRequestTimeout(file: unknown, deadline: StorageDeadline): void {
+  const interceptors = (file as { interceptors?: unknown }).interceptors;
+  if (deadline.timeoutMs === 0 || !Array.isArray(interceptors)) return;
+  const timeout = Math.min(deadline.timeoutMs + READ_REQUEST_GRACE_MS, MAX_TIMER_MS);
+  interceptors.push({
+    request: (requestOptions: Record<string, unknown>) => ({ ...requestOptions, timeout }),
+  });
+}
+
+/** The largest delay a timer accepts. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/**
+ * Builds the function that gives up a download stream.
+ *
+ * The SDK hands back a duplex stream and pipes the answer into it when the
+ * answer arrives. Destroying it earlier makes that pipe throw
+ * `ERR_STREAM_UNABLE_TO_PIPE` where nothing can catch it, which ends the
+ * process. So a duplex nothing has reached yet is only marked: it is destroyed
+ * at its `pipe` event, and an error until then is swallowed. Any other source
+ * is destroyed at once.
+ *
+ * @param source - The stream the client returned, before its first read
+ * @returns Gives the stream up; calls after the first do nothing
+ */
+function releaseWhenAttached(source: unknown): () => void {
+  let released = false;
+  const stream = source as {
+    write?: unknown;
+    once?: (event: string, listener: () => void) => unknown;
+    on?: (event: string, listener: () => void) => unknown;
+    readableDidRead?: unknown;
+    readableLength?: unknown;
+  };
+  let attached = typeof stream.write !== 'function' || typeof stream.once !== 'function';
+  if (!attached) {
+    stream.once?.('pipe', () => {
+      attached = true;
+      if (released) destroySource(source);
+    });
+  }
+  return () => {
+    if (released) return;
+    released = true;
+    if (attached || stream.readableDidRead === true || Number(stream.readableLength) > 0) {
+      destroySource(source);
+      return;
+    }
+    stream.on?.('error', () => {});
+  };
+}
+
+/**
+ * Classifies a failed download. A chunked body cut short ends the SDK's stream
+ * with `ERR_STREAM_PREMATURE_CLOSE`, which is a lost connection here and is not
+ * in the shared fault table, because elsewhere it can also mean the reader left.
+ *
+ * @param error - The rejection
+ * @param operation - The call that failed
+ * @returns The error to throw
+ */
+function toGcsReadError(error: unknown, operation: 'get' | 'getStream'): Error {
+  if ((error as { code?: unknown } | null | undefined)?.code === 'ERR_STREAM_PREMATURE_CLOSE') {
+    return new BackendUnavailableError(`storage-plugin (gcs): ${operation}`, { cause: error });
+  }
+  return toStorageError(error, 'gcs', operation);
 }
 
 /** Converts a stream chunk to bytes (a node `Buffer` already is one). */

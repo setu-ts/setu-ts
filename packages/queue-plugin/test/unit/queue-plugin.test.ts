@@ -180,6 +180,11 @@ class FakeContext {
   get runtime(): IRuntimeServices {
     return this.#runtime ?? new FakeRuntime();
   }
+
+  /** The registered logger, as the kernel's `ctx.logger` finds it. */
+  get logger(): unknown {
+    return this.services.has('logger') ? this.services.get('logger') : undefined;
+  }
 }
 
 describe('QueuePlugin', () => {

@@ -63,6 +63,12 @@ describe('SnsPublisher', () => {
   it.each([-1, NaN, Infinity, 2147483648])('refuses requestTimeoutMs %s', (requestTimeoutMs) =>
     expect(() => new SnsPublisher({ topicArn: 'topic', requestTimeoutMs })).toThrow(RangeError),
   );
+  it('refuses a FIFO topic, naming the supported kind', () => {
+    const topicArn = 'arn:aws:sns:us-east-1:123456:orders.fifo';
+    expect(() => new SnsPublisher({ topicArn })).toThrow(RangeError);
+    expect(() => new SnsPublisher({ topicArn })).toThrow('only standard topics');
+  });
+
   describe('connect()', () => {
     it('uses injected client', async () => {
       const transport: ISnsTransport = {
