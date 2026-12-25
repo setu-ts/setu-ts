@@ -100,9 +100,9 @@ finding prints.
   the `k8s/` ones under another name.
 - It left `public/`, `prisma/`, `drizzle/`, their config files and the credentials file at the root.
   Move them into `apps/<member>/` with their ignore rules, such as `/prisma/dev.db`.
-- It recorded the `memory` broker. Add the `setu.W009` lines, import `messagingOptions` from the
-  same module, pass `messagingOptions()` (full-stack: `messagingOptions(config)`) to the messaging
-  call, then run `setu workspace broker <name>`.
+- It recorded the `memory` broker. Add the `setu.W009` lines, import `messagingOptions` from
+  `src/transport/index.ts`, pass `messagingOptions()` (full-stack: `messagingOptions(config)`) to
+  the messaging call, then run `setu workspace broker <name>`.
 
 ### Move Wrangler and `compatibility_date` together on Workers
 

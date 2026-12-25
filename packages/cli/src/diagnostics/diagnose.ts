@@ -798,7 +798,8 @@ export async function diagnoseProject(
   const starter = composingStarter(config);
   if (elsewhere !== undefined) {
     // What this file registers itself, and what a starter used here registers, an
-    // optional arm when a call of the starter itself sets it or hides it. The rest may be registered over there.
+    // optional arm when a call of the starter itself sets it or hides it. The rest
+    // may be registered over there.
     const unsetArm = (pkg: string): boolean =>
       GATED_STARTER_ARMS.has(pkg) &&
       configAst.starterCalls.every((call) => {
