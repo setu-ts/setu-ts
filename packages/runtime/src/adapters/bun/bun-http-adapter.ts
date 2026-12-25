@@ -21,10 +21,12 @@ import type {
 } from '@setu-ts/common';
 import { isPromiseLike, upgradeIntentOf } from '@setu-ts/common';
 import {
+  bodyReceived,
   mapSnapshotToWebResponse,
   mapWebRequestToFrameworkRequest,
 } from '../shared/fetch-mapping.ts';
 import type { HttpAdapterOptions } from '../shared/adapter-options.ts';
+import { closesWithResponse } from '../shared/drain-connection.ts';
 import { refuseWebHost } from '../shared/host-header.ts';
 import { refuseRequest } from '../shared/refused-request.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
@@ -157,6 +159,7 @@ export function abortSilentlyOnSourceError(
 export class BunHttpServerHandle {
   #handler: ((request: IRequest) => IResponse | Promise<IResponse>) | null = null;
   #server: BunServer | null = null;
+  #draining = false;
   readonly #upgrades = new UpgradeRouterStore();
   readonly #maxBodyBytes: number | undefined;
   readonly #ceiling: WebSocketCeilingReport;
@@ -205,6 +208,11 @@ export class BunHttpServerHandle {
    */
   setRpcHandler(_handler: RpcFetchHandler): void {
     // No-op — the handler is no longer used (M70a).
+  }
+
+  /** Makes every later response close its connection. */
+  beginDrain(): void {
+    this.#draining = true;
   }
 
   /**
@@ -289,17 +297,42 @@ export class BunHttpServerHandle {
       }
 
       // Check for upgrade intent written by the kernel terminal handler.
-      const finish = (frameworkResponse: IResponse): Response | undefined => {
+      const finish = (
+        frameworkResponse: IResponse,
+      ): Response | undefined | Promise<Response | undefined> => {
         const intent = upgradeIntentOf(frameworkRequest);
         if (intent !== undefined) {
           return this.#performBunUpgrade(request, server, intent);
         }
         const snapshot = frameworkResponse.snapshot();
-        if (!snapshot.streaming) return mapSnapshotToWebResponse(snapshot);
-        // A quiet stream (SSE between heartbeats) is not idle: Bun would close
-        // it after 10 s, while Node and Deno never close a response stream.
-        server.timeout?.(request, 0);
-        return mapSnapshotToWebResponse(snapshot, abortSilentlyOnSourceError(snapshot.body));
+        const respond = (closes: boolean): Response => {
+          let response: Response;
+          if (snapshot.streaming) {
+            // A quiet stream (SSE between heartbeats) is not idle: Bun would close
+            // it after 10 s, while Node and Deno never close a response stream.
+            server.timeout?.(request, 0);
+            response = mapSnapshotToWebResponse(
+              snapshot,
+              abortSilentlyOnSourceError(snapshot.body),
+            );
+          } else {
+            response = mapSnapshotToWebResponse(snapshot);
+          }
+          // Bun closes the socket itself once it has sent this header.
+          if (closes) response.headers.set('connection', 'close');
+          return response;
+        };
+        if (!this.#draining) return respond(false);
+        const closes = closesWithResponse(
+          {
+            transferEncoding: request.headers.get('transfer-encoding'),
+            contentLength: request.headers.get('content-length'),
+            received: () => bodyReceived(frameworkRequest),
+          },
+          frameworkRequest,
+          snapshot,
+        );
+        return typeof closes === 'boolean' ? respond(closes) : closes.then(respond);
       };
 
       // Run the framework handler FIRST — middleware pipeline applies
@@ -408,6 +441,20 @@ export class BunHttpAdapter implements IHttpAdapter {
 
     this.#handle.server = server;
     return this.#handle;
+  }
+
+  /**
+   * Starts the drain (see `IHttpAdapter.beginDrain`): every response from then
+   * on closes its connection, so a client opens its next one elsewhere.
+   *
+   * @param handle - The handle `listen` returned
+   * @since 0.15.0
+   */
+  beginDrain(handle: ServerHandle): void {
+    if (!isBunHttpServerHandle(handle)) {
+      throw new Error('Invalid server handle for BunHttpAdapter');
+    }
+    handle.beginDrain();
   }
 
   async close(handle: ServerHandle): Promise<void> {

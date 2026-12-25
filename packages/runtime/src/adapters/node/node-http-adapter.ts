@@ -47,6 +47,7 @@ import {
   refuseRequest,
 } from '../shared/refused-request.ts';
 import { refuseNodeHost } from '../shared/host-header.ts';
+import { closesWithResponse } from '../shared/drain-connection.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
 import { ABNORMAL_CLOSURE } from '../shared/web-socket-transport.ts';
 import type { NodeIncomingMessage, RawUpgradeSocket, WsModuleLike } from './node-ws-upgrader.ts';
@@ -92,6 +93,12 @@ export interface NodeOutgoing {
    * @since 0.14.0
    */
   destroy?(): void;
+  /**
+   * Whether the connection stays open after this response. The adapter clears
+   * it during the drain, and Node then writes `Connection: close`.
+   * @since 0.15.0
+   */
+  shouldKeepAlive?: boolean;
   /**
    * The HTTP/2 stream behind an `Http2ServerResponse`. A failed body resets
    * it with an error code: `destroy()` sends `RST_STREAM(NO_ERROR)`, which an
@@ -634,6 +641,7 @@ export class NodeHttpServerHandle {
   readonly #upgrades = new UpgradeRouterStore();
   readonly #coordinator: NodeUpgradeCoordinator;
   readonly #maxBodyBytes: number | undefined;
+  #draining = false;
   readonly #reportError: ((record: Readonly<Record<string, unknown>>) => void) | undefined;
   /**
    * The listener's scheme: `https` only when this adapter terminates TLS. A
@@ -835,6 +843,11 @@ export class NodeHttpServerHandle {
     }
   }
 
+  /** Makes every later HTTP/1.1 response close its connection. */
+  beginDrain(): void {
+    this.#draining = true;
+  }
+
   /** Shuts down the `ws` server, when one was ever created. */
   closeWebSocketServer(): void {
     this.#coordinator.close();
@@ -956,6 +969,45 @@ export class NodeHttpServerHandle {
 
     const snapshot = frameworkResponse.snapshot();
     const outgoing = env?.outgoing;
+    // HTTP/2 clients were told by GOAWAY; an HTTP/1.1 connection must close.
+    const incoming = env?.incoming;
+    if (this.#draining && outgoing !== undefined && incoming !== undefined) {
+      const closes = isHttp2Stream(incoming)
+        ? false
+        : closesWithResponse(
+            {
+              transferEncoding: incoming.headers?.['transfer-encoding'],
+              contentLength: incoming.headers?.['content-length'],
+              received: () => incoming.complete === true,
+            },
+            frameworkRequest,
+            snapshot,
+          );
+      if (typeof closes !== 'boolean') {
+        return closes.then((close) => {
+          if (close) outgoing.shouldKeepAlive = false;
+          return this.#writeResponse(frameworkRequest, snapshot, outgoing);
+        });
+      }
+      if (closes) outgoing.shouldKeepAlive = false;
+    }
+    return this.#writeResponse(frameworkRequest, snapshot, outgoing);
+  }
+
+  /**
+   * Builds the web response for a snapshot, with its trailers and the
+   * connection cut where a streamed body fails.
+   *
+   * @param frameworkRequest - The normalized request
+   * @param snapshot - The framework response
+   * @param outgoing - The Node response, when served
+   * @returns The web response
+   */
+  #writeResponse(
+    frameworkRequest: IRequest,
+    snapshot: ResponseSnapshot,
+    outgoing: NodeOutgoing | undefined,
+  ): Response {
     if (outgoing !== undefined && lacksNativeContentType(snapshot)) {
       suppressDefaultContentType(outgoing);
     }
@@ -1081,7 +1133,8 @@ export class NodeHttpAdapter implements IHttpAdapter {
 
   /**
    * Starts the drain (see `IHttpAdapter.beginDrain`): GOAWAY to every HTTP/2
-   * session, idle HTTP/1.1 keep-alive connections closed.
+   * session, idle HTTP/1.1 keep-alive connections closed, and every HTTP/1.1
+   * response from then on closes its connection.
    *
    * @param handle - The handle `listen` returned
    */
@@ -1091,6 +1144,7 @@ export class NodeHttpAdapter implements IHttpAdapter {
     }
     const server = handle.server;
     if (server === null) return;
+    handle.beginDrain();
     if (server.drain !== undefined) server.drain();
     else server.closeIdleConnections?.();
   }

@@ -206,6 +206,7 @@ export class DenoHttpServerHandle {
   readonly #scheme: 'http' | 'https';
 
   readonly #ceiling: WebSocketCeilingReport;
+  #draining = false;
   readonly #reportError: ((record: Readonly<Record<string, unknown>>) => void) | undefined;
 
   constructor(
@@ -242,6 +243,11 @@ export class DenoHttpServerHandle {
    */
   setRpcHandler(_handler: RpcFetchHandler): void {
     // No-op — the handler is no longer used (M70a).
+  }
+
+  /** Makes every later response ask its client to close the connection. */
+  beginDrain(): void {
+    this.#draining = true;
   }
 
   /**
@@ -303,9 +309,13 @@ export class DenoHttpServerHandle {
           return this.#performUpgrade(request, intent);
         }
         const snapshot = frameworkResponse.snapshot();
-        return snapshot.streaming
+        const response = snapshot.streaming
           ? mapSnapshotToWebResponse(snapshot, markSourceErrors(snapshot.body))
           : mapSnapshotToWebResponse(snapshot);
+        // Deno sends the header and leaves closing to the client, so a client
+        // still sending its body loses nothing.
+        if (this.#draining && info !== undefined) response.headers.set('connection', 'close');
+        return response;
       };
 
       // Run the framework handler FIRST — this executes the full middleware
@@ -461,6 +471,21 @@ export class DenoHttpAdapter implements IHttpAdapter {
       }
     }
     return this.#handle;
+  }
+
+  /**
+   * Starts the drain (see `IHttpAdapter.beginDrain`): every response from then
+   * on carries `Connection: close`, so a client opens its next connection
+   * elsewhere. `Deno.serve` gives no session control, so no HTTP/2 `GOAWAY`.
+   *
+   * @param handle - The handle `listen` returned
+   * @since 0.15.0
+   */
+  beginDrain(handle: ServerHandle): void {
+    if (!isDenoHttpServerHandle(handle)) {
+      throw new Error('Invalid server handle for DenoHttpAdapter');
+    }
+    handle.beginDrain();
   }
 
   async close(handle: ServerHandle): Promise<void> {

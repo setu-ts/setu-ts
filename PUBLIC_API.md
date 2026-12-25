@@ -329,9 +329,10 @@ With a logger registered, `stop()` logs `Server stopping` (`{ inFlight }`) as it
 `Shutdown drain finished` (`{ durationMs, remaining, timedOut }`, at `warn` when `timedOut`) and
 `Server stopped` (`{ durationMs }`, at `warn` with `{ error }` when a hook failed). After the
 `onStopping` hooks the kernel calls `IHttpAdapter.beginDrain` once (Node: HTTP/2 `GOAWAY`, idle
-HTTP/1.1 connections closed), then waits up to `drainTimeoutMs` for in-flight requests. A streamed
-RPC reply (gRPC, Connect, gRPC-Web) holds the drain until it ends, and so does a streamed body whose
-request registered `ctx.defer` cleanups; other streamed bodies do not.
+HTTP/1.1 connections closed; since 0.15.0 later HTTP/1.1 responses close theirs, on Bun and Deno
+too), then waits up to `drainTimeoutMs` for in-flight requests. A streamed RPC reply (gRPC, Connect,
+gRPC-Web) holds the drain until it ends, and so does a streamed body whose request registered
+`ctx.defer` cleanups; other streamed bodies do not.
 
 While it runs, the kernel subscribes `IRuntimeServices.onFatalError`, so an uncaught exception or an
 unhandled rejection logs one `fatal` line, `Process failed` (`{ origin, error }`); the process still
@@ -17054,8 +17055,10 @@ Contract notes:
   plugin registers.
 - `IHttpAdapter.beginDrain?(handle)` (0.14.0) starts the drain while in-flight requests continue:
   the Node adapter sends HTTP/2 `GOAWAY` to every session (and to any that opens later) and closes
-  idle HTTP/1.1 connections. Deno omits it (`Deno.serve` has no session control) and says so once at
-  `listen` when HTTP/2 is configured; Bun serves HTTP/2 through the Node adapter.
+  idle HTTP/1.1 connections. Since 0.15.0 every HTTP/1.1 response during the drain closes its
+  connection on Node, Bun and Deno, except on Node and Bun while the request body is still arriving.
+  Deno sends no `GOAWAY` (`Deno.serve` has no session control) and says so once at `listen` when
+  HTTP/2 is configured; Bun serves HTTP/2 through the Node adapter. Workers omits the method.
 - `IHttpAdapter.close(handle)` stops accepting requests at once and resolves when the adapter has
   finished closing: the promise settles when the adapter finished closing, or when its bound is
   reached. On Node and Bun, connections still open after 1 000 ms are ended — Node also ends the

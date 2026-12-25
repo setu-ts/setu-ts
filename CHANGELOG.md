@@ -50,6 +50,8 @@ All notable changes to this project are documented here. The format follows
 - **runtime** (M152c) — A request whose `Host`, HTTP/2 `:authority` or absolute target is not a
   valid host, or that has two `Host` lines, answers 400 on Node, Deno and Bun, instead of a 500 or
   another path or host.
+- **runtime** (M152c) — A connection that a client keeps open is closed with its next HTTP/1.1
+  response while the application drains, on Node, Bun and Deno, so the client stops collecting 503s.
 - **static-plugin** (M152c) — A 404 carries the configured error body instead of an empty one.
 - **telemetry-plugin** (M152c) — On Workers a request's spans are exported before the invocation
   ends, given `RuntimePlugin({ waitUntil })`.

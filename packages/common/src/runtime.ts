@@ -792,12 +792,14 @@ export interface IHttpAdapter {
    * The kernel calls it once, as `stop()` begins draining, before
    * {@linkcode IHttpAdapter.close}.
    *
-   * The Node adapter sends HTTP/2 `GOAWAY` on every open session (a client
-   * then opens new streams elsewhere; a stream it opened after the `GOAWAY`
-   * is refused without being processed) and closes idle HTTP/1.1
-   * keep-alive connections. Bun serving HTTP/2 runs on the Node adapter.
-   * Absent on Deno, whose `Deno.serve` gives no session control, and on
-   * Workers, which has no server to drain.
+   * From then on every HTTP/1.1 response closes its connection, except where a
+   * request body is still arriving, so a client that keeps connections open
+   * moves on instead of collecting `503`s. The Node adapter also sends HTTP/2
+   * `GOAWAY` on every open session (a client then opens new streams elsewhere;
+   * a stream it opened after the `GOAWAY` is refused without being processed)
+   * and closes idle HTTP/1.1 keep-alive connections. Bun serving HTTP/2 runs
+   * on the Node adapter. Deno gives no session control, so it sends no
+   * `GOAWAY`. Absent on Workers, which has no server to drain.
    *
    * @param handle - The server handle returned by `listen`
    * @since 0.14.0
