@@ -113,7 +113,7 @@ export function refreshTokenStoreContract(
       rotated: false,
       record: { jti: record('1').jti, revoked: true },
     });
-    expect((await store.get(record('2').jti))?.revoked ?? true).toBe(true);
+    expect(await store.get(record('2').jti)).toBeNull();
   });
 
   it('never un-revokes a family by saving its record again', async () => {

@@ -958,8 +958,8 @@ it(
   { skip: skipTx },
   async () => {
     const adapter = new MongoAdapter({
-      // One node cannot acknowledge for three.
-      url: `${url}&w=3&wtimeoutMS=200`,
+      // The most members a replica set can have: no test server has them all.
+      url: `${url}&w=50&wtimeoutMS=200`,
       database: 'setu_unconfirmed',
       collections: {
         Row: { collection: `rows_${crypto.randomUUID().replaceAll('-', '')}`, primaryKey: 'id' },

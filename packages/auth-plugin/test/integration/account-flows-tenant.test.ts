@@ -260,7 +260,9 @@ describe('account flows with accounts per tenant', () => {
     await h.app.app.services.get(CAPABILITIES.ACCOUNT_FLOWS).requestPasswordReset('x@y.z', {
       tenant,
     });
-    await vi.waitFor(() => expect(h.directory.scopes.length).toBeGreaterThan(1));
+    // Stopping waits for the detached deliveries, so a mail still on its way counts.
+    await h.app.app.stop();
+    expect(h.directory.scopes.length).toBeGreaterThan(1);
     expect(h.app.mailer.sent).toEqual([]);
     expect(h.lines).toEqual([]);
   });
