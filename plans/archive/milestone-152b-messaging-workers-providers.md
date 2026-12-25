@@ -495,7 +495,9 @@ refused provider answer has a bound and a named status.
   this replaces are gone.
 - **Why:** A lost log line must not change a delivery, a publish, a recovery or a shutdown. On Redis
   Streams it skipped the dead letter and rejected unhandled, which ends a Node process.
-  `LoggerPlugin` already guards a custom logger; one registered or passed in by hand was not.
+  `LoggerPlugin` already contains a throw from a custom logger; one registered or passed in by hand
+  had no guard. A custom logger that rejects is still not contained inside `LoggerPlugin`, which is
+  outside this milestone.
 - **Test home:** `broker-logger.test.ts`, `throwing-logger.test.ts`.
 
 ### 3.23 SQS shutdown and an unreadable message (added scope, maintainer 2026-12-25)

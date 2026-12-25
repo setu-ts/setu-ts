@@ -64,8 +64,9 @@ All notable changes to this project are documented here. The format follows
   `disconnect()` has begun, and a `subscribeBatch` that fails deletes the `fanOut` subscription it
   created.
 - **messaging-plugin** (M152b) — A logger that throws or rejects no longer stops a broker's
-  dead-lettering, recovery or shutdown, or ends the process. This needs a logger registered or
-  passed in by hand: `LoggerPlugin` already guards the one it is given.
+  dead-lettering, recovery or shutdown, or ends the process. This covers a logger registered or
+  passed in by hand. `LoggerPlugin` already catches a throw from the one it is given, but not yet a
+  rejection.
 - **sse-plugin, cloudflare-plugin** (M152b) — On Workers each SSE stream has its own link to the
   hub, so streams keep receiving frames from other isolates and a publish no longer hangs.
 - **sse-plugin** (M152b) — Refused backplane messages are logged at most once a minute, with a
