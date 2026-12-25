@@ -621,7 +621,7 @@ describe('the shell logical working directory', () => {
         portAvailable: () => Promise.resolve(true),
       };
       expect(await runMain({ fs, now: () => 0, hrtime: () => 0 }, host)).toBe(0);
-      expect(fs.writes).toEqual([`${root}/AGENTS.md`]);
+      expect(fs.projectWrites).toEqual([`${root}/AGENTS.md`]);
     } finally {
       if (previous === undefined) delete process.env['PWD'];
       else process.env['PWD'] = previous;

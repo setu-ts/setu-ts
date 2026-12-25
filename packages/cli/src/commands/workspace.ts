@@ -1,5 +1,6 @@
 /** Workspace maintenance commands. */
 
+import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import {
   DEVTOOL_ENTRY_MODULE,
@@ -55,7 +56,7 @@ import { detectPlugins } from '../utils/plugin-detector.ts';
 import { allocateDevPort } from '../workspace/manifest.ts';
 
 /** Dependencies reached by workspace maintenance commands. */
-export interface WorkspaceCommandDependencies {
+export interface WorkspaceCommandDependencies extends IProjectLockDependencies {
   readonly fs: IFileSystem;
   readonly cwd: string;
   readonly log: (message: string) => void;
@@ -274,15 +275,16 @@ async function runTransportOperation(
     deps.error(read.message);
     return EXIT_USAGE;
   }
-  return await applyTransportChange(
-    deps,
-    resolveDir(deps.cwd, stringFlag(args.flags, 'dir')),
-    read.change,
-    {
-      dryRun: args.flags['dry-run'] === true,
+  const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
+  const dryRun = args.flags['dry-run'] === true;
+  // Taken here, not in the shared step: `add grpc` calls that one while it
+  // already holds the workspace's lock.
+  return await runWithProjectLock(deps, dir, !dryRun, `workspace ${args.positionals[0]}`, () =>
+    applyTransportChange(deps, dir, read.change, {
+      dryRun,
       force: args.flags['force'] === true,
       reconcile: false,
-    },
+    }),
   );
 }
 
@@ -445,133 +447,151 @@ export async function runWorkspaceCommand(
   }
 
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
-  const read = await readWorkspaceManifest(deps.fs, dir);
-  if (!read.ok) {
-    reportUnusableWorkspace(dir, read.problem, deps.error);
-    return EXIT_ERROR;
-  }
-  for (const warning of read.warnings) deps.error(`warning: ${warning}`);
-  const reconciliation = await reconcileMembers(deps.fs, dir, read.manifest);
-  if (!reconciliation.ok) {
-    deps.error(describeReconcileFailure(reconciliation));
-    return EXIT_ERROR;
-  }
-  for (const member of read.manifest.members) {
-    if (member.devtoolPort === undefined) continue;
-    const path = joinPath(dir, MEMBERS_DIR, member.name, DEVTOOL_ENTRY_MODULE);
-    let source: string | undefined;
-    try {
-      source = new TextDecoder().decode(await deps.fs.readFile(path));
-    } catch {
-      source = undefined;
-    }
-    if (source === undefined) {
-      deps.error(
-        `${escapeName(
-          path,
-        )}: the member records devtool port ${member.devtoolPort} but this entry is missing, so the launcher has nothing to start; recreate it with ${cliInvocation(read.manifest.runtime)} devtool enable ${escapeName(
-          member.name,
-        )}, then run this again.`,
-      );
-      return EXIT_ERROR;
-    }
-    if (!isDevEntry(source, member.devtoolPort)) {
-      deps.error(
-        `${escapeName(
-          path,
-        )}: the devtool launcher accepts only the CLI's rendering of this file, so an edited entry cannot be launched; restore it (delete it and run ${cliInvocation(read.manifest.runtime)} devtool enable ${escapeName(
-          member.name,
-        )}) or move the port literal yourself.`,
-      );
-      return EXIT_ERROR;
-    }
-  }
-  const fullStack = new Set<string>();
-  for (const member of read.manifest.members)
-    if (
-      (await detectPlugins(deps.fs, joinPath(dir, MEMBERS_DIR, member.name))).has(
-        'react-router-plugin',
-      )
-    )
-      fullStack.add(member.name);
-  const next = await reallocate(
-    read.manifest,
-    deps.portAvailable ?? assumePortAvailable,
-    fullStack,
-  );
-  if (next === undefined) {
-    deps.error(`No bindable ports remain between ${read.manifest.basePort} and ${MAX_PORT}.`);
-    return EXIT_ERROR;
-  }
-  const files = managedFiles(next).map((file) => ({ ...file, path: joinPath(dir, file.path) }));
-  // Advice waits until the plan is not refused (a dry run) or written (a real
-  // run), so a refusal or a rolled-back run prints only itself.
-  const advice: string[] = [];
-  const advise = (line: string): void => {
-    advice.push(line);
-  };
-  for (const member of next.members) {
-    const old = read.manifest.members.find((entry) => entry.name === member.name)!;
-    // Discovery now exports the new VITE_PORT, but dev.ts is the developer's file:
-    // one that does not read it keeps its own port, so say which lines to set.
-    if (member.vitePort !== undefined) {
-      const devPath = joinPath(dir, MEMBERS_DIR, member.name, 'dev.ts');
-      const dev = await readExistingText(deps.fs, devPath).catch(() => undefined);
-      if (dev !== undefined && !(dev.includes(DISCOVERY_SPECIFIER) && /\bVITE_PORT\b/.test(dev))) {
-        advise(
-          `Set the two development port lines in ${escapeName(devPath)} from the discovery module (Vite port ${member.vitePort}):`,
-        );
-        advise(`  import { SERVICE_PORT, VITE_PORT } from '${DISCOVERY_SPECIFIER}';`);
-        advise('  const port = SERVICE_PORT; const vitePort = VITE_PORT;');
+  return await runWithProjectLock(
+    deps,
+    dir,
+    args.flags['dry-run'] !== true,
+    'workspace ports',
+    async () => {
+      const read = await readWorkspaceManifest(deps.fs, dir);
+      if (!read.ok) {
+        reportUnusableWorkspace(dir, read.problem, deps.error);
+        return EXIT_ERROR;
       }
-    }
-    if (old.inspectPort === undefined) {
-      advise(
-        `Set start:debug in ${escapeName(joinPath(dir, MEMBERS_DIR, member.name))} to use --inspect=127.0.0.1:${member.inspectPort}; no old inspector port was recorded, so the script was left unchanged.`,
+      for (const warning of read.warnings) deps.error(`warning: ${warning}`);
+      const reconciliation = await reconcileMembers(deps.fs, dir, read.manifest);
+      if (!reconciliation.ok) {
+        deps.error(describeReconcileFailure(reconciliation));
+        return EXIT_ERROR;
+      }
+      for (const member of read.manifest.members) {
+        if (member.devtoolPort === undefined) continue;
+        const path = joinPath(dir, MEMBERS_DIR, member.name, DEVTOOL_ENTRY_MODULE);
+        let source: string | undefined;
+        try {
+          source = new TextDecoder().decode(await deps.fs.readFile(path));
+        } catch {
+          source = undefined;
+        }
+        if (source === undefined) {
+          deps.error(
+            `${escapeName(
+              path,
+            )}: the member records devtool port ${member.devtoolPort} but this entry is missing, so the launcher has nothing to start; recreate it with ${cliInvocation(read.manifest.runtime)} devtool enable ${escapeName(
+              member.name,
+            )}, then run this again.`,
+          );
+          return EXIT_ERROR;
+        }
+        if (!isDevEntry(source, member.devtoolPort)) {
+          deps.error(
+            `${escapeName(
+              path,
+            )}: the devtool launcher accepts only the CLI's rendering of this file, so an edited entry cannot be launched; restore it (delete it and run ${cliInvocation(read.manifest.runtime)} devtool enable ${escapeName(
+              member.name,
+            )}) or move the port literal yourself.`,
+          );
+          return EXIT_ERROR;
+        }
+      }
+      const fullStack = new Set<string>();
+      for (const member of read.manifest.members)
+        if (
+          (await detectPlugins(deps.fs, joinPath(dir, MEMBERS_DIR, member.name))).has(
+            'react-router-plugin',
+          )
+        )
+          fullStack.add(member.name);
+      const next = await reallocate(
+        read.manifest,
+        deps.portAvailable ?? assumePortAvailable,
+        fullStack,
       );
-      continue;
-    }
-    files.push(
-      ...(await planInspectorRewrite(
-        deps.fs,
-        joinPath(dir, MEMBERS_DIR, member.name),
-        next.runtime,
-        member.inspectPort!,
-        advise,
-        old.inspectPort,
-      )),
-    );
-  }
-  if (args.flags['dry-run'] === true) {
-    // Classified from the FORMATTED bytes the real run writes.
-    if (await refusedDryRunContainment(deps, files, dir)) return EXIT_ERROR;
-    for (const line of advice) deps.log(line);
-    for (const file of await formatForWriter(files, next.runtime, dir, deps.error, undefined, deps))
-      deps.log(await dryRunLine(deps.fs, file));
-    return EXIT_OK;
-  }
-  try {
-    const outcomes = await writeFiles(
-      deps.fs,
-      await formatForWriter(files, next.runtime, dir, deps.error, undefined, deps),
-      deps.interrupt === undefined ? { root: dir } : { root: dir, signal: deps.interrupt },
-    );
-    for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
-    logPreloadCreated(deps.log, outcomes, dir);
-  } catch (cause) {
-    const interrupted = interruptionMessage(cause);
-    if (interrupted !== undefined) {
-      deps.error(interrupted);
-      return EXIT_INTERRUPTED;
-    }
-    deps.error(
-      `Failed to update workspace ports: ${escapeName(
-        cause instanceof Error ? cause.message : String(cause),
-      )}`,
-    );
-    return EXIT_ERROR;
-  }
-  for (const line of advice) deps.log(line);
-  deps.log('Reallocated workspace ports and regenerated discovery and deployment files.');
-  return EXIT_OK;
+      if (next === undefined) {
+        deps.error(`No bindable ports remain between ${read.manifest.basePort} and ${MAX_PORT}.`);
+        return EXIT_ERROR;
+      }
+      const files = managedFiles(next).map((file) => ({ ...file, path: joinPath(dir, file.path) }));
+      // Advice waits until the plan is not refused (a dry run) or written (a real
+      // run), so a refusal or a rolled-back run prints only itself.
+      const advice: string[] = [];
+      const advise = (line: string): void => {
+        advice.push(line);
+      };
+      for (const member of next.members) {
+        const old = read.manifest.members.find((entry) => entry.name === member.name)!;
+        // Discovery now exports the new VITE_PORT, but dev.ts is the developer's file:
+        // one that does not read it keeps its own port, so say which lines to set.
+        if (member.vitePort !== undefined) {
+          const devPath = joinPath(dir, MEMBERS_DIR, member.name, 'dev.ts');
+          const dev = await readExistingText(deps.fs, devPath).catch(() => undefined);
+          if (
+            dev !== undefined &&
+            !(dev.includes(DISCOVERY_SPECIFIER) && /\bVITE_PORT\b/.test(dev))
+          ) {
+            advise(
+              `Set the two development port lines in ${escapeName(devPath)} from the discovery module (Vite port ${member.vitePort}):`,
+            );
+            advise(`  import { SERVICE_PORT, VITE_PORT } from '${DISCOVERY_SPECIFIER}';`);
+            advise('  const port = SERVICE_PORT; const vitePort = VITE_PORT;');
+          }
+        }
+        if (old.inspectPort === undefined) {
+          advise(
+            `Set start:debug in ${escapeName(joinPath(dir, MEMBERS_DIR, member.name))} to use --inspect=127.0.0.1:${member.inspectPort}; no old inspector port was recorded, so the script was left unchanged.`,
+          );
+          continue;
+        }
+        files.push(
+          ...(await planInspectorRewrite(
+            deps.fs,
+            joinPath(dir, MEMBERS_DIR, member.name),
+            next.runtime,
+            member.inspectPort!,
+            advise,
+            old.inspectPort,
+          )),
+        );
+      }
+      if (args.flags['dry-run'] === true) {
+        // Classified from the FORMATTED bytes the real run writes.
+        if (await refusedDryRunContainment(deps, files, dir)) return EXIT_ERROR;
+        for (const line of advice) deps.log(line);
+        for (const file of await formatForWriter(
+          files,
+          next.runtime,
+          dir,
+          deps.error,
+          undefined,
+          deps,
+        ))
+          deps.log(await dryRunLine(deps.fs, file));
+        return EXIT_OK;
+      }
+      try {
+        const outcomes = await writeFiles(
+          deps.fs,
+          await formatForWriter(files, next.runtime, dir, deps.error, undefined, deps),
+          deps.interrupt === undefined ? { root: dir } : { root: dir, signal: deps.interrupt },
+        );
+        for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+        logPreloadCreated(deps.log, outcomes, dir);
+      } catch (cause) {
+        const interrupted = interruptionMessage(cause);
+        if (interrupted !== undefined) {
+          deps.error(interrupted);
+          return EXIT_INTERRUPTED;
+        }
+        deps.error(
+          `Failed to update workspace ports: ${escapeName(
+            cause instanceof Error ? cause.message : String(cause),
+          )}`,
+        );
+        return EXIT_ERROR;
+      }
+      for (const line of advice) deps.log(line);
+      deps.log('Reallocated workspace ports and regenerated discovery and deployment files.');
+      return EXIT_OK;
+    },
+  );
 }

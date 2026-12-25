@@ -63,6 +63,30 @@ function ownerIsAlive(isAlive: ((pid: number) => boolean) | undefined, pid: numb
 }
 
 /**
+ * The refusal for a lock another command holds, or one a killed command left.
+ *
+ * @param fs - Filesystem holding the lock
+ * @param lockRoot - The directory that carries the lock
+ * @param isAlive - Host probe used only to choose the message
+ * @returns The refusal, naming the owner when it is known
+ */
+export async function heldLockMessage(
+  fs: IFileSystem,
+  lockRoot: string,
+  isAlive: ((pid: number) => boolean) | undefined,
+): Promise<string> {
+  const lock = joinPath(lockRoot, '.setu-ts', 'write.lock');
+  const owner = await readOwner(fs, joinPath(lock, 'owner.json'));
+  const details = owner === undefined ? '' : ` (${escapeName(owner.command)}, pid ${owner.pid})`;
+  if (owner !== undefined && !ownerIsAlive(isAlive, owner.pid)) {
+    // The probe follows the read, so the lock may have changed hands since: the
+    // user confirms before deleting it.
+    return `A setu command${details} that is no longer running may have left ${escapeName(lock)}.\nConfirm no setu command is running in this project, then delete it and run this again.`;
+  }
+  return `Another setu command${details} is changing this project; run this again when it finishes.\nIf no setu command is running, delete ${escapeName(lock)} and run this again.`;
+}
+
+/**
  * Holds one non-reentrant lock until the command callback settles.
  *
  * Existing locks are never removed or rewritten. The filesystem carries the PID
@@ -107,18 +131,7 @@ export async function withProjectLock<T>(
         `Cannot acquire ${escapeName(lock)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
       );
     }
-    const owner = await readOwner(fs, joinPath(lock, 'owner.json'));
-    const details = owner === undefined ? '' : ` (${escapeName(owner.command)}, pid ${owner.pid})`;
-    if (owner !== undefined && !ownerIsAlive(isAlive, owner.pid)) {
-      throw new ProjectLockError(
-        // The probe follows the read, so the lock may have changed hands since: the
-        // user confirms before deleting it.
-        `A setu command${details} that is no longer running may have left ${escapeName(lock)}.\nConfirm no setu command is running in this project, then delete it and run this again.`,
-      );
-    }
-    throw new ProjectLockError(
-      `Another setu command${details} is changing this project; run this again when it finishes.\nIf no setu command is running, delete ${escapeName(lock)} and run this again.`,
-    );
+    throw new ProjectLockError(await heldLockMessage(fs, lockRoot, isAlive));
   }
   let result: T;
   try {

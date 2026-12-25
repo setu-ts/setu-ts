@@ -114,7 +114,7 @@ describe('the devtool manifest merge', () => {
         .filter((line) => /^would (create|update) /.test(line))
         .map((line) => line.replace(/^would (create|update) /, ''));
       expect(await runDevtoolCommand(parseArgs(args), deps), error.text()).toBe(0);
-      expect([...fs.writes].sort()).toEqual(planned.sort());
+      expect([...fs.projectWrites].sort()).toEqual(planned.sort());
       const manifest = JSON.parse(fs.read(`${project}/package.json`));
       expect(manifest.scripts).toEqual({
         start: 'node dist/main.js',
@@ -129,12 +129,12 @@ describe('the devtool manifest merge', () => {
       expect(log.text()).toContain('npm install');
       if (member) {
         expect(fs.read('/ws/package.json')).toBe(root);
-        expect(fs.writes).not.toContain('/ws/package.json');
+        expect(fs.projectWrites).not.toContain('/ws/package.json');
         expect(fs.read('/ws/scripts/dev.mjs')).toContain('SETU_DEVTOOL_SESSION_KEY');
       }
-      const before = fs.writes.length;
+      const before = fs.projectWrites.length;
       expect(await runDevtoolCommand(parseArgs(args), deps), error.text()).toBe(0);
-      expect(fs.writes).toHaveLength(before);
+      expect(fs.projectWrites).toHaveLength(before);
       expect(log.lines.at(-1)).toContain('already enabled');
     });
   }
@@ -198,13 +198,13 @@ describe('the devtool manifest merge', () => {
             }),
           ),
         );
-        const writes = h.fs.writes.length;
+        const writes = h.fs.projectWrites.length;
         expect(await h.run(standalone ? ['enable'] : ['enable', 'orders']), h.err.text()).toBe(
           foreign ? 1 : 0,
         );
         if (foreign) {
           expect(h.err.text()).toContain('Refusing to replace the existing "check" task');
-          expect(h.fs.writes).toHaveLength(writes);
+          expect(h.fs.projectWrites).toHaveLength(writes);
         } else {
           const manifest = JSON.parse(h.fs.read(path)) as {
             tasks: Record<string, string>;
@@ -285,7 +285,7 @@ describe('the devtool manifest merge', () => {
     );
     // The reseed above is itself a write; drop it so the assertion below
     // measures the command's own writes.
-    (h.fs.writes as string[]).length = 0;
+    (h.fs.projectWrites as string[]).length = 0;
     expect(await h.run(['enable', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('Framework pins in');
     expect(h.err.text()).toContain('npm:@setu-ts/diagnostics-plugin@^0.6.0');
@@ -305,11 +305,11 @@ describe('the devtool manifest merge', () => {
         }),
       ),
     );
-    const count = h.fs.writes.length;
+    const count = h.fs.projectWrites.length;
     expect(await h.run(['enable', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('npm:@setu-ts/cli: npm:@setu-ts/cli@0.0.1');
     expect(h.err.text()).toContain(`expected npm:@setu-ts/cli@${VERSION}`);
-    expect(h.fs.writes).toHaveLength(count);
+    expect(h.fs.projectWrites).toHaveLength(count);
   });
 
   it('is a no-op for a member whose manifest already carries the pin and tasks', async () => {
@@ -328,10 +328,10 @@ describe('the devtool manifest merge', () => {
         },
       }) + '\n';
     h.fs.writeFile('/ws/apps/orders/deno.json', new TextEncoder().encode(memberSource));
-    const writes = h.fs.writes.length;
+    const writes = h.fs.projectWrites.length;
     expect(await h.run(['enable', 'orders'])).toBe(0);
     expect(h.fs.read('/ws/apps/orders/deno.json')).toBe(memberSource);
-    expect(h.fs.writes.slice(writes)).not.toContain('/ws/apps/orders/deno.json');
+    expect(h.fs.projectWrites.slice(writes)).not.toContain('/ws/apps/orders/deno.json');
   });
 
   it('keeps the emitted task order instead of sorting it', async () => {
@@ -351,7 +351,7 @@ describe('the devtool manifest merge', () => {
     const afterFirst = h.fs.read('/ws/apps/orders/deno.json');
     const rootAfterFirst = h.fs.read('/ws/deno.json');
     const manifestAfterFirst = h.fs.read(`/ws/${WORKSPACE_MANIFEST}`);
-    (h.fs.writes as string[]).length = 0;
+    (h.fs.projectWrites as string[]).length = 0;
 
     expect(await h.run(['enable', 'orders'])).toBe(0);
     expect(h.fs.read('/ws/apps/orders/deno.json')).toBe(afterFirst);

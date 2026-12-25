@@ -2189,7 +2189,7 @@ describe('runAdoptCommand', () => {
 
     const plain = harness();
     expect(await plain.run([])).toBe(0);
-    expect([...plain.fs.writes].sort()).toEqual([...dotted.fs.writes].sort());
+    expect([...plain.fs.projectWrites].sort()).toEqual([...dotted.fs.projectWrites].sort());
   });
 
   it('refuses a port no service can bind, through the shared reader', async () => {

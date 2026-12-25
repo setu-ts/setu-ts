@@ -37,8 +37,8 @@ import {
 } from '../utils/file-writer.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
 import { interruptionMessage, throwIfInterrupted } from '../utils/interruption.ts';
-import { runAgentsCommand } from '../commands/agents.ts';
-import { newTargetRefusal } from '../utils/new-target.ts';
+import { writeAgentBriefs } from '../commands/agents.ts';
+import { newTargetRefusal, withNewTarget } from '../utils/new-target.ts';
 
 /** How long one example file may take to download, body included, before the run gives up. */
 export const FETCH_TIMEOUT_MS = 30_000;
@@ -173,7 +173,11 @@ export async function runExampleNew(
   }
   const root = joinPath(resolveDir(deps.cwd, stringFlag(args.flags, 'dir')), names.kebab);
   try {
-    const refusal = await newTargetRefusal(deps.fs, root);
+    const refusal = await newTargetRefusal(
+      deps.fs,
+      root,
+      deps.isProcessAlive === undefined ? {} : { isProcessAlive: deps.isProcessAlive },
+    );
     if (refusal.length > 0) {
       for (const message of refusal)
         deps.error(`${args.flags['dry-run'] === true ? 'WOULD REFUSE: ' : ''}${message}`);
@@ -270,27 +274,31 @@ export async function runExampleNew(
   };
   const downloadCode = await download();
   if (downloadCode !== undefined) return downloadCode;
-  try {
-    const outcomes = await writeFiles(deps.fs, files, {
-      root,
-      ...(deps.interrupt === undefined ? {} : { signal: deps.interrupt }),
-    });
-    for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
-    if (args.flags['agents'] === true) {
-      const code = await runAgentsCommand(
-        { positionals: [], flags: {} },
-        { ...deps, cwd: root, installPending: true },
+  const written = await withNewTarget(deps, root, async () => {
+    try {
+      const outcomes = await writeFiles(deps.fs, files, {
+        root,
+        ...(deps.interrupt === undefined ? {} : { signal: deps.interrupt }),
+      });
+      for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+      if (args.flags['agents'] === true) {
+        const code = await writeAgentBriefs(
+          { positionals: [], flags: {} },
+          { ...deps, cwd: root, installPending: true },
+        );
+        if (code !== EXIT_OK) return code;
+      }
+    } catch (cause) {
+      const interrupted = interruptionMessage(cause);
+      deps.error(
+        interrupted ??
+          `Failed to write: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
       );
-      if (code !== EXIT_OK) return code;
+      return interrupted === undefined ? EXIT_ERROR : EXIT_INTERRUPTED;
     }
-  } catch (cause) {
-    const interrupted = interruptionMessage(cause);
-    deps.error(
-      interrupted ??
-        `Failed to write: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
-    return interrupted === undefined ? EXIT_ERROR : EXIT_INTERRUPTED;
-  }
+    return EXIT_OK;
+  });
+  if (written !== EXIT_OK) return written;
   deps.log(`Created ${names.kebab} from ${example}. Next:`);
   deps.log(`  cd ${scaffoldCdPath(deps.cwd, root)} && npm install`);
   deps.log("  npm run smoke   # the example's own proof; exits when done");

@@ -568,4 +568,115 @@ describe('project write lock', () => {
       });
     }
   });
+
+  /** Every writing command outside `add`, `generate`, `sync` and `credentials`. */
+  const PROJECT_COMMANDS = [['adopt'], ['agents'], ['client'], ['devtool', 'enable']] as const;
+  const WORKSPACE_COMMANDS = [
+    ['workspace', 'ports', '--reallocate'],
+    ['workspace', 'broker', 'nats'],
+    ['workspace', 'rpc', 'api', 'grpc'],
+    ['devtool', 'enable', 'api'],
+    ['agents'],
+  ] as const;
+
+  async function seeded(root: 'app' | 'ws') {
+    const fs = createFakeFs();
+    const out = createRecorder();
+    const errors = createRecorder();
+    const deps = {
+      fs,
+      cwd: `/work/${root}`,
+      now: () => 0,
+      log: out.sink,
+      error: errors.sink,
+      isProcessAlive: () => false,
+    };
+    const create =
+      root === 'ws'
+        ? ['new', 'ws', '--workspace', '--broker', 'redis']
+        : ['new', 'app', '--template', 'rest'];
+    expect(await runCli(create, { ...deps, cwd: '/work' }), errors.text()).toBe(0);
+    if (root === 'ws')
+      expect(
+        await runCli(['g', 'app', 'api', '--template', 'microservice'], deps),
+        errors.text(),
+      ).toBe(0);
+    return { fs, deps, errors, lock: `/work/${root}/.setu-ts/write.lock` };
+  }
+
+  for (const [root, commands] of [
+    ['app', PROJECT_COMMANDS],
+    ['ws', WORKSPACE_COMMANDS],
+  ] as const)
+    for (const argv of commands) {
+      it(`${argv.join(' ')} in ${root} is refused while another command holds the lock`, async () => {
+        const h = await seeded(root);
+        const owner = JSON.stringify({ pid: 321, command: 'add' });
+        await h.fs.writeFile(`${h.lock}/owner.json`, new TextEncoder().encode(owner));
+        const before = h.fs.writes.length;
+        expect(await runCli(argv, h.deps)).toBe(1);
+        expect(h.errors.text()).toContain(
+          `A setu command (add, pid 321) that is no longer running may have left ${h.lock}.`,
+        );
+        expect(h.fs.writes.length).toBe(before);
+        expect(h.fs.read(`${h.lock}/owner.json`)).toBe(owner);
+        // Nothing is written, so nothing is claimed and the held lock is not read.
+        const directories = h.fs.mkdirs.length;
+        for (const readOnly of argv[0] === 'client' ? ['--help'] : ['--dry-run', '--help'])
+          expect(await runCli([...argv, readOnly], h.deps), h.errors.text()).toBe(0);
+        expect(h.fs.writes.length).toBe(before);
+        expect(h.fs.mkdirs.length).toBe(directories);
+      });
+
+      if (argv[0] !== 'client')
+        it(`${argv.join(' ')} in ${root} writes only while it holds the lock, then releases it`, async () => {
+          const h = await seeded(root);
+          let held = 0;
+          const fs = {
+            ...h.fs,
+            writeFile: async (path: string, data: Uint8Array) => {
+              if (!path.startsWith(`${h.lock}/`)) {
+                expect((await h.fs.stat(h.lock)).isDirectory, path).toBe(true);
+                held++;
+              }
+              return h.fs.writeFile(path, data);
+            },
+          };
+          expect(await runCli(argv, { ...h.deps, fs }), h.errors.text()).toBe(0);
+          expect(held).toBeGreaterThan(0);
+          await expect(h.fs.stat(h.lock)).rejects.toMatchObject({ code: 'ENOENT' });
+        });
+    }
+
+  it('agents locks the workspace from inside a member, and nothing where it refuses the tree', async () => {
+    const h = await seeded('ws');
+    await h.fs.writeFile(`${h.lock}/owner.json`, new TextEncoder().encode('{}'));
+    const member = { ...h.deps, cwd: '/work/ws/apps/api' };
+    expect(await runCli(['agents'], member)).toBe(1);
+    expect(h.errors.text()).toContain(h.lock);
+    await h.fs.rm(h.lock, { recursive: true });
+    const before = h.fs.mkdirs.length;
+    const foreign = {
+      ...h.fs,
+      invokingUid: 1000,
+      directoryOwnership: () =>
+        Promise.resolve({ uid: 1001, isSymbolicLink: false, isDirectory: true }),
+    };
+    expect(await runCli(['agents'], { ...h.deps, fs: foreign })).toBe(1);
+    expect(h.fs.mkdirs.length).toBe(before);
+  });
+
+  it('a change made through `add grpc` or `new --agents` takes the lock once', async () => {
+    const h = await seeded('ws');
+    expect(
+      await runCli(['add', 'grpc'], { ...h.deps, cwd: '/work/ws/apps/api' }),
+      h.errors.text(),
+    ).toBe(0);
+    expect(
+      await runCli(['new', 'briefed', '--agents'], { ...h.deps, cwd: '/work' }),
+      h.errors.text(),
+    ).toBe(0);
+    expect(h.fs.read('/work/briefed/AGENTS.md')).toContain('Setu-TS');
+    await expect(h.fs.stat('/work/briefed/.setu-ts')).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 });

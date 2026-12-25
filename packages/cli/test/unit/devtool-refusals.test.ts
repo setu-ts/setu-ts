@@ -405,7 +405,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     const h = workspaceHarness(workspaceSeed([{ name: 'orders', port: 3000, devtoolPort: 4919 }]));
     expect(await h.run(['enable', 'orders'])).toBe(0);
     expect(h.fs.read('/ws/apps/orders/main.dev.ts')).toContain('port: 4919,');
-    (h.fs.writes as string[]).length = 0;
+    (h.fs.projectWrites as string[]).length = 0;
     expect(await h.run(['enable', 'orders'])).toBe(0);
     expect(h.fs.writes).toEqual([]);
   });
@@ -516,7 +516,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
   it('refuses the pre-M98c zero-parameter factory by name, naming the fix', async () => {
     const h = workspaceHarness(workspaceSeed([{ name: 'orders', port: 3000 }]));
     h.fs.writeFile('/ws/apps/orders/setu.config.ts', new TextEncoder().encode(LEGACY_CONFIG));
-    (h.fs.writes as string[]).length = 0;
+    (h.fs.projectWrites as string[]).length = 0;
     expect(await h.run(['enable', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('discarded in silence');
     expect(h.err.text()).toContain('SECOND parameter');
@@ -531,9 +531,9 @@ describe('devtool enable refuses by name and writes nothing', () => {
         'export function createApp(myEnv: unknown): IApplication { return app; }\n',
       ),
     );
-    (h.fs.writes as string[]).length = 0;
+    (h.fs.projectWrites as string[]).length = 0;
     expect(await h.run(['enable', 'orders'])).toBe(0);
-    expect(h.fs.writes.length).toBeGreaterThan(0);
+    expect(h.fs.projectWrites.length).toBeGreaterThan(0);
   });
 
   it('refuses a dev or check task that already holds a different value', async () => {
@@ -573,7 +573,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
         'export async function createApp(\n  env?: Readonly<Record<string, unknown>>,\n  extra?: unknown,\n): Promise<IApplication> {\n  return await starter(env);\n}\n',
       ),
     );
-    (h.fs.writes as string[]).length = 0;
+    (h.fs.projectWrites as string[]).length = 0;
     expect(await h.run(['enable', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('starter');
     expect(h.fs.writes).toEqual([]);
@@ -600,7 +600,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
         'export async function createApp(\n  env?: Readonly<Record<string, unknown>>,\n): Promise<IApplication> {\n  return await createFullStackAppFromConfig(build);\n}\n',
       ),
     );
-    (h.fs.writes as string[]).length = 0;
+    (h.fs.projectWrites as string[]).length = 0;
     expect(await h.run(['enable', 'orders'])).toBe(1);
     const message = h.err.text();
     expect(message).toContain('starter');
@@ -750,7 +750,7 @@ describe('the workspace runner must honor the credential contract', () => {
     expect(await h.run(['enable', 'orders']), h.err.text()).toBe(0);
     // A runner that honors the contract is left exactly as it was found: this
     // command never rewrites a file that is the developer's.
-    expect(h.fs.writes).not.toContain('/ws/scripts/dev.ts');
+    expect(h.fs.projectWrites).not.toContain('/ws/scripts/dev.ts');
   });
 
   it('creates the runner when the workspace has none, rather than refusing', async () => {

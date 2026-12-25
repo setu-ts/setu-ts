@@ -263,7 +263,7 @@ describe('runWorkspaceCommand', () => {
         portAvailable: () => Promise.resolve(true),
       }),
     ).toBe(0);
-    const writesAfterFirstRun = fs.writes.length;
+    const writesAfterFirstRun = fs.projectWrites.length;
     const out = createRecorder();
     expect(
       await runWorkspaceCommand(parseArgs(['ports', '--reallocate', '--dry-run']), {
@@ -277,7 +277,7 @@ describe('runWorkspaceCommand', () => {
     expect(out.text()).toContain('unchanged');
     expect(out.text()).not.toContain('would update');
     expect(out.text()).not.toContain('would create');
-    expect(fs.writes).toHaveLength(writesAfterFirstRun);
+    expect(fs.projectWrites).toHaveLength(writesAfterFirstRun);
   });
 
   // Prettier formats what a Node workspace's run writes, so the dry run must

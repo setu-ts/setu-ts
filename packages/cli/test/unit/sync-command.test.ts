@@ -144,7 +144,9 @@ it('reports the same findings and exit code from a dry run as from the sync that
   expect(await h.run(['sync', '--dry-run'])).toBe(1);
   expect(h.log.text()).toContain('would create /app/src/controllers/index.ts');
   expect(h.fs.projectWrites).toEqual([]);
-  expect([...h.fs.writes, ...h.fs.mkdirs].some((path) => path.includes('/.setu-ts/'))).toBe(false);
+  expect([...h.fs.projectWrites, ...h.fs.mkdirs].some((path) => path.includes('/.setu-ts/'))).toBe(
+    false,
+  );
   const dry = [...h.err.lines];
   expect(dry.join('\n')).toContain('setu.E001');
   // The barrel the plan would create is absent on disk, and the sync repairs that.

@@ -98,15 +98,21 @@ import {
   writeFiles,
 } from '../utils/file-writer.ts';
 import { interruptionMessage } from '../utils/interruption.ts';
-import { runAgentsCommand } from './agents.ts';
+import { writeAgentBriefs } from './agents.ts';
+import type { IProjectLockDependencies } from '../utils/project-lock.ts';
 import { runExampleNew } from '../examples/new.ts';
-import { newTargetRefusal, type PlannedFile } from '../utils/new-target.ts';
+import {
+  newTargetRefusal,
+  type NewTargetOptions,
+  type PlannedFile,
+  withNewTarget,
+} from '../utils/new-target.ts';
 import type { AncestorManifestWarning } from '../utils/symlinked-member.ts';
 
 /**
  * Everything `runNewCommand` reaches the outside world through.
  */
-export interface NewDependencies {
+export interface NewDependencies extends IProjectLockDependencies {
   /** Runs external tools; formatting a Deno project's files runs `deno fmt`. */
   readonly runCommand?: CommandRunner;
   /** Reports skipped ancestor manifests through the current command. */
@@ -836,10 +842,13 @@ async function targetAvailable(
   deps: NewDependencies,
   root: string,
   dry: boolean,
-  planned?: Parameters<typeof newTargetRefusal>[2],
+  planned?: NewTargetOptions['planned'],
 ): Promise<boolean> {
   try {
-    const refusal = await newTargetRefusal(deps.fs, root, planned);
+    const refusal = await newTargetRefusal(deps.fs, root, {
+      ...(planned === undefined ? {} : { planned }),
+      ...(deps.isProcessAlive === undefined ? {} : { isProcessAlive: deps.isProcessAlive }),
+    });
     for (const message of refusal) deps.error(`${dry ? 'WOULD REFUSE: ' : ''}${message}`);
     return refusal.length === 0;
   } catch (cause) {
@@ -1135,35 +1144,40 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
     return EXIT_ERROR;
   }
 
-  try {
-    const formatted = await formatForTarget(files, runtime, undefined, deps.error, undefined, {
-      ...deps,
-      target: root,
-    });
-    const outcomes = await writeFiles(
-      deps.fs,
-      formatted,
-      deps.interrupt === undefined ? { root: root } : { root: root, signal: deps.interrupt },
-    );
-    for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
-    if (chosen.flags['agents'] === true) {
-      const code = await runAgentsCommand(
-        { positionals: [], flags: {} },
-        { ...deps, cwd: root, installPending: true },
+  // The brief goes in under the same claim, so no other run sees the project half made.
+  const written = await withNewTarget(deps, root, async () => {
+    try {
+      const formatted = await formatForTarget(files, runtime, undefined, deps.error, undefined, {
+        ...deps,
+        target: root,
+      });
+      const outcomes = await writeFiles(
+        deps.fs,
+        formatted,
+        deps.interrupt === undefined ? { root: root } : { root: root, signal: deps.interrupt },
       );
-      if (code !== EXIT_OK) return code;
+      for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+      if (chosen.flags['agents'] === true) {
+        const code = await writeAgentBriefs(
+          { positionals: [], flags: {} },
+          { ...deps, cwd: root, installPending: true },
+        );
+        if (code !== EXIT_OK) return code;
+      }
+    } catch (cause) {
+      const interrupted = interruptionMessage(cause);
+      if (interrupted !== undefined) {
+        deps.error(interrupted);
+        return EXIT_INTERRUPTED;
+      }
+      deps.error(
+        `Failed to write: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
+      );
+      return EXIT_ERROR;
     }
-  } catch (cause) {
-    const interrupted = interruptionMessage(cause);
-    if (interrupted !== undefined) {
-      deps.error(interrupted);
-      return EXIT_INTERRUPTED;
-    }
-    deps.error(
-      `Failed to write: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
-    return EXIT_ERROR;
-  }
+    return EXIT_OK;
+  });
+  if (written !== EXIT_OK) return written;
   deps.log('');
 
   if (workspace) {

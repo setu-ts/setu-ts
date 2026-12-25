@@ -92,7 +92,7 @@ describe('M101f lifecycle refusals and allocation', () => {
       const tasks = (JSON.parse(before) as { tasks: Record<string, string> }).tasks;
       expect(tasks['start']).toMatch(/^NODE_ENV=production /);
       expect(tasks['dev']).not.toContain('NODE_ENV=production');
-      const writes = fs.writes.length;
+      const writes = fs.projectWrites.length;
       for (let attempt = 0; attempt < 2; attempt++) {
         expect(
           await runDevtoolCommand(parseArgs(member ? ['enable', 'orders'] : ['enable']), {
@@ -104,7 +104,7 @@ describe('M101f lifecycle refusals and allocation', () => {
         ).toBe(0);
       }
       expect(fs.read(`${dir}/deno.json`)).toBe(before);
-      expect(fs.writes).toHaveLength(writes);
+      expect(fs.projectWrites).toHaveLength(writes);
       expect(log.text()).toContain('already enabled');
     },
   );
@@ -176,7 +176,7 @@ describe('M101f lifecycle refusals and allocation', () => {
           ),
         ).toBe(0);
         await fs.writeFile('/ws/shop/main.dev.ts', new TextEncoder().encode(entry));
-        const before = fs.writes.length;
+        const before = fs.projectWrites.length;
         const log = createRecorder();
         expect(
           await runDevtoolCommand(parseArgs(['enable']), {
@@ -196,7 +196,7 @@ describe('M101f lifecycle refusals and allocation', () => {
         expect(fs.read('/ws/shop/main.dev.ts')).toBe(current);
         if (entry === current) {
           expect(log.text()).toContain('already enabled');
-          expect(fs.writes.length).toBe(before);
+          expect(fs.projectWrites.length).toBe(before);
         } else {
           expect(log.text()).toContain('updated /ws/shop/main.dev.ts');
         }
@@ -262,7 +262,7 @@ describe('M101f lifecycle refusals and allocation', () => {
     expect(
       await runAppCommand(parseArgs(['app', 'orders', '--devtool']), { ...deps, dir: '/ws' }),
     ).toBe(0);
-    const before = fs.writes.length;
+    const before = fs.projectWrites.length;
     const log = createRecorder();
     expect(
       await runDevtoolCommand(parseArgs(['enable', 'orders']), {
@@ -274,7 +274,7 @@ describe('M101f lifecycle refusals and allocation', () => {
       }),
     ).toBe(0);
     expect(log.text()).toBe('The devtool is already enabled for orders; nothing to change.');
-    expect(fs.writes.length).toBe(before);
+    expect(fs.projectWrites.length).toBe(before);
   });
   it('prints unknown deploy key warnings once when enabling a workspace member', async () => {
     const fs = createFakeFs();
@@ -664,7 +664,7 @@ describe('M101f lifecycle refusals and allocation', () => {
       error.text(),
     ).toBe(0);
     expect(fs.read('/ws/apps/orders/instrumentation.mjs')).toBe('// mine\n');
-    expect(fs.writes).not.toContain('/ws/apps/orders/instrumentation.mjs');
+    expect(fs.projectWrites).not.toContain('/ws/apps/orders/instrumentation.mjs');
     expect(log.text()).not.toContain('the Dockerfile starts Node with it');
   });
 });

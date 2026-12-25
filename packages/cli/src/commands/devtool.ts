@@ -20,6 +20,7 @@
  * @module
  */
 
+import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import {
   exactFrameworkSpecifier,
   FRAMEWORK_RANGE,
@@ -116,7 +117,7 @@ const DEVTOOL_DEPENDENCY = '@setu-ts/diagnostics-plugin';
 const DEVTOOL_IMPORT = frameworkSpecifier('diagnostics-plugin', 'deno');
 
 /** Dependencies reached by the devtool command. */
-export interface DevtoolCommandDependencies {
+export interface DevtoolCommandDependencies extends IProjectLockDependencies {
   /** Reports skipped ancestor manifests through the current command. */
   readonly warnAboutAncestorManifest: AncestorManifestWarning;
   /** The filesystem all reads and writes go through. */
@@ -493,29 +494,37 @@ export async function runDevtoolCommand(
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   const memberName = args.positionals[1];
 
-  const read = await readWorkspaceManifest(deps.fs, dir);
-  if (read.ok) {
-    for (const warning of read.warnings) deps.error(`warning: ${warning}`);
-    return enableInWorkspace(read.manifest, dir, memberName, requestedPort.port, args, deps);
-  }
-  // An unusable manifest may still govern this directory. Only absence allows
-  // planning standalone files.
-  if (read.problem.kind === 'unreadable') return reportInapplicable(deps, read.problem.message);
-  if (read.problem.kind !== 'absent') {
-    deps.error(
-      `A ${WORKSPACE_MANIFEST} exists in ${escapeName(dir)} but cannot be read (version` +
-        ` ${
-          read.problem.kind === 'unsupported-version'
-            ? escapeName(String(read.problem.version))
-            : 'unknown or invalid'
-        }),` +
-        ` so the devtool cannot tell whether this is a workspace. Fix or remove the manifest first.`,
-    );
-    const detail = manifestProblemDetail(read.problem);
-    if (detail !== undefined) deps.error(detail);
-    return EXIT_ERROR;
-  }
-  return enableStandalone(dir, memberName, requestedPort.port, args, deps);
+  return await runWithProjectLock(
+    deps,
+    dir,
+    args.flags['dry-run'] !== true,
+    'devtool enable',
+    async () => {
+      const read = await readWorkspaceManifest(deps.fs, dir);
+      if (read.ok) {
+        for (const warning of read.warnings) deps.error(`warning: ${warning}`);
+        return enableInWorkspace(read.manifest, dir, memberName, requestedPort.port, args, deps);
+      }
+      // An unusable manifest may still govern this directory. Only absence allows
+      // planning standalone files.
+      if (read.problem.kind === 'unreadable') return reportInapplicable(deps, read.problem.message);
+      if (read.problem.kind !== 'absent') {
+        deps.error(
+          `A ${WORKSPACE_MANIFEST} exists in ${escapeName(dir)} but cannot be read (version` +
+            ` ${
+              read.problem.kind === 'unsupported-version'
+                ? escapeName(String(read.problem.version))
+                : 'unknown or invalid'
+            }),` +
+            ` so the devtool cannot tell whether this is a workspace. Fix or remove the manifest first.`,
+        );
+        const detail = manifestProblemDetail(read.problem);
+        if (detail !== undefined) deps.error(detail);
+        return EXIT_ERROR;
+      }
+      return enableStandalone(dir, memberName, requestedPort.port, args, deps);
+    },
+  );
 }
 
 /** Why an inapplicable project was refused, worded the way the plan names. */

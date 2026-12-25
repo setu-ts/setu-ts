@@ -10,6 +10,7 @@
  * @module
  */
 
+import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
 import { rewriteLegacyPins } from '../workspace/legacy-pins.ts';
 import { formatForTarget, loadPrettier, type PrettierLoader } from '../utils/prettier-format.ts';
@@ -136,7 +137,7 @@ class AdoptAbortedError extends Error {
 }
 
 /** Everything `runAdoptCommand` reaches the outside world through. */
-export interface AdoptDependencies {
+export interface AdoptDependencies extends IProjectLockDependencies {
   /** Runs external tools; formatting a Deno project's files runs `deno fmt`. */
   readonly runCommand?: CommandRunner;
   /** The filesystem to read the project through and write the workspace with. */
@@ -500,7 +501,24 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
   }
 
   const project = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
+  return await runWithProjectLock(deps, project, args.flags['dry-run'] !== true, 'adopt', () =>
+    adoptProject(args, deps, project),
+  );
+}
 
+/**
+ * Plans the conversion and writes it, under the project's lock unless nothing is written.
+ *
+ * @param args - Arguments after the verb, already parsed
+ * @param deps - Filesystem, working directory, and output sinks
+ * @param project - The project directory (absolute)
+ * @returns `0` on success, `1` on a runtime error, `2` on a usage error
+ */
+async function adoptProject(
+  args: ParsedArgs,
+  deps: AdoptDependencies,
+  project: string,
+): Promise<number> {
   // Refused before anything is planned: converting a workspace into a workspace
   // would write a second root over the first.
   const existing = await readWorkspaceManifest(deps.fs, project);

@@ -165,7 +165,7 @@ describe('a project that gains a secret', () => {
       expect(lines(fs, '.gitignore')).not.toContain('!/.env.test');
       expect(testScripts(fs, runtime)).toEqual(scripts);
 
-      const settled = fs.writes.length;
+      const settled = fs.projectWrites.length;
       expect(await run(['add', 'session'])).toBe(0);
       expect(fs.writes.slice(settled).filter((path) => !path.includes('write.lock'))).toEqual([]);
     },

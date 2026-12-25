@@ -1,4 +1,5 @@
 /** The opt-in agent brief writer and read-only freshness check. */
+import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import type { IFileSystem } from '@setu-ts/common';
 import { stringFlag, type ParsedArgs } from '../args.ts';
 import { EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE, VERSION } from '../constants.ts';
@@ -23,10 +24,10 @@ import { interruptionMessage } from '../utils/interruption.ts';
 import { escapeName } from '../utils/names.ts';
 import { cliInvocation } from '../templates/project-files.ts';
 import { assertAgentWorkspaceOwnership } from '../utils/agent-workspace-ownership.ts';
-import { WORKSPACE_MANIFEST, MEMBERS_DIR } from '../workspace/manifest.ts';
+import { WORKSPACE_MANIFEST, MEMBERS_DIR, type WorkspaceManifest } from '../workspace/manifest.ts';
 
 /** The same dependencies used when new invokes this writer after scaffolding. */
-export interface IAgentsDependencies {
+export interface IAgentsDependencies extends IProjectLockDependencies {
   /** Reports skipped ancestor manifests through the current command. */
   readonly warnAboutAncestorManifest: AncestorManifestWarning;
   /** New scaffolds have not installed their agent cards yet. */
@@ -106,6 +107,40 @@ export async function runAgentsCommand(
     return EXIT_USAGE;
   }
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
+  if (args.flags['check'] === true || args.flags['dry-run'] === true)
+    return await writeAgentBriefs(args, deps);
+  // The briefs of a whole workspace are written from any folder inside it, so
+  // its root carries the lock. A root this command refuses to write below gets
+  // no lock either; the run then reports that refusal itself.
+  let root: string | undefined;
+  try {
+    const found = await findBriefWorkspace(deps.fs, dir, () => {});
+    if (found !== undefined)
+      await assertAgentWorkspaceOwnership(deps.fs, briefDirectories(found.root, found.manifest));
+    root = found?.root ?? dir;
+  } catch {
+    return await writeAgentBriefs(args, deps);
+  }
+  return await runWithProjectLock(deps, root, true, 'agents', () => writeAgentBriefs(args, deps));
+}
+
+/** The folders a workspace's briefs are written in: its root, then each member's. */
+function briefDirectories(root: string, workspace: WorkspaceManifest): readonly string[] {
+  return [root, ...workspace.members.map((member) => joinPath(root, MEMBERS_DIR, member.name))];
+}
+
+/**
+ * Renders the briefs and writes or checks them; the caller holds the project's lock when it writes.
+ *
+ * @param args - Validated arguments after the verb
+ * @param deps - Filesystem, working directory and output sinks
+ * @returns `0` on success, `1` for a stale brief or a failure, `2` outside a project
+ */
+export async function writeAgentBriefs(
+  args: ParsedArgs,
+  deps: IAgentsDependencies,
+): Promise<number> {
+  const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   try {
     // The shared bounded walk: `setu check` renders briefs with the same
     // membership answer, so the two commands can never disagree.
@@ -136,10 +171,7 @@ export async function runAgentsCommand(
       // --check writes nothing, so a tree other users can rearrange is no risk to it.
       // --dry-run keeps the check, so it never promises a plan the real run refuses.
       if (args.flags['check'] !== true)
-        await assertAgentWorkspaceOwnership(deps.fs, [
-          workspaceRoot,
-          ...workspace.members.map((member) => joinPath(workspaceRoot, MEMBERS_DIR, member.name)),
-        ]);
+        await assertAgentWorkspaceOwnership(deps.fs, briefDirectories(workspaceRoot, workspace));
       root = workspaceRoot;
       briefs.push({ dir: root, section: renderWorkspaceRoot(workspace, VERSION) });
       for (const member of workspace.members) {

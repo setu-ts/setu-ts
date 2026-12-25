@@ -286,12 +286,12 @@ it('L1 prints the collapsed config warning for g module dry-run', async () => {
     '/app/package.json': '{}',
     '/app/setu.config.ts': 'const label = globalThis;',
   });
-  const before = h.fs.writes.length;
+  const before = h.fs.projectWrites.length;
   expect(await h.run(['g', 'module', 'orders', '--dry-run'])).toBe(0);
   expect(
     h.err.lines.filter((line) => line.includes('could not classify setu.config.ts')),
   ).toHaveLength(1);
-  expect(h.fs.writes).toHaveLength(before);
+  expect(h.fs.projectWrites).toHaveLength(before);
 });
 
 it('X91-3 fails import-only config wiring and a registerModules value that is never called', async () => {

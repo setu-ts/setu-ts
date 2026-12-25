@@ -224,9 +224,9 @@ describe('setu agents', () => {
       '/work/AGENTS.md',
       new TextEncoder().encode(h.fs.read('/work/AGENTS.md').replace('# Setu-TS', '# Edited')),
     );
-    const count = h.fs.writes.length;
+    const count = h.fs.projectWrites.length;
     expect(await h.run(['agents', '--check'])).toBe(1);
-    expect(h.fs.writes.length).toBe(count);
+    expect(h.fs.projectWrites.length).toBe(count);
     await h.fs.writeFile('/work/AGENTS.md', new TextEncoder().encode(BRIEF_END + BRIEF_BEGIN));
     expect(await h.run(['agents'])).toBe(1);
     expect(h.err.text()).toContain('/work/AGENTS.md: end marker precedes begin marker');
@@ -393,15 +393,15 @@ describe('setu agents', () => {
     expect(update.fs.writes).toEqual([]);
 
     expect(await create.run(['agents'])).toBe(0);
-    const writes = create.fs.writes.length;
+    const writes = create.fs.projectWrites.length;
     const afterFirst = create.out.lines.length;
     expect(await create.run(['agents'])).toBe(0);
-    expect(create.fs.writes.length).toBe(writes);
+    expect(create.fs.projectWrites.length).toBe(writes);
     expect(create.out.lines.slice(afterFirst)).toEqual(['unchanged /work/AGENTS.md']);
     const afterSecond = create.out.lines.length;
     expect(await create.run(['agents', '--dry-run'])).toBe(0);
     expect(create.out.lines.slice(afterSecond)).toEqual(['unchanged /work/AGENTS.md']);
-    expect(create.fs.writes.length).toBe(writes);
+    expect(create.fs.projectWrites.length).toBe(writes);
   });
   it('refuses an unwritable target in both modes before writing a byte', async () => {
     for (const mode of ['dry-run', undefined] as const) {

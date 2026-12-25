@@ -80,7 +80,7 @@ describe('agents workspace ownership', () => {
   it('adopts an owned chain, checking every parent to / once', async () => {
     const h = harness();
     expect(await h.run()).toBe(0);
-    expect(h.fs.writes).toEqual([
+    expect(h.fs.projectWrites).toEqual([
       '/work/AGENTS.md',
       '/work/apps/a/AGENTS.md',
       '/work/apps/b/AGENTS.md',
@@ -124,7 +124,7 @@ describe('agents workspace ownership', () => {
     // The seam reports no mode at all: only owner and symlink-ness decide.
     const h = harness();
     expect(await h.run()).toBe(0);
-    expect(h.fs.writes).toContain('/work/AGENTS.md');
+    expect(h.fs.projectWrites).toContain('/work/AGENTS.md');
   });
 
   it('skips the chain check for --check but keeps it for --dry-run', async () => {
@@ -170,7 +170,7 @@ describe('agents workspace ownership', () => {
     const h = harness();
     expect(await h.run('/work')).toBe(0);
     expect(h.seen).toContain('/work/apps/b');
-    expect(h.fs.writes).toEqual([
+    expect(h.fs.projectWrites).toEqual([
       '/work/AGENTS.md',
       '/work/apps/a/AGENTS.md',
       '/work/apps/b/AGENTS.md',
@@ -191,9 +191,9 @@ describe('agents workspace ownership', () => {
         ),
       );
       await h.fs.rm('/work/apps/b/package.json');
-      const writesBefore = [...h.fs.writes];
+      const writesBefore = [...h.fs.projectWrites];
       expect(await h.run('/work')).toBe(1);
-      expect(h.fs.writes).toEqual(writesBefore);
+      expect(h.fs.projectWrites).toEqual(writesBefore);
       expect(h.fs.mkdirs).toEqual([]);
       if (foreign) {
         expect(h.error.lines).toEqual([

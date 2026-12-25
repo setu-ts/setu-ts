@@ -46,7 +46,7 @@ describe('Node standalone devtool scaffold', () => {
     const planned = dry.out.lines
       .filter((line) => line.startsWith('would create '))
       .map((line) => line.slice('would create '.length));
-    expect(planned.sort()).toEqual([...real.fs.writes].sort());
+    expect(planned.sort()).toEqual([...real.fs.projectWrites].sort());
   });
 });
 
@@ -202,8 +202,8 @@ describe('new target validation', () => {
       // An interrupted run: some files written, the rest not, each holding the
       // formatted bytes the run writes.
       const kept = ['/work/app/main.ts', '/work/app/package.json'];
-      for (const path of h.fs.writes) if (!kept.includes(path)) await h.fs.rm(path);
-      const writes = h.fs.writes.length;
+      for (const path of h.fs.projectWrites) if (!kept.includes(path)) await h.fs.rm(path);
+      const writes = h.fs.projectWrites.length;
       const err = createRecorder();
       expect(
         await runNewCommand(
@@ -221,7 +221,7 @@ describe('new target validation', () => {
       expect(err.lines[0]).toContain('already exists and is not empty');
       expect(err.lines[1]).toContain('If an earlier run was interrupted');
       expect(err.lines[1]).toContain('delete /work/app and run this again.');
-      expect(h.fs.writes).toHaveLength(writes);
+      expect(h.fs.projectWrites).toHaveLength(writes);
     },
   );
 
@@ -249,7 +249,7 @@ describe('new target validation', () => {
   it('V13-168 withholds the delete hint for a matching file beside a user-owned .env', async () => {
     const h = harness();
     expect(await h.run(['app', '--template', 'full-stack'])).toBe(0);
-    for (const path of h.fs.writes) if (path !== '/work/app/main.ts') await h.fs.rm(path);
+    for (const path of h.fs.projectWrites) if (path !== '/work/app/main.ts') await h.fs.rm(path);
     await h.fs.writeFile('/work/app/.env', new TextEncoder().encode('SESSION_SECRET=mine\n'));
     const err = createRecorder();
     expect(
@@ -298,16 +298,18 @@ describe('new target validation', () => {
     ['bytes that are not the planned start', 'export let', false],
   ])('V13-168 judges %s by the planned bytes', async (_, text, hinted) => {
     const fs = createFakeFs({ '/work/app/main.ts': text });
-    const refusal = await newTargetRefusal(fs, '/work/app', () =>
-      Promise.resolve([{ path: 'main.ts', contents: 'export const main = 1;\n' }]),
-    );
+    const refusal = await newTargetRefusal(fs, '/work/app', {
+      planned: () => Promise.resolve([{ path: 'main.ts', contents: 'export const main = 1;\n' }]),
+    });
     expect(refusal.length).toBe(hinted ? 2 : 1);
   });
 
   it('V13-168 keeps the plain refusal when the planned bytes cannot be resolved', async () => {
     const fs = createFakeFs({ '/work/app/main.ts': 'partial run' });
     expect(
-      await newTargetRefusal(fs, '/work/app', () => Promise.reject(new Error('format failed'))),
+      await newTargetRefusal(fs, '/work/app', {
+        planned: () => Promise.reject(new Error('format failed')),
+      }),
     ).toEqual([
       '/work/app already exists and is not empty (1 entries); choose another name or empty it.',
     ]);
@@ -1225,7 +1227,7 @@ describe('runNewCommand', () => {
       for (const template of ['rest', 'microservice']) {
         const h = harness();
         await h.run(['app', '--template', template]);
-        for (const path of h.fs.writes) {
+        for (const path of h.fs.projectWrites) {
           expect(h.fs.read(path)).not.toContain('-starter');
         }
       }
@@ -1519,7 +1521,7 @@ describe('runNewCommand', () => {
         const real = harness();
         expect(await real.run(['shop', ...flags]), real.err.text()).toBe(0);
         expect(real.out.lines).toContain('created /work/shop/AGENTS.md');
-        expect(planned.sort()).toEqual([...real.fs.writes].sort());
+        expect(planned.sort()).toEqual([...real.fs.projectWrites].sort());
       },
     );
   });
@@ -1602,7 +1604,9 @@ describe('runNewCommand', () => {
       it(`scaffolds the digit-leading project name ${JSON.stringify(name)}`, async () => {
         const h = harness();
         expect(await h.run([name])).toBe(0);
-        expect(h.fs.writes.some((path) => path.endsWith(`/${name}/package.json`))).toBe(true);
+        expect(h.fs.projectWrites.some((path) => path.endsWith(`/${name}/package.json`))).toBe(
+          true,
+        );
       });
     }
 
@@ -2076,7 +2080,7 @@ describe('the interactive seam on setu new', () => {
     expect(await yes.run(['svc', '--template', 'microservice', '--yes'])).toBe(0);
 
     const pathsOf = (h: Harness) =>
-      h.fs.writes
+      h.fs.projectWrites
         .map((path) => [path, h.fs.read(path)] as const)
         .sort(([a], [b]) => (a < b ? -1 : 1));
     expect(pathsOf(yes)).toEqual(pathsOf(plain));
@@ -2158,7 +2162,9 @@ describe('the interactive seam on setu new', () => {
     const yes = harness();
     expect(await yes.run(['svc', '--yes'])).toBe(0);
     const pathsOf = (fs: FakeFs) =>
-      fs.writes.map((path) => [path, fs.read(path)] as const).sort(([a], [b]) => (a < b ? -1 : 1));
+      fs.projectWrites
+        .map((path) => [path, fs.read(path)] as const)
+        .sort(([a], [b]) => (a < b ? -1 : 1));
     expect(pathsOf(enter)).toEqual(pathsOf(yes.fs));
   });
 
@@ -2259,7 +2265,7 @@ describe('the interactive seam on setu new', () => {
     const seeded = harness();
     expect(await seeded.run(['ws', '--workspace'])).toBe(0);
     const seed: Record<string, string> = {};
-    for (const path of seeded.fs.writes) seed[path] = seeded.fs.read(path);
+    for (const path of seeded.fs.projectWrites) seed[path] = seeded.fs.read(path);
     const err = createRecorder();
     const tracker = refusingPrompter();
     expect(
