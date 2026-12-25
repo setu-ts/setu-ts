@@ -278,8 +278,9 @@ refused provider answer has a bound and a named status.
     write `setu-attempts`; a forward does not copy the new one, so a job moved back from a
     dead-letter queue has its full budget.
   - If the send fails or times out, the original is released as today and one `warn` says an attempt
-    was spent. `disconnect` waits for these sends, each bounded by `requestTimeoutMs`, or 10 s when
-    that is 0.
+    was spent. `disconnect` waits for these settlements, the send and the delete, each bounded by
+    `requestTimeoutMs`, or 10 s when that is 0. During an SQS outage a late one can pass the
+    shutdown budget.
   - `SqsReceivedMessage` gains `messageAttributes?: Readonly<Record<string, string>>`. The SDK
     transport always sets it, to `{}` when there are none; absent means the transport does not
     report attributes, and such a delivery is released as today, with the same `warn`. The receipt
@@ -287,10 +288,11 @@ refused provider answer has a bound and a named status.
   - The drain aborts running jobs 1 s before its bound ends, or halfway when `drainTimeoutMs` is
     under 2 s, and waits for them until the bound. A processor that needs a moment to stop then
     still gives its attempt back, and the published shutdown budget stays true. A `drainTimeoutMs`
-    of 0 aborts at once and does not wait, as today.
-- **Limit:** A processor that ignores its signal, or stops after the bound, keeps its message until
-  the visibility timeout, and that delivery still counts. A message SQS itself dead-letters keeps
-  the attribute.
+    of 0 aborts at once and does not wait, as today. This applies to every adapter, and a job that
+    starts after the abort starts with its signal aborted.
+- **Limit:** A processor that ignores its signal, or stops after the queue disconnects, keeps its
+  message until the visibility timeout, and that delivery still counts. A message SQS itself
+  dead-letters keeps the attribute.
 - **Why:** SQS counts receives, and its API has no call that takes one back.
 - **Test home:** `sqs-shutdown-requeue.test.ts`, `real-sqs-shutdown.test.ts`.
 
