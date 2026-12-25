@@ -445,6 +445,9 @@ describe('the broker the project already uses', () => {
     ['BUS.URL', 'JOBS.URL', false],
     ['SECRETS.REDIS_URL', 'process.env.REDIS_URL', false],
     ["busEnv('URL')", "jobsEnv('URL')", false],
+    ["env('REDIS_URL')", 'process.env.REDIS_URL', false],
+    ['staging.env.REDIS_URL', 'production.env.REDIS_URL', false],
+    ["bus.env.get('REDIS_URL')", "jobs.env.get('REDIS_URL')", false],
     ["Deno.env.get('REDIS_URL')", "process.env['REDIS_URL']", true],
     ["config.getOrThrow<string>('REDIS_URL')", "config.get<string>('REDIS_URL')", true],
   ])('a bus on %s and a queue on %s are one server: %s', async (bus, queue, same) => {
