@@ -76,6 +76,25 @@ describe('memory transaction: conditional writes at the call', () => {
     expect(await stored.findById('n1')).toEqual({ ...MINE, body: 'new', status: 'sent' });
   });
 
+  it('sees the stored row beside a created one, whatever the type of the key', async () => {
+    const keys: readonly (readonly [unknown, unknown])[] = [
+      ['1', 1],
+      [1n, 2n],
+      [true, false],
+      [null, 'n'],
+      [new Date(1000), new Date(1500)],
+    ];
+    for (const [first, second] of keys) {
+      const { tx, source } = await open({ id: first, body: 'stored' });
+      await source.create({ id: second, body: 'created' });
+      expect((await all(source)).map((row) => row.body)).toEqual(['stored', 'created']);
+      expect(await source.findById(first as EntityKey)).toMatchObject({ body: 'stored' });
+      await source.update(first as EntityKey, { body: 'updated' });
+      await tx.commit();
+      expect(await source.findById(first as EntityKey)).toMatchObject({ body: 'updated' });
+    }
+  });
+
   it('refuses the commit while another request holds a created key', async () => {
     const { stored, tx, source } = await open({ ...MINE, id: 'other' });
     await source.create({ ...MINE });

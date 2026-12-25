@@ -166,8 +166,8 @@ function overlayKeyPart(value: unknown): string {
  * - `{ a: 'x|b=y', b: 'z' }` and `{ a: 'x', b: 'y|b=z' }` both encoded to
  *   `W::a=x|b=y|b=z`.
  *
- * A scalar and a single-column record naming the same value encode identically
- * — which is correct, because record lookup treats them as the same row.
+ * A single-column key is encoded as its value, whatever its type: `create`
+ * stores a `bigint` or a `boolean` key as given.
  *
  * @param entity - Entity name
  * @param id - Primary key value (scalar or composite record)
@@ -177,7 +177,7 @@ function overlayKeyPart(value: unknown): string {
  */
 function overlayKey(entity: string, id: EntityKey, keyColumns: readonly string[]): string {
   const head = overlayKeyPart(entity);
-  if (typeof id === 'string' || typeof id === 'number') {
+  if (keyColumns.length === 1) {
     return `${head}${overlayKeyPart(id)}`;
   }
   const record = id as Record<string, string | number>;
@@ -597,22 +597,26 @@ export class MemoryAdapter implements IDatabaseAdapter {
       // as well, so after `delete(K)` every later `create(K)` passed the
       // duplicate check and one transaction could commit two rows keyed `K`
       // (M101c security audit R3-F1).
-      const created = new Set(
-        overlay.creates.filter((c) => c.entity === entity).map((c) => keyOf(c.record)),
-      );
+      const created = overlay.creates.filter((c) => c.entity === entity).map((c) => c.record);
+      const createdKeys = new Set(created.map(keyOf));
       const applyOverlay = (row: Record<string, unknown>): Record<string, unknown> | null => {
         const key = keyOf(row);
         if (overlay.tombstones.has(key)) return null; // deleted
         // Another request stored a row under a key this transaction created.
         // The commit refuses that duplicate; until then the transaction sees
-        // its own row, so no condition is judged by the other one.
-        if (created.has(key)) return null;
+        // its own row, so no condition is judged by the other one. The text
+        // key only narrows the search: two dates in one second share it.
+        if (
+          createdKeys.has(key) &&
+          findRecordIndexForRecords(created, store, recordKey(store, row)) !== -1
+        )
+          return null;
         return overlay.shadows.get(key)?.record ?? row;
       };
       return store.records
         .map(applyOverlay)
         .filter((r): r is Record<string, unknown> => r !== null)
-        .concat(overlay.creates.filter((c) => c.entity === entity).map((c) => c.record));
+        .concat(created);
     };
 
     /**
@@ -633,8 +637,12 @@ export class MemoryAdapter implements IDatabaseAdapter {
       return { base, expected: { ...shadow?.expected, ...Object.fromEntries(found) } };
     };
 
-    /** A copy of the key: the commit reads it later, when the caller may have reused its object. */
-    const ownKey = (id: EntityKey): EntityKey => (typeof id === 'object' ? { ...id } : id);
+    /**
+     * A copy of a composite key: the commit reads it later, when the caller
+     * may have reused its object. A single-column key is the value itself.
+     */
+    const ownKey = (id: EntityKey): EntityKey =>
+      this.getStore(entity).primaryKey.length > 1 && typeof id === 'object' ? { ...id } : id;
 
     /** Buffers one update; `null` when no visible row has the key and matches `where`. */
     const bufferUpdate = (
