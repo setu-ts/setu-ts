@@ -161,6 +161,38 @@ describe('an adopted member', () => {
     expect(lines.join('\n')).not.toContain('Discovery(discoveryOptions())');
   });
 
+  it.each([
+    [
+      'the option is there too',
+      (text: string) =>
+        text.replace(
+          /\n( +)return \{\n/,
+          (line) => `${line}serviceDiscovery: { provider: 'consul' },\n`,
+        ),
+      /^\/\/ remove your own ServiceDiscoveryPlugin call/,
+      false,
+    ],
+    [
+      'the text reader cannot follow the config',
+      (text: string) => `${text}\nexport const label = (n: string) => \`web \${n}\`;\n`,
+      /^\/\/ in place of your own ServiceDiscoveryPlugin call/,
+      true,
+    ],
+  ])('always says what to do about its empty map: %s', async (_, change, advice, option) => {
+    const h = await adopted('full-stack', '--runtime', 'node');
+    await h.edit(CONFIG, (text) =>
+      change(
+        "import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';\n" +
+          `${text}\nexport const own = ServiceDiscoveryPlugin({ provider: 'static', services: {} });\n`,
+      ),
+    );
+    expect(await h.run(MEMBER, 'check')).toBe(0);
+    const lines = printed(h.out, /setu\.W009|src\/transport\/index\.ts, so/, '    ');
+    expect(lines.filter((line) => advice.test(line))).toHaveLength(1);
+    expect(lines.includes('serviceDiscovery: discoveryOptions(),')).toBe(option);
+    expect(lines.some((line) => line.includes('import { discoveryOptions }'))).toBe(option);
+  });
+
   it('is not told to move a broker of its own', async () => {
     const h = await adopted('microservice', '--broker', 'redis');
     // The workspace moves to another broker than the one the member registers.

@@ -485,10 +485,10 @@ function readCapability(
 /**
  * Reads the credentials file's path: the one literal, the default, or neither.
  *
- * The path is known when `credentialsFile` is written once, in a call of something a
- * `@setu-ts` package exports: `SecretsPlugin`, or a starter that takes its options. A
- * second one, or one written anywhere else, may or may not be the one in use, so the
- * path is unreadable then rather than guessed.
+ * The path is known when `credentialsFile` is written once and the nearest call around it
+ * is of something imported from a `@setu-ts` package, such as `SecretsPlugin` or a
+ * starter. A second one, or one another package's call or a constant holds, may or may
+ * not be the one in use, so the path is unreadable then rather than guessed.
  */
 function readCredentials(program: AstNode): CredentialsFact {
   const imported = new Set<string>();
@@ -500,9 +500,12 @@ function readCredentials(program: AstNode): CredentialsFact {
       if (local !== undefined) imported.add(local);
     }
   }
-  const configures = (node: AstNode): boolean => {
-    if (node.type !== 'CallExpression' || !isNode(node.callee)) return false;
-    const callee = node.callee;
+  const configured = (ancestors: readonly AstNode[]): boolean => {
+    const call = ancestors.findLast(({ type }) =>
+      /^(?:Optional)?(?:Call|New)Expression$/.test(type),
+    );
+    if (call === undefined || !isNode(call.callee)) return false;
+    const callee = call.callee;
     const root = callee.type === 'MemberExpression' ? callee.object : callee;
     return imported.has(identifierName(root) ?? '');
   };
@@ -511,9 +514,7 @@ function readCredentials(program: AstNode): CredentialsFact {
     if (node.type !== 'ObjectProperty' || propertyName(node) !== 'credentialsFile') return;
     const object = unwrap(node.value);
     const path = nodeList(object?.properties).find((entry) => propertyName(entry) === 'path');
-    paths.push(
-      path === undefined || !ancestors.some(configures) ? undefined : literalText(path.value),
-    );
+    paths.push(path === undefined || !configured(ancestors) ? undefined : literalText(path.value));
   });
   if (paths.length === 0) return { kind: 'default' };
   const [path] = paths;

@@ -251,27 +251,25 @@ export async function missingModuleCalls(
   const input = moduleInput(manifest, context);
   const reach = await discoveryReach(fs, dir, joinPath(dir, context.root), config, input);
   const { lines } = missingCalls(config, input, reach, new Set(options.omitted.keys()));
-  // `missingCalls` already asks a full-stack member with gRPC targets for its option.
-  // Beside a registration of its own, it is offered only in place of the empty map.
-  const registersItself = registersDiscoveryItself(config);
-  const factoryOption =
-    input.host === 'app-factory' &&
-    (input.grpcTargets ?? []).length === 0 &&
-    strictlyReferencedOutsideImports(config ?? '', 'serviceDiscovery') === false &&
-    (!registersItself || options.emptyStaticDiscovery);
   const local =
     importedLocal(config, DISCOVERY_OPTIONS_EXPORT, DISCOVERY_SPECIFIER) ??
     DISCOVERY_OPTIONS_EXPORT;
-  const discovery = factoryOption
-    ? starterDiscoveryLines(config, local)
-    : options.emptyStaticDiscovery && input.host !== 'app-factory'
-      ? [
-          `// replace the empty static map: ${DISCOVERY_PLUGIN_SYMBOL}({ provider: 'static', services: {} })`,
-          `${importedLocal(config, DISCOVERY_PLUGIN_SYMBOL, `@setu-ts/${DISCOVERY_PACKAGE}`) ?? DISCOVERY_PLUGIN_SYMBOL}(${local}()),`,
-        ]
-      : [];
+  const discovery =
+    input.host === 'app-factory'
+      ? // `missingCalls` already asks a member with gRPC targets for its option.
+        lines.some((line) => line.startsWith('serviceDiscovery:'))
+        ? []
+        : fullStackDiscoveryLines(config, local, options.emptyStaticDiscovery)
+      : options.emptyStaticDiscovery
+        ? [
+            `// replace the empty static map: ${DISCOVERY_PLUGIN_SYMBOL}({ provider: 'static', services: {} })`,
+            `${importedLocal(config, DISCOVERY_PLUGIN_SYMBOL, `@setu-ts/${DISCOVERY_PACKAGE}`) ?? DISCOVERY_PLUGIN_SYMBOL}(${local}()),`,
+          ]
+        : [];
   return [
-    ...(discovery.length > 0 && local === DISCOVERY_OPTIONS_EXPORT && !optionsImported(config)
+    ...(discovery.some((line) => !line.startsWith('//')) &&
+    local === DISCOVERY_OPTIONS_EXPORT &&
+    !optionsImported(config)
       ? [valueImportLine(config, DISCOVERY_OPTIONS_EXPORT, DISCOVERY_SPECIFIER)]
       : []),
     ...lines,
@@ -532,7 +530,7 @@ function missingCalls(
     const optionsImport = valueImportLine(config, DISCOVERY_OPTIONS_EXPORT, DISCOVERY_SPECIFIER);
     if (factory) {
       if (strictlyReferencedOutsideImports(config ?? '', 'serviceDiscovery') !== true) {
-        discoveryLines.push(...starterDiscoveryLines(config, options));
+        discoveryLines.push(...starterDiscoveryLines(options, registersDiscoveryItself(config)));
         if (options === DISCOVERY_OPTIONS_EXPORT && !optionsImported(config)) {
           discoveryImports.push(optionsImport);
         }
@@ -587,20 +585,50 @@ function missingCalls(
 }
 
 /**
- * The lines that give a full-stack member's starter its discovery option.
+ * What a full-stack member's config has to change to find the other members.
  *
- * The option registers `ServiceDiscoveryPlugin`, and a second one throws at startup, so
- * a config that calls the plugin itself is told to put the option in that call's place.
+ * A member that still registers the empty static map itself always gets a line. One
+ * that registers anything else itself is left alone, and so is a config the text reader
+ * cannot follow, because the option may already be there.
  *
  * @param config - The member's `setu.config.ts`
  * @param options - The local name of `discoveryOptions`
+ * @param emptyMap - Whether the config registers the empty static map itself
+ * @returns The lines, none when there is nothing to change
+ */
+function fullStackDiscoveryLines(
+  config: string | undefined,
+  options: string,
+  emptyMap: boolean,
+): readonly string[] {
+  const hasOption = strictlyReferencedOutsideImports(config ?? '', 'serviceDiscovery');
+  if (emptyMap) {
+    return hasOption === true
+      ? [
+          `// remove your own ${DISCOVERY_PLUGIN_SYMBOL} call: the serviceDiscovery option registers that plugin, and a second one stops the app from starting`,
+        ]
+      : starterDiscoveryLines(options, true);
+  }
+  return hasOption === false && !registersDiscoveryItself(config)
+    ? starterDiscoveryLines(options, false)
+    : [];
+}
+
+/**
+ * The lines that give a full-stack member's starter its discovery option.
+ *
+ * The option registers `ServiceDiscoveryPlugin`, and a second one throws at startup, so
+ * a config that calls the plugin itself is told that the option takes that call's place.
+ *
+ * @param options - The local name of `discoveryOptions`
+ * @param registered - Whether the config calls the plugin itself
  * @returns The lines, a comment included when there is a call to replace
  */
-function starterDiscoveryLines(config: string | undefined, options: string): readonly string[] {
+function starterDiscoveryLines(options: string, registered: boolean): readonly string[] {
   return [
-    ...(registersDiscoveryItself(config)
+    ...(registered
       ? [
-          `// in place of your own ${DISCOVERY_PLUGIN_SYMBOL} call: the option registers that plugin, and a second one stops the app from starting`,
+          `// in place of your own ${DISCOVERY_PLUGIN_SYMBOL} call, because a second registration stops the app from starting; a provider you chose can move into this option instead`,
         ]
       : []),
     `serviceDiscovery: ${options}(),`,

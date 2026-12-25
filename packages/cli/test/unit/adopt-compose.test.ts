@@ -234,6 +234,11 @@ describe('the credentials file', () => {
         "export const tool = { credentialsFile: { path: 'vendor/credentials.json' } };\n",
     ],
     [
+      'another plugin of the app sets it',
+      "import { createApplication } from '@setu-ts/kernel';\n" +
+        "createApplication({ plugins: [Vendor({ credentialsFile: { path: 'vendor/credentials.json' } })] });\n",
+    ],
+    [
       'the app chooses between two',
       `${SECRETS}const prod = { credentialsFile: { path: 'secrets/prod.json' } };\n` +
         "SecretsPlugin({ provider: 'credentials-file', options: process.env.CI ? prod : " +
