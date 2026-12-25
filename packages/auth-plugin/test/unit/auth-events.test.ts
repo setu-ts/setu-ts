@@ -570,15 +570,19 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
         delete box.emit;
         source.emit(signIn('from the logger'));
       };
-      const { calls, listener } = gated();
+      const { calls, finish, listener } = gated();
       source.subscribe(listener);
       // The request of the first event ends before its own turn runs.
       source.emit(signIn('a'));
       skip(25_000);
       source.emit(signIn('b'));
       await settle();
+      // The drop freed the turn before `b` was in line, so the logger's event took it.
+      expect(calls).toEqual(['from the logger']);
+      finish[0]();
+      await settle();
+      expect(calls).toEqual(['from the logger', 'b']);
       expect(warnings).toHaveLength(1);
-      expect(calls).toEqual(['b']);
     });
 
     it('still stops the slow-call timer after an old expiry timer has fired', async () => {

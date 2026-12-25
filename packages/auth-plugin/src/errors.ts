@@ -191,11 +191,12 @@ export class RefreshTokenStoreUnavailableError extends Error {
 
 /**
  * Thrown when the account flows are configured in a way that would break
- * their guarantees: at `AuthPlugin()` construction (a missing `signedValues`, session stamp
- * or `link`), when a flow that was not configured is called, when a call states
- * no tenant although multi-tenancy is registered, when only one of a
- * `sendEmailVerification` call and the record it finds names a tenant, when
- * `link` returns no absolute http(s) URL for that call, or when a password reset stored the new hash but the session stamp did not change, so
+ * their guarantees: at `AuthPlugin()` construction (an invalid or incomplete
+ * `accounts` option), when a flow that was not configured is called, when a call
+ * states no tenant although multi-tenancy is registered, when a
+ * `sendEmailVerification` call names no tenant and the record names one, or it
+ * names a tenant and the record has no `tenant` field, when `link` returns no
+ * absolute http(s) URL for that call, or when a password reset stored the new hash but the session stamp did not change, so
  * the user's sessions would have stayed signed in.
  *
  * @since 0.14.0
