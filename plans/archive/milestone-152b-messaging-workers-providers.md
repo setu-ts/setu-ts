@@ -655,8 +655,8 @@ refused provider answer has a bound and a named status.
 - **Automatic records:** a recorded sign-in already catches a storage failure and logs one fixed
   warning, so the sign-in is unchanged. Recorded data changes need a storage that can join the
   transaction, so `log` is refused for them at start.
-- **Not covered:** a logger that hides its own write errors, as those of `LoggerPlugin` do. The
-  README says so.
+- **Not covered:** `LoggerPlugin`'s own loggers. `console` and `custom` hide a write error, and
+  `pino` usually writes after the call has returned, so `audit.log()` resolves. The README says so.
 - **Why:** The log line is the record. Behind the guard it was lost while the call succeeded.
 - **Test home:** `audit-plugin/test/integration/log-storage-failure.test.ts`.
 

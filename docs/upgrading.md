@@ -33,7 +33,8 @@ failure is dropped without a report. Read the logger itself with
 (`@setu-ts/audit-plugin`).
 
 `audit.log()` now waits for that promise, and rejects when it does. Handle the rejection where you
-call it. Recorded sign-ins are unchanged: a failure is logged as a warning.
+call it. A recorded sign-in still succeeds: a failure is logged as a warning, and while one log call
+stays pending for more than 5 seconds, later sign-in events are not recorded.
 
 ### `setu check` reports a logger nothing registers
 

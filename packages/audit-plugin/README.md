@@ -126,9 +126,9 @@ AuditPlugin({ storage: 'file', options: { path: './audit.log' } });
 | `options.table`  | `database` | `'audit_logs'`        | Table for `insert`/`select`, and the entity name for a scoped write.  |
 | `options.path`   | `file`     | `'./audit.log'`       | Throws at registration when `runtime.fs` is absent (Workers/edge).    |
 
-With `log`, `audit.log()` waits for the logger and rejects when it throws or rejects. A logger that
-hides its write errors, as those of `LoggerPlugin` do, cannot report a lost record: use `database`
-or `file` where that matters.
+With `log`, `audit.log()` waits for the logger and rejects when it throws or rejects. With
+`LoggerPlugin` it usually resolves even when the write fails, because its loggers hide the error or
+write later: use `database` or `file` where a lost record matters.
 
 ## Database row shape
 

@@ -1,5 +1,5 @@
 import process from 'node:process';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { CAPABILITIES } from '@setu-ts/common';
 import type { ILogger } from '@setu-ts/common';
@@ -10,10 +10,19 @@ import { CachePlugin } from '../../src/index.ts';
 
 /** The log line `CachePlugin` writes at registration never decides the start. */
 describe("CachePlugin's registration log line", () => {
-  it("calls the real ConsoleLogger's method with its `this`", async () => {
-    const app = createApplication({ plugins: [RuntimePlugin(), LoggerPlugin(), CachePlugin()] });
-    await expect(app.start()).resolves.toBeUndefined();
-    await app.stop();
+  it('reaches the console through the real ConsoleLogger', async () => {
+    const printed = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const app = createApplication({
+      plugins: [RuntimePlugin(), LoggerPlugin({ level: 'debug' }), CachePlugin()],
+    });
+    try {
+      await app.start();
+      // The kernel's guard hides a lost `this`, so the line itself is the proof.
+      expect(printed.mock.calls.flat().join('\n')).toContain('CachePlugin registered');
+    } finally {
+      printed.mockRestore();
+      await app.stop();
+    }
   });
 
   it.each([

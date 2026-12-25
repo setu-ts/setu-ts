@@ -28,7 +28,7 @@ export class LogAuditStorage implements IAuditStorage {
     this._level = options?.level ?? 'info';
   }
 
-  /** Sets the logger when none was injected. */
+  /** Sets the logger, replacing any earlier one. */
   setContextLogger(logger: ILogger): void {
     this._logger = logger;
   }
