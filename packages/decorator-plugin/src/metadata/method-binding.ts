@@ -25,7 +25,7 @@
  *
  * @module
  */
-import type { Constructor } from '@setu-ts/common';
+import type { Constructor, ILogger } from '@setu-ts/common';
 
 import { className } from '../internal.ts';
 import { CLASS_POSITION_KEY } from '../metadata/context-bridge.ts';
@@ -83,6 +83,8 @@ export type BindingResolver = {
    * instance of that class asks again.
    */
   readonly onBound?: (target: Constructor) => void;
+  /** This application's logger, read when a decorated method has something to report. */
+  readonly logger?: () => ILogger | undefined;
 };
 
 /**

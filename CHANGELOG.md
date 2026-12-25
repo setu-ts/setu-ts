@@ -19,6 +19,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **decorator-plugin** (M152c) — `@CacheEvict` returns the method's result when the eviction fails
+  and logs one `warn`, instead of failing a call whose write is stored.
 - **telemetry-plugin** (M152c) — A 4xx no longer marks the server span as an error or records an
   exception, and a thrown error records its status.
 - **telemetry-plugin, metrics-plugin** (M152c) — The default `service.name` is `OTEL_SERVICE_NAME`,

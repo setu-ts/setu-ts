@@ -26,6 +26,14 @@ Read `host` instead of `hostname`; `hostname` is now only the logger's machine n
 npm can still refuse that one order. Run `npm install @opentelemetry/api@~1.10.0`, then install the
 plugin.
 
+### Handle a failed `@CacheEvict` yourself if a stale entry is not acceptable
+
+**Who:** applications that rely on the call failing when the cache is down
+(`@setu-ts/decorator-plugin`).
+
+A failed eviction now logs a `warn` and the call succeeds. Replace the decorator with a call to the
+cache's `delete()` in the method to keep the error.
+
 ### Alert on 5xx server spans of `telemetry-plugin`, not on 4xx
 
 **Who:** applications with alerts or dashboards on failed server spans

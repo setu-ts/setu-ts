@@ -13,7 +13,13 @@ import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { CachePlugin, CacheService, RedisStore } from '@setu-ts/cache-plugin';
 
-import { Cacheable, CacheEvict, DecoratorPlugin, Injectable } from '../../src/index.ts';
+import {
+  Cacheable,
+  CacheEvict,
+  DecoratorPlugin,
+  Injectable,
+  Transactional,
+} from '../../src/index.ts';
 import { metadataStore } from '../../src/metadata/metadata-store.ts';
 
 /** Registers one service object under one token, in the kernel registry. */
@@ -583,51 +589,152 @@ describe('@CacheEvict', () => {
     }
   });
 
-  it('propagates an eviction failure', async () => {
-    metadataStore.clear();
-    // The store SPI (`CacheStore`) is not part of the cache-plugin barrel;
-    // the double below satisfies it structurally, with every mutation
-    // refusing, so the eviction fails after the method succeeded.
-    const backend: ICacheStore = {
-      get: async () => null,
-      set: async () => undefined,
-      delete: async (): Promise<boolean> => {
-        throw new Error('delete exploded');
-      },
-      has: async () => false,
-      clear: async (): Promise<void> => {
-        throw new Error('clear exploded');
-      },
-    };
-    const service = new CacheService(backend as never, '', 60);
+  describe('when the eviction fails', () => {
+    /** A cache whose every mutation refuses, so the eviction fails after the method succeeded. */
+    function brokenCache(): CacheService {
+      const refuse = (): Promise<never> =>
+        Promise.reject(
+          Object.assign(new Error('DEL report:ada refused'), { code: 'ECONNREFUSED' }),
+        );
+      // The store SPI (`CacheStore`) is not part of the cache-plugin barrel;
+      // the double satisfies it structurally.
+      const backend = {
+        get: () => Promise.resolve(null),
+        set: () => Promise.resolve(undefined),
+        has: () => Promise.resolve(false),
+        delete: refuse,
+        clear: refuse,
+      };
+      return new CacheService(backend as never, '', 60);
+    }
 
-    @Injectable({ token: 'broken-evictor' })
-    class BrokenEvictor {
-      static ran = false;
+    function warnings(): { readonly plugin: IPlugin; readonly lines: unknown[][] } {
+      const lines: unknown[][] = [];
+      const logger = Object.fromEntries(
+        ['fatal', 'error', 'info', 'debug', 'trace'].map((level) => [level, () => undefined]),
+      );
+      Object.assign(logger, { warn: (...line: unknown[]) => lines.push(line) });
+      return { plugin: providerPlugin('logger', CAPABILITIES.LOGGER, logger), lines };
+    }
 
-      @CacheEvict({ key: () => 'k' })
-      async evict(): Promise<string> {
-        BrokenEvictor.ran = true;
-        return 'done';
+    interface Reports {
+      save(id: string): Promise<string>;
+      reset(): Promise<string>;
+      badKey(id: string): Promise<string>;
+    }
+
+    async function withReports(
+      plugins: readonly IPlugin[],
+      run: (reports: Reports) => Promise<void>,
+    ): Promise<void> {
+      metadataStore.clear();
+
+      @Injectable({ token: 'reports' })
+      class ReportWriter implements Reports {
+        @CacheEvict({ key: (id: string) => `report:${id}` })
+        async save(id: string): Promise<string> {
+          return `saved ${id}`;
+        }
+
+        @CacheEvict({ allEntries: true })
+        async reset(): Promise<string> {
+          return 'reset';
+        }
+
+        @CacheEvict({ key: (_id: string) => '' })
+        async badKey(id: string): Promise<string> {
+          return id;
+        }
+      }
+
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          ...plugins,
+          providerPlugin('broken-cache', CAPABILITIES.CACHE, brokenCache()),
+          DecoratorPlugin({ services: [ReportWriter] }),
+        ],
+      });
+      await app.start();
+      try {
+        await run(app.services.get<Reports>('reports'));
+      } finally {
+        await app.stop();
+        metadataStore.clear();
       }
     }
 
-    const app = createApplication({
-      plugins: [
-        RuntimePlugin(),
-        providerPlugin('broken-cache', CAPABILITIES.CACHE, service),
-        DecoratorPlugin({ services: [BrokenEvictor] }),
-      ],
+    it('returns the result and logs one warning without the key', async () => {
+      const { plugin, lines } = warnings();
+      await withReports([plugin], async (reports) => {
+        await expect(reports.save('ada')).resolves.toBe('saved ada');
+        await expect(reports.reset()).resolves.toBe('reset');
+      });
+      const fault = { class: 'ReportWriter', error: 'Error', code: 'ECONNREFUSED' };
+      expect(lines).toEqual([
+        [expect.stringContaining('eviction failed'), { ...fault, method: 'save' }],
+        [expect.stringContaining('eviction failed'), { ...fault, method: 'reset' }],
+      ]);
+      expect(JSON.stringify(lines)).not.toContain('ada');
     });
-    await app.start();
-    try {
-      const evictor = app.services.get<{ evict(): Promise<string> }>('broken-evictor');
-      await expect(evictor.evict()).rejects.toThrow('delete exploded');
-      expect(BrokenEvictor.ran).toBe(true);
-    } finally {
-      await app.stop();
+
+    it('returns the result without a logger', async () => {
+      await withReports([], async (reports) => {
+        await expect(reports.save('ada')).resolves.toBe('saved ada');
+      });
+    });
+
+    it('still rejects for a key function that gives no key', async () => {
+      const { plugin, lines } = warnings();
+      await withReports([plugin], async (reports) => {
+        await expect(reports.badKey('ada')).rejects.toThrow(TypeError);
+      });
+      expect(lines).toEqual([]);
+    });
+
+    it('does not roll back the transaction around the call', async () => {
+      const outcomes: string[] = [];
+      const database = {
+        transaction: async (work: () => Promise<unknown>) => {
+          try {
+            const result = await work();
+            outcomes.push('commit');
+            return result;
+          } catch (error) {
+            outcomes.push('rollback');
+            throw error;
+          }
+        },
+      };
       metadataStore.clear();
-    }
+
+      @Injectable({ token: 'orders' })
+      class Orders {
+        @Transactional()
+        @CacheEvict({ key: (id: string) => `order:${id}` })
+        async place(id: string): Promise<string> {
+          return id;
+        }
+      }
+
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          providerPlugin('database', CAPABILITIES.DATABASE, database),
+          providerPlugin('broken-cache', CAPABILITIES.CACHE, brokenCache()),
+          DecoratorPlugin({ services: [Orders] }),
+        ],
+      });
+      await app.start();
+      try {
+        const orders = app.services.get<{ place(id: string): Promise<string> }>('orders');
+        await expect(orders.place('o-1')).resolves.toBe('o-1');
+        expect(outcomes).toEqual(['commit']);
+      } finally {
+        await app.stop();
+        metadataStore.clear();
+      }
+    });
   });
 
   it('refuses both key and allEntries, or neither, at start with the class and method named', async () => {

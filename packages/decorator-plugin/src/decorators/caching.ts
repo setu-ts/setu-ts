@@ -16,7 +16,8 @@
  * whole key from the method's own argument tuple, so a tenant-scoped method
  * puts the tenant in its key (the cache service's keys carry no tenant
  * segment). `@CacheEvict` evicts only after the method resolves — a throwing
- * method evicts nothing because eviction follows a successful call.
+ * method evicts nothing because eviction follows a successful call. An
+ * eviction that fails is logged and does not fail the call.
  *
  * `@Cacheable` refuses `undefined` results at compile time: the cache stores
  * have no JSON form for `undefined`, so only `null`-tolerant result types are
@@ -33,7 +34,7 @@
 import '../metadata/symbol-metadata.ts';
 
 import type { GetOrSetOptions, ICacheService } from '@setu-ts/common';
-import { CAPABILITIES, createCapabilityToken } from '@setu-ts/common';
+import { CAPABILITIES, createCapabilityToken, serializeError } from '@setu-ts/common';
 
 import { labelOf, rejectably, requireBinding } from '../metadata/method-binding.ts';
 import type {
@@ -251,7 +252,8 @@ export function Cacheable<A extends unknown[]>(
  * resolves, the replacement deletes one key (`key`) or clears the whole cache
  * instance (`allEntries: true`), then returns the method's result. A throwing
  * method evicts nothing — an eviction on failure would drop an entry the
- * failed call never changed. An eviction failure propagates. Inside an open
+ * failed call never changed. An eviction that fails is logged as one `warn`
+ * and does not fail the call, whose work is already done. Inside an open
  * transaction, `CacheService` queues a follow-up delete after the transaction
  * settles, whatever its outcome.
  *
@@ -339,10 +341,22 @@ export function CacheEvict<A extends unknown[]>(
         }
         const value: R = await original.apply(this, args);
         const cache = binding.capability(token) as ICacheService;
-        if (keyFn === undefined) {
-          await cache.clear();
-        } else {
-          await cache.delete(cacheKeyOf(keyFn, args, '@CacheEvict'));
+        const cacheKey = keyFn === undefined ? undefined : cacheKeyOf(keyFn, args, '@CacheEvict');
+        try {
+          await (cacheKey === undefined ? cache.clear() : cache.delete(cacheKey));
+        } catch (error) {
+          // The method's work is done: rejecting would make the caller repeat
+          // it. The key may hold personal data and the error may quote it, so
+          // neither is logged.
+          const { name, classifiers } = serializeError(error);
+          binding.owner
+            .logger?.()
+            ?.warn('A cache eviction failed; an old entry may be served until it expires', {
+              class: labelOf(this),
+              method: handler,
+              error: name,
+              ...(classifiers?.code === undefined ? {} : { code: classifiers.code }),
+            });
         }
         return value;
       })();
