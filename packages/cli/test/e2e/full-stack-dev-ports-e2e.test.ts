@@ -146,6 +146,10 @@ it(
         dev.output,
       );
       expect(await listening(member.vitePort), dev.output()).toBe(true);
+      // A file from the member's own public/.
+      const icon = await fetch(`http://127.0.0.1:${member.port}/favicon.svg`);
+      expect(await icon.text()).toContain('<svg');
+      expect(icon.status).toBe(200);
     }
     // The runner forwards SIGTERM to each member's process group, so both exit.
     stop(dev.child, 'SIGTERM');

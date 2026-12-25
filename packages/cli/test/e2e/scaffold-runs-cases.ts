@@ -3274,6 +3274,12 @@ describe('the generated report job', () => {
             expect(client.status).toBe(200);
             expect(client.headers.get('content-type')).toContain('javascript');
 
+            // A file from public/, which production serves from the client build.
+            const icon = await fetch(`${origin}/favicon.svg`);
+            expect(await icon.text()).toContain('<svg');
+            expect(icon.status).toBe(200);
+            expect(icon.headers.get('content-type')).toContain('image/svg+xml');
+
             const route = `${project}/app/routes/_auth/login.tsx`;
             const source = await nodeFs.readFile(route, 'utf8');
             expect(source).toContain('>Sign in<');

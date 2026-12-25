@@ -107,6 +107,7 @@ import { nodeRedisModuleFile } from '../templates/node-redis.ts';
 import { cliInvocation } from '../templates/project-files.ts';
 import {
   renderFullStackDevEntry,
+  servesPublicFiles,
   fullStackDevEntryVariants,
 } from '../templates/full-stack-build-files.ts';
 import { planInspectorRewrite } from '../workspace/development-ports.ts';
@@ -1235,7 +1236,9 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
           // No dev.ts: nothing reads a Vite port to rewrite or to point at.
         } else if (
           [...variants, ...formattedStandalone].some((variant) => source === variant.contents)
-        )
+        ) {
+          // createApp accepts the option only in a project generated with it.
+          const publicFiles = servesPublicFiles(source);
           await writeFiles(
             deps.fs,
             await awaitInterruptibly(
@@ -1250,6 +1253,7 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
                           from: DISCOVERY_SPECIFIER,
                         },
                         profile.runtime,
+                        { publicFiles },
                       ).contents,
                       managed: true,
                     },
@@ -1266,7 +1270,16 @@ export async function runAdoptCommand(args: ParsedArgs, deps: AdoptDependencies)
               ? { root: project }
               : { root: project, signal: deps.interrupt },
           );
-        else {
+          if (!publicFiles) {
+            deps.log(
+              `The development server does not serve ${joinPath(memberRoot, 'public')} yet. To serve it as production does, make two edits:`,
+            );
+            deps.log(
+              `  ${CONFIG_MODULE}: Pick<ReactRouterPluginOptions, 'assetsDir' | 'loadRequestHandler' | 'mode'>`,
+            );
+            deps.log("  dev.ts: assetsDir: './public/assets', beside mode: 'development'");
+          }
+        } else {
           deps.log(
             `Set the two development port lines in ${escapeName(devPath)} from the discovery module:`,
           );

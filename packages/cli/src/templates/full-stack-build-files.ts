@@ -376,12 +376,16 @@ export const FULL_STACK_CHECK_TASK: Readonly<Record<string, string>> = {
  * `contextKeyFor()` match by identity; a second copy would read different keys.
  *
  * @param port - The member's discovery import; omitted for standalone environment defaults
+ * @param targetRuntime - The runtime; Deno prints its own listening line
+ * @param options - `publicFiles: false` leaves out the option that serves `public/`, for a
+ *   project whose `createApp` does not accept it yet
  * @returns The full-stack development entry file
  * @since 0.12.0
  */
 export function renderFullStackDevEntry(
   port?: EntryPort,
   targetRuntime: TargetRuntime = 'node',
+  options: { readonly publicFiles?: boolean } = {},
 ): {
   readonly path: string;
   readonly contents: string;
@@ -467,7 +471,7 @@ const loadServerBuild = async (): Promise<ServerBuild> =>
 async function boot() {
   const app = await createApp(undefined, undefined, {
     mode: 'development',
-    loadRequestHandler: (_path, mode) => {
+${options.publicFiles === false ? '' : PUBLIC_FILES_OPTION}    loadRequestHandler: (_path, mode) => {
       const handler = createRequestHandler(loadServerBuild, mode);
       return Promise.resolve({
         handler: (request, loadContext) => handler(request, loadContext as RouterContextProvider),
@@ -532,6 +536,16 @@ const startup = boot().catch(async (error: unknown) => {
 await startup;
 `,
   };
+}
+
+/** The lines of `dev.ts` that make the development server answer for `public/`. */
+const PUBLIC_FILES_OPTION = `    // public/ holds this directory, so its files are served as they are in production.
+    assetsDir: './public/assets',
+`;
+
+/** Whether a `dev.ts` serves `public/`, as every render since this option does. */
+export function servesPublicFiles(source: string): boolean {
+  return source.includes("assetsDir: './public/assets'");
 }
 
 /** Removes the page-route source seam for recognition of entries rendered before it existed. */
@@ -609,7 +623,7 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 
 /**
  * Current and recognition-only standalone entries, for workspace adoption:
- * today's render, 0.12.0's, the pre-pageRoutes guarded layouts develop wrote
+ * today's render, 0.14's, 0.12.0's, the pre-pageRoutes guarded layouts develop wrote
  * (nullish and logical-or port reads), 0.13.0's own current-layout file, and
  * the pre-branch develop shape. Each recognition variant carries the stop loop
  * AFTER `boot()`, the way every shipped file has it — {@linkcode
@@ -618,7 +632,8 @@ for (const signal of ['SIGTERM', 'SIGINT'] as const) {
 export function fullStackDevEntryVariants(
   runtime: TargetRuntime,
 ): readonly { path: string; contents: string }[] {
-  const current = renderFullStackDevEntry(undefined, runtime);
+  // Every release before the public files were served wrote the entry without them.
+  const current = renderFullStackDevEntry(undefined, runtime, { publicFiles: false });
   const start = current.contents.indexOf('let server: vite.ViteDevServer | undefined;');
   const end =
     current.contents.indexOf('const viteServer = server;') + 'const viteServer = server;'.length;
@@ -642,7 +657,7 @@ export function fullStackDevEntryVariants(
     ['VITE_PORT', '5173'],
   ];
   return [
-    current,
+    renderFullStackDevEntry(undefined, runtime),
     {
       path: current.path,
       contents: withLegacyViteComment(withNullishEnvReads(withLegacyShutdown(legacy), nullish)),
@@ -672,5 +687,7 @@ export function fullStackDevEntryVariants(
       path: current.path,
       contents: withLegacyShutdown(current.contents),
     },
+    // 0.14.0 and 0.14.1 wrote today's layout without the public files.
+    current,
   ];
 }

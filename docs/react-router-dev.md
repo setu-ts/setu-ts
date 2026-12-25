@@ -173,7 +173,9 @@ app.register(
     // pass the virtual id so the health indicator reports something meaningful.
     serverBuildPath: 'virtual:react-router/server-build',
     mode: 'development',
-    // Omit assetsDir in dev: there is no build/client, and Vite serves the client graph.
+    // Vite serves the client graph. The parent of this directory, public/, is served at `/`, as the
+    // client build serves it in production; the directory itself need not exist.
+    assetsDir: './public/assets',
     loadRequestHandler: (_path, mode) => {
       const handler = createRequestHandler(loadServerBuild, mode);
       return Promise.resolve({

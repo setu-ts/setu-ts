@@ -396,6 +396,48 @@ it('recognises and adopts the 0.13.0 full-stack dev.ts (current layout, X85 Vite
   expect(h.out.text()).not.toContain('Set the two development port lines');
 });
 
+it.each(['node', 'deno'] as const)('recognises the %s dev.ts 0.14.1 wrote', (runtime) => {
+  // Frozen bytes of the file v0.14.1's own renderer wrote.
+  const previous = readFileSync(
+    new URL(`../fixtures/full-stack-dev-entry-0.14.1-${runtime}.txt`, import.meta.url),
+    'utf8',
+  );
+  expect(fullStackDevEntryVariants(runtime).map((variant) => variant.contents)).toContain(previous);
+});
+
+it('adopts a 0.14.1 dev.ts without the public files its createApp does not accept', async () => {
+  const h = harness({
+    ...NODE_PROJECT,
+    '/work/svc/package.json': JSON.stringify({
+      dependencies: { '@setu-ts/react-router-plugin': '^0.14.1' },
+      scripts: { 'start:debug': 'node --inspect dev.ts' },
+    }),
+    '/work/svc/dev.ts': readFileSync(
+      new URL('../fixtures/full-stack-dev-entry-0.14.1-node.txt', import.meta.url),
+      'utf8',
+    ),
+  });
+  expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
+  expect(h.fs.read('/work/svc/apps/web/dev.ts')).toContain('const vitePort = VITE_PORT;');
+  expect(h.fs.read('/work/svc/apps/web/dev.ts')).not.toContain('assetsDir');
+  expect(h.out.text()).toContain('does not serve apps/web/public yet');
+  expect(h.out.text()).toContain("'assetsDir' | 'loadRequestHandler' | 'mode'");
+});
+
+it('keeps the public files of a dev.ts that already serves them', async () => {
+  const h = harness({
+    ...NODE_PROJECT,
+    '/work/svc/package.json': JSON.stringify({
+      dependencies: { '@setu-ts/react-router-plugin': '^0.15.0' },
+      scripts: { 'start:debug': 'node --inspect dev.ts' },
+    }),
+    '/work/svc/dev.ts': renderFullStackDevEntry().contents,
+  });
+  expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
+  expect(h.fs.read('/work/svc/apps/web/dev.ts')).toContain("assetsDir: './public/assets'");
+  expect(h.out.text()).not.toContain('does not serve');
+});
+
 it.each(['node', 'bun'] as const)(
   'recognizes and adopts a pre-pageRoutes %s entry with runtimeEnvRead port reads',
   async (runtime) => {
