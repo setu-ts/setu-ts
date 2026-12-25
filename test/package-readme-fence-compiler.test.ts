@@ -81,7 +81,7 @@ const READMES: Readonly<Record<string, number>> = {
   // and batch-recipe examples.
   'packages/queue-plugin/README.md': 16,
   // M149: +3 for the transfer-run, assertTransferList and task-module examples.
-  'packages/worker-pool-plugin/README.md': 7,
+  'packages/worker-pool-plugin/README.md': 8,
   // M98b: +1 for the development-only composition example, which must
   // really compile — it is the answer to "how do I keep this out of
   // production" and a broken one would be worse than none.
