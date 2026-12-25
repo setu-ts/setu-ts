@@ -273,13 +273,21 @@ export async function existingDrizzleDialect(
 export async function drizzleOutput(fs: IFileSystem, dir: string): Promise<string | undefined> {
   const existing = await readExistingText(fs, joinPath(dir, 'drizzle.config.ts'));
   if (existing === undefined) return 'drizzle';
-  const output = await configString(existing, 'out');
+  const output = await configString(existing, 'out', 'drizzle');
   if (output === undefined || !/^[\w./-]+$/.test(output)) return undefined;
   return posix.normalize(`${output}/`).slice(0, -1) || '/';
 }
 
-/** One string a `drizzle.config.ts` sets, under the rules of {@linkcode existingDrizzleDialect}. */
-async function configString(existing: string, name: string): Promise<string | undefined> {
+/**
+ * One string a `drizzle.config.ts` sets, under the rules of {@linkcode existingDrizzleDialect}.
+ *
+ * @param absent - What a config that can be read and does not set the name gives
+ */
+async function configString(
+  existing: string,
+  name: string,
+  absent?: string,
+): Promise<string | undefined> {
   const file = parseFile(await loadConfigParser(), existing);
   if (file === undefined || mentionsModule(file.program)) return undefined;
   const body = nodeList(field(file.program, 'body'));
@@ -287,13 +295,13 @@ async function configString(existing: string, name: string): Promise<string | un
   const declaration = declared === undefined ? undefined : field(declared, 'declaration');
   if (!isNode(declaration)) return undefined;
   const value = unwrapExpression(declaration);
-  if (value.type === 'ObjectExpression') return literalString(value, name);
+  if (value.type === 'ObjectExpression') return literalString(value, name, absent);
   if (value.type !== 'CallExpression') return undefined;
   const callee = identifierName(field(value, 'callee'));
   if (callee === undefined || callee !== importedDefineConfig(body)) return undefined;
   const [argument, ...rest] = nodeList(field(value, 'arguments'));
   return argument?.type === 'ObjectExpression' && rest.length === 0
-    ? literalString(argument, name)
+    ? literalString(argument, name, absent)
     : undefined;
 }
 
@@ -301,9 +309,10 @@ async function configString(existing: string, name: string): Promise<string | un
  * The string literal an object literal gives one name, when every property is
  * a plain, non-computed `name: value` pair and exactly one has that name. A
  * spread, a computed or quoted key, a method or getter may set the name
- * itself, so a literal holding one gives none.
+ * itself, so a literal holding one gives none. `absent` answers for a literal
+ * that plainly does not set the name.
  */
-function literalString(object: AstNode, name: string): string | undefined {
+function literalString(object: AstNode, name: string, absent?: string): string | undefined {
   const values: unknown[] = [];
   for (const property of nodeList(field(object, 'properties'))) {
     if (property.type !== 'ObjectProperty' || field(property, 'computed') === true)
@@ -312,6 +321,7 @@ function literalString(object: AstNode, name: string): string | undefined {
     if (key === undefined) return undefined;
     if (key === name) values.push(field(property, 'value'));
   }
+  if (values.length === 0) return absent;
   return values.length === 1 ? stringValue(values[0]) : undefined;
 }
 
@@ -447,7 +457,7 @@ export function withDatabaseScripts(
   if (runtime === 'deno') {
     for (const [name, command] of Object.entries(commands))
       log(`${name}: ${denoCommand(command, dialect, output)}`);
-    // Only a folder inside the project, and never the project itself, is left out.
+    // Only a relative folder inside the project, and never the project itself, is left out.
     return type === 'drizzle' && output !== undefined && /^(?!\.\.?(\/|$)|\/)/.test(output)
       ? withoutDenoFormatting(source, output, dryRun ? () => {} : log)
       : undefined;

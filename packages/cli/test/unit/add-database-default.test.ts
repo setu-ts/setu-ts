@@ -132,9 +132,13 @@ describe('setu add database without --type', () => {
   it.each([
     ["out: './migrations'", '--allow-write=migrations', ['migrations/']],
     ["out: './/src/../db/'", '--allow-write=db', ['db/']],
+    // drizzle-kit's own default, when the config sets none.
+    ["schema: './src/database/schema.ts'", '--allow-write=drizzle', ['drizzle/']],
     // Outside the project, or all of it: nothing is taken from the formatter.
     ["out: '../shared'", '--allow-write=../shared', []],
+    ["out: '/abs/db'", '--allow-write=/abs/db', []],
     ["out: '.'", '--allow-write=.', []],
+    ["...shared, schema: './schema.ts'", '--allow-write', []],
     // A folder this cannot read is not guessed: the grant stays open rather than wrong.
     ["out: ['a', 'b'].join('/')", '--allow-write', []],
     ["out: './my migrations'", '--allow-write', []],
