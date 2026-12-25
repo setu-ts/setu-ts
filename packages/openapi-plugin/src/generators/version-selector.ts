@@ -48,6 +48,14 @@ export function versionHeader(
   ];
 }
 
+/** One spelling for a media type: its name and parameters, whatever their order, case or quotes. */
+function canonical(type: string): string {
+  const parsed = parseAcceptHeader(type)[0];
+  if (parsed === undefined) return type;
+  const parameters = Object.entries(parsed.params).sort(([a], [b]) => (a < b ? -1 : 1));
+  return JSON.stringify([parsed.type, parsed.subtype, parameters]);
+}
+
 /** Whether a status answers with success and may carry a body. */
 function mayCarryBody(status: string): boolean {
   return /^2\d\d$/.test(status) && status !== '204' && status !== '205';
@@ -84,14 +92,16 @@ export function versionMediaTypes(
     else if (mayCarryBody(status)) media.push(['application/json', {}]);
     else continue;
     const content: Record<string, OpenApiResponseMediaTypeObject> = {};
+    const byHand = new Map(media.map(([type]) => [canonical(type), type]));
     for (const [type, value] of media) {
       // A media type that names a version by hand keeps it.
       const parameters = parseAcceptHeader(type)[0]?.params ?? {};
       const versioned = Object.hasOwn(parameters, selector.parameter.toLowerCase())
         ? type
         : `${type}${suffix}`;
-      if (versioned !== type && response.content?.[versioned] !== undefined) {
-        onReplaced(status, type, versioned);
+      const twin = versioned === type ? undefined : byHand.get(canonical(versioned));
+      if (twin !== undefined) {
+        onReplaced(status, type, twin);
         continue;
       }
       content[versioned] = value;

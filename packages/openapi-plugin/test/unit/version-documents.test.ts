@@ -487,20 +487,24 @@ describe('how a document says which version a call selects', () => {
     ]);
   });
 
-  it('keeps the media type that names the version by hand over its plain twin, and says so', () => {
-    const byHand = z.object({ mine: z.string() });
-    const content = { 'application/json;v=1': byHand, 'application/json': z.object({}) };
-    const { operation, warnings } = operationOf(MEDIA, {
-      schema: { response: { 200: { content } } } as never,
-    });
-    const documented = operation.responses['200']!.content!;
-    expect(Object.keys(documented)).toEqual(['application/json;v=1']);
-    expect(documented['application/json;v=1']!.schema!.properties).toHaveProperty('mine');
-    expect(warnings).toEqual([
-      "POST /items: response 200 declares both 'application/json' and 'application/json;v=1', " +
-        "which are the same media type for this version; the document keeps 'application/json;v=1'.",
-    ]);
-  });
+  it.each(['application/json;v=1', 'application/json; v=1', 'Application/JSON;V="1"'])(
+    'keeps %s, which names the version by hand, over its plain twin, and says so',
+    (type) => {
+      const byHand = z.object({ mine: z.string() });
+      const content = { 'application/json': z.object({}), [type]: byHand };
+      const { operation, warnings } = operationOf(MEDIA, {
+        schema: { response: { 200: { content } } } as never,
+      });
+      const documented = operation.responses['200']!.content!;
+      expect(Object.keys(documented)).toEqual([type]);
+      expect(operation['x-setu-accept']).toBe(type);
+      expect(documented[type]!.schema!.properties).toHaveProperty('mine');
+      expect(warnings).toEqual([
+        `POST /items: response 200 declares both 'application/json' and '${type}', ` +
+          `which are the same media type for this version; the document keeps '${type}'.`,
+      ]);
+    },
+  );
 
   it.each(['Accept', 'content-type', 'Authorization'])(
     'warns once when the version header is %s, which OpenAPI ignores',
