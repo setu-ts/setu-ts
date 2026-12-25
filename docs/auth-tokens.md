@@ -341,9 +341,41 @@ make `rotate(jti, successor)` and `revokeFamily(jti)` linearizable per family; t
 `save()` and `rotate()`. Sweeps remove only expired records; unexpired revoked records remain
 available for rotation reuse detection. No background timer is required. `MemoryRefreshTokenStore`
 is likewise single-process and for development: a second instance does not see its records and a
-restart loses them, so a deployment supplies a shared implementation. It keeps every rotated record
-until it expires — the refresh lifetime, 7 days by default — so its heap grows with the refresh
-rate.
+restart loses them, so a deployment uses `RedisRefreshTokenStore` (below) or another shared store.
+It keeps every rotated record until it expires — the refresh lifetime, 7 days by default — so its
+heap grows with the refresh rate.
+
+`RedisRefreshTokenStore` (since 0.15.0) keeps one Redis hash per sign-in, holding the current and
+the previous token record, so its size does not grow with refreshes and each operation is one atomic
+script on one key:
+
+```typescript
+import { RedisRefreshTokenStore } from '@setu-ts/auth-plugin';
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IApplication } from '@setu-ts/common';
+import { Redis } from 'ioredis';
+
+declare const app: IApplication;
+
+const store = new RedisRefreshTokenStore({
+  client: new Redis(process.env.REDIS_URL!, { commandTimeout: 2_000 }),
+  namespace: 'shop',
+  runtime: app.services.get(CAPABILITIES.RUNTIME),
+});
+```
+
+- A node-redis client is passed through `fromNodeRedis` from `@setu-ts/common`. The application
+  bounds the client's commands and closes it; the store does neither.
+- A failed command throws `RefreshTokenStoreUnavailableError`, which `errorHandler` answers with
+  a 503. The sign-in is not ended, so the client may try again.
+- The principal must survive JSON. A `Date`, `Map` or getter in it throws a `TypeError` naming the
+  member, before anything is consumed. Records are not encrypted.
+- A failover to a Redis replica can lose the last writes. A lost revocation reopens the family until
+  a consumed token is presented again. After a lost rotation the client's newest token counts as
+  reuse: the family is revoked and the newest access token lives to its own `exp`.
+
+With any store, a client that never received the answer to a refresh and sends the old token again
+is treated as reuse, so that sign-in ends.
 
 `sessionStamp` (`RefreshTokenOptions.sessionStamp` — pass the same function you give
 `signIn.sessionStamp`) records a digest of the user's stamp when a pair is issued; a refresh after

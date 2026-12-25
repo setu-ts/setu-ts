@@ -55,5 +55,6 @@ if (principal === null) {
 - `issuers` trusts external JWTs. `resourceServer` sets resourceHosts; top-level
   confineScopedTokens. `signIn` needs SessionPlugin and supplies `CAPABILITIES.AUTH_EVENTS`.
 - `RefreshTokenService` requires `resolvePrincipal`. Set sessionStamp for revocation and
-  refreshTokenFamilyMaxAge for lifetime.
-- Links: `signedValues`/`requireSignedUrl`, not JWTs; `accounts` reset/verify.
+  refreshTokenFamilyMaxAge for lifetime. In production pass `RedisRefreshTokenStore`.
+- Links: `signedValues`/`requireSignedUrl`, not JWTs; `accounts` reset/verify; pass `{ tenant }` in
+  a multi-tenant app.

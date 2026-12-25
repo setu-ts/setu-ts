@@ -130,6 +130,12 @@ export type {
   RefreshTokenStore,
 } from './stores/refresh-token-store.ts';
 export { MemoryRefreshTokenStore } from './stores/refresh-token-store.ts';
+export { RedisRefreshTokenStore } from './stores/redis-refresh-token-store.ts';
+export type {
+  IRefreshTokenRedisClient,
+  RedisRefreshTokenStoreOptions,
+} from './stores/redis-refresh-token-store.ts';
+export { RefreshTokenStoreUnavailableError } from './errors.ts';
 
 // Access-token revocation store
 export type { IAccessTokenRevocationStore } from './stores/access-token-revocation-store.ts';

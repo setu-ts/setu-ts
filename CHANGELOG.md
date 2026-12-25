@@ -14,6 +14,9 @@ All notable changes to this project are documented here. The format follows
 - **common, auth-plugin** (M152a) — Account flows take `{ tenant }` (`AccountFlowCallOptions`), bind
   it into every reset and verification token, and hand it to the directory and `link` as an
   `AccountScope`; required while multi-tenancy is registered.
+- **auth-plugin** (M152a) — `RedisRefreshTokenStore` (`RedisRefreshTokenStoreOptions`,
+  `IRefreshTokenRedisClient`) keeps refresh-token families in Redis, one constant-size key each; a
+  failed command is a 503 `RefreshTokenStoreUnavailableError`.
 - **auth-plugin** (M152a) — `accounts.<flow>.mail.from` sets the sender of reset and verification
   mail.
 
@@ -26,6 +29,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **auth-plugin** (M152a) — `MemoryRefreshTokenStore.revokeFamily()` reads only its own family, so a
+  logout or a replayed token no longer blocks the process while a large store is scanned.
 - **auth-plugin** (M152a) — `RefreshTokenService` writes custom claims at the top level of the
   access token, where `jwt.tenantClaim` and `requireMfa()` read them, not under `claims`.
 - **kernel** (#646) — Finished requests are freed by V8's quick garbage collections again, as in

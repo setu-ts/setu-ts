@@ -166,6 +166,30 @@ export class QuotaStoreUnavailableError extends Error {
 }
 
 /**
+ * A refresh-token backend failure carrying a value-free HTTP 503 hint.
+ *
+ * The driver failure is kept as cause for application code. It can hold the
+ * stored principal among the failed command's arguments, so a log built with
+ * `serializeError` replaces it with a generic class name and this message.
+ * @since 0.15.0
+ */
+export class RefreshTokenStoreUnavailableError extends Error {
+  /** Stable discriminant across realms. */
+  override readonly name = 'RefreshTokenStoreUnavailableError';
+
+  /** @param cause - Original Redis failure */
+  constructor(cause: unknown) {
+    super('Refresh token storage is temporarily unavailable.', { cause });
+    Object.defineProperty(this, Symbol.for('setu.serialize.redact-cause'), { value: true });
+    withHttpStatusHint(this, {
+      status: 503,
+      title: 'Service Unavailable',
+      detail: 'Refresh token storage is temporarily unavailable.',
+    });
+  }
+}
+
+/**
  * Thrown when the account flows are configured in a way that would break
  * their guarantees: at `AuthPlugin()` construction (a missing `signedValues`, session stamp
  * or `link`), when a flow that was not configured is called, or when a

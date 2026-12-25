@@ -10,6 +10,7 @@ import { digestSessionStamp } from '../sign-in/session-stamp.ts';
 import { constantTimeEquals } from '../mfa/totp-codes.ts';
 import { decodeBase64Url, encodeBase64Url } from '../utils/base64url.ts';
 import { parseDuration } from '../utils/duration.ts';
+import { familyOfTokenId } from './refresh-family.ts';
 import type { RefreshTokenRecord, RefreshTokenStore } from '../stores/refresh-token-store.ts';
 import type { IAccessTokenRevocationStore } from '../stores/access-token-revocation-store.ts';
 import { isScopeToken } from '../resource-server/claims.ts';
@@ -221,7 +222,7 @@ export class RefreshTokenService {
    * Issue a new access + refresh token pair for the given principal.
    */
   async issue(principal: IPrincipal): Promise<TokenPair> {
-    const familyId = encodeBase64Url(this.runtime.randomBytes(16));
+    const familyId = this.runtime.uuid();
     // The stamp is read first, and the family starts at the clock after it: a
     // slow reader cannot eat into the family's lifetime before its first pair.
     const stamp = await this.readStamp(principal);
@@ -249,7 +250,9 @@ export class RefreshTokenService {
     now: number = this.runtime.now(),
     stamp?: string | null,
   ): Promise<{ readonly pair: TokenPair; readonly record: RefreshTokenRecord }> {
-    const refreshTokenJti = encodeBase64Url(this.runtime.randomBytes(16));
+    // The family is readable from the id, so a store can keep one entry per family and still
+    // tell a consumed token from an unknown one.
+    const refreshTokenJti = `${familyId}.${this.runtime.uuid()}`;
     const accessTokenJti = encodeBase64Url(this.runtime.randomBytes(16));
     const expiresAt = Math.min(now + this.refreshTokenExpiresInMs, familyExpiresAt);
 
@@ -399,7 +402,7 @@ export class RefreshTokenService {
 
     const issued = await this.createPair(
       minted,
-      record.familyId ?? record.jti,
+      record.familyId ?? familyOfTokenId(record.jti),
       familyExpiresAt,
       stampedAt,
       stamp,

@@ -12,6 +12,14 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Return the previous record from a custom `revokeFamily`
+
+**Who:** applications with their own `RefreshTokenStore` (`@setu-ts/auth-plugin`).
+
+Refresh token ids are now `<familyId>.<random>`; widen a column that is shorter than 73 characters.
+`revokeFamily()` must return every member that is neither expired nor rotated and the most recently
+rotated one; older ancestors may be left out.
+
 ### Read custom claims at the top level of access tokens
 
 **Who:** code that reads `claims` inside a token `RefreshTokenService` minted
