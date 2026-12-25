@@ -408,10 +408,15 @@ export class MemoryAdapter implements IDatabaseAdapter {
         // same key, by another tenant for example. Nothing has been written
         // yet, so refusing here saves nothing of the transaction.
         for (const row of [...overlay.shadows.values(), ...overlay.tombstones.values()]) {
-          if (Object.keys(row.expected).length === 0) continue;
+          const expected = Object.entries(row.expected);
+          if (expected.length === 0) continue;
           const store = this.getStore(row.entity);
-          const index = findRecordIndex(store, row.id);
-          if (index === -1 || !matchesWhere(store.records[index], row.expected)) {
+          const stored = store.records[findRecordIndex(store, row.id)];
+          // `Object.is`, so that a stored `NaN` nobody changed still equals itself.
+          if (
+            stored === undefined ||
+            expected.some(([field, value]) => !Object.is(stored[field], value))
+          ) {
             rolledBack = true;
             releaseOnce();
             return Promise.reject(

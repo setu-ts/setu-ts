@@ -187,6 +187,14 @@ describe('memory transaction: conditional writes at the commit', () => {
     }
   });
 
+  it('commits a condition on its own write over a column that held NaN', async () => {
+    const { stored, tx, source } = await open({ id: 'n1', score: Number.NaN });
+    await source.update('n1', { score: 1 });
+    await source.updateWhere!('n1', { score: 1 }, { score: 2 });
+    await tx.commit();
+    expect(await stored.findById('n1')).toEqual({ id: 'n1', score: 2 });
+  });
+
   it('refuses a second versioned write after another request took the version', async () => {
     const { stored, tx, source } = await open({ id: 'n1', version: 1, balance: 100 });
     await source.updateWhere!('n1', { version: 1 }, { version: 2, balance: 90 });
