@@ -16,7 +16,11 @@ import { SerializationConflictError } from '../../errors.ts';
  *
  * @module
  */
-import { assertPrimaryKeyUnchanged, InvalidCursorError } from '@setu-ts/common';
+import {
+  assertPrimaryKeyUnchanged,
+  InvalidCursorError,
+  EntityNotFoundError,
+} from '@setu-ts/common';
 
 import type {
   CursorPayload,
@@ -330,16 +334,25 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
   };
 
   /**
-   * Reads one document by address, answering `null` for a 404.
+   * Reads one document by address, answering `null` when it does not exist.
    *
    * @param address - The resolved address
    * @returns The raw document, or `null`
+   * @throws {Error} When the 404 has a non-zero substatus: it is not about the item
    */
   const readDocument = async (
     address: DocumentAddress,
   ): Promise<Record<string, unknown> | null> => {
     if (address.document !== undefined) return address.document;
     const response = await container().item(address.id, address.partitionKey).read();
+    // The SDK returns a 404 of a point read instead of throwing it.
+    const { substatus } = response;
+    if (response.statusCode === 404 && !isAboutItem(substatus)) {
+      throw Object.assign(new Error(`Cosmos DB answered 404 with substatus ${substatus}.`), {
+        code: 404,
+        substatus,
+      });
+    }
     return response.resource ?? null;
   };
 
@@ -451,7 +464,7 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
         const replaced = await item.replace(merged, options);
         return fromDocument(replaced.resource ?? merged, target);
       } catch (error) {
-        if (statusOf(error) === 404) return null;
+        if (isMissingItem(error)) return null;
         if (statusOf(error) !== 412) throw error;
       }
     }
@@ -508,7 +521,7 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
       assertPrimaryKeyUnchanged(target.container, [target.primaryKey], id, data);
       await assertScope(id);
       const address = await addressOf(id, 'update');
-      if (address === null) throw missingRow(target, id);
+      if (address === null) throw missingRow(target);
       const resolved = await partitionKeys.resolve(target);
 
       // The primary key never travels in an update payload: `id` already
@@ -527,7 +540,7 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
         // fields the payload names and two of them COMPOSE, which is why this
         // is the same operation the non-transactional path already uses.
         const existing = await readDocument(address);
-        if (existing === null) throw missingRow(target, id);
+        if (existing === null) throw missingRow(target);
         const merged = { ...existing, ...payload };
         const fields = Object.entries(payload);
         if (fields.length === 0) return fromDocument(existing, target);
@@ -560,11 +573,11 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
         // Nothing left to write. Read the row rather than sending an empty
         // patch, which is a write that changes nothing.
         const existing = await readDocument(address);
-        if (existing === null) throw missingRow(target, id);
+        if (existing === null) throw missingRow(target);
         return fromDocument(existing, target);
       }
       if (fields.length <= MAX_PATCH_OPERATIONS && isPatchable(fields)) {
-        const patched = await mapMissing(item.patch(patchOperations(fields)), target, id);
+        const patched = await mapMissing(item.patch(patchOperations(fields)), target);
         return fromDocument(patched.resource ?? {}, target);
       }
 
@@ -572,7 +585,7 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
       // conditionally on the `_etag` the read returned, so a concurrent writer
       // is reported rather than silently overwritten.
       const existing = await readDocument(address);
-      if (existing === null) throw missingRow(target, id);
+      if (existing === null) throw missingRow(target);
       const etag = existing[ETAG_PROPERTY];
       const merged = { ...existing, ...payload };
       const replaced = await item
@@ -588,7 +601,7 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
                 'patch request. Retry the update.',
             );
           }
-          if (statusOf(error) === 404) throw missingRow(target, id);
+          if (isMissingItem(error)) throw missingRow(target);
           throw error;
         });
       return fromDocument(replaced.resource ?? merged, target);
@@ -616,7 +629,7 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
       } catch (error) {
         // A missing document is a 404 THROW here, unlike the point read, which
         // returns. The contract answers `false` rather than propagating.
-        if (statusOf(error) === 404) return false;
+        if (isMissingItem(error)) return false;
         throw error;
       }
     },
@@ -837,17 +850,36 @@ export function statusOf(error: unknown): number | undefined {
 }
 
 /**
+ * Whether the `substatus` of a 404 says that the item is missing. Any other one
+ * names a fault, such as a read session the replica has not reached (1002) or a
+ * container that does not exist (1003).
+ */
+function isAboutItem(substatus: unknown): boolean {
+  return substatus === undefined || substatus === 0;
+}
+
+/**
+ * Whether a 404 is about the item, and not a fault that must reach the caller.
+ *
+ * @param error - The caught value
+ * @returns `true` when the item does not exist
+ */
+function isMissingItem(error: unknown): boolean {
+  if (statusOf(error) !== 404) return false;
+  return isAboutItem((error as { substatus?: unknown }).substatus);
+}
+
+/**
  * The error `update` throws when no row carries the key.
  *
  * @param target - The resolved entity target
- * @param id - The key that matched nothing
  * @returns The error to throw
  * @since 0.2.0
  */
-export function missingRow(target: CosmosTarget, id: EntityKey): Error {
-  return new Error(
-    `CosmosAdapter: no ${target.container} row with ${target.primaryKey} ${JSON.stringify(id)}`,
-  );
+export function missingRow(target: CosmosTarget): Error {
+  return new EntityNotFoundError(`The '${target.entity}' record does not exist.`, {
+    entity: target.entity,
+  });
 }
 
 /**
@@ -855,19 +887,17 @@ export function missingRow(target: CosmosTarget, id: EntityKey): Error {
  *
  * @param pending - The in-flight SDK call
  * @param target - The resolved entity target
- * @param id - The key being written
  * @returns The response, when the write succeeded
  * @since 0.2.0
  */
 export async function mapMissing(
   pending: Promise<CosmosItemResponse<Record<string, unknown>>>,
   target: CosmosTarget,
-  id: EntityKey,
 ): Promise<CosmosItemResponse<Record<string, unknown>>> {
   try {
     return await pending;
   } catch (error) {
-    if (statusOf(error) === 404) throw missingRow(target, id);
+    if (isMissingItem(error)) throw missingRow(target);
     throw error;
   }
 }

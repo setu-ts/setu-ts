@@ -77,7 +77,9 @@ describe('createMongoDataSource — the six IDataSource methods', () => {
 
   it('update throws when no row has the given key', async () => {
     const ds = makeDataSource();
-    await expect(ds.update('missing', { name: 'x' })).rejects.toThrow(/no Widget row/);
+    await expect(ds.update('missing', { name: 'x' })).rejects.toThrow(
+      /The 'Widget' record does not exist/,
+    );
   });
 
   it('delete reports true only when a row was removed', async () => {
@@ -428,7 +430,7 @@ describe('an update with nothing left to set issues no write', () => {
 
   it('still reports a missing row the same way', async () => {
     const ds = makeDataSource();
-    await expect(ds.update(404, {})).rejects.toThrow(/no Widget row with id '404'/);
+    await expect(ds.update(404, {})).rejects.toThrow(/The 'Widget' record does not exist/);
   });
 
   it('a payload with a real field still issues the write', async () => {

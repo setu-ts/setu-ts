@@ -73,16 +73,14 @@ The rules are the SAME as the `teams` example's (its README has the full table);
 
 ### The owner fence, and `updateWhere`
 
-`src/shared/access/workspace.ts` documents this in full: the memory adapter's transaction data
-sources do not implement `updateWhere`, and two of its default transactions do not conflict (shared
-slots; the second commit overwrites the first). The fence therefore expresses that conditional
-version bump with the primitives the adapter does provide: the version read by `beginOwnerChange`
-(on entry, before the decision reads) checked inside a transaction opened at `serializable`
-isolation by `commitOwnerChange` — which the memory adapter runs one at a time, and a real database
-honours as its own isolation level. Every decisive read is re-made inside the transaction body, so
-the fence's guarantee does not rest on the version alone. Two writes sit outside the fence: the
-bootstrap (its precondition cannot hold before the workspace row exists), and the compensating
-revoke after a failed signing or mail send.
+`src/shared/access/workspace.ts` documents this in full. An `updateWhere` on the workspace's version
+would guard that one row; the fence also has to keep the facts a decision read true until the
+commit. It therefore checks the version read by `beginOwnerChange` (on entry, before the decision
+reads) inside a transaction opened at `serializable` isolation by `commitOwnerChange` — which the
+memory adapter runs one at a time, and a real database honours as its own isolation level. Every
+decisive read is re-made inside the transaction body, so the fence's guarantee does not rest on the
+version alone. Two writes sit outside the fence: the bootstrap (its precondition cannot hold before
+the workspace row exists), and the compensating revoke after a failed signing or mail send.
 
 ## Configuration
 

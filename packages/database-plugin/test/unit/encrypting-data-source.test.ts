@@ -481,6 +481,33 @@ describe('encryptingDataSource — audit hardening', () => {
     await expect(enc.findById('1')).rejects.toMatchObject({ reason: 'malformed' });
   });
 
+  it('should name the row that does not decrypt, also in a list and a projection', async () => {
+    const { raw, enc } = await seeded();
+    await raw.update('1', { name: 'sfe1:v1:not-a-value' });
+    const message =
+      /^Encrypted field 'docs\.name' of the row with id "1" did not decrypt: malformed$/;
+    for (const read of [
+      () => enc.findById('1'),
+      () => enc.findAll(q()),
+      () => enc.findAll(q({ select: ['name'] })),
+      () => enc.findPage!(q({ select: ['name'], orderBy: { id: 'asc' }, limit: 5 })),
+    ]) {
+      const error = (await read().catch((caught: unknown) => caught)) as FieldDecryptionError;
+      expect(error).toBeInstanceOf(FieldDecryptionError);
+      expect(error.message).toMatch(message);
+      expect(error.key).toEqual({ id: '1' });
+      expect(error.message).not.toContain('not-a-value');
+    }
+  });
+
+  it('should leave an error that is not a decryption failure as it is', async () => {
+    const { raw } = await seeded();
+    const broken = new Error('keyring down');
+    const failing = { decrypt: () => Promise.reject(broken) } as unknown as FieldCipher;
+    const enc = encryptingDataSource(plans.get('docs')!, raw, failing);
+    await expect(enc.findById('1')).rejects.toBe(broken);
+  });
+
   it('should name only known operators in a refusal', async () => {
     const { enc } = await seeded();
     const injected = {

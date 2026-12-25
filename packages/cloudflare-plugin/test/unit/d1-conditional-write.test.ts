@@ -31,16 +31,18 @@ describe('D1 conditional writes', () => {
       params: ['a', 'owner'],
     });
   });
-  it('refuses the combined parameter budget and omits transaction members', async () => {
+  it('refuses the combined parameter budget, and answers matches and misses', async () => {
     const where = Object.fromEntries(
       Array.from({ length: D1_MAX_BOUND_PARAMS }, (_, i) => [`f${i}`, i]),
     );
     expect(() => buildDeleteWhere(target, 'a', where)).toThrow(/parameter/);
     expect(() => buildUpdateWhere(target, 'a', where, { name: 'new' })).toThrow(/parameter/);
     const db = new SqliteD1('CREATE TABLE users(id TEXT PRIMARY KEY, name TEXT, role TEXT)');
-    const tx = createD1TransactionDataSource(db, target, new D1TransactionBuffer());
-    expect(tx.updateWhere).toBeUndefined();
-    expect(tx.deleteWhere).toBeUndefined();
+    const buffer = new D1TransactionBuffer();
+    const tx = createD1TransactionDataSource(db, target, buffer);
+    await expect(tx.updateWhere!('a', where, { name: 'new' })).rejects.toThrow(/parameter/);
+    await expect(tx.deleteWhere!('a', where)).rejects.toThrow(/parameter/);
+    expect(buffer.drain()).toEqual([]);
     const source = createD1DataSource(db, target);
     await source.create({ id: 'a', role: 'owner', name: 'old' });
     expect(await source.updateWhere!('a', { role: 'other' }, { name: 'bad' })).toBeNull();

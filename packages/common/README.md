@@ -584,6 +584,7 @@ allowlist for baggage before forwarding it.
 | `BackendUnavailableError`             | class     |
 | `BatchConsumptionUnsupportedError`    | class     |
 | `DuplicateKeyError`                   | class     |
+| `EntityNotFoundError`                 | class     |
 | `InvalidCursorError`                  | class     |
 | `InvalidFieldValueError`              | class     |
 | `JobPriorityUnsupportedError`         | class     |
@@ -600,6 +601,7 @@ allowlist for baggage before forwarding it.
 | `ResponseSchemaError`                 | class     |
 | `RouteRegistrationError`              | class     |
 | `ScheduledDeliveryUnsupportedError`   | class     |
+| `SerializationConflictError`          | class     |
 | `StorageObjectNotFoundError`          | class     |
 | `StorageOperationUnsupportedError`    | class     |
 | `UnknownPayloadFieldError`            | class     |
@@ -676,6 +678,7 @@ allowlist for baggage before forwarding it.
 | `VALIDATION_METADATA`                 | const     |
 | `AcceptMediaRange`                    | interface |
 | `AcceptsMediaTypeOptions`             | interface |
+| `AccountFlowCallOptions`              | interface |
 | `AddJobOptions`                       | interface |
 | `AgentRunApprovalRow`                 | interface |
 | `AgentRunChunkBatch`                  | interface |

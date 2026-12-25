@@ -271,7 +271,7 @@ cosine search and loses everything on restart. The other three take a client the
 `PgVectorStore` needs PostgreSQL with the pgvector extension, version 0.8 or later, and the
 application's raw Drizzle database — `drizzle(pool)` from `drizzle-orm/node-postgres` or
 `drizzle(client)` from `drizzle-orm/postgres-js`, not the opaque handle given to `DatabasePlugin`.
-`drizzle-orm@0.45.2` is an optional peer, loaded lazily.
+`drizzle-orm@^0.45.2` is an optional peer, loaded lazily.
 
 ```typescript
 import { drizzle } from 'drizzle-orm/node-postgres';

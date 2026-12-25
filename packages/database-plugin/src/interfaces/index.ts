@@ -132,6 +132,9 @@ export interface IRepository<Entity, Id extends EntityKey = string> {
   /**
    * Update only while the key and every equality precondition match.
    * Optional permanently. BaseRepository rejects before I/O if the source lacks it.
+   * In a transaction that defers its writes, as on D1 and the memory adapter,
+   * the condition is checked again at the commit, which throws
+   * `SerializationConflictError` and saves nothing when it no longer holds.
    *
    * @param id - Primary key
    * @param where - Non-empty string/number equality map on stored values
@@ -145,6 +148,9 @@ export interface IRepository<Entity, Id extends EntityKey = string> {
   /**
    * Delete only while the key and every equality precondition match.
    * Optional permanently. BaseRepository rejects before I/O if the source lacks it.
+   * In a transaction that defers its writes, as on D1 and the memory adapter,
+   * the condition is checked again at the commit, which throws
+   * `SerializationConflictError` and saves nothing when it no longer holds.
    *
    * @param id - Primary key
    * @param where - Non-empty string/number equality map on stored values

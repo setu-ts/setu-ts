@@ -5,7 +5,7 @@ import { DrizzleAdapter } from '../../src/adapters/drizzle/drizzle-adapter.ts';
 import { createDrizzleDatabase } from '../../src/query/drizzle-database.ts';
 import { UnknownPayloadFieldError } from '../../src/errors.ts';
 import { unknownColumnError } from '../../src/query/query-builder.ts';
-import { renderDiagnosticName } from '../../src/errors/diagnostic-name.ts';
+import { renderDiagnosticName, renderKeyValue } from '../../src/errors/diagnostic-name.ts';
 import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
 
 describe('bounded names in database diagnostics', () => {
@@ -85,6 +85,36 @@ describe('bounded names in database diagnostics', () => {
     );
     expect(error?.message).not.toMatch(/[\r\n]/);
     expect(error?.message).not.toContain('x'.repeat(65));
+  });
+});
+
+describe('one line, whatever the value holds', () => {
+  it.each(['\u007f', '\u0085', '\u009f', '\u2028', '\u2029', '\n', '\u001b[31m'])(
+    'escapes %j',
+    (separator) => {
+      const rendered = renderDiagnosticName(`a${separator}forged`);
+      expect(rendered).toMatch(/^"a\\(u[0-9a-f]{4}|n)/);
+      expect(rendered).toMatch(/^[\x20-\x7e]*$/);
+    },
+  );
+});
+
+describe('renderKeyValue', () => {
+  const hex = '507f1f77bcf86cd799439011';
+  it.each([
+    ['p1', '"p1"'],
+    ['x\nforged', '"x\\nforged"'],
+    [7, '7'],
+    [9007199254740993n, '9007199254740993'],
+    [new Date('2026-01-02T03:04:05.006Z'), '"2026-01-02T03:04:05.006Z"'],
+    [new Date(Number.NaN), '<invalid date>'],
+    [{ toHexString: () => hex }, `"${hex}"`],
+    [{ toHexString: hex }, '<object>'],
+    [{}, '<object>'],
+    [null, '<null>'],
+    [true, '<boolean>'],
+  ])('renders a key value %#', (value, rendered) => {
+    expect(renderKeyValue(value)).toBe(rendered);
   });
 });
 

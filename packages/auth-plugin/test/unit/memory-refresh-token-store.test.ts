@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { MemoryRefreshTokenStore } from '../../src/stores/refresh-token-store.ts';
 import type { RefreshTokenRecord } from '../../src/stores/refresh-token-store.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
+import { refreshTokenStoreContract } from '../fixtures/refresh-token-store-contract.ts';
 
 function makeRecord(
   runtime: ReturnType<typeof createFakeRuntime>,
@@ -254,4 +255,71 @@ describe('MemoryRefreshTokenStore', () => {
     expect(expired.revoked).toBe(true);
     expect(await store.get('expired')).toBeNull();
   });
+
+  it('revokes a family without reading any other record', async () => {
+    const runtime = createFakeRuntime();
+    const store = new MemoryRefreshTokenStore(runtime);
+    let reads = 0;
+    for (let i = 0; i < 5_000; i++) {
+      const other = makeRecord(runtime, `other-${i}`);
+      await store.save(
+        new Proxy(other, {
+          get: (target, key) => {
+            reads += 1;
+            return Reflect.get(target, key) as unknown;
+          },
+        }),
+      );
+    }
+    await store.save({ ...makeRecord(runtime, 'mine'), familyId: 'family-1' });
+    reads = 0;
+    expect(await store.revokeFamily('mine')).toHaveLength(1);
+    expect(reads).toBe(0);
+  });
+
+  it('drops a family entry with its last record, whichever path deletes it', async () => {
+    const runtime = createFakeRuntime(0);
+    const writes = vi.spyOn(Map.prototype, 'set');
+    const store = new MemoryRefreshTokenStore(runtime);
+    const short = (jti: string, familyId: string) => ({
+      ...makeRecord(runtime, jti),
+      familyId,
+      expiresAt: 10,
+    });
+    let families: Map<unknown, unknown> | undefined;
+    try {
+      await store.save(short('get', 'by-get'));
+      families = writes.mock.contexts.find(
+        (map): map is Map<unknown, unknown> => map instanceof Map && map.has('by-get'),
+      );
+    } finally {
+      writes.mockRestore();
+    }
+    await store.save(short('rotate', 'by-rotate'));
+    await store.save(short('revoke', 'by-revoke'));
+    await store.save(short('moved', 'by-move'));
+    expect([...families!.keys()]).toEqual(['by-get', 'by-rotate', 'by-revoke', 'by-move']);
+    // A record saved again under another family leaves its first one.
+    await store.save(short('moved', 'moved-to'));
+    expect(families!.has('by-move')).toBe(false);
+
+    await store.save(short('chain-1', 'chain'));
+    await store.rotate('chain-1', short('chain-2', 'chain'));
+    runtime.setNow(10);
+    await store.get('get');
+    await store.rotate('rotate', short('unused', 'by-rotate'));
+    await store.revokeFamily('revoke');
+    expect([...families!.keys()]).toEqual(['moved-to', 'chain']);
+    // The sweep runs once the store reaches its threshold.
+    for (let i = 0; i < 1_100; i++) await store.save(makeRecord(runtime, `live-${i}`));
+    expect(families!.has('chain')).toBe(false);
+    expect(families!.has('moved-to')).toBe(false);
+    expect(families!.size).toBe(1_100);
+  });
+});
+
+describe('MemoryRefreshTokenStore contract', () => {
+  const runtime = createFakeRuntime();
+  const store = new MemoryRefreshTokenStore(runtime);
+  refreshTokenStoreContract(() => store, runtime);
 });

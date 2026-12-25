@@ -60,6 +60,7 @@ describe('shared hooks match through the writing service’s adapter key', () =>
       }),
       maxOpen: DEFAULT_MAX_OPEN,
       acquireTimeoutMs: DEFAULT_ACQUIRE_TIMEOUT_MS,
+      minOpenMs: 0,
       runtime: createFakeRuntime(),
       logger: undefined,
       hooks,

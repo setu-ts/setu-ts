@@ -54,7 +54,7 @@
     "npm:@simplewebauthn/server@14.0.3": "14.0.3",
     "npm:@vitest/coverage-v8@5.0.3": "5.0.3_@opentelemetry+api@1.10.0",
     "npm:amqplib@0.10": "0.10.9",
-    "npm:drizzle-orm@0.45.2": "0.45.2_@opentelemetry+api@1.10.0_@prisma+client@7.8.0_pg@8.23.1",
+    "npm:drizzle-orm@~0.45.2": "0.45.4_@opentelemetry+api@1.10.0_@prisma+client@7.8.0_pg@8.23.1",
     "npm:esbuild@0.28": "0.28.2",
     "npm:esbuild@0.28.2": "0.28.2",
     "npm:graphql@16": "16.14.2",
@@ -2189,8 +2189,8 @@
         "is-obj"
       ]
     },
-    "drizzle-orm@0.45.2_@opentelemetry+api@1.10.0_@prisma+client@7.8.0_pg@8.23.1": {
-      "integrity": "sha512-kY0BSaTNYWnoDMVoyY8uxmyHjpJW1geOmBMdSSicKo9CIIWkSxMIj2rkeSR51b8KAPB7m+qysjuHme5nKP+E5Q==",
+    "drizzle-orm@0.45.4_@opentelemetry+api@1.10.0_@prisma+client@7.8.0_pg@8.23.1": {
+      "integrity": "sha512-NiM1YZpJ2UxyeE67DpDDZ+Tsw4YLX3trSlkNT7Tm9eKoUNb1LvaAaQzXgYQsWs+AQ9TUmmwMmBOCXuqqxUWKKQ==",
       "dependencies": [
         "@opentelemetry/api@1.10.0",
         "@prisma/client",
@@ -3894,7 +3894,7 @@
       "npm:@simplewebauthn/server@14.0.3",
       "npm:@vitest/coverage-v8@5.0.3",
       "npm:amqplib@0.10",
-      "npm:drizzle-orm@0.45.2",
+      "npm:drizzle-orm@~0.45.2",
       "npm:esbuild@0.28.2",
       "npm:graphql@16",
       "npm:ioredis@5",
@@ -3991,7 +3991,7 @@
           "npm:@prisma/adapter-mariadb@^7.10.1",
           "npm:@prisma/adapter-pg@^7.10.0",
           "npm:@prisma/client@^7.10.0",
-          "npm:drizzle-orm@0.45.2",
+          "npm:drizzle-orm@~0.45.2",
           "npm:mongodb@^7.8.0",
           "npm:mysql2@^3.25.0",
           "npm:pg@8",
@@ -4062,7 +4062,7 @@
       "jsr:@setu-ts/idempotency-plugin@0.14.1": {
         "dependencies": [
           "npm:@aws-sdk/client-dynamodb@3",
-          "npm:drizzle-orm@0.45.2",
+          "npm:drizzle-orm@~0.45.2",
           "npm:ioredis@5",
           "npm:mongodb@^7.8.0",
           "npm:pg@8",
@@ -4295,7 +4295,7 @@
       "jsr:@setu-ts/vector-store-plugin@0.14.1": {
         "dependencies": [
           "npm:@qdrant/js-client-rest@1.20.0",
-          "npm:drizzle-orm@0.45.2",
+          "npm:drizzle-orm@~0.45.2",
           "npm:pg@8",
           "npm:vitest@5.0.3"
         ]

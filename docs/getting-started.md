@@ -106,12 +106,12 @@ deno add jsr:@setu-ts/kernel jsr:@setu-ts/runtime jsr:@setu-ts/common
 ```
 
 On Node and Bun, install from npm. JSR's npm route (`@jsr:registry=https://npm.jsr.io` in `.npmrc`,
-then the `@jsr/setu-ts__<package>` names) works, with two costs. Every optional peer becomes a
-required dependency, so `@jsr/setu-ts__database-plugin` installs the DynamoDB, Cosmos DB, Bigtable
-and MongoDB SDKs and `drizzle-orm`. And four packages (`cloudflare-plugin`, `database-plugin`,
-`messaging-plugin`, `static-plugin`) extend `@setu-ts/common`'s types through module augmentation,
-so JSR may generate no type declarations for them on that route, or replace the affected types with
-`any`.
+then the `@jsr/setu-ts__<package>` names) works, with two costs. Every optional peer a package's
+code imports becomes a required dependency, so `@jsr/setu-ts__database-plugin` installs the
+DynamoDB, Cosmos DB, Bigtable and MongoDB SDKs and `drizzle-orm`. And four packages
+(`cloudflare-plugin`, `database-plugin`, `messaging-plugin`, `static-plugin`) extend
+`@setu-ts/common`'s types through module augmentation, so JSR may generate no type declarations for
+them on that route, or replace the affected types with `any`.
 
 The `setu` CLI loads a project's packages from npm, so it refuses plugin commands and `setu client`
 in a Deno project that imports the framework from `jsr:` and has no `node_modules/@setu-ts/kernel`.

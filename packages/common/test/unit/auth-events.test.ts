@@ -36,7 +36,7 @@ describe('CAPABILITIES — authentication events', () => {
     const delivered: AuthenticationEvent[] = [];
     const source: IAuthEventSource = {
       subscribe: (listener) => {
-        void listener({ type: 'signed-in', method: 'password' });
+        void listener({ type: 'signed-in', method: 'password', occurredAt: 1 });
         return () => {};
       },
     };
@@ -46,7 +46,7 @@ describe('CAPABILITIES — authentication events', () => {
     });
     unsubscribe();
     expect(delivered).toHaveLength(1);
-    expect(delivered[0]).toEqual({ type: 'signed-in', method: 'password' });
+    expect(delivered[0]).toEqual({ type: 'signed-in', method: 'password', occurredAt: 1 });
   });
 
   it('keeps the method and reason unions closed to the framework vocabulary', () => {

@@ -493,7 +493,18 @@ export interface SignedValuesOptions {
 }
 
 /**
- * An account as the account flows see it: the four fields they read.
+ * The tenant an account-flow call names, handed to every
+ * {@linkcode AccountDirectory} method and to a flow's `link`.
+ *
+ * @since 0.15.0
+ */
+export interface AccountScope {
+  /** The tenant to look in, or `null` when the call named none or shares accounts. */
+  readonly tenant: string | null;
+}
+
+/**
+ * An account as the account flows see it: the fields they read.
  *
  * @since 0.14.0
  */
@@ -506,10 +517,29 @@ export interface AccountRecord {
   readonly emailVerified: boolean;
   /** The stored password hash, or `null` for an account without a password. */
   readonly passwordHash: string | null;
+  /**
+   * The tenant the account belongs to. Required on every record returned for a
+   * scope that names a tenant, and compared with it exactly, so a lookup that
+   * ignored the tenant (or matched it without regard to case) cannot hand one
+   * tenant another's account. A record that names a tenant is refused when the
+   * call named none.
+   *
+   * @since 0.15.0
+   */
+  readonly tenant?: string | null;
+  /**
+   * Claims handed to the session stamp beside the id, for a reader that needs
+   * more than the id to find the user (a per-tenant table, for example).
+   *
+   * @since 0.15.0
+   */
+  readonly claims?: Readonly<Record<string, unknown>>;
 }
 
 /**
- * The application's user records, as the account flows reach them.
+ * The application's user records, as the account flows reach them. Every method
+ * receives the {@linkcode AccountScope} of the call; with accounts per tenant,
+ * use it in every lookup and in every write's condition.
  *
  * @since 0.14.0
  */
@@ -518,9 +548,10 @@ export interface AccountDirectory {
    * Finds the account with this email address.
    *
    * @param email - The address, as the user typed it (match case-insensitively if your store does)
+   * @param scope - The tenant to look in (since 0.15.0)
    * @returns The account, or `null`
    */
-  findByEmail(email: string): Promise<AccountRecord | null>;
+  findByEmail(email: string, scope: AccountScope): Promise<AccountRecord | null>;
   /**
    * Finds an account by id. Redemption calls it with the id read from the token BEFORE the
    * signature is checked (the signature is bound to the record it loads), so the id is
@@ -528,9 +559,10 @@ export interface AccountDirectory {
    * key) rather than throwing, or the redemption rejects instead of answering `invalid`.
    *
    * @param id - The account id
+   * @param scope - The tenant to look in (since 0.15.0)
    * @returns The account, or `null`
    */
-  findById(id: string): Promise<AccountRecord | null>;
+  findById(id: string, scope: AccountScope): Promise<AccountRecord | null>;
   /**
    * Stores a new password hash (a `PasswordHasher` hash) and changes whatever
    * the session stamp derives from — but only if the stored hash is still
@@ -543,6 +575,7 @@ export interface AccountDirectory {
    * @param id - The account id
    * @param hash - The new hash
    * @param condition - The hash and the email the token was verified against
+   * @param scope - The tenant the account belongs to (since 0.15.0)
    * @returns `true` when written; `false` when the stored hash or email had
    *   already changed
    */
@@ -550,6 +583,7 @@ export interface AccountDirectory {
     id: string,
     hash: string,
     condition: { readonly expectedHash: string | null; readonly expectedEmail: string },
+    scope: AccountScope,
   ): Promise<boolean>;
   /**
    * Marks this address verified on the account — but only while the record's
@@ -558,10 +592,11 @@ export interface AccountDirectory {
    *
    * @param id - The account id
    * @param email - The address that was verified
+   * @param scope - The tenant the account belongs to (since 0.15.0)
    * @returns `true` when written; `false` when the account's email had already
    *   changed
    */
-  markEmailVerified(id: string, email: string): Promise<boolean>;
+  markEmailVerified(id: string, email: string, scope: AccountScope): Promise<boolean>;
 }
 
 /**
@@ -578,6 +613,13 @@ export interface AccountMailOptions {
   readonly template?: string;
   /** The subject line. Defaults to "Reset your password" or "Verify your email address". */
   readonly subject?: string;
+  /**
+   * The sender address. Needed when the mail provider has no default sender:
+   * without one from either place the send fails.
+   *
+   * @since 0.15.0
+   */
+  readonly from?: string;
 }
 
 /**
@@ -593,8 +635,11 @@ export interface AccountFlowOptions {
    * control character; anything else throws `AccountFlowConfigurationError`
    * before a mail is sent (for a reset, logged at `warn` under the
    * `configuration` stage, since the reset answers before it is mailed).
+   *
+   * The second argument is the call's tenant (since 0.15.0), so the link can
+   * open that tenant's own host.
    */
-  readonly link: (token: string) => string;
+  readonly link: (token: string, scope: AccountScope) => string;
   /** The token's lifetime. Default `'1h'` for reset and `'24h'` for verification. */
   readonly expiresIn?: string | number;
   /** How the mail is written. */
@@ -614,8 +659,8 @@ export interface AccountFlowsOptions {
   /** Email verification. */
   readonly emailVerification?: AccountFlowOptions;
   /**
-   * The stamp a reset must change, read for the principal `{ id }` before and
-   * after the new hash is stored. Defaults to `signIn.sessionStamp`; pass it
+   * The stamp a reset must change, read for the principal `{ id }` (with the
+   * record's `claims`, when it has them) before and after the new hash is stored. Defaults to `signIn.sessionStamp`; pass it
    * here when the application has no cookie sign-in (JWT and refresh tokens
    * only), and pass the same function to `RefreshTokenService`. With
    * `signIn` configured and no `signIn.sessionStamp`, cookie sessions check
@@ -1128,6 +1173,38 @@ export interface SignInConfig {
    * @since 0.8.0
    */
   readonly passkeys?: PasskeyOptions;
+  /**
+   * How sign-in events are delivered to `CAPABILITIES.AUTH_EVENTS` listeners.
+   *
+   * @since 0.15.0
+   */
+  readonly events?: AuthEventOptions;
+}
+
+/**
+ * Limits of the authentication-event delivery (`signIn.events`). Each listener
+ * has its own queue and gets one event at a time.
+ *
+ * @since 0.15.0
+ */
+export interface AuthEventOptions {
+  /**
+   * The most events waiting for one listener, counted separately for failed
+   * sign-ins and for sign-ins and sign-outs together (default 10,000). An event
+   * arriving at a full queue is dropped for that listener, with a warning.
+   */
+  readonly maxPending?: number;
+  /**
+   * When a listener call still running is reported, in milliseconds (default
+   * 5000). The call goes on, and that listener's next event waits for it.
+   */
+  readonly listenerTimeoutMs?: number;
+  /**
+   * How long each of the two drains at shutdown waits for listeners, in
+   * milliseconds (default 5000). What the last one leaves is discarded, with a
+   * warning giving the count.
+   */
+  readonly drainTimeoutMs?: number;
 }
 
 /**

@@ -23,6 +23,7 @@ import {
   CAPABILITIES,
   createCachedProbe,
   createCapabilityToken,
+  isPromiseLike,
   PLUGIN_PRIORITY,
   resolveProbeTiming,
 } from '@setu-ts/common';
@@ -734,6 +735,10 @@ function buildAdapterOptions(opts?: DatabaseAdapterOptions): DatabaseAdapterOpti
  * local and invoking it made `logQueries: true` fail on every repository call
  * whenever a real logger was registered.
  *
+ * A logger that throws or rejects loses the line and nothing else: a log call
+ * runs after the write it reports, so its failure must not fail that call, and
+ * an unhandled rejection would end the process.
+ *
  * Internal — not exported from the package barrel. The tenant data-store
  * factory resolves the per-tenant services' logger through this same function.
  *
@@ -744,16 +749,20 @@ function buildAdapterOptions(opts?: DatabaseAdapterOptions): DatabaseAdapterOpti
 export function resolveLogger(services: IServiceRegistry): ConstructionLogger | undefined {
   if (services.has('logger')) {
     const logger = services.get<Record<string, unknown>>('logger');
-    return {
-      warn: (msg: string, meta?: Record<string, unknown>): void => {
-        if (typeof logger?.warn === 'function') (logger as unknown as ILogger).warn(msg, meta);
-      },
-      debug: (msg: string, meta?: Record<string, unknown>): void => {
-        if (typeof logger?.debug !== 'function') return;
+    const write = (level: 'warn' | 'debug', msg: string, meta?: Record<string, unknown>): void => {
+      try {
+        if (typeof logger?.[level] !== 'function') return;
         // Called as a member, so `this` is the logger and its private fields
         // resolve.
-        (logger as unknown as ILogger).debug(msg, meta);
-      },
+        const result = (logger as unknown as ILogger)[level](msg, meta) as unknown;
+        if (isPromiseLike(result)) Promise.resolve(result).catch(() => {});
+      } catch {
+        // The logger is what failed, so there is nowhere left to report it.
+      }
+    };
+    return {
+      warn: (msg, meta) => write('warn', msg, meta),
+      debug: (msg, meta) => write('debug', msg, meta),
     };
   }
   return undefined;

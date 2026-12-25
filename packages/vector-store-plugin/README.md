@@ -30,11 +30,11 @@ a registration to paste into `setu.config.ts`, because only you know that length
 `--adapter qdrant` or `pgvector` it also writes `src/vector-store.ts`, which builds the client, plus
 the connection variable and a Compose service.
 
-The pgvector adapter loads `drizzle-orm` lazily and declares it as an optional peer (`0.45.2`).
+The pgvector adapter loads `drizzle-orm` lazily and declares it as an optional peer (`^0.45.2`).
 Install it beside the plugin, then install your PostgreSQL driver (`pg` or `postgres`):
 
 ```bash
-npm install @setu-ts/vector-store-plugin drizzle-orm@0.45.2 pg
+npm install @setu-ts/vector-store-plugin drizzle-orm@^0.45.2 pg
 ```
 
 The Qdrant adapter imports nothing from `@qdrant/js-client-rest`; install the client yourself and

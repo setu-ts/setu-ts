@@ -20,6 +20,14 @@ const dynamoCredentials = {
 const dynamoRegion = 'us-east-1';
 
 describe('Real ORM imports (guarded)', () => {
+  // `pnpm run check:compat` repeats the Drizzle suites with SETU_DRIZZLE_ORM=floor. Without this
+  // the second run could quietly test the same version again.
+  it('runs on the end of the Drizzle range this run asks for', async () => {
+    const { npmVersion } = await import('drizzle-orm/version');
+    if (process.env['SETU_DRIZZLE_ORM'] === 'floor') expect(npmVersion).toBe('0.45.2');
+    else expect(npmVersion).toMatch(/^0\.45\.([3-9]|\d{2,})$/);
+  });
+
   it('prisma v7 ungenerated package has an explicit generated-client boundary', async () => {
     let imported: unknown = undefined;
     let error: Error | null = null;

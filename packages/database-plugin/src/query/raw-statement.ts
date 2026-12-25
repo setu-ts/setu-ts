@@ -27,8 +27,8 @@
 export interface RawStatementTag {
   /** Emit `text` into the statement literally, contributing no parameter. */
   raw(text: string): unknown;
-  /** Bind `value`, contributing one dialect-native placeholder. */
-  param(value: unknown): unknown;
+  /** Bind `value`, encoded by `encoder` when given, contributing one placeholder. */
+  param(value: unknown, encoder?: unknown): unknown;
 }
 
 /** One placeholder token located in a statement. */

@@ -33,7 +33,7 @@ export const operators: DrizzleOperators = {
   count: () => ({ op: 'count' }),
 };
 /** Public data-source factories and their native unknown-column outcomes. */
-const sourceDefinitions: readonly {
+export const sources: readonly {
   name: string;
   unknown: 'throws' | 'not-matched';
   make: (calls?: string[]) => IDataSource;
@@ -133,13 +133,6 @@ const sourceDefinitions: readonly {
       ),
   },
 ];
-
-/** Capability data shared by root and transaction conformance; memory and D1 retain the refusal. */
-export const sources = sourceDefinitions.map((source) => ({
-  ...source,
-  transactionalConditional:
-    source.name === 'memory' || source.name === 'd1' ? ('refused' as const) : (true as const),
-}));
 
 /** Record actual native facade calls; promise results and row data are not proxied. */
 function observe<T extends object>(target: T, calls: string[] | undefined): T {

@@ -324,7 +324,7 @@ describe('MemoryAdapter', () => {
       await adapter.connect();
       const txn = await adapter.beginTransaction();
       const ds: DataSource = (txn as IAdapterTransaction).createDataSource('User');
-      await expect(ds.update('missing', { name: 'X' })).rejects.toThrow('not found');
+      await expect(ds.update('missing', { name: 'X' })).rejects.toThrow('record does not exist');
       await txn.rollback();
     });
 

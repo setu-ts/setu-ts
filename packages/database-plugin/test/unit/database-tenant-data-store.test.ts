@@ -9,9 +9,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { EntityKey, IServiceRegistry } from '@setu-ts/common';
-import { CAPABILITIES } from '@setu-ts/common';
+import { EntityNotFoundError, CAPABILITIES, httpStatusHintOf } from '@setu-ts/common';
 
 import type { IDatabaseService, IRepository } from '../../src/interfaces/index.ts';
+import { TenantIdRefusedError } from '../../src/errors.ts';
 import {
   createDatabaseTenantDataStore,
   DatabaseTenantDataStore,
@@ -263,7 +264,7 @@ describe('DatabaseTenantDataStore (M101c, V8-8)', () => {
     }
   });
   for (const column of ['tenant_id', 'org_id']) {
-    it(`conditional writes forward the ${column} predicate, strip its payload and avoid a pre-read`, async () => {
+    it(`conditional writes forward the ${column} predicate and strip its payload, after reading the owner`, async () => {
       const { store, repo } = storeWith([{ id: '1', [column]: 'a', name: 'old' }], column);
       const fake = repo();
       const conditional: IRepository<Record<string, unknown>, EntityKey> = fake;
@@ -289,6 +290,8 @@ describe('DatabaseTenantDataStore (M101c, V8-8)', () => {
         { name: 'new', [column]: 'a' },
       );
       expect(fake.calls).toEqual([
+        // A hand-written service says nothing about how its column compares text.
+        { method: 'findById', arg: '1' },
         {
           method: 'updateWhere',
           arg: { id: '1', where: { [column]: 'a' }, data: { name: 'new' } },
@@ -297,9 +300,42 @@ describe('DatabaseTenantDataStore (M101c, V8-8)', () => {
       expect(await store.update('b', 'Patient', '1', { name: 'bad' })).toBeNull();
       expect(await store.delete('b', 'Patient', '1')).toBe(false);
       expect(await store.delete('a', 'Patient', '1')).toBe(true);
-      expect(fake.calls.some((call) => call.method === 'findById')).toBe(false);
+      expect(fake.calls.filter((call) => call.method !== 'findById')).toHaveLength(2);
     });
   }
+  it('refuses a tenant id with an unpaired surrogate before any database call', async () => {
+    // A driver stores U+FFFD for the surrogate, which is this row's tenant.
+    const { store: parent, repo } = storeWith([{ id: '1', name: 'alpha', tenant_id: 'x\uFFFD' }]);
+    for (const store of [parent, parent.withUnitOfWork({ getRepository: () => repo() })]) {
+      const calls = [
+        () => store.findAll('x\uD800', 'Patient'),
+        () => store.findById('x\uD800', 'Patient', '1'),
+        () => store.find('x\uD800', 'Patient', { name: 'alpha' }),
+        () => store.create('x\uD800', 'Patient', { name: 'new' }),
+        () => store.update('x\uD800', 'Patient', '1', { name: 'changed' }),
+        () => store.update('x\uD800', 'Patient', '1', {}),
+        () => store.delete('x\uDFFF', 'Patient', '1'),
+        () => store.updateWhere!('x\uD800', 'Patient', '1', { name: 'alpha' }, { name: 'b' }),
+        () => store.deleteWhere!('x\uD800', 'Patient', '1', { name: 'alpha' }),
+      ];
+      for (const call of calls) {
+        const error = await call().then(
+          () => undefined,
+          (reason: unknown) => reason,
+        );
+        expect(error).toBeInstanceOf(TenantIdRefusedError);
+        expect((error as Error).message).toMatch(/well-formed text/);
+        expect(httpStatusHintOf(error)?.status).toBe(404);
+      }
+    }
+    expect(repo().calls).toEqual([]);
+    // Whole characters outside the basic plane are pairs, and pass.
+    expect(await parent.findById('x\uFFFD', 'Patient', '1')).toMatchObject({ name: 'alpha' });
+    expect(await parent.create('t\u{1F600}', 'Patient', {})).toMatchObject({
+      tenant_id: 't\u{1F600}',
+    });
+  });
+
   it('findAll conjoins the tenant column to where', async () => {
     const { store, repo } = storeWith();
     await store.findAll('a', 'Patient');
@@ -383,6 +419,28 @@ describe('DatabaseTenantDataStore (M101c, V8-8)', () => {
     const { store, repo } = storeWith();
     expect(await store.delete('a', 'Patient', '1')).toBe(true);
     expect(repo().calls.map((c) => c.method)).toEqual(['findById', 'delete']);
+  });
+
+  it('answers null for a row deleted between the ownership read and the update', async () => {
+    const { store, repo } = storeWith();
+    const fake = repo();
+    const missing = new EntityNotFoundError("The 'Patient' record does not exist.");
+    fake.update = () => {
+      fake.rows.delete('1');
+      return Promise.reject(missing);
+    };
+    expect(await store.update('a', 'Patient', '1', { name: 'x' })).toBeNull();
+  });
+
+  it('keeps a not-found error about another record, and any other error, an error', async () => {
+    for (const error of [
+      new EntityNotFoundError("The 'Other' record does not exist."),
+      new Error('x'),
+    ]) {
+      const { store, repo } = storeWith();
+      repo().update = () => Promise.reject(error);
+      await expect(store.update('a', 'Patient', '1', { name: 'x' })).rejects.toBe(error);
+    }
   });
 
   it('refuses to return an update the race retargeted to another tenant', async () => {

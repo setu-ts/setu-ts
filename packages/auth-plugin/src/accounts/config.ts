@@ -11,7 +11,7 @@ import { lifetimeMs } from '../signing/signed-values.ts';
 
 /** One flow with its defaults applied. */
 export interface ResolvedAccountFlow {
-  readonly link: (token: string) => string;
+  readonly link: AccountFlowOptions['link'];
   readonly expiresIn: string | number;
   readonly mail: AccountFlowOptions['mail'];
 }
@@ -45,17 +45,16 @@ function resolveFlow(
   const mail = flow.mail;
   if (mail !== undefined && (typeof mail !== 'object' || mail === null)) {
     throw new AccountFlowConfigurationError(
-      `auth-plugin: accounts.${name}.mail must be an object with template and subject.`,
+      `auth-plugin: accounts.${name}.mail must be an object with template, subject and from.`,
     );
   }
-  if (
-    mail !== undefined &&
-    ((mail.template !== undefined && (typeof mail.template !== 'string' || mail.template === '')) ||
-      (mail.subject !== undefined && (typeof mail.subject !== 'string' || mail.subject === '')))
-  ) {
-    throw new AccountFlowConfigurationError(
-      `auth-plugin: accounts.${name}.mail.template and .subject must be non-empty strings.`,
-    );
+  for (const field of ['template', 'subject', 'from'] as const) {
+    const value: unknown = mail?.[field];
+    if (value !== undefined && (typeof value !== 'string' || value === '')) {
+      throw new AccountFlowConfigurationError(
+        `auth-plugin: accounts.${name}.mail.${field} must be a non-empty string.`,
+      );
+    }
   }
   // Only an omitted lifetime takes the default: an explicit null is refused below.
   const expiresIn = flow.expiresIn === undefined ? defaultExpiresIn : flow.expiresIn;

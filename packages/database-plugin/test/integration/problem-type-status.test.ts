@@ -33,7 +33,7 @@ describe('database problem types through errorHandler', () => {
         new SerializationConflictError('private'),
         'write-conflict',
         'Write Conflict',
-        'The write conflicted with a concurrent transaction and was rolled back. It is safe to retry.',
+        'The write conflicted with a concurrent transaction.',
       ],
     ] as const) {
       const body = await response(error, 'rfc9457');

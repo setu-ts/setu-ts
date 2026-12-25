@@ -31,13 +31,10 @@
  *
  * NOTE on `updateWhere`: a conditional
  * `updateWhere(tenantId, { version: v }, { version: v + 1 })` would state the
- * precondition more directly. The memory adapter's transaction data sources
- * do not implement `updateWhere` (a transaction-scoped repository throws
- * `UnsupportedQueryFeatureError`), and two of the adapter's default
- * transactions do not conflict at all — they run on shared slots and the
- * second commit overwrites the first. The fence expresses that precondition
- * with the primitives the adapter does provide: the pre-read version checked
- * inside a serializable transaction. The README's "The owner fence" section
+ * precondition more directly, and since 0.15.0 the memory adapter's
+ * transactions support it. It would guard that one row. The fence also has to
+ * keep the facts a decision read true until the commit, so it checks the
+ * pre-read version inside a serializable transaction and reads them again. The README's "The owner fence" section
  * records the same finding.
  *
  * Application code in `apps/teams/`; the developer owns and changes it.

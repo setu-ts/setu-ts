@@ -24,6 +24,7 @@ import type {
 } from '@setu-ts/common';
 
 import { UnsupportedRelationModeError } from '../errors.ts';
+import { unwrapExactText, wrapExactText } from '../tenancy/exact-text.ts';
 import type { EncryptedFieldOperation } from './errors.ts';
 import {
   EncryptedFieldQueryError,
@@ -175,9 +176,21 @@ export function encryptingDataSource(
     const tenant = tenantColumn === undefined ? '' : String(row[tenantColumn] ?? '');
     for (const field of fields.keys()) {
       if (!Object.hasOwn(out, field)) continue;
-      // A stored tenant that is not well-formed text could collide with another tenant's binding.
-      if (!isWellFormedText(tenant)) throw new FieldDecryptionError(entity, field, 'malformed');
-      setOwn(out, field, await cipher.decrypt(entity, field, tenant, out[field]));
+      try {
+        // A stored tenant that is not well-formed text could collide with another tenant's binding.
+        if (!isWellFormedText(tenant)) throw new FieldDecryptionError(entity, field, 'malformed');
+        setOwn(out, field, await cipher.decrypt(entity, field, tenant, out[field]));
+      } catch (error) {
+        if (!(error instanceof FieldDecryptionError)) throw error;
+        // The cipher never sees the row; say here which one it was.
+        const key = keyColumns.filter((column) => Object.hasOwn(row, column));
+        throw new FieldDecryptionError(
+          entity,
+          field,
+          error.reason,
+          Object.fromEntries(key.map((column) => [column, row[column]])),
+        );
+      }
     }
     for (const column of blindColumns.keys()) delete out[column];
     for (const column of drop) delete out[column];
@@ -251,6 +264,10 @@ export function encryptingDataSource(
     }
     return out;
   };
+
+  /** The columns {@linkcode rewriteEqualities} puts these fields' values in. */
+  const storedNames = (names: readonly string[]): string[] =>
+    names.map((name) => fields.get(name)?.blindColumn ?? name);
 
   const headOf = (field: string | readonly string[]): { head: string; nested: boolean } => {
     const path = typeof field === 'string' ? field.split('.') : field;
@@ -330,20 +347,20 @@ export function encryptingDataSource(
     const where = await rewriteEqualities(query.where, 'where', tenant);
     const filter =
       query.filter === undefined ? undefined : await rewriteFilter(query.filter, tenant);
-    // A projection that decrypts needs the row's tenant; fetch it and drop it again.
-    const needsTenant =
-      tenantColumn !== undefined &&
-      query.select.length > 0 &&
-      !query.select.includes(tenantColumn) &&
-      query.select.some((field) => fields.has(field));
-    const select = needsTenant ? [...query.select, tenantColumn] : query.select;
+    // A projection that decrypts needs the row's tenant, and its key to name a
+    // row that does not decrypt; fetch them and drop them again.
+    const needed = [...(tenantColumn === undefined ? [] : [tenantColumn]), ...keyColumns];
+    const drop = query.select.some((field) => fields.has(field))
+      ? [...new Set(needed)].filter((column) => !query.select.includes(column))
+      : [];
+    const select = drop.length > 0 ? [...query.select, ...drop] : query.select;
     const rewritten: NormalizedQuery = {
       ...query,
       where,
       select,
       ...(filter === undefined ? {} : { filter }),
     };
-    return { query: rewritten, drop: needsTenant ? [tenantColumn] : [] };
+    return { query: rewritten, drop };
   };
 
   /** The tenant of an existing row, read through the same data source. */
@@ -501,7 +518,8 @@ export function encryptingDataSource(
             // Each caller object is read once: a getter cannot show one
             // tenant to the checks and another to the write.
             const id = snapshotKey(idInput);
-            const where = snapshot(whereInput) as WritePrecondition;
+            const plain = unwrapExactText(snapshot(whereInput));
+            const where = plain.where as WritePrecondition;
             checkKey(id);
             const data = snapshot(input);
             // A condition naming one tenant and data naming another would
@@ -548,10 +566,13 @@ export function encryptingDataSource(
               () => preconditionTenant,
             )) as WritePrecondition;
             const encrypted = await encryptData(data, tenant);
+            // The tenancy column can be another column than the one the values
+            // are bound to, so it stays exact when that one is pinned as well.
+            const exact = wrapExactText(rewritten, storedNames(plain.exact));
             const condition: WritePrecondition =
               pinned === undefined
-                ? rewritten
-                : { ...rewritten, [tenantColumn!]: pinned as string | number };
+                ? exact
+                : { ...exact, [tenantColumn!]: pinned as string | number };
             const row = await updateWhereImpl(id, condition, encrypted);
             return row === null ? null : decryptRow(row);
           },
@@ -561,7 +582,8 @@ export function encryptingDataSource(
       : {
           async deleteWhere(idInput: EntityKey, whereInput: WritePrecondition): Promise<boolean> {
             const id = snapshotKey(idInput);
-            const where = snapshot(whereInput) as WritePrecondition;
+            const plain = unwrapExactText(snapshot(whereInput));
+            const where = plain.where as WritePrecondition;
             checkKey(id);
             const known = tenantColumn === undefined ? undefined : where[tenantColumn];
             const preconditionTenant = hasEncryptedField(where)
@@ -574,7 +596,7 @@ export function encryptingDataSource(
               'precondition',
               () => preconditionTenant,
             )) as WritePrecondition;
-            return deleteWhereImpl(id, rewritten);
+            return deleteWhereImpl(id, wrapExactText(rewritten, storedNames(plain.exact)));
           },
         }),
   };
