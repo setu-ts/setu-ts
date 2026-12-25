@@ -242,9 +242,10 @@ describe('buildLlmsIndex', () => {
       );
       expect(entry).not.toMatch(/<!--|\]\((?!https?:)/);
     });
-    const docUrls = [...text.matchAll(/\((https:\/\/setu-ts\.dev\/docs[^)]*)\)/g)].map(
-      (match) => match[1],
-    );
+    // An example's description may link into a docs page too; the index of them is the rest.
+    const docUrls = [
+      ...text.replace(examples, '').matchAll(/\((https:\/\/setu-ts\.dev\/docs[^)]*)\)/g),
+    ].map((match) => match[1]);
     expect(docUrls.sort()).toEqual(
       renderedDocPages(TRACKED_FILES)
         .map((entry) => docsPageSlug(entry.file))
