@@ -503,7 +503,9 @@ async function resolveClient(
     return injectedClient;
   }
   const amqplib = await loadAmqplib();
-  const connection = await amqplib.connect(url);
+  // Without `noDelay` the socket holds a small frame back until the previous one
+  // is acknowledged, up to 40 ms, and a publish is several small frames.
+  const connection = await amqplib.connect(url, { noDelay: true });
   return connection as unknown as IAmqpConnection;
 }
 
@@ -629,6 +631,8 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
   #channel: unknown | null = null;
   /** The channels this broker opened that have emitted `close`. */
   readonly #closedChannels = new WeakSet<object>();
+  /** Exchanges declared for publishing, per channel: a reopened channel has none. */
+  readonly #declaredExchanges = new WeakMap<object, Map<string, Promise<void>>>();
   /**
    * Whether `#channel` is a confirm channel. Set by the ONE channel factory,
    * {@linkcode RabbitMqBroker.#createChannel}, so the drive-mode reconnect
@@ -1056,9 +1060,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     await withDeadline(
       async (signal) => {
         // The default exchange already exists and cannot be declared.
-        if (exchange !== '') {
-          await channel.assertExchange(exchange, 'topic', { durable: true });
-        }
+        if (exchange !== '') await this.#declareExchange(channel, exchange);
         if (!confirmed) {
           channel.publish(exchange, routingKey, content, outgoing);
           return;
@@ -1504,6 +1506,33 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
       assertExchange(exchange: string, type: string, options?: unknown): Promise<void>;
     };
     await realChannel.assertExchange(this.#exchangeName, 'topic', { durable: true });
+  }
+
+  /**
+   * Declares a publish's exchange once per channel: a declaration per message
+   * costs every message a round trip to the broker. A declaration that failed is
+   * not remembered. When an exchange is deleted while the application runs,
+   * RabbitMQ closes the channel at the next publish, and the channel that
+   * replaces it declares the exchange again.
+   */
+  #declareExchange(
+    channel: { assertExchange(exchange: string, type: string, options?: unknown): Promise<void> },
+    exchange: string,
+  ): Promise<void> {
+    let declared = this.#declaredExchanges.get(channel);
+    if (declared === undefined) {
+      declared = new Map();
+      this.#declaredExchanges.set(channel, declared);
+    }
+    const known = declared.get(exchange);
+    if (known !== undefined) return known;
+    const declaration = (async (): Promise<void> => {
+      await channel.assertExchange(exchange, 'topic', { durable: true });
+    })();
+    declared.set(exchange, declaration);
+    const names = declared;
+    declaration.catch(() => names.delete(exchange));
+    return declaration;
   }
 
   /**
