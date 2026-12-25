@@ -179,9 +179,10 @@ export class ListenerQueue {
     const current = this.#current;
     if (current !== undefined && current.expiresAt <= now) {
       // Its request has ended: the call, if there was one, may never settle.
-      if (current.state === 'turn') this.#drop(current.failed);
+      const lost = current.state === 'turn';
       this.#finish(current);
       this.#current = undefined;
+      if (lost) this.#drop(current.failed);
     }
     this.#reportDrops(false);
     if (this.#current !== undefined) return;
@@ -219,6 +220,8 @@ export class ListenerQueue {
   #watch(delivery: Delivery, delay: number): void {
     const { runtime, warn } = this.#options;
     delivery.timer = runtime.setTimeout(() => {
+      // A timer of another request cannot be stopped on every runtime.
+      if (delivery.state !== 'called') return;
       const now = runtime.hrtime();
       let next = this.#slowWarnedAt + WARNING_INTERVAL_MS - now;
       if (next <= 0) {
@@ -226,8 +229,15 @@ export class ListenerQueue {
         next = WARNING_INTERVAL_MS;
         warn(slowListenerWarning(this.#priority.length + this.#failures.length));
       }
-      this.#watch(delivery, next);
+      // The logger may have emitted an event, which can end this call's turn.
+      if (delivery.state === 'called') this.#watch(delivery, next);
     }, delay);
+    try {
+      // The warning alone must not keep a finished process alive.
+      runtime.unrefTimer?.(delivery.timer);
+    } catch {
+      // The timer still works.
+    }
   }
 
   /**
@@ -245,6 +255,8 @@ export class ListenerQueue {
     );
     delivery.timer = runtime.setTimeout(
       () => {
+        // Not stopped in time: `timer` may hold the slow-call timer by now.
+        if (delivery.state !== 'waiting') return;
         delivery.timer = undefined;
         this.#advance();
         this.#armExpiry(delivery);
@@ -277,9 +289,11 @@ export class ListenerQueue {
     for (const kind of ['priority', 'failures'] as const) {
       const drops = this.#dropped[kind];
       if (drops.count === 0 || (!all && now - drops.warnedAt < WARNING_INTERVAL_MS)) continue;
-      this.#options.warn(droppedWarning(kind === 'failures', drops.count));
+      const { count } = drops;
+      // Before the warning: a logger that emits an event comes back here.
       drops.count = 0;
       drops.warnedAt = now;
+      this.#options.warn(droppedWarning(kind === 'failures', count));
     }
   }
 }

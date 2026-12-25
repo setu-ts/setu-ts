@@ -109,22 +109,35 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
    * A source on a clock the test moves. `waitUntil` collects what each emission
    * hands over, as a runtime whose requests end does.
    */
-  function setup(options: AuthEventOptions & { requestsEnd?: boolean } = {}) {
-    const { requestsEnd = false, ...limits } = options;
+  function setup(
+    options: AuthEventOptions & {
+      requestsEnd?: boolean;
+      /** Timers that fire although stopped, as another request's timer does on Workers. */
+      cannotStop?: (ms: number) => boolean;
+      onWarn?: () => void;
+    } = {},
+  ) {
+    const { requestsEnd = false, cannotStop, onWarn, ...limits } = options;
     let time = 1_000_000;
     let ids = 0;
-    const timers = new Map<number, { at: number; fn: () => void }>();
+    const timers = new Map<number, { at: number; ms: number; fn: () => void }>();
     const handed: Promise<unknown>[] = [];
+    const unrefs: number[] = [];
     const runtime: IRuntimeServices = {
       ...createFakeRuntime(),
       now: () => time + 5,
       hrtime: () => time,
       setTimeout: (fn, ms) => {
-        timers.set(++ids, { at: time + ms, fn });
+        timers.set(++ids, { at: time + ms, ms, fn });
         return { id: ids } as never;
       },
+      unrefTimer: (handle) => {
+        unrefs.push((handle as unknown as { id: number }).id);
+        throw new Error('unsupported');
+      },
       clearTimeout: (handle) => {
-        timers.delete((handle as unknown as { id: number }).id);
+        const { id } = handle as unknown as { id: number };
+        if (cannotStop?.(timers.get(id)?.ms ?? 0) !== true) timers.delete(id);
       },
       ...(requestsEnd
         ? {
@@ -135,7 +148,11 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
         : {}),
     };
     const warnings: string[] = [];
-    const source = new AuthEventSource((message) => warnings.push(message), runtime, {
+    const warn = (message: string): void => {
+      warnings.push(message);
+      onWarn?.();
+    };
+    const source = new AuthEventSource(warn, runtime, {
       maxPending: 100,
       listenerTimeoutMs: 5_000,
       drainTimeoutMs: 5_000,
@@ -159,7 +176,7 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
     const skip = (ms: number): void => {
       time += ms;
     };
-    return { source, warnings, timers, handed, runtime, advance, skip, now: () => time };
+    return { source, warnings, timers, unrefs, handed, runtime, advance, skip, now: () => time };
   }
 
   /** A listener whose calls the test finishes one at a time. */
@@ -468,7 +485,7 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
       await last;
       expect(warnings).toEqual([discardedWarning(4)]);
       expect([calls, timers.size]).toEqual([1, 0]);
-      // A call that settles after that starts nothing.
+      // What was discarded stays discarded.
       await source.drain(true);
       expect(warnings).toHaveLength(2);
     });
@@ -507,6 +524,76 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
       expect(await settled(handed[0])).toBe(false);
       await advance(1);
       expect(await settled(handed[0])).toBe(true);
+    });
+
+    it('does not keep the process alive to report a slow call', async () => {
+      const { source, timers, unrefs } = setup();
+      source.subscribe(() => forever());
+      source.emit(signIn('a'));
+      await settle();
+      expect(unrefs).toEqual([...timers.keys()]);
+      expect(unrefs).toHaveLength(1);
+    });
+
+    it('starts nothing when a call settles after the last drain gave up on it', async () => {
+      const { source, advance } = setup();
+      const { calls, finish, listener } = gated();
+      source.subscribe(listener);
+      source.emit(signIn('a'));
+      source.emit(signIn('b'));
+      const last = source.drain(true);
+      await advance(5_000);
+      await last;
+      finish[0]();
+      await settle();
+      expect(calls).toEqual(['a']);
+    });
+
+    it('delivers each event once when a logger emits events of its own', async () => {
+      const box: { emit?: () => void } = {};
+      const { source, warnings } = setup({ maxPending: 1, onWarn: () => box.emit?.() });
+      box.emit = () => source.emit(signIn('from the logger'));
+      source.subscribe(() => forever());
+      for (const id of ['a', 'b', 'c']) source.emit(signIn(id));
+      await settle();
+      expect(warnings).toHaveLength(1);
+    });
+
+    it('still stops the slow-call timer after an old expiry timer has fired', async () => {
+      // An event expires 25 s after it was emitted; a call is slow after 5 s.
+      const { source, timers, advance } = setup({
+        requestsEnd: true,
+        cannotStop: (ms) => ms === 25_000,
+      });
+      const { finish, listener } = gated();
+      source.subscribe(listener);
+      source.emit(signIn('a'));
+      source.emit(signIn('b'));
+      await settle();
+      finish[0]();
+      await advance(30_000);
+      expect(timers.size).toBe(1);
+      finish[1]();
+      await settle();
+      expect(timers.size).toBe(0);
+    });
+
+    it('takes a timer that fires after it was stopped for no slow call', async () => {
+      const { source, warnings, advance } = setup({
+        requestsEnd: true,
+        cannotStop: () => true,
+      });
+      const { calls, finish, listener } = gated();
+      source.subscribe(listener);
+      source.emit(signIn('a'));
+      source.emit(signIn('b'));
+      await settle();
+      finish[0]();
+      await settle();
+      finish[1]();
+      await advance(120_000);
+      expect(calls).toEqual(['a', 'b']);
+      expect(warnings).toEqual([]);
     });
 
     it('delivers when waitUntil throws', async () => {
