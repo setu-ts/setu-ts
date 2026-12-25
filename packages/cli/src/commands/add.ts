@@ -4293,16 +4293,6 @@ async function addOne(
       return EXIT_USAGE;
     }
   }
-  // `--signed-values` is a plain flag: the help shows no value list, and a
-  // value — `--signed-values=maybe` — is refused here naming the flag rather
-  // than read as a package or silently taken for the default.
-  if (
-    args.flags['signed-values'] !== undefined &&
-    typeof args.flags['signed-values'] !== 'boolean'
-  ) {
-    deps.error('Option --signed-values takes no value; write the flag alone.');
-    return EXIT_USAGE;
-  }
   // `--remember` is a number of seconds. The dispatcher's gate answers the flag
   // left bare; every other malformed value is refused here, naming the flag.
   const rememberProblem =

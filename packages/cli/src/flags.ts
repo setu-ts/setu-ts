@@ -32,7 +32,7 @@
  * @module
  */
 
-import { EXIT_USAGE, PROGRAM_NAME } from './constants.ts';
+import { EXIT_USAGE, PROGRAM_NAME, VALUE_FLAGS } from './constants.ts';
 import { escapeName } from './utils/names.ts';
 
 /** Every top-level built-in dispatched by cli.ts, including its aliases. */
@@ -598,8 +598,9 @@ export function unknownOptionMessage(
 
 /**
  * The dispatcher's strict check for a built-in command: refuses the first
- * unknown flag with exit 2 and reports it on the error sink, before any command
- * body runs, so nothing is written or created.
+ * unknown flag, or a value on a flag that takes none, with exit 2 and reports it
+ * on the error sink, before any command body runs, so nothing is written or
+ * created.
  *
  * @param command - The first positional
  * @param subcommand - The second positional, when present
@@ -617,8 +618,23 @@ export function builtInFlagRefusal(
   const entry = commandFlagsFor(command, subcommand);
   if (entry === undefined) return undefined;
   const unknown = firstUnknownFlag(flags, entry.allowed);
-  if (unknown === undefined) return undefined;
-  error(unknownOptionMessage(entry.label, unknown, entry.allowed));
+  if (unknown !== undefined) {
+    error(unknownOptionMessage(entry.label, unknown, entry.allowed));
+    return EXIT_USAGE;
+  }
+  // Every reader compares a plain flag with `true`, so `--dry-run=true` would
+  // read as absent and the command would write. A flag kept only to be refused
+  // answers with its own guidance instead.
+  const valued = Object.keys(flags).find(
+    (flag) =>
+      flags[flag] !== true &&
+      !VALUE_FLAGS.has(flag) &&
+      (GLOBAL_FLAGS.includes(flag) || entry.documented.includes(flag)),
+  );
+  if (valued === undefined) return undefined;
+  error(
+    `Option ${valued.length === 1 ? '-' : '--'}${valued} takes no value; write the flag alone.`,
+  );
   return EXIT_USAGE;
 }
 

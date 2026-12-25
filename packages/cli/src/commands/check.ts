@@ -16,7 +16,7 @@ import {
   WORKSPACE_MANIFEST,
   type WorkspaceManifestProblem,
 } from '../workspace/manifest.ts';
-import { EXIT_ERROR, EXIT_OK, EXIT_USAGE, VERSION } from '../constants.ts';
+import { EXIT_ERROR, EXIT_OK, VERSION } from '../constants.ts';
 import { escapeName } from '../utils/names.ts';
 import { isFileSystemFailure, isMissingPath } from '../utils/filesystem-errors.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
@@ -358,15 +358,6 @@ export async function runCheckCommand(args: ParsedArgs, deps: ICheckDependencies
     deps.log('  --no-silence  Ignore .setu-ts/check.json');
     deps.log('  --json        Print findings as one JSON document');
     return EXIT_OK;
-  }
-  // A value would otherwise read as "off" and keep the silences a CI run means to ignore.
-  if (args.flags['no-silence'] !== undefined && args.flags['no-silence'] !== true) {
-    deps.error('--no-silence takes no value: pass it bare, as setu check --no-silence.');
-    return EXIT_USAGE;
-  }
-  if (args.flags.json !== undefined && args.flags.json !== true) {
-    deps.error('--json takes no value: pass it bare, as setu check --json.');
-    return EXIT_USAGE;
   }
   const strict = args.flags.strict === true;
   const json = args.flags.json === true;

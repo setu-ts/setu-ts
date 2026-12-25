@@ -1530,7 +1530,7 @@ it.each(['--json=x', '--json=1', '--json=false'])(
   async (flag) => {
     const h = harness();
     expect(await h.run(['check', flag])).toBe(2);
-    expect(h.err.lines).toEqual(['--json takes no value: pass it bare, as setu check --json.']);
+    expect(h.err.lines).toEqual(['Option --json takes no value; write the flag alone.']);
     expect(h.log.lines).toEqual([]);
     expect(h.fs.writes).toEqual([]);
   },
