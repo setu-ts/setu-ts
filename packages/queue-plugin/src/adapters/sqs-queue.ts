@@ -55,8 +55,11 @@ const MAX_TIMER_MS = 2_147_483_647;
 const SPENT_ATTEMPTS_ATTRIBUTE = 'setu-spent-attempts';
 const MAX_SPENT_ATTEMPTS = 1000;
 
-/** Bounds each call of an unspent return when `requestTimeoutMs` is 0: `disconnect()` waits for it. */
-const RESEND_TIMEOUT_MS = 10_000;
+/**
+ * Bounds each call `disconnect()` waits for when `requestTimeoutMs` is 0: the
+ * return of an unspent job and the retirement of an unreadable message.
+ */
+const SHUTDOWN_CALL_TIMEOUT_MS = 10_000;
 
 /** Waits before each repeat of a redrive-policy read that failed; the last one repeats. */
 const POLICY_RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 5000, 10_000, 30_000];
@@ -203,7 +206,12 @@ export interface ISqsTransport {
  * Options for SQS queue adapter.
  */
 export interface SqsQueueOptions {
-  /** Whole-call bound in ms, default 15000; 0 disables it. Redrive reads stay finite. @since 0.14.0 */
+  /**
+   * Whole-call bound in ms, default 15000; 0 disables it. Redrive reads stay
+   * finite, and at 0 each call that `disconnect()` waits for (returning a job a
+   * shutdown stopped, retiring an unreadable message) keeps a 10 second bound.
+   * @since 0.14.0
+   */
   requestTimeoutMs?: number;
   /** SQS long poll duration, integer 0–20, default 20. @since 0.14.0 */
   waitTimeSeconds?: number;
@@ -915,7 +923,7 @@ export class SqsQueue implements QueueAdapter {
     const settled = this.#settle(name, id, claimToken, async (entry, fence, transport) => {
       unspent = attempts <= entry.attempts;
       // A disconnect waits for an unspent return, so every call of it is bounded.
-      const timeoutMs = this.#requestTimeoutMs || (unspent ? RESEND_TIMEOUT_MS : 0);
+      const timeoutMs = this.#requestTimeoutMs || (unspent ? SHUTDOWN_CALL_TIMEOUT_MS : 0);
       if (
         unspent &&
         (await this.#returnUnspent(name, id, availableAtMs, entry, fence, transport, timeoutMs))
@@ -1142,6 +1150,7 @@ export class SqsQueue implements QueueAdapter {
     reason: 'attempts-exhausted' | 'abandoned' | 'unreadable',
     id = messageId,
     fence?: SettleFence,
+    timeoutMs = this.#requestTimeoutMs,
   ): Promise<void | 'discarded'> {
     // reserve already prepared unreadable work; claimed settles keep renewing
     // while their own preparation completes.
@@ -1150,8 +1159,10 @@ export class SqsQueue implements QueueAdapter {
     const target = this.#targets.get(name)!;
     if (target.url === false) {
       if (fence !== undefined) await fence();
-      await this.#call('delete', (abortSignal) =>
-        transport.delete(this.#getQueueUrl(name), receiptHandle, { abortSignal }),
+      await this.#call(
+        'delete',
+        (abortSignal) => transport.delete(this.#getQueueUrl(name), receiptHandle, { abortSignal }),
+        timeoutMs,
       );
       if (reason !== 'unreadable') {
         this.#logger?.warn(
@@ -1162,18 +1173,21 @@ export class SqsQueue implements QueueAdapter {
     }
     try {
       const targetUrl = target.url;
-      await this.#call('send', (abortSignal) =>
-        transport.send(
-          targetUrl,
-          body,
-          undefined,
-          {
-            'setu-dead-letter-reason': { DataType: 'String', StringValue: reason },
-            'setu-attempts': { DataType: 'Number', StringValue: String(attempts) },
-            'setu-source-message-id': { DataType: 'String', StringValue: messageId },
-          },
-          { abortSignal },
-        ),
+      await this.#call(
+        'send',
+        (abortSignal) =>
+          transport.send(
+            targetUrl,
+            body,
+            undefined,
+            {
+              'setu-dead-letter-reason': { DataType: 'String', StringValue: reason },
+              'setu-attempts': { DataType: 'Number', StringValue: String(attempts) },
+              'setu-source-message-id': { DataType: 'String', StringValue: messageId },
+            },
+            { abortSignal },
+          ),
+        timeoutMs,
       );
     } catch (error) {
       // SendMessage size refusal confirmed with the installed SDK against
@@ -1189,14 +1203,18 @@ export class SqsQueue implements QueueAdapter {
         `SQS deadLetter: forwarding "${name}" without setu- attributes after InvalidParameterValue; dead-letter metadata omitted`,
       );
       const targetUrl = target.url;
-      await this.#call('send', (abortSignal) =>
-        transport.send(targetUrl, body, undefined, undefined, { abortSignal }),
+      await this.#call(
+        'send',
+        (abortSignal) => transport.send(targetUrl, body, undefined, undefined, { abortSignal }),
+        timeoutMs,
       );
     }
     try {
       const owned = fence === undefined ? true : await fence(false);
-      await this.#call('delete', (abortSignal) =>
-        transport.delete(this.#getQueueUrl(name), receiptHandle, { abortSignal }),
+      await this.#call(
+        'delete',
+        (abortSignal) => transport.delete(this.#getQueueUrl(name), receiptHandle, { abortSignal }),
+        timeoutMs,
       );
       if (!owned) {
         this.#logger?.warn(
@@ -1255,6 +1273,10 @@ export class SqsQueue implements QueueAdapter {
         msg.messageId ?? 'unknown',
         attempts,
         'unreadable',
+        undefined,
+        undefined,
+        // `disconnect()` waits for this, so every call of it is bounded.
+        this.#requestTimeoutMs || SHUTDOWN_CALL_TIMEOUT_MS,
       );
       this.#logger?.warn(
         `SQS unreadable message on "${name}", message id "${msg.messageId ?? 'unknown'}": ${reason}; ${disposition === 'discarded' ? 'discarded; deadLetterQueues[name] is false' : 'forwarded unchanged to its dead-letter target and deleted'}`,
