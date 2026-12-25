@@ -202,6 +202,8 @@ export class TenantDatabases {
   #churnSince = 0;
   /** When a close last finished; closes older than this are not hung in a row. */
   #closeSettledAt = 0;
+  /** Whether the closes that never finished were reported since one last did. */
+  #stuckReported = false;
   #closed = false;
   /**
    * The one shutdown: `close()` memoises it, so a second call
@@ -551,20 +553,21 @@ export class TenantDatabases {
    * pool back to its bound after an overshoot. A service younger than
    * `minOpenMs` is waited for, never passed over for a more recently used one.
    *
-   * A close that has hung is replaced by closing one more service. Two hung in
-   * a row mean that closing does not work at the moment: replacing them would
-   * only take more tenants' services away, so the pool tries again when the
-   * older one is `HUNG_CLOSE_WINDOW_MS` old. It stops for good once hung closes
-   * hold more than half the slots: the tenants still open keep theirs.
+   * While closing works, a close that has hung is replaced by closing one more
+   * service. Closing counts as not working, judged by the closes started since
+   * one last finished, while two of them hung within `HUNG_CLOSE_WINDOW_MS`, or
+   * once more than half of `maxOpen` (rounded up) hung. Nothing is closed for
+   * the tenants in line then: it would only take other tenants' services away.
    */
   #makeRoom(): void {
     this.#clearTimer();
-    let excess = this.#open.size + this.#building.size + this.#waiting.size - this.#maxOpen;
-    if (excess <= 0 && this.#closing.size === 0) return;
+    let excess = this.#open.size + this.#building.size - this.#maxOpen;
+    if (excess + this.#waiting.size <= 0 && this.#closing.size === 0) return;
     const now = this.#runtime.hrtime();
     let next = Infinity;
     let hung = 0;
-    let hungInRow = 0;
+    let hungLately = 0;
+    let hungSinceSettled = 0;
     for (const startedAt of this.#closing.values()) {
       const left = startedAt + SLOW_CLOSE_MS - now;
       if (left > 0) {
@@ -572,12 +575,16 @@ export class TenantDatabases {
         continue;
       }
       hung++;
+      if (startedAt < this.#closeSettledAt) continue;
+      hungSinceSettled++;
       const retry = startedAt + HUNG_CLOSE_WINDOW_MS - now;
-      if (retry <= 0 || startedAt < this.#closeSettledAt) continue;
-      hungInRow++;
+      if (retry <= 0) continue;
+      hungLately++;
       next = Math.min(next, retry);
     }
-    if (hungInRow < 2 && hung <= Math.ceil(this.#maxOpen / 2)) excess += hung;
+    const stuck = hungSinceSettled > Math.ceil(this.#maxOpen / 2);
+    if (stuck) this.#reportStuck(hungSinceSettled);
+    if (!stuck && hungLately < 2) excess += this.#waiting.size + hung;
     for (const entry of this.#open.values()) {
       if (excess <= 0) break;
       if (entry.uses > 0) continue;
@@ -604,6 +611,15 @@ export class TenantDatabases {
     this.#timer = undefined;
   }
 
+  /** Warns once, until a close finishes, that no service is closed for new tenants. */
+  #reportStuck(hung: number): void {
+    if (this.#stuckReported) return;
+    this.#stuckReported = true;
+    this.#warn(
+      `The per-tenant database pool stopped making room for new tenants: ${String(hung)} closes in a row have not finished. A tenant without an open service gets a 503 until one of them does; check onClose and the connections to the databases.`,
+    );
+  }
+
   /** Warns once a minute when more than `maxOpen` services were closed in it. */
   #countChurn(now: number): void {
     if (this.#churn === 0 || now - this.#churnSince >= CHURN_WINDOW_MS) {
@@ -628,6 +644,7 @@ export class TenantDatabases {
     void closing.then(() => {
       this.#closing.delete(closing);
       this.#closeSettledAt = this.#runtime.hrtime();
+      this.#stuckReported = false;
       this.#serve();
     });
   }

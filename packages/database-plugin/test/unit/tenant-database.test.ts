@@ -2020,10 +2020,12 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     expect(closed).toEqual(['a', 'b', 'c', 'd', 'f']);
   });
 
-  it('leaves half the pool open when no close ever finishes', async () => {
+  it('stops closing services for new tenants when no close ever finishes', async () => {
+    const warnings: string[] = [];
+    const logger = { warn: (message: string) => void warnings.push(message) } as ConstructionLogger;
     const { tenants, closed, tick } = clockedPool(
       { maxOpen: 8 },
-      { onClose: () => new Promise(() => {}) },
+      { onClose: () => new Promise(() => {}), logger },
     );
     const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
     for (const id of ids) (await tenants.acquire(id)).release();
@@ -2035,8 +2037,40 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     }
     // Four hold half the slots and are replaced once more; then the pool stops.
     expect(closed).toEqual(['a', 'b', 'c', 'd', 'e']);
+    // Many tenants in line do not change that.
+    for (let i = 0; i < 8; i++) tenants.acquire(`more${i}`).catch(() => undefined);
+    for (let i = 0; i < 100; i++) {
+      await settled();
+      tick(1_000);
+    }
     for (const id of ['f', 'g', 'h']) (await tenants.acquire(id)).release();
     expect(closed).toHaveLength(5);
+    expect(warnings).toEqual([expect.stringContaining('5 closes in a row have not finished')]);
+  });
+
+  it('keeps serving new tenants when a close hangs now and then', async () => {
+    let closes = 0;
+    let hung = 0;
+    const { tenants, tick } = clockedPool(
+      { maxOpen: 8 },
+      {
+        onClose: () => {
+          if (closes++ % 10 !== 0) return undefined;
+          hung++;
+          return new Promise(() => {});
+        },
+      },
+    );
+    for (let i = 0; i < 64; i++) {
+      const lease = tenants.acquire(`t${i}`);
+      await settled();
+      tick(1_000);
+      await settled();
+      (await lease).release();
+      tick(100);
+    }
+    // More than half the pool hangs for good, but other closes finished in between.
+    expect(hung).toBe(7);
   });
 
   it('replaces a hung close again once another close has finished', async () => {
