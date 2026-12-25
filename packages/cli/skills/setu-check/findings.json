@@ -212,8 +212,8 @@
   {
     "id": "setu.W009",
     "severity": "warning",
-    "trigger": "In a workspace member, `setu.config.ts` imports nothing from `src/transport/index.ts`, or still registers the microservice template's empty static service map; the finding prints the lines to add, as `setu adopt` does. Nothing is reported for a configuration that cannot be classified, that takes `createApp` from another module, or that calls neither `createApplication` nor a starter",
-    "repair": "Add the lines the finding prints to the member's `setu.config.ts`.",
+    "trigger": "In a workspace member, `setu.config.ts` imports nothing from `src/transport/index.ts`, or still registers the microservice template's empty static service map; the finding prints what to change, as `setu adopt` does. Nothing is reported for a configuration that cannot be classified, that takes `createApp` from another module, or that calls neither `createApplication` nor a starter",
+    "repair": "Make the changes the finding prints in the member's `setu.config.ts`.",
     "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw009"
   }
 ]

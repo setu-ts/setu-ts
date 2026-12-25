@@ -601,11 +601,12 @@ function fullStackDiscoveryLines(
   options: string,
   emptyMap: boolean,
 ): readonly string[] {
+  // A text match: `true` can also be a variable of that name, so the line says so.
   const hasOption = strictlyReferencedOutsideImports(config ?? '', 'serviceDiscovery');
   if (emptyMap) {
     return hasOption === true
       ? [
-          `// remove your own ${DISCOVERY_PLUGIN_SYMBOL} call: the serviceDiscovery option registers that plugin, and a second one stops the app from starting`,
+          `// remove your own ${DISCOVERY_PLUGIN_SYMBOL} call, because the starter's serviceDiscovery option registers that plugin and a second one stops the app from starting; if the starter is not given that option yet, add serviceDiscovery: ${options}()`,
         ]
       : starterDiscoveryLines(options, true);
   }

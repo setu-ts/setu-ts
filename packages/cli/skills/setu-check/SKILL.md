@@ -472,7 +472,7 @@ exempt, its helpers work without the plugin. A workspace member's transport modu
 
 ### setu.W009
 
-Add the lines the finding prints to the member's `setu.config.ts`.
+Make the changes the finding prints in the member's `setu.config.ts`.
 
 What `setu check` saw: a workspace member whose configuration does not import the modules the CLI
 writes for it. `setu adopt` leaves the configuration alone and prints these lines once; a member
@@ -480,9 +480,10 @@ made before 0.12 lacks them too, so run `setu sync` first if `src/transport/inde
 
 - Without the transport lines, `setu workspace broker` can refuse for the whole workspace, and
   `setu workspace rpc` for this member and any member it calls.
-- An empty static service map means this member finds no other member. Replace that
-  `ServiceDiscoveryPlugin` call rather than adding a second one: a second registration stops the
-  application at startup.
+- An empty static service map means this member finds no other member. Do what the comment beside
+  that line says: replace the `ServiceDiscoveryPlugin` call, or, in a full-stack member, remove it
+  and give the starter its `serviceDiscovery` option. Never keep both: a second registration stops
+  the application at startup.
 - The printed calls stand for calls you already have. Merge each into the existing one and keep its
   other options.
 
