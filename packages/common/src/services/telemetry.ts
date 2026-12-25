@@ -215,6 +215,15 @@ export interface SpanContext {
  */
 export interface ITelemetryService {
   /**
+   * The `service.name` this service exports spans under, so that another
+   * exporter can use the same one. Absent when it is not known, for example
+   * with an application's own tracer provider.
+   *
+   * @since 0.15.0
+   */
+  readonly serviceName?: string;
+
+  /**
    * Creates a span, runs the callback, and ends the span.
    *
    * The span is guaranteed to be ended exactly once, even if the callback

@@ -65,8 +65,9 @@ HTTP series use only `method` and `status` labels. The case-sensitive known meth
 ## OTLP export and OpenMetrics scrapes
 
 Configure `export: { otlp: { endpoint, headers, intervalMs, serviceName } }` to push the registry
-over OTLP/HTTP. Only `endpoint` is required. The default interval is 60 seconds and `serviceName`
-defaults to `'hono-app'`. A supplied `intervalMs` outside the integer range 1–2147483647 ms raises
+over OTLP/HTTP. Only `endpoint` is required. The default interval is 60 seconds. `serviceName`
+defaults to the name `@setu-ts/telemetry-plugin` uses, without that plugin to `OTEL_SERVICE_NAME`,
+else to `unknown_service`. A supplied `intervalMs` outside the integer range 1–2147483647 ms raises
 `RangeError` at construction. Install `@opentelemetry/sdk-metrics@^3.1.2`,
 `@opentelemetry/resources@^3.1.2` and `@opentelemetry/exporter-metrics-otlp-http@^0.302.0`. The
 plugin flushes a final export during shutdown.

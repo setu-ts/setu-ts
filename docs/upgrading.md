@@ -33,6 +33,14 @@ plugin.
 
 A 4xx no longer marks the span as an error. To count client errors, filter on `http.status_code`.
 
+### Set the `service.name` of your traces and metrics
+
+**Who:** applications that export with neither `serviceName` nor `OTEL_SERVICE_NAME` set
+(`@setu-ts/telemetry-plugin`, `@setu-ts/metrics-plugin`).
+
+Both now report `unknown_service` instead of `hono-app`. Set one of the two, and update dashboards
+that filter on `hono-app`.
+
 ### `setu check` reports a logger nothing registers
 
 **Who:** projects that ran `setu add logger` without registering `LoggerPlugin()` (`@setu-ts/cli`).

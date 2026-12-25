@@ -8,6 +8,7 @@
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
 import type { SpanContext } from '@setu-ts/common';
 import type { TelemetryPluginOptions, TracerHost } from '../interfaces/index.ts';
+import { UNKNOWN_SERVICE_NAME } from '../interfaces/index.ts';
 import { normalizeTraceFlags } from './trace-flags.ts';
 import {
   contextToTraceparent,
@@ -262,7 +263,7 @@ export function buildTracerHost(opts: BuildTracerHostOptions): TracerHost {
     );
   }
 
-  const { serviceName = 'hono-app', serviceVersion = '1.0.0' } = pluginOptions;
+  const { serviceName = UNKNOWN_SERVICE_NAME, serviceVersion = '1.0.0' } = pluginOptions;
 
   // Build resource
   const resourceAttrs: Record<string, string> = {

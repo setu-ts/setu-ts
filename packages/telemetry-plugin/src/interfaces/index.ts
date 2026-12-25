@@ -24,6 +24,14 @@ export { TELEMETRY_SPAN_KEY } from '@setu-ts/common';
 export const TELEMETRY_BAGGAGE_STATE_KEY = 'telemetry-plugin:baggage';
 
 /**
+ * The `service.name` of an application that names itself nowhere: the
+ * OpenTelemetry fallback.
+ *
+ * @internal
+ */
+export const UNKNOWN_SERVICE_NAME = 'unknown_service';
+
+/**
  * Which span exporter to use.
  *
  * @since 0.2.0
@@ -186,7 +194,11 @@ export interface BaggageConfig {
  * @since 0.2.0
  */
 export interface TelemetryPluginOptions {
-  /** Service name reported to the exporter (required when exporter is configured). */
+  /**
+   * The `service.name` of the exported spans, which the metrics plugin's OTLP
+   * export uses too. Defaults to `OTEL_SERVICE_NAME` when that is set, else
+   * `unknown_service`.
+   */
   serviceName?: string;
   /** Service version (default: `'1.0.0'`). */
   serviceVersion?: string;

@@ -69,16 +69,6 @@ describe('loadOtelTracerProvider', () => {
     }
   });
 
-  it('should default serviceName to hono-app', async () => {
-    try {
-      await loadOtelTracerProvider({
-        exporter: 'console',
-      });
-    } catch {
-      // OTel SDK not installed
-    }
-  });
-
   it('should default serviceVersion to 1.0.0', async () => {
     try {
       await loadOtelTracerProvider({
@@ -393,22 +383,15 @@ describe('buildTracerHost (via fake modules)', () => {
     expect(typeof host.forceFlush).toBe('function');
   });
 
-  it('should default serviceName to hono-app when not provided', async () => {
-    class FakeConsoleExporter {
-      // no-op
-    }
-    const fakeSdkMod = createFakeSdkModule();
-    const host = await buildTracerHost({
-      sdkMod: fakeSdkMod,
-      resourcesMod: createFakeResourcesModule(),
-      pluginOptions: {
-        exporter: 'console',
-      },
-      consoleExporterCtor: FakeConsoleExporter as never,
+  it('names the service unknown_service when nothing names it', () => {
+    let named: Record<string, string> | undefined;
+    buildTracerHost({
+      sdkMod: createFakeSdkModule(),
+      resourcesMod: { resourceFromAttributes: (attributes) => (named = attributes) },
+      pluginOptions: { exporter: 'console' },
+      consoleExporterCtor: class {} as never,
     });
-
-    expect(host).toBeDefined();
-    expect(typeof host.startSpan).toBe('function');
+    expect(named).toEqual({ 'service.name': 'unknown_service', 'service.version': '1.0.0' });
   });
 
   it('should build a TracerHost with OTLP exporter (using fake ctor)', async () => {

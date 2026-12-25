@@ -28,6 +28,7 @@
  */
 
 import { OptionalDependencyUnavailableError } from '@setu-ts/common';
+import type { ITelemetryService } from '@setu-ts/common';
 import type { MetricSnapshot } from '../interfaces/index.ts';
 
 /** The resolved `export.otlp` options. @internal */
@@ -38,12 +39,8 @@ export interface OtlpExportOptions {
   readonly headers?: Readonly<Record<string, string>>;
   /** The export interval in milliseconds: an integer from 1 to 2147483647 (default 60000). */
   readonly intervalMs?: number;
-  /**
-   * The `service.name` resource attribute. Defaults to `'hono-app'` — the
-   * telemetry plugin's own default — so one application's traces and metrics
-   * carry the same service name and stay correlated.
-   */
-  readonly serviceName?: string;
+  /** The `service.name` resource attribute, from {@linkcode resolveServiceName}. */
+  readonly serviceName: string;
 }
 
 /** The registry snapshot source, satisfied by `MetricsService`. @internal */
@@ -98,13 +95,24 @@ export interface OtlpResourcesModule {
 }
 
 /**
- * The default `service.name`: the telemetry plugin's own default — its tracer
- * host falls back to the same name — so one application's traces and metrics
- * carry one service name and the exemplar→trace correlation stays joined.
+ * The `service.name` of the exported metrics: the option, else the name the
+ * telemetry service exports spans under, so that both signals join; else
+ * `OTEL_SERVICE_NAME`, else the OpenTelemetry fallback. An empty string names
+ * nothing, as an unset variable does.
  *
+ * @param option - `export.otlp.serviceName`
+ * @param telemetry - The telemetry service, when one is registered
+ * @param env - The runtime environment
+ * @returns The service name
  * @internal
  */
-const DEFAULT_SERVICE_NAME = 'hono-app';
+export function resolveServiceName(
+  option: string | undefined,
+  telemetry: Pick<ITelemetryService, 'serviceName'> | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+): string {
+  return option || telemetry?.serviceName || env.OTEL_SERVICE_NAME || 'unknown_service';
+}
 
 /**
  * The `MetricProducer` contract, structural like every optional-peer seam.
@@ -451,7 +459,7 @@ export function buildOtlpMetricsExport(
   });
   const provider = new sdk.MeterProvider({
     resource: resources.resourceFromAttributes({
-      'service.name': options.serviceName ?? DEFAULT_SERVICE_NAME,
+      'service.name': options.serviceName,
     }),
     readers: [reader],
   });

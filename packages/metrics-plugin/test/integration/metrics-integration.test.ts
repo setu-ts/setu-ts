@@ -8,9 +8,17 @@
  *
  * @module
  */
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
 
-import type { IHistogram, IPluginContext, IRequestContext } from '@setu-ts/common';
+import type {
+  IHistogram,
+  ILogger,
+  IPlugin,
+  IPluginContext,
+  IRequestContext,
+} from '@setu-ts/common';
 import { CAPABILITIES } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
@@ -203,4 +211,108 @@ describe('Metrics integration (through the real kernel pipeline)', () => {
 
     await app.stop();
   });
+});
+
+describe('the service name of the OTLP export', () => {
+  /** Starts an application that exports to a local collector, and reads the name it got. */
+  async function exportedName(plugins: (endpoint: string) => IPlugin[]): Promise<string[]> {
+    const bodies: string[] = [];
+    const collector = createServer((request, response) => {
+      let body = '';
+      request.on('data', (chunk) => (body += chunk));
+      request.on('end', () => {
+        bodies.push(body);
+        response.end('{}');
+      });
+    });
+    await new Promise<void>((resolve) => collector.listen(0, '127.0.0.1', resolve));
+    const { port } = collector.address() as AddressInfo;
+    const app = createApplication({
+      plugins: [RuntimePlugin(), ...plugins(`http://127.0.0.1:${port}/v1/metrics`)],
+    });
+    try {
+      await app.start();
+      app.services.get(CAPABILITIES.METRICS).counter('orders_total').inc(1);
+      await app.stop();
+    } finally {
+      await new Promise<void>((resolve) => collector.close(() => resolve()));
+    }
+    return bodies.map(
+      (body) =>
+        (
+          JSON.parse(body) as {
+            resourceMetrics: {
+              resource: { attributes: { key: string; value: { stringValue: string } }[] };
+            }[];
+          }
+        ).resourceMetrics[0]!.resource.attributes.find((a) => a.key === 'service.name')!.value
+          .stringValue,
+    );
+  }
+
+  const metrics = (endpoint: string, serviceName?: string) =>
+    MetricsPlugin({
+      export: { otlp: { endpoint, ...(serviceName === undefined ? {} : { serviceName }) } },
+    });
+  const telemetry: IPlugin = {
+    name: 'telemetry',
+    version: '1.0.0',
+    provides: [CAPABILITIES.TELEMETRY],
+    register(ctx) {
+      ctx.services.register(CAPABILITIES.TELEMETRY, {
+        serviceName: 'orders',
+        withSpan: () => Promise.reject(new Error('unused')),
+      });
+    },
+  };
+
+  it("is the telemetry service's, whichever plugin is listed first", async () => {
+    expect(await exportedName((endpoint) => [metrics(endpoint), telemetry])).toEqual(['orders']);
+    expect(await exportedName((endpoint) => [telemetry, metrics(endpoint)])).toEqual(['orders']);
+  });
+
+  it('is the option when it is given', async () => {
+    expect(await exportedName((endpoint) => [telemetry, metrics(endpoint, 'billing')])).toEqual([
+      'billing',
+    ]);
+  });
+});
+
+describe('an OTLP collector that is down', () => {
+  it("is one warning in the application's log", async () => {
+    const lines: unknown[][] = [];
+    const nothing = (): void => {};
+    const logger = {
+      debug: nothing,
+      info: nothing,
+      error: nothing,
+      warn: (...line: unknown[]) => lines.push(line),
+    } as unknown as ILogger;
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        {
+          name: 'recording-logger',
+          version: '1.0.0',
+          provides: [CAPABILITIES.LOGGER],
+          register: (ctx) => {
+            ctx.services.register(CAPABILITIES.LOGGER, logger);
+          },
+        },
+        MetricsPlugin({
+          export: { otlp: { endpoint: 'http://127.0.0.1:9/v1/metrics', intervalMs: 20 } },
+        }),
+      ],
+    });
+    await app.start();
+    app.services.get(CAPABILITIES.METRICS).counter('orders_total').inc(1);
+    await expect.poll(() => lines.length, { timeout: 15_000 }).toBeGreaterThan(0);
+    await app.stop().catch(nothing);
+    expect(lines).toEqual([
+      [
+        expect.stringContaining('Metrics could not be exported'),
+        expect.objectContaining({ endpoint: 'http://127.0.0.1:9' }),
+      ],
+    ]);
+  }, 30_000);
 });

@@ -33,6 +33,7 @@ import type {
   TelemetryPluginOptions,
   TracerHost,
 } from '../interfaces/index.ts';
+import { UNKNOWN_SERVICE_NAME } from '../interfaces/index.ts';
 import { NoopTelemetryService, TelemetryService } from '../services/telemetry-service.ts';
 import { telemetryMiddleware } from '../middleware/telemetry-middleware.ts';
 import { contextToTraceparent, extractContextFromHeaders } from '@setu-ts/common';
@@ -239,6 +240,9 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
       let service: ITelemetryService;
       let tracerHost: TracerHost | undefined;
       let instrumentationHandle: { shutdown(): Promise<void> } | null = null;
+      // An empty string names nothing, as an unset variable does.
+      const serviceName =
+        options.serviceName || ctx.runtime.env.OTEL_SERVICE_NAME || UNKNOWN_SERVICE_NAME;
       // M98g — which Node-only instrumentations actually enabled is learned
       // from the registry outcomes and read through this set at READ time
       // (the M52b capture-too-early lesson), never guessed at construction.
@@ -263,7 +267,7 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
             traceCollector = new SpanObservationCollector(traceAvailability, ctx.runtime);
           }
           tracerHost = await loadOtelTracerProvider(
-            options,
+            { ...options, serviceName },
             createActivationReporter(ctx),
             tracePolicy !== null && traceCollector !== null
               ? { policy: tracePolicy, collector: traceCollector }
@@ -273,7 +277,15 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
         // The one compiled filter, owned by the service: a host from the
         // application's factory cannot see the plugin's options, and the
         // consumer hops must not depend on which host was built.
-        service = new TelemetryService(tracerHost, baggage?.allowlist);
+        // A host from that factory carries a resource the plugin cannot read, so
+        // the service then names itself only when the option does.
+        service = new TelemetryService(
+          tracerHost,
+          baggage?.allowlist,
+          options.tracerProviderFactory === undefined
+            ? serviceName
+            : options.serviceName || undefined,
+        );
 
         if (options.registerGlobal && tracerHost.otelProvider) {
           let api: typeof import('@opentelemetry/api');
@@ -326,7 +338,7 @@ export function TelemetryPlugin(options: TelemetryPluginOptions = {}): IPlugin {
         });
       } else {
         // Noop mode — instrumentations are a no-op (no exporter = no provider).
-        service = new NoopTelemetryService();
+        service = new NoopTelemetryService(serviceName);
       }
 
       // Register the service

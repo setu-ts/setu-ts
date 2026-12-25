@@ -153,6 +153,8 @@ class OtelSpan implements ISpan {
 export class TelemetryService implements ITelemetryService {
   readonly #tracerHost: TracerHost;
   readonly #deliveredAllowlist: ((key: string) => boolean) | undefined;
+  /** @inheritdoc */
+  readonly serviceName?: string;
 
   /**
    * @param tracerHost - The host seam this service drives
@@ -162,10 +164,17 @@ export class TelemetryService implements ITelemetryService {
    *   restored. Owned HERE, not by the host: a host from the application's
    *   `tracerProviderFactory` cannot see the plugin's options, and the filter
    *   must not depend on which host was built.
+   * @param serviceName - The name the exported spans carry; omitted when the
+   *   host is the application's own and no name was given
    */
-  constructor(tracerHost: TracerHost, deliveredAllowlist?: (key: string) => boolean) {
+  constructor(
+    tracerHost: TracerHost,
+    deliveredAllowlist?: (key: string) => boolean,
+    serviceName?: string,
+  ) {
     this.#tracerHost = tracerHost;
     this.#deliveredAllowlist = deliveredAllowlist;
+    if (serviceName !== undefined) this.serviceName = serviceName;
   }
 
   async withSpan<T>(
@@ -353,6 +362,14 @@ const NOOP_SPAN: NoopSpan = new NoopSpan();
  * @since 0.2.0
  */
 export class NoopTelemetryService implements ITelemetryService {
+  /** @inheritdoc */
+  readonly serviceName?: string;
+
+  /** @param serviceName - The application's service name, when it has one */
+  constructor(serviceName?: string) {
+    if (serviceName !== undefined) this.serviceName = serviceName;
+  }
+
   async withSpan<T>(
     _name: string,
     fn: (span: ISpan) => Promise<T>,

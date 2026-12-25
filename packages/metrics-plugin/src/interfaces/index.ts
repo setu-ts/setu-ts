@@ -180,11 +180,9 @@ export interface OtlpEndpointOptions {
   readonly intervalMs?: number;
   /**
    * The `service.name` resource attribute the export carries. Defaults to the
-   * telemetry plugin's own default, so one application's traces and metrics
-   * carry the same service name and the exemplar→trace correlation stays
-   * joined.
-   *
-   * @default 'hono-app'
+   * name `@setu-ts/telemetry-plugin` exports spans under, so that one
+   * application's traces and metrics join; without that plugin to
+   * `OTEL_SERVICE_NAME` when it is set, else `unknown_service`.
    */
   readonly serviceName?: string;
 }
