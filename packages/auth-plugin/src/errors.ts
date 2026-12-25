@@ -196,7 +196,8 @@ export class RefreshTokenStoreUnavailableError extends Error {
  * states no tenant although multi-tenancy is registered, when a
  * `sendEmailVerification` call names no tenant and the record names one, or it
  * names a tenant and the record has no `tenant` field, when `link` returns no
- * absolute http(s) URL for that call, or when a password reset stored the new hash but the session stamp did not change, so
+ * absolute http(s) URL for that call, when the tenant of the record changes in
+ * that way during a password reset, or when a password reset stored the new hash but the session stamp did not change, so
  * the user's sessions would have stayed signed in.
  *
  * @since 0.14.0

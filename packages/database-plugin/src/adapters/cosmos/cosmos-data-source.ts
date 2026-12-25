@@ -338,7 +338,7 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
    *
    * @param address - The resolved address
    * @returns The raw document, or `null`
-   * @throws {Error} When the 404 is about the container or the read session
+   * @throws {Error} When the 404 has a non-zero substatus: it is not about the item
    */
   const readDocument = async (
     address: DocumentAddress,
