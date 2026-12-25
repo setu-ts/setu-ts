@@ -825,9 +825,9 @@ while a request is still in flight. Register resource cleanup in lifecycle hooks
 ### Bounding the request body
 
 `maxBodyBytes` caps the request-body read **where the body is actually consumed** by the framework's
-readers (`bytes()`, `text()`, `json()`, `formData()`). `ctx.request.raw.body`, the undisturbed web
-`Request` stream, is not bounded by it: a handler that streams `raw.body` must bound that read
-itself (on Bun, the server's own `maxRequestBodySize` still applies to it).
+readers (`bytes()`, `text()`, `json()`, `formData()`, `bodyStream()`). `ctx.request.raw.body`, the
+undisturbed web `Request` stream, is not bounded by it (on Bun, the server's own
+`maxRequestBodySize` still applies to it).
 
 ```typescript
 app.register(RuntimePlugin({ maxBodyBytes: 10 * 1024 * 1024 }));
@@ -841,6 +841,18 @@ body. A non-negative integer is required. An over-limit read rejects with a
 `RequestBodyTooLargeError` carrying a `413` status hint, so `errorHandler` answers
 `413 Payload Too Large` in its configured format; the kernel fallback also honors this 4xx hint when
 no errorHandler is installed.
+
+<!-- version:history -->
+
+`IRequest.bodyStream?(options?: { maxBytes?: number }): ReadableStream<Uint8Array>` (since 0.15.0)
+gives the body as a stream under the same cap; `maxBytes` replaces the cap for that one read, above
+or below it. Past the bound the stream errors with `RequestBodyTooLargeError`, naming `maxBytes`
+when that was the bound. A request without a body gives an empty stream. The body can be taken once:
+a later `bodyStream()` throws and the other readers reject. After a buffered reader has read the
+body, `bodyStream()` streams those bytes, as often as asked. A `maxBytes` that is not a non-negative
+safe integer throws a `RangeError` and leaves the body unread. It is optional for a custom
+`IRequest`; the framework's own requests, `app.inject()` and `MockRequest` provide it. Bun's own
+server refuses a body over 128 MiB, whatever `maxBytes` says.
 
 A component that wraps its own body read in a `try` must honour that hint rather than reporting its
 own status: the read can now REJECT, and a `catch` that assumes a parse failure reports the wrong
@@ -860,12 +872,12 @@ once the server has closed — otherwise every `stop()` waits the full 2000 ms a
 and optional `closeAllConnections()` and `forceCloseSessions()` are used for the forced close, while
 the adapter tracks the server's `'connection'` sockets to destroy any still open after the bound.
 
-`RequestBodyReadError(cause)` is exported by `@setu-ts/runtime`. It preserves the native cause, sets
-name `RequestBodyReadError`, and carries status 400 with detail
+`RequestBodyReadError(cause)` is exported by `@setu-ts/common` and `@setu-ts/runtime`. It preserves
+the native cause, sets name `RequestBodyReadError`, and carries status 400 with detail
 `The request body could not be read; the client closed the connection.` The shared serializer limits
 the logged cause to its native class and this fixed detail. Bun's native size rejection maps to
-`RequestBodyTooLargeError(maxBodyBytes?: number)` (413); its numeric `maxBodyBytes` is `Infinity`
-when only an unknown native bound is known, with detail
+`RequestBodyTooLargeError(maxBodyBytes?: number, limitName?: string)` (413); its numeric
+`maxBodyBytes` is `Infinity` when only an unknown native bound is known, with detail
 `Request body exceeds the runtime maximum size.` A configured cap retains its existing
 limit-specific detail. When Bun's native limit trips, Bun itself answers the client with an empty
 `413`; the mapped error is what the handler, the logs and the metrics see, and its detail does not
@@ -11272,7 +11284,7 @@ request's first parse — not the initial read: the body is read lazily by the f
 and `RuntimePlugin({ maxBodyBytes })` (M90a) is the bound that covers every framework reader
 (`bytes()`, `text()`, `json()`, `formData()`), including a CSRF middleware that parsed the same form
 earlier. It does not cover `ctx.request.raw.body`, the undisturbed web `Request` stream, which a
-handler can read without that bound.
+handler can read without that bound; `ctx.request.bodyStream()` (0.15.0) is the bounded stream.
 
 <!-- version:history -->
 
@@ -16464,6 +16476,13 @@ app.register({
 | `BAGGAGE_HEADER`, `BAGGAGE_MAX_BYTES`, `BAGGAGE_MAX_MEMBER_BYTES`, `BAGGAGE_MAX_MEMBERS` | W3C baggage header name and codec limits (8192 bytes, 4096 bytes per member, 64 members).                                                          |
 | `parseBaggage`, `serializeBaggage`                                                       | Decode bounded baggage fields or encode them to a header value. Apply your allowlist before forwarding.                                            |
 
+The `@setu-ts/common/body-stream` subpath (since 0.15.0) is for a custom `IRequest`.
+`boundedBodyStream(source, options?)` puts the bound of `bodyStream()` on a web stream, on a promise
+of bytes already read, or on `null`; `BodyStreamOptions` are `maxBytes`, the `limitName` a refusal
+shows, `release` (let go of the source instead of cancelling it) and `onEnd`. The rest are the same
+errors and checks the framework's own requests use: `asBodyReadFailure(error, maxBodyBytes?)`,
+`bodyTakenError()` and `isInProcessFormData(contentType)`.
+
 The `@setu-ts/common/trace-headers` subpath has no runtime dependencies. `TelemetryContext.baggage`
 carries accepted entries. Optional `ITelemetryService.activeBaggage()` reads baggage from the active
 scope, returning an empty record when none is carried. Optional `filterDeliveredBaggage(entries)`
@@ -16811,6 +16830,7 @@ reaches `redactors[<string>]`):
 | `formEncodingOf(contentType)`                          | function  | Classifies a content-type as `'urlencoded'` or `'multipart'` — case-insensitively and parameter-tolerantly — or `undefined` when the type is not a parseable form, a multipart type with no `boundary=` included. The ONE classifier the upload middleware's multipart guard and the CSRF verifier's form guard both read, replacing two private `includes()` checks that had drifted on case folding (M94b)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `FormBody` / `FormFile` / `FormValue` / `FormEncoding` | types     | The form read `IRequest.formData?()` resolves: a read-only `get`/`getAll`/`entries` view over `string \| FormFile` values, where `FormFile` carries the parser's own SYNCHRONOUS `Uint8Array` — the web `File`'s async, copying byte access is deliberately not adopted, because it would add a second full copy per file part on the upload path this abstraction exists to make cheaper. Named `FormBody`, never `FormData`, so it cannot shadow the global. The write side is not adopted: a request body is a fact about the request, not a collection a handler edits (M94b)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `UnsupportedFormEncodingError`                         | class     | The not-a-form rejection behind `parseFormBody` and `IRequest.formData?()`, branded `415 Unsupported Media Type` at construction — the `MalformedRequestBodyError` precedent: answered in the application's configured format rather than a masked `500`, and exported so a handler catching its own `formData()` rejection can use `instanceof` (M94b)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `RequestBodyTooLargeError`, `RequestBodyReadError`     | class     | **Since 0.15.0 exported here too.** The `413` and `400` a bounded body read rejects with; see [Bounding the request body](#bounding-the-request-body)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `resolveResponseStatus(status, target)`                | function  | Returns a status the web `Response` constructor accepts, clamping anything outside `[200, 599]`, any non-integer, and the null-body statuses `204`/`205`/`304` (in range, but the Fetch standard forbids the body every path here writes — unclamped, the runtime mapper would drop that body and serve a bodiless `204`, discarding the error) to `500` and reporting it through the logger capability when the target carries one. Applied by `respondWithError` before it delegates, and by `createErrorResponder`'s responder before it builds the error, so the formatted body's status member and the written status cannot disagree. Exists because two shipped call sites take a status the APPLICATION authors (the multi-tenancy `rejectionStatus`, a `WebSocketGuardDecision.status`; `FlagGuardOptions.statusCode` was a third until M143v, when `createFlagGuard` began refusing any status outside 400–599 at guard creation), so a typo such as `4004` for `404` otherwise threw `RangeError` out of the error path itself.                                                                                                                                                                                                                                   |
 | `resolveViewEngine(services)`                          | function  | The one lookup `renderView` (`@setu-ts/view-plugin`) and `@Render` (`@setu-ts/decorator-plugin`) use per request: the registry's `CAPABILITIES.VIEW`, else the DI container's when it has the token. A container construction failure propagates; absent means absent — the caller's per-route refusal is the diagnostic. `services` is `ctx.services` at request time; `DecoratorPlugin` also calls it during startup when a `@Render` route exists (at `register()`, or once the DI container closes for an engine waiting on a later plugin's dependency), so an engine that cannot be built fails the start (M92, 0.14.0)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `respondWithError(ctx, init)`                          | function  | Writes an error response through the request's published `IErrorResponder` (the application's configured format), falling back to `{ error, detail? }` when `errorHandler` has not published one. The seam that lets a package that produces error responses but may not import `@setu-ts/exceptions` answer in the configured format (M70f). An optional `problem` on the init is honoured by both Problem Details formats only — the fallback and `default` format ignore it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |

@@ -4,12 +4,12 @@
  * @module
  */
 
+import { RequestBodyTooLargeError } from '../../src/index.ts';
 import {
   mapSnapshotToWebResponse,
   mapWebRequestToFrameworkRequest,
   mapWebRequestWithTarget,
   releasesOnRefusal,
-  RequestBodyTooLargeError,
 } from '../../src/adapters/shared/fetch-mapping.ts';
 import { CloudflareWorkersHttpAdapter } from '../../src/adapters/workers/cf-http-adapter.ts';
 import { createTestContext } from '@setu-ts/testing';

@@ -29,6 +29,7 @@ max_batch_timeout = 1
 
 [alias]
 "@setu-ts/common" = "../../../../../common/src/index.ts"
+"@setu-ts/common/body-stream" = "../../../../../common/src/body-stream.ts"
 "@setu-ts/kernel" = "../../../../../kernel/src/index.ts"
 "@setu-ts/runtime" = "../../../../../runtime/src/index.ts"
 "@setu-ts/cloudflare-plugin" = "../../../../../cloudflare-plugin/src/index.ts"

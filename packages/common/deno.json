@@ -4,6 +4,7 @@
   "license": "MIT",
   "exports": {
     ".": "./src/index.ts",
+    "./body-stream": "./src/body-stream.ts",
     "./breaker-window": "./src/services/breaker-window.ts",
     "./retry-delay": "./src/services/retry-delay.ts",
     "./trace-headers": "./src/trace-headers.ts"

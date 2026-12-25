@@ -595,6 +595,8 @@ allowlist for baggage before forwarding it.
 | `QueueRateLimitUnsupportedError`      | class     |
 | `QueueShutdownError`                  | class     |
 | `ReconnectSupervisor`                 | class     |
+| `RequestBodyReadError`                | class     |
+| `RequestBodyTooLargeError`            | class     |
 | `RequestServiceUnavailableError`      | class     |
 | `ResponseSchemaError`                 | class     |
 | `RouteRegistrationError`              | class     |
@@ -1254,6 +1256,16 @@ allowlist for baggage before forwarding it.
 | `WebSocketUpgradeRouter`              | type      |
 | `WritePrecondition`                   | type      |
 | `WritePreconditionCheck`              | type      |
+
+### `@setu-ts/common/body-stream`
+
+| Export                | Kind      |
+| --------------------- | --------- |
+| `asBodyReadFailure`   | function  |
+| `bodyTakenError`      | function  |
+| `boundedBodyStream`   | function  |
+| `isInProcessFormData` | function  |
+| `BodyStreamOptions`   | interface |
 
 ### `@setu-ts/common/breaker-window`
 

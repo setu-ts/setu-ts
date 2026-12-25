@@ -534,6 +534,34 @@ describe('background jobs example', () => {
     });
   });
 
+  it('refuses an upload without a body with 400 and keeps the object under its key', async () => {
+    await withApp(async (app) => {
+      const key = 'kept';
+      const headers = { 'x-user': OWNER, [IMPORT_KEY_HEADER]: key };
+      const first = await app.inject({
+        method: 'POST',
+        url: '/imports',
+        headers: { ...headers, 'content-type': 'application/octet-stream' },
+        body: bytes('the first upload'),
+      });
+      assert.equal(first.statusCode, 202, first.body ?? undefined);
+
+      for (const body of [undefined, new Uint8Array(0)]) {
+        const empty = await app.inject({
+          method: 'POST',
+          url: '/imports',
+          headers,
+          ...(body === undefined ? {} : { body }),
+        });
+        assert.equal(empty.statusCode, 400, empty.body ?? undefined);
+      }
+
+      const storage = app.services.get<IStorage>(CAPABILITIES.STORAGE);
+      const kept = await storage.get(importObjectKey(OWNER, key));
+      assert.equal(new TextDecoder().decode(kept!), 'the first upload');
+    });
+  });
+
   it('refuses an invalid priority with 400 and stores nothing', async () => {
     await withApp(async (app) => {
       const storage = app.services.get<IStorage>(CAPABILITIES.STORAGE);

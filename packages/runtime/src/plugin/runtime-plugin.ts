@@ -114,6 +114,9 @@ export interface RuntimeOptions {
    * `Request` and nothing else. Set both to the same value: a higher one here
    * admits an undeclared body larger than `maxBodySize`.
    *
+   * `IRequest.bodyStream()` applies the same cap to a streamed read, and
+   * `bodyStream({ maxBytes })` replaces it for that one read.
+   *
    * A body past the cap rejects with `RequestBodyTooLargeError`, branded with
    * a `413` status hint, so an application running `errorHandler` answers
    * `413 Payload Too Large` in its configured format. With no `errorHandler`

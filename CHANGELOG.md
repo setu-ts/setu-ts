@@ -10,6 +10,11 @@ All notable changes to this project are documented here. The format follows
 
 - **telemetry-plugin** (M152c) — `batch`, a `BatchSpanProcessorConfig`, sets the batch span
   processor's queue size, batch size and times.
+- **common, runtime, kernel, testing** (M152c) — `ctx.request.bodyStream({ maxBytes })` streams a
+  request body under a bound. `RequestBodyTooLargeError` and `RequestBodyReadError` are exported by
+  `common` too.
+- **common** (M152c) — `@setu-ts/common/body-stream`, for a custom `IRequest`: `boundedBodyStream`
+  with `BodyStreamOptions`, `asBodyReadFailure`, `bodyTakenError` and `isInProcessFormData`.
 - **common** (M152c) — `TELEMETRY_SPAN_KEY` is exported here; `telemetry-plugin` still exports it.
 - **telemetry-plugin, metrics-plugin** (M152c) — An OTLP collector outage is logged as one `warn`
   and its end as one `info`.

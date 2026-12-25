@@ -366,6 +366,7 @@ interface IRequest {
   json<T = unknown>(): Promise<T>;
   text(): Promise<string>;
   bytes(): Promise<Uint8Array>;
+  bodyStream?(options?: { readonly maxBytes?: number }): ReadableStream<Uint8Array>; // optional (0.15.0): bounded stream, taken once
   formData?(): Promise<FormBody>; // optional (M94b): both form encodings, shared parseFormBody
 }
 ```

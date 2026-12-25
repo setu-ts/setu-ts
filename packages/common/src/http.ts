@@ -106,8 +106,8 @@ export interface IRequest {
    * carry one.
    *
    * Its `body` is the undisturbed request stream and is NOT bounded by the
-   * runtime's `maxBodyBytes`. For a bounded read use `bytes()`, `text()`,
-   * `json()` or `formData()`.
+   * runtime's `maxBodyBytes`. For a bounded stream use `bodyStream()`, and for
+   * a bounded buffered read `bytes()`, `text()`, `json()` or `formData()`.
    *
    * @since 0.3.0
    */
@@ -149,6 +149,37 @@ export interface IRequest {
    * @returns The body bytes
    */
   bytes(): Promise<Uint8Array>;
+  /**
+   * Reads the body as a stream that errors past a byte bound, so an upload can
+   * go to storage without being held in memory. Nothing is read before the
+   * consumer asks. A request without a body gives an empty stream.
+   *
+   * `maxBytes` is the bound for this read, above or below the server's
+   * `RuntimePlugin({ maxBodyBytes })`; without it that server bound applies.
+   * `inject()` and `dispatch()` do not know the server's bound, so there a read
+   * without `maxBytes` is unbounded. On Bun the server's own
+   * `maxRequestBodySize` applies above any `maxBytes`.
+   *
+   * The body can be taken as a stream once: a second call, and a buffered read
+   * after it, fail. After a buffered read this gives the bytes already read.
+   *
+   * Optional, as `formData()` is: a custom `IRequest` implementer may omit it,
+   * or build it from `boundedBodyStream` in `@setu-ts/common/body-stream`.
+   *
+   * @param options - The largest body in bytes; `0` refuses any byte
+   * @returns The stream. It errors with `RequestBodyTooLargeError` (`413`) past
+   * the bound, and with `RequestBodyReadError` (`400`) when the client leaves
+   * before the body has arrived.
+   * @throws {RangeError} When `maxBytes` is not a whole number of bytes from 0
+   * @throws {Error} When the body was already taken as a stream
+   * @example
+   * ```typescript
+   * const upload = ctx.request.bodyStream!({ maxBytes: 100 * 1024 * 1024 });
+   * await storage.putStream!('uploads/report.csv', upload);
+   * ```
+   * @since 0.15.0
+   */
+  bodyStream?(options?: { readonly maxBytes?: number }): ReadableStream<Uint8Array>;
   /**
    * Reads the body as a form, for both `application/x-www-form-urlencoded`
    * and `multipart/form-data` requests.
@@ -469,8 +500,8 @@ export interface IRequestContext {
    * requests).
    *
    * Its `body` is the undisturbed request stream and is NOT bounded by the
-   * runtime's `maxBodyBytes`. For a bounded read use `bytes()`, `text()`,
-   * `json()` or `formData()`.
+   * runtime's `maxBodyBytes`. For a bounded stream use `bodyStream()`, and for
+   * a bounded buffered read `bytes()`, `text()`, `json()` or `formData()`.
    *
    * @since 0.3.0
    */

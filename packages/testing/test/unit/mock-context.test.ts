@@ -752,3 +752,34 @@ describe('MockResponse stream trailers (M139b)', () => {
     await new Promise((resolve) => setTimeout(resolve, 5));
   });
 });
+
+describe('MockRequest.bodyStream()', () => {
+  const textOf = (stream: ReadableStream<Uint8Array>): Promise<string> =>
+    new Response(stream).text();
+
+  it.each([
+    ['text', 'hello', 'hello'],
+    ['bytes', new TextEncoder().encode('hello'), 'hello'],
+    ['an object', { a: 1 }, '{"a":1}'],
+    ['no body', undefined, ''],
+  ])('streams %s', async (_name, body, expected) => {
+    expect(await textOf(createTestContext({ body }).request.bodyStream!())).toBe(expected);
+  });
+
+  it('applies maxBytes, and refuses a read after the stream', async () => {
+    const past = createTestContext({ body: 'hello' }).request.bodyStream!({ maxBytes: 4 });
+    await expect(past.getReader().read()).rejects.toThrow('maximum of 4 bytes (maxBytes)');
+
+    const { request } = createTestContext({ body: '"hello"' });
+    expect(await request.json()).toBe('hello');
+    expect(await textOf(request.bodyStream!())).toBe('"hello"');
+    expect(await request.text()).toBe('"hello"');
+
+    const taken = createTestContext({ body: 'hello' }).request;
+    taken.bodyStream!();
+    expect(() => taken.bodyStream!()).toThrow('already taken with bodyStream()');
+    for (const read of ['bytes', 'text', 'json', 'formData'] as const) {
+      await expect(taken[read]!()).rejects.toThrow('already taken with bodyStream()');
+    }
+  });
+});

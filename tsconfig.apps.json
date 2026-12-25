@@ -29,6 +29,9 @@
       "@setu-ts/*": [
         "./packages/*/src/index.ts"
       ],
+      "@setu-ts/common/body-stream": [
+        "./packages/common/src/body-stream.ts"
+      ],
       "@setu-ts/common/breaker-window": [
         "./packages/common/src/services/breaker-window.ts"
       ],

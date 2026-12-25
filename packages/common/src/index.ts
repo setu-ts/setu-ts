@@ -310,6 +310,7 @@ export type { UploadMetadata } from './form/upload-metadata.ts';
 // Unsupported form encoding (M94b) — the 415-branded rejection every
 // `IRequest.formData?()` producer rejects with
 export { UnsupportedFormEncodingError } from './errors/unsupported-form-encoding.ts';
+export { RequestBodyReadError, RequestBodyTooLargeError } from './errors/request-body.ts';
 
 // Runtime abstraction
 export { UNPROCESSED_HEADER, UNPROCESSED_SHUTDOWN } from './unprocessed-response.ts';

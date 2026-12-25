@@ -195,7 +195,7 @@ const READMES: Readonly<Record<string, number>> = {
   'packages/metrics-plugin/README.md': 2,
   // +1 for the chosen-name-server resolver example.
   // M149: +1 for the transferable() task-module example.
-  'packages/runtime/README.md': 6,
+  'packages/runtime/README.md': 7,
   // M98n: +1 for the devtool-gated observed-fetch composition.
   // Circuit breaker follow-up: +1 for the rate-arm circuitBreaker example.
   'packages/sdk/README.md': 16,

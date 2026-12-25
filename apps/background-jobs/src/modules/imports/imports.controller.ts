@@ -6,13 +6,13 @@
  */
 import { CAPABILITIES, StorageOperationUnsupportedError } from '@setu-ts/common';
 import type { IRouterApi, IServiceRegistry } from '@setu-ts/common';
-import { badRequest, notFound } from '@setu-ts/exceptions';
+import { notFound } from '@setu-ts/exceptions';
 import { requireOwner } from '../../identity.ts';
 import { wholeNumber } from '../../query.ts';
 import { IMPORT_JOB } from './imports.job.ts';
 import type { ImportJobData } from './imports.job.ts';
 import { ownsJob, recordJobOwner } from './imports.owners.ts';
-import { IMPORT_KEY_HEADER, importKeyOf, importObjectKey, limitUpload } from './imports.upload.ts';
+import { IMPORT_KEY_HEADER, importKeyOf, importObjectKey, openUpload } from './imports.upload.ts';
 
 /** Work time an upload gets when it names none. */
 const DEFAULT_WORK_MS = 0;
@@ -30,8 +30,8 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
  * Registers the import routes over storage and the import queue.
  *
  * The upload is a raw body, so `text`, `json` and `formData` readers are not
- * involved: the undisturbed request stream is handed to `putStream`, which is
- * what makes the upload streamed rather than buffered by the framework.
+ * involved: `bodyStream` hands the bounded request stream to `putStream`, which
+ * is what makes the upload streamed rather than buffered by the framework.
  *
  * @param router - The application router
  * @param services - The service registry
@@ -55,18 +55,12 @@ export function registerImportsRoutes(router: IRouterApi, services?: IServiceReg
         ? undefined
         : wholeNumber(ctx.query['timeoutMs'], 'timeoutMs', 1, 1, MAX_TIMEOUT_MS);
 
-    const body = ctx.request.raw?.body;
-    if (body === null || body === undefined) {
-      throw badRequest('POST /imports needs a request body.');
-    }
     const putStream = storage.putStream;
     if (putStream === undefined) {
       throw new StorageOperationUnsupportedError('configured provider', 'putStream');
     }
 
-    // The raw stream has no framework bound and the memory provider buffers
-    // it whole, so it is counted and cut off here.
-    const upload = limitUpload(body);
+    const upload = await openUpload(ctx.request);
     const objectKey = importObjectKey(owner, importKey);
     await putStream.call(storage, objectKey, upload.stream);
 

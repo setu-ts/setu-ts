@@ -89,7 +89,7 @@ RuntimePlugin({ platform: 'node' });
 | `waitUntil`    | `(promise) => void`       | —                 | Cloudflare Workers: `waitUntil` from `cloudflare:workers` (the module import, never one request's `ctx.waitUntil`). Becomes `runtime.waitUntil`, which keeps the kernel's `ctx.defer` cleanups alive after a client leaves, up to the platform's 30 s; `CloudflarePlugin` uses it when its own `waitUntil` is omitted. Ignored on Deno, Node and Bun. Since 0.14.0. |
 | `adapters`     | `RuntimeAdapterFactories` | —                 | Internal: override runtime adapter factories.                                                                                                                                                                                                                                                                                                                       |
 | `httpAdapters` | `HttpAdapterFactories`    | built-in four     | Internal: override HTTP adapter factories.                                                                                                                                                                                                                                                                                                                          |
-| `maxBodyBytes` | `number`                  | — (unbounded)     | Cap on the request-body read, enforced where the body is consumed. Does not bound `ctx.request.raw.body`.                                                                                                                                                                                                                                                           |
+| `maxBodyBytes` | `number`                  | — (unbounded)     | Cap on the request-body read, enforced where the body is consumed; `bodyStream({ maxBytes })` sets another for one read. Does not bound `ctx.request.raw.body`.                                                                                                                                                                                                     |
 | `http2`        | `true \| Http2TlsOptions` | — (HTTP/1.1)      | Serve HTTP/2 beside HTTP/1.1 on one port; see [HTTP/2](#http2).                                                                                                                                                                                                                                                                                                     |
 
 ### Bounding the request body
@@ -114,6 +114,24 @@ A body past the cap rejects with `RequestBodyTooLargeError`, branded with a `413
 so an application running `errorHandler` answers `413 Payload Too Large` in its configured format
 rather than a masked `500`. Without `errorHandler`, the kernel also honors this 4xx hint using its
 default response format and warns; only unhinted and 5xx-hinted failures keep its opaque 500.
+
+`ctx.request.bodyStream()` gives the body as a stream under the same cap, so a large upload can go
+to storage without being held in memory. `bodyStream({ maxBytes })` sets the bound of that one read
+instead: it may be above or below `maxBodyBytes`. Past the bound the stream errors with
+`RequestBodyTooLargeError`, so an upload that reads it to the end is never cut short and stored.
+
+```typescript
+import { CAPABILITIES, type IStorage } from '@setu-ts/common';
+
+app.router.post('/exports/:id', async (ctx) => {
+  const storage = ctx.services.get<IStorage>(CAPABILITIES.STORAGE);
+  const upload = ctx.request.bodyStream!({ maxBytes: 200 * 1024 * 1024 });
+  await storage.putStream!(ctx.params['id']!, upload);
+  return ctx.response.status(204).send();
+});
+```
+
+Bun's own server refuses a body over 128 MiB, whatever `maxBytes` says.
 
 **`0` refuses every request that carries a body** — it does NOT disable the check, which is what `0`
 means for `maxDepth`/`maxNodes`/`maxBatchSize` elsewhere in this framework. Omitting the option is
@@ -405,14 +423,14 @@ obligation; its close-only handle does not let the adapter observe binding itsel
 serializer includes only the cause's class and fixed detail, never native request data. These client
 faults log at warn and do not increment the HTTP metrics 5xx errors counter.
 
-`RequestBodyTooLargeError(maxBodyBytes?: number)` carries status 413. A configured limit is kept in
-`maxBodyBytes`; a Bun native-size refusal with no framework cap uses `Infinity` for an unknown
-native bound and the generic detail `Request body exceeds the runtime maximum size.` Bun answers
-that client itself with an empty `413`, so the detail reaches the handler, logs and metrics but not
-the response body. Existing configured-cap detail is unchanged. Even without `errorHandler`, the
-kernel now serves 4xx hints with standard titles and explicit details at warn; unhinted and
-5xx-hinted failures retain its opaque 500/error fallback. The body cap's omission does not remove a
-native runtime's own limit.
+`RequestBodyTooLargeError(maxBodyBytes?: number, limitName?: string)` carries status 413. The limit
+that applied is kept in `maxBodyBytes` and named in the message; a Bun native-size refusal with no
+framework cap uses `Infinity` for an unknown native bound and the generic detail
+`Request body exceeds the runtime maximum size.` Bun answers that client itself with an empty `413`,
+so the detail reaches the handler, logs and metrics but not the response body. Existing
+configured-cap detail is unchanged. Even without `errorHandler`, the kernel now serves 4xx hints
+with standard titles and explicit details at warn; unhinted and 5xx-hinted failures retain its
+opaque 500/error fallback. The body cap's omission does not remove a native runtime's own limit.
 
 <!-- version:history -->
 
