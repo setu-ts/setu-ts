@@ -112,6 +112,18 @@ describe('a scaffold that declares a secret', () => {
     expect(testScripts(fs, 'node').join()).not.toContain('.env.test');
   });
 
+  it.each([
+    ['above a rule that ignores it', '!/.env.test\n.env\n.env.*\n', 2],
+    ['after the last such rule', '.env.*\n!/.env.test\ndist/\n', 1],
+  ])('puts the exception where it wins when it stands %s', async (_where, ignore, count) => {
+    const { fs, run } = await scaffold('node');
+    await fs.writeFile('/work/shop/.gitignore', new TextEncoder().encode(ignore));
+    expect(await run(['add', 'session'])).toBe(0);
+    const rules = lines(fs, '.gitignore');
+    expect(rules.filter((line) => line === '!/.env.test')).toHaveLength(count);
+    expect(rules.lastIndexOf('!/.env.test')).toBeGreaterThan(rules.lastIndexOf('.env.*'));
+  });
+
   it('gives a workspace member its own', async () => {
     const shop = project();
     expect(await shop.run(['new', 'shop', '--workspace'], '/work')).toBe(0);

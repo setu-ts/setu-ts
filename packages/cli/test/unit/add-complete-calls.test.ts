@@ -2,6 +2,7 @@
  * `setu add` writes the whole registration of a package that needs nothing from
  * the application, and prints it only where the configuration cannot be edited.
  */
+import { MemoryVectorStore, VectorStorePlugin } from '@setu-ts/vector-store-plugin';
 import { describe, expect, it } from 'vitest';
 import { runCli } from '../../src/cli.ts';
 import { createFakeFs } from '../fixtures/fake-fs.ts';
@@ -187,7 +188,7 @@ describe('the read permission on Deno', () => {
     );
     expect(await h.run(['add', 'config']), h.err.join('\n')).toBe(0);
     expect(h.out).toContain(
-      '  Add --allow-read to the start task in deno.json: without it ConfigPlugin treats .env as missing.',
+      '  Check that the start task in deno.json may read .env (--allow-read): without read access ConfigPlugin treats the file as missing.',
     );
     const { tasks } = JSON.parse(h.read('deno.json')) as { tasks: Record<string, string> };
     expect(tasks['start']).not.toContain('--allow-read');
@@ -225,6 +226,23 @@ describe('the read permission on Deno', () => {
     );
     expect(await h.run(['add', pkg]), h.err.join('\n')).toBe(0);
     expect(h.config()).toContain(call);
+  });
+
+  it.each([
+    ['session', 'SessionPlugin('],
+    ['auth', 'AuthPlugin('],
+  ])('writes %s beside a start task it cannot read, and asks to check it', async (pkg, call) => {
+    const h = await project('--runtime', 'deno');
+    expect(await h.run(['add', 'config'])).toBe(0);
+    await h.write(
+      'deno.json',
+      h.read('deno.json').replace(/"start": "[^"]*"/, '"start": "deno run -RNE main.ts"'),
+    );
+    expect(await h.run(['add', pkg]), h.err.join('\n')).toBe(0);
+    expect(h.config()).toContain(call);
+    expect(h.out).toContain(
+      'Check that the start task in deno.json may read .env: without read access the app starts as if the file were missing.',
+    );
   });
 });
 
@@ -266,11 +284,21 @@ describe('setu add vector-store --dimensions', () => {
     expect(h.out.join('\n')).not.toContain('--dimensions <n>');
   });
 
-  it.each(['0', '-1', '1.5', 'many', ''])('refuses the length %j', async (value) => {
+  it('accepts every length the plugin does, and no longer one', () => {
+    const create = (dimensions: number) => () =>
+      VectorStorePlugin({
+        adapter: new MemoryVectorStore(),
+        collections: [{ name: 'documents', dimensions }],
+      });
+    expect(create(4096)).not.toThrow();
+    expect(create(4097)).toThrow();
+  });
+
+  it.each(['0', '-1', '1.5', 'many', '', '4097'])('refuses the length %j', async (value) => {
     const h = await project('--runtime', 'node');
     const before = h.read('package.json');
     expect(await h.run(['add', 'vector-store', `--dimensions=${value}`])).toBe(2);
-    expect(h.err.join('\n')).toContain('--dimensions');
+    expect(h.err.join('\n')).toContain('--dimensions needs a whole number from 1 to 4096');
     expect(h.read('package.json')).toBe(before);
   });
 

@@ -61,6 +61,18 @@ async function currentText(
   );
 }
 
+/**
+ * Whether an ignore file lets the test file be committed. The last matching rule
+ * decides, so the exception has to follow every rule that could ignore the file;
+ * a rule naming an env file or holding a wildcard counts, and a repeated exception
+ * changes nothing.
+ */
+function unignoredLast(text: string): boolean {
+  const lines = text.split('\n').map((line) => line.trim());
+  const rule = lines.findLastIndex((line) => !/^[#!]/.test(line) && /env|\*/.test(line));
+  return lines.lastIndexOf(ENV_TEST_IGNORE_LINE) > rule;
+}
+
 /** Plans a file's new contents, replacing an edit this run already holds for it. */
 function plan(request: TestSecretsRequest, file: string, contents: string): void {
   const path = joinPath(request.dir, file);
@@ -114,8 +126,7 @@ export async function planTestSecrets(
     );
     const ignore = await currentText(deps, request, '.gitignore');
     if (ignore === null) return false;
-    const lines = (ignore ?? '').split('\n').map((line) => line.trim());
-    if (!lines.includes(ENV_TEST_IGNORE_LINE)) {
+    if (!unignoredLast(ignore ?? '')) {
       const base = ignore === undefined || ignore === '' || ignore.endsWith('\n');
       plan(request, '.gitignore', `${ignore ?? ''}${base ? '' : '\n'}${ENV_TEST_IGNORE_LINE}\n`);
     }

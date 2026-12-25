@@ -1,6 +1,6 @@
 import { failureText } from '../utils/filesystem-errors.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
-import { startTaskReads, withReadGrant } from '../utils/deno-read-grant.ts';
+import { startTaskAccess, withReadGrant } from '../utils/deno-read-grant.ts';
 import { ZERO_CONFIG_WIRINGS } from '../utils/plugin-wirings.ts';
 /**
  * `setu add <plugin>` — installing a framework package into a project.
@@ -4134,6 +4134,9 @@ function rememberRefusal(value: string | boolean | readonly string[]): string | 
   return undefined;
 }
 
+/** The longest vector `VectorStorePlugin` accepts, its own `MAX_DIMENSIONS`. */
+const MAX_VECTOR_DIMENSIONS = 4096;
+
 /**
  * Why `--dimensions` cannot apply, or `undefined` when it can.
  *
@@ -4146,8 +4149,8 @@ function dimensionsRefusal(
   adapter: string,
 ): string | undefined {
   const text = typeof value === 'string' ? value : '';
-  if (!/^[1-9]\d*$/.test(text) || !Number.isSafeInteger(Number(text)))
-    return `--dimensions needs a positive whole number; got ${text === '' ? '(nothing)' : escapeName(text)}.`;
+  if (!/^[1-9]\d*$/.test(text) || Number(text) > MAX_VECTOR_DIMENSIONS)
+    return `--dimensions needs a whole number from 1 to ${MAX_VECTOR_DIMENSIONS}; got ${text === '' ? '(nothing)' : escapeName(text)}.`;
   return adapter === 'memory'
     ? undefined
     : `--dimensions applies only to the memory adapter: set the length of the ${adapter} collections in the registration, which \`setu add vector-store --adapter ${adapter}\` prints.`;
@@ -5317,14 +5320,17 @@ async function addOne(
       const secretHeld = env.added || secretBytes >= 32;
       // A Deno start task without the read permission starts the app as if the
       // file were missing, so a call written beside it would stop at startup.
-      const unreadableIn =
-        runtime === 'deno' ? await startTaskBlocks(deps, dir, envFile) : undefined;
-      if (unreadableIn === null) return EXIT_ERROR;
-      secretUsable = secretHeld && unreadableIn === undefined;
+      const start = runtime === 'deno' ? await startTaskBlocks(deps, dir, envFile) : undefined;
+      if (start === null) return EXIT_ERROR;
+      secretUsable = secretHeld && start?.blocked !== true;
       if (!secretHeld) deps.log(secretAdvice(secret, variableName, envFile, refuses, secretBytes));
-      else if (unreadableIn !== undefined)
+      else if (start?.blocked === true)
         deps.log(
-          `The start task in ${unreadableIn} cannot read ${escapeName(envFile)}: add --allow-read to it, then run this again.`,
+          `The start task in ${start.file} cannot read ${escapeName(envFile)}: add --allow-read to it, then run this again.`,
+        );
+      else if (start !== undefined)
+        deps.log(
+          `Check that the start task in ${start.file} may read ${escapeName(envFile)}: without read access the app starts as if the file were missing.`,
         );
       if (signedValuesRequested) {
         const signingName = 'SIGNING_SECRET';
@@ -5407,8 +5413,8 @@ async function addOne(
           else if (!signingUsable) {
             deps.log(secretAdvice(signingSecret, signingName, envFile, refuses, signingBytes));
             signedValuesProblem = `SIGNING_SECRET in ${escapeName(envFile)} does not hold a secret ${refuses} can load, so signedValues was not added.`;
-          } else if (unreadableIn !== undefined)
-            signedValuesProblem = `The start task in ${unreadableIn} cannot read ${escapeName(envFile)}, so signedValues was not added.`;
+          } else if (start?.blocked === true)
+            signedValuesProblem = `The start task in ${start.file} cannot read ${escapeName(envFile)}, so signedValues was not added.`;
           else if (!secretUsable)
             signedValuesProblem = `${variableName} in ${escapeName(envFile)} does not hold a secret ${refuses} can load, so signedValues was not added.`;
           else signedValuesUsable = true;
@@ -5749,7 +5755,7 @@ async function addOne(
       }
       if (grant.byHand.length > 0)
         readGrantNotes.push(
-          `  Add --allow-read to the ${grant.byHand.join(', ')} ${grant.byHand.length === 1 ? 'task' : 'tasks'} in ${manifest.file}: without it ConfigPlugin treats ${CONFIG_ENV_FILE} as missing.`,
+          `  Check that the ${grant.byHand.join(', ')} ${grant.byHand.length === 1 ? 'task' : 'tasks'} in ${manifest.file} may read ${CONFIG_ENV_FILE} (--allow-read): without read access ConfigPlugin treats the file as missing.`,
         );
     }
   }
@@ -6458,6 +6464,8 @@ async function addOne(
   const topicNote =
     brokerBackplane !== undefined &&
     configSource !== undefined &&
+    // A run that names another transport moves the backplane off the broker.
+    (args.flags.backplane === undefined || messagingBackplane) &&
     !brokerBackplane.some(([key]) => key === 'topic') &&
     (await messagingRunsOnNats(deps.fs, dir, configSource, args.flags.broker))
       ? `  On NATS the realtime backplane needs a topic under app.; add ${BACKPLANE_TOPIC} beside transport: 'messaging' in setu.config.ts. Its default topic is outside the generated stream.`
@@ -6511,7 +6519,10 @@ async function addOne(
     } else {
       const own = current;
       const lacking = telemetryHookModules(telemetryDrivers).filter(
-        (name) => !TELEMETRY_HOOK_MODULES.includes(name) && !own.includes(`'${name}'`),
+        (name) =>
+          !TELEMETRY_HOOK_MODULES.includes(name) &&
+          !own.includes(`'${name}'`) &&
+          !own.includes(`"${name}"`),
       );
       deps.log(
         `  ${escapeName(TELEMETRY_PRELOAD_PATH)} changed since the CLI wrote it, so it was left as it is.`,
@@ -7181,24 +7192,26 @@ async function denoManifest(
 }
 
 /**
- * The manifest whose `start` task cannot read a dotenv file.
+ * The manifest whose `start` task may keep a dotenv file from the application.
  *
  * @param deps - The filesystem and error sink
  * @param dir - The project directory
  * @param envFile - The dotenv file, relative to the project
- * @returns The manifest's name, `undefined` when nothing keeps the file from the
- *   app, or `null` after reporting a manifest that cannot be read
+ * @returns The manifest's name and whether its task is known to block the file,
+ *   `undefined` when nothing keeps the file from the app, or `null` after
+ *   reporting a manifest that cannot be read
  */
 async function startTaskBlocks(
   deps: Pick<AddCommandDependencies, 'fs' | 'log' | 'error'>,
   dir: string,
   envFile: string,
-): Promise<string | undefined | null> {
+): Promise<{ readonly file: string; readonly blocked: boolean } | undefined | null> {
   const manifest = await denoManifest(deps, dir);
   if (manifest === null) return null;
-  return manifest === undefined || startTaskReads(manifest.source, envFile)
+  const access = manifest === undefined ? 'reads' : startTaskAccess(manifest.source, envFile);
+  return manifest === undefined || access === 'reads'
     ? undefined
-    : manifest.file;
+    : { file: manifest.file, blocked: access === 'blocked' };
 }
 
 /**

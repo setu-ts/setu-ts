@@ -133,6 +133,26 @@ describe('setu add choice prompts', () => {
     );
   });
 
+  it('names the missing NATS topic only while the backplane stays on the broker', async () => {
+    const fs = createFakeFs();
+    const scaffold = deps(fs, undefined, '/work');
+    const argv = ['new', 'svc', '--template', 'microservice', '--runtime', 'node'];
+    expect(await runCli([...argv, '--broker', 'nats'], scaffold.deps)).toBe(0);
+    const note = async (...flags: readonly string[]): Promise<boolean> => {
+      const run = deps(fs, undefined, '/work/svc');
+      expect(await runCli(['add', 'realtime-backplane', ...flags], run.deps)).toBe(0);
+      return run.out.join('\n').includes('On NATS the realtime backplane needs a topic');
+    };
+    expect(await note('--backplane', 'messaging')).toBe(false);
+    const path = '/work/svc/setu.config.ts';
+    const without = fs.read(path).replace(", topic: 'app.realtime'", '');
+    await fs.writeFile(path, new TextEncoder().encode(without));
+    expect(await note()).toBe(true);
+    expect(await note('--backplane', 'messaging')).toBe(true);
+    expect(await note('--backplane', 'redis')).toBe(false);
+    expect(await note('--backplane', 'memory')).toBe(false);
+  });
+
   it('lists memory (or log, or no) first, so Enter keeps the documented default', () => {
     for (const choice of ADD_CHOICES) {
       const first = choice.values()[0];

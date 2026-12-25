@@ -1,13 +1,14 @@
 /** The read permission a Deno start task needs before ConfigPlugin can see a dotenv file. */
 import { describe, expect, it } from 'vitest';
-import { startTaskReads, withReadGrant } from '../../src/utils/deno-read-grant.ts';
+import { startTaskAccess, withReadGrant } from '../../src/utils/deno-read-grant.ts';
 
 const manifest = (tasks: Readonly<Record<string, unknown>>) => JSON.stringify({ tasks }, null, 2);
 const RUN = 'deno run --allow-net --allow-env';
 
-describe('startTaskReads', () => {
+describe('startTaskAccess', () => {
   it.each([
-    [`${RUN} main.ts`, false],
+    [`${RUN} main.ts`, 'blocked'],
+    [`NODE_ENV=production ${RUN} main.ts`, 'blocked'],
     [`${RUN} --allow-read main.ts`, true],
     [`${RUN} -R main.ts`, true],
     ['deno run -A main.ts', true],
@@ -20,19 +21,27 @@ describe('startTaskReads', () => {
     [`${RUN} --env-file=.env main.ts`, true],
     [`${RUN} --env-file=.env.local main.ts`, false],
     [`${RUN} --allow-reading main.ts`, false],
+    // Each of these can read the file, and none says so in a word this module knows.
+    ['./scripts/serve.sh', false],
+    ['deno run -RNE main.ts', false],
+    ['deno run -P main.ts', false],
+    ['./bin/app', false],
+    [`${RUN} --allow-read=./ main.ts`, true],
   ])('answers for %s', (start, expected) => {
-    expect(startTaskReads(manifest({ start }), '.env')).toBe(expected);
+    expect(startTaskAccess(manifest({ start }), '.env')).toBe(
+      expected === true ? 'reads' : expected === false ? 'unknown' : expected,
+    );
   });
 
   it('compares the env-file flag with the dotenv file the project declares', () => {
     const source = manifest({ start: `${RUN} --env-file main.ts` });
-    expect(startTaskReads(source, './.env')).toBe(true);
-    expect(startTaskReads(source, 'config/app.env')).toBe(false);
+    expect(startTaskAccess(source, './.env')).toBe('reads');
+    expect(startTaskAccess(source, 'config/app.env')).toBe('unknown');
   });
 
   it('says nothing about a project without a start task', () => {
-    expect(startTaskReads(manifest({ dev: `${RUN} main.dev.ts` }), '.env')).toBe(true);
-    expect(startTaskReads('{}', '.env')).toBe(true);
+    expect(startTaskAccess(manifest({ dev: `${RUN} main.dev.ts` }), '.env')).toBe('reads');
+    expect(startTaskAccess('{}', '.env')).toBe('reads');
   });
 });
 

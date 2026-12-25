@@ -33,8 +33,11 @@ function plain(path: string): string {
 }
 
 /**
- * Whether a task may read a file: every permission, an unscoped read, a read
+ * Whether a task names a way to read a file: every permission, an unscoped read, a read
  * scoped to the file or the project folder, or an env-file flag that loads it.
+ *
+ * A `false` proves nothing about a task the CLI did not write: another task's name,
+ * `-RN`, `-P` and a script of the project's own can all read the file.
  */
 function reads(task: string, file: string): boolean {
   return words(task).some((word) => {
@@ -42,30 +45,34 @@ function reads(task: string, file: string): boolean {
       return true;
     const scoped = /^(?:--allow-read|-R)=(.*)$/.exec(word)?.[1];
     if (scoped !== undefined)
-      return scoped.split(',').some((path) => path === '.' || plain(path) === plain(file));
+      return scoped
+        .split(',')
+        .some((path) => ['.', './'].includes(path) || plain(path) === plain(file));
     const envFile = /^--env-file(?:=(.*))?$/.exec(word);
     return envFile !== null && plain(envFile[1] ?? '.env') === plain(file);
   });
 }
 
 /**
- * Whether the `start` task of a Deno manifest can read a dotenv file.
+ * Whether the `start` task of a Deno manifest keeps a dotenv file from the application.
  *
  * @param source - The `deno.json` or `deno.jsonc` text
  * @param file - The dotenv file, relative to the project
- * @returns `false` only for a `start` task that names no way to read it; a
- *   manifest without one answers `true`, because nothing there says how the app starts
+ * @returns `blocked` for the CLI's own task without the read permission, `unknown` for
+ *   another task that names no way to read the file, else `reads`; a manifest without a
+ *   `start` answers `reads`, because nothing there says how the app starts
  */
-export function startTaskReads(source: string, file: string): boolean {
+export function startTaskAccess(source: string, file: string): 'reads' | 'blocked' | 'unknown' {
   const start = sectionEntries(source, ['tasks']).find((entry) => entry.name === 'start');
-  return start === undefined || reads(start.value, file);
+  if (start === undefined || reads(start.value, file)) return 'reads';
+  return GENERATED_START.test(start.value) ? 'blocked' : 'unknown';
 }
 
 /** A manifest whose start tasks were given the read permission. */
 interface ReadGrant {
   /** The manifest text; the source itself when no task changed. */
   readonly contents: string;
-  /** Tasks that cannot read the file and were changed by hand, so were left alone. */
+  /** Tasks changed by hand that name no way to read the file, so were left alone. */
   readonly byHand: readonly string[];
 }
 

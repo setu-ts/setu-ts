@@ -213,20 +213,24 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 - Other shapes get registration guidance. Starter compositions get their named option arm and a link
   to the starter README; configure that arm rather than registering the plugin twice.
 - `setu add vector-store` prints a registration with one `documents` collection, because the vector
-  length is your embedding model's. `--dimensions <n>` names it and has the memory store registered;
-  it applies to no other adapter and not on Workers. See
+  length is your embedding model's. `--dimensions <n>` (1 to 4096) names it and has the memory store
+  registered; it applies to no other adapter and not on Workers. See
   [Retrieval (vector search)](./retrieval.md).
 
 ### Secrets, `--signed-values` and `--remember`
 
 - With `jwt: {}`, `JWT_SECRET` is resolved from a secrets provider, then configuration, then the
   environment, and a value shorter than 32 bytes is refused.
-- On Deno, `AuthPlugin` and `SessionPlugin` are written only when the `start` task can read the
-  dotenv file. Otherwise the call is printed with what to add.
-- Tests load the dotenv file first and `.env.test` after it, and a variable set in the shell wins
-  over both. `add` puts the file into generated `test` and `test:e2e` scripts and allows it in
-  `.gitignore` with `!/.env.test`; an edited script is named with the flag to add, and a `.env.test`
-  you wrote yourself is not changed.
+- On Deno, `AuthPlugin` and `SessionPlugin` are not written beside a `start` task the CLI generated
+  without `--allow-read`: the call is printed with what to add. For a task of your own that names no
+  read access, the call is written and the run asks you to check it.
+- `add` allows `.env.test` in `.gitignore` with `!/.env.test`; a `.env.test` you wrote yourself is
+  not changed. Tests load the dotenv file first and `.env.test` after it:
+  - On Node and Deno through flags `add` puts into the generated `test` and `test:e2e` scripts (an
+    edited script is named with the flag to add). A variable set in the shell wins over both files.
+  - On Bun, `bun test` loads both files itself, so no script changes.
+  - On Workers, `test/support/server.ts` passes the values of `.env.test` to the Worker under test,
+    so a shell variable does not replace them.
 - The generated line ends in `# gitleaks:allow`. Another secret scanner needs its own rule for the
   file.
 - A secret's env file already in `.gitignore` gets a `git rm --cached` hint. A custom env path is

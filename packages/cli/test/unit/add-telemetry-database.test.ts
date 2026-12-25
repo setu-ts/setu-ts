@@ -229,6 +229,14 @@ describe('setu add telemetry installs the project driver', () => {
     expect(guidance).toContain('changed since the CLI wrote it');
     expect(guidance).toContain(`'pg',`);
     expect(guidance).toContain(`'pg-pool',`);
+    // A formatter's double quotes are the same list.
+    await h.fs.writeFile(
+      '/work/svc/instrumentation.mjs',
+      new TextEncoder().encode(`${owned}const more = ["pg", "pg-pool"];\n`),
+    );
+    const before = h.logs.length;
+    expect(await h.run(['add', 'telemetry', '--dir', '/work/svc'])).toBe(0);
+    expect(h.logs.slice(before).join('\n')).not.toContain('include list');
     // The instrumentation still installs.
     expect(dependencies(h)['@opentelemetry/instrumentation-pg']).toBe(
       CLIENT_RANGES['@opentelemetry/instrumentation-pg'],
