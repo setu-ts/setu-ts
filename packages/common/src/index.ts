@@ -734,6 +734,7 @@ export type {
   TelemetryContext,
 } from './services/telemetry.ts';
 export { TELEMETRY_CONTEXT_OPAQUE } from './services/telemetry.ts';
+export { TELEMETRY_SPAN_KEY } from './telemetry-span-key.ts';
 
 // Kernel diagnostics read contracts (M98a) — the pull-only DTO projection the
 // kernel's optional `IApplication.diagnostics` reader serves — plus the

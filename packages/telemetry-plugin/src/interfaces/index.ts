@@ -12,15 +12,7 @@ import type {
   TelemetryContext,
 } from '@setu-ts/common';
 
-/**
- * The key used to store the active span on `ctx.state`.
- *
- * Downstream handlers and middleware can read the active span via
- * `ctx.state.get(TELEMETRY_SPAN_KEY)` and cast to {@linkcode ISpan}.
- *
- * @since 0.2.0
- */
-export const TELEMETRY_SPAN_KEY = 'telemetry-plugin:span';
+export { TELEMETRY_SPAN_KEY } from '@setu-ts/common';
 
 /**
  * The key used to store the request's allowlisted W3C baggage entries on

@@ -666,6 +666,7 @@ allowlist for baggage before forwarding it.
 | `SESSION_TENANT_BINDING_KEY`          | const     |
 | `SESSION_TENANT_BINDING_STATE_KEY`    | const     |
 | `TELEMETRY_CONTEXT_OPAQUE`            | const     |
+| `TELEMETRY_SPAN_KEY`                  | const     |
 | `TRACEPARENT_HEADER`                  | const     |
 | `TRACESTATE_HEADER`                   | const     |
 | `UNPROCESSED_HEADER`                  | const     |

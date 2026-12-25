@@ -85,8 +85,8 @@ exposition format. Rename a metric if either name collides.
 
 Request `application/openmetrics-text;version=1.0.0` to use OpenMetrics. Prometheus 0.0.4 text wins
 a quality tie. With `exemplars: true` and active sampled telemetry, counter samples and histogram
-buckets can include the latest observed trace and span id as an exemplar. Exemplars are exposed only
-in OpenMetrics scrapes.
+buckets can include the latest observed trace and span id as an exemplar, the built-in HTTP metrics
+included. Exemplars are exposed only in OpenMetrics scrapes.
 
 ## Exports
 
