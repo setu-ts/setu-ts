@@ -3927,7 +3927,7 @@ export default function RenderSyncSuspenseRoute() {
           });
           expect(adopted, adoptOutput.join('\n')).toBe(0);
 
-          // The printed lines under "Add to …; a broker or RPC switch refuses until then": two-space
+          // The printed lines under "Add to …; a broker or RPC switch refuses until …": two-space
           // indent, the import first, then the per-call shapes. A dry-run or success log
           // must carry the import and at least three of them; a member rendered without
           // them fails the refusal, never the CLI.

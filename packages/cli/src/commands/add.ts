@@ -4150,7 +4150,7 @@ function dimensionsRefusal(
     return `--dimensions needs a positive whole number; got ${text === '' ? '(nothing)' : escapeName(text)}.`;
   return adapter === 'memory'
     ? undefined
-    : `--dimensions applies only to the memory adapter: set the length of the ${adapter} collections in the registration this command prints.`;
+    : `--dimensions applies only to the memory adapter: set the length of the ${adapter} collections in the registration, which \`setu add vector-store --adapter ${adapter}\` prints.`;
 }
 
 /**
@@ -7323,7 +7323,7 @@ function printAddHelp(log: (message: string) => void): void {
   log('number of seconds, at least the session maxAge (7200 unless the call sets one). The');
   log('prompt offers unset, 1 day, 7 days and 30 days; --yes leaves it unset.');
   log('--dimensions <n> registers the memory vector store for vectors of that length, your');
-  log("embedding model's; without it, or with another adapter, the call is printed.");
+  log("embedding model's; without it the call is printed. Another adapter refuses it.");
   log('In a terminal, each of these that is left out is asked, default first; a workspace member');
   log('and a Workers project are not asked for a transport backend, nor Workers for the');
   log('vector-store adapter (only memory applies there). A given --dialect sqlite offers only');

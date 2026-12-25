@@ -46,7 +46,7 @@ export function brokerSetupNote(
   const topic = `${kind === 'responder' ? 'rr.req.' : ''}${messagingTopic(kebab)}`;
   return broker === 'pubsub'
     ? `Pub/Sub creates the subscription but not the topic: create ${topic} before anything publishes to it.`
-    : `Service Bus creates neither: create the topic ${topic} with a subscription named ${consumerQueue(service, kebab, kind)} (docker/servicebus-config.json lists them for the emulator).`;
+    : `Service Bus creates neither: create the topic ${topic} with a subscription named ${consumerQueue(service, kebab, kind)} (for the emulator, add both to docker/servicebus-config.json and restart it).`;
 }
 
 /**

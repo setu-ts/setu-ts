@@ -18,8 +18,8 @@ All notable changes to this project are documented here. The format follows
   session, di and feature-flags instead of printing it, and of vector-store with the new
   `--dimensions <n>`.
 - **cli** (M152d) — A project with a signing secret gets a committed `.env.test` with test-only
-  values, which only its test scripts load, so a fresh clone's tests run. `setu workspace deploy`
-  refuses such a value.
+  values, which only its tests load, so a fresh clone's tests run. `setu workspace deploy` refuses
+  such a value.
 - **cli** (M152d) — `setu check` reports a workspace member that uses nothing from its transport
   module (`setu.W009`), and a barrel that still registers an earlier layout's files (`setu.E021`,
   `setu.E022`), which `setu sync` no longer drops.

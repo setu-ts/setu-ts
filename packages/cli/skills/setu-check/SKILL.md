@@ -1,6 +1,6 @@
 ---
 name: setu-check
-description: Map a `setu check` finding id (`setu.E001`…`setu.W008`) to its repair. Use it when `setu check`, a project's `check` script, or `setu check --json` reports a `setu.` id.
+description: Map a `setu check` finding id (`setu.E001`…`setu.W009`) to its repair. Use it when `setu check`, a project's `check` script, or `setu check --json` reports a `setu.` id.
 ---
 
 # Repairing `setu check` findings
@@ -487,7 +487,7 @@ made before 0.12 lacks them too, so run `setu sync` first if `src/transport/inde
   other options.
 
 A comment line that says to keep a capability's own options means the member uses another backend
-than the workspace; leave that call as it is.
+than the workspace; leave that call as it is. Both workspace commands keep refusing while it stays.
 
 ## Pages under `app/`
 

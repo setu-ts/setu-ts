@@ -2530,7 +2530,8 @@ describe('the transport module an adopted project carries (OD1 B)', () => {
     const h = harness(NODE_PROJECT);
     expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
     const output = h.out.text();
-    const header = 'Add to apps/web/setu.config.ts; a broker or RPC switch refuses until then:';
+    const header =
+      'Add to apps/web/setu.config.ts; a broker or RPC switch refuses until every call it moves reads the transport module:';
     expect(output.split(header)).toHaveLength(2);
     const section = output.slice(output.indexOf(header));
     expect(section).toContain(
@@ -2552,7 +2553,8 @@ describe('the transport module an adopted project carries (OD1 B)', () => {
     });
     expect(await h.run(['--name', 'web']), h.err.text()).toBe(0);
     const output = h.out.text();
-    const header = 'Add to apps/web/setu.config.ts; a broker or RPC switch refuses until then:';
+    const header =
+      'Add to apps/web/setu.config.ts; a broker or RPC switch refuses until every call it moves reads the transport module:';
     expect(output.split(header)).toHaveLength(2);
     const section = output.slice(output.indexOf(header));
     expect(section).toContain('runtime: runtimeOptions(),');

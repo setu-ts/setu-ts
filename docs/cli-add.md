@@ -82,8 +82,8 @@ setu add session --remember 2592000
 - `setu add auth` and `setu add session` write a random 64-hex `JWT_SECRET` or `SESSION_SECRET` into
   the env file and add that file to `.gitignore`.
 - Both also write `.env.test`, which holds a random `test-only-` value for the same variable. Commit
-  it: the test scripts load it, so a fresh clone's tests run without your secrets. Nothing else
-  loads it, and `setu workspace deploy` refuses a `test-only-` value.
+  it: only tests load it, so a fresh clone's tests run without your secrets, and
+  `setu workspace deploy` refuses a `test-only-` value.
 - `--signed-values` also writes a `SIGNING_SECRET` and adds `signedValues: {}` to the `AuthPlugin`
   call.
 - `--remember <seconds>` writes `SessionPlugin({ rememberMaxAge: <seconds> })` for "remember me"
