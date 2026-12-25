@@ -127,6 +127,16 @@ describe('mail event delivery', () => {
     expect(warnings).toEqual([slowListenerWarning(0), slowListenerWarning(1)]);
   });
 
+  it('reports a second slow call only a minute after the first', async () => {
+    const { source, warnings } = setup({ listenerTimeoutMs: 100 });
+    source.subscribe(() => new Promise((resolve) => setTimeout(resolve, 200)));
+    await source.dispatch(event('1'));
+    await source.dispatch(event('2'));
+    await vi.advanceTimersByTimeAsync(400);
+    expect(warnings).toEqual([slowListenerWarning(1)]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('finishes a send without waiting for any listener', async () => {
     const { source } = setup();
     source.subscribe(never);
@@ -307,6 +317,59 @@ describe('mail events where a request ends with its response', () => {
     expect(seen).toEqual(['hangs', 'later']);
     expect(warnings).toEqual([droppedWarning(1)]);
     await Promise.all(kept);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('drops an event whose request ended before its call could run', async () => {
+    const { source, warnings } = setup({}, true);
+    const seen: string[] = [];
+    source.subscribe(({ envelope }) => void seen.push(envelope.subject));
+    void source.dispatch(event('late'));
+    // The thread is busy for the whole window, so no continuation runs in it.
+    vi.advanceTimersByTime(DELIVERY_WINDOW_MS);
+    await source.dispatch(event('next'));
+    await flush();
+    expect(seen).toEqual(['next']);
+    expect(warnings).toEqual([droppedWarning(1)]);
+  });
+
+  it('keeps one call at a time when a call that lost its turn ends', async () => {
+    const { source } = setup({ listenerTimeoutMs: 1_000_000 }, true);
+    const seen: string[] = [];
+    const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+    source.subscribe(({ envelope }) => {
+      seen.push(envelope.subject);
+      return gates[seen.length - 1]?.promise;
+    });
+    await source.dispatch(event('1'));
+    await vi.advanceTimersByTimeAsync(DELIVERY_WINDOW_MS);
+    await source.dispatch(event('2'));
+    await source.dispatch(event('3'));
+    await flush();
+    expect(seen).toEqual(['1', '2']);
+    // `1` gave up its turn long ago: its end must not start `3` beside `2`.
+    gates[0]!.resolve();
+    await flush();
+    expect(seen).toEqual(['1', '2']);
+    gates[1]!.resolve();
+    await flush();
+    expect(seen).toEqual(['1', '2', '3']);
+  });
+
+  it('stops watching a call that loses its turn while its warning is logged', async () => {
+    let alerts = 0;
+    const { source, warnings } = setup({ listenerTimeoutMs: DELIVERY_WINDOW_MS }, true, (self) => {
+      if (++alerts === 1) void self.dispatch(event('alert'));
+    });
+    const seen: string[] = [];
+    source.subscribe(({ envelope }) => {
+      seen.push(envelope.subject);
+      return envelope.subject === 'hangs' ? never() : undefined;
+    });
+    await source.dispatch(event('hangs'));
+    await vi.advanceTimersByTimeAsync(DELIVERY_WINDOW_MS + 2 * WARNING_INTERVAL_MS);
+    expect(seen).toEqual(['hangs', 'alert']);
+    expect(warnings).toEqual([slowListenerWarning(0)]);
     expect(vi.getTimerCount()).toBe(0);
   });
 
