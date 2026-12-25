@@ -1029,6 +1029,7 @@ it('keeps the body-stream helpers on their subpath', async () => {
   const subpath = await import('@setu-ts/common/body-stream');
   const helpers = [
     'asBodyReadFailure',
+    'assertBodyChunk',
     'bodyTakenError',
     'boundedBodyStream',
     'isInProcessFormData',

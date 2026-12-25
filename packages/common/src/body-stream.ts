@@ -31,6 +31,23 @@ export interface BodyStreamOptions {
 }
 
 /**
+ * Refuses a chunk of a request body that is not a `Uint8Array`. Only an
+ * in-process request can hold one. A string has no byte length, so it would
+ * pass any bound; another view, such as a `DataView`, would be copied wrongly.
+ *
+ * @param chunk - The chunk a body stream gave
+ * @throws {TypeError} When the chunk is anything else
+ * @since 0.15.0
+ */
+export function assertBodyChunk(chunk: unknown): asserts chunk is Uint8Array {
+  // The tag, not `instanceof`: a chunk may come from another realm.
+  const tag = Object.prototype.toString.call(chunk);
+  if (tag !== '[object Uint8Array]') {
+    throw new TypeError(`A request body stream must give Uint8Array chunks, got ${tag}.`);
+  }
+}
+
+/**
  * Wraps a request body in a stream that errors once more than `maxBytes` have
  * passed. Nothing is read ahead of the consumer.
  *
@@ -70,9 +87,7 @@ export function boundedBodyStream(
           next = await reader.read();
           // Cancelled meanwhile: the read ended because of that, not the body.
           if (stopped) return;
-          if (!next.done && !ArrayBuffer.isView(next.value)) {
-            throw new TypeError(`A request body stream must give bytes, got ${typeof next.value}.`);
-          }
+          if (!next.done) assertBodyChunk(next.value);
           if (!next.done && (total += next.value.byteLength) > maxBytes) {
             throw new RequestBodyTooLargeError(maxBytes, limitName);
           }

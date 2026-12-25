@@ -118,7 +118,17 @@ describe('boundedBodyStream', () => {
   });
 
   it('refuses a chunk that is not bytes, which has no length to count', async () => {
-    for (const chunk of ['x'.repeat(50), 7, null, { byteLength: 1 }, [1, 2]]) {
+    const chunks = [
+      'x'.repeat(50),
+      7,
+      null,
+      { byteLength: 1 },
+      [1, 2],
+      new ArrayBuffer(2),
+      new Uint16Array(1),
+      new DataView(new ArrayBuffer(2)),
+    ];
+    for (const chunk of chunks) {
       const taken: unknown[] = [];
       const source = new ReadableStream<unknown>({
         start(controller) {
@@ -131,7 +141,7 @@ describe('boundedBodyStream', () => {
         for await (const value of boundedBodyStream(source, { maxBytes: 10 })) taken.push(value);
       };
       const error = await read().catch((reason: unknown) => reason);
-      expect(error, JSON.stringify(chunk)).toBeInstanceOf(RequestBodyReadError);
+      expect(error, String(chunk)).toBeInstanceOf(RequestBodyReadError);
       expect((error as Error).cause).toBeInstanceOf(TypeError);
       expect(taken).toEqual([]);
     }

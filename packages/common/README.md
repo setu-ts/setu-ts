@@ -1263,6 +1263,7 @@ allowlist for baggage before forwarding it.
 | Export                | Kind      |
 | --------------------- | --------- |
 | `asBodyReadFailure`   | function  |
+| `assertBodyChunk`     | function  |
 | `bodyTakenError`      | function  |
 | `boundedBodyStream`   | function  |
 | `isInProcessFormData` | function  |

@@ -18,6 +18,7 @@ import { detectRuntime } from '../../detector/runtime-detector.ts';
 import { installRequestIdentityGuard, parseFormBody, parseJsonBody } from '@setu-ts/common';
 import {
   asBodyReadFailure,
+  assertBodyChunk,
   bodyTakenError,
   boundedBodyStream,
   isInProcessFormData,
@@ -324,10 +325,7 @@ async function readBounded(
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      // An in-process request can hold a string, whose missing length would lift the cap.
-      if (!ArrayBuffer.isView(value)) {
-        throw new TypeError(`A request body stream must give bytes, got ${typeof value}.`);
-      }
+      assertBodyChunk(value);
       if (total + value.byteLength > maxBodyBytes) {
         throw new RequestBodyTooLargeError(maxBodyBytes);
       }
