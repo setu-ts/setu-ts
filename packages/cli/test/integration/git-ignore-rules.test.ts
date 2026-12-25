@@ -60,6 +60,23 @@ const FILES: readonly string[] = [
   '**/apps/**/shop\n',
   '/\n',
   '!\n',
+  '.env.[[:alpha:]]*\n',
+  '.env.[[:upper:]]*\n',
+  '.env.[[:letters:]]*\n',
+  '!/.env.test\n.env.[[:alnum:][:punct:]]*\n',
+  '.env.[[:\n',
+  '.env.[!]est\n',
+  '.env.[\\w]est\n',
+  '.env.[\\t]est\n',
+  '.env.[s-\\u]est\n',
+  '.env.[s-\n',
+  '.env.[\\\n',
+  '***/.env.test\n',
+  '/****\n',
+  '****/*op\n',
+  'a**/shop\n',
+  '\\!.env.test\n',
+  '.env.test\\ \n',
 ];
 
 describe('ignore rules', { skip: !gitRuns }, () => {
@@ -91,5 +108,18 @@ describe('ignore rules', { skip: !gitRuns }, () => {
     expect(rule !== undefined && !rule.startsWith('!'), '.env.test').toBe(ignored('.env.test'));
     for (const folder of ['apps', 'apps/shop'])
       expect(ruleHidingFolder(rules, folder) !== undefined, folder).toBe(ignored(folder));
+  });
+
+  // The file is the project's, so nothing in it may stop the command.
+  it.each([
+    ['a long name', 'a'.repeat(200_000)],
+    ['folders of any depth', `${'**/'.repeat(50_000)}zz`],
+    ['wildcards', `${'*a'.repeat(50_000)}b`],
+    ['spaces', `a${' '.repeat(200_000)}b`],
+    ['open sets', '['.repeat(100_000)],
+  ])('are read at once when a line repeats %s', (_what, line) => {
+    const started = performance.now();
+    expect(ruleHidingFolder(ignoreRulesOf(line), `apps/${'a'.repeat(64)}`)).toBeUndefined();
+    expect(performance.now() - started).toBeLessThan(2_000);
   });
 });

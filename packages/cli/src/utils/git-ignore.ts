@@ -5,37 +5,136 @@
  * @module
  */
 
-/** Turns one pattern, without its `!` and outer slashes, into the expression Git's match equals. */
-function expressionOf(pattern: string): RegExp | undefined {
-  let expression = '';
+/** One piece of a pattern: a `*`, or a test for one character. */
+type Piece = 'star' | ((char: string) => boolean);
+
+/** The named sets a bracket expression may hold, `[[:alpha:]]`. */
+const NAMED_SETS: ReadonlyMap<string, RegExp> = new Map([
+  ['alnum', /[a-z0-9]/i],
+  ['alpha', /[a-z]/i],
+  ['blank', /[ \t]/],
+  ['cntrl', /[^ -\uffff]|\x7f/],
+  ['digit', /[0-9]/],
+  ['graph', /[!-~]/],
+  ['lower', /[a-z]/],
+  ['print', /[ -~]/],
+  ['punct', /[!-/:-@[-`{-~]/],
+  ['space', /[\t-\r ]/],
+  ['upper', /[A-Z]/],
+  ['xdigit', /[0-9a-f]/i],
+]);
+
+/** Reads the bracket expression at `start`, and where it ends; `undefined` when Git refuses it. */
+function readSet(
+  pattern: string,
+  start: number,
+): { readonly piece: Piece; readonly end: number } | undefined {
+  let at = start + 1;
+  const negated = pattern[at] === '!' || pattern[at] === '^';
+  if (negated) at++;
+  const tests: ((char: string) => boolean)[] = [];
+  // A `]` that comes first is a member of the set, not its end.
+  for (let first = true; first || pattern[at] !== ']'; first = false) {
+    if (at >= pattern.length) return undefined;
+    if (pattern.startsWith('[:', at)) {
+      const close = pattern.indexOf(':]', at + 2);
+      const named = close < 0 ? undefined : NAMED_SETS.get(pattern.slice(at + 2, close));
+      if (named === undefined) return undefined;
+      tests.push((char) => named.test(char));
+      at = close + 2;
+      continue;
+    }
+    if (pattern[at] === '\\') at++;
+    const low = pattern[at];
+    if (low === undefined) return undefined;
+    at++;
+    if (pattern[at] === '-' && pattern[at + 1] !== undefined && pattern[at + 1] !== ']') {
+      at += pattern[at + 1] === '\\' ? 2 : 1;
+      const high = pattern[at];
+      if (high === undefined) return undefined;
+      at++;
+      tests.push((char) => char >= low && char <= high);
+    } else tests.push((char) => char === low);
+  }
+  return { piece: (char) => tests.some((test) => test(char)) !== negated, end: at };
+}
+
+/** Splits a pattern into the pieces of each path segment; `undefined` when it matches nothing. */
+function segmentsOf(pattern: string): readonly (readonly Piece[])[] | undefined {
+  const segments: Piece[][] = [[]];
   for (let at = 0; at < pattern.length; at++) {
     const char = pattern[at]!;
-    const rest = pattern.slice(at);
-    if ((at === 0 || pattern[at - 1] === '/') && /^\*\*(?:\/|$)/.test(rest)) {
-      // Any number of folders, or, at the end, everything inside one.
-      expression += rest.length === 2 ? '.+' : '(?:.*/)?';
-      at += 2;
-    } else if (char === '*') {
-      if (pattern[at + 1] !== '*') expression += '[^/]*';
-    } else if (char === '?') expression += '[^/]';
+    const segment = segments.at(-1)!;
+    if (char === '/') segments.push([]);
+    else if (char === '*') segment.push('star');
+    else if (char === '?') segment.push(() => true);
     else if (char === '[') {
-      const set = /^\[(!|\^)?(\]?(?:\\.|[^\]\\])*)\]/.exec(rest);
-      if (set === null) return undefined;
-      expression += `(?!/)[${set[1] === undefined ? '' : '^'}${set[2]!.replace(/^\]/, '\\]').replaceAll('[', '\\[')}]`;
-      at += set[0].length - 1;
+      const set = readSet(pattern, at);
+      if (set === undefined) return undefined;
+      segment.push(set.piece);
+      at = set.end;
     } else {
       if (char === '\\') at++;
       const literal = pattern[at];
       // A lone backslash at the end matches nothing.
       if (literal === undefined) return undefined;
-      expression += literal.replace(/[\\^$.*+?()[\]{}|/]/, '\\$&');
+      segment.push((found) => found === literal);
     }
   }
-  try {
-    return new RegExp(`^${expression}$`);
-  } catch {
-    return undefined;
+  return segments;
+}
+
+/**
+ * Matches a list with wildcards against a list of items. Only the last wildcard is
+ * ever widened, so the work is bounded by the two lengths multiplied, whatever the
+ * file holds.
+ */
+function matchesList<P, T>(
+  pattern: readonly P[],
+  items: ArrayLike<T>,
+  isWildcard: (piece: P) => boolean,
+  matches: (piece: P, item: T) => boolean,
+): boolean {
+  let at = 0;
+  let wildcard = -1;
+  let resume = 0;
+  for (let item = 0; item < items.length;) {
+    if (at < pattern.length && isWildcard(pattern[at]!)) {
+      wildcard = at++;
+      resume = item;
+    } else if (at < pattern.length && matches(pattern[at]!, items[item]!)) {
+      at++;
+      item++;
+    } else if (wildcard >= 0) {
+      at = wildcard + 1;
+      item = ++resume;
+    } else return false;
   }
+  while (at < pattern.length && isWildcard(pattern[at]!)) at++;
+  return at === pattern.length;
+}
+
+const isStar = (piece: Piece): boolean => piece === 'star';
+
+/** A segment of two stars or more, which stands for any number of folders. */
+const isAnyDepth = (segment: readonly Piece[]): boolean =>
+  segment.length > 1 && segment.every(isStar);
+
+/** Whether a pattern matches a path. */
+function patternMatches(pattern: string, path: string): boolean {
+  const segments = segmentsOf(pattern);
+  if (segments === undefined) return false;
+  const matchesSegment = (segment: readonly Piece[], name: string): boolean =>
+    matchesList(segment, name, isStar, (piece, char) => piece !== 'star' && piece(char));
+  const names = path.split('/');
+  // At the end it stands for what a folder holds, so for one name at least.
+  const inside = segments.length > 1 && isAnyDepth(segments.at(-1)!);
+  return matchesList(
+    inside ? [...segments, ['star'] satisfies Piece[]] : segments,
+    names,
+    isAnyDepth,
+    matchesSegment,
+  );
 }
 
 /** Whether one rule matches a path, whichever way it then decides. */
@@ -46,7 +145,16 @@ function ruleMatches(rule: string, path: string, directory: boolean): boolean {
   if (bare === '') return false;
   // A slash before the end anchors the pattern; without one it matches a name at any depth.
   const subject = bare.includes('/') ? path : path.slice(path.lastIndexOf('/') + 1);
-  return expressionOf(bare.replace(/^\//, ''))?.test(subject) === true;
+  return patternMatches(bare.replace(/^\//, ''), subject);
+}
+
+/** Drops the spaces that end a line, but the one a backslash keeps. */
+function withoutTrailingSpaces(line: string): string {
+  let end = line.length;
+  while (line[end - 1] === ' ') end--;
+  let slashes = 0;
+  while (line[end - 1 - slashes] === '\\') slashes++;
+  return line.slice(0, slashes % 2 === 1 ? end + 1 : end);
 }
 
 /**
@@ -60,7 +168,7 @@ export function ignoreRulesOf(text: string): readonly string[] {
   return text
     .replace(/^\uFEFF/, '')
     .split('\n')
-    .map((line) => line.replace(/\r$/, '').replace(/(?<!\\) +$/, ''))
+    .map((line) => withoutTrailingSpaces(line.replace(/\r$/, '')))
     .filter((line) => line !== '' && !line.startsWith('#'));
 }
 
