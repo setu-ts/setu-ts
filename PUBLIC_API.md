@@ -3976,7 +3976,8 @@ const store = createDatabaseNotificationStore({ entity: 'Notification', database
 - **Every call is scoped by `recipient`.** Every read, count and write conjoins the recipient to its
   query, so an id belonging to another recipient is ignored and never read, changed or deleted — the
   port's promise, kept in the query rather than a post-filter. A `recipient` that is not a non-empty
-  string is refused with `TypeError` before any query.
+  string, or (since 0.15.0) that holds an unpaired surrogate, is refused with `TypeError` before any
+  query.
 - **The cursor is opaque and bound to its recipient.** A page cursor carries an unkeyed SHA-256
   digest of the recipient, plus the last row's `createdAt` and `id`. The digest does not reveal the
   recipient, but whoever holds the cursor can test a guessed recipient (a tenant id or an email)

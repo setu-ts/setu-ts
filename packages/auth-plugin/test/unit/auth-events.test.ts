@@ -102,9 +102,8 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
   const forever = (): Promise<void> => new Promise(() => {});
 
   /** Runs every promise continuation that is ready. */
-  const settle = async (): Promise<void> => {
-    for (let hop = 0; hop < 60; hop++) await Promise.resolve();
-  };
+  /** Runs every continuation that is due, however many calls follow one another. */
+  const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
   /**
    * A source on a clock the test moves. `waitUntil` collects what each emission
@@ -587,19 +586,22 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
     });
 
     it('still stops the slow-call timer after an old expiry timer has fired', async () => {
-      // An event expires 25 s after it was emitted; a call is slow after 5 s.
+      // 'b' waits for the expiry of 'a', 15 s away; its own is 25 s away.
       const { source, timers, advance } = setup({
         requestsEnd: true,
-        cannotStop: (ms) => ms === 25_000,
+        cannotStop: (ms) => ms === 15_000,
       });
-      const { finish, listener } = gated();
+      const { calls, finish, listener } = gated();
       source.subscribe(listener);
       source.emit(signIn('a'));
+      await advance(10_000);
       source.emit(signIn('b'));
       await settle();
       finish[0]();
-      await advance(30_000);
-      expect(timers.size).toBe(1);
+      await advance(20_000);
+      expect(calls).toEqual(['a', 'b']);
+      // The bound of its waitUntil promise, and the slow-call timer.
+      expect(timers.size).toBe(2);
       finish[1]();
       await settle();
       expect(timers.size).toBe(0);
@@ -698,21 +700,84 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
       expect(warnings.filter((line) => line.includes('missed'))).toEqual([]);
     });
 
-    it('delivers a sign-in behind two hung calls although failures flood in after it', async () => {
-      const { source, advance } = setup({ requestsEnd: true, maxPending: 1_000 });
+    it.each([
+      ['hung', false],
+      ['killed', true],
+    ])(
+      'delivers a sign-in behind two %s calls although failures flood in',
+      async (_how, killed) => {
+        const { source, timers, unrefs, advance } = setup({ requestsEnd: true, maxPending: 1_000 });
+        const calls: string[] = [];
+        source.subscribe((event) => {
+          calls.push(event.userId ?? event.type);
+          // A killed request takes the timer of its running call with it.
+          if (killed) timers.delete(unrefs.at(-1)!);
+          return forever();
+        });
+        source.emit(signIn('first'));
+        await advance(5);
+        source.emit(signIn('second'));
+        await advance(45);
+        source.emit(signIn('real'));
+        for (let i = 0; i < 1_000; i++) source.emit(failure());
+        // Nothing further is emitted: only the timers already set can run.
+        await advance(24_949);
+        expect(calls).toEqual(['first']);
+        await advance(7);
+        expect(calls).toEqual(['first', 'second', 'real']);
+      },
+    );
+
+    it('a hung call hands over its turn itself, although a fast drain left nobody awake', async () => {
+      const { source, warnings, advance } = setup({ requestsEnd: true, maxPending: 10_000 });
+      const calls: string[] = [];
+      source.subscribe((event) => {
+        const id = event.userId ?? '';
+        if (id !== 'burst') calls.push(id);
+        return id.startsWith('hung') ? forever() : Promise.resolve();
+      });
+      source.emit(signIn('hung 1'));
+      await advance(1);
+      source.emit(signIn('hung 2'));
+      await advance(9);
+      for (let i = 0; i < 2_000; i++) source.emit(signIn('burst'));
+      await advance(10);
+      source.emit(signIn('hung 3'));
+      await advance(8);
+      source.emit(signIn('real'));
+      await advance(12);
+      for (let i = 0; i < 200; i++) source.emit(failure('burst'));
+      await advance(25_000);
+      expect(calls).toEqual(['hung 1', 'hung 2', 'hung 3', 'real']);
+      expect(warnings.filter((line) => line.includes('missed'))).toEqual([]);
+    });
+
+    it('takes the turn of a call whose request was killed with its timers', async () => {
+      const { source, timers, unrefs, advance } = setup({ requestsEnd: true });
       const { calls, listener } = gated();
       source.subscribe(listener);
-      source.emit(signIn('hung 1'));
-      await advance(5);
-      source.emit(signIn('hung 2'));
-      await advance(45);
-      source.emit(signIn('real'));
-      for (let i = 0; i < 1_000; i++) source.emit(failure());
-      // Nothing further is emitted: only the waiting events' own timers run.
-      await advance(24_949);
-      expect(calls).toEqual(['hung 1']);
-      await advance(7);
-      expect(calls).toEqual(['hung 1', 'hung 2', 'real']);
+      source.emit(signIn('killed'));
+      await settle();
+      expect(timers.delete(unrefs.at(-1)!)).toBe(true);
+      await advance(1_000);
+      source.emit(signIn('next'));
+      await advance(24_000);
+      expect(calls).toEqual(['killed', 'next']);
+    });
+
+    it('does not report a call as slow when its request ended before the limit', async () => {
+      const { source, warnings, advance } = setup({
+        requestsEnd: true,
+        listenerTimeoutMs: 30_000,
+      });
+      const { calls, listener } = gated();
+      source.subscribe(listener);
+      source.emit(signIn('hung'));
+      await advance(1_000);
+      source.emit(signIn('next'));
+      await advance(60_000);
+      expect(calls).toEqual(['hung', 'next']);
+      expect(warnings).toEqual([]);
     });
 
     it('drops the events whose requests ended, and only those', async () => {

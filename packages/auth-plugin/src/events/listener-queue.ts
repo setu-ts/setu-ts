@@ -11,7 +11,7 @@
  *
  * Where the runtime has `waitUntil`, an event is given up 25 s after its
  * `emit()`, because its request has ended by then: a waiting one is dropped, and
- * a running one gives up its turn once another event needs it. That is the only
+ * a running one gives up its turn. That is the only
  * case in which two calls of one listener can overlap.
  *
  * Internal — not exported from the package barrel.
@@ -212,7 +212,7 @@ export class ListenerQueue {
   async #call(delivery: Delivery): Promise<void> {
     if (this.#current !== delivery || delivery.state !== 'turn') return;
     delivery.state = 'called';
-    this.#watch(delivery, this.#options.listenerTimeoutMs);
+    this.#watch(delivery, this.#options.runtime.hrtime() + this.#options.listenerTimeoutMs);
     try {
       await this.#listener(delivery.event);
     } catch {
@@ -226,22 +226,32 @@ export class ListenerQueue {
     }
   }
 
-  /** Reports a call still running after `delay`, then once per interval while it runs. */
-  #watch(delivery: Delivery, delay: number): void {
+  /**
+   * Reports a call still running at `warnAt`, then once per interval while it
+   * runs, and ends its turn when its request's time is up.
+   */
+  #watch(delivery: Delivery, warnAt: number): void {
     const { runtime, warn } = this.#options;
-    delivery.timer = runtime.setTimeout(() => {
-      // A timer of another request cannot be stopped on every runtime.
-      if (delivery.state !== 'called') return;
-      const now = runtime.hrtime();
-      let next = this.#slowWarnedAt + WARNING_INTERVAL_MS - now;
-      if (next <= 0) {
-        this.#slowWarnedAt = now;
-        next = WARNING_INTERVAL_MS;
-        warn(slowListenerWarning(this.#priority.length + this.#failures.length));
-      }
-      // The logger may have emitted an event, which can end this call's turn.
-      if (delivery.state === 'called') this.#watch(delivery, next);
-    }, delay);
+    const wakeAt = Math.min(warnAt, delivery.expiresAt);
+    delivery.timer = runtime.setTimeout(
+      () => {
+        // A timer of another request cannot be stopped on every runtime.
+        if (delivery.state !== 'called') return;
+        const now = runtime.hrtime();
+        let next = warnAt;
+        if (now >= warnAt) {
+          if (now - this.#slowWarnedAt >= WARNING_INTERVAL_MS) {
+            this.#slowWarnedAt = now;
+            warn(slowListenerWarning(this.#priority.length + this.#failures.length));
+          }
+          next = this.#slowWarnedAt + WARNING_INTERVAL_MS;
+        }
+        if (now >= delivery.expiresAt) this.#advance();
+        // Its turn may be over, here or through an event the logger emitted.
+        if (delivery.state === 'called') this.#watch(delivery, next);
+      },
+      Math.max(1, Math.ceil(wakeAt - runtime.hrtime())),
+    );
     try {
       // The warning alone must not keep a finished process alive.
       runtime.unrefTimer?.(delivery.timer);
@@ -251,15 +261,16 @@ export class ListenerQueue {
   }
 
   /**
-   * Wakes a waiting event at the earliest expiry before its own turn, so an
-   * event is never stuck behind a call whose request has ended. The timer
-   * belongs to the event's own request, like its call.
+   * Wakes a waiting event at the earliest expiry before its own turn. A running
+   * call ends its own turn ({@linkcode ListenerQueue.#watch}); this is for the
+   * call whose request the runtime killed, timers included. The timer belongs to
+   * the event's own request, like its call.
    *
    * An event woken before its turn takes the next free time slot, and sleeps
    * until then or until the earliest expiry, whichever is later. The slots
-   * bound the timers that many waiting events set, and because every slot has
-   * its own event, one of them is awake soon after each expiry. An event whose
-   * own expiry comes before its slot wakes then, and leaves the slot free.
+   * bound the timers that many waiting events set, and spread the events, so
+   * that one is normally awake soon after each expiry. An event whose own expiry
+   * comes before its slot wakes then, and leaves the slot free.
    */
   #armExpiry(delivery: Delivery, woken = false): void {
     if (delivery.state !== 'waiting' || delivery.expiresAt === Infinity) return;

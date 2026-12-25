@@ -89,7 +89,7 @@ All notable changes to this project are documented here. The format follows
   tenant `Acme` can no longer change or delete rows of `acme` on a column that ignores case.
 - **database-plugin** (M152a) — The tenant data store refuses a tenant id with an unpaired surrogate
   (404 `TenantIdRefusedError`), which a database stores as another tenant's id. The database
-  notification store refuses such a recipient with a `TypeError`.
+  notification store refuses a recipient that holds one with a `TypeError`.
 - **database-plugin, auth-plugin** (M152a) — A logger that throws or rejects no longer fails a
   repository call or ends the process through the lines of `DatabasePlugin`, the tenant pool and the
   account flows.
