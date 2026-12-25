@@ -324,6 +324,37 @@ describe('decorated messaging ingress through the real in-memory broker', () => 
     }
   });
 
+  it('calls a definition that is a class instance on that instance', async () => {
+    /** A definition whose handler reads its own fields. */
+    class Orders {
+      readonly topic = 'orders.created.v1';
+      readonly seen: unknown[] = [];
+      handler(message: unknown): void {
+        this.seen.push(message);
+      }
+    }
+    const definition = new Orders();
+    class Consumers {
+      @Subscription()
+      orders() {
+        return definition;
+      }
+    }
+
+    const app = createApplication({
+      plugins: [RuntimePlugin(), MessagingPlugin(), DecoratorPlugin({ ingress: [Consumers] })],
+    });
+    await app.start();
+    try {
+      const broker = app.services.get<IMessageBroker>(CAPABILITIES.MESSAGING);
+      await broker.publish(definition.topic, { id: 'o-1' });
+      await until(() => definition.seen.length === 1, 'the instance to receive the message');
+      expect(definition.seen).toEqual([{ id: 'o-1' }]);
+    } finally {
+      await app.stop();
+    }
+  });
+
   it('calls a @Subscription factory with the service registry', async () => {
     const received: string[] = [];
     let factoryArg: unknown;

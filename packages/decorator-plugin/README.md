@@ -382,11 +382,12 @@ app.register(DecoratorPlugin({ ingress: [Ingest] }));
 (`{ topic, handler, options? }`) or a factory `(services: IServiceRegistry) => definition` — for
 example the value of `onIntegrationEvent(...)`, whose inbox form binds the inbox store out of the
 registry. At `onInit` the plugin calls the method once, calls a factory return with the service
-registry, and passes the result to `broker.subscribe(topic, handler, options)`. The refusals that
-name the class and method: a return that is neither — a blank topic, a non-function handler,
-`undefined`, or `options` that is not shaped exactly like `SubscribeOptions` (`fanOut` is `true` or
-absent, `queue` a string or absent, and no other key — an unknown key is named in the refusal) — is
-a `TypeError`; `fanOut: true` together with `queue` is a `RangeError` carrying the same wording and
+registry, and passes the result to `broker.subscribe(topic, handler, options)`. The handler is
+called on the definition, so an instance of a class can be the definition. The refusals that name
+the class and method: a return that is neither — a blank topic, a non-function handler, `undefined`,
+or `options` that is not shaped exactly like `SubscribeOptions` (`fanOut` is `true` or absent,
+`queue` a string or absent, and no other key — an unknown key is named in the refusal) — is a
+`TypeError`; `fanOut: true` together with `queue` is a `RangeError` carrying the same wording and
 error class `@Subscribe` refuses in the pre-pass; a throw from the method, and a factory that throws
 or whose promise rejects, are `Error`s carrying the original as `cause`.
 
