@@ -1,12 +1,12 @@
 # @setu-ts/mail-plugin — send transactional email
 
 **Add it:** `setu add mail`. `MailPlugin()` provides `CAPABILITIES.MAIL` (`IMailer`) and
-`CAPABILITIES.MAIL_EVENTS` (`IMailEventSource`). The default provider logs. The call it writes reads
-the sender from MAIL_FROM.
+`CAPABILITIES.MAIL_EVENTS` (`IMailEventSource`). The default provider logs. The written call reads
+MAIL_FROM.
 
 ## Configure a provider and a welcome template
 
-Use this registration in `setu.config.ts`:
+In `setu.config.ts`:
 
 ```ts
 import { MailPlugin } from '@setu-ts/mail-plugin';

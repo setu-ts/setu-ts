@@ -87,8 +87,8 @@ describe('setu add database without --type', () => {
     const p = await project({}, { '@prisma/client': 'npm:@prisma/client@^7' }, { runtime: 'deno' });
     expect(await p.run(['add', 'database', '--yes']), p.err.join('\n')).toBe(0);
     expect(p.config()).not.toContain('DatabasePlugin(');
-    expect(p.out).toContain('db:generate: deno run -A npm:prisma@7 generate');
-    expect(p.out).toContain('db:deploy: deno run -A npm:prisma@7 migrate deploy');
+    expect(p.out).toContain('db:generate: deno run -A --no-lock npm:prisma@7 generate');
+    expect(p.out).toContain('db:deploy: deno run -A --no-lock npm:prisma@7 migrate deploy');
   });
 
   // drizzle-kit connects over the network, and opens a SQLite file with a native library.
@@ -101,7 +101,7 @@ describe('setu add database without --type', () => {
       const p = await project({}, {}, { runtime: 'deno' });
       const add = ['add', 'database', '--type', 'drizzle', '--dialect', dialect, '--yes'];
       expect(await p.run(add), p.err.join('\n')).toBe(0);
-      const base = 'deno run --allow-env --allow-read --allow-sys';
+      const base = 'deno run --no-lock --allow-env --allow-read --allow-sys';
       expect(p.out.filter((line) => line.startsWith('db:'))).toEqual([
         `db:generate: ${base} --allow-write=drizzle npm:drizzle-kit@0.31 generate`,
         `db:migrate: ${base} ${needs} npm:drizzle-kit@0.31 migrate`,
@@ -156,7 +156,7 @@ describe('setu add database without --type', () => {
     const add = ['add', 'database', '--type', 'drizzle', '--dialect', 'sqlite', '--yes'];
     expect(await p.run(add), p.err.join('\n')).toBe(0);
     expect(p.out).toContain(
-      `db:generate: deno run --allow-env --allow-read --allow-sys ${grant} npm:drizzle-kit@0.31 generate`,
+      `db:generate: deno run --no-lock --allow-env --allow-read --allow-sys ${grant} npm:drizzle-kit@0.31 generate`,
     );
     expect(excluded()).toEqual([...before, ...added]);
   });

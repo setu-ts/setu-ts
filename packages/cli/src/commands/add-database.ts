@@ -40,7 +40,8 @@ export function prismaSpec(name: string): string {
 }
 
 /**
- * A schema tool's command as Deno runs it, where nothing installs the tool.
+ * A schema tool's command as Deno runs it, where nothing installs the tool. `--no-lock` keeps the
+ * tool out of the project's `deno.lock`.
  *
  * drizzle-kit gets the permissions it uses: it writes migrations to one folder, and
  * migrates over the network, or through a native library for a SQLite file. Prisma
@@ -50,14 +51,15 @@ export function prismaSpec(name: string): string {
  */
 function denoCommand(command: string, dialect: string, output: string | undefined): string {
   const [tool, ...rest] = command.split(' ');
-  if (tool === 'prisma') return `deno run -A npm:${prismaSpec('prisma')} ${rest.join(' ')}`;
+  if (tool === 'prisma')
+    return `deno run -A --no-lock npm:${prismaSpec('prisma')} ${rest.join(' ')}`;
   const needs =
     rest[0] === 'generate'
       ? `--allow-write${output === undefined ? '' : `=${output}`}`
       : dialect === 'sqlite'
         ? '--allow-ffi'
         : '--allow-net';
-  return `deno run --allow-env --allow-read --allow-sys ${needs} npm:${atPinnedLine('drizzle-kit', 'drizzle-kit')} ${rest.join(' ')}`;
+  return `deno run --no-lock --allow-env --allow-read --allow-sys ${needs} npm:${atPinnedLine('drizzle-kit', 'drizzle-kit')} ${rest.join(' ')}`;
 }
 
 /** Manifest sections that can pin a package. */
