@@ -5,6 +5,7 @@
  */
 
 import type {
+  AuthenticationFailure,
   IAuthService,
   IPrincipal,
   IRequest,
@@ -15,7 +16,11 @@ import type {
 import { AUTH_SESSION_KEY } from '../sign-in/auth-session-service.ts';
 import { sessionStampRevocations } from '../sign-in/session-stamp.ts';
 import { AUTHENTICATED_STRATEGY_STATE_KEY } from '../guards/index.ts';
+import { InvalidPrincipalError } from '../errors.ts';
+import { reportAuthFailure } from '../utils/failure-log.ts';
+import { checkedPrincipal } from '../utils/principal.ts';
 import {
+  AUTHENTICATION_FAILURE_STATE_KEY,
   CAPABILITIES,
   CREDENTIAL_SOURCE_STATE_KEY,
   replacePrincipal,
@@ -101,7 +106,10 @@ export function authMiddleware(): MiddlewareFunction {
           principal = null;
         }
       } else {
-        principal = await authService.authenticate(ctx.request);
+        principal = checkedPrincipal(
+          await authService.authenticate(ctx.request),
+          'the registered authentication service',
+        );
       }
     } catch (error) {
       // Use the stable discriminant for errors from another realm or package copy.
@@ -112,8 +120,16 @@ export function authMiddleware(): MiddlewareFunction {
         error.name === 'AuthenticationUnavailableError'
       )
         throw error;
-      // Authentication error - don't set user, but continue
-      // Authorization guards will handle the 401
+      // Public routes go on without a user; the guards answer the rest. An
+      // unusable user is the application's mistake, so they answer 500, not a
+      // 401 that would tell the client its credential is wrong.
+      if (error instanceof InvalidPrincipalError) {
+        ctx.state.set(
+          AUTHENTICATION_FAILURE_STATE_KEY,
+          'misconfigured' satisfies AuthenticationFailure,
+        );
+        reportAuthFailure(ctx.services, 'authentication', error);
+      }
       principal = null;
     }
 

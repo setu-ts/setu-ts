@@ -11,6 +11,7 @@
  */
 
 import { isPasskeyLoopbackName } from '../utils/loopback.ts';
+import { checkedPrincipal } from '../utils/principal.ts';
 import type {
   IAuthSessionService,
   IPrincipal,
@@ -1043,7 +1044,10 @@ export class PasskeyCeremonies {
       return { ok: true, status: 'signed-in' };
     }
 
-    const principal = await this.#config.resolvePrincipal(credential.principalId);
+    const principal = checkedPrincipal(
+      await this.#config.resolvePrincipal(credential.principalId),
+      'signIn.passkeys.resolvePrincipal',
+    );
     if (principal === null) {
       return { ok: false, reason: 'principal-refused' };
     }

@@ -24,6 +24,7 @@ import {
   validFields,
 } from '../fixtures/saml-idp.ts';
 import type { SamlHarness, TestSigningKey } from '../fixtures/saml-idp.ts';
+import type { SamlProfile } from '../../src/index.ts';
 import { SAML_BINDING_COOKIE } from '../../src/saml/binding-cookie.ts';
 
 let key: TestSigningKey;
@@ -94,9 +95,51 @@ describe('SAML ACS (real node-saml)', () => {
       nameID: 'alice',
       nameIDFormat: 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified',
       sessionIndex: 'session-1',
-      attributes: { email: 'a@x', groups: ['g1', 'g2'] },
+      attributes: { email: ['a@x'], groups: ['g1', 'g2'] },
     });
     expect(Object.isFrozen(seen)).toBe(true);
+    const { attributes } = seen as SamlProfile;
+    expect(Object.isFrozen(attributes)).toBe(true);
+    expect(Object.isFrozen(attributes.groups)).toBe(true);
+  });
+
+  it('adds up attributes with one name and leaves out values that are not text', async () => {
+    let seen: SamlProfile | undefined;
+    harness = await buildSamlApp(key, {
+      provider: {
+        toPrincipal: (profile) => {
+          seen = profile;
+          return { id: profile.nameID, roles: profile.attributes.groups ?? [] };
+        },
+      },
+    });
+    const jar = new MultiCookieJar();
+    const requestId = await startLogin(harness, jar);
+    const fields = validFields(requestId, { attributes: { groups: 'g1' } });
+    const value = (inner: string) => `<saml:AttributeValue>${inner}</saml:AttributeValue>`;
+    const attribute = (name: string, inner: string) =>
+      `<saml:Attribute Name="${name}">${inner}</saml:Attribute>`;
+    const xml = assertionXml(fields).replace(
+      '</saml:AttributeStatement>',
+      attribute('groups', value('g2') + value('g3')) +
+        attribute('nested', value('<saml:NameID>x</saml:NameID>') + value('')) +
+        attribute('none', '') +
+        attribute('__proto__', value('odd')) +
+        '</saml:AttributeStatement>',
+    );
+    const response = await postAcs(
+      harness,
+      jar,
+      encode(responseXml(signElement(xml, fields.id, key), requestId)),
+    );
+    expect(response.status).toBe(302);
+    expect(Object.entries(seen?.attributes ?? {})).toEqual([
+      ['groups', ['g1', 'g2', 'g3']],
+      ['nested', []],
+      ['none', []],
+      ['__proto__', ['odd']],
+    ]);
+    expect(await signedInUser(jar)).toMatchObject({ roles: ['g1', 'g2', 'g3'] });
   });
 
   const refusals: ReadonlyArray<{

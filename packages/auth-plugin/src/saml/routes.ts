@@ -45,6 +45,8 @@ import {
 } from '../sign-in/routes.ts';
 import { safeReturnTo } from '../sign-in/return-to.ts';
 import type { CompiledSamlProvider } from './config.ts';
+import { InvalidPrincipalError } from '../errors.ts';
+import { checkedPrincipal } from '../utils/principal.ts';
 import type {
   SamlCacheProvider,
   SamlConstructor,
@@ -220,6 +222,32 @@ interface AssertionFacts {
   readonly inResponseTos: readonly unknown[];
   /** The latest `NotOnOrAfter` found, in ms, or `null` when none parsed. */
   readonly expiresAt: number | null;
+  /** Every attribute's text values, by attribute `Name`. */
+  readonly attributes: Readonly<Record<string, readonly string[]>>;
+}
+
+/**
+ * The `AttributeStatement` values by `Name`, always as lists. Two attributes
+ * with one name add up. A value that is not text (nested elements, an empty
+ * element) is left out, so an attribute without text is an empty list.
+ */
+function attributesOf(assertion: unknown): Readonly<Record<string, readonly string[]>> {
+  const values = new Map<string, string[]>();
+  for (const statement of childrenOf(assertion, 'AttributeStatement')) {
+    for (const attribute of childrenOf(statement, 'Attribute')) {
+      const name = stringOf(attributeOf(attribute, 'Name'));
+      if (name === undefined) continue;
+      const list = values.get(name) ?? [];
+      for (const value of childrenOf(attribute, 'AttributeValue')) {
+        const text = textOf(value);
+        if (text !== undefined) list.push(text);
+      }
+      values.set(name, list);
+    }
+  }
+  return Object.freeze(
+    Object.fromEntries([...values].map(([name, list]) => [name, Object.freeze(list)] as const)),
+  );
 }
 
 /**
@@ -281,6 +309,7 @@ function assertionFacts(profile: SamlLibraryProfile): AssertionFacts | null {
     recipients,
     inResponseTos,
     expiresAt,
+    attributes: attributesOf(assertion),
   };
 }
 
@@ -288,20 +317,16 @@ function assertionFacts(profile: SamlLibraryProfile): AssertionFacts | null {
  * Builds the frozen profile `toPrincipal` receives from the signed assertion's
  * own elements, or `null` when it carries no `Issuer` or no `NameID`.
  */
-function toSamlProfile(facts: AssertionFacts, profile: SamlLibraryProfile): SamlProfile | null {
+function toSamlProfile(facts: AssertionFacts): SamlProfile | null {
   if (facts.issuer === undefined || facts.nameID === undefined) {
     return null;
   }
-  const attributes =
-    typeof profile.attributes === 'object' && profile.attributes !== null
-      ? { ...(profile.attributes as Record<string, unknown>) }
-      : {};
   return Object.freeze({
     issuer: facts.issuer,
     nameID: facts.nameID,
     ...(facts.nameIDFormat === undefined ? {} : { nameIDFormat: facts.nameIDFormat }),
     ...(facts.sessionIndex === undefined ? {} : { sessionIndex: facts.sessionIndex }),
-    attributes: Object.freeze(attributes),
+    attributes: facts.attributes,
   });
 }
 
@@ -540,14 +565,19 @@ function registerAcs(loaded: LoadedSamlProvider, deps: SamlRouteDeps): void {
         return failWithEvent(provider, ctx, 'assertion-invalid', deps);
       }
 
-      const samlProfile = toSamlProfile(facts, profile);
+      const samlProfile = toSamlProfile(facts);
       if (samlProfile === null) {
         return failWithEvent(provider, ctx, 'assertion-invalid', deps);
       }
       let principal;
       try {
-        principal = await provider.toPrincipal(samlProfile);
-      } catch {
+        principal = checkedPrincipal(
+          await provider.toPrincipal(samlProfile),
+          `signIn['${provider.name}'].toPrincipal`,
+        );
+      } catch (error) {
+        // An unusable user is the application's mistake, thrown as such.
+        if (error instanceof InvalidPrincipalError) throw error;
         principal = null;
       }
       if (principal === null) {

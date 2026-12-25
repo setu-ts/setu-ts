@@ -47,7 +47,10 @@ interface TestApp {
   readonly adminToken: string;
 }
 
-async function startApp(controllers: readonly Constructor[]): Promise<TestApp> {
+async function startApp(
+  controllers: readonly Constructor[],
+  afterAuth?: MiddlewareFunction,
+): Promise<TestApp> {
   const app = createApplication({
     plugins: [
       RuntimePlugin(),
@@ -67,6 +70,7 @@ async function startApp(controllers: readonly Constructor[]): Promise<TestApp> {
     name: 'error-handler',
   });
   app.middleware.add(authMiddleware(), { priority: 100, name: 'auth' });
+  if (afterAuth !== undefined) app.middleware.add(afterAuth, { priority: 400, name: 'after-auth' });
   await app.start();
 
   const jwt = app.services.get<IJwtService>(CAPABILITIES.JWT);
@@ -168,6 +172,48 @@ describe('decorated @Roles enforced through a real kernel app (X18-3)', () => {
         return JSON.stringify(rest);
       };
       expect(withoutInstance(guarded.body)).toBe(withoutInstance(decorated.body));
+    } finally {
+      await app.stop();
+    }
+  });
+
+  it('treats a user another middleware wrote without a usable id or role list as the guards do', async () => {
+    @Controller('/handmade')
+    class HandmadeController {
+      @Get('/decorated')
+      @Roles('admin')
+      decorated() {
+        return { ok: true };
+      }
+
+      @Get('/guarded')
+      @UseGuards(requireRole('admin'))
+      guarded() {
+        return { ok: true };
+      }
+    }
+    let user: unknown;
+    const { app } = await startApp([HandmadeController], async (ctx, next) => {
+      ctx.request.user = user as { id: string };
+      await next();
+    });
+    try {
+      for (const [written, status] of [
+        [{ id: 'u', roles: ['admin'] }, 200],
+        [{ id: 'u', roles: 'administrator' }, 403],
+        [{ id: '', roles: ['admin'] }, 401],
+        [{ id: 7, roles: ['admin'] }, 401],
+        [{ roles: ['admin'] }, 401],
+      ] as const) {
+        user = written;
+        for (const path of ['decorated', 'guarded']) {
+          const answer = await app.inject({
+            method: 'GET',
+            url: `http://localhost/handmade/${path}`,
+          });
+          expect([path, answer.statusCode]).toEqual([path, status]);
+        }
+      }
     } finally {
       await app.stop();
     }

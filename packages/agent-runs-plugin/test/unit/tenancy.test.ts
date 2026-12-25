@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { harness, definition } from '../fixtures/harness.ts';
+import { principalIdOf } from '../../src/approvals/approvals.ts';
 describe('tenant isolation', () => {
   it('V12-137 preserves request access rules for explicitly started runs', async () => {
     const h = await harness();
@@ -91,6 +92,26 @@ describe('tenant isolation', () => {
       expect(seen).toContainEqual(['auditor', 'owner']);
     } finally {
       await open.close();
+    }
+  });
+});
+
+describe('a request user without a usable id', () => {
+  it('starts and decides nothing', async () => {
+    const h = await harness();
+    const create = vi.spyOn(h.store, 'create');
+    try {
+      for (const id of ['', 42, null, undefined]) {
+        const ctx = h.ctx();
+        Object.defineProperty(ctx.request, 'user', { value: { id } });
+        await expect(h.service.start(ctx, 'demo', { messages: [] })).rejects.toThrow(TypeError);
+        expect(() => principalIdOf(ctx)).toThrow("no usable 'id'");
+      }
+      expect(create).not.toHaveBeenCalled();
+      expect(principalIdOf(h.ctx('tenant', ''))).toBeNull();
+      expect(principalIdOf(h.ctx('tenant', 'user'))).toBe('user');
+    } finally {
+      await h.close();
     }
   });
 });

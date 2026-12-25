@@ -221,13 +221,12 @@ describe('RefreshTokenService', () => {
       expect((await strategy.authenticate(bearer(pair.accessToken)))?.scopes).toEqual(['read']);
     });
 
-    it('writes no scope claim for absent, empty, all-invalid or non-array scopes', async () => {
+    it('writes no scope claim for absent, empty or all-invalid scopes', async () => {
       const { jwt, service } = makeService();
       const principals: IPrincipal[] = [
         { id: 'u' },
         { id: 'u', scopes: [] },
         { id: 'u', scopes: ['a b'] },
-        { id: 'u', scopes: 'read write' as unknown as readonly string[] },
       ];
       for (const principal of principals) {
         const pair = await service.issue(principal);

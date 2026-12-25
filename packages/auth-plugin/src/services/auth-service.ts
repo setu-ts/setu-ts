@@ -12,6 +12,13 @@ import type {
   IRequestContext,
 } from '@setu-ts/common';
 import type { AuthEventSource } from '../events/auth-events.ts';
+import { checkedPrincipal } from '../utils/principal.ts';
+
+/** The application callback behind a built-in strategy, as an error names it. */
+const CALLBACKS: ReadonlyMap<string, string> = new Map([
+  ['api-key', 'apiKey.validate'],
+  ['session', 'session.toPrincipal'],
+]);
 
 /**
  * Authentication service implementing IAuthService.
@@ -52,6 +59,7 @@ export class AuthService implements IAuthService {
    * Run configured passive strategies in order.
    * First non-null principal wins, null if none match.
    * @throws {AuthenticationUnavailableError} When an API-key validator throws
+   * @throws {InvalidPrincipalError} When a strategy answers with an unusable user
    */
   async authenticate(request: IRequest): Promise<IPrincipal | null> {
     return (await this.authenticateWithSource(request))?.principal ?? null;
@@ -75,6 +83,7 @@ export class AuthService implements IAuthService {
    * records it. The recorder is skipped when no context is passed, which is the
    * case for a replaced `IAuthService` and for direct `authenticate` callers.
    * @throws {AuthenticationUnavailableError} When an API-key validator throws
+   * @throws {InvalidPrincipalError} When a strategy answers with an unusable user
    */
   async authenticateWithSource(
     request: IRequest,
@@ -92,7 +101,10 @@ export class AuthService implements IAuthService {
       this.recordExtraAudience(ctx);
     }
     for (const strategy of this.strategies) {
-      const principal = await strategy.authenticate(request);
+      const principal = checkedPrincipal(
+        await strategy.authenticate(request),
+        CALLBACKS.get(strategy.name) ?? `the '${strategy.name}' strategy`,
+      );
       if (principal !== null) {
         return { principal, credential: strategy.credential, name: strategy.name };
       }
@@ -110,6 +122,7 @@ export class AuthService implements IAuthService {
    * calls `signIn` next, and that reports `signed-in/password`; reporting it
    * here as well would double every password sign-in.
    * @param request - Optional request for application tenant-scoped lookup
+   * @throws {InvalidPrincipalError} When `local.verify` answers with an unusable user
    */
   async verifyCredentials(
     credentials: {
@@ -118,10 +131,9 @@ export class AuthService implements IAuthService {
     },
     /** Request for application tenant-scoped lookup. @since 0.13.0 */ request?: IRequest,
   ): Promise<IPrincipal | null> {
-    const principal = await this.localStrategy.verify(
-      credentials.identifier,
-      credentials.secret,
-      request,
+    const principal = checkedPrincipal(
+      await this.localStrategy.verify(credentials.identifier, credentials.secret, request),
+      'local.verify',
     );
     // Success reports nothing here (see above): `signIn` reports it.
     if (principal !== null) return principal;

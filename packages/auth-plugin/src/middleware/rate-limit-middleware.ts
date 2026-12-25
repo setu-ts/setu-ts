@@ -19,6 +19,7 @@ import type {
 import {
   CAPABILITIES,
   CLIENT_IP_STATE_KEY,
+  usablePrincipal,
   createPathMatcher,
   respondWithError,
   withRateLimitMetadata,
@@ -304,8 +305,8 @@ export function rateLimitMiddleware(options: RateLimitOptions): MiddlewareFuncti
  * @since 0.1.0
  */
 export function defaultRateLimitKey(ctx: IRequestContext): string {
-  const userId = ctx.request.user?.id;
-  if (userId !== undefined && userId !== '') {
+  const userId = usablePrincipal(ctx.request.user)?.id;
+  if (userId !== undefined) {
     return `user:${userId}`;
   }
   const stateIp = ctx.state.get(CLIENT_IP_STATE_KEY);

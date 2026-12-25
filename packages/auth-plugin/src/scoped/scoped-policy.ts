@@ -32,6 +32,7 @@ import type {
 } from '@setu-ts/common';
 import type { CompiledScopedRbac } from './options.ts';
 import { WILDCARD } from './options.ts';
+import { heldNames } from '../utils/principal.ts';
 import { memoised } from './grant-resolver.ts';
 import { GrantResolver } from './grant-resolver.ts';
 import type { CustomRoleIndex } from './grant-resolver.ts';
@@ -181,7 +182,7 @@ export class ScopedEvaluator {
     target: unknown,
     requirement: ScopedRequirement,
   ): Promise<boolean | Failure> {
-    if (this.#config.confineScopedTokens && Array.isArray(principal.scopes)) {
+    if (this.#config.confineScopedTokens && principal.scopes !== undefined) {
       return { ok: false, reason: 'token-confined' };
     }
     const { scope, context } = readTarget(target);
@@ -282,7 +283,7 @@ export class ScopedEvaluator {
     if (!this.#config.principalAuthorityIsGlobal) {
       return kept;
     }
-    for (const role of principal.roles ?? []) {
+    for (const role of heldNames(principal.roles)) {
       const name = readName(role);
       if (name !== undefined) {
         kept.push({ role: name, scope: null });
@@ -311,7 +312,7 @@ export class ScopedEvaluator {
   }
 
   #holdsDirectly(principal: IPrincipal, permission: string): boolean {
-    const held = principal.permissions ?? [];
+    const held = heldNames(principal.permissions);
     return held.includes(permission) || held.includes(WILDCARD);
   }
 

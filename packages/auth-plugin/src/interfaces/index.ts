@@ -824,10 +824,11 @@ export interface SamlProfile {
   /** The `AuthnStatement` `SessionIndex`, when the IdP sent one. */
   readonly sessionIndex?: string;
   /**
-   * The `AttributeStatement` values by attribute `Name`: a string for a single
-   * value, an array for several.
+   * The `AttributeStatement` text values by attribute `Name`: always a list,
+   * also for one value (`attributes.email?.[0]`). An attribute without a text
+   * value is an empty list.
    */
-  readonly attributes: Readonly<Record<string, unknown>>;
+  readonly attributes: Readonly<Record<string, readonly string[]>>;
 }
 
 /**

@@ -25,6 +25,7 @@ import type {
 import {
   CAPABILITIES,
   respondWithAuthorizationFailure,
+  usablePrincipal,
   withSecurityMetadata,
 } from '@setu-ts/common';
 
@@ -47,7 +48,7 @@ function authorizationMiddleware(
   holds: (authorization: IAuthorizationService, principal: IPrincipal) => boolean,
 ): MiddlewareFunction {
   const middleware = async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
-    const user = ctx.request.user;
+    const user = usablePrincipal(ctx.request.user);
     if (!user) {
       respondWithAuthorizationFailure(ctx, 'authentication-required');
       return;

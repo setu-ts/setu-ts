@@ -30,6 +30,7 @@ export type { ResourceServerOptions } from './interfaces/index.ts';
 export {
   AuthenticationUnavailableError,
   AuthPluginConfigurationError,
+  InvalidPrincipalError,
   SamlRuntimeLoadError,
 } from './errors.ts';
 

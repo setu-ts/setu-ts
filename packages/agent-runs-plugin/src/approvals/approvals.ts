@@ -1,4 +1,4 @@
-import { AgentRunApprovalError, AgentRunLeaseLostError } from '@setu-ts/common';
+import { AgentRunApprovalError, AgentRunLeaseLostError, usablePrincipal } from '@setu-ts/common';
 import type {
   AgentRunApprovalRow,
   AgentRunEntryRow,
@@ -55,6 +55,22 @@ export async function prepareApprovals(
 }
 /** Longest decision reason accepted; it is stored, streamed and shown to the model. @internal */
 export const MAX_REASON_LENGTH = 1024;
+/**
+ * The id a run or a decision is recorded for: the user's, or `null` without one.
+ * @throws {TypeError} For a user without a usable id: recorded as `null`, the run
+ *   would be readable by the whole tenant
+ * @internal
+ */
+export function principalIdOf(ctx: IRequestContext): string | null {
+  const user = ctx.request.user;
+  if (user === undefined || user === null) return null;
+  const usable = usablePrincipal(user);
+  if (usable === undefined)
+    throw new TypeError(
+      "agent-runs-plugin: ctx.request.user has no usable 'id'; it must be a non-empty string.",
+    );
+  return usable.id;
+}
 /** Whether the request's principal may decide this run's approvals. @internal */
 export function mayDecide(
   definition: AgentRunDefinition,
@@ -77,6 +93,7 @@ export async function decideApproval(
   decision: { approved: boolean; reason?: string },
   now: number,
 ): Promise<AgentRunApprovalRow> {
+  const decidedBy = principalIdOf(ctx);
   if (!mayDecide(definition, run, context, ctx)) throw new AgentRunApprovalError(403);
   const row = (await store.approvals(run.id)).find((row) => row.id === id);
   if (
@@ -90,7 +107,7 @@ export async function decideApproval(
     throw new AgentRunApprovalError();
   const decided = await store.decide(id, {
     status: decision.approved ? 'approved' : 'denied',
-    decidedBy: ctx.request.user?.id ?? null,
+    decidedBy,
     decidedAt: now,
     reason: decision.reason ?? null,
   });

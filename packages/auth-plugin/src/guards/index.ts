@@ -10,6 +10,7 @@ import {
   CAPABILITIES,
   CREDENTIAL_SOURCE_STATE_KEY,
   respondWithAuthorizationFailure,
+  usablePrincipal,
   withSecurityMetadata,
 } from '@setu-ts/common';
 import type { IPrincipal, RouteSecurityMetadata } from '@setu-ts/common';
@@ -179,6 +180,56 @@ function compileSignInPage(signInPage: unknown): URL {
   return page;
 }
 
+/** Every option `requireAuth` reads; any other name is a mistake it must not ignore. */
+const REQUIRE_AUTH_OPTIONS: ReadonlySet<string> = new Set([
+  'credentials',
+  'delegation',
+  'signInPage',
+  'strategies',
+] satisfies (keyof RequireAuthOptions)[]);
+
+/** Refuses options that are not an object, or name something `requireAuth` does not read. */
+function assertRequireAuthOptions(options: unknown): void {
+  if (options === undefined) return;
+  if (typeof options !== 'object' || options === null || Array.isArray(options)) {
+    throw new AuthPluginConfigurationError(
+      'auth-plugin: requireAuth takes an options object, or nothing',
+    );
+  }
+  for (const name of Object.keys(options)) {
+    if (!REQUIRE_AUTH_OPTIONS.has(name)) {
+      throw new AuthPluginConfigurationError(
+        `auth-plugin: requireAuth has no option '${name}'; it takes ` +
+          [...REQUIRE_AUTH_OPTIONS].join(', '),
+      );
+    }
+  }
+}
+
+/**
+ * Checks one name a guard requires.
+ *
+ * @throws {AuthPluginConfigurationError} When it is not text, or blank: such a
+ *   guard would refuse everybody, or compare against nothing
+ */
+function requiredName(value: unknown, guard: string): string {
+  if (typeof value !== 'string' || value.trim() === '') {
+    throw new AuthPluginConfigurationError(`auth-plugin: ${guard} needs a non-empty name`);
+  }
+  return value;
+}
+
+/** Checks a list of names a guard requires, and copies it. */
+function requiredNames(values: unknown, guard: string): readonly string[] {
+  if (!Array.isArray(values) || values.length === 0) {
+    throw new AuthPluginConfigurationError(
+      `auth-plugin: ${guard} needs a non-empty list of names, like ['name']`,
+    );
+  }
+  // Array.from, so a hole in the list is checked too.
+  return Object.freeze(Array.from(values as unknown[], (value) => requiredName(value, guard)));
+}
+
 /** The accepted `requireAuth({ delegation })` values. */
 const DELEGATION_MODES: ReadonlySet<string> = new Set(['allow', 'forbid', 'require']);
 
@@ -227,8 +278,8 @@ function delegationRefuses(
  * @param options - Optional sign-in page, delegation policy and accepted strategy names
  * @returns Middleware function
  * @throws {AuthPluginConfigurationError} When `signInPage` is not a same-origin
- *   absolute path, credentials is unknown, delegation is unknown, or strategies
- *   is an empty list
+ *   absolute path, credentials is unknown, delegation is unknown, strategies is
+ *   not a non-empty list of names, or an option name is unknown
  *
  * @example
  * ```typescript
@@ -241,6 +292,7 @@ function delegationRefuses(
  * ```
  */
 export function requireAuth(options?: RequireAuthOptions): MiddlewareFunction {
+  assertRequireAuthOptions(options);
   const credentials = options?.credentials === undefined ? 'any' : options.credentials;
   if (credentials !== 'any' && credentials !== 'cookie' && credentials !== 'header') {
     throw new AuthPluginConfigurationError(
@@ -250,14 +302,12 @@ export function requireAuth(options?: RequireAuthOptions): MiddlewareFunction {
   const matchesCredential = (ctx: IRequestContext): boolean =>
     credentials === 'any' || ctx.state.get(CREDENTIAL_SOURCE_STATE_KEY) === credentials;
   // The names of the strategies whose principal the route accepts (M143l §3.5).
-  // Unset means any, as today; an empty list is a configuration error, refused
-  // here so a typo'd name list cannot silently refuse every request.
-  const strategies = options?.strategies;
-  if (strategies !== undefined && strategies.length === 0) {
-    throw new AuthPluginConfigurationError(
-      'auth-plugin: requireAuth strategies must not be an empty list',
-    );
-  }
+  // Unset means any; anything but a list of names is refused here, because text
+  // would match a part of a name and an empty list would refuse every request.
+  const strategies =
+    options?.strategies === undefined
+      ? undefined
+      : requiredNames(options.strategies, 'requireAuth strategies');
   const matchesStrategy = (ctx: IRequestContext): boolean => {
     if (strategies === undefined) {
       return true;
@@ -298,7 +348,7 @@ export function requireAuth(options?: RequireAuthOptions): MiddlewareFunction {
   const signInPage = options?.signInPage;
   if (signInPage === undefined) {
     const guard = async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
-      const user = ctx.request.user;
+      const user = usablePrincipal(ctx.request.user);
       if (!user || !matchesCredential(ctx) || !matchesStrategy(ctx)) {
         refuseWithStrategies(ctx);
         return;
@@ -314,7 +364,7 @@ export function requireAuth(options?: RequireAuthOptions): MiddlewareFunction {
 
   const page = compileSignInPage(signInPage);
   const guard = async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
-    const user = ctx.request.user;
+    const user = usablePrincipal(ctx.request.user);
     if (user && matchesCredential(ctx) && matchesStrategy(ctx)) {
       if (delegationRefuses(delegation, user)) {
         respondWithAuthorizationFailure(ctx, 'insufficient-privileges');
@@ -398,7 +448,7 @@ export function requireScopes(first: string, ...rest: string[]): MiddlewareFunct
     forbids: true,
   });
   const guard = async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
-    const user = ctx.request.user;
+    const user = usablePrincipal(ctx.request.user);
     if (!user) {
       respondWithAuthorizationFailure(ctx, 'authentication-required');
       return;
@@ -422,6 +472,7 @@ export function requireScopes(first: string, ...rest: string[]): MiddlewareFunct
  *
  * @param role - Required role name
  * @returns Middleware function
+ * @throws {AuthPluginConfigurationError} When the name is missing or blank
  *
  * @example
  * ```typescript
@@ -429,8 +480,9 @@ export function requireScopes(first: string, ...rest: string[]): MiddlewareFunct
  * ```
  */
 export function requireRole(role: string): MiddlewareFunction {
+  requiredName(role, 'requireRole');
   const guard = async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
-    const user = ctx.request.user;
+    const user = usablePrincipal(ctx.request.user);
     if (!user) {
       respondWithAuthorizationFailure(ctx, 'authentication-required');
       return;
@@ -455,6 +507,7 @@ export function requireRole(role: string): MiddlewareFunction {
  *
  * @param permission - Required permission name
  * @returns Middleware function
+ * @throws {AuthPluginConfigurationError} When the name is missing or blank
  *
  * @example
  * ```typescript
@@ -462,8 +515,9 @@ export function requireRole(role: string): MiddlewareFunction {
  * ```
  */
 export function requirePermission(permission: string): MiddlewareFunction {
+  requiredName(permission, 'requirePermission');
   const guard = async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
-    const user = ctx.request.user;
+    const user = usablePrincipal(ctx.request.user);
     if (!user) {
       respondWithAuthorizationFailure(ctx, 'authentication-required');
       return;
@@ -488,6 +542,7 @@ export function requirePermission(permission: string): MiddlewareFunction {
  *
  * @param roles - Array of role names (any match is sufficient)
  * @returns Middleware function
+ * @throws {AuthPluginConfigurationError} When it is not a non-empty list of names
  *
  * @example
  * ```typescript
@@ -495,8 +550,9 @@ export function requirePermission(permission: string): MiddlewareFunction {
  * ```
  */
 export function requireAnyRole(roles: readonly string[]): MiddlewareFunction {
+  const required = requiredNames(roles, 'requireAnyRole');
   const guard = async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
-    const user = ctx.request.user;
+    const user = usablePrincipal(ctx.request.user);
     if (!user) {
       respondWithAuthorizationFailure(ctx, 'authentication-required');
       return;
@@ -506,7 +562,7 @@ export function requireAnyRole(roles: readonly string[]): MiddlewareFunction {
     if (authService === null) {
       return;
     }
-    if (!authService.hasAnyRole(user, roles)) {
+    if (!authService.hasAnyRole(user, required)) {
       respondWithAuthorizationFailure(ctx, 'insufficient-privileges');
       return;
     }
@@ -521,6 +577,7 @@ export function requireAnyRole(roles: readonly string[]): MiddlewareFunction {
  *
  * @param permissions - Array of permission names (all required)
  * @returns Middleware function
+ * @throws {AuthPluginConfigurationError} When it is not a non-empty list of names
  *
  * @example
  * ```typescript
@@ -531,8 +588,9 @@ export function requireAnyRole(roles: readonly string[]): MiddlewareFunction {
  * ```
  */
 export function requireAllPermissions(permissions: readonly string[]): MiddlewareFunction {
+  const required = requiredNames(permissions, 'requireAllPermissions');
   const guard = async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
-    const user = ctx.request.user;
+    const user = usablePrincipal(ctx.request.user);
     if (!user) {
       respondWithAuthorizationFailure(ctx, 'authentication-required');
       return;
@@ -542,7 +600,7 @@ export function requireAllPermissions(permissions: readonly string[]): Middlewar
     if (authService === null) {
       return;
     }
-    if (!authService.hasAllPermissions(user, permissions)) {
+    if (!authService.hasAllPermissions(user, required)) {
       respondWithAuthorizationFailure(ctx, 'insufficient-privileges');
       return;
     }
@@ -581,7 +639,7 @@ export function requireAllPermissions(permissions: readonly string[]): Middlewar
  */
 export function requireMfa(): MiddlewareFunction {
   const guard = async (ctx: IRequestContext, next: () => Promise<void>): Promise<void> => {
-    const user = ctx.request.user;
+    const user = usablePrincipal(ctx.request.user);
     if (!user) {
       respondWithAuthorizationFailure(ctx, 'authentication-required');
       return;

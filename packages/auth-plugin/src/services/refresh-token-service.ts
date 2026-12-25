@@ -14,6 +14,8 @@ import { familyOfTokenId } from './refresh-family.ts';
 import type { RefreshTokenRecord, RefreshTokenStore } from '../stores/refresh-token-store.ts';
 import type { IAccessTokenRevocationStore } from '../stores/access-token-revocation-store.ts';
 import { isScopeToken } from '../resource-server/claims.ts';
+import { InvalidPrincipalError } from '../errors.ts';
+import { checkedSnapshot, principalProblem } from '../utils/principal.ts';
 
 /**
  * The `scope` claim a minted access token carries for a principal's OAuth
@@ -221,12 +223,23 @@ export class RefreshTokenService {
 
   /**
    * Issue a new access + refresh token pair for the given principal.
+   *
+   * @param given - The signed-in user; a plain copy of its `IPrincipal` members is stored
+   * @returns The new pair
+   * @throws {InvalidPrincipalError} For an unusable user; nothing is stored
    */
-  async issue(principal: IPrincipal): Promise<TokenPair> {
+  async issue(given: IPrincipal): Promise<TokenPair> {
+    const principal = checkedSnapshot(given, 'RefreshTokenService.issue()');
+    if (principal === null) {
+      throw new InvalidPrincipalError(
+        'RefreshTokenService.issue()',
+        'there is no user; issue tokens only for a known one',
+      );
+    }
     const familyId = this.runtime.uuid();
     // The stamp is read first, and the family starts at the clock after it: a
     // slow reader cannot eat into the family's lifetime before its first pair.
-    const stamp = await this.readStamp(principal);
+    const stamp = await this.readStamp(given);
     const issuedAt = this.runtime.now();
     const familyExpiresAt = issuedAt + this.refreshTokenFamilyMaxAgeMs;
     const issued = await this.createPair(principal, familyId, familyExpiresAt, issuedAt, stamp);
@@ -338,6 +351,8 @@ export class RefreshTokenService {
    *   with, not a refresh token, already revoked (replay), past its family's
    *   absolute lifetime, or refused by `resolvePrincipal` (the last two also
    *   revoke the family)
+   * @throws {InvalidPrincipalError} When `resolvePrincipal` answers with an unusable user,
+   *   with nothing revoked
    * @throws Whatever `resolvePrincipal` throws, with nothing revoked
    */
   async refresh(refreshToken: string): Promise<TokenPair | null> {
@@ -373,11 +388,25 @@ export class RefreshTokenService {
       return null;
     }
 
-    const resolved = await this.resolvePrincipal(record.principal);
+    // A stored principal that breaks the rules (written before them, or
+    // corrupted) cannot be minted again; the sign-in it came from ends.
+    const stored: unknown = record.principal;
+    if (typeof stored !== 'object' || stored === null || principalProblem(stored) !== null) {
+      await this.revokeFamilyAccessTokens(payload.jti);
+      return null;
+    }
+
+    const answered = await this.resolvePrincipal(record.principal);
+    // Thrown for an unusable user, before anything is revoked.
+    const resolved = checkedSnapshot(answered, 'RefreshTokenService resolvePrincipal');
     // The resolver may be slow: the family end is checked again against the
     // clock it returned at, so a family that ran out meanwhile mints nothing.
     const resolvedAt = this.runtime.now();
-    if (!isSamePrincipal(resolved, record) || familyExpiresAt - resolvedAt < MIN_REMAINING_MS) {
+    if (
+      answered === null ||
+      !isSamePrincipal(resolved, record) ||
+      familyExpiresAt - resolvedAt < MIN_REMAINING_MS
+    ) {
       await this.revokeFamilyAccessTokens(payload.jti);
       return null;
     }
@@ -385,7 +414,7 @@ export class RefreshTokenService {
     // The reader gets the resolver's own object, as the sign-in re-read does, so it may recognise
     // the principal `resolvePrincipal` loaded; `minted` still decides what the tokens carry. A
     // reader fault propagates before anything is revoked, as a resolver throw does.
-    const stamp = await this.readStamp(resolved);
+    const stamp = await this.readStamp(answered);
     // The reader may be slow too: the family end is checked once more against
     // the clock after it, and the pair is issued at that clock.
     const stampedAt = this.runtime.now();
@@ -477,16 +506,14 @@ export class RefreshTokenService {
 const MIN_REMAINING_MS = 1_000;
 
 /**
- * Whether the resolver kept the refresh with the same user: a principal object
- * whose `id` is the stored one. `null`, a malformed value or another user's
- * principal refuses.
+ * Whether the resolver kept the refresh with the same user: a principal whose
+ * `id` is the stored one. `null` or another user's principal refuses.
  */
 function isSamePrincipal(
   principal: IPrincipal | null,
   record: RefreshTokenRecord,
 ): principal is IPrincipal {
   return (
-    typeof principal === 'object' &&
     principal !== null &&
     principal.id === record.principal.id &&
     principal.id === record.principalId

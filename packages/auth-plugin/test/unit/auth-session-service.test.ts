@@ -88,15 +88,17 @@ describe('AuthSessionService', () => {
     expect(session.mutations.at(-1)).toBe('destroy');
   });
 
-  it('drops an authentication method outside the RFC 8176 set', async () => {
+  it.each([
+    ['a method outside the RFC 8176 set', ['pwd', 'something-weird']],
+    ['text instead of a list', 'pwd'],
+    ['a list holding something else', [7]],
+  ])('refuses %s and stores nothing', async (_label, methods) => {
     const { impl, session } = service();
-    // A bogus `amr` must not reach an authorization decision that checks for,
-    // say, 'pwd': only known values are stored.
-    await impl.signIn(CTX, PRINCIPAL, {
-      methods: ['pwd', 'something-weird'] as unknown as readonly AuthMethod[],
-    });
-    const stored = session.get<{ methods: readonly string[] }>(AUTH_SESSION_KEY);
-    expect(stored?.methods).toEqual(['pwd']);
+    await expect(
+      impl.signIn(CTX, PRINCIPAL, { methods: methods as unknown as readonly AuthMethod[] }),
+    ).rejects.toThrow(TypeError);
+    expect(session.get(AUTH_SESSION_KEY)).toBeUndefined();
+    expect(session.mutations).toEqual([]);
   });
 
   it('refuses to read a corrupted record as an identity', () => {

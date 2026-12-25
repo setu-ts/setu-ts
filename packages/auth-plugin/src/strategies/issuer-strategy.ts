@@ -20,7 +20,8 @@ import type { CompiledIssuer } from '../issuers/trusted-issuer.ts';
 import { decodeJsonSegment, JwtVerifier } from '../issuers/jwt-verifier.ts';
 import { parseActClaim, parseScopeClaim } from '../resource-server/claims.ts';
 import { extraAudienceOf } from '../resource-server/extra-audience.ts';
-import { AuthPluginConfigurationError } from '../errors.ts';
+import { AuthPluginConfigurationError, InvalidPrincipalError } from '../errors.ts';
+import { checkedPrincipal } from '../utils/principal.ts';
 import { bearerTokenOf } from './bearer-token.ts';
 
 /** Reports why a token was refused. `reason` is a fixed code. */
@@ -171,7 +172,10 @@ export class IssuerStrategy implements IAuthStrategy {
           return null;
         }
       }
-      const principal = await binding.issuer.toPrincipal(outcome.claims);
+      const principal = checkedPrincipal(
+        await binding.issuer.toPrincipal(outcome.claims),
+        `issuers['${binding.issuer.name}'].toPrincipal`,
+      );
       if (principal === null) {
         return null;
       }
@@ -186,7 +190,10 @@ export class IssuerStrategy implements IAuthStrategy {
         ...(scopes === undefined ? {} : { scopes }),
         ...(principal.actor === undefined && act.actor !== undefined ? { actor: act.actor } : {}),
       };
-    } catch {
+    } catch (error) {
+      // The mapper answered with an unusable user: the application's mistake,
+      // which `authMiddleware` logs. It is not a refused token.
+      if (error instanceof InvalidPrincipalError) throw error;
       this.#report(binding.issuer.name, 'verification-error');
       return null;
     }

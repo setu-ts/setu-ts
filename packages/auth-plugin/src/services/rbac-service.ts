@@ -12,6 +12,7 @@ import type {
 } from '@setu-ts/common';
 import type { PermissionStepEval, RoleStepEval } from '../diagnostics/authorization-observer.ts';
 import { authorizationObserverOf } from '../diagnostics/authorization-observer.ts';
+import { heldNames } from '../utils/principal.ts';
 
 /** Permission that grants every permission. */
 const WILDCARD = '*';
@@ -55,7 +56,7 @@ export class RbacService implements IAuthorizationService {
   private readonly confineScopedTokens: boolean;
 
   /**
-   * @param confineScopedTokens - Refuse principals carrying an OAuth scope array
+   * @param confineScopedTokens - Refuse principals carrying OAuth `scopes`
    */
   constructor(config: RbacConfig, confineScopedTokens = true) {
     this.confineScopedTokens = confineScopedTokens;
@@ -144,7 +145,7 @@ export class RbacService implements IAuthorizationService {
    * Check if a role exists in the configuration.
    */
   private roleExists(roleName: string): boolean {
-    return roleName in this.roleDefinitions;
+    return Object.hasOwn(this.roleDefinitions, roleName);
   }
 
   /**
@@ -223,7 +224,7 @@ export class RbacService implements IAuthorizationService {
     const observer = authorizationObserverOf(this);
     const evaluated: PermissionStepEval[] = [];
     let evaluatedCount = 0;
-    let result = !(this.confineScopedTokens && Array.isArray(principal.scopes));
+    let result = !(this.confineScopedTokens && principal.scopes !== undefined);
     for (const permission of permissions) {
       const outcome = this.evaluatePermission(principal, permission);
       evaluatedCount += 1;
@@ -254,10 +255,10 @@ export class RbacService implements IAuthorizationService {
    * used, and the granting role when the role was inherited.
    */
   private evaluateRole(principal: IPrincipal, role: string): SingleEval {
-    if (this.confineScopedTokens && Array.isArray(principal.scopes)) {
+    if (this.confineScopedTokens && principal.scopes !== undefined) {
       return { result: false, reason: 'token-confined', viaRole: null };
     }
-    const principalRoles = principal.roles ?? [];
+    const principalRoles = heldNames(principal.roles);
 
     // Check if principal has the role directly
     if (principalRoles.includes(role)) {
@@ -284,11 +285,11 @@ export class RbacService implements IAuthorizationService {
    * principal's roles — grants every permission.
    */
   private evaluatePermission(principal: IPrincipal, permission: string): SingleEval {
-    if (this.confineScopedTokens && Array.isArray(principal.scopes)) {
+    if (this.confineScopedTokens && principal.scopes !== undefined) {
       return { result: false, reason: 'token-confined', viaRole: null };
     }
     // Check direct permissions
-    const principalPermissions = principal.permissions ?? [];
+    const principalPermissions = heldNames(principal.permissions);
     if (principalPermissions.includes(permission)) {
       return { result: true, reason: 'direct-permission', viaRole: null };
     }
@@ -297,7 +298,7 @@ export class RbacService implements IAuthorizationService {
     }
 
     // Check permissions via role hierarchy
-    const principalRoles = principal.roles ?? [];
+    const principalRoles = heldNames(principal.roles);
     for (const roleName of principalRoles) {
       if (this.resolvedPermissions.has(roleName)) {
         const permissions = this.resolvedPermissions.get(roleName)!;

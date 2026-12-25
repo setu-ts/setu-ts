@@ -6,7 +6,7 @@
  *
  * @module
  */
-import { serializeError } from '@setu-ts/common';
+import { serializeError, usablePrincipal } from '@setu-ts/common';
 import type {
   IAuthorizationPolicyService,
   ILogger,
@@ -96,7 +96,14 @@ export class PolicyService implements IAuthorizationPolicyService {
     ability: A,
     target?: T,
   ): Promise<boolean> {
-    return (await this.#evaluate(principal ?? null, refName(policy), ability, target)) === null;
+    return (
+      (await this.#evaluate(
+        usablePrincipal(principal) ?? null,
+        refName(policy),
+        ability,
+        target,
+      )) === null
+    );
   }
 
   /** @inheritdoc */
@@ -110,7 +117,7 @@ export class PolicyService implements IAuthorizationPolicyService {
     // differently on a second read would otherwise make the rejection name a
     // policy other than the one evaluated (audit F3).
     const name = refName(policy);
-    const denial = await this.#evaluate(principal ?? null, name, ability, target);
+    const denial = await this.#evaluate(usablePrincipal(principal) ?? null, name, ability, target);
     if (denial !== null) {
       throw new AuthorizationDeniedError(denial, name, ability);
     }

@@ -532,7 +532,7 @@ const app = createApplication({
             // A NameID is unique only within its issuer: namespace it.
             toPrincipal: (profile) => ({
               id: `corp|${profile.nameID}`,
-              claims: { email: profile.attributes.email },
+              claims: { email: profile.attributes.email?.[0] },
             }),
           },
         ],

@@ -16,6 +16,10 @@ it.each([
   [principal, authTool, true],
   [principal, scoped, true],
   [{ ...principal, scopes: [] }, scoped, false],
+  // A user without a usable id is nobody.
+  [{ ...principal, id: '' }, publicTool, true],
+  [{ ...principal, id: '' }, authTool, false],
+  [{ ...principal, id: 7 as unknown as string }, scoped, false],
   // A raw claim string is not a scope list: no substring match ('xreadx' ⊅ 'read').
   [{ ...principal, scopes: 'xreadx' as unknown as readonly string[] }, scoped, false],
 ] as const)('visibility table %j', (user, entry, expected) => {

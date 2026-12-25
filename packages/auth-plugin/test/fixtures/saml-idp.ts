@@ -242,7 +242,7 @@ export async function buildSamlApp(
     toPrincipal: (profile) => ({
       id: `corp:${profile.nameID}`,
       roles: ['user'],
-      claims: { email: profile.attributes.email },
+      claims: { email: profile.attributes.email?.[0] },
     }),
     ...options.provider,
   };

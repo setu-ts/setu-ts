@@ -6,7 +6,7 @@
  * @module
  */
 import type { IdempotencyClaimResult, IRequestContext, MiddlewareFunction } from '@setu-ts/common';
-import { respondWithError } from '@setu-ts/common';
+import { respondWithError, usablePrincipal } from '@setu-ts/common';
 import { IDEMPOTENCY_DERIVED_KEY_STATE_KEY, RELEASE_STATUSES } from '../constants.ts';
 import { deriveHash } from '../core/hash.ts';
 import { parseKeyValue } from '../core/key.ts';
@@ -131,8 +131,15 @@ export function createHttpMiddleware(
     // 3. Missing key with `required: false` passes BEFORE the principal check.
     if (extraction.state === 'missing' && resolved.required === false) return next();
 
-    // 4. Principal.
-    if (resolved.principal === 'required' && ctx.request.user === undefined) {
+    // 4. Principal. A user without a usable id would share one key namespace
+    // with every other such user, so it is refused before a key is claimed.
+    const user = usablePrincipal(ctx.request.user);
+    if (user === undefined && ctx.request.user !== undefined && ctx.request.user !== null) {
+      throw new TypeError(
+        "idempotency-plugin: ctx.request.user has no usable 'id'; it must be a non-empty string.",
+      );
+    }
+    if (resolved.principal === 'required' && user === undefined) {
       respondWithError(ctx, {
         status: 401,
         title: 'Unauthorized',
@@ -173,7 +180,7 @@ export function createHttpMiddleware(
 
     // 7. Scope, key and claim.
     const tenantId = ctx.request.tenant?.id ?? '';
-    const principalId = ctx.request.user?.id ?? '';
+    const principalId = user?.id ?? '';
     const namespace = resolved.namespace ?? `${ctx.request.method} ${ctx.request.path}`;
     const key = await deriveHash(deps.runtime.subtle, [
       'http',

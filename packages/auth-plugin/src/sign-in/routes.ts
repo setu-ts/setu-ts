@@ -47,6 +47,8 @@ import { RETURN_TO_QUERY_PARAM, safeReturnTo } from './return-to.ts';
 import { authorizationUrl, exchangeCode, fetchUserInfo } from './token-exchange.ts';
 import { createStateChangeReporter } from '../issuers/failure-reporter.ts';
 import type { StateChangeReporter } from '../issuers/failure-reporter.ts';
+import { InvalidPrincipalError } from '../errors.ts';
+import { checkedPrincipal } from '../utils/principal.ts';
 
 /** State and nonce entropy in bytes. */
 const ENTROPY_BYTES = 32;
@@ -544,8 +546,13 @@ function registerCallback(
 
       let principal;
       try {
-        principal = await provider.toPrincipal(claims);
-      } catch {
+        principal = checkedPrincipal(
+          await provider.toPrincipal(claims),
+          `signIn['${provider.name}'].toPrincipal`,
+        );
+      } catch (error) {
+        // An unusable user is the application's mistake, thrown as such.
+        if (error instanceof InvalidPrincipalError) throw error;
         // A throwing mapper is a refusal, not a 500: the exception text may quote
         // claims, and the outcome for the user is the same as returning `null`.
         refusePrincipal(ctx);

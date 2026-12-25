@@ -27,7 +27,14 @@ import { claim, Lease } from '../lease/lease.ts';
 import { ChunkLog } from '../log/chunk-log.ts';
 import { respond, terminal } from '../log/respond.ts';
 import { messages, json, inputMessages } from '../loop/messages.ts';
-import { changeRun, decideApproval, live, mayDecide, parked } from '../approvals/approvals.ts';
+import {
+  changeRun,
+  decideApproval,
+  live,
+  mayDecide,
+  parked,
+  principalIdOf,
+} from '../approvals/approvals.ts';
 import { sweep } from '../sweep/sweep.ts';
 
 /** Internal dependencies; hooks exist solely for deterministic crash tests. @internal */
@@ -134,19 +141,16 @@ export class AgentRunService implements IAgentRunService {
     if (ctx) this.deps.background?.(ctx, work);
     return true;
   }
-  /** Creates a run using the request identity and its background hook. */
+  /**
+   * Creates a run using the request identity and its background hook.
+   * @throws {TypeError} For a request user without a usable id, before storing anything
+   */
   async start(
     ctx: IRequestContext,
     name: string,
     input: { messages: readonly AgentRunJson[] },
   ): Promise<{ runId: string }> {
-    return await this.#create(
-      ctx.request.tenant?.id ?? '',
-      ctx.request.user?.id ?? null,
-      name,
-      input,
-      ctx,
-    );
+    return await this.#create(ctx.request.tenant?.id ?? '', principalIdOf(ctx), name, input, ctx);
   }
   /**
    * Creates a run without a request or background hook; a later sweep recovers evicted work.
