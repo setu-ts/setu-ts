@@ -12,13 +12,22 @@
  * cannot pass vacuously, requires every site whose name is NOT a string literal to be
  * listed here with the default name it derives.
  *
+ * The second half does the same for `setu generate plugin`: it reads every plugin name
+ * and every registered capability, and compares them with the table both ways.
+ *
  * @module
  */
 
 import { readdir, stat, readFile } from 'node:fs/promises';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 
-import { PLUGIN_HEALTH_INDICATORS } from '../packages/cli/src/utils/plugin-claims.ts';
+import {
+  APPLICATION_CLAIMS,
+  PLUGIN_CLAIMS,
+  PLUGIN_HEALTH_INDICATORS,
+} from '../packages/cli/src/utils/plugin-claims.ts';
+import { CAPABILITIES } from '../packages/common/src/tokens.ts';
 
 /**
  * `packages/cli` is not a plugin and holds no `IPluginContext`, so nothing in it can
@@ -190,5 +199,162 @@ describe('CLI health-indicator claim table', () => {
     const stale = [...PLUGIN_HEALTH_INDICATORS.keys()].filter((pkg) => !registering.has(pkg));
 
     expect(stale).toEqual([]);
+  });
+});
+
+/**
+ * What a registration's expression stands for when it is not a literal or a
+ * `CAPABILITIES` member: its default spelling, or nothing for a token the
+ * application supplies.
+ */
+const DERIVED_CLAIMS: ReadonlyMap<string, Readonly<Record<string, readonly string[]>>> = new Map([
+  ['cache-plugin', { pluginName: ['cache-plugin'], token: ['cache'] }],
+  [
+    'cloudflare-plugin',
+    {
+      'cacheArm.token': ['cache'],
+      'storageArm.token': ['storage'],
+      'queueArm.token': ['queue'],
+      'messagingArm.token': ['messaging'],
+      'durableObjectArm.token': ['realtime-backplane'],
+    },
+  ],
+  [
+    'database-plugin',
+    {
+      pluginName: ['database-plugin'],
+      token: ['database'],
+      dataChangesToken: ['data-changes'],
+      transactionScopeToken: ['transaction-scope'],
+    },
+  ],
+  // The token of an application class, not one of the plugin's own.
+  ['decorator-plugin', { provide: [], token: [] }],
+  [
+    'messaging-plugin',
+    {
+      pluginName: ['messaging-plugin'],
+      token: ['messaging'],
+      outboxToken: ['outbox'],
+      inboxToken: ['inbox'],
+    },
+  ],
+  ['queue-plugin', { pluginName: ['queue-plugin'], token: ['queue'] }],
+]);
+
+/** The value an expression names, or its source text when only the table can tell. */
+function claimOf(
+  expression: ts.Expression,
+  file: ts.SourceFile,
+): { value: string } | { text: string } {
+  if (ts.isStringLiteral(expression)) return { value: expression.text };
+  if (ts.isPropertyAccessExpression(expression)) {
+    const token = (CAPABILITIES as Readonly<Record<string, string>>)[expression.name.text];
+    if (/^CAP(ABILITIES)?$/.test(expression.expression.getText(file)) && token !== undefined)
+      return { value: token };
+  }
+  if (ts.isIdentifier(expression)) {
+    for (const statement of file.statements) {
+      if (!ts.isVariableStatement(statement)) continue;
+      for (const { name, initializer } of statement.declarationList.declarations)
+        if (
+          name.getText(file) === expression.text &&
+          initializer !== undefined &&
+          ts.isStringLiteral(initializer)
+        )
+          return { value: initializer.text };
+    }
+  }
+  return { text: expression.getText(file) };
+}
+
+/** Every plugin name and registered capability one source file declares. */
+function claimsIn(
+  pkg: string,
+  path: string,
+  source: string,
+  problems: string[],
+): readonly string[] {
+  const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
+  const found: string[] = [];
+  const add = (expression: ts.Expression): void => {
+    const claim = claimOf(expression, file);
+    const values = 'value' in claim ? [claim.value] : DERIVED_CLAIMS.get(pkg)?.[claim.text];
+    if (values === undefined) problems.push(`${pkg} claims ${expression.getText(file)} (${path})`);
+    else found.push(...values);
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isObjectLiteralExpression(node)) {
+      const property = (key: string): ts.ObjectLiteralElementLike | undefined =>
+        node.properties.find((member) => member.name?.getText(file) === key);
+      const name = property('name');
+      if (name !== undefined && property('version') !== undefined && property('register')) {
+        if (ts.isPropertyAssignment(name)) add(name.initializer);
+        else problems.push(`${pkg} names a plugin another way (${path})`);
+      }
+    }
+    if (
+      ts.isCallExpression(node) &&
+      /\b(services|registry)\.register(Factory)?$/.test(node.expression.getText(file)) &&
+      node.arguments[0] !== undefined
+    )
+      add(node.arguments[0]);
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return found;
+}
+
+/** Every claim in the package at `packages/<pkg>`. */
+async function claimsOf(pkg: string, problems: string[]): Promise<string[]> {
+  const found: string[] = [];
+  for (const file of await listTsFiles(`packages/${pkg}/src`))
+    found.push(...claimsIn(pkg, file, await readFile(file, 'utf8'), problems));
+  return [...new Set(found)].sort();
+}
+
+/** The packages that publish an application plugin. */
+async function pluginPackages(): Promise<string[]> {
+  return (await readdir('packages')).filter((name) => name.endsWith('-plugin')).sort();
+}
+
+describe('CLI plugin-name claim table', () => {
+  it('lists exactly the names and capabilities each plugin package claims', async () => {
+    const problems: string[] = [];
+    const actual: Record<string, readonly string[]> = {};
+    for (const pkg of await pluginPackages()) actual[pkg] = await claimsOf(pkg, problems);
+    const listed = Object.fromEntries(
+      [...PLUGIN_CLAIMS].map(([pkg, { names, optional }]) => [
+        pkg,
+        [...names, ...(optional ?? [])].sort(),
+      ]),
+    );
+    expect(problems).toEqual([]);
+    expect(listed).toEqual(actual);
+  });
+
+  it('lists exactly what the kernel and RuntimePlugin claim in every application', async () => {
+    const problems: string[] = [];
+    const actual = [
+      ...new Set([
+        ...(await claimsOf('kernel', problems)),
+        ...(await claimsOf('runtime', problems)),
+      ]),
+    ];
+    expect(problems).toEqual([]);
+    expect([...APPLICATION_CLAIMS].sort()).toEqual(actual.sort());
+  });
+
+  it('reports a claim it cannot resolve (self-test)', () => {
+    const problems: string[] = [];
+    const source = `const NAME = 'demo-plugin';
+export const plugin = {
+  name: NAME, version: '1', register(ctx) {
+    ctx.services.register(CAPABILITIES.MAIL, 1);
+    ctx.services.register(pick(), 2);
+  },
+};`;
+    expect(claimsIn('demo-plugin', 'plugin.ts', source, problems)).toEqual(['demo-plugin', 'mail']);
+    expect(problems).toEqual(['demo-plugin claims pick() (plugin.ts)']);
   });
 });
