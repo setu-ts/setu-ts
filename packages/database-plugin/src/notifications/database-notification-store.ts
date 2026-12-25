@@ -12,8 +12,9 @@
  * conjoins the recipient to its query, so an id that belongs to another
  * recipient is ignored and never read, changed or deleted — the port's
  * promise, kept in the query rather than in a post-filter.
- * A `recipient` that is not a non-empty string is refused with a `TypeError`
- * before any query, so an object from request input never reaches a `where`.
+ * A `recipient` that is not a non-empty, well-formed string is refused with a
+ * `TypeError` before any query, so an object from request input never reaches a
+ * `where`.
  *
  * **The cursor is opaque and bound to its recipient.** A page cursor carries an
  * unkeyed SHA-256 digest of the recipient plus the last row's `createdAt` and
@@ -58,6 +59,7 @@ import {
   decodeCursor,
   encodeCursor,
   keysetPredicate,
+  SerializationConflictError,
 } from '@setu-ts/common';
 import type { IDatabaseService, IRepository } from '../interfaces/index.ts';
 import { conditionalUpdate } from '../repositories/conditional-write.ts';
@@ -170,19 +172,28 @@ function resolveListLimit(limit: number | undefined): number {
 }
 
 /**
- * The refusal for a `recipient` that is not a non-empty string, checked
- * before the recipient reaches a query: an object parsed from request input
- * (`{ "$ne": null }`) would otherwise reach a document store's `where` as an
- * operator and match every recipient. The refusal does not repeat the value.
+ * The refusal for a `recipient` that is not a non-empty, well-formed string,
+ * checked before the recipient reaches a query: an object parsed from request
+ * input (`{ "$ne": null }`) would otherwise reach a document store's `where` as
+ * an operator and match every recipient, and a driver that stores U+FFFD for an
+ * unpaired surrogate would match another recipient. The refusal does not repeat
+ * the value.
  *
  * @param recipient - The recipient the caller passed
  * @param method - The refusing method, named in the message
  * @returns The `TypeError` to reject with, or `undefined` when `recipient` is
- *   a non-empty string
+ *   a non-empty, well-formed string
  */
 function recipientRefusal(recipient: unknown, method: string): TypeError | undefined {
-  if (typeof recipient === 'string' && recipient !== '') return undefined;
-  return new TypeError(`DatabaseNotificationStore.${method}: recipient must be a non-empty string`);
+  if (typeof recipient !== 'string' || recipient === '') {
+    return new TypeError(
+      `DatabaseNotificationStore.${method}: recipient must be a non-empty string`,
+    );
+  }
+  if (recipient.isWellFormed()) return undefined;
+  return new TypeError(
+    `DatabaseNotificationStore.${method}: recipient must be well-formed text; it holds an unpaired surrogate`,
+  );
 }
 
 /**
@@ -345,7 +356,8 @@ export class DatabaseNotificationStore implements INotificationStore {
    * unread again on a later page is skipped by the id set, never counted or
    * re-stamped twice. A row deleted between this store's read and this write
    * counts as "not changed" instead of rejecting the call: the conditional
-   * write answers `null` for a missing key, and a source without conditional
+   * write answers `null` for a missing key, or, on an entity with data-change
+   * listeners, can fail at its own commit; and a source without conditional
    * writes takes the unconditional write, whose failure counts the same way
    * once a second read confirms the row is gone. A row moved to another
    * recipient between the read and the write is left alone on both paths — by
@@ -376,7 +388,13 @@ export class DatabaseNotificationStore implements INotificationStore {
       // An eventually consistent source can return a row this call already
       // marked on a later page; never write or count it twice.
       if (marked.has(id)) continue;
-      const result = await conditionalUpdate(repo, id, { recipient }, { readAt });
+      let result: Awaited<ReturnType<typeof conditionalUpdate<Row, EntityKey>>>;
+      try {
+        result = await conditionalUpdate(repo, id, { recipient }, { readAt });
+      } catch (error) {
+        if (await this.#lostRow(error, repo, id, recipient)) continue;
+        throw error;
+      }
       if (result.outcome === 'applied') {
         marked.add(id);
         changed += 1;
@@ -388,9 +406,8 @@ export class DatabaseNotificationStore implements INotificationStore {
       // recipient between this store's read and this write is not marked by
       // this call; the check still races the write, which no source without
       // conditional writes can prevent. A row deleted under the write counts
-      // as "not changed" too — confirmed with a second read, because the
-      // sources do not share one error class for a missing key (the contract
-      // says `Error`).
+      // as "not changed" too — confirmed with a second read, because a
+      // custom adapter may still throw a plain `Error` for a missing key.
       const current = await repo.findById(id);
       // A row another writer already marked keeps its first `readAt`.
       if (current === null || current.recipient !== recipient) continue;
@@ -409,6 +426,27 @@ export class DatabaseNotificationStore implements INotificationStore {
       }
     }
     return changed;
+  }
+
+  /**
+   * Whether a refused write has nothing left to do: a listener's transaction
+   * checks the recipient again at the commit, so a row that is gone or moved by
+   * then fails there. A row another request has marked needs no write either.
+   * Any other error, or a read that fails, is not that.
+   */
+  async #lostRow(
+    error: unknown,
+    repo: IRepository<Row, EntityKey>,
+    id: EntityKey,
+    recipient: string,
+  ): Promise<boolean> {
+    if (!(error instanceof SerializationConflictError)) return false;
+    try {
+      const row = await repo.findById(id);
+      return row === null || row.recipient !== recipient || (row.readAt ?? null) !== null;
+    } catch {
+      return false;
+    }
   }
 
   /** @inheritdoc */

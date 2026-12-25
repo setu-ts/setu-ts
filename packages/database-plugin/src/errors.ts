@@ -172,7 +172,11 @@ export class TenantSchemaConflictError extends Error {
 }
 
 /**
- * Thrown by `TenantDatabases` when a tenant id
+ * Thrown by the tenant data store for a tenant id that is not well-formed text
+ * (since 0.15.0): a database driver stores U+FFFD for an unpaired surrogate, so
+ * the id would name another tenant's rows. No database call is made.
+ *
+ * Also thrown by `TenantDatabases` when a tenant id
  * does not match the tenant-id grammar `^[A-Za-z0-9_-]{1,128}$`: the id is the
  * key the application builds a database from, and one carrying a query
  * fragment, a path separator or a space is an injection attempt, not a
@@ -180,11 +184,11 @@ export class TenantSchemaConflictError extends Error {
  * no LRU slot, no `onClose` call — and the message names the grammar and NEVER
  * contains the refused id.
  *
- * A caller-caused refusal like {@linkcode EntityNotFoundError}, it carries an
+ * A caller-caused refusal like `EntityNotFoundError`, it carries an
  * `HttpStatusHint` of `404 Not Found` — the same status the registry answers
  * `Unknown Tenant` with by default (`unknownTenantStatus` is configurable; this
  * error is always `404`): an id outside the grammar can never name a tenant, so
- * it is answered the way an unknown tenant is. Unlike {@linkcode EntityNotFoundError} it carries NO
+ * it is answered the way an unknown tenant is. Unlike `EntityNotFoundError` it carries NO
  * Problem Details type: `DATABASE_PROBLEM_TYPES` has no 404 row, and the one
  * sibling 404 sets none either.
  *
@@ -195,15 +199,18 @@ export class TenantIdRefusedError extends Error {
   override readonly name = 'TenantIdRefusedError';
 
   /**
-   * Creates the error, naming the grammar the refused id failed and never the
-   * id itself.
+   * Creates the error, naming the rule the refused id failed (the grammar, or
+   * well-formed text) and never the id itself.
    *
    * @param grammar - The tenant-id grammar the check tests against, as the
-   *   regular expression source the refusal names
+   *   regular expression source the refusal names. Without it, the id was not
+   *   well-formed text (since 0.15.0)
    */
-  constructor(grammar: string) {
+  constructor(grammar?: string) {
     super(
-      `TenantDatabases: the tenant id must be a string matching ${grammar}; an id is letters, digits, underscores and hyphens, 1 to 128 characters`,
+      grammar === undefined
+        ? 'DatabaseTenantDataStore: the tenant id must be well-formed text; it holds an unpaired surrogate'
+        : `TenantDatabases: the tenant id must be a string matching ${grammar}; an id is letters, digits, underscores and hyphens, 1 to 128 characters`,
     );
     withHttpStatusHint(this, {
       status: 404,
@@ -696,67 +703,10 @@ const CONFLICT = { status: 409, title: 'Conflict' } as const;
 const UNAVAILABLE = { status: 503, title: 'Service Unavailable' } as const;
 
 /**
- * Thrown when the database rejected a write because a concurrent transaction
- * changed the same data (X38-1, M90f). The operation did **not** happen and
- * **may be retried**.
- *
- * The condition reaches the client as `409 Conflict` — the canonical
- * retryable-signal status — instead of the masked `500` that told a
- * well-behaved client to give up, silently dropping the write and making
- * optimistic concurrency unusable. The original driver error is preserved as
- * `cause`, so the operator's diagnostic still reaches the SQLSTATE (M90j
- * keeps that reachable), while the served `detail` is the fixed sentence
- * here — never the driver message, which on a pg error quotes the failing
- * statement (X12-3 stays closed).
- *
- * The `detail` is also the answer to "what would a caller have been relying
- * on before": a masked `500` carrying `Internal Server Error` and nothing
- * else, which is not a behaviour any caller can depend on.
- *
- * @example
- * ```typescript
- * import { SerializationConflictError } from '@setu-ts/database-plugin';
- * try {
- *   await db.transaction(async (uow) => {
- *     const row = await uow.getRepository('Account').findById(id);
- *     await uow.getRepository('Account').update(id, { balance: row.balance - 10 });
- *   });
- * } catch (err) {
- *   if (err instanceof SerializationConflictError) {
- *     // Retry: the transaction rolled back without applying.
- *   }
- * }
- * ```
- * @since 0.5.0
+ * The write-conflict refusal, shared with the D1 adapter of
+ * `@setu-ts/cloudflare-plugin`. @since 0.5.0
  */
-export class SerializationConflictError extends Error {
-  /** Discriminant for consumers that cannot use `instanceof` across realms. */
-  override readonly name = 'SerializationConflictError';
-
-  /** The server's refusal condition. See docs/problem-types.md. @since 0.14.0 */
-  readonly reason: 'write-conflict' | 'lock-timeout';
-
-  /**
-   * Creates the error. The `message` is the full diagnostic — safe to log,
-   * never to serve.
-   *
-   * @param message - The full diagnostic, safe to log
-   * @param options - The original driver error, preserved as `cause`
-   */
-  constructor(
-    message: string,
-    options?: { cause?: unknown; reason?: 'write-conflict' | 'lock-timeout' },
-  ) {
-    super(message, options);
-    this.reason = options?.reason ?? 'write-conflict';
-    withHttpStatusHint(this, {
-      ...CONFLICT,
-      problem: DATABASE_PROBLEM_TYPES[this.reason],
-      detail:
-        'The write conflicted with a concurrent transaction and was rolled back. It is safe to retry.',
-    });
-  }
-}
+export { SerializationConflictError } from '@setu-ts/common';
 
 /**
  * Thrown when the database, its connection pool, or its network is
@@ -815,14 +765,31 @@ export class DatabaseUnavailableError extends Error {
         ],
       detail:
         this.reason === 'pool-saturated'
-          ? 'The database connection pool is busy. The request was not applied.'
-          : 'The database is temporarily unavailable. The request was not applied.',
+          ? 'The database connection pool is busy.'
+          : 'The database is temporarily unavailable.',
     });
   }
 }
 
+/** What each {@linkcode DatabaseTimeoutError} reason serves. */
+const TIMEOUT_PROBLEMS = {
+  bound: {
+    problem: DATABASE_PROBLEM_TYPES['database-timeout'],
+    detail: 'The database did not answer in time.',
+  },
+  'connection-lost': {
+    problem: DATABASE_PROBLEM_TYPES['database-connection-lost'],
+    detail: 'The database connection closed before the call completed.',
+  },
+  unconfirmed: {
+    problem: DATABASE_PROBLEM_TYPES['database-unconfirmed'],
+    detail: 'The database did not confirm the call.',
+  },
+} as const;
+
 /**
- * The database did not answer within the driver's call bound (`504`).
+ * The database did not answer within the driver's call bound, or did not
+ * confirm the call (`504`).
  * The outcome of a write is **unknown**: the statement may have run.
  * Any retry must be idempotent. The scrubbed driver error is retained as cause.
  *
@@ -838,8 +805,13 @@ export class DatabaseTimeoutError extends Error {
   /** Stable error discriminant. */
   override readonly name = 'DatabaseTimeoutError';
 
-  /** The unanswered-call condition. See docs/problem-types.md. @since 0.14.0 */
-  readonly reason: 'bound' | 'connection-lost';
+  /**
+   * The unanswered-call condition. `'unconfirmed'` (since 0.15.0): MongoDB did
+   * not meet the write concern, or interrupted the call. See
+   * docs/problem-types.md.
+   * @since 0.14.0
+   */
+  readonly reason: 'bound' | 'connection-lost' | 'unconfirmed';
 
   /**
    * @param message - The diagnostic, never served
@@ -847,21 +819,14 @@ export class DatabaseTimeoutError extends Error {
    */
   constructor(
     message: string,
-    options?: { cause?: unknown; reason?: 'bound' | 'connection-lost' },
+    options?: { cause?: unknown; reason?: 'bound' | 'connection-lost' | 'unconfirmed' },
   ) {
     super(message, options);
     this.reason = options?.reason ?? 'bound';
     withHttpStatusHint(this, {
       status: 504,
       title: 'Gateway Timeout',
-      problem:
-        DATABASE_PROBLEM_TYPES[
-          this.reason === 'connection-lost' ? 'database-connection-lost' : 'database-timeout'
-        ],
-      detail:
-        this.reason === 'connection-lost'
-          ? 'The database connection closed before the call completed.'
-          : 'The database did not answer in time.',
+      ...TIMEOUT_PROBLEMS[this.reason],
     });
   }
 }
@@ -959,49 +924,6 @@ export class NotNullViolationError extends Error {
       title: 'Bad Request',
       detail: 'A required field has no value.',
       problem: DATABASE_PROBLEM_TYPES['not-null-violation'],
-    });
-  }
-}
-
-/**
- * Thrown by {@linkcode updateVersioned} and {@linkcode deleteVersioned} when
- * the record does not exist (M128). Nothing was written.
- *
- * The condition reaches the client as `404 Not Found`, with a fixed served
- * `detail`; the entity, when named, is on
- * {@linkcode EntityNotFoundError.entity} and in the logged `message`.
- *
- * @example
- * ```typescript
- * import { deleteVersioned, EntityNotFoundError } from '@setu-ts/database-plugin';
- * try {
- *   await deleteVersioned(repo, id, version);
- * } catch (err) {
- *   if (err instanceof EntityNotFoundError) {
- *     // Already gone.
- *   }
- * }
- * ```
- * @since 0.12.0
- */
-export class EntityNotFoundError extends Error {
-  /** Discriminant for consumers that cannot use `instanceof` across realms. */
-  override readonly name = 'EntityNotFoundError';
-
-  /** The entity the write targeted, when the caller named it. */
-  readonly entity: string | undefined;
-
-  /**
-   * @param message - The full diagnostic, safe to log, never served
-   * @param options - The entity the write targeted
-   */
-  constructor(message: string, options?: { entity?: string }) {
-    super(message);
-    this.entity = options?.entity;
-    withHttpStatusHint(this, {
-      status: 404,
-      title: 'Not Found',
-      detail: 'The record does not exist.',
     });
   }
 }

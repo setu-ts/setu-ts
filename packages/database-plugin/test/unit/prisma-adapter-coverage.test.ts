@@ -5,7 +5,8 @@
  * delete→findById-null, P2025 handling, count, and transaction bridge
  * commit/rollback with data persistence.
  */
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { EntityNotFoundError } from '@setu-ts/common';
 import { createPrismaDataSource, PrismaAdapter } from '../../src/adapters/prisma/prisma-adapter.ts';
 import { createFakePrismaClient } from '../fixtures/fake-prisma-client.ts';
 import type { RecordedCall } from '../fixtures/fake-prisma-client.ts';
@@ -78,7 +79,7 @@ describe('PrismaAdapter — CRUD data-source coverage', () => {
 
     it('update() throws descriptive error for P2025 (not found)', async () => {
       await expect(ds.update('999', { name: 'X' })).rejects.toThrow(
-        "Entity 'User' with id '999' not found",
+        "The 'User' record does not exist.",
       );
     });
 
@@ -207,14 +208,32 @@ describe('PrismaAdapter — CRUD data-source coverage', () => {
     });
   });
 
-  describe('data-source update .catch rethrows non-P2025', () => {
-    it('rethrows non-P2025 errors from update', async () => {
-      const ds = createPrismaDataSource(fakeClient, 'User');
-      // Create a user first, then force a non-P2025 error by corrupting the delegate
-      await ds.create({ id: 'err1', name: 'Test' });
-      // The fake client update always succeeds, so we can't easily trigger non-P2025.
-      // Instead test that the P2025 path transforms properly.
-      await expect(ds.update('999', { name: 'X' })).rejects.toThrow('not found');
+  describe('data-source update failures', () => {
+    const failingUpdate = (error: unknown, findUnique: () => Promise<unknown>) =>
+      createPrismaDataSource(
+        { user: { update: () => Promise.reject(error), findUnique } } as unknown as Parameters<
+          typeof createPrismaDataSource
+        >[0],
+        'User',
+      ).update('1', { name: 'X' });
+    const p2025 = Object.assign(new Error('a required record was not found'), { code: 'P2025' });
+
+    it('rethrows every other error without a second read', async () => {
+      const read = vi.fn(() => Promise.resolve(null));
+      for (const error of [Object.assign(new Error('x'), { code: 'P2039' }), null, 'text']) {
+        await expect(failingUpdate(error, read)).rejects.toBe(error);
+      }
+      expect(read).not.toHaveBeenCalled();
+    });
+
+    it('rethrows P2025 when the row is there, or when the second read fails', async () => {
+      await expect(failingUpdate(p2025, () => Promise.resolve({ id: '1' }))).rejects.toBe(p2025);
+      await expect(
+        failingUpdate(p2025, () => Promise.reject(new Error('connection lost'))),
+      ).rejects.toBe(p2025);
+      await expect(failingUpdate(p2025, () => Promise.resolve(null))).rejects.toBeInstanceOf(
+        EntityNotFoundError,
+      );
     });
   });
 

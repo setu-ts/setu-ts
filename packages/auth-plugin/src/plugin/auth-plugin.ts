@@ -470,7 +470,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       // after the outcome is decided. The sign-in routes, the SAML ACS and
       // the ceremonies report their own outcomes through the same service,
       // and the auth service below reports a refused password through it.
-      authEvents = new AuthEventSource(warn, runtime);
+      authEvents = new AuthEventSource(warn, runtime, compiledSignIn.events);
       ctx.services.register(CAPABILITIES.AUTH_EVENTS, authEvents);
       // Detached deliveries get a bounded chance to finish TWICE:
       // once in `onStopping` while traffic still flows, and again in
@@ -478,11 +478,11 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
       // in-flight requests (application.ts: runStopping, then the request
       // drain, then runShutdown), so an event a request emitted while it was
       // still in flight at stop is waited for AFTER the request drain and
-      // BEFORE any plugin's onClose closes storage. `authEvents` is assigned
-      // here, never unset.
+      // BEFORE any plugin's onClose closes storage. The last drain discards
+      // what is left. `authEvents` is assigned here, never unset.
       const events = authEvents;
       ctx.lifecycle.onStopping(() => events.drain());
-      ctx.lifecycle.onShutdown(() => events.drain());
+      ctx.lifecycle.onShutdown(() => events.drain(true));
       const authSessionService = new AuthSessionService({
         sessionService,
         now: () => runtime.now(),

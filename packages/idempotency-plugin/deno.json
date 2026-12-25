@@ -25,8 +25,8 @@
   },
   "imports": {
     "@aws-sdk/client-dynamodb": "npm:@aws-sdk/client-dynamodb@^3",
-    "drizzle-orm/node-postgres": "npm:drizzle-orm@0.45.2/node-postgres",
-    "drizzle-orm/pg-core": "npm:drizzle-orm@0.45.2/pg-core",
+    "drizzle-orm/node-postgres": "npm:drizzle-orm@^0.45.2/node-postgres",
+    "drizzle-orm/pg-core": "npm:drizzle-orm@^0.45.2/pg-core",
     "ioredis": "npm:ioredis@5.x",
     "mongodb": "npm:mongodb@^7.8.0",
     "pg": "npm:pg@^8.0.0",

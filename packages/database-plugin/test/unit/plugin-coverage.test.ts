@@ -9,7 +9,7 @@
 import { describe, expect, it } from 'vitest';
 import { CAPABILITIES } from '@setu-ts/common';
 import type { HttpMethod } from '@setu-ts/common';
-import { DatabasePlugin } from '../../src/plugin/database-plugin.ts';
+import { DatabasePlugin, resolveLogger } from '../../src/plugin/database-plugin.ts';
 import { createDrizzleDatabase } from '../../src/index.ts';
 import type { IDatabaseService } from '../../src/interfaces/index.ts';
 import type {
@@ -310,6 +310,42 @@ describe('DatabasePlugin — createAdapter branch coverage', () => {
       const repo = db.getRepository('User');
       await repo.create({ id: 'log1', name: 'Logged' });
       expect(logs.length).toBeGreaterThan(0);
+    });
+
+    it.each<[string, () => unknown]>([
+      [
+        'throws',
+        () => {
+          throw new Error('sink closed');
+        },
+      ],
+      ['rejects', () => Promise.reject(new Error('sink closed'))],
+    ])('a logger that %s fails no call and leaves nothing unhandled', async (_how, fail) => {
+      const unhandled: unknown[] = [];
+      const record = (reason: unknown): void => void unhandled.push(reason);
+      process.on('unhandledRejection', record);
+      try {
+        const calls: string[] = [];
+        const line = (message: string): unknown => {
+          calls.push(message);
+          return fail();
+        };
+        const ctx = createFakeContext();
+        ctx.services.register('logger', { debug: line, warn: line });
+        await DatabasePlugin({ type: 'memory', options: { logQueries: true } }).register!(ctx);
+        const repo = ctx.services
+          .get<IDatabaseService>(CAPABILITIES.DATABASE)
+          .getRepository<{ id: string; name: string }>('User');
+        await repo.create({ id: 'u1', name: 'Ada' });
+        expect(await repo.findById('u1')).toEqual({ id: 'u1', name: 'Ada' });
+        resolveLogger(ctx.services)!.warn!('the tenant pool closes too often');
+        expect(calls.length).toBeGreaterThan(2);
+        expect(calls).toContain('the tenant pool closes too often');
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      } finally {
+        process.off('unhandledRejection', record);
+      }
+      expect(unhandled).toEqual([]);
     });
   });
 

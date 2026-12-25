@@ -45,12 +45,22 @@
  * the same unit of work throws `TenantSchemaConflictError` and runs nothing.
  *
  * **Conditional writes guard the tenant column at write time (column arm).**
- * Every built-in non-transactional data source supports them. A source lacking
- * the members keeps the ownership-read then key-write fallback: a
- * delete-and-recreate under the same caller-supplied key can then retarget the
- * write to another tenant. Generated keys avoid that reuse. Both update paths
- * check the returned tenant column before returning it, including Bigtable's
- * separate read-back.
+ * The tenant is compared exactly, also on a column or collection that ignores
+ * case: Drizzle and MongoDB get an extra comparison in the same statement, and
+ * the memory, DynamoDB, Cosmos DB and Bigtable sources compare exactly already.
+ * For any other source the store first reads the row and compares its tenant;
+ * a row that changes owner after that read and before the write is checked, to
+ * an id the column calls equal, can still be written.
+ *
+ * Every built-in data source supports them. Where a transaction defers its
+ * writes, the commit checks the tenant again and throws
+ * `SerializationConflictError` when the row is another tenant's by then. A
+ * custom source lacking the members keeps the ownership-read then key-write
+ * fallback: a delete-and-recreate under the same
+ * key can then retarget the write to another tenant. Only a key that is never
+ * issued twice avoids that: SQLite and D1 reuse a deleted last row's key
+ * without `AUTOINCREMENT`. Both update paths check the returned tenant column
+ * before returning it, including Bigtable's separate read-back.
  *
  * **`find` filters are equality only.** A filter key starting with `$` or a
  * non-scalar value is refused, because some backends (MongoDB) read those as
@@ -79,22 +89,25 @@ import type {
 import { ENTITY_FIELD_RESOLVER } from '../adapters/drizzle/field-for-column.ts';
 import {
   TenantColumnUnresolvedError,
+  TenantIdRefusedError,
   TenantSchemaConflictError,
   UnsupportedQueryFeatureError,
 } from '../errors.ts';
-import { CAPABILITIES, checkWritePrecondition } from '@setu-ts/common';
+import { CAPABILITIES, checkWritePrecondition, EntityNotFoundError } from '@setu-ts/common';
 import { conditionalDelete, conditionalUpdate } from '../repositories/conditional-write.ts';
 import { runTransactionStatement } from '../query/transaction-statement.ts';
-import { adapterInfoOf } from '../services/database-service.ts';
+import { adapterInfoOf, repositoryAdapterOf } from '../services/database-service.ts';
+import { ExactText, matchesExactText } from './exact-text.ts';
 import { DataChangeHooks } from '../services/data-change-hooks.ts';
 import type { IDatabaseService } from '../interfaces/index.ts';
-import type { DatabasePluginOptions } from '../interfaces/index.ts';
+import type { DatabaseAdapterType, DatabasePluginOptions } from '../interfaces/index.ts';
 
-/** The runtime timer's largest delay, and so the largest `acquireTimeoutMs`. */
-const MAX_ACQUIRE_TIMEOUT_MS = 2_147_483_647;
+/** The runtime timer's largest delay, and so the largest `acquireTimeoutMs` and `minOpenMs`. */
+const MAX_TIMER_MS = 2_147_483_647;
 import {
   DEFAULT_ACQUIRE_TIMEOUT_MS,
   DEFAULT_MAX_OPEN,
+  DEFAULT_MIN_OPEN_MS,
   TenantDatabases,
 } from './tenant-databases.ts';
 import { resolveLogger } from '../plugin/database-plugin.ts';
@@ -256,6 +269,14 @@ function assertEqualityFilter(filter: Readonly<Record<string, unknown>>): void {
   }
 }
 
+/** Adapters that compare a precondition's text exactly without being asked. */
+const EXACT_ADAPTERS: ReadonlySet<DatabaseAdapterType> = new Set([
+  'memory',
+  'dynamodb',
+  'cosmos',
+  'bigtable',
+] as const);
+
 /** The default tenant column, when neither the option nor a strategy names one. */
 const DEFAULT_TENANT_COLUMN = 'tenant_id';
 
@@ -271,6 +292,24 @@ function ownedRows(
   tenantId: string,
 ): readonly Record<string, unknown>[] {
   return rows.filter((row) => row[column] === tenantId);
+}
+
+/**
+ * A plain update that answers `null` for a row that does not exist, as
+ * `ITenantDataStore.update` says. The second read keeps an identical error
+ * about another record, such as one a data-change listener threw, an error.
+ */
+async function updateOrNull(
+  repo: TenantRepository,
+  id: EntityKey,
+  data: Readonly<Record<string, unknown>>,
+): Promise<Record<string, unknown> | null> {
+  try {
+    return await repo.update(id, data);
+  } catch (error) {
+    if (error instanceof EntityNotFoundError && (await repo.findById(id)) === null) return null;
+    throw error;
+  }
 }
 
 /**
@@ -372,6 +411,18 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
   #effectiveIsolation(): IsolationMode {
     if (this.#parent !== undefined) return this.#parent.#effectiveIsolation();
     return this.#isolation;
+  }
+
+  /**
+   * The isolation arm one tenant's call runs in.
+   *
+   * @throws {TenantIdRefusedError} When the id holds an unpaired surrogate:
+   *   database drivers store U+FFFD in its place, so such an id would read as
+   *   itself and write as another tenant
+   */
+  #isolationFor(tenantId: string): IsolationMode {
+    if (typeof tenantId === 'string' && !tenantId.isWellFormed()) throw new TenantIdRefusedError();
+    return this.#effectiveIsolation();
   }
 
   /**
@@ -561,7 +612,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
   }
 
   async findAll<E>(tenantId: string, entity: string): Promise<readonly E[]> {
-    const isolation = this.#effectiveIsolation();
+    const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(
         tenantId,
@@ -593,7 +644,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
   }
 
   async findById<E, Id>(tenantId: string, entity: string, id: Id): Promise<E | null> {
-    const isolation = this.#effectiveIsolation();
+    const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(
         tenantId,
@@ -611,7 +662,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     entity: string,
     filter: Readonly<Record<string, unknown>>,
   ): Promise<readonly E[]> {
-    const isolation = this.#effectiveIsolation();
+    const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       assertEqualityFilter(filter);
       return this.#isolatedRun(
@@ -633,7 +684,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     entity: string,
     data: Readonly<Record<string, unknown>>,
   ): Promise<E> {
-    const isolation = this.#effectiveIsolation();
+    const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(
         tenantId,
@@ -654,13 +705,13 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     id: Id,
     data: Readonly<Record<string, unknown>>,
   ): Promise<E | null> {
-    const isolation = this.#effectiveIsolation();
+    const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(
         tenantId,
         entity,
         isolation,
-        (repo) => repo.update(id as EntityKey, data) as unknown as Promise<E | null>,
+        (repo) => updateOrNull(repo, id as EntityKey, data) as unknown as Promise<E | null>,
       );
     }
     const col = this.#column(entity);
@@ -676,13 +727,22 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     if (Object.keys(stripped).length === 0) {
       return (await this.#ownedRow(tenantId, entity, id as EntityKey)) as unknown as E | null;
     }
-    const result = await conditionalUpdate(repo, id as EntityKey, { [col]: tenantId }, stripped);
+    const tenant = await this.#writeTenant(tenantId, entity, id as EntityKey);
+    if (tenant === null) return null;
+    const result = await conditionalUpdate(
+      repo,
+      id as EntityKey,
+      { [col]: tenant.value },
+      stripped,
+    );
     if (result.outcome === 'not-matched') return null;
-    let updated: Record<string, unknown>;
+    let updated: Record<string, unknown> | null;
     if (result.outcome === 'unsupported') {
-      const existing = await this.#ownedRow(tenantId, entity, id as EntityKey);
-      if (existing === null) return null;
-      updated = await repo.update(id as EntityKey, stripped);
+      if (!tenant.read && (await this.#ownedRow(tenantId, entity, id as EntityKey)) === null) {
+        return null;
+      }
+      updated = await updateOrNull(repo, id as EntityKey, stripped);
+      if (updated === null) return null;
     } else {
       updated = result.row;
     }
@@ -698,18 +758,44 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
   }
 
   async delete<Id>(tenantId: string, entity: string, id: Id): Promise<boolean> {
-    const isolation = this.#effectiveIsolation();
+    const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(tenantId, entity, isolation, (repo) => repo.delete(id as EntityKey));
     }
     const repo = this.#repo(entity);
+    const tenant = await this.#writeTenant(tenantId, entity, id as EntityKey);
+    if (tenant === null) return false;
     const result = await conditionalDelete(repo, id as EntityKey, {
-      [this.#column(entity)]: tenantId,
+      [this.#column(entity)]: tenant.value,
     });
     if (result.outcome !== 'unsupported') return result.outcome === 'applied';
-    const existing = await this.#ownedRow(tenantId, entity, id as EntityKey);
-    if (existing === null) return false;
+    if (!tenant.read && (await this.#ownedRow(tenantId, entity, id as EntityKey)) === null) {
+      return false;
+    }
     return this.#repo(entity).delete(id as EntityKey);
+  }
+
+  /**
+   * The tenant condition of a write, compared by its exact characters.
+   *
+   * @returns The value for the precondition and whether the row was read to
+   *   check it here, or `null` when that read found no row of this tenant
+   */
+  async #writeTenant(
+    tenantId: string,
+    entity: string,
+    id: EntityKey,
+  ): Promise<{ readonly value: string; readonly read: boolean } | null> {
+    const info = repositoryAdapterOf(this.#unitOfWork ?? this.#service, this.#service);
+    if (info !== undefined && matchesExactText(info.adapter)) {
+      // Only the data sources that know the class accept it; others refuse it by name.
+      return { value: new ExactText(tenantId) as unknown as string, read: false };
+    }
+    if (info !== undefined && EXACT_ADAPTERS.has(info.type)) {
+      return { value: tenantId, read: false };
+    }
+    const owned = await this.#ownedRow(tenantId, entity, id);
+    return owned === null ? null : { value: tenantId, read: true };
   }
 
   /**
@@ -733,7 +819,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     where: WritePrecondition,
     data: Readonly<Record<string, unknown>>,
   ): Promise<E | null> {
-    const isolation = this.#effectiveIsolation();
+    const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(tenantId, entity, isolation, async (repo) => {
         if (repo.updateWhere === undefined) throw conditionalWriteRefusal('updateWhere');
@@ -749,9 +835,11 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     );
     const repo = this.#repo(entity);
     if (repo.updateWhere === undefined) throw conditionalWriteRefusal('updateWhere');
+    const tenant = await this.#writeTenant(tenantId, entity, id as EntityKey);
+    if (tenant === null) return null;
     const updated = await repo.updateWhere(
       id as EntityKey,
-      { ...checked, [col]: tenantId },
+      { ...checked, [col]: tenant.value },
       stripped,
     );
     if (updated === null) return null;
@@ -776,7 +864,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     id: Id,
     where: WritePrecondition,
   ): Promise<boolean> {
-    const isolation = this.#effectiveIsolation();
+    const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(tenantId, entity, isolation, async (repo) => {
         if (repo.deleteWhere === undefined) throw conditionalWriteRefusal('deleteWhere');
@@ -786,7 +874,9 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     const { col, where: checked } = this.#precondition(entity, where);
     const repo = this.#repo(entity);
     if (repo.deleteWhere === undefined) throw conditionalWriteRefusal('deleteWhere');
-    return await repo.deleteWhere(id as EntityKey, { ...checked, [col]: tenantId });
+    const tenant = await this.#writeTenant(tenantId, entity, id as EntityKey);
+    if (tenant === null) return false;
+    return await repo.deleteWhere(id as EntityKey, { ...checked, [col]: tenant.value });
   }
 
   /**
@@ -846,10 +936,9 @@ export interface DatabaseTenantDataStoreOptions {
   readonly maxOpen?: number;
   /**
    * Most an `acquire` waits at capacity, in ms (default 30 000; an integer
-   * from 1 to 2147483647 — the runtime timer's range). ONE total bound per
-   * `acquire`, however many wait rounds it takes: the wait ends when a close
-   * or a build settles or an entry is released idle (whichever first), and
-   * past the bound the acquire refuses with `DatabaseUnavailableError`
+   * from 1 to 2147483647 — the runtime timer's range). It bounds the wait for
+   * a slot, not the build that follows. Tenants wait in one line, in order of
+   * arrival. Past the bound the acquire refuses with `DatabaseUnavailableError`
    * (`reason: 'pool-saturated'`, a 503) whose message names `maxOpen` and
    * `acquireTimeoutMs`, never the tenant id. At the bound the pool counts
    * services still building, open, and still closing. When every open
@@ -858,6 +947,19 @@ export interface DatabaseTenantDataStoreOptions {
    * build is in flight, the acquire waits for it instead.
    */
   readonly acquireTimeoutMs?: number;
+  /**
+   * How long a tenant's service stays open after it was built before it may be
+   * closed for another tenant, in ms (default 100; an integer from 0 to
+   * 2147483647; `0` closes an idle service at once). It limits how often the
+   * pool reconnects when more than `maxOpen` tenants are active together: the
+   * requests of a tenant without a service wait a little longer instead. When
+   * the pool keeps closing services, raise `maxOpen`; the pool warns when it
+   * closed more than `maxOpen` within a minute. The pool is for long-running
+   * processes, not for Workers.
+   *
+   * @since 0.15.0
+   */
+  readonly minOpenMs?: number;
   /**
    * Called after a tenant's database service has closed — on LRU eviction, on
    * the store's `close()`, for a build `close()` waited for, and for a build
@@ -899,9 +1001,9 @@ export interface DatabaseTenantDataStoreOptions {
  * when the registry serves this package's hooks — every per-tenant service is
  * built with those hooks, so its writes emit through the same subscriptions;
  * a foreign or absent source leaves the services built without hooks, as
- * today. `maxOpen` and `onClose` are validated HERE, at the call: `maxOpen`
- * not an integer >= 1 throws `RangeError`; `maxOpen` or `onClose` without
- * `databases` throws `TypeError`; a non-function `onClose` throws `TypeError`.
+ * today. The options are validated HERE, at the call: a number
+ * outside its range throws `RangeError`; an option without `databases`
+ * throws `TypeError`; a non-function `onClose` throws `TypeError`.
  *
  * @param options - The `databases` factory, the LRU bound and the close callback
  * @returns A factory the multi-tenancy plugin resolves in `onInit`
@@ -957,10 +1059,25 @@ export function createDatabaseTenantDataStore(
     options?.acquireTimeoutMs !== undefined &&
     (!Number.isInteger(options.acquireTimeoutMs) ||
       options.acquireTimeoutMs < 1 ||
-      options.acquireTimeoutMs > MAX_ACQUIRE_TIMEOUT_MS)
+      options.acquireTimeoutMs > MAX_TIMER_MS)
   ) {
     throw new RangeError(
-      `createDatabaseTenantDataStore: acquireTimeoutMs must be an integer from 1 to ${String(MAX_ACQUIRE_TIMEOUT_MS)}, got ${String(options.acquireTimeoutMs)}`,
+      `createDatabaseTenantDataStore: acquireTimeoutMs must be an integer from 1 to ${String(MAX_TIMER_MS)}, got ${String(options.acquireTimeoutMs)}`,
+    );
+  }
+  if (options?.minOpenMs !== undefined && options.databases === undefined) {
+    throw new TypeError(
+      'createDatabaseTenantDataStore: minOpenMs keeps the per-tenant database services open; it needs the databases option',
+    );
+  }
+  if (
+    options?.minOpenMs !== undefined &&
+    (!Number.isInteger(options.minOpenMs) ||
+      options.minOpenMs < 0 ||
+      options.minOpenMs > MAX_TIMER_MS)
+  ) {
+    throw new RangeError(
+      `createDatabaseTenantDataStore: minOpenMs must be an integer from 0 to ${String(MAX_TIMER_MS)}, got ${String(options.minOpenMs)}`,
     );
   }
   if (options?.onClose !== undefined && typeof options.onClose !== 'function') {
@@ -986,6 +1103,7 @@ export function createDatabaseTenantDataStore(
       databases: options.databases,
       maxOpen: options.maxOpen ?? DEFAULT_MAX_OPEN,
       acquireTimeoutMs: options.acquireTimeoutMs ?? DEFAULT_ACQUIRE_TIMEOUT_MS,
+      minOpenMs: options.minOpenMs ?? DEFAULT_MIN_OPEN_MS,
       runtime,
       logger: resolveLogger(services),
       hooks,

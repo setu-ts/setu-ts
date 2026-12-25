@@ -28,6 +28,13 @@ import type { SqlTag } from '../../src/adapters/pgvector/pgvector-sql.ts';
 import { filterCondition } from '../../src/adapters/pgvector/pgvector-sql.ts';
 
 const dialect = new PgDialect();
+
+it('runs on the Drizzle version the run asks for', async () => {
+  const { npmVersion } = await import('drizzle-orm/version');
+  // `pnpm run check:compat` sets it; without this, a broken alias would test the newest twice.
+  if (process.env['SETU_DRIZZLE_ORM'] === 'floor') expect(npmVersion).toBe('0.45.2');
+  expect(npmVersion).toMatch(/^0\.45\./);
+});
 const spec: VectorCollectionSpec = Object.freeze({
   name: 'documents',
   dimensions: 3,

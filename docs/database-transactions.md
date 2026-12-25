@@ -42,6 +42,13 @@ isolation through the database service; an omitted declaration is refused rather
 the adapter default. Prisma needs a resolved `provider` for an isolation request: when its client
 provider cannot be detected, set `options.provider` explicitly.
 
+**Prisma on MySQL under `repeatable-read` (MySQL's default)** can return the row as it was before
+from `update()`. It happens when another session changed the row after your transaction first read
+and your update writes the values the row already has: MySQL then changes nothing, and Prisma reads
+the row from the transaction's older snapshot. The stored row is right. Read committed data with
+`isolation: 'read-committed'`, or do not use the returned row there. Drizzle on MySQL reads the row
+back with a lock and returns the stored one.
+
 ## Optimistic locking
 
 `updateVersioned` and `deleteVersioned` write only while the record still carries the version you
@@ -73,15 +80,15 @@ export async function editArticle(
 
 - Outside a transaction, a stale version throws `VersionConflictError` (`409 Conflict`, "The record
   was changed after it was read. Reload it and try again."); a missing record throws
-  `EntityNotFoundError` (`404 Not Found`). With `errorHandler` registered both are served as Problem
-  Details, with no id or version in the body's `detail`. Pass `{ entity: 'Article' }` to have the
-  errors carry the entity for your logs.
+  `EntityNotFoundError` (`404 Not Found`, from `@setu-ts/common`), as a plain `update()` does. With
+  `errorHandler` registered both are served as Problem Details, with no id or version in the body's
+  `detail`. Pass `{ entity: 'Article' }` to have the errors carry the entity for your logs.
 - The helper owns the version field (default `version`, or `{ field: 'lockVersion' }`): `data` must
   not set it, the expected version must be a non-negative safe integer, and both are refused before
   any I/O. `create` does not stamp a first version — include `version: 1` yourself.
 - It works with any repository that has `updateWhere` — an outer repository, `uow.getRepository()`
-  and a tenant repository. Inside a transaction it applies on Drizzle, Prisma, MongoDB, DynamoDB,
-  Cosmos DB and Bigtable; the memory and D1 transaction sources answer
+  and a tenant repository. Inside a transaction it applies on every built-in adapter. A custom
+  adapter whose transactions lack conditional writes answers
   `UnsupportedQueryFeatureError('conditional-write')` (`501`) rather than a non-atomic write. The
   refusal names the bound adapter, including `custom`; a directly constructed `BaseRepository`
   without an adapter type names `database-plugin`.
@@ -127,20 +134,34 @@ export async function editArticle(
 - **Inside a DynamoDB, Cosmos DB or Bigtable unit of work** the predicate is checked against the
   committed row at the call: a miss returns `null` / `false` and buffers nothing. A match buffers
   the write with its precondition carried to the commit (a DynamoDB `ConditionExpression`, a Cosmos
-  `ifMatch` on the row's `_etag`, the Bigtable CheckAndMutateRow test). If another writer changed
-  the row before the commit, nothing is applied and the commit throws `SerializationConflictError`
-  (`409`, rolled back, safe to retry), with the driver's failure as `cause`; so `updateVersioned` in
-  a unit of work returns the row at the call, and the unit of work fails at commit when it lost. A
-  conditional write must be the row's only write in that unit of work: a conditional write to a row
-  already written there, or any write to the row after one, is refused before it is buffered (before
-  any read when the calls run one after another; two concurrent calls on one row may both read, and
-  the second is refused when it buffers) (`CosmosTransactionScopeError`,
-  `BigtableTransactionScopeError`, and on DynamoDB the existing one-write-per-key refusal). A
-  Bigtable conditional write must be the unit of work's only write. Inside a transaction on MongoDB,
-  and on SQL at `repeatable-read` or `serializable`, a lost race raises `SerializationConflictError`
-  (`409`, safe to retry the whole transaction) from the conflicting write, so one retry loop catches
-  both shapes. MySQL at `repeatable-read`, its default, is the exception: the lost race raises
-  `VersionConflictError` (`409`), so retry the whole transaction on that error too.
+  `ifMatch` on the row's `_etag`, the Bigtable CheckAndMutateRow test). If the predicate no longer
+  holds at the commit (on Cosmos DB, if the row changed at all), nothing is applied and the commit
+  throws `SerializationConflictError` (`409`, rolled back: run the whole transaction again), with
+  the driver's failure as `cause`; so `updateVersioned` in a unit of work returns the row at the
+  call, and the unit of work fails at commit when it lost. A conditional write must be the row's
+  only write in that unit of work: a conditional write to a row already written there, or any write
+  to the row after one, is refused before it is buffered (before any read when the calls run one
+  after another; two concurrent calls on one row may both read, and the second is refused when it
+  buffers) (`CosmosTransactionScopeError`, `BigtableTransactionScopeError`, and on DynamoDB the
+  existing one-write-per-key refusal). A Bigtable conditional write must be the unit of work's only
+  write. Inside a transaction on MongoDB, and on SQL at `repeatable-read` or `serializable`, a lost
+  race raises `SerializationConflictError` (`409`: run the whole transaction again) from the
+  conflicting write, so one retry loop catches both shapes. MySQL at `repeatable-read`, its default,
+  is the exception: the lost race raises `VersionConflictError` (`409`), so retry the whole
+  transaction on that error too.
+- **Inside a D1 unit of work** the predicate is also checked against the committed row at the call,
+  and again when the commit sends its one `batch()`: checks run first, against the stored rows, and
+  a row that no longer matches rolls the batch back with `SerializationConflictError` (`409`).
+  Besides the write itself, each conditional write adds one check to the batch, or two when the unit
+  of work already holds a write. Unlike the three above, it may share its row with other writes. But
+  D1 reads never see the unit of work's own writes, so a second condition on a column it already
+  changed misses at the call or fails the commit on every try: make one versioned write per row and
+  unit of work. The commit also fails when a trigger or a foreign key's `ON DELETE SET NULL` changes
+  a column before a later conditional write that names it.
+- **Inside a memory-adapter transaction** the predicate sees the transaction's own writes. The
+  commit throws the same `409` and saves nothing when the row is gone, or when a column that a
+  condition named no longer holds the value the transaction first found there. It writes only the
+  columns the transaction set, so another request's change of another column stays.
 - On a miss the record is read once to choose the error, so a delete that lands in between is
   reported as not found (`404`) outside a transaction and at `read-committed`. Inside a transaction
   whose snapshot predates the delete — `repeatable-read` or `serializable` on PostgreSQL,
@@ -317,10 +338,13 @@ writes `updateVersioned` / `deleteVersioned`, which go through `updateWhere` / `
 do not: `query()`, the typed Drizzle seam, a write a listener makes through the event's `scope` (the
 recursion guard), and a write that changed nothing — a missing row or a failed precondition.
 
-On the memory and D1 adapters the transaction-scoped data source has no conditional writes, so an
-outside-transaction `updateWhere`, `deleteWhere` or versioned write on a WATCHED entity is refused
-by name with `UnsupportedQueryFeatureError` (`'conditional-write'`, 501) instead of running outside
-the transaction: the refusal message names the missing member, as the repository's own refusal does.
+An outside-transaction `updateWhere`, `deleteWhere` or versioned write on a watched entity runs in
+the write's own short transaction. On the adapters that check the condition again at the commit
+(memory, D1, DynamoDB, Cosmos DB and Bigtable), a row that stops matching in between therefore
+throws `SerializationConflictError` (`409`) instead of answering `null` or `false`. On MongoDB the
+write itself can throw it, as in any transaction. A custom adapter whose transactions lack
+conditional writes refuses the write with `UnsupportedQueryFeatureError` (`'conditional-write'`,
+`501`).
 
 On an entity with field encryption, each encrypted field present in `before` or `after` is the fixed
 string `'[encrypted]'`; the value the write returns to its caller still carries the plaintext.

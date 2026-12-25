@@ -21,6 +21,7 @@ import {
   isLockTimeout,
   refusedInputOf,
   isValueTypeRefusal,
+  isUnconfirmedCall,
 } from '../../src/errors/classify.ts';
 import {
   DatabaseTimeoutError,
@@ -198,6 +199,7 @@ describe('driver condition signals', () => {
       'WARN_DATA_TRUNCATED',
     ].map((code) => [code, { code }, { code: code + 'x' }] as const),
     ['adapter originalCode', adapterCause('postgres', '22001'), adapterCause('postgres', '22012')],
+    ['mariadb 1265', adapterCause('mysql', '1265'), adapterCause('postgres', '1265')],
     ['mariadb 1366', adapterCause('mysql', '1366'), adapterCause('postgres', '1366')],
     ['mariadb 1292', adapterCause('mysql', '1292'), adapterCause('postgres', '1292')],
     ['mariadb 1525', adapterCause('mysql', '1525'), adapterCause('postgres', '1525')],
@@ -211,10 +213,68 @@ describe('driver condition signals', () => {
   }
 
   it('reads mariadb value-refusal codes only from the MySQL adapter cause', () => {
-    for (const code of ['1366', '1292', '1525']) {
+    for (const code of ['1265', '1366', '1292', '1525']) {
       expect(isValueTypeRefusal({ code })).toBe(false);
       expect(refusedInputOf({ code })).toBeNull();
     }
+  });
+});
+
+describe('MongoDB calls the server did not confirm', () => {
+  // A write-concern error names what went wrong with the CONCERN; the write was applied,
+  // unless its result also lists a write error.
+  for (const code of [64, 79, 100, 10107, 11000, 11601, undefined]) {
+    it(`a write-concern error with code ${code} is unconfirmed, whatever the code means alone`, async () => {
+      const { MongoWriteConcernError } = await import('mongodb');
+      const real = new MongoWriteConcernError({
+        writeConcernError: { ...(code === undefined ? {} : { code }), errmsg: 'x' },
+        ok: 1,
+      } as never);
+      expect(real.name).toBe('MongoWriteConcernError');
+      real.addErrorLabel('TransientTransactionError');
+      for (const error of [real, new Error('wrapped', { cause: real })]) {
+        expect(classifyDriverError(error, 'mongodb')).toBe('timeout');
+        expect(isUnconfirmedCall(error, 'mongodb')).toBe(true);
+      }
+      expect(classifyDriverError(real, 'mongodb', 'transaction-work')).toBe('timeout');
+    });
+  }
+
+  it('reads a write refused beside a missed write concern as refused', async () => {
+    const { MongoWriteConcernError } = await import('mongodb');
+    const refusedWith = (code: number) =>
+      new MongoWriteConcernError({
+        ok: 1,
+        n: 0,
+        writeErrors: [{ index: 0, code, errmsg: 'x' }],
+        writeConcernError: { code: 100, errmsg: 'x' },
+      } as never);
+    for (const [code, kind] of [
+      [11000, 'duplicate'],
+      [121, null],
+    ] as const) {
+      expect(classifyDriverError(refusedWith(code), 'mongodb')).toBe(kind);
+      expect(isUnconfirmedCall(refusedWith(code), 'mongodb')).toBe(false);
+    }
+  });
+
+  it('reads Interrupted (11601) only under the mongodb adapter', () => {
+    expect(classifyDriverError({ code: 11601 }, 'mongodb')).toBe('timeout');
+    for (const adapter of [undefined, 'cosmos', 'bigtable', 'drizzle'] as const) {
+      expect(classifyDriverError({ code: 11601 }, adapter)).toBeNull();
+    }
+  });
+
+  it('leaves every other timeout, and an already classified error, alone', () => {
+    for (const error of [{ name: 'MongoNetworkTimeoutError' }, { code: 'P1008' }, null, 'x']) {
+      expect(isUnconfirmedCall(error, 'mongodb')).toBe(false);
+    }
+    expect(
+      classifyDriverError(
+        new DatabaseTimeoutError('x', { cause: { name: 'MongoWriteConcernError' } }),
+        'mongodb',
+      ),
+    ).toBeNull();
   });
 });
 

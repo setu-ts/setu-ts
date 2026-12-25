@@ -283,36 +283,46 @@ nameable method reports nothing, `verifyCredentials` reports a refusal only when
 `local.verify` is configured, and a sign-in held for a second factor is reported when that factor
 completes.
 
-Delivery is detached from the response: it runs after the outcome is decided, in emission order (one
-delivery chained after the previous), tracked in the source, and handed to the runtime's `waitUntil`
-(on Workers, at most 30 s after the response) — a listener that never settles cannot hang a sign-in.
+Delivery is detached from the response, so a listener that never settles cannot hang a sign-in. Each
+listener function has its own queue and gets one event at a time, so a slow listener delays only its
+own events. A listener that throws or rejects logs one fixed `warn`, never changes the outcome, and
+gets the next event as usual.
 
-A listener call over 5000 ms is abandoned with one `warn` and the next listener still runs; that
-listener is then skipped, with one `warn` per run, until the abandoned call settles, so its calls
-never overlap. The backlog has two classes of 1000 pending deliveries each, failed sign-ins and
-everything else: an event arriving while its class is full is dropped, with one fixed `warn` per
-class per run of drops (a run ends when that class has drained).
+- **Order.** Sign-ins and sign-outs are delivered before waiting failures. After ten in a row one
+  waiting failure goes next, so neither kind can hide the other. Each kind keeps its own order.
+- **Time.** `event.occurredAt` is when it happened, in epoch milliseconds. A listener can run later,
+  so store this value.
+- **Slow listeners.** A call still running after `listenerTimeoutMs` is reported at `warn`, at most
+  once a minute, and is not cancelled. The next event waits for it; nothing is skipped.
+- **Drops.** While the application runs, an event is dropped for a listener only when `maxPending`
+  events of its kind already wait there, or on Workers when its request has ended (after 25 s). A
+  `warn` gives the count, at most once a minute per kind.
+- **Shutdown.** The application waits for the listeners in `onStopping` and again in `onShutdown`,
+  after the last request, each for at most `drainTimeoutMs`. What is left then is discarded with one
+  `warn` giving the count.
 
-Any unauthenticated client can produce failed sign-ins, so a flood of them can drop other failures
-but cannot push a sign-in or a sign-out out of the backlog; it is still delivered after the failures
-already queued, so a stop — or, on Workers, the 30 s `waitUntil` limit after the response — during a
-flood can abandon it with the remaining deliveries. The sign-in and sign-out class has no per-user
-share, so one account can fill it alone — by signing in repeatedly, or by replaying one cookie's
-logout, since an encrypted cookie keeps its record — and push other users' rows out until the flood
-stops (its own rows name it).
+```typescript
+AuthPlugin({
+  jwt: { secret: config.get('JWT_SECRET') },
+  signIn: {
+    providers: [],
+    events: { maxPending: 10_000, listenerTimeoutMs: 5_000, drainTimeoutMs: 5_000 }, // the defaults
+  },
+});
+```
 
-A global `rateLimitMiddleware` keyed per client (a `keyGenerator`, or the resolved principal or
-client IP) and limited to the sign-in paths and `POST <basePath>/logout` — the plugin installs those
-routes, so the limiter is added with `app.middleware.add` and scoped by `exclude` or a path check —
-bounds each client's flood only while its limit stays below the listener's sustained delivery rate;
-per-client keys do not bound the total across clients, and one `'anonymous'` key shared by every
-caller bounds them together.
+On Cloudflare Workers, a request's leftover work ends about 30 s after its response. An event not
+delivered 25 s after it happened is therefore dropped and counted, and a call still running then
+gives up its turn, unreported if it has not yet run for `listenerTimeoutMs`; only there can two
+calls of one listener overlap. This needs `waitUntil` passed to `RuntimePlugin`, as the generated
+Worker entry does: without it a call can end with its request and leave that listener's queue
+waiting.
 
-Stop drains the source on `onStopping` and again on `onShutdown`, after the kernel's request drain,
-so an event a request emitted while stop was draining is still waited for; a drain that reaches its
-5000 ms bound abandons the remaining deliveries with one `warn`. Listeners of one event run in
-subscription order. A listener that throws or rejects logs one fixed `warn` and never changes the
-outcome.
+Any unauthenticated client can produce failed sign-ins, and one account can sign in repeatedly, so a
+flood can still fill its own kind's queue. A `rateLimitMiddleware` keyed per client and limited to
+the sign-in paths and `POST <basePath>/logout` bounds what one client can add; the plugin installs
+those routes, so add the limiter with `app.middleware.add` and scope it by `exclude` or a path
+check.
 
 A failure event NEVER carries the submitted identifier or secret. `userId` appears only when the
 server knew the identity independently of the submission; `tenantId` when multi-tenancy resolved

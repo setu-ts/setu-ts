@@ -300,7 +300,7 @@ describe('RabbitMqBroker durability', () => {
       const error = await failureOf(broker.publish('orders.created', { id: 1 }));
       expect(error).toBeInstanceOf(BackendUnavailableError);
       expect(httpStatusHintOf(error)?.status).toBe(503);
-      expect(httpStatusHintOf(error)?.detail).toBe('The request was not applied.');
+      expect(httpStatusHintOf(error)?.detail).toBe('The backend is unavailable.');
       expect((error as BackendUnavailableError).source).toBe('messaging-plugin: rabbitmq publish');
       // amqplib's own refusal of a call on a closed channel, kept for the log.
       expect((error as { cause: { name: string } }).cause.name).toBe('IllegalOperationError');

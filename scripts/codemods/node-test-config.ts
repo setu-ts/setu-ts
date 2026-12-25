@@ -48,6 +48,15 @@ export function projectsFor(member: string) {
     }));
 }
 
+/** The floor's name for a `drizzle-orm` import when `SETU_DRIZZLE_ORM` is `floor`, else null. */
+export function drizzleFloorSpecifier(
+  specifier: string,
+  version: string | undefined,
+): string | null {
+  if (version !== 'floor' || !/^drizzle-orm(\/|$)/.test(specifier)) return null;
+  return specifier.replace('drizzle-orm', 'drizzle-orm-floor');
+}
+
 export function configurationFor(member: string) {
   const include =
     member === 'tooling'
@@ -75,6 +84,15 @@ export function configurationFor(member: string) {
         enforce: 'pre',
         resolveId(specifier) {
           return sourceExport(specifier);
+        },
+      },
+      {
+        // Runs a member's Drizzle suites on the lowest version its peer range accepts.
+        name: 'setu-drizzle-floor',
+        enforce: 'pre',
+        async resolveId(specifier, importer) {
+          const floor = drizzleFloorSpecifier(specifier, process.env['SETU_DRIZZLE_ORM']);
+          return floor === null ? null : await this.resolve(floor, importer, { skipSelf: true });
         },
       },
       {

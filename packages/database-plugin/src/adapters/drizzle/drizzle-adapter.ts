@@ -8,8 +8,13 @@
  * @module
  */
 
+import { declareExactText, unwrapExactText } from '../../tenancy/exact-text.ts';
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
-import { assertPrimaryKeyUnchanged, InvalidCursorError } from '@setu-ts/common';
+import {
+  assertPrimaryKeyUnchanged,
+  InvalidCursorError,
+  EntityNotFoundError,
+} from '@setu-ts/common';
 import type { SQL } from 'drizzle-orm';
 
 import type { DatabaseAdapterOptions, DrizzleAdapterOptions } from '../../interfaces/index.ts';
@@ -153,6 +158,8 @@ type DrizzleSelectQuery = PromiseLike<Record<string, unknown>[]> & {
   orderBy(...expressions: unknown[]): DrizzleSelectQuery;
   limit(value: number | SQL): DrizzleSelectQuery;
   offset(value: number): DrizzleSelectQuery;
+  /** MySQL and PostgreSQL row locking; absent on SQLite. */
+  for?(strength: 'update'): DrizzleSelectQuery;
 };
 
 type DrizzleInsert = {
@@ -445,6 +452,7 @@ export class DrizzleAdapter implements IDatabaseAdapter {
         throw new Error('drizzle-orm did not export the required query operators');
       }
       this._operators = operators;
+      if (jsonDialect !== undefined) declareExactText(this, DrizzleAdapter.prototype);
       if (operators.mysqlProxy && !this._proxyWarned) {
         this._proxyWarned = true;
         this._warn?.(
@@ -974,15 +982,22 @@ function createDrizzleDataSourceInner(
   const readBack = async (
     db: DrizzleInstance,
     id: import('@setu-ts/common').EntityKey,
+    latest = false,
   ): Promise<Record<string, unknown> | null> => {
     const values = keyValues(id, keyColumns, `read-back on '${entity}'`);
     const predicates = keyColumns.map((column, index) =>
       operators.eq(columnFor(drizzleTable, entity, column), values[index]),
     );
-    const rows = await db
+    const query = db
       .select()
       .from(drizzleTable)
       .where(operators.and(...predicates));
+    // MySQL's snapshot still shows the old row after a write that changed no
+    // value. A locking read returns the latest one, which this transaction
+    // already holds. The proxy has no transaction for a lock to live in.
+    const rows = await (latest && operators.mysqlProxy !== true && query.for !== undefined
+      ? query.for('update')
+      : query);
     return rows[0] ?? null;
   };
   const write = async (
@@ -997,7 +1012,7 @@ function createDrizzleDataSourceInner(
       const count = affectedRowsOf(await (make(db) as unknown), entity, operation);
       if (operation === 'delete') return count > 0 ? [{}] : [];
       if (conditional && count === 0) return [];
-      const row = await readBack(db, id);
+      const row = await readBack(db, id, true);
       return row === null ? [] : [row];
     };
     return operation === 'delete' ? await run(instance) : await pair(run);
@@ -1123,7 +1138,8 @@ function createDrizzleDataSourceInner(
     },
 
     async updateWhere(id, where, data) {
-      const checked = checkWritePrecondition(where, data);
+      const plain = unwrapExactText(where);
+      const checked = checkWritePrecondition(plain.where, data);
       if (!checked.ok) {
         throw new UnsupportedQueryFeatureError('write-precondition', 'drizzle', checked.problem);
       }
@@ -1141,6 +1157,7 @@ function createDrizzleDataSourceInner(
       const predicate = operators.and(
         ...keyPredicates,
         predicateFor(drizzleTable, entity, where, operators),
+        ...exactTextPredicates(drizzleTable, entity, where, plain.exact, operators),
       );
       const rows = await write(
         'update',
@@ -1151,7 +1168,8 @@ function createDrizzleDataSourceInner(
       return rows[0] ?? null;
     },
     async deleteWhere(id, where) {
-      const checked = checkWritePrecondition(where);
+      const plain = unwrapExactText(where);
+      const checked = checkWritePrecondition(plain.where);
       if (!checked.ok) {
         throw new UnsupportedQueryFeatureError('write-precondition', 'drizzle', checked.problem);
       }
@@ -1164,6 +1182,7 @@ function createDrizzleDataSourceInner(
       const predicate = operators.and(
         ...keyPredicates,
         predicateFor(drizzleTable, entity, where, operators),
+        ...exactTextPredicates(drizzleTable, entity, where, plain.exact, operators),
       );
       const rows = await write(
         'delete',
@@ -1386,6 +1405,69 @@ function columnFor(table: DrizzleTable, entity: string, field: string): unknown 
     );
   }
   return table[field];
+}
+
+/** MySQL types that already compare by their bytes, and that `CONVERT` would turn into `NULL`. */
+const MYSQL_BYTE_TYPE = /^\s*(?:(?:var)?binary|(?:tiny|medium|long)?blob)\b/i;
+
+/**
+ * Builds the comparisons an `ExactText` needs beside the plain equality, which
+ * the column's collation decides and which keeps the index in use.
+ *
+ * The value goes through the column's own encoder. A number or bytes compare
+ * exactly already. Text does not, whatever the column's type, so both sides are
+ * compared as text under a collation that ignores nothing.
+ *
+ * @throws {UnsupportedQueryFeatureError} When the dialect is unknown, or the
+ *   encoder returns something no comparison is known for
+ */
+function exactTextPredicates(
+  table: DrizzleTable,
+  entity: string,
+  where: Readonly<Record<string, unknown>>,
+  exact: readonly string[],
+  operators: DrizzleOperators,
+): unknown[] {
+  const refuse = (detail: string): never => {
+    throw new UnsupportedQueryFeatureError('write-precondition', 'drizzle', detail);
+  };
+  return exact.flatMap((field) => {
+    const { sql, sqlClass, jsonDialect: dialect } = operators;
+    if (sql === undefined || dialect === undefined) {
+      return refuse('An exact text comparison needs the SQL dialect; set the `dialect` option.');
+    }
+    const column = columnFor(table, entity, field) as {
+      mapToDriverValue?: (value: unknown) => unknown;
+      getSQLType?: () => string;
+    };
+    const value = where[field];
+    const encoded =
+      typeof column.mapToDriverValue === 'function' ? column.mapToDriverValue(value) : value;
+    if (
+      typeof encoded === 'number' ||
+      typeof encoded === 'bigint' ||
+      ArrayBuffer.isView(encoded) ||
+      encoded instanceof ArrayBuffer
+    ) {
+      return [];
+    }
+    if (typeof encoded !== 'string' && !(sqlClass !== undefined && encoded instanceof sqlClass)) {
+      return refuse('The column stores the value in a form that has no exact text comparison.');
+    }
+    const bound = sql.param(value, column);
+    switch (dialect) {
+      case 'postgresql':
+        return [sql`${column}::text COLLATE "C" = (${bound})::text`];
+      case 'mysql':
+        return MYSQL_BYTE_TYPE.test(column.getSQLType?.() ?? '')
+          ? []
+          : [
+              sql`CAST(CONVERT(${column} USING utf8mb4) AS BINARY) = CAST(CONVERT(${bound} USING utf8mb4) AS BINARY)`,
+            ];
+      case 'sqlite':
+        return [sql`${column} COLLATE BINARY = ${bound}`];
+    }
+  });
 }
 
 function predicateFor(
@@ -1672,7 +1754,7 @@ function oneReturnedRow(
   const row = rows[0];
   if (row !== undefined) return row;
   if (operation === 'update') {
-    throw new Error(`Entity '${entity}' not found`);
+    throw new EntityNotFoundError(`The '${entity}' record does not exist.`, { entity });
   }
   throw new Error(
     `Drizzle ${operation} for entity '${entity}' returned no row: RETURNING produced none, or on MySQL the read-back by key found none.`,

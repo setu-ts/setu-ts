@@ -6,10 +6,12 @@
  * a tenant builds its service through the ONE construction path
  * (`constructDatabaseService`, the same one `DatabasePlugin.register` uses)
  * and connects it; concurrent first uses for one tenant share that ONE build.
- * At most `maxOpen` services stay open, in least-recently-used order by
- * acquire time; an idle service past the bound is closed, and a service a
- * lease still holds is NEVER closed — if every service is in use the extra
- * one stays open and eviction runs again on the next `release()`.
+ * At most `maxOpen` services stay open. A service is closed for another tenant
+ * only when it is idle, is the least recently used idle one, and has been open
+ * for `minOpenMs`; a service a lease still holds is NEVER closed. A tenant that
+ * needs a slot waits in one line, one group per tenant, in order of arrival.
+ * When every service is in use the extra one is built past the bound, and the
+ * pool returns to the bound as services become idle.
  *
  * When the factory resolved the application's data-change hooks, every
  * per-tenant service is built with them, so its writes emit through the same
@@ -49,6 +51,28 @@ export const DEFAULT_MAX_OPEN = 16;
 export const DEFAULT_ACQUIRE_TIMEOUT_MS = 30_000;
 
 /**
+ * How long a service stays open before it may be closed for another tenant
+ * when the option is absent.
+ *
+ * @internal
+ * @since 0.15.0
+ */
+export const DEFAULT_MIN_OPEN_MS = 100;
+
+/**
+ * How long a running close counts as a slot about to come free. A close still
+ * running after this no longer does, so the pool closes another idle service
+ * instead of leaving a tenant to wait for one stuck `onClose`.
+ */
+const SLOW_CLOSE_MS = 1_000;
+
+/** How long a hung close counts as proof that closing does not work at the moment. */
+const HUNG_CLOSE_WINDOW_MS = 10_000;
+
+/** The window of the churn warning, and the least time between two about hung closes. */
+const WARNING_WINDOW_MS = 60_000;
+
+/**
  * The tenant-id grammar: letters, digits, underscores and
  * hyphens, 1 to 128 characters. The database arm refuses an id that does
  * not match BEFORE `databases(tenantId)` runs and before any entry, LRU
@@ -58,6 +82,9 @@ export const DEFAULT_ACQUIRE_TIMEOUT_MS = 30_000;
  * grammar and never echoes the id.
  */
 const TENANT_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+/** What an `acquire` gets from a pool that has been closed. */
+const closedError = (): Error => new Error('TenantDatabases is closed');
 
 /** One acquire's lease on a per-tenant database service. */
 export interface TenantDatabaseLease {
@@ -75,12 +102,16 @@ export interface TenantDatabasesOptions {
   readonly maxOpen: number;
   /**
    * Most an `acquire` waits at capacity, in ms; an integer from
-   * 1 to 2147483647. ONE total bound per acquire, however many wait rounds
-   * it takes; the wait ends when a close or a build settles or an entry is
-   * released idle. Past it the acquire refuses with
-   * `DatabaseUnavailableError` (`reason: 'pool-saturated'`).
+   * 1 to 2147483647. It bounds the wait for a slot, not the build that
+   * follows. Past it the acquire refuses with `DatabaseUnavailableError`
+   * (`reason: 'pool-saturated'`).
    */
   readonly acquireTimeoutMs: number;
+  /**
+   * How long a service stays open after its build before it may be closed for
+   * another tenant, in ms; an integer from 0 to 2147483647.
+   */
+  readonly minOpenMs: number;
   /** The runtime the per-tenant services' timers and ambient context ride. */
   readonly runtime: IRuntimeServices;
   /** The resolved logger, when one is registered. */
@@ -111,8 +142,30 @@ interface TenantDatabaseEntry {
    * built there.
    */
   readonly options: DatabasePluginOptions;
+  /** When the build finished, on the runtime's monotonic clock. */
+  readonly openedAt: number;
   /** Unreleased acquires; `0` means idle and evictable. */
   uses: number;
+}
+
+/** One `acquire` that has no service yet. */
+interface Waiter {
+  /** Resolved when this waiter is given the slot and must start the build. */
+  readonly turn: PromiseWithResolvers<void>;
+  /** The lease, or the reason there is none. */
+  readonly result: PromiseWithResolvers<TenantDatabaseLease>;
+  /** The wait's deadline; cleared once the build starts or the wait ends. */
+  timer: TimerHandle | undefined;
+}
+
+/** Every `acquire` of one tenant that has no service yet, oldest first. */
+interface TenantGroup {
+  readonly tenantId: string;
+  readonly waiters: Set<Waiter>;
+  /** The waiter that holds the group's slot; absent while the group is in line. */
+  owner: Waiter | undefined;
+  /** The build, once the owner has started it. */
+  build: Promise<TenantDatabaseEntry> | undefined;
 }
 
 /**
@@ -123,6 +176,7 @@ interface TenantDatabaseEntry {
 export class TenantDatabases {
   readonly #databases: (tenantId: string) => DatabasePluginOptions;
   readonly #maxOpen: number;
+  readonly #minOpenMs: number;
   readonly #acquireTimeoutMs: number;
   readonly #runtime: IRuntimeServices;
   readonly #logger: ConstructionLogger | undefined;
@@ -132,15 +186,24 @@ export class TenantDatabases {
   /** Open services in least-recently-used order: the Map keeps insertion
    * order, and every acquire re-inserts its tenant at the most-recent end. */
   readonly #open = new Map<string, TenantDatabaseEntry>();
-  /** In-flight builds, so concurrent first uses for one tenant share ONE. */
-  readonly #building = new Map<string, Promise<TenantDatabaseEntry>>();
+  /** The tenants in line for a slot, in order of arrival. */
+  readonly #waiting = new Map<string, TenantGroup>();
+  /** The tenants that hold a slot for a build about to start or running. */
+  readonly #building = new Map<string, TenantGroup>();
   /**
-   * In-flight entry closes: an eviction closes its
-   * entry fire-and-forget for the caller that evicted, but every close is
-   * tracked here so `close()` can await the ones still running — it never
-   * resolves while a service this pool built is still open.
+   * The closes still running, with the time each started. `close()` awaits
+   * them, so it never resolves while a service this pool built is still open.
    */
-  readonly #closing = new Set<Promise<void>>();
+  readonly #closing = new Map<Promise<void>, number>();
+  /** The pool's one timer: when the next step has something new to do. */
+  #timer: TimerHandle | undefined;
+  /** Services closed to make room since `#churnSince`. */
+  #churn = 0;
+  #churnSince = 0;
+  /** When a close last finished; closes older than this are not hung in a row. */
+  #closeSettledAt = 0;
+  /** When the pool last reported that closing does not work. */
+  #stuckReportedAt = -Infinity;
   #closed = false;
   /**
    * The one shutdown: `close()` memoises it, so a second call
@@ -148,20 +211,11 @@ export class TenantDatabases {
    * once per service, and a second `close()` never resolves before the first.
    */
   #closePromise: Promise<void> | undefined;
-  /**
-   * The capacity waiters: each wait round adds its own resolver
-   * BEFORE it re-checks the pool and removes it when the round ends, so ANY
-   * capacity change — a lease released to 0, a close or build settling,
-   * `close()` starting — wakes every waiter, and a round that ended by the
-   * deadline leaves nothing behind (no reaction on a shared promise keeping
-   * its refusal alive while the pool stays stuck).
-   */
-  readonly #capacityWaiters = new Set<() => void>();
-
   /** Creates the pool; `maxOpen` and the options are the factory's validated copies. */
   constructor(options: TenantDatabasesOptions) {
     this.#databases = options.databases;
     this.#maxOpen = options.maxOpen;
+    this.#minOpenMs = options.minOpenMs;
     this.#acquireTimeoutMs = options.acquireTimeoutMs;
     this.#runtime = options.runtime;
     this.#logger = options.logger;
@@ -181,6 +235,8 @@ export class TenantDatabases {
    *   names the grammar and never contains the id, and the error carries a
    *   `404` hint — the same status the registry answers `Unknown Tenant`
    *   with by default
+   * @throws {DatabaseUnavailableError} When no slot came free within
+   *   `acquireTimeoutMs` (`reason: 'pool-saturated'`)
    * @throws {Error} When the pool is closed, or when the build failed (the
    *   build error propagates unchanged, and the failed build is removed so
    *   the next call retries)
@@ -197,110 +253,31 @@ export class TenantDatabases {
     if (typeof tenantId !== 'string' || !TENANT_ID.test(tenantId)) {
       throw new TenantIdRefusedError(TENANT_ID.source);
     }
-    if (this.#closed) {
-      throw new Error('TenantDatabases is closed');
+    if (this.#closed) throw closedError();
+    const open = this.#open.get(tenantId);
+    if (open !== undefined) {
+      const lease = this.#lease(open);
+      this.#serve();
+      return lease;
     }
-    const existing = this.#open.get(tenantId);
-    if (existing !== undefined) {
-      return this.#lease(tenantId, existing);
+    const waiter: Waiter = {
+      turn: Promise.withResolvers<void>(),
+      result: Promise.withResolvers<TenantDatabaseLease>(),
+      timer: undefined,
+    };
+    const group = this.#join(tenantId, waiter);
+    // A free slot is taken in this same synchronous step, so two acquires can
+    // never both see it. Otherwise the wait ends with the slot or the result.
+    if (group.owner !== waiter) {
+      if (group.build === undefined) this.#armDeadline(group, waiter);
+      await Promise.race([waiter.turn.promise, waiter.result.promise]);
     }
-    let pending = this.#building.get(tenantId);
-    // I2: ONE deadline for this whole acquire, armed lazily on the FIRST
-    // wait round. Every later wait round races the same `timedOut`, so
-    // however many rounds it takes, the acquire is refused no later than
-    // `acquireTimeoutMs` after it first started waiting — never re-armed
-    // round after round.
-    let timedOut: Promise<never> | undefined;
-    let timer: TimerHandle | undefined;
-    try {
-      while (pending === undefined) {
-        // I1: the tenant may already be OPEN — an acquire that resumed ahead
-        // of this one leased it — or its build may be in flight. Leasing the
-        // open entry, or joining the build, is what keeps one tenant on ONE
-        // service: a second build here would be leased over the open entry,
-        // and the first service would never be closed. The loop re-checks
-        // both after every wait, because the `await`s below let other
-        // acquires (and close()) run first.
-        const opened = this.#open.get(tenantId);
-        if (opened !== undefined) {
-          return this.#lease(tenantId, opened);
-        }
-        pending = this.#building.get(tenantId);
-        if (pending !== undefined) break;
-        // The overshoot is decided HERE, in the same synchronous step as the
-        // build registration below: two acquires woken together cannot both
-        // see "nothing building" and start two builds past `maxOpen`.
-        if (this.#atCapacity() && !this.#mayOvershoot()) {
-          // Entries whose close is still running count
-          // against `maxOpen` too — at capacity this acquire waits for
-          // capacity to change before building, so the documented ceiling
-          // holds under churn. The wait is bounded: past
-          // `acquireTimeoutMs` it refuses with `DatabaseUnavailableError`
-          // (`reason: 'pool-saturated'`) instead of letting the request hang
-          // behind a close that never settles.
-          if (timedOut === undefined) {
-            timedOut = new Promise<never>((_, reject) => {
-              timer = this.#runtime.setTimeout(
-                () =>
-                  reject(
-                    new DatabaseUnavailableError(
-                      `The per-tenant database pool stayed at its maxOpen bound of ${String(this.#maxOpen)} for longer than acquireTimeoutMs (${String(this.#acquireTimeoutMs)} ms); no service slot was freed.`,
-                      { reason: 'pool-saturated' },
-                    ),
-                  ),
-                this.#acquireTimeoutMs,
-              );
-            });
-            // The deadline rejects once; this catch keeps that rejection
-            // handled on every exit that never awaits it (the timer itself
-            // is cleared in the `finally` below, so a wait that ends early
-            // never fires it at all).
-            void timedOut.catch((): void => {});
-          }
-          await this.#waitForCapacity(timedOut);
-          if (this.#closed) {
-            throw new Error('TenantDatabases is closed');
-          }
-          continue;
-        }
-        if (this.#closed) {
-          throw new Error('TenantDatabases is closed');
-        }
-        // Registered SYNCHRONOUSLY: a `close()` arriving after this point sees
-        // the in-flight build here and closes the service it produces. (The
-        // `#closed` check above runs in the same synchronous step as this
-        // registration, so it can never escape a close that started earlier.)
-        pending = this.#build(tenantId);
-        this.#building.set(tenantId, pending);
-      }
-    } finally {
-      // The timer is cleared on EVERY exit of the acquire — served, refused
-      // by the deadline, refused by close(), or the overshoot build — so an
-      // armed timer can never fire for an acquire that no longer waits.
-      if (timer !== undefined) this.#runtime.clearTimeout(timer);
-    }
-    let entry: TenantDatabaseEntry;
-    try {
-      entry = await pending;
-    } finally {
-      // The in-flight entry is cleared HERE, in the same synchronous step as
-      // the lease below, never inside the build: an acquire arriving between
-      // a build's end and its lease would otherwise find neither the build nor
-      // an open entry, and build the tenant a second time. A failed build is
-      // cleared the same way, so the next call retries; its error propagates
-      // unchanged. Either way the build settles out of the counted set —
-      // I3: waiters are woken to re-evaluate.
-      if (this.#building.get(tenantId) === pending) this.#building.delete(tenantId);
-      this.#notifyCapacity();
-    }
-    if (this.#closed) {
-      // `close()` ran while the build was in flight. The entry was never
-      // opened — only a lease puts an entry in `#open` — so close() waits
-      // for every in-flight build and closes the service it produced itself;
-      // this acquire only refuses, and closes nothing a second time.
-      throw new Error('TenantDatabases is closed');
-    }
-    return this.#lease(tenantId, entry);
+    // The build starts HERE, in the acquire, and never in the step that gave
+    // the slot away: `databases(tenantId)` then runs in the ambient context of
+    // a request for that tenant. The owner is read again because the deadline
+    // or `close()` may have taken the slot back since.
+    if (group.owner === waiter && group.build === undefined) this.#startBuild(group);
+    return await waiter.result.promise;
   }
 
   /**
@@ -351,33 +328,117 @@ export class TenantDatabases {
    */
   async #shutdown(): Promise<void> {
     this.#closed = true;
-    // I3: waiters parked at capacity re-evaluate now — they find the pool
-    // closed and refuse with the closed error instead of waiting on.
-    this.#notifyCapacity();
+    this.#clearTimer();
+    const builds: Promise<TenantDatabaseEntry>[] = [];
+    for (const group of [...this.#waiting.values(), ...this.#building.values()]) {
+      if (group.build !== undefined) {
+        builds.push(group.build);
+        continue;
+      }
+      group.owner = undefined;
+      this.#settle(group, (waiter) => waiter.result.reject(closedError()));
+    }
+    this.#waiting.clear();
     const open = [...this.#open.values()];
     this.#open.clear();
-    const building = [...this.#building.values()];
     await Promise.all([
       ...open.map((entry) => this.#closeEntry(entry)),
-      ...building.map(async (pending) => {
-        let entry: TenantDatabaseEntry;
-        try {
-          entry = await pending;
-        } catch {
-          // A failed build produces no service; the acquire awaiting it
-          // carries the error, and there is nothing here to close.
+      // A failed build produces no service; its acquire carries the error.
+      ...builds.map((build) =>
+        build.then(
+          (entry) => this.#closeEntry(entry),
+          () => {},
+        ),
+      ),
+      // No new close can start once the pool is closed, so this copy is whole.
+      ...this.#closing.keys(),
+    ]);
+  }
+
+  /** Adds a waiter to its tenant's group, putting a new group at the end of the line. */
+  #join(tenantId: string, waiter: Waiter): TenantGroup {
+    const existing = this.#building.get(tenantId) ?? this.#waiting.get(tenantId);
+    if (existing !== undefined) {
+      existing.waiters.add(waiter);
+      return existing;
+    }
+    const group: TenantGroup = {
+      tenantId,
+      waiters: new Set([waiter]),
+      owner: undefined,
+      build: undefined,
+    };
+    this.#waiting.set(tenantId, group);
+    this.#serve();
+    return group;
+  }
+
+  /** Bounds one waiter's wait for a slot by `acquireTimeoutMs`. */
+  #armDeadline(group: TenantGroup, waiter: Waiter): void {
+    waiter.timer = this.#runtime.setTimeout(() => {
+      group.waiters.delete(waiter);
+      waiter.result.reject(
+        new DatabaseUnavailableError(
+          `The per-tenant database pool stayed at its maxOpen bound of ${String(this.#maxOpen)} for longer than acquireTimeoutMs (${String(this.#acquireTimeoutMs)} ms); no service slot was freed.`,
+          { reason: 'pool-saturated' },
+        ),
+      );
+      if (group.owner === waiter) {
+        // The slot stays with the tenant while it has another waiter.
+        this.#giveTurn(group);
+      }
+      if (group.waiters.size === 0) {
+        this.#waiting.delete(group.tenantId);
+        this.#building.delete(group.tenantId);
+      }
+      this.#serve();
+    }, this.#acquireTimeoutMs);
+  }
+
+  /** Gives a group's slot to its oldest waiter. */
+  #giveTurn(group: TenantGroup): void {
+    const [oldest] = group.waiters;
+    group.owner = oldest;
+    oldest?.turn.resolve();
+  }
+
+  /** Starts the build of a group that holds a slot; no deadline applies from here on. */
+  #startBuild(group: TenantGroup): void {
+    for (const waiter of group.waiters) this.#clearDeadline(waiter);
+    group.build = this.#build(group.tenantId);
+    void group.build.then(
+      (entry) => {
+        this.#building.delete(group.tenantId);
+        if (this.#closed) {
+          // `close()` waits for the build and closes its service itself.
+          this.#settle(group, (waiter) => waiter.result.reject(closedError()));
           return;
         }
-        await this.#closeEntry(entry);
-      }),
-      // The eviction closes still in flight. An
-      // eviction is fire-and-forget for the caller that evicted, but a
-      // service it is closing was built by this pool, so `close()` waits for
-      // it — a snapshot of the set is taken HERE, before any await: after
-      // this point no new close can start (the pool is closed, so no acquire
-      // runs, and `#open` is empty, so a release's eviction finds nothing).
-      ...this.#closing,
-    ]);
+        // The entry opens already leased to every waiter, in one synchronous
+        // step, so no eviction can come between the build and its leases.
+        this.#settle(group, (waiter) => waiter.result.resolve(this.#lease(entry)));
+        this.#serve();
+      },
+      (error: unknown) => {
+        this.#building.delete(group.tenantId);
+        this.#settle(group, (waiter) => waiter.result.reject(error));
+        this.#serve();
+      },
+    );
+  }
+
+  /** Ends the wait of every waiter in a group. */
+  #settle(group: TenantGroup, end: (waiter: Waiter) => void): void {
+    for (const waiter of group.waiters) {
+      this.#clearDeadline(waiter);
+      end(waiter);
+    }
+    group.waiters.clear();
+  }
+
+  #clearDeadline(waiter: Waiter): void {
+    if (waiter.timer !== undefined) this.#runtime.clearTimeout(waiter.timer);
+    waiter.timer = undefined;
   }
 
   /**
@@ -417,6 +478,7 @@ export class TenantDatabases {
         service: constructed.service,
         stopPoolProgress: constructed.stopPoolProgress,
         options,
+        openedAt: this.#runtime.hrtime(),
         uses: 0,
       };
     } catch (error) {
@@ -437,142 +499,158 @@ export class TenantDatabases {
   }
 
   /**
-   * Opens the entry under a lease: marks it leased, puts it in `#open` at the
-   * most-recently-used end, and evicts past the bound. A lease is the ONLY
-   * thing that opens an entry, so eviction only ever sees a service that is
-   * leased (`uses > 0`, never closed) or released and idle (`uses === 0`).
+   * Leases an entry and moves it to the most-recently-used end. A lease is the
+   * ONLY thing that opens an entry, so an eviction only ever sees a service
+   * that is leased (never closed) or released and idle.
    */
-  #lease(tenantId: string, entry: TenantDatabaseEntry): TenantDatabaseLease {
+  #lease(entry: TenantDatabaseEntry): TenantDatabaseLease {
     entry.uses++;
-    // Deleting first re-inserts at the end — the acquire-time ordering the
-    // eviction reads — and is also how a freshly built entry is opened.
-    this.#open.delete(tenantId);
-    this.#open.set(tenantId, entry);
-    // A build past the bound evicts here as well: the new service is leased
-    // (never itself evictable), and the idle least-recently-used services give
-    // their places up before the acquire returns.
-    this.#evict();
+    this.#open.delete(entry.tenantId);
+    this.#open.set(entry.tenantId, entry);
     return {
       service: entry.service,
       release: (): void => {
         entry.uses--;
-        this.#evict();
-        // I3: a lease ending can turn the entry idle — evictable, capacity
-        // changing — so waiters re-evaluate.
-        if (entry.uses === 0) this.#notifyCapacity();
+        if (entry.uses === 0) this.#serve();
       },
     };
   }
 
   /**
-   * Whether a NEW build would push the pool past its bound: open entries,
-   * entries whose close is still running, and builds still in flight together
-   * fill it. Read synchronously, so the fast path below never
-   * yields before the build is registered.
+   * The one step that gives slots away and makes room for more. It is
+   * synchronous and runs after every change it depends on: a new group, a
+   * lease, a release, a settled close or build, an expired waiter, the timer.
    */
-  #atCapacity(): boolean {
-    return this.#open.size + this.#closing.size + this.#building.size >= this.#maxOpen;
+  #serve(): void {
+    if (this.#closed) return;
+    for (const [tenantId, group] of this.#waiting) {
+      if (!this.#mayBuild()) break;
+      this.#waiting.delete(tenantId);
+      this.#building.set(tenantId, group);
+      this.#giveTurn(group);
+    }
+    this.#makeRoom();
   }
 
   /**
-   * Whether a build at capacity is the documented overshoot: every open
-   * entry is leased and nothing is closing or building, so nothing could
-   * ever free a slot and waiting would only run to the deadline. The
-   * overshoot service stays open, and eviction runs again on the next
-   * `release()`.
+   * Whether one more build may start: a slot is free — open services, running
+   * closes and builds all hold one — or every open service is in use and
+   * nothing is closing or building, so waiting could only run to the deadline.
+   * That second case is the documented overshoot.
    */
-  #mayOvershoot(): boolean {
-    return (
-      this.#firstIdleEntry() === undefined && this.#closing.size === 0 && this.#building.size === 0
-    );
-  }
-
-  /** Wakes every capacity waiter: the pool's state may have changed (I3). */
-  #notifyCapacity(): void {
-    const waiters = [...this.#capacityWaiters];
-    this.#capacityWaiters.clear();
-    for (const wake of waiters) wake();
-  }
-
-  /**
-   * One capacity wait round: the caller re-checks the pool
-   * after it returns. An evicted entry stays counted — through `#closing` —
-   * until its close settles, and a build in flight is counted through
-   * `#building` until it settles, so "at most `maxOpen` services" is not
-   * momentarily exceeded. With an idle open entry, that entry's close is
-   * started (the same tracked close an eviction runs). The round then races
-   * its own waiter against `timedOut` — the ONE deadline the calling acquire
-   * armed — so it ends on ANY capacity change (a release to idle, a close
-   * settling, a build settling or failing, `close()` starting). Past the
-   * acquire's `acquireTimeoutMs` the deadline rejects with
-   * `DatabaseUnavailableError` (`reason: 'pool-saturated'`, a 503) naming
-   * `maxOpen` and `acquireTimeoutMs`, never the tenant id.
-   *
-   * I4 termination: a round returns at once when the pool has a free slot
-   * or may overshoot (a closed pool never reaches here: `acquire` refuses it
-   * first, and re-checks after every round); otherwise something is closing or building
-   * (an idle entry's close was just started if there was one), so a notify
-   * is coming, or the deadline rejects. The waiter is removed when the round
-   * ends, however it ends.
-   *
-   * @param timedOut - The acquire's one deadline rejection (I2), armed in
-   *   {@linkcode acquire} and never here
-   */
-  async #waitForCapacity(timedOut: Promise<never>): Promise<void> {
-    const idle = this.#firstIdleEntry();
-    if (idle !== undefined) {
-      // Evict now instead of at lease time: the close starts immediately and
-      // is tracked like every other, so its settling wakes this waiter.
-      this.#open.delete(idle.tenantId);
-      void this.#closeAndTrack(idle);
-    }
-    // I3: the waiter is registered BEFORE the re-check, so a notify landing
-    // between the check and the await resolves it and is never lost.
-    const { promise: changed, resolve } = Promise.withResolvers<void>();
-    this.#capacityWaiters.add(resolve);
-    try {
-      if (!this.#atCapacity() || this.#mayOvershoot()) return;
-      await Promise.race([changed, timedOut]);
-    } finally {
-      this.#capacityWaiters.delete(resolve);
-    }
-  }
-
-  /** The least recently used open entry no lease holds, or `undefined`. */
-  #firstIdleEntry(): TenantDatabaseEntry | undefined {
+  #mayBuild(): boolean {
+    if (this.#open.size + this.#closing.size + this.#building.size < this.#maxOpen) return true;
+    if (this.#closing.size > 0 || this.#building.size > 0) return false;
     for (const entry of this.#open.values()) {
-      if (entry.uses === 0) return entry;
+      if (entry.uses === 0) return false;
     }
-    return undefined;
+    return true;
   }
 
   /**
-   * Closes one entry and keeps the close in `#closing` until it settles — the
-   * one close both an eviction and a capacity wait run. The
-   * tracking promise settles out of the set either way; its rejection arm
-   * keeps a close that rejects (none today: `#closeEntry` swallows its own
-   * failures) from escaping as an unhandled rejection.
+   * Closes the least recently used idle services until the tenants in line can
+   * all be served within `maxOpen`; with nobody in line this is what brings the
+   * pool back to its bound after an overshoot. A service younger than
+   * `minOpenMs` is waited for, never passed over for a more recently used one.
    *
-   * @param entry - The entry whose service to close
-   * @returns The tracked close, for a caller that must await the slot
+   * A close that has hung is replaced by closing one more service, but until a
+   * close finishes again only one runs at a time for the tenants in line. While
+   * two hung within `HUNG_CLOSE_WINDOW_MS`, or once more than half of `maxOpen`
+   * (rounded up) hung since one last finished, or hung closes hold every slot,
+   * none is started for them: it would only take other tenants' services away.
    */
-  #closeAndTrack(entry: TenantDatabaseEntry): Promise<void> {
-    const closing = this.#closeEntry(entry);
-    this.#closing.add(closing);
-    void closing.then(
-      () => {
-        this.#closing.delete(closing);
-        // I3: a settle frees the slot it held — waiters re-evaluate.
-        this.#notifyCapacity();
-      },
-      () => {
-        this.#closing.delete(closing);
-        // I3: same on the rejection arm (none today: `#closeEntry` swallows
-        // its own failures).
-        this.#notifyCapacity();
-      },
+  #makeRoom(): void {
+    this.#clearTimer();
+    let excess = this.#open.size + this.#building.size - this.#maxOpen;
+    if (excess + this.#waiting.size <= 0 && this.#closing.size === 0) return;
+    const now = this.#runtime.hrtime();
+    let next = Infinity;
+    let hung = 0;
+    let hungLately = 0;
+    let hungSinceSettled = 0;
+    for (const startedAt of this.#closing.values()) {
+      const left = startedAt + SLOW_CLOSE_MS - now;
+      if (left > 0) {
+        next = Math.min(next, left);
+        continue;
+      }
+      hung++;
+      if (startedAt < this.#closeSettledAt) continue;
+      hungSinceSettled++;
+      const retry = startedAt + HUNG_CLOSE_WINDOW_MS - now;
+      if (retry <= 0) continue;
+      hungLately++;
+      next = Math.min(next, retry);
+    }
+    // Closes that hold every slot leave none to free, whatever finished in between.
+    const stuck = hung >= this.#maxOpen || hungSinceSettled > Math.ceil(this.#maxOpen / 2);
+    if (stuck) this.#reportStuck(hung, now);
+    if (!stuck && hungLately < 2) {
+      const wanted = excess + this.#waiting.size + hung;
+      const running = this.#closing.size - hung;
+      excess = hungSinceSettled === 0 ? wanted : Math.min(wanted, Math.max(excess, 1 - running));
+    }
+    for (const entry of this.#open.values()) {
+      if (excess <= 0) break;
+      if (entry.uses > 0) continue;
+      const left = entry.openedAt + this.#minOpenMs - now;
+      if (left > 0) {
+        next = Math.min(next, left);
+        break;
+      }
+      excess--;
+      this.#open.delete(entry.tenantId);
+      this.#countChurn(now);
+      this.#closeAndTrack(entry, now);
+      // Come back when this close has hung, too: nothing else may wake the pool.
+      next = Math.min(next, SLOW_CLOSE_MS);
+    }
+    // With nobody in line and the bound kept there is nothing to come back for.
+    if (next !== Infinity && (this.#waiting.size > 0 || excess > 0)) {
+      this.#timer = this.#runtime.setTimeout(() => this.#serve(), Math.ceil(next));
+    }
+  }
+
+  #clearTimer(): void {
+    if (this.#timer !== undefined) this.#runtime.clearTimeout(this.#timer);
+    this.#timer = undefined;
+  }
+
+  /** Warns once a minute that no service is closed for new tenants. */
+  #reportStuck(hung: number, now: number): void {
+    if (now - this.#stuckReportedAt < WARNING_WINDOW_MS) return;
+    this.#stuckReportedAt = now;
+    this.#warn(
+      `The per-tenant database pool stopped making room for new tenants: ${String(hung)} of its closes have not finished (maxOpen ${String(this.#maxOpen)}). A tenant without an open service gets a 503 until a close finishes; check onClose and the connections to the databases.`,
     );
-    return closing;
+  }
+
+  /** Warns once a minute when more than `maxOpen` services were closed in it. */
+  #countChurn(now: number): void {
+    if (this.#churn === 0 || now - this.#churnSince >= WARNING_WINDOW_MS) {
+      this.#churn = 0;
+      this.#churnSince = now;
+    }
+    this.#churn++;
+    if (this.#churn === this.#maxOpen + 1) {
+      this.#warn(
+        `The per-tenant database pool closed ${String(this.#churn)} services within ${String(Math.ceil(now - this.#churnSince))} ms to make room for other tenants. Each one is rebuilt on its tenant's next request; raise maxOpen (${String(this.#maxOpen)}) when more tenants than that are active at once.`,
+      );
+    }
+  }
+
+  /**
+   * Closes one entry and keeps the close in `#closing`, holding its slot, until
+   * it settles. `#closeEntry` handles its own failures, so it never rejects.
+   */
+  #closeAndTrack(entry: TenantDatabaseEntry, now: number): void {
+    const closing = this.#closeEntry(entry);
+    this.#closing.set(closing, now);
+    void closing.then(() => {
+      this.#closing.delete(closing);
+      this.#closeSettledAt = this.#runtime.hrtime();
+      this.#serve();
+    });
   }
 
   /**
@@ -588,24 +666,6 @@ export class TenantDatabases {
       this.#logger?.warn(message);
     } catch {
       // The logger is down: the warning is lost, the cleanup continues.
-    }
-  }
-
-  /**
-   * Closes the least recently used IDLE services until at most `maxOpen` are
-   * open. A service a lease still holds is never closed; if every service is
-   * in use the extra one stays open, and this runs again on the next
-   * `release()`.
-   */
-  #evict(): void {
-    for (const [tenantId, entry] of this.#open) {
-      if (this.#open.size <= this.#maxOpen) return;
-      if (entry.uses > 0) continue;
-      this.#open.delete(tenantId);
-      // Fire-and-forget for the caller — the eviction
-      // never awaits the close — but the close is TRACKED so `close()`
-      // can wait for it and an acquire at capacity counts it.
-      void this.#closeAndTrack(entry);
     }
   }
 

@@ -7,18 +7,14 @@
  * @module
  */
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import { httpStatusHintOf } from '@setu-ts/common';
+import { httpStatusHintOf, EntityNotFoundError } from '@setu-ts/common';
 import type { ITenantRepository, WritePrecondition } from '@setu-ts/common';
 import {
   deleteVersioned,
   updateVersioned,
   type VersionedWritable,
 } from '../../src/repositories/versioned-write.ts';
-import {
-  EntityNotFoundError,
-  UnsupportedQueryFeatureError,
-  VersionConflictError,
-} from '../../src/errors.ts';
+import { UnsupportedQueryFeatureError, VersionConflictError } from '../../src/errors.ts';
 import type { IRepository, IUnitOfWork } from '../../src/interfaces/index.ts';
 
 interface Article {

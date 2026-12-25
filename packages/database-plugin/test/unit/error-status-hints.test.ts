@@ -63,15 +63,14 @@ const BRANDED: readonly {
     error: new SerializationConflictError(DIAGNOSTIC),
     status: 409,
     title: 'Conflict',
-    detail:
-      'The write conflicted with a concurrent transaction and was rolled back. It is safe to retry.',
+    detail: 'The write conflicted with a concurrent transaction.',
   },
   {
     name: 'DatabaseUnavailableError',
     error: new DatabaseUnavailableError(DIAGNOSTIC),
     status: 503,
     title: 'Service Unavailable',
-    detail: 'The database is temporarily unavailable. The request was not applied.',
+    detail: 'The database is temporarily unavailable.',
   },
   {
     name: 'UnsupportedIsolationLevelError',

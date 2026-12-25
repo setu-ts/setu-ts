@@ -3,7 +3,7 @@
  * (M131a X88-5).
  *
  * `toBackendFault` (common) wraps a thrown driver error in
- * `BackendUnavailableError` (the request was not applied) or
+ * `BackendUnavailableError` (the call was not applied) or
  * `BackendOutcomeUnknownError` (it may have been). This drives each through
  * `errorHandler` and reads the SERVED body field by field under both formats:
  * the fixed `detail` is served, the driver error stays the `cause` for the log
@@ -40,7 +40,7 @@ const TABLE: ReadonlyArray<{
     thrown: () => driverError('connect ECONNREFUSED 127.0.0.1:6379', 'ECONNREFUSED'),
     status: 503,
     title: 'Service Unavailable',
-    detail: 'The request was not applied.',
+    detail: 'The backend is unavailable.',
   },
   {
     label: 'a command with no answer',

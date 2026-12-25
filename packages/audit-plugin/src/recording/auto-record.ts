@@ -5,10 +5,11 @@
  * `data-changes.<connection>` token when a named `DatabasePlugin` instance is
  * named), and against auth-plugin's `CAPABILITIES.AUTH_EVENTS`
  * for `record.authentication` — each sign-in completion, refusal
- * and sign-out the source delivers (best-effort: the source drops events
- * past its backlog cap and skips a listener whose call outlived its limit),
+ * and sign-out the source delivers (best-effort: the source queues
+ * events per listener and drops one only when that queue is full, when its
+ * request has ended on Workers, or at shutdown),
  * as `{ action, resource: 'session', result, userId?,
- * metadata: { method, reason?, tenantId? } }`.
+ * metadata: { method, occurredAt, reason?, tenantId? } }`.
  *
  * The listener writes through the audit service's own logging path, so
  * redaction and integrity apply exactly as for `log()`, and through the
@@ -350,7 +351,7 @@ export function subscribeToAuthenticationEvents(
 /**
  * Records one authentication event through the service's own logging path:
  * `{ action: 'sign-in' | 'sign-in-failed' | 'sign-out', resource: 'session',
- * result, userId?, metadata: { method, reason?, tenantId? } }` written WITHOUT a scope —
+ * result, userId?, metadata: { method, occurredAt, reason?, tenantId? } }` written WITHOUT a scope —
  * a sign-in is not a data write, so the entry does not join a transaction —
  * and redaction and integrity apply exactly as for `log()`.
  *
@@ -381,6 +382,8 @@ async function recordAuthenticationEvent(
     ...(event.userId === undefined ? {} : { userId: event.userId }),
     metadata: {
       method: event.method,
+      // The entry's own `timestamp` is when it was recorded, which can be later.
+      occurredAt: event.occurredAt,
       ...(event.reason === undefined ? {} : { reason: event.reason }),
       // The request's resolved tenant, when the event carried one — server
       // -side knowledge the audit row keeps with the rest of the event.

@@ -136,6 +136,48 @@ for (const type of ['prisma', 'drizzle'] as const) {
         await h.dispose();
       }
     });
+    it('writes nothing for a tenant whose id differs in case, accent or trailing space', async () => {
+      const h = await mysqlHarness(type);
+      try {
+        const repo = h.database.getRepository<Record<string, unknown>>('Row');
+        const store = new DatabaseTenantDataStore(h.database);
+        // The first collation is the server's default; the second also pads.
+        for (const [collation, others] of [
+          ['utf8mb4_0900_ai_ci', ['acme', 'ACME', 'Acmé']],
+          ['utf8mb4_general_ci', ['acme', 'Acme ']],
+          ['utf8mb4_bin', ['Acme ']],
+          ['latin1_swedish_ci', ['acme', 'Acme ']],
+        ] as const) {
+          await h.pool.query(
+            `ALTER TABLE \`rows\` MODIFY tenant_id VARCHAR(191) CHARACTER SET ${collation.split('_')[0]} COLLATE ${collation}`,
+          );
+          const row = { id: 'r', tenant_id: 'Acme', name: 'old', version: 1, balance: 1 };
+          await repo.create(row);
+          for (const other of others) {
+            // The column itself calls the two ids equal.
+            expect(await repo.count({ where: { tenant_id: other } })).toBe(1);
+            expect(await store.update(other, 'Row', 'r', { name: 'stolen' })).toBeNull();
+            expect(await store.delete(other, 'Row', 'r')).toBe(false);
+            expect(
+              await store.updateWhere(other, 'Row', 'r', { version: 1 }, { name: 'stolen' }),
+            ).toBeNull();
+            expect(await store.deleteWhere(other, 'Row', 'r', { version: 1 })).toBe(false);
+          }
+          expect(await repo.findById('r')).toMatchObject(row);
+          expect(
+            await store.updateWhere('Acme', 'Row', 'r', { version: 1 }, { name: 'new' }),
+          ).toMatchObject({ name: 'new' });
+          await h.database.transaction(async (uow) => {
+            const bound = store.withUnitOfWork(uow);
+            expect(await bound.update(others[0], 'Row', 'r', { name: 'stolen' })).toBeNull();
+            expect(await bound.delete('Acme', 'Row', 'r')).toBe(true);
+          });
+          expect(await repo.findById('r')).toBeNull();
+        }
+      } finally {
+        await h.dispose();
+      }
+    });
     it('rejects cross-tenant changes, reads grants, and reports a concurrent revoke only once', async () => {
       const h = await mysqlHarness(type);
       try {

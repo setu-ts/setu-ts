@@ -579,8 +579,7 @@ describe('driver conditions answer their classified status (X38-1/X35-2)', () =>
         type: 'https://setu-ts.dev/errors/write-conflict',
         title: 'Write Conflict',
         status: 409,
-        detail:
-          'The write conflicted with a concurrent transaction and was rolled back. It is safe to retry.',
+        detail: 'The write conflicted with a concurrent transaction.',
         instance: '/transfer',
       });
     } finally {
@@ -623,9 +622,7 @@ describe('driver conditions answer their classified status (X38-1/X35-2)', () =>
       const response = await app.inject({ method: 'POST', url: 'http://localhost/tx' });
       expect(response.statusCode).toBe(409);
       const body = response.json<{ detail: string }>();
-      expect(body.detail).toBe(
-        'The write conflicted with a concurrent transaction and was rolled back. It is safe to retry.',
-      );
+      expect(body.detail).toBe('The write conflicted with a concurrent transaction.');
     } finally {
       await app.stop();
     }
@@ -713,7 +710,7 @@ describe('driver conditions answer their classified status (X38-1/X35-2)', () =>
         type: 'https://setu-ts.dev/errors/database-pool-saturated',
         title: 'Database Pool Saturated',
         status: 503,
-        detail: 'The database connection pool is busy. The request was not applied.',
+        detail: 'The database connection pool is busy.',
         instance: '/pool',
       });
       // The driver's own words stay out of the body (they reached the log).

@@ -131,6 +131,8 @@ export interface AccountAppOptions {
   readonly auth?: Partial<AuthPluginOptions>;
   readonly logger?: ILogger;
   readonly withMailer?: boolean;
+  /** Further plugins, for example one that registers multi-tenancy. */
+  readonly plugins?: readonly IPlugin[];
   /**
    * Runs while the runtime's password hasher derives the new password (PBKDF2
    * only, never the signed-values ring's HKDF), so a test can change the
@@ -226,6 +228,7 @@ export async function buildAccountApp(options: AccountAppOptions = {}): Promise<
       RuntimePlugin({ platform: 'node', adapters: { node: () => runtime } }),
       SessionPlugin({ secret: SESSION_SECRET, store: 'memory' }),
       ...(options.withMailer === false ? [] : [mailPlugin]),
+      ...(options.plugins ?? []),
       AuthPlugin({
         jwt: { secret: JWT_SECRET },
         signedValues: { secret: SIGNING_SECRET },

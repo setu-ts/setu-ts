@@ -13,8 +13,13 @@
  */
 
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
-import { assertPrimaryKeyUnchanged, InvalidCursorError } from '@setu-ts/common';
+import {
+  assertPrimaryKeyUnchanged,
+  InvalidCursorError,
+  EntityNotFoundError,
+} from '@setu-ts/common';
 
+import { unwrapExactText } from '../../tenancy/exact-text.ts';
 import type {
   CursorPayload,
   EntityKey,
@@ -271,11 +276,7 @@ export function createMongoDataSource(
       delete patch['_id'];
 
       const missing = (): Error =>
-        new Error(
-          `MongoAdapter: no ${target.collection} row with ${target.primaryKey.join(', ')} '${JSON.stringify(
-            id,
-          )}'`,
-        );
+        new EntityNotFoundError(`The '${entity}' record does not exist.`, { entity });
 
       // Stripping the key can leave nothing to set. Read the row instead of
       // sending `$set: {}` — it is a write that changes nothing, and server
@@ -306,7 +307,8 @@ export function createMongoDataSource(
     },
 
     async updateWhere(id, where, data) {
-      const checked = checkWritePrecondition(where, data);
+      const plain = unwrapExactText(where);
+      const checked = checkWritePrecondition(plain.where, data);
       if (!checked.ok) {
         throw new UnsupportedQueryFeatureError('write-precondition', 'mongodb', checked.problem);
       }
@@ -317,7 +319,11 @@ export function createMongoDataSource(
         { where, orderBy: {}, limit: -1, offset: 0, select: [] },
         target,
       );
-      const whereFilter = mapMongoIdValues(mapped.where, target, objectIdCtor);
+      const whereFilter = withExactText(
+        mapMongoIdValues(mapped.where, target, objectIdCtor),
+        target,
+        plain.exact,
+      );
       const idFilter = await buildIdFilter(id, 'update');
       const filter = { $and: [idFilter, whereFilter] };
       const patch = { ...data };
@@ -337,7 +343,8 @@ export function createMongoDataSource(
       return result == null ? null : fromDriverDocument(result, target);
     },
     async deleteWhere(id, where) {
-      const checked = checkWritePrecondition(where);
+      const plain = unwrapExactText(where);
+      const checked = checkWritePrecondition(plain.where);
       if (!checked.ok) {
         throw new UnsupportedQueryFeatureError('write-precondition', 'mongodb', checked.problem);
       }
@@ -346,7 +353,11 @@ export function createMongoDataSource(
         { where, orderBy: {}, limit: -1, offset: 0, select: [] },
         target,
       );
-      const whereFilter = mapMongoIdValues(mapped.where, target, objectIdCtor);
+      const whereFilter = withExactText(
+        mapMongoIdValues(mapped.where, target, objectIdCtor),
+        target,
+        plain.exact,
+      );
       const idFilter = await buildIdFilter(id, 'delete');
       const filter = { $and: [idFilter, whereFilter] };
       const result = await collection.deleteOne(filter, options());
@@ -668,6 +679,53 @@ function mapMongoIdValues(
     }
   }
   return mapped;
+}
+
+/** The longest regular expression MongoDB accepts, in UTF-8 bytes. */
+const MAX_PATTERN_BYTES = 32_764;
+
+/**
+ * Adds a regular expression to each field an `ExactText` named. A collection
+ * may have a default collation that ignores case, which decides an equality
+ * but not a regular expression; the equality stays, for the index.
+ *
+ * A value the id mapping turned into an `ObjectId` compares exactly already.
+ *
+ * @throws {UnsupportedQueryFeatureError} When the text is too long for one
+ */
+function withExactText(
+  filter: Record<string, unknown>,
+  target: MongoTarget,
+  exact: readonly string[],
+): Record<string, unknown> {
+  const out = { ...filter };
+  for (const field of exact) {
+    const inKey = target.primaryKey.includes(field);
+    const inCompoundKey = inKey && target.idType === 'compound' && target.primaryKey.length > 1;
+    const path = inCompoundKey
+      ? `_id.${field}`
+      : inKey && target.primaryKey.length === 1
+        ? '_id'
+        : field;
+    // A complete compound key was mapped to one `_id` document.
+    const whole = inCompoundKey && !Object.hasOwn(filter, path);
+    const value = whole ? (filter._id as Record<string, unknown>)[field] : filter[path];
+    if (typeof value !== 'string') continue;
+    const escaped = value
+      .replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')
+      // The server refuses a pattern that contains NUL itself.
+      .replaceAll('\0', '\\x00');
+    const pattern = `\\A${escaped}\\z`;
+    if (new TextEncoder().encode(pattern).length > MAX_PATTERN_BYTES) {
+      throw new UnsupportedQueryFeatureError(
+        'write-precondition',
+        'mongodb',
+        'The text is too long for an exact comparison.',
+      );
+    }
+    out[path] = whole ? { $regex: pattern } : { $eq: value, $regex: pattern };
+  }
+  return out;
 }
 
 /** Converts scalar and operator-document Mongo `_id` predicates. */

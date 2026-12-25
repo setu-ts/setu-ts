@@ -46,7 +46,7 @@ await db.transaction((uow) =>
   settlement.
 - `query` rejects on memory; `migrate` everywhere.
 - `updateVersioned` and `deleteVersioned` reject a stale version with `VersionConflictError`.
-  Conditional writes in DynamoDB, Cosmos and Bigtable transactions can reject with
+  Conditional writes in a transaction can reject, also at the commit, with
   `SerializationConflictError`.
 
 ## Other options
@@ -55,7 +55,8 @@ await db.transaction((uow) =>
 - Other types: prisma, drizzle, mongodb, dynamodb, cosmos, bigtable, custom.
 - Named instances suffix their capability tokens.
 - `createDatabaseTenantRegistry` feeds multi-tenancy.
-- `findPage` cursor-pages.
+- `findPage` cursor-pages. Without `orderBy` it follows keys: order by a field you set, such as
+  `createdAt` (DynamoDB: sort key; Bigtable: row key).
 - `encryption` encrypts fields; only `blindIndex` equality finds them; change events show
   `'[encrypted]'`.
 - `stamps` stamps `createdAt`/`updatedAt` (+`*By` with `actor`) per listed entity; create overwrites

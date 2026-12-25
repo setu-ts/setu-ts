@@ -116,6 +116,17 @@ describe(
         expect(found).toEqual([
           { id: 'p1', tenantId: 't1', documentNumber: 'L01X00T47', fullName: 'Erika' },
         ]);
+
+        // One damaged row fails the list, and the error says which one it was.
+        await pool.query("UPDATE people SET full_name = 'sfe1:v1:damaged' WHERE id = 'p2'");
+        for (const select of [undefined, ['fullName']] as const) {
+          const listed = repo.findAll(select === undefined ? {} : { select: [...select] });
+          await expect(listed).rejects.toMatchObject({
+            name: 'FieldDecryptionError',
+            key: { id: 'p2' },
+            message: `Encrypted field 'People.fullName' of the row with id "p2" did not decrypt: malformed`,
+          });
+        }
       } finally {
         try {
           await adapter?.disconnect();

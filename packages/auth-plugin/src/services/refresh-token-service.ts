@@ -10,6 +10,7 @@ import { digestSessionStamp } from '../sign-in/session-stamp.ts';
 import { constantTimeEquals } from '../mfa/totp-codes.ts';
 import { decodeBase64Url, encodeBase64Url } from '../utils/base64url.ts';
 import { parseDuration } from '../utils/duration.ts';
+import { familyOfTokenId } from './refresh-family.ts';
 import type { RefreshTokenRecord, RefreshTokenStore } from '../stores/refresh-token-store.ts';
 import type { IAccessTokenRevocationStore } from '../stores/access-token-revocation-store.ts';
 import { isScopeToken } from '../resource-server/claims.ts';
@@ -32,6 +33,34 @@ function scopeClaimOf(principal: IPrincipal): { readonly scope?: string } {
 }
 
 /**
+ * The claim names this service or `JwtService` writes itself. A custom claim
+ * with one of these names is dropped, so it can never become a role, a scope,
+ * an actor or a lifetime.
+ */
+const OWNED_CLAIMS: ReadonlySet<string> = new Set([
+  'sub',
+  'roles',
+  'permissions',
+  'act',
+  'scope',
+  'scp',
+  'type',
+  'jti',
+  'iat',
+  'exp',
+  'nbf',
+  'aud',
+  'iss',
+]);
+
+/** The principal's custom claims, without the names {@linkcode OWNED_CLAIMS} reserves. */
+function customClaimsOf(principal: IPrincipal): Record<string, unknown> {
+  const claims: unknown = principal.claims;
+  if (typeof claims !== 'object' || claims === null || Array.isArray(claims)) return {};
+  return Object.fromEntries(Object.entries(claims).filter(([name]) => !OWNED_CLAIMS.has(name)));
+}
+
+/**
  * Options for constructing a RefreshTokenService.
  */
 export interface RefreshTokenOptions {
@@ -43,6 +72,11 @@ export interface RefreshTokenOptions {
   readonly runtime: IRuntimeServices;
   /** Optional access token options (passed through to jwt.sign). */
   readonly accessToken?: {
+    /**
+     * Access token lifetime (default: '15m'), at least one second. Read at
+     * construction, so a shorter, empty or unreadable value throws there. A token already minted keeps the
+     * lifetime it was minted with.
+     */
     readonly expiresIn?: string;
     readonly audience?: string;
     readonly issuer?: string;
@@ -59,7 +93,9 @@ export interface RefreshTokenOptions {
    *
    * - A returned principal's `roles`, `permissions` and `claims` are minted and
    *   are what the next refresh receives; its `id` must equal the stored one,
-   *   and the stored `id` is the one minted. The token's `scopes` and `actor`
+   *   and the stored `id` is the one minted. A resolver that rebuilds `claims`
+   *   must copy `amr` when `requireMfa()` guards a route, or the refreshed token
+   *   is refused there. The token's `scopes` and `actor`
    *   always stay the stored
    *   principal's: a resolver cannot widen a scope-confined token, narrow its
    *   scopes, or turn a delegated token into the user. Refusing the refresh
@@ -88,8 +124,7 @@ export interface RefreshTokenOptions {
   readonly refreshTokenFamilyMaxAge?: string;
   /**
    * Optional shared store for invalidating paired access tokens at logout or
-   * refresh-token replay. Requires `accessToken.expiresIn` so entries remain
-   * bounded.
+   * refresh-token replay. Its entries last as long as an access token.
    */
   readonly accessTokenRevocationStore?: IAccessTokenRevocationStore;
   /**
@@ -129,27 +164,26 @@ export class RefreshTokenService {
   private readonly jwt: IJwtService;
   private readonly store: RefreshTokenStore;
   private readonly runtime: IRuntimeServices;
-  private readonly accessTokenOptions:
-    | {
-        readonly expiresIn?: string;
-        readonly audience?: string;
-        readonly issuer?: string;
-      }
-    | undefined;
+  private readonly accessTokenOptions: {
+    readonly expiresIn: string;
+    readonly audience?: string;
+    readonly issuer?: string;
+  };
   private readonly refreshTokenExpiresIn: string;
   private readonly refreshTokenExpiresInMs: number;
   private readonly refreshTokenFamilyMaxAgeMs: number;
   private readonly resolvePrincipal: RefreshPrincipal;
   private readonly accessTokenRevocationStore: IAccessTokenRevocationStore | undefined;
-  private readonly accessTokenExpiresInMs: number | undefined;
+  private readonly accessTokenExpiresInMs: number;
   private readonly sessionStamp: SessionStamp | undefined;
 
   /**
    * @param options - Service options; `resolvePrincipal` is required
-   * @throws {TypeError} When `resolvePrincipal` is not a function, or
-   *   `refreshTokenFamilyMaxAge` parses to less than one second
-   * @throws {Error} When `refreshTokenFamilyMaxAge` (or `refreshTokenExpiresIn`)
-   *   is not a duration `parseDuration` reads
+   * @throws {TypeError} When `resolvePrincipal` or `sessionStamp` is not a function,
+   *   or `accessToken.expiresIn` or `refreshTokenFamilyMaxAge` parses to less
+   *   than one second
+   * @throws {Error} When `accessToken.expiresIn`, `refreshTokenFamilyMaxAge` or
+   *   `refreshTokenExpiresIn` is not a duration `parseDuration` reads
    */
   constructor(options: RefreshTokenOptions) {
     if (typeof options.resolvePrincipal !== 'function') {
@@ -167,8 +201,14 @@ export class RefreshTokenService {
     this.jwt = options.jwt;
     this.store = options.store;
     this.runtime = options.runtime;
-    if (options.accessToken !== undefined) {
-      this.accessTokenOptions = options.accessToken;
+    // Always set and always parsed: a token without `exp` would never end.
+    this.accessTokenOptions = {
+      ...options.accessToken,
+      expiresIn: options.accessToken?.expiresIn ?? '15m',
+    };
+    this.accessTokenExpiresInMs = parseDuration(this.accessTokenOptions.expiresIn);
+    if (!(this.accessTokenExpiresInMs >= 1000 && this.accessTokenExpiresInMs < Infinity)) {
+      throw new TypeError('RefreshTokenService: accessToken.expiresIn must be at least 1s');
     }
     this.refreshTokenExpiresIn = options.refreshTokenExpiresIn ?? '7d';
     this.refreshTokenExpiresInMs = parseDuration(this.refreshTokenExpiresIn);
@@ -177,21 +217,13 @@ export class RefreshTokenService {
       throw new TypeError('RefreshTokenService: refreshTokenFamilyMaxAge must be at least 1s');
     }
     this.accessTokenRevocationStore = options.accessTokenRevocationStore;
-    if (this.accessTokenRevocationStore !== undefined) {
-      if (this.accessTokenOptions?.expiresIn === undefined) {
-        throw new Error(
-          'RefreshTokenService requires accessToken.expiresIn when accessTokenRevocationStore is configured',
-        );
-      }
-      this.accessTokenExpiresInMs = parseDuration(this.accessTokenOptions.expiresIn);
-    }
   }
 
   /**
    * Issue a new access + refresh token pair for the given principal.
    */
   async issue(principal: IPrincipal): Promise<TokenPair> {
-    const familyId = encodeBase64Url(this.runtime.randomBytes(16));
+    const familyId = this.runtime.uuid();
     // The stamp is read first, and the family starts at the clock after it: a
     // slow reader cannot eat into the family's lifetime before its first pair.
     const stamp = await this.readStamp(principal);
@@ -219,17 +251,21 @@ export class RefreshTokenService {
     now: number = this.runtime.now(),
     stamp?: string | null,
   ): Promise<{ readonly pair: TokenPair; readonly record: RefreshTokenRecord }> {
-    const refreshTokenJti = encodeBase64Url(this.runtime.randomBytes(16));
+    // The family is readable from the id, so a store can keep one entry per family and still
+    // tell a consumed token from an unknown one.
+    const refreshTokenJti = `${familyId}.${this.runtime.uuid()}`;
     const accessTokenJti = encodeBase64Url(this.runtime.randomBytes(16));
     const expiresAt = Math.min(now + this.refreshTokenExpiresInMs, familyExpiresAt);
 
     // Mint access token
     const accessToken = await this.jwt.sign(
       {
+        // Top-level members, where the JWT strategy, `jwt.tenantClaim` and
+        // `requireMfa()` read them. First, so nothing below can be replaced.
+        ...customClaimsOf(principal),
         sub: principal.id,
         roles: principal.roles,
         permissions: principal.permissions,
-        claims: principal.claims,
         // A delegated principal stays delegated: the actor is written back as
         // the RFC 8693 `act` claim, which the JWT strategy reads into
         // `principal.actor`, so `requireAuth({ delegation })` still sees it on
@@ -261,10 +297,10 @@ export class RefreshTokenService {
           ? `${Math.floor((expiresAt - now) / 1000)}s`
           : this.refreshTokenExpiresIn,
     };
-    if (this.accessTokenOptions?.audience !== undefined) {
+    if (this.accessTokenOptions.audience !== undefined) {
       refreshOptions.audience = this.accessTokenOptions.audience;
     }
-    if (this.accessTokenOptions?.issuer !== undefined) {
+    if (this.accessTokenOptions.issuer !== undefined) {
       refreshOptions.issuer = this.accessTokenOptions.issuer;
     }
     const refreshToken = await this.jwt.sign(
@@ -282,14 +318,10 @@ export class RefreshTokenService {
       familyId,
       accessTokenJti,
       ...(stamp === undefined ? {} : { stamp }),
-      ...(this.accessTokenExpiresInMs === undefined
-        ? {}
-        : {
-            accessTokenExpiresAt: accessTokenRevocationExpiry(
-              accessToken,
-              this.runtime.now() + this.accessTokenExpiresInMs + 1_000,
-            ),
-          }),
+      accessTokenExpiresAt: accessTokenRevocationExpiry(
+        accessToken,
+        this.runtime.now() + this.accessTokenExpiresInMs + 1_000,
+      ),
     };
 
     return { pair: { accessToken, refreshToken }, record };
@@ -367,7 +399,7 @@ export class RefreshTokenService {
 
     const issued = await this.createPair(
       minted,
-      record.familyId ?? record.jti,
+      record.familyId ?? familyOfTokenId(record.jti),
       familyExpiresAt,
       stampedAt,
       stamp,

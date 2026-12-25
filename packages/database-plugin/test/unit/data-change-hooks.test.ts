@@ -12,18 +12,19 @@
  *   the shipped backend, for the transaction, rollback, scope and recursion
  *   proofs, and through a real kernel application for registration;
  * - a RECORDING adapter — snapshot transactions, conditional writes at EVERY
- *   scope (the memory adapter's transaction source omits `updateWhere`, so
- *   the conditional-write cases cannot run there), and counters for
- *   `findById` reads and `beginTransaction` calls;
+ *   scope, and counters for `findById` reads and `beginTransaction` calls;
  * - a KERNEL application with field encryption over the RECORDING adapter —
- *   the encrypted-fields-in-events proofs: masking needs a real keyring, and
- *   the conditional-write members need an adapter whose transaction source
- *   serves them.
+ *   the encrypted-fields-in-events proofs: masking needs a real keyring.
  *
  * @module
  */
 import { describe, expect, it, vi } from 'vitest';
-import { CAPABILITIES, createFieldKeyring, DuplicateKeyError } from '@setu-ts/common';
+import {
+  CAPABILITIES,
+  createFieldKeyring,
+  DuplicateKeyError,
+  SerializationConflictError,
+} from '@setu-ts/common';
 import type {
   DataChangeEvent,
   EntityKey,
@@ -847,12 +848,67 @@ describe('DataChangeHooks — no-change writes emit nothing', () => {
   });
 });
 
-describe('DataChangeHooks — outer conditional writes on a deferred backend', () => {
-  it('an outer updateWhere/deleteWhere on a watched memory entity is refused by name', async () => {
-    // The memory adapter's TRANSACTION source omits updateWhere/deleteWhere,
-    // so the atomic wrap cannot run the write there: the caller gets the same
-    // named refusal the repository gives inside such a transaction.
+describe('DataChangeHooks — outer conditional writes on the memory adapter', () => {
+  it('run on a watched entity and emit once each', async () => {
     const { service, hooks } = await buildMemoryService();
+    const events: DataChangeEvent[] = [];
+    hooks.subscribe({ entities: ['Widget'] }, recorder(events));
+    const repo = service.getRepository('Widget');
+    await repo.create({ id: 'w1', name: 'a' });
+
+    expect(await repo.updateWhere!('w1', { name: 'x' }, { name: 'b' })).toBeNull();
+    expect(await repo.updateWhere!('w1', { name: 'a' }, { name: 'b' })).toMatchObject({
+      name: 'b',
+    });
+    expect(await repo.deleteWhere!('w1', { name: 'a' })).toBe(false);
+    expect(await repo.deleteWhere!('w1', { name: 'b' })).toBe(true);
+    expect(await repo.findById('w1')).toBeNull();
+    expect(events.map((event) => event.operation)).toEqual(['create', 'update', 'delete']);
+  });
+
+  it('are refused at the commit when the row was re-created for another owner', async () => {
+    const { service, adapter, hooks } = await buildMemoryService();
+    const stored = adapter.createDataSource('Widget');
+    const theirs = { id: 'w1', owner: 'b', name: 'theirs' };
+    // The listener runs between the write and its commit, where another request can get in.
+    hooks.subscribe({ entities: ['Widget'] }, async () => {
+      await stored.delete('w1');
+      await stored.create({ ...theirs });
+    });
+    const repo = service.getRepository('Widget');
+
+    await stored.create({ id: 'w1', owner: 'a', name: 'mine' });
+    await expect(repo.updateWhere!('w1', { owner: 'a' }, { name: 'new' })).rejects.toBeInstanceOf(
+      SerializationConflictError,
+    );
+    expect(await stored.findById('w1')).toEqual(theirs);
+
+    await stored.update('w1', { owner: 'a' });
+    await expect(repo.deleteWhere!('w1', { owner: 'a' })).rejects.toBeInstanceOf(
+      SerializationConflictError,
+    );
+    expect(await stored.findById('w1')).toEqual(theirs);
+  });
+});
+
+describe('DataChangeHooks — an adapter whose transactions lack conditional writes', () => {
+  it('refuses the outer conditional write on a watched entity by name', async () => {
+    const { service, adapter, hooks } = await buildMemoryService();
+    const begin = adapter.beginTransaction.bind(adapter);
+    adapter.beginTransaction = async (options) => {
+      const tx = await begin(options);
+      return {
+        ...tx,
+        createDataSource: (entity) => {
+          const {
+            updateWhere: _update,
+            deleteWhere: _delete,
+            ...source
+          } = tx.createDataSource(entity);
+          return source;
+        },
+      };
+    };
     hooks.subscribe({ entities: ['Widget'] }, () => Promise.resolve());
     const repo = service.getRepository('Widget');
     await repo.create({ id: 'w1', name: 'a' });
@@ -860,10 +916,9 @@ describe('DataChangeHooks — outer conditional writes on a deferred backend', (
     await expect(repo.updateWhere!('w1', { name: 'a' }, { name: 'b' })).rejects.toMatchObject({
       feature: 'conditional-write',
     });
-    await expect(repo.deleteWhere!('w1', { name: 'b' })).rejects.toMatchObject({
+    await expect(repo.deleteWhere!('w1', { name: 'a' })).rejects.toMatchObject({
       feature: 'conditional-write',
     });
-    // Nothing was written: the row is intact.
     expect(await repo.findById('w1')).toMatchObject({ name: 'a' });
   });
 });
@@ -1170,10 +1225,7 @@ function eventKeyring(): IFieldKeyring {
 
 /**
  * A kernel app — the composition `field-encryption.test.ts` uses — whose
- * database writes through the RECORDING adapter with field encryption. The
- * recording adapter is what lets the conditional-write cases run at all: the
- * memory adapter's transaction source omits `updateWhere`, so a watched
- * entity's outside-transaction `updateWhere` is refused there.
+ * database writes through the RECORDING adapter with field encryption.
  */
 async function makeEncryptedEventApp(): Promise<{
   app: IApplication;

@@ -1066,7 +1066,13 @@ here.
   published to JSR by a `jsr` job beside npm's, staged from package.json, a PR dry-run gate and a
   manual backfill for a failed JSR job; off-roadmap, `chore/` approved 2026-12-22) — complete (PR
   #650).
-- **Next milestone** — not yet chosen.
+- **Milestone 152a** (`auth-plugin` + `audit-plugin` + `database-plugin` + `secrets-plugin` +
+  `cloudflare-plugin` + `vector-store-plugin` + `common` — accounts, tenants and database: account
+  flows bound to a tenant, refresh families in one record, audit rows that say when a sign-in
+  happened, one event queue per listener, tenant writes compared exactly, conditional writes checked
+  again at a memory or D1 commit, and error texts that say only what failed; security-audited) —
+  complete (PR #654).
+- **Next milestone** — M152c and M152d, the rest of the `v0.14.0` smoke closeout.
 
 ## Verification (run before declaring any work done)
 

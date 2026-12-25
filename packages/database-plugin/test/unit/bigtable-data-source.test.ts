@@ -151,12 +151,14 @@ describe('update', () => {
 
   it('refuses an absent row by name', async () => {
     const { source } = setup();
-    await expect(source.update('nope', { age: 1 })).rejects.toThrow(/no row keyed 'nope'/);
+    await expect(source.update('nope', { age: 1 })).rejects.toThrow(
+      /The 'User' record does not exist/,
+    );
   });
 
   it('refuses an empty payload against an absent row and returns the row otherwise', async () => {
     const { source } = setup();
-    await expect(source.update('nope', {})).rejects.toThrow(/no row keyed/);
+    await expect(source.update('nope', {})).rejects.toThrow(/The 'User' record does not exist/);
     await source.create({ id: 'u1', name: 'ada' });
     expect(await source.update('u1', {})).toEqual({ id: 'u1', name: 'ada' });
   });

@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import config, {
   configurationFor,
+  drizzleFloorSpecifier,
   projectsFor,
   sourceExport,
 } from '../../scripts/codemods/node-test-config.ts';
@@ -42,6 +43,18 @@ describe('Vitest configuration', () => {
     expect(sourceExport('vitest')).toBeNull();
     expect(sourceExport('@setu-ts/absent')).toBeNull();
     expect(sourceExport('@setu-ts/common/absent')).toBeNull();
+  });
+  it('points only drizzle-orm at the lowest supported version, and only when asked', () => {
+    for (const [specifier, floor] of [
+      ['drizzle-orm', 'drizzle-orm-floor'],
+      ['drizzle-orm/pg-core', 'drizzle-orm-floor/pg-core'],
+      ['drizzle-orm-floor', null],
+      ['drizzle-kit', null],
+      ['pg', null],
+    ] as const) {
+      expect(drizzleFloorSpecifier(specifier, 'floor')).toBe(floor);
+      expect(drizzleFloorSpecifier(specifier, undefined)).toBeNull();
+    }
   });
   it('orders decorator lowering before Vitest transforms', () => {
     expect(config.plugins).toEqual(

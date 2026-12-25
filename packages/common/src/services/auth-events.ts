@@ -7,10 +7,10 @@
  * sign-out with no usable session record or no nameable method, for a
  * `verifyCredentials` refusal unless auth-plugin's `local.verify` is
  * configured, or for a sign-in held for a second factor until that factor
- * completes; and delivery is best-effort — auth-plugin's source drops an
- * event while 1000 deliveries of its class (failed sign-ins, or everything
- * else) are pending and skips a listener while one of its calls is past the
- * 5000 ms limit.
+ * completes; and delivery is best-effort — auth-plugin's source gives each
+ * listener its own bounded queue, and drops an event for a listener only when
+ * that queue is full, when the request it belongs to has ended (on Workers), or
+ * at shutdown.
  *
  * Privacy is part of the contract. A failed attempt NEVER carries the
  * identifier or secret it submitted — an email, a username, a password, a
@@ -154,6 +154,14 @@ export interface AuthenticationEvent {
   /** The sign-in method the event reports. */
   readonly method: AuthenticationEventMethod;
   /**
+   * When it happened, in epoch milliseconds. A listener can run later, so store
+   * this rather than the time of the call. It is a number, unlike the ISO string
+   * `occurredAt` of an integration event.
+   *
+   * @since 0.15.0
+   */
+  readonly occurredAt: number;
+  /**
    * The principal the event is about, when the server knows it independently
    * of the submission: the signed-in principal on a completion, a stored
    * credential's owner or a pending record's principal on a refusal. Absent
@@ -174,19 +182,19 @@ export interface AuthenticationEvent {
  */
 export interface IAuthEventSource {
   /**
-   * Subscribes `listener` to every event the source emits. Listeners are
-   * called in subscription order after the sign-in outcome is decided, each
-   * call awaited for up to 5000 ms in auth-plugin's source: a call that
-   * outlives that limit is not cancelled, later listeners and later events
-   * go on while it runs, and only that listener is skipped until it settles;
-   * a listener that throws or rejects is logged at `warn` by the source and
-   * never changes the outcome, and later listeners still run.
+   * Subscribes `listener` to every event the source emits, after the sign-in
+   * outcome is decided. In auth-plugin's source each listener function has its
+   * own queue and gets one event at a time, so a slow listener delays only its
+   * own events. Sign-ins and sign-outs are delivered before waiting failures,
+   * except that after ten in a row one waiting failure goes next; a consumer
+   * that needs the order across the two sorts by `occurredAt`, which counts
+   * milliseconds, so two events of the same millisecond stay unordered. A listener that
+   * throws or rejects is logged at `warn` by the source, never changes the
+   * outcome, and gets the next event as usual.
    *
-   * @param listener - Called once per emitted event, except that an event
-   *   is dropped when 1000 deliveries of its class (failed sign-ins, or
-   *   everything else) are already pending, and a listener
-   *   whose call outlived its 5000 ms limit is skipped until that call
-   *   settles (auth-plugin's source)
+   * @param listener - Called once per emitted event, except for one that is
+   *   dropped because this listener's queue is full, the event's request ended
+   *   (on Workers), or the application stopped (auth-plugin's source)
    * @returns A function that unsubscribes; calling it twice is a no-op
    * @throws {TypeError} When `listener` is not a function — thrown before
    *   anything is registered
