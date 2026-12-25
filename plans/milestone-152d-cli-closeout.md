@@ -450,8 +450,7 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
   old pin change. The five `cloudflare-plugin` fixtures move to the same date, so its Durable
   Object, queue and realtime suites prove it. `enable_request_signal` stays: it is the default from
   2026-11-17, and an application that keeps an earlier date still needs it.
-  `@cloudflare/workers-types` is unchanged. Wrangler 4.172 needs Node 22.12, above the 22.9 at which
-  the CLI refuses to start, so the upgrade step names it.
+  `@cloudflare/workers-types` is unchanged.
 - **Why:** the existing rule, "write every complete call", applied to the packages it missed.
 
 ### 3.16 What `generate` and `check` accept (V14-135, V14-150, V14-84)
