@@ -14,6 +14,7 @@
  *
  * @module
  */
+import process from 'node:process';
 import { describe, expect, it } from 'vitest';
 import { ConnectError } from '@connectrpc/connect';
 import { createApplication } from '@setu-ts/kernel';
@@ -120,6 +121,39 @@ describe('GrpcPluginOptions.interceptors (M70f §3.7)', () => {
     } finally {
       await app.stop();
     }
+  });
+
+  it.each([
+    ['warn', new ConnectError('no such item', GRPC_CODE.NotFound)],
+    ['error', new Error('blew up')],
+  ] as const)('handles a logger whose %s rejects', async (level, failure) => {
+    const app = createApplication({
+      plugins: [
+        RuntimePlugin(),
+        loggerPlugin({
+          ...makeCapturingLogger().logger,
+          [level]: () => Promise.reject(new Error('sink')),
+        }),
+        GrpcPlugin(),
+      ],
+    });
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown): void => void unhandled.push(reason);
+    await app.start({ port: 0 });
+    process.on('unhandledRejection', record);
+    try {
+      app.services.get<IGrpcService>(CAPABILITIES.GRPC).addService(await reviveEchoService(), {
+        echo: () => {
+          throw failure;
+        },
+      });
+      expect((await driveEcho(app)).status).not.toBe(200);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      process.off('unhandledRejection', record);
+      await app.stop();
+    }
+    expect(unhandled).toEqual([]);
   });
 
   it('runs an application interceptor supplied through the option', async () => {

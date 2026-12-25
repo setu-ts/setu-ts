@@ -30,7 +30,7 @@ import type {
 } from '../interfaces/connect-runtime.ts';
 import type { EmbeddedDescriptors } from '../descriptors/embedded-descriptors.ts';
 import type { IHealthService, ILogger } from '@setu-ts/common';
-import { maskUrlUserinfo, serializeError } from '@setu-ts/common';
+import { isPromiseLike, maskUrlUserinfo, serializeError } from '@setu-ts/common';
 import { grpcCodeName, isCallerFailure } from './failure-level.ts';
 
 /** Fully-qualified name of the built-in health service. */
@@ -327,17 +327,20 @@ function guardProcedure(
       const logger = resolveLogger();
       if (logger !== undefined) {
         const serialized = serializeError(error);
+        let written: unknown;
         if (isCallerFailure(error, signal, codeOf)) {
           const code = grpcCodeName(codeOf(error));
-          logger.warn('gRPC handler failed', {
+          written = logger.warn('gRPC handler failed', {
             procedure,
             ...(code === undefined ? {} : { code }),
             name: serialized.name,
             message: maskUrlUserinfo(serialized.message),
           });
         } else {
-          logger.error('gRPC handler failed', { procedure, ...serialized });
+          written = logger.error('gRPC handler failed', { procedure, ...serialized });
         }
+        // An `async` method that rejects would end the process.
+        if (isPromiseLike(written)) Promise.resolve(written).catch(() => {});
       }
     } catch {
       // The logger itself failed (or could not be resolved). No safe channel

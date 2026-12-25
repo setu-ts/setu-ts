@@ -95,6 +95,8 @@ All notable changes to this project are documented here. The format follows
 - **runtime** (M152c) — A request whose `Host`, HTTP/2 `:authority` or absolute target is not a
   valid host, or that has two `Host` lines, answers 400 on Node, Deno and Bun, instead of a 500 or
   another path or host. Bun ignores the host of an absolute target.
+- **runtime, grpc-plugin** (M152c) — A logger whose method rejects no longer ends the process when a
+  request is refused before routing, a WebSocket handshake fails or a gRPC handler fails.
 - **runtime** (M152c) — While the application drains, Node and Bun close a kept-alive HTTP/1.1
   connection with its next response, and Deno asks the client to, so the client stops collecting
   503s.

@@ -14,7 +14,7 @@ import type {
   IPluginContext,
   RuntimePlatform,
 } from '@setu-ts/common';
-import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
+import { CAPABILITIES, isPromiseLike, PLUGIN_PRIORITY } from '@setu-ts/common';
 
 import { createLocalDiagnosticsListenerFactory } from '../diagnostics/local-diagnostics-listener.ts';
 
@@ -292,8 +292,12 @@ export function RuntimePlugin(options?: RuntimeOptions): IPlugin {
             const logger = ctx.services.get<ILogger>(CAPABILITIES.LOGGER);
             // A statement (a ceiling the runtime cannot honour, no GOAWAY) is a
             // warning; anything else the adapter reports is a fault.
-            if (record['level'] === 'warn') logger.warn(String(record['msg']), metadata);
-            else logger.error(String(record['msg']), metadata);
+            const written: unknown =
+              record['level'] === 'warn'
+                ? logger.warn(String(record['msg']), metadata)
+                : logger.error(String(record['msg']), metadata);
+            // An `async` method that rejects would end the process.
+            if (isPromiseLike(written)) Promise.resolve(written).catch(() => {});
             return;
           }
           services.reportError?.(record);
