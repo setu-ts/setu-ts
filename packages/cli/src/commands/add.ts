@@ -437,6 +437,14 @@ export const RUNTIME_RESTRICTIONS: ReadonlyMap<
     },
   ],
   [
+    'static-plugin',
+    {
+      runtimes: ['deno', 'node', 'bun'],
+      reason:
+        'it reads files from disk, which a Worker does not have; on Workers, serve files as static assets through [assets] in wrangler.toml (a full-stack project already serves public/ that way)',
+    },
+  ],
+  [
     'cache-plugin',
     {
       runtimes: ['deno', 'node', 'bun'],

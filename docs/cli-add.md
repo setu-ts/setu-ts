@@ -127,6 +127,7 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 | `add realtime-backplane`                        | refused: use the Durable Object backplane arm                             |
 | `add cache`                                     | refused: use the KV cache arm                                             |
 | `add storage`                                   | refused: use the R2 storage arm                                           |
+| `add static`                                    | refused: serve files as static assets, from `[assets]` in `wrangler.toml` |
 | `add database`                                  | prints the D1 registration and `wrangler d1 migrations`                   |
 | `add idempotency`, `add messaging`              | installs, then prints the Durable Object store or the messaging arm       |
 | `add mail --provider smtp`, `ses` or `sendgrid` | prints the registration instead of writing it                             |

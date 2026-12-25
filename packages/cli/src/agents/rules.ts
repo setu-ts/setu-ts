@@ -168,6 +168,6 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     id: 'workers',
     packages: [],
     applies: (f) => f.runtime === 'cloudflare-workers',
-    text: 'Cloudflare Workers: no file system, no timers outliving a request; bindings come from fetch. `setu add` refuses queue, scheduler, realtime-backplane, cache and storage. Use CloudflarePlugin arms for Queues, Durable Objects, KV and R2, and WorkersCron via createScheduledHandler. Use D1 for databases.',
+    text: 'Cloudflare Workers: no file system, no timers outliving a request; bindings come from fetch. `setu add` refuses queue, scheduler, realtime-backplane, cache, storage and static. Use CloudflarePlugin arms for Queues, Durable Objects, KV and R2, [assets] in wrangler.toml for static files, and WorkersCron via createScheduledHandler. Use D1 for databases.',
   },
 ];

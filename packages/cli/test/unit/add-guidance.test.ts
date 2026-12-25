@@ -108,6 +108,19 @@ describe('setu add websocket guidance', () => {
     );
   });
 
+  it('refuses the static plugin on Workers, naming its static assets, and writes nothing', async () => {
+    const p = await project('cloudflare-workers');
+    const manifest = p.fs.read('/work/shop/package.json');
+    const config = p.fs.read('/work/shop/setu.config.ts');
+    expect(await p.run(['add', 'static'])).toBe(1);
+    expect(p.err.text()).toContain(
+      'Cannot add @setu-ts/static-plugin to a cloudflare-workers project: it reads files from disk',
+    );
+    expect(p.err.text()).toContain('static assets through [assets] in wrangler.toml');
+    expect(p.fs.read('/work/shop/package.json')).toBe(manifest);
+    expect(p.fs.read('/work/shop/setu.config.ts')).toBe(config);
+  });
+
   it('prints no Workers rooms note on Node', async () => {
     const p = await project('node');
     expect(await p.run(['add', 'websocket']), p.err.text()).toBe(0);
