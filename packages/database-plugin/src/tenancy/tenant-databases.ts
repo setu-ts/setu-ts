@@ -66,6 +66,9 @@ export const DEFAULT_MIN_OPEN_MS = 100;
  */
 const SLOW_CLOSE_MS = 1_000;
 
+/** How long a hung close counts as proof that closing does not work at the moment. */
+const HUNG_CLOSE_WINDOW_MS = 30_000;
+
 /** The window the one churn warning covers. */
 const CHURN_WINDOW_MS = 60_000;
 
@@ -549,8 +552,9 @@ export class TenantDatabases {
    * `minOpenMs` is waited for, never passed over for a more recently used one.
    *
    * A close that has hung is replaced by closing one more service. Two hung in
-   * a row mean that closing does not work at the moment, so none is replaced:
-   * each would only take another tenant's service away.
+   * a row mean that closing does not work at the moment: replacing them would
+   * only take more tenants' services away, so the pool tries again when the
+   * older one is `HUNG_CLOSE_WINDOW_MS` old.
    */
   #makeRoom(): void {
     this.#clearTimer();
@@ -567,7 +571,10 @@ export class TenantDatabases {
         continue;
       }
       hung++;
-      if (startedAt >= this.#closeSettledAt) hungInRow++;
+      const retry = startedAt + HUNG_CLOSE_WINDOW_MS - now;
+      if (retry <= 0 || startedAt < this.#closeSettledAt) continue;
+      hungInRow++;
+      next = Math.min(next, retry);
     }
     if (hungInRow < 2) excess += hung;
     for (const entry of this.#open.values()) {
