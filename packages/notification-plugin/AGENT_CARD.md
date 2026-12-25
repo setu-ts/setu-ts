@@ -39,8 +39,7 @@ await notifier.send({
 
 ## Behaviour the types do not show
 
-- Channel keys are application-defined dispatch names; the `provider` selects delivery behavior.
-  Unknown channels fail.
+- Channel keys are your own names; `provider` selects the delivery. Unknown channels fail.
 - `send` waits for all channels and throws an `AggregateError` for failures.
 - `sendSettled` returns results in requested channel order without rejecting for channel failures.
   Retry only failed channels.
@@ -51,7 +50,8 @@ await notifier.send({
 
 ## Other options
 
-- twilio, slack and fcm sends stop at `options.requestTimeoutMs` (default 15000 ms).
+- twilio, slack and fcm sends give up after `options.requestTimeoutMs` (default 15000 ms) and may
+  still be delivered.
 - `'twilio'` reads `to.phone` and requires `accountSid`, `authToken` and `from` in `options`.
 - `'slack'` requires `options.webhookUrl` and bolds `subject` first; `'fcm'` reads `to.token` and
   uses `subject` as its title.

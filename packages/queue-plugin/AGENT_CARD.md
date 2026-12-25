@@ -44,12 +44,12 @@ export function createReceiptJobProcessor(
 
 - `add` returns the ID. `delayMs` delays eligibility. `priority` runs higher values first (0–9, SQS,
   Workers and Redis without scripting refuse positive values).
-- An empty queue is polled every `pollIntervalMs` (default 1000 ms), so tests wait after `add`.
-- Factories resolve at startup. Processor `options` set concurrency (default 1), callbacks and
-  limits.
+- An empty queue is polled every `pollIntervalMs` (default 1000 ms), so tests must wait after `add`.
+- Processor `options` set concurrency (default 1), callbacks and limits.
 - `job.attempts` starts at 1. Throws retry; `onFailed` runs after the last attempt.
 - `retryDelayMs`: milliseconds or a function of the attempt.
-- `timeoutMs` bounds each attempt. An enqueue override wins. Pass `job.signal` to cancellable work.
+- `timeoutMs` bounds each attempt. An enqueue override wins. Pass `job.signal` to cancellable work:
+  it fires at the timeout and at shutdown.
 - Await `job.updateProgress` (0–100 or JSON up to 4 KiB). `onProgress(job, progress)` observes it;
   `onCompleted(job, result)` gets the result.
 
@@ -61,8 +61,7 @@ export function createReceiptJobProcessor(
 - Memory and Redis with scripting support `limiter: { max, durationMs }` per job name and
   `getJob(name, id)` for state, progress and results. Records carry no owner: check the caller
   first.
-- `results` sets maxBytes, retainCompletedMs and retainFailedMs, plus maxRecords for memory; false
-  disables it. RabbitMQ/SQS refuse it. Unsupported reads throw `JobStateUnavailableError`. A
-  RabbitMQ .ready queue without x-max-priority: 9 is refused (`RabbitMqQueueRefusedError`): delete
-  it and restart.
+- `results` sets record limits and retention; false disables it. RabbitMQ/SQS refuse it. Unsupported
+  reads throw `JobStateUnavailableError` from @setu-ts/common. A RabbitMQ .ready queue without
+  x-max-priority: 9 is refused (`RabbitMqQueueRefusedError`): drain it, delete it, restart.
 - `schedule` adds recurring jobs; `behaviors` wraps processors.

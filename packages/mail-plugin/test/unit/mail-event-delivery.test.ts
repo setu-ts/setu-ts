@@ -127,7 +127,7 @@ describe('mail event delivery', () => {
     expect(warnings).toEqual([slowListenerWarning(0), slowListenerWarning(1)]);
   });
 
-  it('reports a second slow call only a minute after the first', async () => {
+  it('does not report a second slow call within a minute of the first', async () => {
     const { source, warnings } = setup({ listenerTimeoutMs: 100 });
     source.subscribe(() => new Promise((resolve) => setTimeout(resolve, 200)));
     await source.dispatch(event('1'));
@@ -347,7 +347,7 @@ describe('mail events where a request ends with its response', () => {
     await source.dispatch(event('3'));
     await flush();
     expect(seen).toEqual(['1', '2']);
-    // `1` gave up its turn long ago: its end must not start `3` beside `2`.
+    // `1` has already given up its turn: its end must not start `3` beside `2`.
     gates[0]!.resolve();
     await flush();
     expect(seen).toEqual(['1', '2']);
@@ -367,7 +367,9 @@ describe('mail events where a request ends with its response', () => {
       return envelope.subject === 'hangs' ? never() : undefined;
     });
     await source.dispatch(event('hangs'));
-    await vi.advanceTimersByTimeAsync(DELIVERY_WINDOW_MS + 2 * WARNING_INTERVAL_MS);
+    await vi.advanceTimersByTimeAsync(DELIVERY_WINDOW_MS);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(2 * WARNING_INTERVAL_MS);
     expect(seen).toEqual(['hangs', 'alert']);
     expect(warnings).toEqual([slowListenerWarning(0)]);
     expect(vi.getTimerCount()).toBe(0);

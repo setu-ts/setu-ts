@@ -116,16 +116,16 @@ release whose `SendEmailCommand` accepts `Content.Simple.Attachments`.
   means it was not accepted and can be sent again; a `504` (`BackendOutcomeUnknownError`) means it
   may have gone out:
 
-  | Provider   | Failure                                                                                                                                            | Answer       |
-  | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
-  | `smtp`     | no connection could be opened (refused, unreachable, reset, timed out), unknown host, or a greeting timeout                                        | `503`        |
-  | `smtp`     | a temporary refusal (a `4xx` reply, the greeting included)                                                                                         | `503`        |
-  | `smtp`     | any other lost or stalled connection                                                                                                               | `504`        |
-  | `sendgrid` | no connection could be opened, unknown host, `429`, `503`                                                                                          | `503`        |
-  | `sendgrid` | `500`, `502`, `504`, or a connection lost before the answer                                                                                        | `504`        |
-  | `ses`      | no connection could be opened, unknown host, `429`, `503`, or a throttling or limit error, on the SDK's only attempt                               | `503`        |
-  | `ses`      | `500`, `502`, `504`, a connection lost before the answer, or a `503` case above after the SDK retried, since an earlier attempt may have delivered | `504`        |
-  | all        | any other refusal, such as a bad address or credential                                                                                             | masked `500` |
+  | Provider   | Failure                                                                                                                                                     | Answer       |
+  | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
+  | `smtp`     | no connection could be opened (refused, unreachable, reset, timed out), unknown host, or a greeting timeout                                                 | `503`        |
+  | `smtp`     | a temporary refusal (a `4xx` reply, the greeting included)                                                                                                  | `503`        |
+  | `smtp`     | any other lost or stalled connection                                                                                                                        | `504`        |
+  | `sendgrid` | refused, unreachable, unknown host, a connect timeout of the HTTP client, `429`, `503`                                                                      | `503`        |
+  | `sendgrid` | `500`, `502`, `504`, or a connection lost, or reset while connecting                                                                                        | `504`        |
+  | `ses`      | refused, unreachable, unknown host, `429`, `503`, or a throttling or limit error, on the SDK's only attempt                                                 | `503`        |
+  | `ses`      | `500`, `502`, `504`, a connection lost, or reset while connecting, or a `503` case above after the SDK retried, since an earlier attempt may have delivered | `504`        |
+  | all        | any other refusal, such as a bad address or credential                                                                                                      | masked `500` |
 
   The SES SDK retries throttling and limit errors by default, so those usually answer `504`.
 
