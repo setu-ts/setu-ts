@@ -274,7 +274,11 @@ export function AuditPlugin(options?: AuditPluginOptions): IPlugin {
               );
             }
             if (authentication) {
-              unsubscribeAuth = subscribeToAuthenticationEvents(ctx, service);
+              unsubscribeAuth = subscribeToAuthenticationEvents(
+                ctx,
+                service,
+                storageType === 'log',
+              );
             }
           });
         }
