@@ -11,6 +11,9 @@ All notable changes to this project are documented here. The format follows
 - **exceptions** (#648) — `payloadTooLarge(message, details?)` returns a `413` and
   `unsupportedMediaType(message, details?)` a `415`, completing the factory set; both take optional
   details and carry the 4xx status hint like their neighbours.
+- **common, auth-plugin** (M152a) — Account flows take `{ tenant }` (`AccountFlowCallOptions`), bind
+  it into every reset and verification token, and hand it to the directory and `link` as an
+  `AccountScope`; required while multi-tenancy is registered.
 
 ### Changed
 

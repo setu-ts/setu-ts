@@ -675,6 +675,7 @@ allowlist for baggage before forwarding it.
 | `VALIDATION_METADATA`                 | const     |
 | `AcceptMediaRange`                    | interface |
 | `AcceptsMediaTypeOptions`             | interface |
+| `AccountFlowCallOptions`              | interface |
 | `AddJobOptions`                       | interface |
 | `AgentRunApprovalRow`                 | interface |
 | `AgentRunChunkBatch`                  | interface |

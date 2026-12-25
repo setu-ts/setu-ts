@@ -6,6 +6,7 @@
  */
 import { CAPABILITIES } from '@setu-ts/common';
 import type {
+  AccountFlowCallOptions,
   EmailVerificationOutcome,
   EmailVerificationSendOutcome,
   IAccountFlows,
@@ -15,7 +16,7 @@ import type {
   SignedValueResult,
 } from '@setu-ts/common';
 import { AccountFlowConfigurationError } from '../errors.ts';
-import type { AccountDirectory, AccountRecord } from '../interfaces/index.ts';
+import type { AccountDirectory, AccountRecord, AccountScope } from '../interfaces/index.ts';
 import type { PasswordHasher } from '../services/password-hasher.ts';
 import { digestSessionStamp } from '../sign-in/session-stamp.ts';
 import type { SignedValuesService } from '../signing/signed-values.ts';
@@ -39,6 +40,22 @@ const MAX_PASSWORD_LENGTH = 1024;
 const REFUSED_RESET_LINK =
   'password reset not mailed: the passwordReset.link callback must return an absolute http(s) URL';
 
+/** What a record that cannot be matched to the call's tenant logs: fixed, for the same reason. */
+const UNSCOPED_RECORD =
+  'the account directory returned a record whose tenant does not fit the call: return `tenant` on ' +
+  'every record when the call names a tenant, and name the tenant of an account that has one';
+
+/**
+ * A directory record whose `tenant` cannot be judged against the call: missing
+ * while the call named a tenant, or present while it named none. Internal, so
+ * the redemption paths can tell it from an error the application threw.
+ */
+class UnscopedAccountError extends AccountFlowConfigurationError {
+  constructor() {
+    super(`account flows: ${UNSCOPED_RECORD}.`);
+  }
+}
+
 /** How long `stop` waits for detached deliveries. */
 export const DELIVERY_DRAIN_MS = 5000;
 
@@ -52,15 +69,23 @@ export interface AccountFlowsDeps {
   readonly runtime: Pick<IRuntimeServices, 'subtle' | 'setTimeout' | 'clearTimeout' | 'waitUntil'>;
 }
 
-/** The binding of a reset token: the address and the current password hash. */
-function resetBinding(record: AccountRecord): string {
-  return JSON.stringify([record.email, record.passwordHash]);
+/** A binding's tenant part: absent without a tenant, so those tokens keep their form. */
+function tenantPart(scope: AccountScope): readonly string[] {
+  return scope.tenant === null ? [] : [scope.tenant];
 }
 
-/** The binding of a verification token: the address. */
-function verificationBinding(record: AccountRecord): string {
-  return JSON.stringify([record.email]);
+/** The binding of a reset token: the address, the current password hash and the tenant. */
+function resetBinding(record: AccountRecord, scope: AccountScope): string {
+  return JSON.stringify([record.email, record.passwordHash, ...tenantPart(scope)]);
 }
+
+/** The binding of a verification token: the address and the tenant. */
+function verificationBinding(record: AccountRecord, scope: AccountScope): string {
+  return JSON.stringify([record.email, ...tenantPart(scope)]);
+}
+
+/** The scope of a call that names no tenant, or shares accounts between tenants. */
+const SHARED_SCOPE: AccountScope = Object.freeze({ tenant: null });
 
 /** The account id a token names, read before verification only to load the record. */
 function subjectOf(value: unknown): string | undefined {
@@ -89,10 +114,12 @@ export class AccountFlowsService implements IAccountFlows {
   }
 
   /** @inheritdoc */
-  requestPasswordReset(email: string): Promise<void> {
+  requestPasswordReset(email: string, options?: AccountFlowCallOptions): Promise<void> {
     let flow: ResolvedAccountFlow;
+    let scope: AccountScope;
     try {
       flow = this.#flow('passwordReset');
+      scope = this.#issueScope(options);
       if (
         typeof email !== 'string' ||
         email.length < 3 ||
@@ -112,19 +139,21 @@ export class AccountFlowsService implements IAccountFlows {
       this.#deps.runtime.setTimeout(resolve, 0);
     })
       .then(() =>
-        this.#deliverReset(flow, email, () => {
+        this.#deliverReset(flow, email, scope, () => {
           stage = 'send';
         }),
       )
       .then(
         () => undefined,
         (error: unknown) =>
-          // A refused link is the application's configuration, not a delivery
-          // fault. Fixed text: an error thrown from the app's own callback could
-          // carry the token.
-          error instanceof AccountFlowConfigurationError
-            ? this.#warn(REFUSED_RESET_LINK, { stage: 'configuration' })
-            : this.#warn('password reset delivery failed', { stage }),
+          error instanceof UnscopedAccountError
+            ? this.#warn(UNSCOPED_RECORD, { stage: 'configuration' })
+            : // A refused link is the application's configuration, not a delivery
+              // fault. Fixed text: an error thrown from the app's own callback could
+              // carry the token.
+              error instanceof AccountFlowConfigurationError
+              ? this.#warn(REFUSED_RESET_LINK, { stage: 'configuration' })
+              : this.#warn('password reset delivery failed', { stage }),
       );
     const tracked = job.finally(() => this.#pending.delete(tracked));
     this.#pending.add(tracked);
@@ -141,8 +170,13 @@ export class AccountFlowsService implements IAccountFlows {
   }
 
   /** @inheritdoc */
-  async resetPassword(token: string, newPassword: string): Promise<PasswordResetOutcome> {
+  async resetPassword(
+    token: string,
+    newPassword: string,
+    options?: AccountFlowCallOptions,
+  ): Promise<PasswordResetOutcome> {
     this.#flow('passwordReset');
+    const scope = this.#scope(options);
     if (
       typeof newPassword !== 'string' ||
       newPassword.length === 0 ||
@@ -152,24 +186,30 @@ export class AccountFlowsService implements IAccountFlows {
         `account flows: a new password is 1 to ${MAX_PASSWORD_LENGTH} characters.`,
       );
     }
-    const id = subjectOf(this.#deps.signer.peek(token));
-    const record = id === undefined ? null : snapshotOf(await this.#deps.directory.findById(id));
+    if (scope === null) return { status: 'invalid' };
+    const record = await this.#redeeming(token, scope);
     if (record === null) return { status: 'invalid' };
     const result = await this.#deps.signer.verifyReserved<unknown>(PASSWORD_RESET_PURPOSE, token, {
-      bind: resetBinding(record),
+      bind: resetBinding(record, scope),
     });
     if (!result.ok || subjectOf(result.value) !== record.id) return refusal(result);
-    const before = await this.#stamp(record.id);
+    const before = await this.#stamp(record);
     const hash = await this.#deps.hasher.hash(newPassword);
     // Conditional on the hash and the email the token was verified against
     // (M147 D15, D26): of two racing redemptions, only one can write, and an
     // email change that lands mid-flow refuses the write.
-    const written = await this.#deps.directory.setPasswordHash(record.id, hash, {
-      expectedHash: record.passwordHash,
-      expectedEmail: record.email,
-    });
+    const written = await this.#deps.directory.setPasswordHash(
+      record.id,
+      hash,
+      { expectedHash: record.passwordHash, expectedEmail: record.email },
+      scope,
+    );
     if (written !== true) return { status: 'invalid' };
-    const after = await this.#stamp(record.id);
+    // Read again, because the claims the stamp is derived from may have changed
+    // with the password. An account gone by now has no session left to end.
+    const current = this.#accountOf(await this.#deps.directory.findById(record.id, scope), scope);
+    if (current === null) return { status: 'invalid' };
+    const after = await this.#stamp(current);
     if (before === after) {
       throw new AccountFlowConfigurationError(
         'account flows: the password was changed but the session stamp did not change, so the ' +
@@ -181,32 +221,42 @@ export class AccountFlowsService implements IAccountFlows {
   }
 
   /** @inheritdoc */
-  async sendEmailVerification(userId: string): Promise<EmailVerificationSendOutcome> {
+  async sendEmailVerification(
+    userId: string,
+    options?: AccountFlowCallOptions,
+  ): Promise<EmailVerificationSendOutcome> {
     const flow = this.#flow('emailVerification');
+    const scope = this.#issueScope(options);
     const record =
-      typeof userId === 'string' ? snapshotOf(await this.#deps.directory.findById(userId)) : null;
+      typeof userId === 'string'
+        ? this.#accountOf(await this.#deps.directory.findById(userId, scope), scope)
+        : null;
     if (record === null) return 'unknown-account';
     if (record.emailVerified) return 'already-verified';
-    await this.#send(flow, 'email-verification', record, EMAIL_VERIFICATION_PURPOSE);
+    await this.#send(flow, 'email-verification', record, scope, EMAIL_VERIFICATION_PURPOSE);
     return 'sent';
   }
 
   /** @inheritdoc */
-  async verifyEmail(token: string): Promise<EmailVerificationOutcome> {
+  async verifyEmail(
+    token: string,
+    options?: AccountFlowCallOptions,
+  ): Promise<EmailVerificationOutcome> {
     this.#flow('emailVerification');
-    const id = subjectOf(this.#deps.signer.peek(token));
-    const record = id === undefined ? null : snapshotOf(await this.#deps.directory.findById(id));
+    const scope = this.#scope(options);
+    if (scope === null) return { status: 'invalid' };
+    const record = await this.#redeeming(token, scope);
     if (record === null) return { status: 'invalid' };
     const result = await this.#deps.signer.verifyReserved<unknown>(
       EMAIL_VERIFICATION_PURPOSE,
       token,
-      { bind: verificationBinding(record) },
+      { bind: verificationBinding(record, scope) },
     );
     if (!result.ok || subjectOf(result.value) !== record.id) return refusal(result);
     if (record.emailVerified) return { status: 'already-verified' };
     // Conditional on the address the token was verified against (M147 D26): an
     // email change between the lookup and this write refuses it.
-    const written = await this.#deps.directory.markEmailVerified(record.id, record.email);
+    const written = await this.#deps.directory.markEmailVerified(record.id, record.email, scope);
     if (written !== true) return { status: 'invalid' };
     return { status: 'verified', userId: record.id };
   }
@@ -235,16 +285,82 @@ export class AccountFlowsService implements IAccountFlows {
     return flow;
   }
 
+  /**
+   * The scope a call names, or `null` for a malformed tenant.
+   *
+   * @throws {AccountFlowConfigurationError} When multi-tenancy is registered and the
+   *   call states no tenant: refused before any lookup, alike for every address
+   */
+  #scope(options: AccountFlowCallOptions | undefined): AccountScope | null {
+    const tenant: unknown = options?.tenant;
+    if (tenant === undefined) {
+      if (this.#deps.services.has(CAPABILITIES.MULTI_TENANCY)) {
+        throw new AccountFlowConfigurationError(
+          'account flows: multi-tenancy is registered, so every call must state its tenant; ' +
+            'pass { tenant }, or { tenant: null } when all tenants share the accounts.',
+        );
+      }
+      return SHARED_SCOPE;
+    }
+    if (tenant === null) return SHARED_SCOPE;
+    if (typeof tenant !== 'string' || tenant === '' || !tenant.isWellFormed()) return null;
+    return Object.freeze({ tenant });
+  }
+
+  /** The scope of a call that issues a token, which refuses a malformed tenant by name. */
+  #issueScope(options: AccountFlowCallOptions | undefined): AccountScope {
+    const scope = this.#scope(options);
+    if (scope === null) {
+      throw new RangeError('account flows: the tenant must be a non-empty, well-formed string.');
+    }
+    return scope;
+  }
+
+  /**
+   * The account a presented token names, loaded before its signature is checked.
+   * A record that does not fit the call is logged and answered as no account: the
+   * id is the caller's own text, so an error here would say that it exists.
+   */
+  async #redeeming(token: string, scope: AccountScope): Promise<AccountRecord | null> {
+    const id = subjectOf(this.#deps.signer.peek(token));
+    if (id === undefined) return null;
+    const found = await this.#deps.directory.findById(id, scope);
+    try {
+      return this.#accountOf(found, scope);
+    } catch (error) {
+      if (!(error instanceof UnscopedAccountError)) throw error;
+      this.#warn(UNSCOPED_RECORD, { stage: 'configuration' });
+      return null;
+    }
+  }
+
+  /**
+   * A private copy of the directory's record when it belongs to the call's tenant.
+   *
+   * @throws {UnscopedAccountError} When the record cannot be judged against the call
+   */
+  #accountOf(found: AccountRecord | null, scope: AccountScope): AccountRecord | null {
+    const record = snapshotOf(found);
+    if (record === null) return null;
+    if (scope.tenant === null) {
+      if (record.tenant !== undefined && record.tenant !== null) throw new UnscopedAccountError();
+      return record;
+    }
+    if (record.tenant === undefined) throw new UnscopedAccountError();
+    return record.tenant === scope.tenant ? record : null;
+  }
+
   /** Looks the address up and mails a reset link when it names an account. */
   async #deliverReset(
     flow: ResolvedAccountFlow,
     email: string,
+    scope: AccountScope,
     sending: () => void,
   ): Promise<void> {
-    const record = snapshotOf(await this.#deps.directory.findByEmail(email));
+    const record = this.#accountOf(await this.#deps.directory.findByEmail(email, scope), scope);
     if (record === null) return;
     sending();
-    await this.#send(flow, 'password-reset', record, PASSWORD_RESET_PURPOSE);
+    await this.#send(flow, 'password-reset', record, scope, PASSWORD_RESET_PURPOSE);
   }
 
   /** Signs a token bound to the record and mails its link. */
@@ -252,9 +368,11 @@ export class AccountFlowsService implements IAccountFlows {
     flow: ResolvedAccountFlow,
     kind: 'password-reset' | 'email-verification',
     record: AccountRecord,
+    scope: AccountScope,
     purpose: string,
   ): Promise<void> {
-    const bind = kind === 'password-reset' ? resetBinding(record) : verificationBinding(record);
+    const bind =
+      kind === 'password-reset' ? resetBinding(record, scope) : verificationBinding(record, scope);
     const token = await this.#deps.signer.signReserved(
       purpose,
       { sub: record.id },
@@ -269,7 +387,7 @@ export class AccountFlowsService implements IAccountFlows {
       );
     }
     const expiresAt = verified.expiresAt;
-    const link = flow.link(token);
+    const link = flow.link(token, scope);
     if (!isAbsoluteHttpUrl(link)) {
       // Named without the link: it carries the token.
       throw new AccountFlowConfigurationError(
@@ -281,13 +399,13 @@ export class AccountFlowsService implements IAccountFlows {
     await sendAccountMail(mailer, kind, record.email, link, expiresAt, flow.mail);
   }
 
-  /** The stamp digest for an account id. */
-  async #stamp(id: string): Promise<string | null> {
+  /** The stamp digest for an account. */
+  async #stamp(record: AccountRecord): Promise<string | null> {
     const read = this.#deps.flows.sessionStamp;
     // resolveAccountFlows refuses passwordReset without a stamp.
     return await digestSessionStamp(
       { read: read as NonNullable<typeof read>, subtle: this.#deps.runtime.subtle },
-      { id },
+      { id: record.id, ...(record.claims === undefined ? {} : { claims: record.claims }) },
     );
   }
 
@@ -318,6 +436,8 @@ function snapshotOf(record: AccountRecord | null): AccountRecord | null {
     email: record.email,
     emailVerified: record.emailVerified,
     passwordHash: record.passwordHash,
+    ...(record.tenant === undefined ? {} : { tenant: record.tenant }),
+    ...(record.claims === undefined ? {} : { claims: Object.freeze({ ...record.claims }) }),
   });
 }
 

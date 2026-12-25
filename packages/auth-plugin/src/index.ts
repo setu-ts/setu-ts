@@ -94,6 +94,7 @@ export type {
   AccountFlowsOptions,
   AccountMailOptions,
   AccountRecord,
+  AccountScope,
   SignedValuesOptions,
 } from './interfaces/index.ts';
 export { publicRoute } from './guards/index.ts';

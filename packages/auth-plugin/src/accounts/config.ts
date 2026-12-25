@@ -11,7 +11,7 @@ import { lifetimeMs } from '../signing/signed-values.ts';
 
 /** One flow with its defaults applied. */
 export interface ResolvedAccountFlow {
-  readonly link: (token: string) => string;
+  readonly link: AccountFlowOptions['link'];
   readonly expiresIn: string | number;
   readonly mail: AccountFlowOptions['mail'];
 }

@@ -656,6 +656,7 @@ MIT
 | `AccountFlowsOptions`               | interface |
 | `AccountMailOptions`                | interface |
 | `AccountRecord`                     | interface |
+| `AccountScope`                      | interface |
 | `ApiKeyOptions`                     | interface |
 | `AuthMiddlewareOption`              | interface |
 | `AuthorizationDiagnosticsOptions`   | interface |

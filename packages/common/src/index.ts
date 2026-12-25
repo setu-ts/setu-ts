@@ -563,6 +563,7 @@ export type {
   VerifyValueOptions,
 } from './services/signed-values.ts';
 export type {
+  AccountFlowCallOptions,
   EmailVerificationOutcome,
   EmailVerificationSendOutcome,
   IAccountFlows,

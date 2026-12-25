@@ -12,6 +12,17 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### State the tenant in every account-flow call
+
+**Who:** applications that use `accounts` with multi-tenancy, or whose account records have a
+`tenant` field (`@setu-ts/auth-plugin`).
+
+Pass `{ tenant }` as the last argument of `requestPasswordReset`, `resetPassword`,
+`sendEmailVerification` and `verifyEmail`, or `{ tenant: null }` when all tenants share the
+accounts; a call without it now throws. Use the tenant your directory receives in every query, and
+return it as `tenant` on each record. Links mailed before the upgrade are `invalid` once a tenant is
+passed.
+
 ### The "Server listening" log line names the bind address `host`
 
 **Who:** log pipelines that read the bind address from that line (`@setu-ts/kernel`).

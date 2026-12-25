@@ -41,6 +41,23 @@ export type EmailVerificationOutcome =
 export type EmailVerificationSendOutcome = 'sent' | 'already-verified' | 'unknown-account';
 
 /**
+ * Options every {@linkcode IAccountFlows} method accepts.
+ *
+ * @since 0.15.0
+ */
+export interface AccountFlowCallOptions {
+  /**
+   * The tenant the account belongs to, or `null` when accounts are shared by
+   * all tenants. A token issued for one tenant redeems only for that tenant.
+   *
+   * Required while a multi-tenancy service is registered: a call that leaves it
+   * out is refused. Do not write `tenant: resolved?.id ?? null`, which turns a
+   * tenant that could not be resolved into "shared".
+   */
+  readonly tenant?: string | null;
+}
+
+/**
  * Issues, delivers and redeems password-reset and email-verification tokens.
  * Registered under `CAPABILITIES.ACCOUNT_FLOWS` by `auth-plugin`'s `accounts`
  * option; the application owns the routes and pages that call it.
@@ -63,34 +80,51 @@ export interface IAccountFlows {
    * the same way whether or not one does; the lookup and the mail run after it.
    *
    * @param email - The address the user typed
+   * @param options - The tenant the account belongs to (since 0.15.0)
    * @returns Nothing
-   * @throws {RangeError} When the value is not a plausible address (empty, too long, no `@`)
+   * @throws {RangeError} When the value is not a plausible address (empty, too long, no `@`),
+   *   or the tenant is not a non-empty, well-formed string
+   * @throws {Error} When multi-tenancy is registered and no tenant is stated (a configuration error)
    */
-  requestPasswordReset(email: string): Promise<void>;
+  requestPasswordReset(email: string, options?: AccountFlowCallOptions): Promise<void>;
   /**
    * Redeems a reset token: stores a hash of the new password and ends the
    * user's sessions through the session stamp.
    *
    * @param token - The token from the link
    * @param newPassword - The new password, 1–1024 characters
+   * @param options - The tenant the token was issued for (since 0.15.0); a malformed one is `invalid`
    * @returns The outcome
    * @throws {RangeError} When the new password is empty or longer than 1024 characters
-   * @throws {Error} When the session stamp did not change with the password (a configuration error)
+   * @throws {Error} When the session stamp did not change with the password, or multi-tenancy is
+   *   registered and no tenant is stated (configuration errors)
    */
-  resetPassword(token: string, newPassword: string): Promise<PasswordResetOutcome>;
+  resetPassword(
+    token: string,
+    newPassword: string,
+    options?: AccountFlowCallOptions,
+  ): Promise<PasswordResetOutcome>;
   /**
    * Mails a verification link to the account's current address.
    *
    * @param userId - The account to verify
+   * @param options - The tenant the account belongs to (since 0.15.0)
    * @returns Whether a mail was sent
-   * @throws {Error} When the mailer rejects the message
+   * @throws {RangeError} When the tenant is not a non-empty, well-formed string
+   * @throws {Error} When the mailer rejects the message, or multi-tenancy is registered and no
+   *   tenant is stated (a configuration error)
    */
-  sendEmailVerification(userId: string): Promise<EmailVerificationSendOutcome>;
+  sendEmailVerification(
+    userId: string,
+    options?: AccountFlowCallOptions,
+  ): Promise<EmailVerificationSendOutcome>;
   /**
    * Redeems a verification token.
    *
    * @param token - The token from the link
+   * @param options - The tenant the token was issued for (since 0.15.0); a malformed one is `invalid`
    * @returns The outcome
+   * @throws {Error} When multi-tenancy is registered and no tenant is stated (a configuration error)
    */
-  verifyEmail(token: string): Promise<EmailVerificationOutcome>;
+  verifyEmail(token: string, options?: AccountFlowCallOptions): Promise<EmailVerificationOutcome>;
 }

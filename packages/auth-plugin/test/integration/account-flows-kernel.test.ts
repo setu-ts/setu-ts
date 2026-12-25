@@ -252,10 +252,15 @@ describe('password reset', () => {
       status: 'reset',
       userId: 'alice',
     });
-    expect(setPasswordHash).toHaveBeenCalledWith('alice', expect.any(String), {
-      expectedHash: 'pbkdf2$old',
-      expectedEmail: 'alice@example.com',
-    });
+    expect(setPasswordHash).toHaveBeenCalledWith(
+      'alice',
+      expect.any(String),
+      {
+        expectedHash: 'pbkdf2$old',
+        expectedEmail: 'alice@example.com',
+      },
+      { tenant: null },
+    );
   });
 
   it('throws when the session stamp did not change with the password', async () => {
@@ -383,7 +388,7 @@ describe('email verification', () => {
     const token = tokenOf(linkOf(built.mailer.sent[0]!));
     const markEmailVerified = vi.spyOn(built.directory, 'markEmailVerified');
     expect(await flows.verifyEmail(token)).toEqual({ status: 'verified', userId: 'alice' });
-    expect(markEmailVerified).toHaveBeenCalledWith('alice', 'alice@example.com');
+    expect(markEmailVerified).toHaveBeenCalledWith('alice', 'alice@example.com', { tenant: null });
     expect(built.directory.users[0]!.emailVerified).toBe(true);
   });
 

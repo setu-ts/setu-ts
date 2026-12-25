@@ -1082,6 +1082,45 @@ export function registerPasswordRoutes(router: IRouterApi): void {
 }
 ```
 
+### Accounts per tenant
+
+Every method takes `{ tenant }` as its last argument (since 0.15.0), and the directory's four
+methods and `link` receive it as their last argument, `{ tenant: string | null }`. A token issued
+for one tenant redeems only for that tenant.
+
+```typescript
+import { CAPABILITIES } from '@setu-ts/common';
+import type { IRouterApi } from '@setu-ts/common';
+
+export function registerTenantPasswordRoute(router: IRouterApi): void {
+  router.post('/password/forgot', async (ctx) => {
+    const tenant = ctx.request.tenant?.id;
+    if (tenant === undefined) return ctx.response.status(404).json({ error: 'tenant' });
+    const body = await ctx.request.json<unknown>();
+    const email = (body as { email?: unknown } | null)?.email;
+    if (typeof email !== 'string') return ctx.response.status(400).json({ error: 'email' });
+    await ctx.services.get(CAPABILITIES.ACCOUNT_FLOWS).requestPasswordReset(email, { tenant });
+    return ctx.response.status(202).json({ ok: true });
+  });
+}
+```
+
+- **While a multi-tenancy service is registered**, a call that states no tenant throws
+  `AccountFlowConfigurationError` before any lookup. When all tenants share the accounts, pass
+  `{ tenant: null }`. Never write `tenant: ctx.request.tenant?.id ?? null`: a tenant that could not
+  be resolved would then mean "shared".
+- **The directory must use the tenant** in every lookup and in every write's condition, and return
+  `tenant` on each record. The service compares it with the call's tenant exactly: a different value
+  is treated as no account, and a missing one is a configuration error. So is a record that names a
+  tenant when the call named none. `resetPassword` and `verifyEmail` answer `invalid` for these
+  errors and log them at `warn`, as `requestPasswordReset` does after it has answered;
+  `sendEmailVerification` throws.
+- **An empty, non-string or malformed tenant** is a `RangeError` when a token is issued, and
+  `invalid` when one is redeemed.
+- **`claims` on the record** are handed to the session stamp beside the id, for a stamp that needs
+  the tenant to find the user. After a reset the account is read again before the second stamp; one
+  removed meanwhile answers `invalid`.
+
 Three related flows stay recipes: **lockout** is `rateLimitMiddleware` keyed on the submitted
 address on the sign-in and reset routes; **password strength** is your own check before
 `resetPassword`; **issued API tokens** are `apiKey.validate` over hashed tokens you store.
