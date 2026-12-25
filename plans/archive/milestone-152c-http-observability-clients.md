@@ -3,8 +3,7 @@
 > **Status:** Built. Branch: `feat/152c-http-observability-clients`. All work stays on this one
 > branch until it merges via a single PR. Ships in `0.15.0`. Security-audited before it merges. The
 > design decisions D1–D12 are the recommended options of §10, taken 2026-12-25 under the user's
-> delegation, as relayed by the coordinating session; the user reviews them afterwards. Each lands
-> in its own commit, so one can be changed alone.
+> delegation and confirmed by the user the same day, as relayed by the coordinating session.
 
 ## 0. Objective & scope
 
@@ -626,7 +625,7 @@ Trust boundaries touched, and what the audit has to prove, each with a positive 
 ## 10. Decision record
 
 The tables the decisions of §3 were taken from, as corrected by the plan review. Each: **recommended
-option taken 2026-12-25 under the user's delegation**.
+option taken 2026-12-25 under the user's delegation**, and confirmed by the user the same day.
 
 ### The two High rows
 

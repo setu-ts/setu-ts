@@ -1053,13 +1053,14 @@ here.
 - **Release `v0.14.0`** — cut 2026-12-20 (PR #636); 55 packages. From this release each cut deletes
   `plans/archive/`, `plans/evidence/` and `plans/reviews/` for good.
 - **Milestone 152c** (`runtime`, `kernel`, `common`, `telemetry-plugin`, `metrics-plugin`,
-  `openapi-plugin`, `sdk`, `grpc-plugin`, `websocket-plugin`, `decorator-plugin`, `static-plugin`
-  and the website — HTTP, observability and clients: OpenTelemetry peers that install beside
-  Bigtable and Sentry, spans handed to `waitUntil` on Workers, one `Host` rule on Node, Deno and
-  Bun, connections closed during the drain, `IRequest.bodyStream`, documents that name the API
-  version and generated clients that send it, one component for a recursive or copied schema,
-  handler failures logged at the right level, and a page per problem type; 26 V14/V13 rows; ships in
-  `0.15.0`) — complete (PR pending).
+  `openapi-plugin`, `sdk`, `grpc-plugin`, `websocket-plugin`, `decorator-plugin`, `static-plugin`,
+  `testing` and the website — HTTP, observability and clients: OpenTelemetry peers that install
+  beside Bigtable and Sentry, spans handed to `waitUntil` on Workers, one `Host` rule on Node, Deno
+  and Bun, connections closed during the drain, `IRequest.bodyStream`, documents that name the API
+  version and generated clients that send it, recursive schemas that refer to their own component,
+  described copies that share their original's component, handler failures logged at the right
+  level, and a page per problem type; 26 V14/V13 rows, V14-87 closing with the preload M152d
+  generates; ships in `0.15.0`) — complete (PR pending).
 - **Next milestone** — not yet chosen.
 
 ## Verification (run before declaring any work done)

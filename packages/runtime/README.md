@@ -409,8 +409,9 @@ middleware or at the proxy: any well-formed name passes here.
 path, or `OPTIONS *`.
 
 Some refusals come from the server underneath, with an empty `400` and no log line: HTTP/1.1 without
-a `Host` on Node and Bun, two `Host` lines on Deno, and on Node a WebSocket upgrade with a target it
-cannot read. Workers, `inject()` and in-process `fetch` do not go through this check.
+a `Host` on Node and Bun, two `Host` lines on Deno, and on Node an absolute target with a backslash
+in its host, or a WebSocket upgrade with a target it cannot read. Workers, `inject()` and in-process
+`fetch` do not go through this check.
 
 ## Bind failures and client body-read failures
 
