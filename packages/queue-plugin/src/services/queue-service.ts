@@ -54,6 +54,9 @@ const PROBE_TTL_MS = 5000;
 /** The cap on the pending-late-warning set. */
 const MAX_PENDING_LATE_WARNINGS = 1_000;
 
+/** How long before the drain's bound its running jobs are aborted, so they can still settle. */
+const SHUTDOWN_ABORT_LEAD_MS = 1000;
+
 /** Per-probe timeout (M90b), in milliseconds. A slower probe counts as unreachable. */
 const PROBE_TIMEOUT_MS = 2000;
 
@@ -203,6 +206,8 @@ interface ProcessorRegistration<T> {
   concurrency: number;
   inFlight: number;
   reserveInProgress: boolean;
+  /** Whether the last reserve returned a job, so another may be waiting. */
+  foundWork: boolean;
   /**
    * The application's `ProcessOptions.onFailed`, kept per name because it is
    * registered per processor.
@@ -284,6 +289,8 @@ export class QueueService implements IQueue {
   #recurringTicks = new Set<Promise<void>>();
   /** Set once the intake stops (the drain or the disconnect); nothing enqueues after. */
   #intakeStopped = false;
+  /** Set once a drain aborted the running jobs; a job that starts later starts aborted. */
+  #jobsAborted = false;
   /** The in-flight drain, memoised so concurrent and later calls share one. */
   #draining: Promise<void> | null = null;
   /** The longest a drain waits for in-flight work; the service's own default is 0. */
@@ -294,6 +301,8 @@ export class QueueService implements IQueue {
    */
   #loopFailing = new Map<string, number>();
   readonly #reserveTasks = new Set<Promise<void>>();
+  /** Per name, the timer of a reserve that continues at once instead of at the next poll. */
+  readonly #continuations = new Map<string, TimerHandle>();
   readonly #health: { probeCacheMs: number; probeTimeoutMs: number };
   readonly #retryDelayMs: QueuePluginOptions['retryDelayMs'];
   #retryWarned = false;
@@ -480,6 +489,7 @@ export class QueueService implements IQueue {
     // Intake restarts: the stopping flag and the memoised drain reset so the
     // next stop drains again, and the loops restart below.
     this.#intakeStopped = false;
+    this.#jobsAborted = false;
     this.#draining = null;
     for (const name of this.#processors.keys()) this.#startPreparation(name);
     this.#startWorkerLoop();
@@ -546,7 +556,9 @@ export class QueueService implements IQueue {
    * Stops the worker and recurring loops (in-flight recurring ticks are waited
    * for below, and enqueue nothing once the intake is stopped), then waits for
    * the in-flight reserve tasks, the in-flight recurring ticks and every
-   * dispatched processor — together, up to `drainTimeoutMs`.
+   * dispatched processor — together, up to `drainTimeoutMs`. Jobs still
+   * running one second before that bound (halfway when it is under two seconds)
+   * have their signal aborted, so one that honours it still settles in time.
    * Claim-renewal timers keep running throughout.
    *
    * Memoised: concurrent and later calls share one drain, including one that
@@ -575,6 +587,7 @@ export class QueueService implements IQueue {
       this.#runtime.clearInterval(this.#recurringHandle);
       this.#recurringHandle = null;
     }
+    this.#clearContinuations();
     this.#draining = this.#drainInternal();
     return this.#draining;
   }
@@ -585,11 +598,18 @@ export class QueueService implements IQueue {
     // elapses immediately, and the R4 shutdown abort is what spares the
     // processors an attempt spent on a settle that races the disconnect.
     if (this.#drainTimeoutMs === 0) {
-      for (const timeout of this.#liveTimeouts) timeout.abortForShutdown();
+      this.#abortRunningJobs();
       return;
     }
     const { promise: expiredPromise, resolve: resolveExpired } = Promise.withResolvers<void>();
     const deadline = this.#runtime.setTimeout(resolveExpired, this.#drainTimeoutMs);
+    // Plan M149 R4: a job that stops on its signal requeues without spending an
+    // attempt. The abort comes before the bound, not at it, because the queue
+    // disconnects at the bound and a job still stopping then could not settle.
+    const abort = this.#runtime.setTimeout(
+      () => this.#abortRunningJobs(),
+      this.#drainTimeoutMs - Math.min(SHUTDOWN_ABORT_LEAD_MS, Math.ceil(this.#drainTimeoutMs / 2)),
+    );
     try {
       while (this.#reserveTasks.size + this.#recurringTicks.size + this.#running.size > 0) {
         const outcome = await Promise.race<'settled' | 'expired'>([
@@ -602,17 +622,19 @@ export class QueueService implements IQueue {
         ]);
         if (outcome === 'expired') {
           this.#reportDrainTimeout();
-          // Plan M149 R4: when the bound elapses, every running job's signal
-          // aborts with the drain's reason before the queue disconnects, so a
-          // processor that honours the signal stops and its attempt requeues
-          // without spending an attempt.
-          for (const timeout of this.#liveTimeouts) timeout.abortForShutdown();
           return;
         }
       }
     } finally {
       this.#runtime.clearTimeout(deadline);
+      this.#runtime.clearTimeout(abort);
     }
+  }
+
+  /** Aborts every running job's signal, and that of any job which starts later. */
+  #abortRunningJobs(): void {
+    this.#jobsAborted = true;
+    for (const timeout of this.#liveTimeouts) timeout.abortForShutdown();
   }
 
   /**
@@ -753,6 +775,7 @@ export class QueueService implements IQueue {
       processor: processor as JobProcessor<unknown>,
       concurrency,
       inFlight: 0,
+      foundWork: false,
       reserveInProgress: false,
       // Omitted rather than assigned `undefined` (`exactOptionalPropertyTypes`).
       ...(options?.onFailed === undefined ? {} : { onFailed: options.onFailed }),
@@ -1027,104 +1050,137 @@ export class QueueService implements IQueue {
 
   // eslint-disable-next-line require-await -- A malformed iterator must reject through the poll backstop.
   async #poll(): Promise<void> {
+    for (const [name, reg] of this.#processors.entries()) this.#reserveFor(name, reg);
+    this.#loopRecovered('poll');
+  }
+
+  /** Reserves and dispatches jobs for one name, when it has a free slot. */
+  #reserveFor(name: string, reg: ProcessorRegistration<unknown>): void {
     const generation = this.#generation;
+    // Definite refusals stay stopped; transient preparation waits for its backoff.
+    if (this.#preparationRefused.has(name)) return;
+    const retry = this.#preparationRetry.get(name);
+    if (retry !== undefined && retry.nextAttemptAt > this.#runtime.hrtime()) return;
+    // Skip if reserve is already in progress for this name
+    if (reg.reserveInProgress) {
+      return;
+    }
 
-    for (const [name, reg] of this.#processors.entries()) {
-      // Definite refusals stay stopped; transient preparation waits for its backoff.
-      if (this.#preparationRefused.has(name)) continue;
-      const retry = this.#preparationRetry.get(name);
-      if (retry !== undefined && retry.nextAttemptAt > this.#runtime.hrtime()) continue;
-      // Skip if reserve is already in progress for this name
-      if (reg.reserveInProgress) {
-        continue;
-      }
+    // Skip if at concurrency limit
+    if (reg.inFlight >= reg.concurrency) {
+      return;
+    }
 
-      // Skip if at concurrency limit
-      if (reg.inFlight >= reg.concurrency) {
-        continue;
-      }
+    // Compute how many jobs we can reserve
+    let limit = reg.concurrency - reg.inFlight;
 
-      // Compute how many jobs we can reserve
-      let limit = reg.concurrency - reg.inFlight;
+    // A registered limiter bounds how many jobs may START in its window.
+    // The service enforces the window it can see — its own starts — and
+    // hands the limiter to the reserve, where the Redis script enforces the
+    // window every replica shares (plan M149 D5).
+    const reserveOptions: ReserveOptions | undefined =
+      reg.limiter === undefined ? undefined : { limiter: reg.limiter };
+    if (reg.limiter !== undefined) {
+      const room = this.#rateRoom(name, reg.limiter);
+      if (room < limit) limit = room;
+    }
+    if (limit <= 0) {
+      return;
+    }
 
-      // A registered limiter bounds how many jobs may START in its window.
-      // The service enforces the window it can see — its own starts — and
-      // hands the limiter to the reserve, where the Redis script enforces the
-      // window every replica shares (plan M149 D5).
-      const reserveOptions: ReserveOptions | undefined =
-        reg.limiter === undefined ? undefined : { limiter: reg.limiter };
-      if (reg.limiter !== undefined) {
-        const room = this.#rateRoom(name, reg.limiter);
-        if (room < limit) limit = room;
-      }
-      if (limit <= 0) {
-        continue;
-      }
+    // Mark reserve as in progress
+    reg.reserveInProgress = true;
 
-      // Mark reserve as in progress
-      reg.reserveInProgress = true;
-
-      const task = (async () => {
-        try {
-          if (this.#adapter.prepareConsumer !== undefined) {
-            try {
-              await this.prepare(name);
-            } catch (error) {
-              if (this.#connected && generation === this.#generation)
-                this.#preparationFailed(name, error);
-              return;
-            }
-            if (!this.#connected || generation !== this.#generation) return;
-            this.#preparationRetry.delete(name);
-          }
-          let jobs: readonly StoredJob<unknown>[];
+    const task = (async () => {
+      try {
+        if (this.#adapter.prepareConsumer !== undefined) {
           try {
-            jobs = await this.#adapter.reserve<unknown>(
-              name,
-              limit,
-              this.#runtime.now(),
-              reserveOptions,
-            );
+            await this.prepare(name);
           } catch (error) {
-            // One name's failure must not stop the names after it this tick
-            // (M106 audit R4-1); it is reported and retried on the next tick.
-            // A reserve the drain cancelled is not a failure.
-            if (this.#connected && generation === this.#generation && !this.#intakeStopped)
-              this.#loopFailed(`reserve:${name}`, error, { name }, 'queue reserve failed');
+            if (this.#connected && generation === this.#generation)
+              this.#preparationFailed(name, error);
             return;
           }
-
           if (!this.#connected || generation !== this.#generation) return;
-          // After the drain starts a reserve answers no jobs, which says
-          // nothing about the backend: no recovery is reported then.
-          if (!this.#intakeStopped) {
-            this.#loopRecovered(`reserve:${name}`, 'queue reserve recovered', { name });
-          }
-
-          for (const storedJob of jobs) {
-            // Increment in-flight counter
-            reg.inFlight++;
-
-            // Update job attempts to 1 (first delivery)
-            const jobWithAttempts: StoredJob<unknown> = {
-              ...storedJob,
-              attempts: storedJob.attempts === 0 ? 1 : storedJob.attempts,
-            };
-
-            // Dispatch job
-            this.#dispatchJob(jobWithAttempts, reg as ProcessorRegistration<unknown>);
-          }
-        } finally {
-          reg.reserveInProgress = false;
+          this.#preparationRetry.delete(name);
         }
-      })().catch((error: unknown) => {
-        if (this.#connected && generation === this.#generation)
-          this.#loopFailed(`reserve:${name}`, error, { name }, 'queue reserve failed');
-      });
-      this.#reserveTasks.add(task);
-      void task.finally(() => this.#reserveTasks.delete(task));
-    }
-    this.#loopRecovered('poll');
+        let jobs: readonly StoredJob<unknown>[];
+        try {
+          jobs = await this.#adapter.reserve<unknown>(
+            name,
+            limit,
+            this.#runtime.now(),
+            reserveOptions,
+          );
+        } catch (error) {
+          // One name's failure must not stop the names after it this tick
+          // (M106 audit R4-1); it is reported and retried on the next tick.
+          // A reserve the drain cancelled is not a failure.
+          reg.foundWork = false;
+          if (this.#connected && generation === this.#generation && !this.#intakeStopped)
+            this.#loopFailed(`reserve:${name}`, error, { name }, 'queue reserve failed');
+          return;
+        }
+
+        if (!this.#connected || generation !== this.#generation) return;
+        // After the drain starts a reserve answers no jobs, which says
+        // nothing about the backend: no recovery is reported then.
+        if (!this.#intakeStopped) {
+          this.#loopRecovered(`reserve:${name}`, 'queue reserve recovered', { name });
+        }
+
+        reg.foundWork = jobs.length > 0;
+        for (const storedJob of jobs) {
+          // Increment in-flight counter
+          reg.inFlight++;
+
+          // Update job attempts to 1 (first delivery)
+          const jobWithAttempts: StoredJob<unknown> = {
+            ...storedJob,
+            attempts: storedJob.attempts === 0 ? 1 : storedJob.attempts,
+          };
+
+          // Dispatch job
+          this.#dispatchJob(jobWithAttempts, reg as ProcessorRegistration<unknown>);
+        }
+      } finally {
+        reg.reserveInProgress = false;
+        // An adapter may return fewer jobs than were free to run (SQS gives at
+        // most ten), so a reserve that found some and left slots free goes on.
+        if (reg.inFlight < reg.concurrency) this.#continueSoon(name, reg);
+      }
+    })().catch((error: unknown) => {
+      if (this.#connected && generation === this.#generation)
+        this.#loopFailed(`reserve:${name}`, error, { name }, 'queue reserve failed');
+    });
+    this.#reserveTasks.add(task);
+    void task.finally(() => this.#reserveTasks.delete(task));
+  }
+
+  /**
+   * Reserves for `name` again in a new task instead of at the next poll, while
+   * its last reserve found work: the poll interval is for an empty queue, not a
+   * gap between jobs. One timer per name; the drain clears it.
+   */
+  #continueSoon(name: string, reg: ProcessorRegistration<unknown>): void {
+    if (!reg.foundWork || this.#intakeStopped || !this.#connected) return;
+    if (this.#continuations.has(name)) return;
+    const generation = this.#generation;
+    this.#continuations.set(
+      name,
+      this.#runtime.setTimeout(() => {
+        this.#continuations.delete(name);
+        if (this.#intakeStopped || !this.#connected || generation !== this.#generation) return;
+        const current = this.#processors.get(name);
+        if (current !== undefined) this.#reserveFor(name, current);
+      }, 0),
+    );
+  }
+
+  /** Cancels every reserve waiting to continue. */
+  #clearContinuations(): void {
+    for (const handle of this.#continuations.values()) this.#runtime.clearTimeout(handle);
+    this.#continuations.clear();
   }
 
   /**
@@ -1262,6 +1318,7 @@ export class QueueService implements IQueue {
           },
         });
         this.#liveTimeouts.add(timeout);
+        if (this.#jobsAborted) timeout.abortForShutdown();
         // Plan M149 D3: progress reaches the record store (Memory, Redis) and
         // the registration's `onProgress` handler. After the deadline the
         // attempt is INERT — the call resolves without writing or calling
@@ -1396,6 +1453,7 @@ export class QueueService implements IQueue {
         await abandonedProcessor.catch(() => undefined);
       }
       reg.inFlight--;
+      this.#continueSoon(storedJob.name, reg as ProcessorRegistration<unknown>);
     });
   }
 

@@ -14,7 +14,7 @@
  *   runs no handler, writes no record and settles nothing;
  * - one warning per ATTEMPT, naming a processor that is STILL running a
  *   full `timeoutMs` after the abort;
- * - the shutdown abort the drain uses when its bound elapses.
+ * - the shutdown abort the drain uses shortly before its bound elapses.
  *
  * Internal — never barrel-exported.
  *
