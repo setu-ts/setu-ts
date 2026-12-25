@@ -19,6 +19,9 @@ All notable changes to this project are documented here. The format follows
 - **auth-plugin** (M152a) — `RedisRefreshTokenStore` (`RedisRefreshTokenStoreOptions`,
   `IRefreshTokenRedisClient`) keeps refresh-token families in Redis, one constant-size key each; a
   failed command is a 503 `RefreshTokenStoreUnavailableError`.
+- **database-plugin** (M152a) — `createDatabaseTenantDataStore({ databases, minOpenMs })` keeps a
+  tenant's service open at least that long (default 100 ms), so more active tenants than `maxOpen`
+  no longer reconnect until the host runs out of ports; one warning a minute says to raise it.
 - **auth-plugin** (M152a) — `accounts.<flow>.mail.from` sets the sender of reset and verification
   mail.
 
@@ -47,6 +50,8 @@ All notable changes to this project are documented here. The format follows
   where MySQL reports it as truncated data (1265), for example an unknown `ENUM` value.
 - **database-plugin** (M152a) — On MySQL through Drizzle, `update()` returns the row's newest
   committed values also when another transaction changed it first.
+- **database-plugin** (M152a) — A waiting tenant is served in order of arrival, and one stuck
+  `onClose` no longer makes every new tenant wait for its timeout.
 - **auth-plugin** (M152a) — Each authentication-event listener has its own queue, so a slow or hung
   one no longer makes the audit trail lose sign-ins, and events are not skipped after a timeout.
 - **auth-plugin** (M152a) — `MemoryRefreshTokenStore.revokeFamily()` reads only its own family, so a

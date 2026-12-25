@@ -270,28 +270,41 @@ await app.start({ port: 3000 });
 
 The pool holds at most `maxOpen` per-tenant services open (default 16; not an integer >= 1 throws
 `RangeError` when `createDatabaseTenantDataStore` is called, and `maxOpen` without `databases`
-throws `TypeError`). Eviction is least-recently-used by acquire time and closes only IDLE services:
-a service a lease still holds is never closed, and when every service is in use and nothing is
-closing or building, the extra one is built past `maxOpen` and stays open until the next
-`release()`; while a close or a build is in flight, the acquire waits for it instead. The bound
-counts services still BUILDING, open, and still CLOSING: an entry whose close is still running stays
-counted, and at capacity an `acquire` waits — re-evaluating whenever a lease is released idle, a
-close or a build settles, or the pool closes — for a slot up to `acquireTimeoutMs` (default 30 000;
-any value that is not an integer from 1 to 2147483647 — non-integers and NaN included, as for
-`maxOpen` — throws `RangeError` at the same call, and the option needs `databases` like `maxOpen`
-does). ONE bound covers the whole acquire across every wait round. Past it the acquire refuses with
-`DatabaseUnavailableError` `reason: 'pool-saturated'` — a 503 naming `maxOpen` and
-`acquireTimeoutMs`, never the tenant id — so a stuck `onClose` costs other tenants the timeout, not
-a request that never settles. A waiter woken by the pool closing is re-evaluated immediately and
-refused as closed, not `pool-saturated`. The overshoot is left to the all-leased case above, with
-nothing closing or building. A tenant's first use builds and connects its service through the same
-one construction path `DatabasePlugin` itself uses; concurrent first uses for one tenant share that
-ONE build, and a failed build is retried by the next call, whose error propagates unchanged. Each
-open service carries its own pool, so connections follow `maxOpen` times that arm's pool size — not
-a hard ceiling, since the all-leased overshoot above builds past `maxOpen`, and only when each
-service's close actually ends its pool. The Prisma and Mongo adapters close their connections on
-close; the Drizzle adapter's `disconnect()` does not end the pool it was built over, so there the
-application ends the pool it built in `onClose(tenantId, options)`.
+throws `TypeError`). The bound counts services that are building, open, and still closing. When a
+tenant without a service arrives at the bound:
+
+- It waits in line, in order of arrival; every request of one tenant shares one place and one build.
+- The pool closes the least recently used idle service to make room, once that service has been open
+  for `minOpenMs` (default 100; an integer from 0 to 2147483647, `0` closes at once). A service in
+  use is never closed.
+- When every service is in use and nothing is closing or building, the extra one is built past
+  `maxOpen`; the pool returns to the bound as services become idle and old enough.
+- The wait for a slot lasts at most `acquireTimeoutMs` (default 30 000; an integer from 1 to
+  2147483647). Past it the request gets `DatabaseUnavailableError` with `reason: 'pool-saturated'`,
+  a 503 naming `maxOpen` and `acquireTimeoutMs`, never the tenant id.
+- A close that has run for a second no longer counts as a slot about to come free: the pool closes
+  another idle service instead, so one stuck `onClose` costs one slot, not every new tenant.
+
+A number outside its range throws `RangeError` when `createDatabaseTenantDataStore` is called, and
+each option needs `databases`.
+
+**Size `maxOpen` for the tenants active at the same time.** With more active tenants than that, the
+pool closes one service to open the next, and every switch is a new database connection. `minOpenMs`
+limits how often that happens, at the price of a longer wait for tenants without a service; with
+`0`, a busy process can use up its local ports and requests fail. When the pool closes more than
+`maxOpen` services within a minute it logs one warning for that minute, naming the bound and the
+count. A tenant in steady use can still lose its service when every other one is in use or closing,
+and a tenant database that refuses connections is tried again on each request. The pool is for
+long-running processes, not for Workers.
+
+A tenant's first use builds and connects its service through the same one construction path
+`DatabasePlugin` itself uses; concurrent first uses for one tenant share that ONE build, and a
+failed build is retried by the next call, whose error propagates unchanged. Each open service
+carries its own pool, so connections follow `maxOpen` times that arm's pool size — not a hard
+ceiling, since the all-leased overshoot above builds past `maxOpen`, and only when each service's
+close actually ends its pool. The Prisma and Mongo adapters close their connections on close; the
+Drizzle adapter's `disconnect()` does not end the pool it was built over, so there the application
+ends the pool it built in `onClose(tenantId, options)`.
 
 `onClose` runs after a tenant's service has closed — on eviction, on `close()`, for a build
 `close()` waited for, and for a build that failed after `databases(tenantId)` returned its options,

@@ -575,6 +575,7 @@ describe('write stamps', () => {
       }),
       maxOpen: 4,
       acquireTimeoutMs: 1000,
+      minOpenMs: 0,
       runtime: createFakeRuntime(),
       logger: undefined,
       hooks: undefined,

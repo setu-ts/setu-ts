@@ -92,8 +92,8 @@ const fakePrimaryService = (): IDatabaseService => {
 /** The runtime the per-tenant services' timers would ride; never detached. */
 const fakeRuntime = (): IRuntimeServices => {
   return {
-    hrtime: (): number => 0,
-    setTimeout: (fn: () => void): ReturnType<typeof setTimeout> => setTimeout(fn, 0),
+    hrtime: (): number => performance.now(),
+    setTimeout: (fn: () => void, ms: number): ReturnType<typeof setTimeout> => setTimeout(fn, ms),
     clearTimeout: (handle: ReturnType<typeof setTimeout>): void => clearTimeout(handle),
     env: {},
   } as unknown as IRuntimeServices;

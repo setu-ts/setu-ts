@@ -12252,16 +12252,16 @@ handler that lets it escape answers `503` through `errorHandler`.
   tenant's path to the next request — and needs Drizzle on PostgreSQL, or the `databases` option
   (one client per tenant schema, which is how Prisma serves schemas); `'database'` runs every
   operation on the tenant's own connected service, built by the application's `databases(tenantId)`
-  factory and pooled under `maxOpen` (default 16, least-recently-used, idle only evicted; building,
-  open and still-closing services all count, and at capacity an `acquire` waits for a slot up to
-  `acquireTimeoutMs` — default 30 000 — then refuses `DatabaseUnavailableError`
-  `reason: 'pool-saturated'`, a 503 through `errorHandler`; when every open service is leased and
-  nothing is closing or building, it builds past `maxOpen` instead of waiting), with
-  `onClose(tenantId, options)` run after each service closes — or after a build that failed once
-  `databases(tenantId)` returned — so the application ends the pool it built there. The database arm
-  refuses a tenant id that is not a string matching `^[A-Za-z0-9_-]{1,128}$` with the exported
-  `TenantIdRefusedError` — answered `404 Not Found`, the same status the registry answers
-  `Unknown Tenant` with by default — naming the grammar and never echoing the id, before
+  factory and pooled under `maxOpen` (default 16, least-recently-used, idle only evicted, and only
+  once open for `minOpenMs`, default 100; building, open and still-closing services all count, and
+  at capacity an `acquire` waits in line for a slot up to `acquireTimeoutMs` — default 30 000 — then
+  refuses `DatabaseUnavailableError` `reason: 'pool-saturated'`, a 503 through `errorHandler`; when
+  every open service is leased and nothing is closing or building, it builds past `maxOpen` instead
+  of waiting), with `onClose(tenantId, options)` run after each service closes — or after a build
+  that failed once `databases(tenantId)` returned — so the application ends the pool it built there.
+  The database arm refuses a tenant id that is not a string matching `^[A-Za-z0-9_-]{1,128}$` with
+  the exported `TenantIdRefusedError` — answered `404 Not Found`, the same status the registry
+  answers `Unknown Tenant` with by default — naming the grammar and never echoing the id, before
   `databases(tenantId)` runs. Each tenant's service emits data changes when the registry's
   `CAPABILITIES.DATA_CHANGES` source is the database package's own hooks, inside a transaction on
   the tenant's service; a foreign or absent source leaves the services built without hooks, emitting

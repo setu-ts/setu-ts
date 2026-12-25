@@ -98,11 +98,12 @@ import { DataChangeHooks } from '../services/data-change-hooks.ts';
 import type { IDatabaseService } from '../interfaces/index.ts';
 import type { DatabaseAdapterType, DatabasePluginOptions } from '../interfaces/index.ts';
 
-/** The runtime timer's largest delay, and so the largest `acquireTimeoutMs`. */
-const MAX_ACQUIRE_TIMEOUT_MS = 2_147_483_647;
+/** The runtime timer's largest delay, and so the largest `acquireTimeoutMs` and `minOpenMs`. */
+const MAX_TIMER_MS = 2_147_483_647;
 import {
   DEFAULT_ACQUIRE_TIMEOUT_MS,
   DEFAULT_MAX_OPEN,
+  DEFAULT_MIN_OPEN_MS,
   TenantDatabases,
 } from './tenant-databases.ts';
 import { resolveLogger } from '../plugin/database-plugin.ts';
@@ -919,10 +920,9 @@ export interface DatabaseTenantDataStoreOptions {
   readonly maxOpen?: number;
   /**
    * Most an `acquire` waits at capacity, in ms (default 30 000; an integer
-   * from 1 to 2147483647 — the runtime timer's range). ONE total bound per
-   * `acquire`, however many wait rounds it takes: the wait ends when a close
-   * or a build settles or an entry is released idle (whichever first), and
-   * past the bound the acquire refuses with `DatabaseUnavailableError`
+   * from 1 to 2147483647 — the runtime timer's range). It bounds the wait for
+   * a slot, not the build that follows. Tenants wait in one line, in order of
+   * arrival. Past the bound the acquire refuses with `DatabaseUnavailableError`
    * (`reason: 'pool-saturated'`, a 503) whose message names `maxOpen` and
    * `acquireTimeoutMs`, never the tenant id. At the bound the pool counts
    * services still building, open, and still closing. When every open
@@ -931,6 +931,19 @@ export interface DatabaseTenantDataStoreOptions {
    * build is in flight, the acquire waits for it instead.
    */
   readonly acquireTimeoutMs?: number;
+  /**
+   * How long a tenant's service stays open after it was built before it may be
+   * closed for another tenant, in ms (default 100; an integer from 0 to
+   * 2147483647; `0` closes an idle service at once). It limits how often the
+   * pool reconnects when more than `maxOpen` tenants are active together: the
+   * requests of a tenant without a service wait a little longer instead. When
+   * the pool keeps closing services, raise `maxOpen`; the pool warns when it
+   * closed more than `maxOpen` within a minute. The pool is for long-running
+   * processes, not for Workers.
+   *
+   * @since 0.15.0
+   */
+  readonly minOpenMs?: number;
   /**
    * Called after a tenant's database service has closed — on LRU eviction, on
    * the store's `close()`, for a build `close()` waited for, and for a build
@@ -972,9 +985,9 @@ export interface DatabaseTenantDataStoreOptions {
  * when the registry serves this package's hooks — every per-tenant service is
  * built with those hooks, so its writes emit through the same subscriptions;
  * a foreign or absent source leaves the services built without hooks, as
- * today. `maxOpen` and `onClose` are validated HERE, at the call: `maxOpen`
- * not an integer >= 1 throws `RangeError`; `maxOpen` or `onClose` without
- * `databases` throws `TypeError`; a non-function `onClose` throws `TypeError`.
+ * today. The options are validated HERE, at the call: a number
+ * outside its range throws `RangeError`; an option without `databases`
+ * throws `TypeError`; a non-function `onClose` throws `TypeError`.
  *
  * @param options - The `databases` factory, the LRU bound and the close callback
  * @returns A factory the multi-tenancy plugin resolves in `onInit`
@@ -1030,10 +1043,25 @@ export function createDatabaseTenantDataStore(
     options?.acquireTimeoutMs !== undefined &&
     (!Number.isInteger(options.acquireTimeoutMs) ||
       options.acquireTimeoutMs < 1 ||
-      options.acquireTimeoutMs > MAX_ACQUIRE_TIMEOUT_MS)
+      options.acquireTimeoutMs > MAX_TIMER_MS)
   ) {
     throw new RangeError(
-      `createDatabaseTenantDataStore: acquireTimeoutMs must be an integer from 1 to ${String(MAX_ACQUIRE_TIMEOUT_MS)}, got ${String(options.acquireTimeoutMs)}`,
+      `createDatabaseTenantDataStore: acquireTimeoutMs must be an integer from 1 to ${String(MAX_TIMER_MS)}, got ${String(options.acquireTimeoutMs)}`,
+    );
+  }
+  if (options?.minOpenMs !== undefined && options.databases === undefined) {
+    throw new TypeError(
+      'createDatabaseTenantDataStore: minOpenMs keeps the per-tenant database services open; it needs the databases option',
+    );
+  }
+  if (
+    options?.minOpenMs !== undefined &&
+    (!Number.isInteger(options.minOpenMs) ||
+      options.minOpenMs < 0 ||
+      options.minOpenMs > MAX_TIMER_MS)
+  ) {
+    throw new RangeError(
+      `createDatabaseTenantDataStore: minOpenMs must be an integer from 0 to ${String(MAX_TIMER_MS)}, got ${String(options.minOpenMs)}`,
     );
   }
   if (options?.onClose !== undefined && typeof options.onClose !== 'function') {
@@ -1059,6 +1087,7 @@ export function createDatabaseTenantDataStore(
       databases: options.databases,
       maxOpen: options.maxOpen ?? DEFAULT_MAX_OPEN,
       acquireTimeoutMs: options.acquireTimeoutMs ?? DEFAULT_ACQUIRE_TIMEOUT_MS,
+      minOpenMs: options.minOpenMs ?? DEFAULT_MIN_OPEN_MS,
       runtime,
       logger: resolveLogger(services),
       hooks,

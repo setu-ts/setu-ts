@@ -181,10 +181,10 @@ generate them, or implement the two members.
 
 The **schema and database arms** are served by the same factory through
 `DatabaseTenantDataStoreOptions` —
-`createDatabaseTenantDataStore({ databases, maxOpen, acquireTimeoutMs, onClose })` — and a unit of
-work that touches a second tenant's schema throws `TenantSchemaConflictError`. The database arm
-refuses a tenant id that is not a string matching `^[A-Za-z0-9_-]{1,128}$` with the exported
-`TenantIdRefusedError` — answered `404 Not Found`, the same status the registry answers
+`createDatabaseTenantDataStore({ databases, maxOpen, minOpenMs, acquireTimeoutMs, onClose })` — and
+a unit of work that touches a second tenant's schema throws `TenantSchemaConflictError`. The
+database arm refuses a tenant id that is not a string matching `^[A-Za-z0-9_-]{1,128}$` with the
+exported `TenantIdRefusedError` — answered `404 Not Found`, the same status the registry answers
 `Unknown Tenant` with by default — naming the grammar and never echoing the id, before
 `databases(tenantId)` runs, as the schema arm checks its names.
 
@@ -193,7 +193,12 @@ that failed once `databases(tenantId)` returned its options, the build error ret
 callback — with the options `databases(tenantId)` returned for it, so the application ends the pool
 it built — without it, a closed Drizzle service keeps its connections. `maxOpen` is not a connection
 bound: when every open service is leased and nothing is closing or building, the pool builds past
-it. Both arms, their refusals and their budgets are documented in the
+it. When more than `maxOpen` tenants are active together, the pool closes one tenant's service to
+serve the next, and each switch opens a new database connection. `minOpenMs` (default 100) keeps a
+service open at least that long, so the reconnects stay within what the database and the host can
+take and requests wait a little instead. Raise `maxOpen` when the log says the pool closed more than
+`maxOpen` services within a minute. Both arms, their refusals and their budgets are documented in
+the
 [multi-tenancy-plugin README](https://github.com/setu-ts/setu-ts/tree/main/packages/multi-tenancy-plugin#isolation-strategies).
 
 The bridge also implements the optional `updateWhere` / `deleteWhere` of `ITenantDataStore` (M128),

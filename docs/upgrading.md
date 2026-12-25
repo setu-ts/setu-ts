@@ -27,6 +27,13 @@ the tenant store answers `null` for it under every isolation strategy.
 A write whose write concern was not met now answers 504 with the type `database-unconfirmed`: it may
 have been stored, so check before you repeat it.
 
+### Size `maxOpen` for the tenants active together
+
+**Who:** applications with one database per tenant and more active tenants than `maxOpen`.
+
+A tenant's service now stays open at least 100 ms, so requests of other tenants can wait longer.
+Raise `maxOpen`, or set `minOpenMs: 0` for the earlier behavior.
+
 ### Read `occurredAt` from authentication events
 
 **Who:** applications that subscribe to `CAPABILITIES.AUTH_EVENTS`, or build an
