@@ -406,6 +406,15 @@ export async function applyTransportChange(
   return EXIT_OK;
 }
 
+/** Every workspace operation; the first line is `ports`' own usage. */
+const WORKSPACE_USAGE: readonly [string, ...string[]] = [
+  `Usage: ${PROGRAM_NAME} workspace ports --reallocate [--dir <path>] [--dry-run]`,
+  `       ${PROGRAM_NAME} workspace broker <name> [--help]`,
+  `       ${PROGRAM_NAME} workspace rpc <member> <style> [--help]`,
+  `       ${PROGRAM_NAME} workspace build [--help]`,
+  `       ${PROGRAM_NAME} workspace deploy [--help]`,
+];
+
 /** Runs `setu workspace ports --reallocate`, `setu workspace build` or `setu workspace deploy`. */
 export async function runWorkspaceCommand(
   args: ParsedArgs,
@@ -429,13 +438,17 @@ export async function runWorkspaceCommand(
   }
   if (operation === 'broker' || operation === 'rpc') return await runTransportOperation(args, deps);
   if (args.flags['help'] === true || args.flags['h'] === true) {
-    deps.log(`Usage: ${PROGRAM_NAME} workspace ports --reallocate [--dir <path>] [--dry-run]`);
-    deps.log(`       ${PROGRAM_NAME} workspace broker <name> | rpc <member> <style> --help`);
-    deps.log(`       ${PROGRAM_NAME} workspace build|deploy --help`);
+    for (const line of WORKSPACE_USAGE) deps.log(line);
     return EXIT_OK;
   }
-  if (args.positionals[0] !== 'ports' || args.flags['reallocate'] !== true) {
-    deps.error(`Usage: ${PROGRAM_NAME} workspace ports --reallocate [--dir <path>] [--dry-run]`);
+  if (operation !== 'ports') {
+    if (operation !== undefined)
+      deps.error(`Unknown workspace operation \`${escapeName(operation)}\`.`);
+    for (const line of WORKSPACE_USAGE) deps.error(line);
+    return EXIT_USAGE;
+  }
+  if (args.flags['reallocate'] !== true) {
+    deps.error(WORKSPACE_USAGE[0]);
     return EXIT_USAGE;
   }
   if (args.flags['dir'] !== undefined && stringFlag(args.flags, 'dir') === undefined) {

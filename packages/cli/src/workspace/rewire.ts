@@ -656,6 +656,59 @@ async function orphans(
 }
 
 /**
+ * How far a type-argument list is followed. The scan starts at every `<` after a
+ * messaging method name, a comparison included, so it needs an end of its own.
+ */
+const MAX_TYPE_ARGUMENTS = 4096;
+
+/** The bracket each opening bracket of a type-argument list is closed by. */
+const CLOSERS: Readonly<Record<string, string>> = { '<': '>', '(': ')', '[': ']', '{': '}' };
+
+/**
+ * Finds the `(` of a call, past a type-argument list: `publish<Map<K, () => V>>('…')`.
+ *
+ * @param text - The source, comments masked
+ * @param at - The index of the `(` or `<` after the method name
+ * @returns The index of the `(`, or `undefined` where this is no such call
+ */
+function callParenthesis(text: string, at: number): number | undefined {
+  if (text[at] === '(') return at;
+  const pending: string[] = [];
+  const end = Math.min(text.length, at + MAX_TYPE_ARGUMENTS);
+  for (let index = at; index < end; index++) {
+    const char = text[index]!;
+    if (char === "'" || char === '"' || char === '`') {
+      // A literal type can hold any bracket.
+      index = text.indexOf(char, index + 1);
+      if (index === -1) return undefined;
+    } else if (CLOSERS[char] !== undefined) {
+      pending.push(CLOSERS[char]);
+    } else if (char === '>' && text[index - 1] === '=') {
+      // The arrow of a function type closes nothing.
+    } else if (char === '>' || char === ')' || char === ']' || char === '}') {
+      if (pending.pop() !== char) return undefined;
+      if (pending.length > 0) continue;
+      while (/\s/.test(text[++index] ?? '')) continue;
+      return text[index] === '(' ? index : undefined;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Reads the string literal a call's first argument starts with.
+ *
+ * @param text - The source, comments masked
+ * @param from - The index after the `(`
+ * @returns The literal's text, or `undefined` for anything built at run time
+ */
+function literalArgument(text: string, from: number): string | undefined {
+  const literal = /\s*(['"`])([^'"`$\n]*?)\1/y;
+  literal.lastIndex = from;
+  return literal.exec(text)?.[2];
+}
+
+/**
  * The string-literal topics a NATS switch would refuse, warned about, never refused.
  *
  * Only messaging positions in files that import `@setu-ts/messaging-plugin` or
@@ -744,13 +797,12 @@ async function natsTopicWarnings(
     // The first argument of a messaging call, and a `topic:` property. A template
     // literal with no substitution is a literal too; one with `${` is built at run
     // time and is not guessed at, so `$` never matches inside the quotes.
-    for (const match of scanned.matchAll(
-      /\.(publish|request|respond|subscribe)\(\s*(['"`])([^'"`$\n]*?)\2/g,
-    )) {
+    for (const match of scanned.matchAll(/\.(publish|request|respond|subscribe)\s*(?=[(<])/g)) {
       const verb = verbByMethod[match[1] ?? ''];
-      const topic = match[3];
+      const open = callParenthesis(scanned, match.index + match[0].length);
+      const topic = open === undefined ? undefined : literalArgument(scanned, open + 1);
       if (verb === undefined || topic === undefined) continue;
-      report(path, starts, match.index ?? 0, topic, verb);
+      report(path, starts, match.index, topic, verb);
     }
     for (const match of scanned.matchAll(/\btopic\s*:\s*(['"`])([^'"`$\n]*?)\1/g)) {
       const topic = match[2];

@@ -409,6 +409,7 @@ function planMember(
     profile,
     next.brokerUrl,
     grpcTargets(next.members, name),
+    (next.members.find((member) => member.name === name)?.dependsOn ?? []).length > 0,
   );
   // A starter factory owns its construction, and kernel diagnostics reach the
   // constructor only — refused here, before anything is planned, because the

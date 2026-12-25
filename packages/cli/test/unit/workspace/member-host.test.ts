@@ -113,6 +113,30 @@ describe('withWorkspaceMember', () => {
     expect(imports).toEqual([{ symbols: [DISCOVERY_OPTIONS_EXPORT], from: DISCOVERY_SPECIFIER }]);
   });
 
+  it('gives a member that calls an HTTP member the same wiring, and one that calls none nothing', () => {
+    for (const template of ['rest', 'class-based']) {
+      const wired = (calls: boolean) =>
+        withWorkspaceMember(
+          hostOf(template),
+          HTTP,
+          HTTP_RPC,
+          'orders',
+          workspaceProfile('node'),
+          undefined,
+          [],
+          calls,
+        );
+      const caller = wired(true);
+      expect(caller.plugins.at(-1)).toMatchObject({
+        pkg: 'service-discovery-plugin',
+        args: `${DISCOVERY_OPTIONS_EXPORT}()`,
+      });
+      expect(wired(false).plugins.some((wiring) => wiring.pkg === 'service-discovery-plugin')).toBe(
+        false,
+      );
+    }
+  });
+
   it('gives a class-based member with gRPC targets the same discovery wiring', () => {
     const member = withWorkspaceMember(
       hostOf('class-based'),

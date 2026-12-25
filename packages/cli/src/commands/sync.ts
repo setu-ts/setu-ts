@@ -1,4 +1,5 @@
 /** Rewrites only CLI-managed barrels using their schematic renderers. @module */
+import { describeReconcileFailure, reconcileMembers } from '../workspace/reconcile.ts';
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import { reportAgentsHint } from '../utils/agents-hint.ts';
 import { findBriefWorkspace } from '../agents/workspace-walk.ts';
@@ -259,6 +260,16 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
   const seen = new Set<string>();
   const dryRun = args.flags['dry-run'] === true;
   const outcome: ICheckPassOutcome = { workspaceRoot: false, manifestRefused: false };
+  // Before any member is touched: the root pass writes into every listed member, so
+  // one whose folder is gone would come back as a folder holding two generated files.
+  const root = await readWorkspaceManifest(deps.fs, dir);
+  if (root.ok) {
+    const reconciliation = await reconcileMembers(deps.fs, dir, root.manifest);
+    if (!reconciliation.ok) {
+      deps.error(describeReconcileFailure(reconciliation));
+      return EXIT_ERROR;
+    }
+  }
   const code = await forEachProject(
     dir,
     deps,

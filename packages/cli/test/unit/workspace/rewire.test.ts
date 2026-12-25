@@ -1083,6 +1083,33 @@ it.each([
   expect(result.err.split(warning)).toHaveLength(2);
 });
 
+it.each([
+  ['rest', []],
+  ['rest', ['--style', 'class-based']],
+  ['microservice', []],
+  ['full-stack', []],
+  [undefined, []],
+] as const)(
+  'switches a member to grpc for a %s %j caller generated while it served HTTP',
+  async (template, style) => {
+    const ws = await workspace();
+    const generated = await ws.run([
+      'g',
+      'app',
+      'caller',
+      ...(template === undefined ? [] : ['--template', template]),
+      ...style,
+      '--depends-on',
+      'orders',
+    ]);
+    expect(generated.code, generated.err).toBe(0);
+    expect(ws.read('apps/caller/setu.config.ts')).toContain('discoveryOptions');
+    const result = await ws.run(['workspace', 'rpc', 'orders', 'grpc']);
+    expect(result.code, result.err).toBe(0);
+    expect(ws.read('apps/caller/src/transport/index.ts')).toContain("from '@setu-ts/grpc-plugin'");
+  },
+);
+
 // §3.14: `workspace broker nats` warns about topics the NATS stream will
 // refuse. A warning, never a refusal: a text scan cannot type its receiver.
 describe('the NATS warning (§3.14)', () => {
@@ -1224,6 +1251,40 @@ describe('the NATS warning (§3.14)', () => {
     expect(result.err).toContain(
       `apps/orders/src/topics.ts:3 ${verb} "orders.created", which the NATS stream`,
     );
+  });
+
+  it('reads past type arguments, however they nest, and past nothing else', async () => {
+    const calls: readonly (readonly [call: string, topic: string | undefined])[] = [
+      ['broker.publish<Order>("a1")', 'a1'],
+      ['broker.publish<Map<string, readonly Order[]>>("a2")', 'a2'],
+      ['broker.request<Order, Reply<{ id: string; at: [number, number] }>>("a3", body)', 'a3'],
+      ['broker.respond<(order: Order) => Promise<Reply>, Reply>("a4", reply)', 'a4'],
+      ["broker.subscribe<'x>(' | `y<`>('a5', run)", 'a5'],
+      ['broker.publish<\n    Order,\n    Reply\n  > (\n    "a6",\n  )', 'a6'],
+      ['broker.publish ("a7")', 'a7'],
+      ['broker.publish<Order>(TOPIC)', undefined],
+      ['broker.publish<Order>(`a8.${id}`)', undefined],
+      ['total.request < limit; done("a9")', undefined],
+      ['total.request < limit ? pick("a10") : pick("a11")', undefined],
+      ['broker.publish<Order>; use("a12")', undefined],
+      ["broker.publish<'open", undefined],
+      [`broker.publish<${'A|'.repeat(3000)}B>("a13")`, undefined],
+    ];
+    const ws = await workspace();
+    let line = 2;
+    const expected: string[] = [];
+    let source = "import { MessagingPlugin } from '@setu-ts/messaging-plugin';\n";
+    for (const [call, topic] of calls) {
+      if (topic !== undefined) expected.push(`topics.ts:${line} [a-z ]+ "${topic}"`);
+      source += `${call};\n`;
+      line += call.split('\n').length;
+    }
+    await ws.write('apps/orders/src/topics.ts', source);
+    const result = await ws.run(['workspace', 'broker', 'nats']);
+    expect(result.code, result.err).toBe(0);
+    const warnings = result.err.split('\n').filter((entry) => entry.includes('src/topics.ts:'));
+    expect(warnings).toHaveLength(expected.length);
+    expected.forEach((pattern, index) => expect(warnings[index]).toMatch(new RegExp(pattern)));
   });
 
   it('reads the topic: property of a defineIntegrationEvent options object', async () => {

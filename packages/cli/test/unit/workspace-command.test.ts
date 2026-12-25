@@ -160,6 +160,26 @@ describe('runWorkspaceCommand', () => {
     expect(fs.writes).toEqual([]);
   });
 
+  it.each([
+    [[], undefined],
+    [['brokr', 'nats'], 'Unknown workspace operation `brokr`.'],
+    [['constructor'], 'Unknown workspace operation `constructor`.'],
+  ])('names every operation for %j', async (argv, first) => {
+    const fs = createFakeFs();
+    const out = createRecorder();
+    const err = createRecorder();
+    const deps = { fs, cwd: '/ws', log: out.sink, error: err.sink };
+    expect(await runWorkspaceCommand(parseArgs(argv), deps)).toBe(2);
+    expect(await runWorkspaceCommand(parseArgs(['--help']), deps)).toBe(0);
+    expect(err.lines).toEqual([...(first === undefined ? [] : [first]), ...out.lines]);
+    expect(out.lines[0]).toBe(
+      'Usage: setu workspace ports --reallocate [--dir <path>] [--dry-run]',
+    );
+    for (const operation of ['broker <name>', 'rpc <member> <style>', 'build', 'deploy'])
+      expect(out.text()).toContain(`setu workspace ${operation} [--help]`);
+    expect(fs.writes).toEqual([]);
+  });
+
   it('prints help without reading a workspace', async () => {
     const out = createRecorder();
     expect(
