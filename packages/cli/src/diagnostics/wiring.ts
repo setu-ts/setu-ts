@@ -93,10 +93,50 @@ export function wiringSites(
 
 /** Installed provider package names whose registration a config can check. */
 export function installedProviderPackages(installed: ReadonlySet<string>): readonly string[] {
-  return [...new Set([...ZERO_CONFIG_WIRINGS.keys(), ...CONFIGURED_PROVIDERS.keys()])]
+  return [...PROVIDER_FACTORIES.keys()]
     .filter((pkg) => installed.has(pkg))
     .map((pkg) => `@setu-ts/${pkg}`)
     .sort();
+}
+
+/** Every provider a config can register, with the factory that does it. */
+const PROVIDER_FACTORIES: ReadonlyMap<string, { readonly symbol: string }> = new Map([
+  ...ZERO_CONFIG_WIRINGS,
+  ...CONFIGURED_PROVIDERS,
+]);
+
+/** The calls of a package's plugin factory; its helpers and middleware register nothing. */
+function pluginCalls(ast: ConfigAst, pkg: string, symbol: string): ConfigAst['factoryCalls'] {
+  return ast.factoryCalls.filter((call) => call.pkg === pkg && call.factory === symbol);
+}
+
+/** Whether something other than its own factory call registers a package here. */
+function registeredForIt(ast: ConfigAst, pkg: string): boolean {
+  // A workspace member's CLI-owned transport module registers `GrpcPlugin`, and
+  // the config reaches it only through `...transportPlugins()` (M138).
+  if (pkg === 'grpc-plugin') return ast.calls.has('transportPlugins');
+  if (!ast.workers) return false;
+  // A Workers config whose CloudflarePlugin call carries the messaging arm
+  // serves messaging from Cloudflare Queues: an installed messaging-plugin
+  // has nothing left to register there.
+  if (pkg === 'messaging-plugin') return ast.cloudflareMessaging;
+  return pkg === 'cache-plugin' || pkg === 'storage-plugin';
+}
+
+/**
+ * Whether this file itself registers an installed provider, apart from what a
+ * starter registers. A call counts when its value is used.
+ *
+ * @param ast - The parsed configuration
+ * @param pkg - The package's bare name
+ * @returns True when it does
+ */
+export function registersProvider(ast: ConfigAst, pkg: string): boolean {
+  const symbol = PROVIDER_FACTORIES.get(pkg)?.symbol;
+  return (
+    registeredForIt(ast, pkg) ||
+    (symbol !== undefined && pluginCalls(ast, pkg, symbol).some((call) => !call.discarded))
+  );
 }
 
 /** Makes one finding per unwired barrel, with a starter's decorators arm when applicable. */
@@ -189,22 +229,11 @@ export function unregisteredPluginFindings(
   if (ast.undecidable !== undefined || composedElsewhere(ast) !== undefined) return [];
   const starter = ast.starterCalls.length === 1 ? ast.starterCalls[0] : undefined;
   const definition = STARTER_ARMS.find(({ symbol }) => symbol === starter?.symbol);
-  const candidates = new Map([...ZERO_CONFIG_WIRINGS, ...CONFIGURED_PROVIDERS]);
   const findings: Finding[] = [];
-  // A workspace member's CLI-owned transport module registers `GrpcPlugin`, and
-  // the config reaches it only through `...transportPlugins()` (M138).
-  const transportModule = ast.calls.has('transportPlugins');
-  const callsFor = (pkg: string, symbol: string) =>
-    ast.factoryCalls.filter((call) => call.pkg === pkg && call.factory === symbol);
-  for (const [pkg, { symbol }] of candidates) {
-    if (pkg === 'grpc-plugin' && transportModule) continue;
-    if (ast.workers && (pkg === 'cache-plugin' || pkg === 'storage-plugin')) continue;
-    // A Workers config whose CloudflarePlugin call carries the messaging arm
-    // serves messaging from Cloudflare Queues: an installed messaging-plugin
-    // has nothing left to register there.
-    if (ast.workers && ast.cloudflareMessaging && pkg === 'messaging-plugin') continue;
+  for (const [pkg, { symbol }] of PROVIDER_FACTORIES) {
+    if (registeredForIt(ast, pkg)) continue;
     if (!installed.has(pkg) || ast.starterOwnedPackages.has(pkg)) continue;
-    const calls = callsFor(pkg, symbol);
+    const calls = pluginCalls(ast, pkg, symbol);
     if (calls.length === 0) {
       // Preserve the legacy direct-name rule for snippets without an import.
       if (!ast.calls.has(symbol)) findings.push({ kind: 'plugin-unregistered', pkg, symbol });
@@ -232,7 +261,7 @@ export function unregisteredPluginFindings(
       fact.state === 'unknown'
     )
       continue;
-    const calls = callsFor(pkg, symbol);
+    const calls = pluginCalls(ast, pkg, symbol);
     if (calls.some((call) => !call.discarded)) continue;
     if (calls.length > 0) {
       findings.push({ kind: 'plugin-unregistered', pkg, symbol, line: calls[0]!.line });

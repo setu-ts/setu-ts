@@ -342,7 +342,7 @@ it('lists no plugin the file registers, and says nothing when none is left', asy
           '/app/package.json': '{}',
           '/app/setu.config.ts':
             "import { createApplication } from '@setu-ts/kernel';\n" +
-            "import { CachePlugin } from '@setu-ts/cache-plugin';\n" +
+            "import { cacheMiddleware, CachePlugin } from '@setu-ts/cache-plugin';\n" +
             "import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';\n" +
             "import { withErrors } from './src/errors.ts';\n" +
             `export async function createApp() {\n  ${body}\n  return withErrors(app);\n}\n`,
@@ -361,13 +361,18 @@ it('lists no plugin the file registers, and says nothing when none is left', asy
   expect(await check('', ['cache-plugin'])).toMatchObject([
     { uncheckedProviders: ['@setu-ts/cache-plugin'] },
   ]);
-  // Read as the unregistered-plugin check reads it: any used call counts, a bare one does not.
+  // A call counts when its value is used; a bare one does not.
   for (const [body, unchecked] of [
     ['const plugins = [CachePlugin()]; const app = createApplication({ plugins });', []],
     ['const c = CachePlugin(); const app = createApplication({ plugins: [c] });', []],
     ['const l = [CachePlugin()]; const app = createApplication({ plugins: [...l] });', []],
     ['CachePlugin(); const app = createApplication({});', ['@setu-ts/cache-plugin']],
     ['const c = CachePlugin(); const app = createApplication({});', ['@setu-ts/cache-plugin']],
+    // A helper of the package registers nothing.
+    [
+      'const app = createApplication({}); app.middleware.add(cacheMiddleware({}));',
+      ['@setu-ts/cache-plugin'],
+    ],
   ] as const) {
     const found = await compose(body, ['cache-plugin']);
     expect(

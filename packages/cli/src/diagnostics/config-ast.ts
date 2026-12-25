@@ -314,7 +314,8 @@ interface WalkState {
   readonly functionReturns: Map<number, FunctionReturns>;
   readonly pendingFactoryCalls: PendingFactoryCall[];
   readonly pendingStarterCalls: PendingStarterCall[];
-  readonly starterOwnedPackages: Set<string>;
+  /** The value names a file imports from each starter package. */
+  readonly starterImports: Map<string, Set<string>>;
   workers: boolean;
   stop: LocatedStop | undefined;
 }
@@ -570,14 +571,18 @@ function inspectNode(node: AstNode, context: WalkContext, state: WalkState): voi
 
   if (node.type === 'ImportDeclaration') {
     const pkg = frameworkPackage(stringValue(node.source));
-    const importedStarter = STARTER_ARMS.find((starter) => starter.pkg === pkg);
-    if (importedStarter !== undefined)
-      for (const owned of importedStarter.arms.keys()) state.starterOwnedPackages.add(owned);
     for (const entry of nodeList(node.specifiers)) {
       const imported = identifierName(entry.imported);
       const local = identifierName(entry.local);
       if (imported !== undefined) state.imports.add(imported);
       if (local !== undefined) state.imports.add(local);
+      if (
+        node.importKind !== 'type' &&
+        entry.importKind !== 'type' &&
+        local !== undefined &&
+        STARTER_ARMS.some((starter) => starter.pkg === pkg)
+      )
+        state.starterImports.set(pkg!, (state.starterImports.get(pkg!) ?? new Set()).add(local));
       if (
         node.importKind !== 'type' &&
         entry.type === 'ImportSpecifier' &&
@@ -1192,6 +1197,17 @@ function failedAst(reason: string, line: number): ConfigAst {
   };
 }
 
+/**
+ * The packages the starters this file uses register. Importing a starter, or a type
+ * of it, registers nothing; `buildRestPlugins()` counts as much as `createRestApp()`.
+ */
+function starterOwnedPackages(state: WalkState): ReadonlySet<string> {
+  const used = STARTER_ARMS.filter(({ pkg }) =>
+    [...(state.starterImports.get(pkg) ?? [])].some((local) => state.references.has(local)),
+  );
+  return new Set(used.flatMap(({ arms }) => [...arms.keys()]));
+}
+
 function syntaxErrorLine(error: SyntaxError): number {
   const loc = (error as SyntaxError & { readonly loc?: { readonly line?: unknown } }).loc;
   return typeof loc?.line === 'number' ? loc.line : 1;
@@ -1232,7 +1248,7 @@ export async function parseConfigAst(
     functionReturns: new Map(),
     pendingFactoryCalls: [],
     pendingStarterCalls: [],
-    starterOwnedPackages: new Set(),
+    starterImports: new Map(),
     workers: false,
     stop: undefined,
   };
@@ -1253,7 +1269,7 @@ export async function parseConfigAst(
       importLocals: state.importLocals,
       factoryCalls: finalizeFactoryCalls(state),
       starterCalls: finalizeStarterCalls(state),
-      starterOwnedPackages: state.starterOwnedPackages,
+      starterOwnedPackages: starterOwnedPackages(state),
       workers: state.workers,
       cloudflareMessaging: cloudflareMessaging !== undefined,
       cloudflareMessagingRpc: cloudflareRpcFact(cloudflareMessaging, state),

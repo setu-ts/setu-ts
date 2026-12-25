@@ -103,7 +103,7 @@ describe('an adopted member', () => {
         ),
     );
     expect(await h.run(MEMBER, 'check')).toBe(0);
-    expect(h.out.join('\n')).toContain('uses nothing from src/transport/index.ts');
+    expect(h.out.join('\n')).toContain('imports nothing from src/transport/index.ts');
     expect(h.out.join('\n')).not.toContain('service map');
 
     await h.edit(CONFIG, (text) =>

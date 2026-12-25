@@ -76,6 +76,26 @@ it('reports an installed logger nothing registers, but not under a starter that 
       pkg,
     ).toEqual([]);
   }
+  // Its plugin list registers them too; an unused import or a type registers nothing.
+  for (const [source, count] of [
+    [
+      "import { buildRestPlugins } from '@setu-ts/rest-starter';\n" +
+        'createApplication({ plugins: buildRestPlugins({}) });',
+      0,
+    ],
+    [
+      "import * as rest from '@setu-ts/rest-starter';\n" +
+        'createApplication({ plugins: rest.buildRestPlugins({}) });',
+      0,
+    ],
+    ["import { createRestApp } from '@setu-ts/rest-starter';\ncreateApplication({});", 1],
+    [
+      "import type { RestStarterOptions } from '@setu-ts/rest-starter';\n" +
+        'const options: RestStarterOptions = {}; createApplication(options);',
+      1,
+    ],
+  ] as const)
+    expect(await unregistered(source, installed), source).toHaveLength(count);
 });
 
 it('V12-59 recognises a provider called through an aliased import', async () => {

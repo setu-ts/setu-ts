@@ -474,12 +474,12 @@ exempt, its helpers work without the plugin. A workspace member's transport modu
 
 Add the lines the finding prints to the member's `setu.config.ts`.
 
-What `setu check` saw: a workspace member whose configuration does not use the modules the CLI
+What `setu check` saw: a workspace member whose configuration does not import the modules the CLI
 writes for it. `setu adopt` leaves the configuration alone and prints these lines once; a member
 made before 0.12 lacks them too, so run `setu sync` first if `src/transport/index.ts` is missing.
 
-- Without the transport lines, `setu workspace broker` and `setu workspace rpc` refuse for the whole
-  workspace.
+- Without the transport lines, `setu workspace broker` can refuse for the whole workspace, and
+  `setu workspace rpc` for this member and any member it calls.
 - An empty static service map means this member finds no other member. Replace that
   `ServiceDiscoveryPlugin` call rather than adding a second one: a second registration stops the
   application at startup.

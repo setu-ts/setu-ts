@@ -309,7 +309,7 @@ function lines(finding: Finding): readonly string[] {
     case 'member-unwired':
       return [
         f.transport
-          ? `${f.path} uses nothing from src/transport/index.ts, so \`setu workspace broker\` and \`setu workspace rpc\` refuse; add:`
+          ? `${f.path} imports nothing from src/transport/index.ts, so \`setu workspace broker\`, and \`setu workspace rpc\` for this member or one it calls, can refuse; add:`
           : `${f.path} still registers an empty static service map, so this member finds no other member; change:`,
         ...(f.transport && f.discovery
           ? ['  Its static service map is empty too, so this member finds no other member.']

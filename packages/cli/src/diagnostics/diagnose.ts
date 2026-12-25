@@ -61,6 +61,7 @@ import {
   composedElsewhere,
   duplicatePluginFindings,
   installedProviderPackages,
+  registersProvider,
   unregisteredPluginFindings,
   wiringFinding,
   wiringSites,
@@ -796,24 +797,19 @@ export async function diagnoseProject(
   }
   const starter = composingStarter(config);
   if (elsewhere !== undefined) {
-    // What the unregistered-plugin check accepts here as registered: a call whose value
-    // is used, and what a starter called here registers, an optional arm when it is set.
-    // The rest may be registered over there.
+    // What this file registers itself, and what a starter used here registers, an
+    // optional arm when it is set or cannot be read. The rest may be registered over there.
     const unsetArm = (pkg: string): boolean =>
       GATED_STARTER_ARMS.has(pkg) &&
       configAst.starterCalls.every((call) => {
         const state = call.arms.get(pkg)?.state;
         return state !== 'set' && state !== 'unknown';
       });
-    const checked = new Set([
-      ...configAst.factoryCalls.filter((call) => !call.discarded).map((call) => call.pkg),
-      // An imported starter that this file never calls registers nothing.
-      ...(configAst.starterCalls.length === 0
-        ? []
-        : [...configAst.starterOwnedPackages].filter((pkg) => !unsetArm(pkg))),
-    ]);
+    const registeredHere = (pkg: string): boolean =>
+      registersProvider(configAst, pkg) ||
+      (configAst.starterOwnedPackages.has(pkg) && !unsetArm(pkg));
     const uncheckedProviders = installedProviderPackages(installed).filter(
-      (name) => elsewhere.whole || !checked.has(name.slice('@setu-ts/'.length)),
+      (name) => elsewhere.whole || !registeredHere(name.slice('@setu-ts/'.length)),
     );
     const collapse = (group: Finding[], always: boolean): void => {
       const wiring = group.filter((finding) => finding.kind === 'unwired');
