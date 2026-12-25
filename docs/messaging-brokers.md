@@ -894,10 +894,10 @@ An `AggregateError` stays a refusal only when its last inner error has a refusal
 aggregate is an outage. See [Service Bus retries](#service-bus-retries) for the full classification.
 Refusals stay unchanged and do not mark the data plane down. **Since M101a** that retained failure
 is answered at once: the management probe runs in the background, and a `true` answer (or, when it
-gives none, the peek described below) clears the outcome for the NEXT read — before,
-`reachability()` awaited the probe, whose own 2 s bound tied the indicator's, so the indicator's
-bound fired first and a recorded outage was reported `up`. A failure inside a window the indicator
-has already cached as `up` is reported at the first poll after that 5 s cache expires.
+does not, the peek described below) clears the outcome for the NEXT read — before, `reachability()`
+awaited the probe, whose own 2 s bound tied the indicator's, so the indicator's bound fired first
+and a recorded outage was reported `up`. A failure inside a window the indicator has already cached
+as `up` is reported at the first poll after that 5 s cache expires.
 
 The plane distinction is the substance: the management round trip proves the **management** plane is
 reachable — evidence about the data plane, never proof of it — and that gap is what let a stopped

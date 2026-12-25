@@ -10065,9 +10065,10 @@ reserve does not reject for that move, and the warning does not expose driver te
   before it is consumed: it throws `RabbitMqQueueRefusedError` when RabbitMQ refuses one and
   `BackendUnavailableError` for any other failure, which the service retries
 - **`RabbitMqQueueRefusedError`** (since 0.15.0) — RabbitMQ refused to declare a queue: it exists
-  with other settings (`code` 406) or the user may not declare it (403). Carries `queue` and `code`,
-  and the driver error as `cause`. It fails the start for a declared processor, is reported once for
-  one registered later, and `add()` throws it
+  with other settings or the server's default queue type does not support them (`code` 406), or the
+  user may not declare it (403). Carries `queue` and `code`, and the driver error as `cause`. It
+  fails the start for a declared processor, is reported once for one registered later, and `add()`
+  throws it
 - **`RabbitMqQueueOptions`** — RabbitMQ adapter configuration (includes `url`, `client`, `prefix?`,
   `persistentMessages?`, `publishTimeoutMs?`, `reportWarning?`)
 - **`SqsQueue`** — AWS SQS queue adapter via `@aws-sdk/client-sqs` (receipt-handle bookkeeping,
@@ -10533,7 +10534,7 @@ console.log(dead.length, dead[0]?.attempts); // 1 3
 ```typescript
 // AddJobOptions
 interface AddJobOptions {
-  readonly delayMs?: number; // Delay before job becomes available (ms); a non-finite value is a RangeError
+  readonly delayMs?: number; // Delay before job becomes available (ms); QueuePlugin's queue throws a RangeError for a non-finite value
   readonly maxAttempts?: number; // Maximum retry attempts (default: 3)
   // Transport headers to carry with the job, delivered as `IJob.headers`.
   // Delivered whether or not telemetry is registered; with a telemetry

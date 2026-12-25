@@ -158,8 +158,8 @@ export interface QueueRateLimit {
  */
 export interface AddJobOptions {
   /**
-   * Delay before the job becomes available, in milliseconds. A value that is
-   * not a finite number is refused with a `RangeError`.
+   * Delay before the job becomes available, in milliseconds. `QueuePlugin`'s
+   * queue refuses a value that is not a finite number with a `RangeError`.
    */
   readonly delayMs?: number;
   /** Maximum attempts before the job is dead-lettered. */

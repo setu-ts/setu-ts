@@ -64,7 +64,8 @@ All notable changes to this project are documented here. The format follows
 - **queue-plugin** (M152b) — A shutdown aborts running jobs one second before `drainTimeoutMs` ends,
   so they can still be requeued
   ([upgrade step](docs/upgrading.md#queue-jobs-are-aborted-earlier-in-a-shutdown)).
-- **queue-plugin** (M152b) — `add()` refuses a `delayMs` that is not a finite number.
+- **queue-plugin** (M152b) — `add()` refuses a `delayMs` that is not a finite number
+  ([upgrade step](docs/upgrading.md#omit-delayms-instead-of-passing-nan)).
 - **queue-plugin** (M152b) — A worker takes the next job as soon as a slot is free, instead of one
   job per poll interval.
 - **queue-plugin** (M152b) — An SQS job stopped by a shutdown keeps its attempt, two messages with

@@ -109,6 +109,13 @@ bucket can pause for longer.
 
 A publish no longer opens the socket. Call `connect()` from the request that subscribes.
 
+### Omit `delayMs` instead of passing `NaN`
+
+**Who:** callers of `add()` that compute `delayMs` (`@setu-ts/queue-plugin`).
+
+A `delayMs` that is not a finite number (`NaN`, `Infinity`, or `null` from JavaScript) now throws a
+`RangeError`. Omit it to run the job at once.
+
 ### Queue jobs are aborted earlier in a shutdown
 
 **Who:** processors that finish work after a shutdown begins (`@setu-ts/queue-plugin`).

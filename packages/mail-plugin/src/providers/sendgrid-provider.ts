@@ -166,9 +166,11 @@ export class SendGridProvider implements MailProvider {
    * @param message - The outgoing mail
    * @throws {Error} If the provider is not connected, or on any other non-2xx
    *   HTTP response (the message names the status and SendGrid's own first error)
-   * @throws {BackendUnavailableError} When SendGrid answers 429 or 503
+   * @throws {BackendUnavailableError} When the connection is refused, or
+   *   SendGrid answers 429 or 503
    * @throws {BackendOutcomeUnknownError} When the send does not settle within
-   *   `requestTimeoutMs`, or SendGrid answers 500, 502 or 504
+   *   `requestTimeoutMs`, the connection is lost, or SendGrid answers 500, 502
+   *   or 504
    */
   async send(message: OutgoingMail): Promise<void> {
     // Without this a send after `app.stop()` still POSTed a real email.
