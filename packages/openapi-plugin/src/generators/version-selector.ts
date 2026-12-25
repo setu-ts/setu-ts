@@ -62,6 +62,8 @@ function mayCarryBody(status: string): boolean {
  * @param selector - The media-type selector
  * @param version - The operation's version
  * @param responses - The operation's responses, rewritten in place
+ * @param onReplaced - Told of each media type left out, because the route also
+ *   declares the same one with this version
  * @returns The `Accept` value: every 2xx media type in order, or any type when
  *   the route declares none
  * @since 0.15.0
@@ -70,6 +72,7 @@ export function versionMediaTypes(
   selector: Extract<RouteVersionSelector, { in: 'media-type' }>,
   version: string,
   responses: Record<string, OpenApiResponse>,
+  onReplaced: (status: string, type: string, kept: string) => void,
 ): string {
   const suffix = `;${selector.parameter}=${version}`;
   const accepted = new Set<string>();
@@ -87,6 +90,10 @@ export function versionMediaTypes(
       const versioned = Object.hasOwn(parameters, selector.parameter.toLowerCase())
         ? type
         : `${type}${suffix}`;
+      if (versioned !== type && response.content?.[versioned] !== undefined) {
+        onReplaced(status, type, versioned);
+        continue;
+      }
       content[versioned] = value;
       accepted.add(versioned);
     }

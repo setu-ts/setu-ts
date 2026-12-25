@@ -1383,7 +1383,13 @@ export class OpenApiGenerator {
     this.#addDerivedErrorResponses(route, responses, generated);
     const accept =
       selector?.in === 'media-type' && version !== undefined
-        ? versionMediaTypes(selector, version, responses)
+        ? versionMediaTypes(selector, version, responses, (status, type, kept) =>
+            this.#warn(
+              `${route.method} ${route.path}: response ${status} declares both '${type}' and ` +
+                `'${kept}', which are the same media type for this version; the document keeps ` +
+                `'${kept}'.`,
+            ),
+          )
         : undefined;
     // Precedence: a DECLARED requirement wins, then a DERIVED one, then
     // nothing — which leaves the operation inheriting the document-level
