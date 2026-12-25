@@ -399,8 +399,8 @@ Your request logger, metrics, CORS and security headers do not cover it.
 
 **A bad host, on Node, Deno and Bun.** The host becomes the URL that guards, tenant resolvers and
 links read, so a request is refused when its `Host` header is empty, sent twice, or anything but a
-name or an address with an optional port: a path, a query, `user@`, a space, a comma, a port over
-65535 or an address such as `web.1`. The same rule holds for an HTTP/2 `:authority` and for an
+name or an address with an optional port: a path, a query, `user@`, a space, a comma, a `*`, a port
+over 65535 or an address such as `web.1`. The same rule holds for an HTTP/2 `:authority` and for an
 absolute request target (Bun ignores the host of such a target and uses `Host`). Bun also refuses an
 HTTP/1.0 request without `Host` this way. To accept only your own names, check the host in a
 middleware or at the proxy: any well-formed name passes here.

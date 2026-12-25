@@ -169,7 +169,8 @@ export interface IRequest {
    * @param options - The largest body in bytes; `0` refuses any byte
    * @returns The stream. It errors with `RequestBodyTooLargeError` (`413`) past
    * the bound, and with `RequestBodyReadError` (`400`) when the client leaves
-   * before the body has arrived.
+   * before the body has arrived or an in-process request holds a chunk that is
+   * not bytes.
    * @throws {RangeError} When `maxBytes` is not a whole number of bytes from 0
    * @throws {Error} When the body was already taken as a stream
    * @example

@@ -460,13 +460,14 @@ reuse the client and transport.
 Interceptors run inside each attempt. A unary call the peer refused before processing, or whose peer
 could not be reached, is sent again at most once, so its interceptors can run twice for one call.
 When an interceptor makes several calls to `next` in one attempt, a failed connection sends the
-attempt again only if all of them had already failed to connect when the attempt ended. An
-interceptor that handles a failed connection itself, by calling a fallback service for example, must
-throw an error of its own when it gives up: rethrowing the one it caught sends the call again. On a
-refused HTTP/2 stream an interceptor sees connect-node's own error, usually `Internal`, because the
-plugin turns it into `Unavailable` after the interceptors have run, so only the caller sees
-`Unavailable`. To count or time a whole call, wrap the client method; do not read an interceptor's
-`Internal` as the server's answer.
+attempt again only if all of them had already failed to connect when the attempt ended. Pass the
+request's own `contextValues` on to `next`: a call without them is not counted. An interceptor that
+handles a failed connection itself, by calling a fallback service for example, must throw an error
+of its own when it gives up: rethrowing the one it caught sends the call again. On a refused HTTP/2
+stream an interceptor sees connect-node's own error, usually `Internal`, because the plugin turns it
+into `Unavailable` after the interceptors have run, so only the caller sees `Unavailable`. To count
+or time a whole call, wrap the client method; do not read an interceptor's `Internal` as the
+server's answer.
 
 ## Exports
 
