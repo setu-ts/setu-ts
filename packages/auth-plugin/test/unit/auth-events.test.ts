@@ -688,11 +688,10 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
         await advance(1);
       }
       setTimer.mockClear();
-      await advance(24_600);
-      // Each expiry woke every waiting event: 400 a millisecond, 80,000 in all.
+      await advance(26_000);
+      // Unbounded, each of the 400 expiries woke every event still waiting: 80,000 timers.
       expect(setTimer.mock.calls.length).toBeLessThan(400 * REWAKES_PER_MS * 2);
-      await advance(1_000);
-      expect(await settled(Promise.all(handed))).toBe(true);
+      await Promise.all(handed);
       expect(warnings.some((line) => line.includes('missed'))).toBe(true);
     });
 
