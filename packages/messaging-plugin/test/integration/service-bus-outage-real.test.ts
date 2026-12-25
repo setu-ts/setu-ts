@@ -383,7 +383,8 @@ describe(
         // evidence and the answer returns to `up`.
         await docker(['start', containerId]);
         let reconnected = false;
-        for (let i = 0; i < 60 && !reconnected; i++) {
+        const deadline = Date.now() + 120_000;
+        while (!reconnected && Date.now() < deadline) {
           await wait(1_000);
           try {
             await broker.publish('orders-roundtrip', { phase: 'recovered' });
@@ -403,7 +404,6 @@ describe(
         await runProcess('docker', { args: ['start', containerId] });
         await app.stop().catch(() => {});
       }
-      // The steps above wait for up to about 90 s, beside the container's own stop and start.
     }, 300_000);
 
     it('a service that only consumes: stop → 503; restart → 200 with nothing published', async () => {
