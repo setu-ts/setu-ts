@@ -551,11 +551,12 @@ export class RabbitMqQueue implements QueueAdapter {
       );
       await this.#declareQueue(channel, this.#deadQueue(name), { durable: true }, 'durable');
     } finally {
-      try {
-        await channel.close();
-      } catch {
-        // A refusal has closed it already.
-      }
+      // Not awaited: amqplib settles a close only on the server's answer, so a
+      // connection lost here would leave the caller waiting for ever. A refusal
+      // has closed the channel already, which throws.
+      void Promise.resolve()
+        .then(() => channel.close())
+        .catch(() => {});
     }
   }
 

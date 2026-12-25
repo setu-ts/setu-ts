@@ -1006,7 +1006,8 @@ export class SqsQueue implements QueueAdapter {
           transport.send(
             queueUrl,
             entry.body,
-            delaySeconds === 0 ? undefined : delaySeconds,
+            // Zero is sent too: left out, SQS applies the queue's own delay.
+            delaySeconds,
             {
               [SPENT_ATTEMPTS_ATTRIBUTE]: {
                 DataType: 'Number',

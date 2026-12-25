@@ -147,6 +147,21 @@ export function resolvePriority(value: number): number {
 }
 
 /**
+ * Validates an `AddJobOptions.delayMs` at `add`. A time that is not a number is
+ * never due and has no place in an order, so it would hold back other jobs.
+ *
+ * @param value - The configured delay
+ * @returns The validated delay
+ * @throws {RangeError} When the value is not a finite number
+ */
+function resolveDelayMs(value: number): number {
+  if (!Number.isFinite(value)) {
+    throw new RangeError('queue-plugin: options.delayMs must be a finite number of milliseconds');
+  }
+  return value;
+}
+
+/**
  * Validates a `ProcessOptions.limiter` (whole numbers of at least 1) at
  * `process`.
  *
@@ -666,7 +681,8 @@ export class QueueService implements IQueue {
     const id = this.#runtime.uuid();
     const maxAttempts = options?.maxAttempts ?? this.#defaultMaxAttempts;
     const now = this.#runtime.now();
-    const availableAtMs = options?.delayMs !== undefined ? now + options.delayMs : now;
+    const availableAtMs =
+      options?.delayMs === undefined ? now : now + resolveDelayMs(options.delayMs);
     // Whole 1–2147483647; refused before anything is enqueued (plan M149 D1).
     const timeoutMs =
       options?.timeoutMs === undefined

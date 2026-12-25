@@ -65,5 +65,6 @@ export function createReceiptJobProcessor(
 - `results` sets maxBytes, retainCompletedMs and retainFailedMs, plus maxRecords for memory. False
   disables records. RabbitMQ/SQS refuse the option. Unsupported reads throw
   `JobStateUnavailableError` from @setu-ts/common. A RabbitMQ .ready queue without x-max-priority: 9
-  fails the start with `RabbitMqQueueRefusedError`: delete it.
+  is refused with `RabbitMqQueueRefusedError`, which fails the start for a name in `processors`:
+  delete the queue, then restart.
 - `schedule` adds recurring jobs; `behaviors` wraps processors.

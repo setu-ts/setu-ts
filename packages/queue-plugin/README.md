@@ -202,8 +202,8 @@ actually stops. A processor still running a full `timeoutMs` after the abort log
 attempt. A shutdown drain about to elapse aborts every running job with a `QueueShutdownError`
 reason, one second before `drainTimeoutMs` ends (halfway through a bound under two seconds). A job
 that stops before the bound is requeued without spending an attempt and without `onFailed`; one that
-ignores its signal is redelivered by the backend, which can count that delivery. There is no default
-timeout.
+ignores its signal is redelivered by the backend, which can count that delivery; the memory adapter
+loses it with the process. There is no default timeout.
 
 ```typescript
 import { CAPABILITIES } from '@setu-ts/common';
@@ -266,12 +266,13 @@ Priority is strict: while higher-priority jobs keep arriving, lower levels do no
 and nothing is lost. The default 0 is the LOWEST level, so a job added without a priority waits
 behind every prioritised job. Priority orders jobs that are due; a delayed job joins its priority
 level when it becomes due. Memory sorts by priority, then due time, then the order jobs were added.
-Redis keeps one ready set per level with `eval`, in the order jobs were added, also within one
-millisecond. Without `eval`, Redis refuses priorities above 0 with `JobPriorityUnsupportedError`,
-and jobs added in the same millisecond can run in any order. RabbitMQ declares the `.ready` queue
-with `x-max-priority: 9`; an existing `.ready` queue without it is refused by name (see
-[RabbitMqQueue](#rabbitmqqueue)), so delete it before upgrading. SQS and Workers refuse a priority
-above 0 with `JobPriorityUnsupportedError`; on SQS, use one queue name per priority level.
+Redis keeps one ready set per level with `eval`, ordered by due time and then by the order jobs were
+added, also within one millisecond. Without `eval`, Redis refuses priorities above 0 with
+`JobPriorityUnsupportedError`, and jobs added in the same millisecond can run in any order. RabbitMQ
+declares the `.ready` queue with `x-max-priority: 9`; an existing `.ready` queue without it is
+refused by name (see [RabbitMqQueue](#rabbitmqqueue)), so delete it before upgrading. SQS and
+Workers refuse a priority above 0 with `JobPriorityUnsupportedError`; on SQS, use one queue name per
+priority level.
 
 ### Rate limits
 
@@ -661,11 +662,12 @@ are returned, fetching stops, and the message stays unacknowledged until the cha
 RabbitMQ redelivers it and the move is tried again.
 
 The adapter declares a name's queues before it consumes from it. When RabbitMQ refuses one, because
-it exists with other settings (406) or the user may not declare it (403), the adapter throws
-`RabbitMqQueueRefusedError`, whose `queue` and `code` say which and why. A processor in
-`QueuePlugin({ processors })` makes `app.start()` fail with it; one registered later is reported
-once and its name is not polled, while other names keep working. `add()` throws it too, and checks
-again on the next call. Any other failure to declare is treated as an outage and tried again.
+it exists with other settings or the server's default queue type does not support them (406), or the
+user may not declare it (403), the adapter throws `RabbitMqQueueRefusedError`, whose `queue` and
+`code` say which and why. A processor in `QueuePlugin({ processors })` makes `app.start()` fail with
+it; one registered later is reported once and its name is not polled until the application restarts,
+while other names keep working. `add()` throws it too, and checks again on the next call. Any other
+failure to declare is treated as an outage and tried again.
 
 ### SqsQueue
 

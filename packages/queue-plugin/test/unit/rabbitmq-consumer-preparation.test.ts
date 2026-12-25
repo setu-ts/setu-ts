@@ -80,6 +80,16 @@ describe('declaring the RabbitMQ queues of a job name', () => {
     await expect(queue.enqueue(job('email'))).rejects.toBeInstanceOf(BackendUnavailableError);
   });
 
+  it('does not wait for the declaring channel to close', async () => {
+    // amqplib never settles a close whose answer the connection's end swallowed.
+    const { queue, channels } = await connected(() => {
+      channels.at(-1)!.close = () => new Promise(() => {});
+      return Promise.resolve();
+    });
+    await expect(queue.reserve('email', 1, 0)).resolves.toEqual([]);
+    expect(channels.length).toBeGreaterThan(1);
+  });
+
   it('bounds a preparation RabbitMQ never answers', async () => {
     const { queue, runtime } = await connected(() => new Promise(() => {}), 50);
     const failed = queue.prepareConsumer('email').catch((error: unknown) => error);

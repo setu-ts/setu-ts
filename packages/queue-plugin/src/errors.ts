@@ -74,9 +74,11 @@ export class SqsDeadLetterTargetMissingError extends Error {
 
 /**
  * RabbitMQ refused to declare a queue this plugin needs: one of that name exists
- * with other settings (`406`), or the user may not configure it (`403`). Not an
- * outage, so repeating the call does not help. It stops the start for a
- * processor in `processors`, and rejects `add()`.
+ * with other settings, or the server's default queue type does not support them
+ * (`406`), or the user may not configure it (`403`). Not an outage, so repeating
+ * the call does not help. It stops the start for a processor in `processors`,
+ * and rejects `add()`. A processor registered while the application runs is
+ * reported and stays stopped until a restart.
  *
  * @since 0.15.0
  */
@@ -97,8 +99,9 @@ export class RabbitMqQueueRefusedError extends Error {
       `RabbitMQ refused queue ${JSON.stringify(queue)} (${code}): ` +
         (code === 403
           ? 'the user lacks the permission to declare it.'
-          : `it exists with other settings than ${settings}. Delete it once it is empty, ` +
-            'so that it is created again, or use another prefix.'),
+          : `it exists with other settings than ${settings}, or the server's default queue type ` +
+            'does not support them. Delete an existing queue once it is empty and restart the ' +
+            'application, or use another prefix.'),
       { cause },
     );
     this.name = 'RabbitMqQueueRefusedError';

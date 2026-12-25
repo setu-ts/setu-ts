@@ -37,7 +37,7 @@ describe('SQS requeue after a shutdown', () => {
     expect(h.transport.sent.at(-1)).toEqual({
       queueUrl: 'source',
       body: envelope(),
-      delaySeconds: undefined,
+      delaySeconds: 0,
       attributes: spentOf('0'),
     });
     expect(h.transport.visibilityChanges).toEqual([]);
