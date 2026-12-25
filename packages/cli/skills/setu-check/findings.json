@@ -140,6 +140,20 @@
     "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue020"
   },
   {
+    "id": "setu.E021",
+    "severity": "error",
+    "trigger": "A barrel registers a `.routes.ts` file, a suffix setu no longer lists, so rewriting the barrel would drop its routes; rename the file to `.controller.ts`, or move its routes there when that file exists. `setu sync` leaves the barrel alone, and `setu generate` and `setu add view` refuse to add to it",
+    "repair": "Rename each named `.routes.ts` file to `.controller.ts`, then run `setu sync`.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue021"
+  },
+  {
+    "id": "setu.E022",
+    "severity": "error",
+    "trigger": "A class-based module's `index.ts` has no CLI marker line and does not export the registrar `src/modules/index.ts` imports; delete that index and run `setu sync`. Nothing is reported when the index has an `export * from`. `setu sync` leaves `src/modules/index.ts` alone until then",
+    "repair": "Delete the named module `index.ts` and run `setu sync` to write it again.",
+    "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setue022"
+  },
+  {
     "id": "setu.W001",
     "severity": "warning",
     "trigger": "`setu.config.ts` could not be classified (one warning names the construct, line and affected symbols), or it re-exports `createApp` from another module (the warning names the module, and `setu.W006` and `setu.E019` are not checked for it)",

@@ -44,7 +44,11 @@ import {
 import { renderModuleIndex } from '../seams/modules.ts';
 import { createConfigParseBudget } from '../diagnostics/config-ast.ts';
 import { compareManagedFiles } from '../diagnostics/managed-files.ts';
-import { refuseHeldModule, renderHeldBarrel } from '../diagnostics/render.ts';
+import {
+  refuseHeldModule,
+  refuseLegacyRegistrations,
+  renderHeldBarrel,
+} from '../diagnostics/render.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import { reportDryRunPlan } from '../utils/file-writer.ts';
 import { afterLastImport } from '../utils/import-placement.ts';
@@ -5907,6 +5911,8 @@ async function addOne(
               withControllerArtifact(diagnosis.moduleArtifacts.get(module), views, 'function'),
             ),
           };
+    if (!pluginOnly && refuseLegacyRegistrations(diagnosis, [registration.path], deps.error))
+      return EXIT_ERROR;
     if (module !== undefined) {
       const moduleIndexPath = `src/modules/${module}/index.ts`;
       const read = await readBarrel(deps.fs, dir, joinPath(dir, moduleIndexPath));

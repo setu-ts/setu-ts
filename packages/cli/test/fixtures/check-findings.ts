@@ -110,4 +110,14 @@ export const CHECK_FINDINGS: readonly Finding[] = [
     moduleFile: 'src/modules/orders/orders.module.ts',
   },
   { kind: 'agent-brief-stale', path: 'AGENTS.md' },
+  {
+    kind: 'retired-suffix',
+    path: 'src/controllers/index.ts',
+    files: ['src/controllers/billing.routes.ts'],
+  },
+  {
+    kind: 'module-registrar-missing',
+    path: 'src/modules/orders/index.ts',
+    symbol: 'registerOrdersModule',
+  },
 ];

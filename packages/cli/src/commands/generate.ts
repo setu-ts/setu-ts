@@ -22,6 +22,7 @@ import {
   planBarrel,
   type BarrelPlan,
 } from '../diagnostics/barrel-hold.ts';
+import { HTTP_SEAM_BARREL } from '../seams/http.ts';
 import { MODULE_INDEX_MARKER } from '../seams/modules.ts';
 import { createConfigParseBudget } from '../diagnostics/config-ast.ts';
 import { compareManagedFiles } from '../diagnostics/managed-files.ts';
@@ -30,6 +31,7 @@ import {
   refuseHeldModule,
   renderEditWarnings,
   renderGenerateFindings,
+  refuseLegacyRegistrations,
   renderHeldBarrel,
 } from '../diagnostics/render.ts';
 import type { ParsedArgs } from '../args.ts';
@@ -824,6 +826,19 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     );
     return EXIT_ERROR;
   }
+
+  // The first module also removes the flat controllers barrel.
+  if (
+    refuseLegacyRegistrations(
+      diagnosis,
+      [
+        ...generated.map((file) => file.path),
+        ...(schematicName === 'module' && modules.length === 0 ? [HTTP_SEAM_BARREL] : []),
+      ],
+      deps.error,
+    )
+  )
+    return EXIT_ERROR;
 
   // A class controller or service generated into a class-based module joins the
   // module's own `@Module` declaration. A declaration the

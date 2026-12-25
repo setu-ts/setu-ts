@@ -45,6 +45,11 @@ import { renderModuleBarrel } from '../schematics/module-barrel.ts';
 import { exportsSymbol } from '../seams/seam-spec.ts';
 import { deriveNames } from '../utils/names.ts';
 import { createConfigParseBudget, parseConfigAst, type ConfigParseBudget } from './config-ast.ts';
+import {
+  findMissingModuleRegistrar,
+  findRetiredRegistrations,
+  type LegacyRegistrationFinding,
+} from './legacy-registrations.ts';
 import { compareManagedFiles, heldSeamBarrels, rewriteLosses } from './managed-files.ts';
 import { workspaceMemberOf } from '../app-loader.ts';
 import { memberTransportModule } from '../workspace/rewire.ts';
@@ -109,6 +114,7 @@ export type Finding =
       readonly symbol: string;
       readonly wiredIn: string;
     }
+  | LegacyRegistrationFinding
   | { readonly kind: 'legacy-layout'; readonly files: readonly string[] }
   | { readonly kind: 'legacy-registrar' }
   | {
@@ -549,9 +555,8 @@ export async function diagnoseProject(
     modules: modules.names,
     recognitionRefused: modules.recognitionRefused ?? [],
     get findings(): readonly BarrelPlanFinding[] {
-      return findings.filter(
-        (finding): finding is BarrelPlanFinding =>
-          finding.kind === 'artifact-unreadable' || finding.kind === 'module-skipped',
+      return findings.filter((finding): finding is BarrelPlanFinding =>
+        BARREL_PLAN_FINDINGS.has(finding.kind),
       );
     },
     moduleArtifacts,
@@ -560,7 +565,39 @@ export async function diagnoseProject(
   const unreadableIssues = findings.flatMap((finding) =>
     finding.kind === 'artifact-unreadable' ? [finding] : [],
   );
-  const held = heldSeamBarrels(specs, unreadableIssues);
+  // Leftovers of an earlier layout come before every barrel decision: a rewrite
+  // would drop a registration that still works, or import one that is not there.
+  // A module index without the CLI's marker is never rewritten, so what it
+  // registers is safe there.
+  const legacyRegistrations: LegacyRegistrationFinding[] = [];
+  for (const barrel of new Set(specs.map((spec) => spec.barrel))) {
+    const retired = await findRetiredRegistrations(fs, dir, barrel);
+    if (retired !== undefined) legacyRegistrations.push(retired);
+  }
+  for (const module of new Set([
+    ...modules.names,
+    ...modules.skipped.map((skipped) => skipped.name),
+  ])) {
+    const missing =
+      mode === 'class-based' && modules.names.includes(module)
+        ? await findMissingModuleRegistrar(fs, dir, module)
+        : undefined;
+    if (missing !== undefined) legacyRegistrations.push(missing);
+    const index = `src/modules/${module}/index.ts`;
+    const read = await readBarrel(fs, dir, joinPath(dir, index));
+    if (
+      missing === undefined &&
+      !(read.kind === 'source' && read.source.startsWith(MODULE_INDEX_MARKER))
+    )
+      continue;
+    const retired = await findRetiredRegistrations(fs, dir, index);
+    if (retired !== undefined) legacyRegistrations.push(retired);
+  }
+  for (const finding of legacyRegistrations) findings.push(finding);
+  const held = new Set([
+    ...heldSeamBarrels(specs, unreadableIssues),
+    ...legacyRegistrations.map((finding) => finding.path),
+  ]);
   // A deleted index whose module has a file setu cannot read is not restored by
   // setu sync (below), so its finding says that file comes first.
   for (const [index, finding] of findings.entries())
@@ -818,6 +855,26 @@ export async function diagnoseProject(
   const reportedFindings: Finding[] = findings.filter(
     (finding) => !(finding.kind === 'artifact-unreadable' && unreadableBarrels.has(finding.path)),
   );
+  // A leftover's own finding carries the only remedy that keeps the routes, so
+  // the ones that would send the reader to `setu sync` for the same file go.
+  const leftoverFiles = new Set(
+    legacyRegistrations.flatMap((finding) => [
+      finding.path,
+      ...(finding.kind === 'retired-suffix' ? finding.files : []),
+    ]),
+  );
+  for (let i = reportedFindings.length - 1; i >= 0; i--) {
+    const finding = reportedFindings[i]!;
+    const file =
+      finding.kind === 'barrel-drift'
+        ? finding.barrel
+        : finding.kind === 'module-inactive'
+          ? `src/modules/${finding.module}/index.ts`
+          : finding.kind === 'artifact-unlisted'
+            ? finding.path
+            : undefined;
+    if (file !== undefined && leftoverFiles.has(file)) reportedFindings.splice(i, 1);
+  }
   return {
     ...(starter === undefined ? {} : { starter }),
     mode,
@@ -841,6 +898,14 @@ export async function diagnoseProject(
   };
 }
 
+/** The finding kinds {@linkcode planBarrel} decides with. */
+const BARREL_PLAN_FINDINGS: ReadonlySet<Finding['kind']> = new Set<BarrelPlanFinding['kind']>([
+  'artifact-unreadable',
+  'module-skipped',
+  'retired-suffix',
+  'module-registrar-missing',
+]);
+
 /**
  * The barrel-plan input a finished diagnosis projects: the same facts the
  * shared hold rule reads, typed for it. `findings` is a filtered snapshot — a
@@ -854,9 +919,8 @@ export function barrelPlanInput(diagnosis: ProjectDiagnosis): BarrelPlanInput {
     mode: diagnosis.mode,
     modules: diagnosis.modules,
     recognitionRefused: diagnosis.recognitionRefused,
-    findings: diagnosis.findings.filter(
-      (finding): finding is BarrelPlanFinding =>
-        finding.kind === 'artifact-unreadable' || finding.kind === 'module-skipped',
+    findings: diagnosis.findings.filter((finding): finding is BarrelPlanFinding =>
+      BARREL_PLAN_FINDINGS.has(finding.kind),
     ),
     moduleArtifacts: diagnosis.moduleArtifacts,
     presentBarrels: diagnosis.presentBarrels,

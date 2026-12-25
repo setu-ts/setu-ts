@@ -224,6 +224,23 @@ one symbol twice.
 
 The scan refuses rather than alias them: nothing is generated or synced until one file is renamed.
 
+### setu.E021
+
+Rename each named `.routes.ts` file to `.controller.ts`, then run `setu sync`.
+
+What `setu check` saw:
+`<barrel> registers <files>, and setu no longer lists `.routes.ts` files: rewriting it would drop its routes.`
+CLI releases up to 0.10 gave function controllers that suffix. The routes still answer, because the
+barrel on disk still imports them.
+
+- Keep the file's `register<Name>Routes` export: the new file name maps to the same one.
+- When the `.controller.ts` file exists too, move the routes into it and delete the `.routes.ts`
+  file.
+- Update anything else that imports the old path, a test for example.
+
+Until then `setu sync` leaves that barrel as it is, and `setu generate` and `setu add view` refuse
+to add to it.
+
 ### setu.W005
 
 Add the export the barrel lists, or rename the file — and its export, when named — to the
@@ -296,6 +313,21 @@ class-based module, `<symbol>(router, services);` for a functional one.
 
 Both activation shapes read this barrel, so the edit is always here; adding a second wiring path
 elsewhere would be the double registration setu.E005 and setu.E019 report.
+
+### setu.E022
+
+Delete the named module `index.ts` and run `setu sync` to write it again.
+
+What `setu check` saw:
+`<path> does not export <symbol>, which src/modules/index.ts imports from it.` The index was written
+by a CLI release before 0.11, or by hand, and lacks the setu marker line, so `setu sync` does not
+rewrite it. The application barrel would import a registrar that is not there, and the project would
+not compile.
+
+Before you delete it, look at what it exports: code that imported a controller or service from the
+index imports the file that declares it instead.
+
+Until then `setu sync` leaves `src/modules/index.ts` as it is, and `setu generate module` refuses.
 
 ### setu.E020
 
@@ -437,6 +469,7 @@ prints (the database's Drizzle and Prisma arms, vector store, session and others
 exempt, its helpers work without the plugin. A workspace member's transport module counts for
 `GrpcPlugin`, and a Workers config is not asked for `CachePlugin` or `StoragePlugin`, nor for
 `MessagingPlugin` when its `CloudflarePlugin` call already carries the messaging arm.
+
 
 ## Pages under `app/`
 

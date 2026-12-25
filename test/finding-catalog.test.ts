@@ -1,7 +1,7 @@
 /**
  * Pins the generated finding catalog: the three hand-kept
  * sources — `FINDING_IDS`, the `docs/cli-check.md` finding table and the repair
- * skill's per-id sections — must name the same 28 ids, the committed
+ * skill's per-id sections — must name the same 30 ids, the committed
  * `findings.json` must equal the generator's output byte for byte, and every
  * parser branch must refuse the drift it exists to catch.
  *
@@ -64,9 +64,9 @@ function githubSlug(heading: string): string {
 }
 
 describe('collectFindingIds', () => {
-  it('flattens the committed table to 28 ids, the unwired outcomes included', () => {
-    expect(ALL_IDS).toHaveLength(28);
-    expect(ALL_IDS.filter((id) => id.startsWith('setu.E'))).toHaveLength(20);
+  it('flattens the committed table to 30 ids, the unwired outcomes included', () => {
+    expect(ALL_IDS).toHaveLength(30);
+    expect(ALL_IDS.filter((id) => id.startsWith('setu.E'))).toHaveLength(22);
     expect(ALL_IDS.filter((id) => id.startsWith('setu.W'))).toHaveLength(8);
     expect(ALL_IDS).toContain('setu.E006');
     expect(ALL_IDS).toContain('setu.W001');
@@ -82,10 +82,10 @@ describe('collectFindingIds', () => {
 });
 
 describe('parseFindingTable', () => {
-  it('reads all 28 rows of the committed docs/cli-check.md table, cells verbatim', async () => {
+  it('reads all 30 rows of the committed docs/cli-check.md table, cells verbatim', async () => {
     const { tableText } = await realSources();
     const table = parseFindingTable(tableText);
-    expect([...table.keys()]).toHaveLength(28);
+    expect([...table.keys()]).toHaveLength(30);
     const e001 = table.get('setu.E001');
     expect(e001).toEqual({
       severity: 'error',
@@ -167,10 +167,10 @@ describe('parseFindingTable', () => {
 });
 
 describe('parseSkillSections', () => {
-  it('reads all 28 sections of the committed repair skill', async () => {
+  it('reads all 30 sections of the committed repair skill', async () => {
     const { skillText } = await realSources();
     const sections = parseSkillSections(skillText);
-    expect([...sections.keys()]).toHaveLength(28);
+    expect([...sections.keys()]).toHaveLength(30);
     expect(sections.get('setu.E003')).toContain('has barrel drift');
     expect(sections.get('setu.W008')).toContain('setu agents');
   });
@@ -206,8 +206,8 @@ describe('buildCatalog over the committed sources', () => {
   const sections = parseSkillSections(readFileSync(SKILL_MD, 'utf8'));
   const entries = buildCatalog({ ids: ALL_IDS, table, sections });
 
-  it('builds 28 entries sorted by id', () => {
-    expect(entries).toHaveLength(28);
+  it('builds 30 entries sorted by id', () => {
+    expect(entries).toHaveLength(30);
     expect(entries.map((entry) => entry.id)).toEqual([...ALL_IDS].sort());
   });
 
@@ -291,14 +291,14 @@ describe('the committed catalog file', () => {
     expect(renderCatalog(entries)).toBe(committed);
   });
 
-  it('names the same 28 ids as FINDING_IDS, the table and the skill sections', async () => {
+  it('names the same 30 ids as FINDING_IDS, the table and the skill sections', async () => {
     const [tableText, skillText, committed] = await Promise.all([
       readFile(CLI_DOC, 'utf8'),
       readFile(SKILL_MD, 'utf8'),
       readFile(CATALOG_JSON, 'utf8'),
     ]);
     const committedIds = (JSON.parse(committed) as { id: string }[]).map((entry) => entry.id);
-    expect(committedIds).toHaveLength(28);
+    expect(committedIds).toHaveLength(30);
     expect(committedIds).toEqual([...ALL_IDS].sort());
     expect([...parseFindingTable(tableText).keys()].sort()).toEqual([...ALL_IDS].sort());
     expect([...parseSkillSections(skillText).keys()].sort()).toEqual([...ALL_IDS].sort());
@@ -342,7 +342,7 @@ describe('the repair skill headings', () => {
       .split('\n')
       .filter((line) => line.startsWith('### '))
       .map((line) => line.slice(4).trim());
-    expect(headings).toHaveLength(28);
+    expect(headings).toHaveLength(30);
     expect([...headings].sort()).toEqual([...ALL_IDS].sort());
     for (const heading of headings) expect(githubSlug(heading)).toBe(findingAnchor(heading));
   });
@@ -384,7 +384,7 @@ describe('catalogDiffs', () => {
 });
 
 describe('runFindingCatalogMain against a scratch tree', () => {
-  /** A complete source tree over the real 28 ids, in a temp directory. */
+  /** A complete source tree over the real 30 ids, in a temp directory. */
   async function scratchTree(): Promise<string> {
     const root = await tempDir({ prefix: 'finding-catalog-' });
     onTestFinished(() => rm(root, { recursive: true, force: true }));
@@ -418,12 +418,12 @@ describe('runFindingCatalogMain against a scratch tree', () => {
     const root = await scratchTree();
     const messages: string[] = [];
     expect(await runFindingCatalogMain([], root, (line) => messages.push(line))).toBe(0);
-    expect(messages).toEqual([`wrote ${CATALOG_JSON} (28 ids)`]);
+    expect(messages).toEqual([`wrote ${CATALOG_JSON} (30 ids)`]);
     const written = await readFile(`${root}/${CATALOG_JSON}`, 'utf8');
     expect(written).toBe(renderCatalog(buildCatalog(miniSources(ALL_IDS))));
     const checks: string[] = [];
     expect(await runFindingCatalogMain(['--check'], root, (line) => checks.push(line))).toBe(0);
-    expect(checks).toEqual([`${CATALOG_JSON} is up to date (28 ids)`]);
+    expect(checks).toEqual([`${CATALOG_JSON} is up to date (30 ids)`]);
   });
 
   it('exits 1 with a per-id diff when a repair sentence moves', async () => {
