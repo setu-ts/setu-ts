@@ -192,7 +192,10 @@ export interface INotifier {
    * Dispatches a notification on every requested channel.
    *
    * @param notification - The notification to send
-   * @throws {AggregateError} If one or more channels fail
+   * @throws {AggregateError} If one or more channels fail. The plugin's
+   *   notifier lets an uncaught one answer `503` when every channel failed with
+   *   `BackendUnavailableError`, `504` when only outages failed but the
+   *   notification may have gone out, and otherwise a masked `500`
    */
   send(notification: NotificationMessage): Promise<void>;
   /**
