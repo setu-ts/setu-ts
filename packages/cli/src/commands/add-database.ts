@@ -64,15 +64,109 @@ function dbCommandNames(map: Record<string, unknown>, binary: string): readonly 
 }
 
 /**
- * The refusal `setu add database --type <arm>` earns when the project already
- * holds the OTHER schema tool, or `undefined` when it holds none of it: the
- * other tool's config file in the project, its package pinned in any npm
- * dependency field, or a `db:` script (npm) or `db:` task (Deno) whose command
- * runs its binary (see {@linkcode runsBinary}). The refusal names every trace
- * found, so the developer can remove them all.
+ * Every trace a schema tool left in the project: its config file, its package
+ * pinned in any npm dependency field, and each `db:` script (npm) or `db:` task
+ * (Deno) whose command runs its binary (see {@linkcode runsBinary}). Empty for a
+ * folder with no manifest at all: the command's own not-a-project refusal comes
+ * first, so a stray config file alone says nothing.
+ */
+async function schemaToolTraces(
+  fs: IFileSystem,
+  dir: string,
+  arm: SchemaToolArm,
+): Promise<readonly string[]> {
+  const { tool, config } = SCHEMA_TOOLS[arm];
+  const npm = await readJsonManifest(fs, joinPath(dir, 'package.json'));
+  const denoJson = await readJsonManifest(fs, joinPath(dir, 'deno.json'));
+  const deno =
+    denoJson.kind === 'missing'
+      ? await readJsonManifest(fs, joinPath(dir, 'deno.jsonc'))
+      : denoJson;
+  if (npm.kind === 'missing' && deno.kind === 'missing') return [];
+  const found: string[] = [];
+  if ((await readExistingText(fs, joinPath(dir, config))) !== undefined) found.push(config);
+  if (npm.kind === 'ok' && typeof npm.value === 'object' && npm.value !== null) {
+    const parsed = npm.value as Record<string, unknown>;
+    for (const field of DEPENDENCY_FIELDS)
+      if (pins(parsed[field], tool)) found.push(`${field} ${tool}`);
+    const scripts = parsed['scripts'];
+    if (scripts !== null && typeof scripts === 'object' && !Array.isArray(scripts))
+      for (const name of dbCommandNames(scripts as Record<string, unknown>, tool))
+        found.push(`script ${escapeName(name)}`);
+  }
+  if (deno.kind === 'ok' && typeof deno.value === 'object' && deno.value !== null) {
+    const tasks = (deno.value as Record<string, unknown>)['tasks'];
+    if (tasks !== null && typeof tasks === 'object' && !Array.isArray(tasks))
+      for (const name of dbCommandNames(tasks as Record<string, unknown>, tool))
+        found.push(`task ${escapeName(name)}`);
+  }
+  return found;
+}
+
+/** Whether a manifest section names a package. */
+function pins(section: unknown, name: string): boolean {
+  return section !== null && typeof section === 'object' && Object.hasOwn(section, name);
+}
+
+/**
+ * Whether a manifest declares `@prisma/client`, the part of Prisma an
+ * application imports, in an npm dependency field or a Deno import map.
+ */
+async function declaresPrismaClient(fs: IFileSystem, dir: string): Promise<boolean> {
+  for (const file of ['package.json', 'deno.json', 'deno.jsonc']) {
+    const manifest = await readJsonManifest(fs, joinPath(dir, file));
+    if (manifest.kind !== 'ok' || typeof manifest.value !== 'object' || manifest.value === null)
+      continue;
+    const parsed = manifest.value as Record<string, unknown>;
+    if ([...DEPENDENCY_FIELDS, 'imports'].some((field) => pins(parsed[field], '@prisma/client')))
+      return true;
+  }
+  return false;
+}
+
+/** The schema tool a project already uses, for `setu add database` without `--type`. */
+export type ExistingSchemaTool =
+  | { readonly kind: 'none' }
+  | { readonly kind: 'arm'; readonly arm: SchemaToolArm }
+  | { readonly kind: 'both'; readonly refusal: string };
+
+/**
+ * Reads which schema tool a project already uses, so `setu add database`
+ * without `--type` keeps it instead of registering the memory store beside it.
  *
- * A folder with no manifest at all earns nothing here: the command's own
- * not-a-project refusal comes first, so a stray config file alone does not.
+ * A tool is in use when {@linkcode otherSchemaToolRefusal} would name a trace of
+ * it. `@prisma/client` alone selects Prisma; beside Drizzle's own tool it does
+ * not count. `drizzle-orm` selects nothing: the pgvector store installs it.
+ *
+ * @param fs - The filesystem to read through
+ * @param dir - The project directory
+ * @returns The tool, `none`, or the refusal when the project holds both
+ */
+export async function existingSchemaTool(
+  fs: IFileSystem,
+  dir: string,
+): Promise<ExistingSchemaTool> {
+  const drizzle = await schemaToolTraces(fs, dir, 'drizzle');
+  const prisma = await schemaToolTraces(fs, dir, 'prisma');
+  if (drizzle.length > 0 && prisma.length > 0)
+    return {
+      kind: 'both',
+      refusal:
+        'Cannot choose a database --type: this project uses two schema tools, ' +
+        `drizzle-kit (${drizzle.join(', ')}) and prisma (${prisma.join(', ')}). ` +
+        'Remove one of them, or pass --type for a database that uses neither.',
+    };
+  if (drizzle.length > 0) return { kind: 'arm', arm: 'drizzle' };
+  if (prisma.length > 0 || (await declaresPrismaClient(fs, dir)))
+    return { kind: 'arm', arm: 'prisma' };
+  return { kind: 'none' };
+}
+
+/**
+ * The refusal `setu add database --type <arm>` earns when the project already
+ * holds the OTHER schema tool, or `undefined` when it holds none of it (see
+ * {@linkcode schemaToolTraces}). The refusal names every trace found, so the
+ * developer can remove them all.
  *
  * @param fs - The filesystem to read through
  * @param dir - The project directory
@@ -85,41 +179,14 @@ export async function otherSchemaToolRefusal(
   type: string,
 ): Promise<string | undefined> {
   if (type !== 'drizzle' && type !== 'prisma') return undefined;
-  const other = SCHEMA_TOOLS[type === 'drizzle' ? 'prisma' : 'drizzle'];
-  const npm = await readJsonManifest(fs, joinPath(dir, 'package.json'));
-  const denoJson = await readJsonManifest(fs, joinPath(dir, 'deno.json'));
-  const deno =
-    denoJson.kind === 'missing'
-      ? await readJsonManifest(fs, joinPath(dir, 'deno.jsonc'))
-      : denoJson;
-  if (npm.kind === 'missing' && deno.kind === 'missing') return undefined;
-  const found: string[] = [];
-  if ((await readExistingText(fs, joinPath(dir, other.config))) !== undefined)
-    found.push(other.config);
-  if (npm.kind === 'ok' && typeof npm.value === 'object' && npm.value !== null) {
-    const parsed = npm.value as Record<string, unknown>;
-    for (const field of DEPENDENCY_FIELDS) {
-      const value = parsed[field];
-      if (value !== null && typeof value === 'object' && Object.hasOwn(value, other.tool))
-        found.push(`${field} ${other.tool}`);
-    }
-    const scripts = parsed['scripts'];
-    if (scripts !== null && typeof scripts === 'object' && !Array.isArray(scripts))
-      for (const name of dbCommandNames(scripts as Record<string, unknown>, other.tool))
-        found.push(`script ${escapeName(name)}`);
-  }
-  if (deno.kind === 'ok' && typeof deno.value === 'object' && deno.value !== null) {
-    const tasks = (deno.value as Record<string, unknown>)['tasks'];
-    if (tasks !== null && typeof tasks === 'object' && !Array.isArray(tasks))
-      for (const name of dbCommandNames(tasks as Record<string, unknown>, other.tool))
-        found.push(`task ${escapeName(name)}`);
-  }
+  const other = type === 'drizzle' ? 'prisma' : 'drizzle';
+  const found = await schemaToolTraces(fs, dir, other);
   if (found.length === 0) return undefined;
   // One trace named is one thing to remove; the plural is for several.
   const remove = found.length === 1 ? 'it' : 'them';
   return (
-    `Cannot add database --type ${type}: this project already uses ${other.tool} ` +
-    `(${found.join(', ')}). Remove ${remove} first, or keep --type ${type === 'drizzle' ? 'prisma' : 'drizzle'}.`
+    `Cannot add database --type ${type}: this project already uses ${SCHEMA_TOOLS[other].tool} ` +
+    `(${found.join(', ')}). Remove ${remove} first, or keep --type ${other}.`
   );
 }
 

@@ -334,9 +334,7 @@ describe('setu add backend guidance', () => {
     expect(await p.run(['add', 'database', '--type', 'drizzle']), p.err.text()).toBe(0);
     // The kept config is the dialect the project runs: the run's missing flag
     // does not turn a file database into a service one.
-    expect(p.out.text()).toContain(
-      "left drizzle.config.ts unchanged: it uses dialect 'sqlite', not 'postgresql'.",
-    );
+    expect(p.out.text()).toContain('left drizzle.config.ts unchanged: already present.');
     expect(p.fs.has('/work/shop/docker/compose.yaml')).toBe(false);
     const manifest = JSON.parse(p.read('package.json')) as {
       devDependencies: Record<string, string>;
@@ -470,7 +468,7 @@ describe('setu add backend guidance', () => {
     const mkdirs = p.fs.projectMkdirs.length;
     expect(await p.run(argv)).toBe(1);
     expect(p.err.text()).toContain(
-      "drizzle.config.ts runs dialect 'mysql', which the CLI does not scaffold (postgresql or sqlite only), so nothing was added: install @setu-ts/database-plugin and register DatabasePlugin with that dialect's Drizzle instance by hand",
+      "drizzle.config.ts runs dialect 'mysql', which the CLI does not scaffold (postgresql or sqlite only), so nothing was added: install @setu-ts/database-plugin and register it by hand with that dialect's Drizzle instance, as DatabasePlugin({ type: 'drizzle', options: { drizzleInstance, drizzleTables } })",
     );
     expect(p.err.text()).toContain('packages/database-plugin/#drizzle-on-mysql).');
     expect(p.fs.projectWrites.slice(writes)).toEqual([]);
@@ -487,7 +485,7 @@ describe('setu add backend guidance', () => {
     await p.fs.writeFile('/work/shop/drizzle.config.ts', new TextEncoder().encode(config));
     expect(await p.run(['add', 'database', '--type', 'drizzle'])).toBe(1);
     expect(p.err.text()).toContain(
-      "drizzle.config.ts runs dialect 'turso', which the CLI does not scaffold (postgresql or sqlite only), so nothing was added: install @setu-ts/database-plugin and register DatabasePlugin with that dialect's Drizzle instance by hand.",
+      "drizzle.config.ts runs dialect 'turso', which the CLI does not scaffold (postgresql or sqlite only), so nothing was added: install @setu-ts/database-plugin and register it by hand with that dialect's Drizzle instance, as DatabasePlugin({ type: 'drizzle', options: { drizzleInstance, drizzleTables } }).",
     );
   });
 

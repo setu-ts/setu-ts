@@ -27,6 +27,8 @@ import {
 } from '../diagnostics/config-ast.ts';
 import {
   existingDrizzleDialect,
+  existingSchemaTool,
+  type ExistingSchemaTool,
   otherSchemaToolRefusal,
   withDatabaseScripts,
   databaseConfig,
@@ -3713,13 +3715,16 @@ async function hasMessageBroker(
  * the cap only the first combination (every first value, as Enter would pick)
  * is dry-run: nothing is asked when it fails, and the dry run narrows nothing.
  * `--backplane messaging` is never offered to a project with no message broker.
+ * The schema tool the project already uses is offered first for `--type`.
  *
+ * @param ownType - The database type the project already uses
  * @returns The flags with the answers added, or `undefined` when the user cancelled
  */
 async function askOpenChoices(
   args: ParsedArgs,
   deps: AddCommandDependencies,
   packages: readonly string[],
+  ownType?: string,
 ): Promise<Record<string, string | boolean | readonly string[]> | undefined> {
   const flags: Record<string, string | boolean | readonly string[]> = { ...args.flags };
   const ask = deps.ask;
@@ -3758,10 +3763,14 @@ async function askOpenChoices(
   const stored = (choice: (typeof open)[number]['choice'], value: string): string | boolean =>
     choice.boolean === true ? value === 'yes' : value;
   // Dropped here rather than by the dry run, which narrows nothing past its cap.
-  const offered = (choice: AddChoice, given: Parameters<typeof offeredValues>[1]) =>
-    offeredValues(choice, given).filter(
+  const offered = (choice: AddChoice, given: Parameters<typeof offeredValues>[1]) => {
+    const values = offeredValues(choice, given).filter(
       (value) => messageBroker || choice.flag !== 'backplane' || value !== 'messaging',
     );
+    return choice.flag === 'type' && ownType !== undefined && values.includes(ownType)
+      ? [ownType, ...values.filter((value) => value !== ownType)]
+      : values;
+  };
   // Every combination of offered values, in offering order, so the first is the
   // one Enter would pick at every prompt. Past the cap only that first one is
   // dry-run (and it narrows nothing), so a wide batch still gets its questions.
@@ -4160,17 +4169,46 @@ export async function runAddCommand(
   }
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   return await runWithProjectLock(deps, dir, args.flags['dry-run'] !== true, 'add', async () => {
-    const selectedFlags = await askOpenChoices(args, deps, packages);
+    // Read before any question, so the question lists the project's own tool
+    // first, and applied before anything reads the type.
+    const ownType =
+      packages.includes('database-plugin') && args.flags.type === undefined
+        ? await projectDatabaseType(deps.fs, dir)
+        : undefined;
+    if (ownType?.kind === 'both') {
+      deps.error(ownType.refusal);
+      return EXIT_ERROR;
+    }
+    const type = ownType?.kind === 'arm' ? ownType.arm : undefined;
+    const selectedFlags = await askOpenChoices(args, deps, packages, type);
     if (selectedFlags === undefined) {
       deps.error('Cancelled; nothing was written.');
       return EXIT_INTERRUPTED;
     }
+    if (type !== undefined && selectedFlags.type === undefined) selectedFlags.type = type;
     const requests = packages.map((bare) => ({
       positionals: [bare],
       flags: flagsFor(selectedFlags, bare),
     }));
     return addRequests(args, deps, packages, requests);
   });
+}
+
+/**
+ * The schema tool a project already uses, for `add database` without `--type`.
+ * Nothing on Workers, whose database add prints the D1 guidance, and nothing for
+ * a project that cannot be read: `addOne` reports that itself.
+ */
+async function projectDatabaseType(
+  fs: IFileSystem,
+  dir: string,
+): Promise<ExistingSchemaTool | undefined> {
+  try {
+    if ((await detectTargetRuntime(fs, dir)) === 'cloudflare-workers') return undefined;
+    return await existingSchemaTool(fs, dir);
+  } catch {
+    return undefined;
+  }
 }
 
 /** One local Compose backing a batch request selected, as `brokerComposeFiles` reads it. */
@@ -4833,7 +4871,7 @@ async function addOne(
   // service to plan, whatever the flag says: refuse it the same way.
   if (keptDialect !== undefined && !Object.hasOwn(DRIZZLE_DIALECTS, keptDialect)) {
     deps.error(
-      `drizzle.config.ts runs dialect '${escapeName(keptDialect)}', which the CLI does not scaffold (${Object.keys(DRIZZLE_DIALECTS).join(' or ')} only), so nothing was added: install @setu-ts/database-plugin and register DatabasePlugin with that dialect's Drizzle instance by hand` +
+      `drizzle.config.ts runs dialect '${escapeName(keptDialect)}', which the CLI does not scaffold (${Object.keys(DRIZZLE_DIALECTS).join(' or ')} only), so nothing was added: install @setu-ts/database-plugin and register it by hand with that dialect's Drizzle instance, as DatabasePlugin({ type: 'drizzle', options: { drizzleInstance, drizzleTables } })` +
         (keptDialect === 'mysql'
           ? ` (${siteUrl('packages/database-plugin/#drizzle-on-mysql')}).`
           : '.'),
@@ -5981,7 +6019,10 @@ async function addOne(
         // disagrees with this run's dialect, since the install line follows the run.
         const requested = typeof dialectFlag === 'string' ? dialectFlag : 'postgresql';
         deps.log(
-          backendArm === 'drizzle' && keptDialect !== undefined && keptDialect !== requested
+          backendArm === 'drizzle' &&
+            keptDialect !== undefined &&
+            typeof dialectFlag === 'string' &&
+            keptDialect !== requested
             ? `left ${config.path} unchanged: it uses dialect '${keptDialect}', not '${requested}'. Edit it and DATABASE_URL to switch; until then the ${keptDialect} driver is the one the app needs.`
             : backendArm === 'drizzle' && keptDialect === undefined
               ? `left ${config.path} unchanged: already present; the CLI cannot read its dialect, so this run follows --dialect ${requested}.`
