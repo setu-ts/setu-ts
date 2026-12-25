@@ -18,7 +18,7 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 Read `host` instead of `hostname`; `hostname` is now only the logger's machine name.
 
-### Read members beyond `ILogger` from the registry, not `ctx.logger`
+### Read a logger's own extra members from the registry, not `ctx.logger`
 
 **Who:** plugins that use extra members of `ctx.logger` or of its `child()`, compare the object,
 await a log call, or rely on a throwing logger to stop `start()` (`@setu-ts/kernel`).
@@ -34,7 +34,8 @@ failure is dropped without a report. Read the logger itself with
 
 `audit.log()` now waits for that promise, and rejects when it does. Handle the rejection where you
 call it. A recorded sign-in still succeeds: a failure is logged as a warning, and while one log call
-stays pending for more than 5 seconds, later sign-in events are not recorded.
+stays pending for more than 5 seconds, later sign-ins, failed sign-ins and sign-outs are not
+recorded until it settles.
 
 ### `setu check` reports a logger nothing registers
 

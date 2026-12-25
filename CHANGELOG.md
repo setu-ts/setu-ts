@@ -70,7 +70,7 @@ All notable changes to this project are documented here. The format follows
   longer stops `start()` or ends the process through the kernel's own lines, `ctx.logger`,
   `SecretsPlugin`, `LoggerPlugin`'s custom transport or a connection-error report. `ctx.logger` is
   now a guard around the registered logger
-  ([upgrade step](docs/upgrading.md#read-members-beyond-ilogger-from-the-registry-not-ctxlogger)).
+  ([upgrade step](docs/upgrading.md#read-a-loggers-own-extra-members-from-the-registry-not-ctxlogger)).
 - **cache-plugin** (M152b) — A logger that throws or rejects no longer stops `CachePlugin` from
   starting or ends the process.
 - **audit-plugin** (M152b) — With `storage: 'log'`, `audit.log()` waits for the logger and rejects
