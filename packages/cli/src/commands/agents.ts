@@ -1,4 +1,5 @@
 /** The opt-in agent brief writer and read-only freshness check. */
+import { failureText } from '../utils/filesystem-errors.ts';
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import type { IFileSystem } from '@setu-ts/common';
 import { stringFlag, type ParsedArgs } from '../args.ts';
@@ -286,7 +287,7 @@ export async function writeAgentBriefs(
     return EXIT_OK;
   } catch (cause) {
     const interrupted = interruptionMessage(cause);
-    deps.error(interrupted ?? escapeName(cause instanceof Error ? cause.message : String(cause)));
+    deps.error(interrupted ?? failureText(cause));
     return interrupted === undefined ? EXIT_ERROR : EXIT_INTERRUPTED;
   }
 }

@@ -12,6 +12,7 @@
  * @module
  */
 
+import { failureText } from '../utils/filesystem-errors.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
 import { posix } from 'node:path';
 import { nodeDevtoolEnvFileFlag, planNodeDevtool } from '../devtool/npm-manifest.ts';
@@ -1026,7 +1027,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
         files.push({ path: root.path, contents: root.contents, managed: true });
     } catch (cause) {
       deps.error(
-        `Cannot record template peers in ${escapeName(joinPath(deps.dir, 'package.json'))}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
+        `Cannot record template peers in ${escapeName(joinPath(deps.dir, 'package.json'))}: ${failureText(cause)}`,
       );
       return EXIT_ERROR;
     }
@@ -1049,9 +1050,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
         );
       }
     } catch (cause) {
-      deps.error(
-        `Cannot prepare operator secrets: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-      );
+      deps.error(`Cannot prepare operator secrets: ${failureText(cause)}`);
       return EXIT_ERROR;
     }
   }
@@ -1094,9 +1093,7 @@ export async function runAppCommand(args: ParsedArgs, deps: AppDependencies): Pr
       deps.error(interrupted);
       return EXIT_INTERRUPTED;
     }
-    deps.error(
-      `Failed to write: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
+    deps.error(`Failed to write: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
 

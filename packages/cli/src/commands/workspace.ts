@@ -1,5 +1,6 @@
 /** Workspace maintenance commands. */
 
+import { failureText } from '../utils/filesystem-errors.ts';
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import {
@@ -387,11 +388,7 @@ export async function applyTransportChange(
       deps.error(interrupted);
       return EXIT_INTERRUPTED;
     }
-    deps.error(
-      `Failed to change the workspace transport: ${escapeName(
-        cause instanceof Error ? cause.message : String(cause),
-      )}`,
-    );
+    deps.error(`Failed to change the workspace transport: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
   for (const note of plan.notes) deps.log(note);
@@ -582,11 +579,7 @@ export async function runWorkspaceCommand(
           deps.error(interrupted);
           return EXIT_INTERRUPTED;
         }
-        deps.error(
-          `Failed to update workspace ports: ${escapeName(
-            cause instanceof Error ? cause.message : String(cause),
-          )}`,
-        );
+        deps.error(`Failed to update workspace ports: ${failureText(cause)}`);
         return EXIT_ERROR;
       }
       for (const line of advice) deps.log(line);

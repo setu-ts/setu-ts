@@ -1,3 +1,4 @@
+import { failureText } from '../utils/filesystem-errors.ts';
 import { maskUrlUserinfo } from '@setu-ts/common';
 import type { ParsedArgs } from '../args.ts';
 import { stringFlag } from '../args.ts';
@@ -184,9 +185,7 @@ export async function runExampleNew(
       return EXIT_ERROR;
     }
   } catch (cause) {
-    deps.error(
-      `Cannot inspect ${escapeName(root)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
+    deps.error(`Cannot inspect ${escapeName(root)}: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
   const paths = examplePaths(example);
@@ -204,9 +203,7 @@ export async function runExampleNew(
     }
     existing = await findExisting(deps.fs, placeholders);
   } catch (cause) {
-    deps.error(
-      `Cannot inspect ${escapeName(root)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
+    deps.error(`Cannot inspect ${escapeName(root)}: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
   if (existing.length > 0) {
@@ -264,7 +261,7 @@ export async function runExampleNew(
         return EXIT_INTERRUPTED;
       }
       deps.error(
-        `Failed to fetch ${currentUrl}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}. Nothing was written. Try npx @setu-ts/cli new ${names.kebab} --template ${exampleTemplate(example)}.${nestedCause(cause)}`,
+        `Failed to fetch ${currentUrl}: ${failureText(cause)}. Nothing was written. Try npx @setu-ts/cli new ${names.kebab} --template ${exampleTemplate(example)}.${nestedCause(cause)}`,
       );
       return EXIT_ERROR;
     }
@@ -290,10 +287,7 @@ export async function runExampleNew(
       }
     } catch (cause) {
       const interrupted = interruptionMessage(cause);
-      deps.error(
-        interrupted ??
-          `Failed to write: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-      );
+      deps.error(interrupted ?? `Failed to write: ${failureText(cause)}`);
       return interrupted === undefined ? EXIT_ERROR : EXIT_INTERRUPTED;
     }
     return EXIT_OK;

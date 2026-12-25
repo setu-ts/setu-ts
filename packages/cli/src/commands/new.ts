@@ -8,6 +8,7 @@
  * @module
  */
 
+import { failureText } from '../utils/filesystem-errors.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
 import { nodeDevtoolEnvFileFlag, planNodeDevtool } from '../devtool/npm-manifest.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
@@ -852,9 +853,7 @@ async function targetAvailable(
     for (const message of refusal) deps.error(`${dry ? 'WOULD REFUSE: ' : ''}${message}`);
     return refusal.length === 0;
   } catch (cause) {
-    deps.error(
-      `Cannot inspect ${escapeName(root)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
+    deps.error(`Cannot inspect ${escapeName(root)}: ${failureText(cause)}`);
     return false;
   }
 }
@@ -1118,9 +1117,7 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
       // The plan names every file the real run writes, the brief `--agents` adds included.
       return await reportDryRunPlan(deps, [...files, ...plannedBrief(root, chosen)], root);
     } catch (cause) {
-      deps.error(
-        `Cannot inspect ${escapeName(root)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-      );
+      deps.error(`Cannot inspect ${escapeName(root)}: ${failureText(cause)}`);
       return EXIT_ERROR;
     }
   }
@@ -1129,9 +1126,7 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
   try {
     existing = await findExisting(deps.fs, files);
   } catch (cause) {
-    deps.error(
-      `Cannot inspect ${escapeName(root)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
+    deps.error(`Cannot inspect ${escapeName(root)}: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
   if (existing.length > 0) {
@@ -1168,9 +1163,7 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
         deps.error(interrupted);
         return EXIT_INTERRUPTED;
       }
-      deps.error(
-        `Failed to write: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-      );
+      deps.error(`Failed to write: ${failureText(cause)}`);
       return EXIT_ERROR;
     }
     return EXIT_OK;

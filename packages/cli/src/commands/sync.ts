@@ -35,7 +35,7 @@ import {
   writeFiles,
   type GeneratedFile,
 } from '../utils/file-writer.ts';
-import { isFileSystemFailure, refusedPathOf } from '../utils/filesystem-errors.ts';
+import { isFileSystemFailure, refusedPathOf, failureText } from '../utils/filesystem-errors.ts';
 import type { UnreadableArtifact } from '../utils/artifact-scanner.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import { plannedFileSystem } from '../utils/planned-file-system.ts';
@@ -237,9 +237,7 @@ async function regenerateRootManagedFiles(
       deps.error(interrupted);
       return EXIT_INTERRUPTED;
     }
-    deps.error(
-      `Cannot sync ${escapeName(dir)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
+    deps.error(`Cannot sync ${escapeName(dir)}: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
   return code;
@@ -474,9 +472,7 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
           deps.error(interrupted);
           return EXIT_INTERRUPTED;
         }
-        deps.error(
-          `Cannot sync ${escapeName(dir)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-        );
+        deps.error(`Cannot sync ${escapeName(dir)}: ${failureText(cause)}`);
         return EXIT_ERROR;
       }
     },

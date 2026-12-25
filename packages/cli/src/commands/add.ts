@@ -1,3 +1,4 @@
+import { failureText } from '../utils/filesystem-errors.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
 import { startTaskReads, withReadGrant } from '../utils/deno-read-grant.ts';
 import { ZERO_CONFIG_WIRINGS } from '../utils/plugin-wirings.ts';
@@ -74,7 +75,6 @@ import {
 } from '../constants.ts';
 import {
   type GeneratedFile,
-  type ICliFileSystem,
   findExisting,
   joinPath,
   readExistingText,
@@ -4534,47 +4534,6 @@ async function addRequests(
   return EXIT_OK;
 }
 
-/** Records the failing target even when the filesystem error carries no path. */
-function trackAddWrites(fs: ICliFileSystem, failed: (path: string) => void): ICliFileSystem {
-  async function track<T>(path: string, operation: () => Promise<T>): Promise<T> {
-    try {
-      return await operation();
-    } catch (cause) {
-      // Keep the original error: the writer uses it to decide whether to undo.
-      failed(path);
-      throw cause;
-    }
-  }
-  const writeRegularFile = fs.writeRegularFile?.bind(fs);
-  const createNewFile = fs.createNewFile?.bind(fs);
-  return {
-    ...fs,
-    stat: fs.stat.bind(fs),
-    readFile: fs.readFile.bind(fs),
-    readdir: fs.readdir.bind(fs),
-    rm: fs.rm.bind(fs),
-    ...(fs.realPath === undefined ? {} : { realPath: fs.realPath.bind(fs) }),
-    ...(fs.directoryOwnership === undefined
-      ? {}
-      : { directoryOwnership: fs.directoryOwnership.bind(fs) }),
-    ...(fs.readRegularFile === undefined ? {} : { readRegularFile: fs.readRegularFile.bind(fs) }),
-    mkdir: (path, options) => track(path, () => fs.mkdir(path, options)),
-    writeFile: (path, data) => track(path, () => fs.writeFile(path, data)),
-    ...(writeRegularFile === undefined
-      ? {}
-      : {
-          writeRegularFile: (path, bytes, limit, options) =>
-            track(path, () => writeRegularFile(path, bytes, limit, options)),
-        }),
-    ...(createNewFile === undefined
-      ? {}
-      : {
-          createNewFile: (path, bytes, options) =>
-            track(path, () => createNewFile(path, bytes, options)),
-        }),
-  };
-}
-
 async function addOne(
   args: ParsedArgs,
   deps: AddCommandDependencies,
@@ -7018,7 +6977,6 @@ async function addOne(
   }
 
   let outcomes: Awaited<ReturnType<typeof writeFiles>>;
-  let failedPath: string | undefined;
   try {
     const planned = await formatForTarget(writtenEdits, runtime, dir, deps.error, undefined, deps);
     // New view files remain developer-owned, even if one appeared while formatting.
@@ -7026,9 +6984,7 @@ async function addOne(
     for (const path of appeared)
       deps.log(`left ${escapeName(path)} unchanged: appeared after planning.`);
     outcomes = await writeFiles(
-      trackAddWrites(deps.fs, (path) => {
-        failedPath ??= path;
-      }),
+      deps.fs,
       planned.filter((file) => !appeared.has(file.path)),
       deps.interrupt === undefined
         ? { root: writeRoot }
@@ -7040,11 +6996,7 @@ async function addOne(
       deps.error(interrupted);
       return EXIT_INTERRUPTED;
     }
-    deps.error(
-      `Failed to update the project files${failedPath === undefined ? '' : ` at ${escapeName(failedPath)}`}: ${escapeName(
-        cause instanceof Error ? cause.message : String(cause),
-      )}`,
-    );
+    deps.error(`Failed to update the project files: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
   for (const outcome of outcomes) deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);

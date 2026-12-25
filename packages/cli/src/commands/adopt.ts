@@ -33,7 +33,7 @@ import {
   interruptionMessage,
   throwIfInterrupted,
 } from '../utils/interruption.ts';
-import { isMissingPath } from '../utils/filesystem-errors.ts';
+import { isMissingPath, failureText } from '../utils/filesystem-errors.ts';
 import { asciiNameHint, deriveNames, escapeName, IDENTIFIER_NAME_RULE } from '../utils/names.ts';
 import {
   assertInsideProject,
@@ -1136,9 +1136,7 @@ async function adoptProject(
       if (interrupted !== undefined) {
         throw cause;
       }
-      throw new AdoptAbortedError([
-        `Failed to write: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-      ]);
+      throw new AdoptAbortedError([`Failed to write: ${failureText(cause)}`]);
     }
     for (const outcome of outcomes) {
       if (outcome.outcome !== 'created') continue;
@@ -1157,9 +1155,7 @@ async function adoptProject(
     } catch (cause) {
       if (!isMissingPath(cause)) {
         throw new AdoptAbortedError([
-          `Failed to read ${escapeName(entryPath)}: ${escapeName(
-            cause instanceof Error ? cause.message : String(cause),
-          )}`,
+          `Failed to read ${escapeName(entryPath)}: ${failureText(cause)}`,
         ]);
       }
       // No main.ts to rewrite.
@@ -1190,9 +1186,7 @@ async function adoptProject(
           throw cause;
         }
         throw new AdoptAbortedError([
-          `Failed to rewrite ${escapeName(entryPath)}: ${escapeName(
-            cause instanceof Error ? cause.message : String(cause),
-          )}`,
+          `Failed to rewrite ${escapeName(entryPath)}: ${failureText(cause)}`,
         ]);
       }
     }
@@ -1308,7 +1302,7 @@ async function adoptProject(
     } catch (cause) {
       if (interruptionMessage(cause) !== undefined) throw cause;
       throw new AdoptAbortedError([
-        `Failed to rewrite member development entries: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
+        `Failed to rewrite member development entries: ${failureText(cause)}`,
       ]);
     }
 
@@ -1457,9 +1451,7 @@ async function adoptProject(
       deps.error('Nothing was changed: every move was undone.');
       return EXIT_ERROR;
     }
-    deps.error(
-      `Failed to adopt: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
+    deps.error(`Failed to adopt: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
 }

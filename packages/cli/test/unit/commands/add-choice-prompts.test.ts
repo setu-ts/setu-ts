@@ -535,7 +535,7 @@ it('names the escaped write target when ENOSPC supplies no path', async () => {
   const run = deps(fs, undefined, '/app\u202e');
   expect(await runCli(['add', 'cache'], run.deps)).toBe(1);
   expect(run.err).toEqual([
-    'Failed to update the project files at /app\\u202e/package.json: disk full',
+    'Failed to update the project files: /app\\u202e/package.json: disk full',
   ]);
   expect(base.read(path)).toBe('{}');
 });

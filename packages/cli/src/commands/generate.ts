@@ -121,7 +121,7 @@ import {
 
 import { createCommandRunner, type CommandRunner } from '../utils/run-command.ts';
 import { kernelShadows, readPagePaths } from '../utils/react-router-routes.ts';
-import { isMissingPath } from '../utils/filesystem-errors.ts';
+import { isMissingPath, failureText } from '../utils/filesystem-errors.ts';
 import { cliInvocation } from '../templates/project-files.ts';
 
 /**
@@ -661,7 +661,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
         deps.error('Interrupted; nothing was written.');
         return EXIT_INTERRUPTED;
       }
-      deps.error(escapeName(cause instanceof Error ? cause.message : String(cause)));
+      deps.error(failureText(cause));
       return EXIT_ERROR;
     }
   } else if (requiredPlugin !== undefined && !installed.has(requiredPlugin)) {
@@ -919,11 +919,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   try {
     generated = schematic(names, options);
   } catch (cause) {
-    deps.error(
-      `Schematic "${escapeName(schematicName)}" failed: ${escapeName(
-        cause instanceof Error ? cause.message : String(cause),
-      )}`,
-    );
+    deps.error(`Schematic "${escapeName(schematicName)}" failed: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
 
@@ -1026,9 +1022,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       });
     } catch (cause) {
       // A linked directory under src/ or an unreadable file: nothing was written.
-      deps.error(
-        `Cannot plan the switch to modules: ${escapeName(cause instanceof Error ? cause.message : String(cause))}. Nothing was changed.`,
-      );
+      deps.error(`Cannot plan the switch to modules: ${failureText(cause)}. Nothing was changed.`);
       return EXIT_ERROR;
     }
     if (planned.kind === 'refused') {
@@ -1290,9 +1284,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       deps.error(interrupted);
       return EXIT_INTERRUPTED;
     }
-    deps.error(
-      `${dryRun ? 'Cannot plan' : 'Failed to write'}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
+    deps.error(`${dryRun ? 'Cannot plan' : 'Failed to write'}: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
 

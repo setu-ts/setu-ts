@@ -1,6 +1,6 @@
 /** Shared target inspection and claim for generated projects and downloaded examples. @module */
 import type { IFileSystem } from '@setu-ts/common';
-import { isMissingPath } from './filesystem-errors.ts';
+import { isMissingPath, failureText } from './filesystem-errors.ts';
 import { interruptedRunRetryHint, joinPath, readExistingText } from './file-writer.ts';
 import { escapeName } from './names.ts';
 import {
@@ -200,11 +200,6 @@ export async function withNewTarget(
   } finally {
     await removeEmpty(fs, [...(status === EXIT_OK ? [] : created), joinPath(root, '.setu-ts')]);
   }
-}
-
-/** A failure's own text, escaped for the terminal. */
-function failureText(cause: unknown): string {
-  return escapeName(cause instanceof Error ? cause.message : String(cause));
 }
 
 /** Creates a folder and its missing parents, recording each one it creates, outermost first. */

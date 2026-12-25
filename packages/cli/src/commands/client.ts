@@ -1,4 +1,5 @@
 /** Generates a typed client or checks its drift without writing. @module */
+import { failureMessage } from '../utils/filesystem-errors.ts';
 import { isAbsolute } from 'node:path';
 import type { ParsedArgs } from '../args.ts';
 import { stringFlag } from '../args.ts';
@@ -238,7 +239,7 @@ export async function runClientCommand(
         );
         return EXIT_INTERRUPTED;
       }
-      deps.error(cause instanceof Error ? cause.message : String(cause));
+      deps.error(failureMessage(cause));
       return EXIT_ERROR;
     }
   });

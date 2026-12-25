@@ -28,7 +28,7 @@ import {
 } from '../templates/framework-specifier.ts';
 import { DENO_CLI_IMPORTS } from '../templates/root-settings.ts';
 import type { IFileSystem } from '@setu-ts/common';
-import { isMissingPath } from '../utils/filesystem-errors.ts';
+import { isMissingPath, failureText } from '../utils/filesystem-errors.ts';
 import {
   DOCKERFILE,
   DOCKERIGNORE,
@@ -292,9 +292,7 @@ async function readWritableDenoManifest(
     } catch (cause) {
       return {
         kind: 'refused',
-        message: `Cannot read ${escapeName(path)}: ${escapeName(
-          cause instanceof Error ? cause.message : String(cause),
-        )}`,
+        message: `Cannot read ${escapeName(path)}: ${failureText(cause)}`,
       };
     }
   }
@@ -854,11 +852,7 @@ async function enableInWorkspace(
       deps.error(interrupted);
       return EXIT_INTERRUPTED;
     }
-    deps.error(
-      `Failed to enable the devtool: ${escapeName(
-        cause instanceof Error ? cause.message : String(cause),
-      )}`,
-    );
+    deps.error(`Failed to enable the devtool: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
 
@@ -1045,11 +1039,7 @@ async function enableStandalone(
       deps.error(interrupted);
       return EXIT_INTERRUPTED;
     }
-    deps.error(
-      `Failed to enable the devtool: ${escapeName(
-        cause instanceof Error ? cause.message : String(cause),
-      )}`,
-    );
+    deps.error(`Failed to enable the devtool: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
 

@@ -9,6 +9,7 @@
  * @module
  */
 
+import { failureText } from '../utils/filesystem-errors.ts';
 import type { CommandRunner } from '../utils/run-command.ts';
 import { reportAgentsHint } from '../utils/agents-hint.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
@@ -188,7 +189,7 @@ export async function runLibraryCommand(
     } catch (cause) {
       // A linked, oversized or non-regular bunfig.toml is refused like any other
       // unreadable input — a named error, not an uncaught stack (M120 re-audit N1).
-      deps.error(escapeName(cause instanceof Error ? cause.message : String(cause)));
+      deps.error(failureText(cause));
       return EXIT_ERROR;
     }
     const linker = planBunWorkspaceLinker(bunfig);
@@ -271,9 +272,7 @@ export async function runLibraryCommand(
       deps.error(interrupted);
       return EXIT_INTERRUPTED;
     }
-    deps.error(
-      `Failed to write: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
+    deps.error(`Failed to write: ${failureText(cause)}`);
     return EXIT_ERROR;
   }
 
