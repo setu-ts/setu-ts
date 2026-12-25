@@ -79,7 +79,7 @@ interface Delivery {
   /** Marks the event as dealt with. */
   readonly settle: () => void;
   state: 'waiting' | 'turn' | 'called' | 'done';
-  /** Waiting: the expiry timer. Called: the slow-call timer. */
+  /** Waiting: the expiry timer. Called: reports a slow call and ends its turn. */
   timer: TimerHandle | undefined;
 }
 
@@ -261,10 +261,11 @@ export class ListenerQueue {
   }
 
   /**
-   * Wakes a waiting event at the earliest expiry before its own turn. A running
-   * call ends its own turn ({@linkcode ListenerQueue.#watch}); this is for the
-   * call whose request the runtime killed, timers included. The timer belongs to
-   * the event's own request, like its call.
+   * Wakes a waiting event at the earliest expiry before its own turn. It drops
+   * the event on time while a younger call is running, and it takes the turn
+   * from a call whose request the runtime killed, timers included; any other
+   * running call ends its own turn ({@linkcode ListenerQueue.#watch}). The timer
+   * belongs to the event's own request, like its call.
    *
    * An event woken before its turn takes the next free time slot, and sleeps
    * until then or until the earliest expiry, whichever is later. The slots

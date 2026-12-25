@@ -46,6 +46,14 @@ export const DEFAULT_AUTH_EVENT_OPTIONS: Required<AuthEventOptions> = {
  */
 export const DELIVERY_WINDOW_MS = 25_000;
 
+/**
+ * How much longer than {@linkcode DELIVERY_WINDOW_MS} the request is kept open
+ * for a call that hangs. Workers cancels a request's timers once its last
+ * `waitUntil` promise settles, and the timer that ends the call's turn fires at
+ * the end of the window.
+ */
+const HAND_OVER_MS = 1_000;
+
 /** What the last stop drain gave up: storage is about to close. */
 export function discardedWarning(count: number): string {
   return `auth-plugin: ${count} authentication event deliveries were unfinished at shutdown`;
@@ -143,7 +151,8 @@ export class AuthEventSource implements IAuthEventSource {
    * never throws, and with nobody subscribed it does nothing at all.
    *
    * On a runtime with `waitUntil` it hands over one promise, which settles when
-   * every listener has had the event or after {@linkcode DELIVERY_WINDOW_MS}.
+   * every listener has had the event or gave it up, about
+   * {@linkcode DELIVERY_WINDOW_MS} after this call.
    *
    * @param event - The sign-in outcome; `occurredAt` is stamped here
    */
@@ -161,7 +170,7 @@ export class AuthEventSource implements IAuthEventSource {
       deliveries.push(delivery.then(() => this.#finished(listener)));
     }
     if (!requestEnds || deliveries.length === 0) return;
-    const bound = this.#bound(Promise.all(deliveries), DELIVERY_WINDOW_MS);
+    const bound = this.#bound(Promise.all(deliveries), DELIVERY_WINDOW_MS + HAND_OVER_MS);
     try {
       runtime.waitUntil?.(bound);
     } catch {

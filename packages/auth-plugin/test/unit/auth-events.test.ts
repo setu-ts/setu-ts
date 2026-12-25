@@ -101,7 +101,6 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
   });
   const forever = (): Promise<void> => new Promise(() => {});
 
-  /** Runs every promise continuation that is ready. */
   /** Runs every continuation that is due, however many calls follow one another. */
   const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
@@ -750,6 +749,33 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
       await advance(25_000);
       expect(calls).toEqual(['hung 1', 'hung 2', 'hung 3', 'real']);
       expect(warnings.filter((line) => line.includes('missed'))).toEqual([]);
+    });
+
+    it('a lone hung call ends inside its own request, whose timers die with it', async () => {
+      const { source, timers, runtime, advance } = setup({ requestsEnd: true });
+      const request = new AsyncLocalStorage<Set<number>>();
+      const { setTimeout, waitUntil } = runtime;
+      Object.assign(runtime, {
+        setTimeout: (fn: () => void, ms: number) => {
+          // A timer runs in the request that set it.
+          const handle = setTimeout(AsyncLocalStorage.bind(fn), ms);
+          request.getStore()?.add((handle as unknown as { id: number }).id);
+          return handle;
+        },
+        // As on Workers: the request ends once its last promise settles.
+        waitUntil: (work: Promise<unknown>) => {
+          const own = request.getStore()!;
+          waitUntil!(work.then(() => own.forEach((id) => timers.delete(id))));
+        },
+      });
+      source.subscribe(forever);
+      request.run(new Set(), () => source.emit(signIn('hung')));
+      await advance(24_999);
+      expect(await settled(source.drain())).toBe(false);
+      await advance(1);
+      // Nothing is left to wait for, so the drain ends at once.
+      expect(await settled(source.drain())).toBe(true);
+      expect(timers.size).toBe(0);
     });
 
     it('takes the turn of a call whose request was killed with its timers', async () => {
