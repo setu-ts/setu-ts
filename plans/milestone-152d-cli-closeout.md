@@ -54,7 +54,7 @@ Paths are under `packages/cli/src` unless they start with `website/` or `test/`.
 | V14-123 | `commands/add.ts:5466`; `templates/project-files.ts:2183` names a missing file                                                                                                          | §3.15       | `generated-guidance.test.ts`                                                                                |
 | V14-132 | `commands/new-interactive.ts:112-118` checks an answer against earlier flags only after it is given                                                                                     | §3.17       | `new-interactive.test.ts`: every flag pair, every default                                                   |
 | V14-103 | `utils/render-call.ts:181` has no conditional node                                                                                                                                      | §3.8        | `deno-format.test.ts`; Deno boot case with `--devtool --broker service-bus`                                 |
-| V14-147 | `commands/new.ts:1101-1118` and `examples/new.ts:176`: nothing claims the folder between check and write                                                                                | §3.17       | `new-command.test.ts`, `examples-new.test.ts`: two runs, one exits 1                                        |
+| V14-147 | `commands/new.ts:1101-1118` and `examples/new.ts:176`: nothing claims the folder between check and write                                                                                | §3.17       | `new-command.test.ts`, `examples.test.ts`: two runs, one exits 1                                            |
 | V14-148 | `commands/workspace.ts:431-433` prints the `ports` usage                                                                                                                                | §3.18       | `workspace-command.test.ts`                                                                                 |
 | V14-149 | `utils/file-writer.ts` rethrows a write error that carries no path; `commands/new.ts:1150` and its siblings print it                                                                    | §3.17       | `filesystem-errors.test.ts` over every writing command                                                      |
 | V14-151 | `commands/add.ts:4408-4413` swallows the read error                                                                                                                                     | §3.15       | `filesystem-errors.test.ts`; the case in `add.test.ts` that pinned exit 0                                   |
@@ -134,12 +134,13 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
     index the module's own `requestService as requestModuleService`, so `registersService` in
     `utils/module-switch.ts` still finds its call);
   - a constant the file declares for itself (`createBody`, `updateBody`, `listQuery`, `params`)
-    takes the suffix `Schema`;
+    takes the suffix `Schema`, only when it collides;
   - a global the file uses is written as `globalThis.<Name>` when the module declares that name;
   - a page that imports a type and a token of one spelling (`x`, `v2`) aliases the type.
 - **Guard:** `utils/template-identifiers.ts` compares each file's imported and top-level declared
   names over the `@babel/parser` tree and stops before the first write on a duplicate. Parsing alone
-  is no guard: Babel accepts an import beside a `const` of the same name.
+  is no guard: Babel accepts an import beside a `const` of the same name. It finds duplicates only;
+  a shadowed global (`partial`, `promise`) is caught by the compiler sweep below.
 - **Files:** also `seams/modules.ts`, whose index `sync` re-renders and `check` compares.
 - **Why:** `form`, `card`, `query` and `request` are ordinary nouns.
 - **Test home:** the sweep takes its nouns from every identifier in the output of all styles and
@@ -154,21 +155,39 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
     `drizzle.config.ts`, `drizzle/`, `prisma.config.ts`, `prisma/`, `components.json`,
     `.setu-ts/check.json` and the recorded credentials file.
   - Any other existing file at a path the workspace writes (`k8s/*`) is a collision: `adopt` refuses
-    before the first move and names it, through the refusal it already has.
-  - `main.dev.ts` gives the member a `devtoolPort`, as `generate app --devtool` does.
+    before the first move and names it, through the refusal it already has. The credentials file is
+    the `credentialsFile.path` literal in `setu.config.ts`, else `config/credentials.json`; a path
+    that is not a literal is printed as a step. `ADOPTED_DIRECTORIES` gains `docker`, `public`,
+    `drizzle`, `prisma` and the credentials folder, not `.setu-ts`, which holds the write lock.
+  - The new entries follow `setu.config.ts` in the list. While the configuration is at the root a
+    re-run finds every fact there too; once it has moved, a re-run takes today's path.
+  - An unedited generated `main.dev.ts` is rendered again for the member with an allocated
+    `devtoolPort`, as `generate app --devtool` does. An edited one moves unchanged: the literal port
+    it binds is recorded when it is free, else no port, and the lines to change are printed.
   - `adopt` lists the top-level entries it leaves at the root, so a missed one is visible.
     `AGENTS.md` stays there, and the output names `setu agents`.
 - **Compose name:** the moved file keeps its name, and with it its containers and volumes. When that
-  name equals the workspace's, the manifest records `<name>-workspace` instead.
+  name equals the workspace's, the manifest records `<name>-workspace` instead. A member whose
+  folder name equals the workspace's gets `<workspace>-<member>` in any Compose file `add` creates
+  there later, so the clash cannot come back.
 - **`.dockerignore`:** Docker reads only the root file, which `sync` renders. The lines the project
   added are recorded as `deploy.dockerignore` in the member's manifest entry and rendered under
-  `apps/<name>/`. A negated line is refused, because it could copy a secret into an image.
-- **Broker:** the manifest records the broker the one `MessagingPlugin` call names in a literal,
-  mapped back through the broker table (`redis-streams` is `redis`), with `redisClient` when the
-  project uses node-redis. A conditional, a second call or no literal records `memory`, and the
-  output says so. A printed transport line is left out, with the reason, when it would move that
-  capability to another backend: a queue on a different backend, or a real broker recorded as
-  `memory`.
+  `apps/<name>/`.
+  - A line is the project's unless it is blank, a comment, a line some released CLI rendered
+    (`!**/.env.example` included), or a dotenv file already recorded in `envFilePaths`.
+  - A leading `/` is removed when recording, as `utils/env-planning.ts` reads it, and the line
+    passes the validator the manifest reader uses.
+  - A negated line of the project's own refuses the whole adoption before the first move and names
+    the line: rendered at the root it could copy a secret into an image, and left out it would empty
+    the image of a project that lists what to keep.
+- **Broker:** the manifest records the broker the one `MessagingPlugin` call, or the starter's
+  `messaging` and `queue` options, names in a literal, mapped back through the broker table
+  (`redis-streams` is `redis`), with `redisClient` when the project uses node-redis. A conditional,
+  a second call or no literal records `memory`, and the output says so. A printed transport line is
+  left out, with the reason, when it would move that capability to another backend: a queue on a
+  different backend, or a real broker recorded as `memory`. A literal URL is recorded as `brokerUrl`
+  where the broker has one, the options the printed line would drop are named, and the printed
+  import lists only the printed symbols. For Service Bus the output names both topic files.
 - **Runtime:** `detectProjectRuntime` keeps its order; the start-script check is its last step
   before Node.
 - **Dry run:** it checks every destination inside `apps/<name>`.
@@ -183,21 +202,29 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
   resolved against `import.meta.url`, tolerates its absence, and passes it as the harness's
   `secrets`.
 - **Rules:**
-  - `--dotenv .env.test` is refused in any letter case. When a configuration already names that
-    file, `add` writes no test file and says why.
-  - An `.env.test` this run did not create is never changed or un-ignored: the variable and the step
-    are printed.
-  - The `!.env.test` line goes into the project's own `.gitignore`; `utils/env-planning.ts` learns
-    that it cannot match `.env`. `adopt` keeps an ignored file ignored.
+  - `--dotenv` refuses a path whose last segment is `.env.test` in any letter case, at the flag's
+    callers (`new.ts`, `app.ts`) and not in `readEnvFilePath`, which also reads configurations. When
+    a configuration already names such a file, `add` writes no test file and says why.
+  - The file is the CLI's when it carries the CLI's header. Such a file gains the variables it
+    lacks; an existing assignment is never changed. Any other `.env.test` is never changed or
+    un-ignored: the variable and the step are printed.
+  - A file being created gets every signing secret the project's dotenv example names
+    (`SESSION_SECRET`, `JWT_SECRET`, `SIGNING_SECRET`), so `add auth` on an earlier full-stack
+    project covers its session too.
+  - The anchored line `!/.env.test` goes into the project's own `.gitignore`: unanchored, it would
+    also un-ignore `config/.env.test`. `utils/env-planning.ts` learns that it cannot match `.env`.
+    `adopt` writes it into the member's `.gitignore` for a file that carries the header, and keeps
+    any other ignored.
   - `SIGNING_SECRET` differs from `JWT_SECRET` inside the file too.
   - `SETU_CREDENTIALS_KEY` is never written there: it opens a committed file.
-  - `setu check` refuses a linked `.env.test`, as it does a linked `.env`, and `workspace deploy`
-    refuses a value that starts with `test-only-`.
+  - No write goes through a linked `.env.test`; the writer's existing refusal covers it.
+    `workspace deploy` refuses a value that starts with `test-only-`.
   - The value line carries `gitleaks:allow`, that scanner's documented marker.
 - **Existing projects:** `test/support/server.ts` is CLI-managed, so the next generator run brings
   the read; `add auth` and `add session` rewrite it when it equals a known rendering. They add the
   script flag only to a generated test script and print it otherwise. A second `add` run adds only
-  the missing test parts. A Deno project without a dotenv file gets the file and the flag too.
+  the missing test parts. The upgrade guide has the step for a project that runs no `add`. A Deno
+  project without a dotenv file gets the file and the flag too.
 - **Out of reach:** Bun with `NODE_ENV=test`, and `wrangler dev --env test`, load the file outside
   the test scripts. `start` sets `production`, so it does not.
 - **Why:** a clone's tests pass, and a production start without a real secret still refuses.
@@ -213,8 +240,14 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
     `src/modules/<m>/index.ts` lacks the registrar the aggregate imports. It is found whether or not
     the aggregate already imports it. Remedy: delete that index and run `setu sync`; code that
     imported its re-exports imports the files instead. A functional helper folder is not affected.
-- **Effect:** `sync`, `g controller`, `g route`, `g sse` and `add view` leave a held barrel alone,
-  exit 1 and print the remedy. E003 and W005 are not reported for the same file.
+- **Effect:** `sync` leaves a held barrel alone, writes the others, exits 1 and prints the remedy.
+  `g module`, `g controller`, `g route`, `g sse` and `add view` refuse before they write anything,
+  exit 1 and print it: exiting 1 after a write would make the re-run stop at existing files. The
+  switch a first `g module` makes (`utils/module-switch.ts`) removes the flat barrel, so it refuses
+  before its first move when that barrel meets the E021 condition.
+- **Unchanged:** a hold for an unreadable path still writes the artifact, leaves the barrel alone
+  and exits 0, as `module-barrel-hold.test.ts` pins. E003, E009 and W005 are not reported for a file
+  E021 or E022 names.
 - **Why:** a silent 404 is worse than a refused sync.
 
 ### 3.5 V14-129 — `--flag=true` on a boolean flag (D5)
@@ -239,10 +272,14 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
 
 - **Decision:** `adopt` still edits no `setu.config.ts` (M143d OD1 B). It also prints the discovery
   line as a replacement of the template's static-map call, since a second registration throws at
-  start; a full-stack member gets the `serviceDiscovery` option.
+  start; a full-stack member gets the `serviceDiscovery` option, and a project without such a call
+  gets no discovery line.
 - **Check:** `setu.W009` warns in a workspace member while its configuration imports nothing from
   the transport module, or still registers the template's literal static map. A member with its own
-  provider, and every freshly generated member, gets no warning.
+  provider, and every freshly generated member, gets no warning, and neither does a configuration
+  that W001, W002 or a read error already covers. `check-command.test.ts:83`, whose fixture builds
+  no application, stays green that way. The upgrade guide has a step for members older than the
+  transport module, which `check --strict` now fails.
 - **Limit:** `workspace broker` and `workspace rpc` keep refusing until the lines are pasted.
 - **Why:** the gap stays visible after the terminal scrolls away.
 
@@ -252,13 +289,19 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
   `deno fmt --ext <ext> -`.
   - With a `deno.json` or `deno.jsonc` on disk in the project or its workspace, it runs there.
   - Without one (`new`), it runs in the nearest existing folder with `--no-config` and the options
-    the scaffold's own `deno.json` declares, so no file above the project changes the output.
+    the scaffold's own `deno.json` declares. A parent `.editorconfig` still applies, as it does to
+    the project's own `deno fmt --check`, so the two agree.
   - A missing `deno`, a non-zero exit or a 30 s limit keeps the file as rendered and prints one
     line. The working directory is checked first, so it cannot read as a missing `deno`. Ctrl-C ends
     it.
   - `main.dev.ts` is left out: `devtool enable` recognises it byte for byte.
+- **Wiring:** `formatForTarget` receives the command runner and the interrupt signal from the
+  command's dependencies, in every caller (`new`, `add`, `add view`, `sync`, `adopt`, `generate`,
+  `library`, `workspace`, `client`). Without a runner, as in a unit test with a fake file system,
+  the file keeps its layout and nothing is printed.
 - **Developer files:** a moved controller, a rewritten importer and `setu.config.ts` are formatted,
-  on every runtime, only when the original already matched its formatter.
+  on every runtime, only when the original already matched its formatter. `add`'s two paths that
+  format each edited configuration change with it.
 - **Limit:** without `deno` on `PATH`, V14-103's file keeps its layout and the printed line says so.
 - **Why:** the project's own formatter is the only one that always agrees with its check.
 
@@ -267,38 +310,53 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
 - **Decision:** `add idempotency` writes `app.register(IdempotencyPlugin(...))` after the factory.
   The arguments are the plugin-list form, reading `process.env`; the node-redis client brings its
   helper import and file; the agent-runs store combines as today; Workers keeps its note.
+- **Re-runs:** the readers behind the bare-call upgrade, the option merge and "already passes these
+  options" recognise the full-stack factory too, so `add idempotency` and then `--store redis` works
+  as on REST. The text "do not put it after the factory" is deleted.
 - **Why:** it is the form that works today and needs no new starter dependency.
 
 ### 3.10 V13-270 — generators for a subscription and a responder (D10)
 
-- **Decision:** `setu g subscription <name>` and `setu g responder <name>`, topic `app.<name>.v1`,
-  `queue: '<name>'`, so replicas share the work on every broker. Both need a package that provides
-  messaging: `messaging-plugin`, or `cloudflare-plugin` on Workers. `--module` places them in the
-  module like the other ingress files.
-  - **Class-based:** an ingress class with `@Subscribe` or `@Respond` in the existing ingress
-    barrel. It never gets the functional barrel, or each message would arrive twice.
-  - **Functional:** `src/messaging/<name>.subscription.ts` or `.responder.ts` exports the payload
-    types and `register<Name>(broker)`, which calls `broker.subscribe<Payload>` or
-    `broker.respond<Request, Reply>`. The managed `src/messaging/index.ts` exports
-    `messageHandlers()`, a plugin that depends on the messaging capability and calls each function
-    in `onInit`, where the decorated form registers. The broker's own `onClose` ends them.
+- **Decision:** `setu g subscription <name>` and `setu g responder <name>`, topic `app.<name>.v1`.
+  Both are app-wide like `g job` and refuse `--module`.
+- **Queue:** `<service>.<name>` for a subscription and `<service>.<name>.rpc` for a responder. The
+  service is the workspace member's name, else the project's package name without its scope.
+  Replicas of one service share the work, two services each receive every event, and the two kinds
+  never share a queue, which RabbitMQ would let compete and NATS would refuse at start.
+- **Class-based:** an ingress class with `@Subscribe` or `@Respond` in the existing ingress barrel.
+  It never gets the functional barrel, or each message would arrive twice.
+- **Functional:** `src/messaging/<name>.subscription.ts` exports the payload type and
+  `register<Name>Subscription(broker, services)`; `<name>.responder.ts` exports the request and
+  reply types and `register<Name>Responder(broker, services)`. They call `broker.subscribe<Payload>`
+  and `broker.respond<Request, Reply>`; `services` is the registry, as other generated factories
+  receive it.
+- **Barrel:** the managed `src/messaging/index.ts` exports `messageHandlers()`, a plugin named
+  `message-handlers` that provides nothing, depends on `CAPABILITIES.MESSAGING` and calls each
+  function in `onInit`, where the decorated form registers. The broker's own `onClose` ends them.
+  `g plugin message-handlers` is refused (§3.16).
+- **Gate:** the project has messaging when `messaging-plugin` is installed, when it is full-stack,
+  whose starter always registers it, or when its `CloudflarePlugin` call has a `messaging` option.
+  The seam's condition becomes a function of the installed packages and the read configuration, and
+  is false in a class-based project, so `setu check` reports an unwired barrel in every shape below.
 
-| Project shape                           | Accepted                           | Written                                           | Printed                            |
-| --------------------------------------- | ---------------------------------- | ------------------------------------------------- | ---------------------------------- |
-| New microservice (and workspace member) | yes                                | Barrel and `messageHandlers()` in the plugin list | —                                  |
-| Existing plugin-list config             | yes                                | The barrel and the file                           | `messageHandlers(),` for the list  |
-| Full-stack                              | with a messaging arm               | The barrel and the file                           | `app.register(messageHandlers());` |
-| REST or minimal after `add messaging`   | yes                                | The barrel and the file                           | The plugin-list line               |
-| Workers                                 | with `cloudflare-plugin` messaging | As above                                          | As above                           |
-| Class-based                             | yes                                | The ingress class                                 | —                                  |
-| No messaging                            | no                                 | —                                                 | `setu add messaging`               |
+| Project shape                                                                  | Accepted                               | Written                                                                          | Printed                                           |
+| ------------------------------------------------------------------------------ | -------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------- |
+| Microservice, generated by this release, workspace member and Workers included | yes                                    | File and barrel; the template already has `messageHandlers()` in its plugin list | —                                                 |
+| Any other plugin-list configuration with `messaging-plugin`                    | yes                                    | File and barrel                                                                  | The import and `messageHandlers(),` for the list  |
+| Full-stack                                                                     | yes                                    | File and barrel                                                                  | The import and `app.register(messageHandlers());` |
+| Any other Workers project with `messaging` on `CloudflarePlugin`               | yes; a responder needs `messaging.rpc` | File and barrel                                                                  | The import and the plugin-list line               |
+| Class-based                                                                    | yes                                    | The ingress class                                                                | —                                                 |
+| No messaging                                                                   | no                                     | —                                                                                | `setu add messaging`                              |
 
+- **Workers responder:** without `messaging.rpc` the broker refuses to register one and the
+  application would not start, so the command refuses and names the option.
 - **Broker options stay untouched**, so `new --broker`, `workspace broker` and the member's
-  transport module keep rewriting `MessagingPlugin` as today. `setu check` reports the barrel as
-  unwired like any other seam. On the Service Bus emulator, which declares its topics in a file, the
-  output names the topic to add.
+  transport module keep rewriting `MessagingPlugin` as today. On the Service Bus emulator, which
+  declares its topics in a file, the output names the topic to add.
 - **M152b:** its type parameter on `SubscriptionDefinition` serves declarative `subscriptions`; this
   generator does not use that type, so neither branch waits for the other.
+- **Test home:** both kinds with one name type-check and carry different queues; two members on one
+  topic each receive the message; one `check` case per row of the table.
 - **Why:** one form for every shape, a payload type without a cast, and wiring `check` can verify.
 
 ### 3.11 V14-12 — the mail sender (D11)
@@ -306,14 +364,18 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
 - **Decision:** all four arms (`log`, `smtp`, `sendgrid`, `ses`), written or printed, carry
   `defaults: { from }` read from `MAIL_FROM`, falling back to `no-reply@example.com`. `MAIL_FROM`
   joins the dotenv file and its example, for SES as well. The output says to replace it before
-  production. An existing call without a sender is left alone and the line is printed.
+  production.
+- **Re-runs:** the exact log call or arm this CLI writes, and the bare `MailPlugin()` of an earlier
+  release, count as the CLI's own, so `add mail --provider smtp` still upgrades them. Any other call
+  without a sender is left alone and the line is printed.
+- **Tests offline:** every printed override carries a sender too, because it replaces the one above.
 - **Why:** account and notification mail have no other sender.
 
 ### 3.12 V14-120 — SES and the project's tests (D12)
 
 - **Decision:** when the SES call is written, `add mail` prints the credentials it needs and the
-  `test/support/app.ts` override that keeps tests offline, as the SMTP arm does. Workers, where the
-  call is only printed, and full-stack, whose starter owns mail, print the form their project uses.
+  `test/support/app.ts` override that keeps tests offline, as the SMTP arm does. Full-stack has that
+  file and gets the same override. Workers tests boot the real Worker, so none is printed there.
 - **Why:** `test/support/app.ts` belongs to the application, and setu never overwrites it.
 
 ### 3.13 V14-118 — one module calling another (D13)
@@ -335,27 +397,41 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
 
 ### 3.15 What `add` writes (V14-119, V14-121, V14-130, V13-176, V14-116, V14-34, V14-123, V14-151, V12-82, V14-2)
 
-| Package         | Call written                                                                                                                                | Not written when                                                   |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
-| `http-security` | `HttpSecurityPlugin({ requestSize: { maxBodySize: 1_048_576 } })`, as the templates                                                         | Registered already; a starter has it                               |
-| `config`        | `ConfigPlugin({ envFilePath: '.env', envFileOptional: true })`; `ConfigPlugin()` on Workers                                                 | As above                                                           |
-| `exceptions`    | `app.middleware.add(errorHandler({ format: 'rfc9457' }), { priority: 0, name: 'error-handler' })`, after the factory, through §3.9's writer | `errorHandler` is referenced; a starter adds it                    |
-| `session`       | `SessionPlugin()`; full-stack has it                                                                                                        | No usable `SESSION_SECRET`, the gate `auth` uses, Workers included |
-| `di`            | `DiPlugin()`; `di: {}` on full-stack                                                                                                        | Registered already                                                 |
-| `feature-flags` | `FeatureFlagsPlugin({ provider: 'memory' })`; `featureFlags: { provider: 'memory' }` on full-stack                                          | Registered already                                                 |
+| Package         | Call written                                                                                                                 | Not written when                                                   |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| `http-security` | `HttpSecurityPlugin({ requestSize: { maxBodySize: 1_048_576 } })`, as the templates                                          | Registered already; a starter has it                               |
+| `config`        | `ConfigPlugin({ envFilePath: '.env', envFileOptional: true })`; `ConfigPlugin()` on Workers                                  | As above                                                           |
+| `exceptions`    | `app.middleware.add(errorHandler({ format: 'rfc9457' }), { priority: 0, name: 'error-handler' })`, by its own writer (below) | `errorHandler` is referenced; a starter adds it                    |
+| `session`       | `SessionPlugin()`; full-stack has it                                                                                         | No usable `SESSION_SECRET`, the gate `auth` uses, Workers included |
+| `di`            | `DiPlugin()`; `di: {}` on full-stack                                                                                         | Registered already                                                 |
+| `feature-flags` | `FeatureFlagsPlugin({ provider: 'memory' })`; `featureFlags: { provider: 'memory' }` on full-stack                           | Registered already                                                 |
 
-- **`check`:** W006 covers `http-security` and `config`. `exceptions` stays out of the wiring maps:
-  an application may import only its errors.
+- **`exceptions` writer:** §3.9's needs the full-stack factory, which never needs this line. This
+  one inserts before the single `registerGeneratedRoutes(` or `registerModules(` statement of a
+  recognised `createApp` and adds the import; any other shape gets the line printed.
+- **`config` on Deno:** a denied read of `.env` looks like a missing file, and the minimal
+  template's start tasks have no `--allow-read`. `add config` adds the flag to `start`, `start:dev`
+  and `start:debug` where each equals a generated one, else prints it. The secret gate for `auth`
+  and `session` also requires that `start` can read the file.
+- **`check`:** W006 covers none of the three. Applications use `corsMiddleware`, `loadConfig` and
+  the error classes without the plugin, as those packages document.
 - **Memory vector store (D15):** `add vector-store --dimensions <n>` writes the memory call with
   that length. Without the option the call stays printed, because the length belongs to the
-  application's embedding model (M135 §3.13), and the output names the option. On Workers the option
-  is refused: that store is lost between requests.
+  application's embedding model (M135 §3.13), and the output and `add --help` name the option. It is
+  refused with another adapter inside `addOne`, so the question then offers only `memory`. On
+  Workers the option is refused: that store is lost between requests.
 - **Backplane:** `topic: 'app.realtime'` for the messaging arm. An existing call without a topic is
   named only when the broker is NATS.
-- **`add database`:** without `--type`, a `drizzle.config.ts` or `prisma.config.ts`, or the ORM's
-  dependency, selects that arm and is listed first at the question. Both together ask for `--type`,
-  exit 2. An explicit `--type memory` wins. On Workers the D1 guidance stays. A dialect the CLI does
-  not scaffold prints the hand registration, exit 0.
+- **`add database`:** without `--type`, a `drizzle.config.ts` or `prisma.config.ts`, or
+  `drizzle-kit`, `prisma` or `@prisma/client` in the manifest, selects that arm and is listed first
+  at the question. `drizzle-orm` alone selects nothing: pgvector installs it.
+  - The arm is resolved once in `runAddCommand`, after the questions and before any reader, so the
+    dialect check, the Compose backings, the install line and a batch all see it.
+  - Both tools present and no `--type`: exit 1, naming both files and saying to remove one, because
+    `otherSchemaToolRefusal` refuses each choice. An explicit `--type memory` wins.
+  - On Workers the D1 guidance stays.
+  - A kept dialect the CLI does not scaffold (`mysql`) keeps its documented exit 1 with nothing
+    written; the message now carries the hand registration.
 - **`add static` on Workers** refuses and names Workers assets, in `docs/cli-add.md` and the brief
   too.
 - **Telemetry preload:** covers every declared driver and Drizzle's PostgreSQL driver. Every text an
@@ -365,40 +441,59 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
 - **An unreadable `setu.config.ts`** stops `add` before any write, for several packages too. A
   missing one continues. The later unread branch in `add.ts` is deleted, and the test that pinned
   exit 0 changes.
-- **`drizzle.config.ts`** reads the URL in a getter that throws an error naming `DATABASE_URL`, so
-  `generate` and `check` still run without it.
+- **`drizzle.config.ts`** reads the URL in a getter under `dbCredentials` that throws an error
+  naming `DATABASE_URL`, so `generate` and `check` still run without it and the dialect stays
+  readable.
 - **Wrangler** moves to `~4.172.1` in every place that pins it (§5), and
   `WORKERS_COMPATIBILITY_DATE` moves to the date its workerd bundles, `2026-12-07` (D16). The
-  accepted advisory `GHSA-37g9-w4hg-h9qr` leaves the allow list.
+  accepted advisory `GHSA-37g9-w4hg-h9qr` leaves the allow list, and the comments that explain the
+  old pin change. The five `cloudflare-plugin` fixtures move to the same date, so its Durable
+  Object, queue and realtime suites prove it. `enable_request_signal` stays: it is the default from
+  2026-11-17, and an application that keeps an earlier date still needs it.
+  `@cloudflare/workers-types` is unchanged. Wrangler 4.172 needs Node 22.12, above the 22.9 at which
+  the CLI refuses to start, so the upgrade step names it.
 - **Why:** the existing rule, "write every complete call", applied to the packages it missed.
 
 ### 3.16 What `generate` and `check` accept (V14-135, V14-150, V14-84)
 
 - **`g plugin`** refuses a name that an installed package, or a starter's own plugin, already uses
   as a plugin name or a provided capability; `runtime` always counts. A second table in
-  `utils/plugin-claims.ts` holds them, and `test/plugin-claims-gate.test.ts` reads each plugin's
-  source to keep it complete.
+  `utils/plugin-claims.ts` holds them, `message-handlers` included. A name or capability that
+  depends on an option or a starter arm counts whether or not it is set, since adding the arm later
+  would stop the application; the refusal says so. `test/plugin-claims-gate.test.ts` reads each
+  plugin's source, resolving its name constant and `CAPABILITIES` members, to keep the table
+  complete.
 - **W001** also covers a `createApp` that is an alias of an import
   (`export const createApp = build`, `export default build`) or a function that only returns a call
-  of one, with `await` or not. When that function also registers plugins, the findings that rest on
-  something being absent (E006, W006) are left out and the ones about what is there stay.
+  of one, with `await` or not. An import from `@setu-ts/*` never counts: `return createRestApp({…})`
+  and `return createApplication({…})` are ordinary configurations. The default-export form gets its
+  own text, because plugin commands load only an export named `createApp`. When that function also
+  registers plugins, the findings that rest on something being absent (E006, W006) are left out and
+  the ones about what is there stay.
 - **`dev.ts`** passes `assetsDir: './public/assets'` to the React Router plugin, whose existing
   public-file stage then serves `public/`. `apps/full-stack/dev.ts` and `docs/react-router-dev.md`
-  change with it, the upgrade guide shows the line, and the earlier rendering stays recognised.
+  change with it, and so does the parameter type of the generated `createApp`, which gains
+  `'assetsDir'`: without it the project fails its own type-check. The upgrade guide shows both
+  edits. Every earlier rendering, 0.14's included, stays recognised.
 - **Why:** each matches a rule the CLI already applies next door.
 
 ### 3.17 Interrupted, concurrent and broken surroundings (V14-128, V14-132, V14-146, V14-147, V14-149, V14-152)
 
 - **Closed terminal:** an `error` from the prompt's input or output, thrown or emitted, aborts the
   run with the reason `SIGHUP`, through a callback beside `onInterrupt`. The command rolls back,
-  releases its lock and exits 129, at list questions and at the typed one (`terminal-line.ts`).
+  releases its lock and exits 129, at list questions and at the typed one (`terminal-line.ts`). The
+  end of a terminal's input counts the same way, because a closed terminal reaches a typed question
+  as that and not as an error; Ctrl-D arrives there as a key and stays 130. The abort acts once: a
+  second event would make `runMain` exit before the lock is released. A pipe that ends keeps today's
+  behaviour.
 - **`new` questions:** each question's choices are filtered through the refusals in `new.ts`, in a
   form that prints nothing. When the usual default is refused, the first allowed choice is the
   default. A flag that leaves no choice is refused before the first question.
 - **Lock:** `adopt`, `agents`, `client`, `devtool enable`, `workspace broker`, `workspace rpc` and
-  `workspace ports` take the project lock, except in a dry run, and receive `isProcessAlive`. The
-  `broker` and `rpc` commands take it in their wrapper, because `add grpc` calls the shared change
-  while it holds the lock.
+  `workspace ports` take the project lock and, with `new` and `new --example`, receive
+  `isProcessAlive`. A dry run, `--check` and `--help` take no lock and write nothing. `broker`,
+  `rpc` and `agents` take it in their wrapper, because `add grpc` and `new --agents` call the shared
+  body while they hold it.
 - **`new` and `new --example`** hold `withProjectLock` on the target, whether or not it existed:
   refuse a non-empty folder, take the lock, check again that only `.git` and the lock are there,
   then write. A held lock is named before the "not empty" refusal, with the lock's own text for a
@@ -407,7 +502,8 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
 - **Write errors:** the batch writer attaches the target path when the error has none, and one
   helper in `utils/filesystem-errors.ts` prints it at every site.
 - **Deleted working directory:** `bin.ts` checks it before it loads the commands, prints one
-  sentence and exits 1.
+  sentence and exits 1. The check sits beside `nodeFloorRefusal`, and `packages/create/src/bin.ts`,
+  which loads the same modules, uses it too. Deno refuses such a folder itself.
 - **Why:** each is documented behaviour the code misses.
 
 ### 3.18 Workspace commands (V14-139, V14-143, V14-145, V14-148, V13-16)
@@ -426,7 +522,8 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
 ### 3.19 V14-22 — `llms.txt`
 
 - **Decision:** `website/scripts/llms.mjs` lists the example walkthrough pages in their own section,
-  with the title and description each page declares. `llms-full.txt` stays as it is.
+  placed after the guides, with each README's first heading and first paragraph, since those pages
+  declare no description. `llms-full.txt` stays as it is.
 - **Why:** the brief's Rule 0 sends agents to that file.
 
 ## 4. Exported surface — every symbol names its consumer
@@ -449,25 +546,25 @@ New finding ids: `setu.E021`, `setu.E022`, `setu.W009`.
 
 ## 5. Implementation files
 
-| File                                                                                                                                                                                                                                                                                                                                                  | Purpose                         |
-| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------- |
-| `src/cli.ts`, `src/flags.ts`, `src/commands/check.ts`, `src/commands/add.ts`                                                                                                                                                                                                                                                                          | §3.5                            |
-| `src/bin.ts`, `src/main.ts`, `src/prompt.ts`, `src/terminal-keys.ts`, `src/terminal-line.ts`, `src/commands/new-interactive.ts`, `src/commands/new.ts`, `src/examples/new.ts`, `src/utils/new-target.ts`, `src/commands/devtool.ts`, `src/commands/agents.ts`, `src/commands/client.ts`, `src/utils/file-writer.ts`, `src/utils/filesystem-errors.ts` | §3.17                           |
-| `src/utils/template-identifiers.ts` (new), `src/schematics/module-files.ts`, `src/schematics/module-full-stack.ts`, `src/seams/modules.ts`                                                                                                                                                                                                            | §3.1                            |
-| `src/schematics/subscription.ts` (new), `src/schematics/responder.ts` (new), `src/seams/messaging.ts` (new), `src/schematics/registry.ts`, `src/seams/registry.ts`, `src/templates/seam.ts`, `src/templates/microservice.ts`                                                                                                                          | §3.10                           |
-| `src/commands/adopt.ts`, `src/workspace/adopt.ts`, `src/workspace/runtime-profile.ts`, `src/workspace/compose.ts`, `src/workspace/manifest.ts`                                                                                                                                                                                                        | §3.2                            |
-| `src/workspace/rewire.ts`, `src/diagnostics/wiring.ts`                                                                                                                                                                                                                                                                                                | §3.7, §3.18                     |
-| `src/templates/env-test-file.ts` (new), `src/templates/env-file.ts`, `src/utils/env-planning.ts`, `src/templates/project-files.ts`, `src/templates/full-stack-build-files.ts`, `src/workspace/secrets.ts`                                                                                                                                             | §3.3, §3.15, §3.16              |
-| `src/diagnostics/barrel-hold.ts`, `src/diagnostics/managed-files.ts`, `src/diagnostics/diagnose.ts`, `src/diagnostics/ids.ts`, `src/diagnostics/render.ts`, `src/diagnostics/config-ast.ts`, `src/commands/sync.ts`                                                                                                                                   | §3.4, §3.7, §3.14, §3.16, §3.18 |
-| `src/utils/deno-format.ts` (new), `src/utils/prettier-format.ts`, `src/commands/generate.ts`                                                                                                                                                                                                                                                          | §3.4, §3.8                      |
-| `src/commands/add.ts`, `src/commands/add-database.ts`, `src/utils/plugin-wirings.ts`, `src/templates/telemetry-preload.ts`                                                                                                                                                                                                                            | §3.9, §3.11, §3.12, §3.15       |
-| `src/utils/name-conflicts.ts`, `src/utils/plugin-claims.ts`                                                                                                                                                                                                                                                                                           | §3.16                           |
-| `src/workspace/member-host.ts`, `src/commands/workspace.ts`, `src/commands/app.ts`                                                                                                                                                                                                                                                                    | §3.17, §3.18                    |
-| `src/agents/render.ts`, `src/agents/not-installed.ts`                                                                                                                                                                                                                                                                                                 | §3.13, §3.15                    |
-| `skills/setu-check/SKILL.md`, `skills/setu-check/findings.json`                                                                                                                                                                                                                                                                                       | The new ids, W005               |
-| `website/scripts/llms.mjs`, `apps/full-stack/dev.ts`                                                                                                                                                                                                                                                                                                  | §3.19, §3.16                    |
-| Wrangler pin: `packages/cloudflare-plugin/package.json`, `packages/cloudflare-plugin/deno.json`, `apps/realtime-clients/package.json`, `apps/realtime-clients-decorators/package.json`, `apps/cloudflare/wrangler.toml`, `scripts/node-dependency-ranges.ts`, `pnpm-lock.yaml`, `test/deno-lane/deno.lock`                                            | §3.15                           |
-| `docs/cli.md`, `docs/cli-add.md`, `docs/cli-check.md`, `docs/cli-generate.md`, `docs/cli-workspaces.md`, `docs/deployment.md`, `docs/react-router-dev.md`, `docs/upgrading.md`, `PUBLIC_API.md`, `CHANGELOG.md`, `ROADMAP.md`, `CLAUDE.md`, `packages/cli/README.md`                                                                                  | Per section and §2              |
+| File                                                                                                                                                                                                                                                                                                                                                                                                        | Purpose                                     |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| `src/cli.ts`, `src/flags.ts`, `src/commands/check.ts`, `src/commands/add.ts`, `src/constants.ts`                                                                                                                                                                                                                                                                                                            | §3.5, §3.15 (`dimensions` in `VALUE_FLAGS`) |
+| `src/bin.ts`, `src/main.ts`, `src/prompt.ts`, `src/terminal-keys.ts`, `src/terminal-line.ts`, `src/commands/new-interactive.ts`, `src/commands/new.ts`, `src/examples/new.ts`, `src/utils/new-target.ts`, `src/commands/devtool.ts`, `src/commands/agents.ts`, `src/commands/client.ts`, `src/utils/file-writer.ts`, `src/utils/filesystem-errors.ts`, `packages/create/src/bin.ts`                         | §3.17                                       |
+| `src/utils/template-identifiers.ts` (new), `src/schematics/module-files.ts`, `src/schematics/module-full-stack.ts`, `src/seams/modules.ts`                                                                                                                                                                                                                                                                  | §3.1                                        |
+| `src/schematics/subscription.ts` (new), `src/schematics/responder.ts` (new), `src/seams/messaging.ts` (new), `src/schematics/registry.ts`, `src/seams/registry.ts`, `src/templates/seam.ts`, `src/templates/microservice.ts`, `src/seams/seam-spec.ts`, `src/diagnostics/wiring.ts`, `src/diagnostics/diagnose.ts`, `src/diagnostics/render.ts`, `src/commands/generate.ts`                                 | §3.10                                       |
+| `src/commands/adopt.ts`, `src/workspace/adopt.ts`, `src/workspace/runtime-profile.ts`, `src/workspace/compose.ts`, `src/workspace/manifest.ts`                                                                                                                                                                                                                                                              | §3.2                                        |
+| `src/workspace/rewire.ts`, `src/diagnostics/wiring.ts`                                                                                                                                                                                                                                                                                                                                                      | §3.7, §3.18                                 |
+| `src/templates/env-test-file.ts` (new), `src/templates/env-file.ts`, `src/utils/env-planning.ts`, `src/templates/project-files.ts`, `src/templates/full-stack-build-files.ts`, `src/workspace/secrets.ts`, `src/schematics/test-harness.ts`, `src/commands/check.ts`                                                                                                                                        | §3.3, §3.15, §3.16                          |
+| `src/diagnostics/barrel-hold.ts`, `src/diagnostics/managed-files.ts`, `src/diagnostics/diagnose.ts`, `src/diagnostics/ids.ts`, `src/diagnostics/render.ts`, `src/diagnostics/config-ast.ts`, `src/commands/sync.ts`, `src/utils/module-switch.ts`                                                                                                                                                           | §3.4, §3.7, §3.14, §3.16, §3.18             |
+| `src/utils/deno-format.ts` (new), `src/utils/prettier-format.ts`, `src/commands/generate.ts`, `src/commands/library.ts`, `src/commands/workspace-ops.ts`, `src/client/generate.ts`, and the callers `new.ts`, `add.ts`, `sync.ts`, `adopt.ts`, `workspace.ts`                                                                                                                                               | §3.4, §3.8                                  |
+| `src/commands/add.ts`, `src/commands/add-database.ts`, `src/utils/plugin-wirings.ts`, `src/templates/telemetry-preload.ts`                                                                                                                                                                                                                                                                                  | §3.9, §3.11, §3.12, §3.15                   |
+| `src/utils/name-conflicts.ts`, `src/utils/plugin-claims.ts`                                                                                                                                                                                                                                                                                                                                                 | §3.16                                       |
+| `src/workspace/member-host.ts`, `src/commands/workspace.ts`, `src/commands/app.ts`                                                                                                                                                                                                                                                                                                                          | §3.17, §3.18                                |
+| `src/agents/render.ts`, `src/agents/not-installed.ts`                                                                                                                                                                                                                                                                                                                                                       | §3.13, §3.15                                |
+| `skills/setu-check/SKILL.md`, `skills/setu-check/findings.json`                                                                                                                                                                                                                                                                                                                                             | The new ids, W005                           |
+| `website/scripts/llms.mjs`, `apps/full-stack/dev.ts`, `apps/full-stack/setu.config.ts`, `src/templates/full-stack.ts`                                                                                                                                                                                                                                                                                       | §3.19, §3.16                                |
+| Wrangler pin: `packages/cloudflare-plugin/package.json`, `packages/cloudflare-plugin/deno.json`, `apps/realtime-clients/package.json`, `apps/realtime-clients-decorators/package.json`, `apps/cloudflare/wrangler.toml`, `scripts/node-dependency-ranges.ts`, `pnpm-lock.yaml`, `test/deno-lane/deno.lock`, the five `packages/cloudflare-plugin/test/e2e/fixtures/**/wrangler.toml`, `pnpm-workspace.yaml` | §3.15                                       |
+| `docs/cli.md`, `docs/cli-add.md`, `docs/cli-check.md`, `docs/cli-generate.md`, `docs/cli-workspaces.md`, `docs/deployment.md`, `docs/react-router-dev.md`, `docs/upgrading.md`, `PUBLIC_API.md`, `CHANGELOG.md`, `ROADMAP.md`, `CLAUDE.md`, `packages/cli/README.md`                                                                                                                                        | Per section and §2                          |
 
 `cloudflare-plugin` also belongs to M152a and M152b; this branch changes only its Wrangler pin.
 
@@ -475,28 +572,28 @@ New finding ids: `setu.E021`, `setu.E022`, `setu.W009`.
 
 New test files are marked; the others exist and gain cases.
 
-| Test file                                                                                                                                                                                                                                          | src covered                                                                                                                                                                                                          | Key assertions (and the signature each call type-checks against)                                                                                          |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cli.test.ts`, `flags.test.ts`, `args.test.ts`, `check-command.test.ts`                                                                                                                                                                            | `cli.ts`, `flags.ts`, `check.ts`                                                                                                                                                                                     | A value on every boolean flag of every command exits 2 and writes nothing; a misspelt flag keeps its suggestion                                           |
-| `module-name-collisions.test.ts` (new)                                                                                                                                                                                                             | `template-identifiers.ts`, `module-files.ts`, `module-full-stack.ts`, `seams/modules.ts`                                                                                                                             | Every identifier of the output, used as a module name, type-checks with the compiler; a planted duplicate is refused                                      |
-| `ingress-schematics.test.ts`, `messaging-seam.test.ts` (new)                                                                                                                                                                                       | `subscription.ts`, `responder.ts`, `seams/messaging.ts`, both `registry.ts`, `seam.ts`, `microservice.ts`                                                                                                            | Each row of the §3.10 table; one delivery per message in both styles                                                                                      |
-| `adopt-command.test.ts`, `adopt-compose.test.ts` (new)                                                                                                                                                                                             | `commands/adopt.ts`, `workspace/adopt.ts`, `runtime-profile.ts`                                                                                                                                                      | Hand-written `docker/*` bytes survive, `k8s/*` refuses, the names differ, each broker and queue pair, the dry run equals the real run                     |
-| `workspace/compose.test.ts`, `workspace-manifest.test.ts`                                                                                                                                                                                          | `compose.ts`, `manifest.ts`                                                                                                                                                                                          | `deploy.dockerignore` rendered and refused; the timeout                                                                                                   |
-| `env-test-file.test.ts` (new), `security-defaults.test.ts`, `workspace/secrets.test.ts`                                                                                                                                                            | `env-test-file.ts`, `env-file.ts`, `env-planning.ts`, `project-files.ts`, `full-stack-build-files.ts`, `secrets.ts`                                                                                                  | Every rule of §3.3, per runtime                                                                                                                           |
-| `module-barrel-hold.test.ts`, `sync-legacy-layout.test.ts` (new), `sync-command.test.ts`                                                                                                                                                           | `barrel-hold.ts`, `managed-files.ts`, `sync.ts`, `generate.ts`                                                                                                                                                       | Flat and module barrels in both styles keep their bytes; exit 1; the remedy; today's rewrite cases stay                                                   |
-| `check-command.test.ts`, `check-member-wiring.test.ts` (new), `finding-ids.test.ts`, `test/finding-catalog.test.ts`                                                                                                                                | `diagnose.ts`, `ids.ts`, `render.ts`, `config-ast.ts`, `wiring.ts`, the skill                                                                                                                                        | Each id fires and stays silent; no W009 on any fresh member or a Consul member; every delegating shape                                                    |
-| `deno-format.test.ts` (new), `utils/prettier-format.test.ts`, `generate-module-placement.test.ts`                                                                                                                                                  | `deno-format.ts`, `prettier-format.ts`, `generate.ts`                                                                                                                                                                | Success, exit 1, time limit, missing binary, missing folder, interrupt; one guarded run of the real `deno`; an unformatted developer file keeps its bytes |
-| `add.test.ts`, `add-guidance.test.ts`, `add-backend-guidance.test.ts`, `add-choice-prompts.test.ts`, `starter-arm-wiring.test.ts`, `plugin-wirings.test.ts`, `zero-config-docs.test.ts`, `add-redis-arms.test.ts`, `starter-wiring-output.test.ts` | `add.ts`, `plugin-wirings.ts`, `not-installed.ts`                                                                                                                                                                    | Each §3.15 call per template and runtime, written once, unchanged by a second run; the pinned printed forms updated                                       |
-| `add-database.test.ts`, `add-database-default.test.ts` (new), `add-database-tools.test.ts`                                                                                                                                                         | `add-database.ts`                                                                                                                                                                                                    | The selection rules; `generate` and `check` run without the variable, `migrate` names it                                                                  |
-| `add-telemetry-database.test.ts`, `telemetry-preload.test.ts`                                                                                                                                                                                      | `telemetry-preload.ts`                                                                                                                                                                                               | Two drivers; every earlier text recognised                                                                                                                |
-| `utils/name-conflicts.test.ts`, `test/plugin-claims-gate.test.ts`                                                                                                                                                                                  | `name-conflicts.ts`, `plugin-claims.ts`                                                                                                                                                                              | `health`, `logger`, `runtime` and a starter's plugins refused; the table is complete                                                                      |
-| `workspace-command.test.ts`, `app-command.test.ts`, `workspace/member-host.test.ts`, `workspace-docs.test.ts`                                                                                                                                      | `rewire.ts`, `workspace.ts`, `app.ts`, `member-host.ts`                                                                                                                                                              | §3.18, the healthcheck keys in the docs                                                                                                                   |
-| `prompt-picker.test.ts`, `new-interactive.test.ts`, `new-command.test.ts`, `examples-new.test.ts`, `project-lock.test.ts`, `filesystem-errors.test.ts`                                                                                             | `prompt.ts`, `terminal-keys.ts`, `terminal-line.ts`, `main.ts`, `new-interactive.ts`, `new.ts`, `examples/new.ts`, `new-target.ts`, `devtool.ts`, `agents.ts`, `client.ts`, `file-writer.ts`, `filesystem-errors.ts` | §3.17, a rejected output write included                                                                                                                   |
-| `bin-e2e.test.ts`, `terminal-close-e2e.test.ts` (new)                                                                                                                                                                                              | `bin.ts`                                                                                                                                                                                                             | A deleted directory; a real pty closed at a list question and at a typed one, opened with `script(1)` and skipped where it is absent                      |
-| `agents/render-brief.test.ts`                                                                                                                                                                                                                      | `agents/render.ts`                                                                                                                                                                                                   | The §3.13 rule per style                                                                                                                                  |
-| `test/e2e/scaffold-runs-cases.ts`                                                                                                                                                                                                                  | generated output                                                                                                                                                                                                     | The boot cases named in §0.1; `/favicon.svg` through `dev.ts`                                                                                             |
-| `website/test/llms-txt.test.ts`                                                                                                                                                                                                                    | `website/scripts/llms.mjs`                                                                                                                                                                                           | Every example page listed                                                                                                                                 |
-| `packages/cloudflare-plugin/test/unit/wrangler-pin.test.ts`, `templates/project-files.test.ts`, `workers-install-e2e.test.ts`                                                                                                                      | the pin and the date                                                                                                                                                                                                 | One pin everywhere; the date equals the bundled workerd's; no advisory                                                                                    |
+| Test file                                                                                                                                                                                                                                          | src covered                                                                                                                                                                                                          | Key assertions (and the signature each call type-checks against)                                                                                                                                                                                                                                                           |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cli.test.ts`, `flags.test.ts`, `args.test.ts`, `check-command.test.ts`                                                                                                                                                                            | `cli.ts`, `flags.ts`, `check.ts`, `constants.ts`                                                                                                                                                                     | A value on every boolean flag of every command exits 2 and writes nothing; a misspelt flag keeps its suggestion                                                                                                                                                                                                            |
+| `module-name-collisions.test.ts` (new)                                                                                                                                                                                                             | `template-identifiers.ts`, `module-files.ts`, `module-full-stack.ts`, `seams/modules.ts`                                                                                                                             | Every identifier of the output, used as a module name, type-checks with the compiler; a planted duplicate is refused; a module named `body-schema` gets no suffix                                                                                                                                                          |
+| `ingress-schematics.test.ts`, `messaging-seam.test.ts` (new)                                                                                                                                                                                       | `subscription.ts`, `responder.ts`, `seams/messaging.ts`, both `registry.ts`, `seam.ts`, `microservice.ts`, `seam-spec.ts`                                                                                            | Each row of the §3.10 table; one delivery per message in both styles; both kinds with one name; two services on one topic; `--module` refused; a Workers responder without `messaging.rpc` refused                                                                                                                         |
+| `adopt-command.test.ts`, `adopt-compose.test.ts` (new)                                                                                                                                                                                             | `commands/adopt.ts`, `workspace/adopt.ts`, `runtime-profile.ts`                                                                                                                                                      | Hand-written `docker/*` bytes survive, `k8s/*` refuses, the names differ, each broker and queue pair, the dry run equals the real run; a killed run re-run from each point of the list; an edited and an unedited `main.dev.ts`; full-stack brokers; `add mail` after adopting                                             |
+| `workspace/compose.test.ts`, `workspace-manifest.test.ts`                                                                                                                                                                                          | `compose.ts`, `manifest.ts`                                                                                                                                                                                          | `deploy.dockerignore` rendered and refused; the timeout; a leading slash, generated lines of earlier releases, an allow-list file                                                                                                                                                                                          |
+| `env-test-file.test.ts` (new), `security-defaults.test.ts`, `workspace/secrets.test.ts`                                                                                                                                                            | `env-test-file.ts`, `env-file.ts`, `env-planning.ts`, `project-files.ts`, `full-stack-build-files.ts`, `secrets.ts`, `test-harness.ts`                                                                               | Every rule of §3.3, per runtime; `new` then `add auth`, `add auth` then `add session`, and a nested file that stays ignored                                                                                                                                                                                                |
+| `module-barrel-hold.test.ts`, `sync-legacy-layout.test.ts` (new), `sync-command.test.ts`, `generate-module-switch.test.ts`                                                                                                                         | `barrel-hold.ts`, `managed-files.ts`, `sync.ts`, `generate.ts`, `module-switch.ts`                                                                                                                                   | Flat and module barrels in both styles keep their bytes; exit 1; the remedy; today's rewrite cases stay; a held generator writes nothing; the hold cases for unreadable paths stay                                                                                                                                         |
+| `check-command.test.ts`, `check-member-wiring.test.ts` (new), `finding-ids.test.ts`, `test/finding-catalog.test.ts`, `check-wiring.test.ts`                                                                                                        | `diagnose.ts`, `ids.ts`, `render.ts`, `config-ast.ts`, `wiring.ts`, the skill                                                                                                                                        | Each id fires and stays silent; no W009 on any fresh member or a Consul member; every delegating shape; `return createRestApp({…})` keeps its E006 errors; an unreadable configuration gets no W009                                                                                                                        |
+| `deno-format.test.ts` (new), `utils/prettier-format.test.ts`, `generate-module-placement.test.ts`, `library-command.test.ts`, `client-command.test.ts`                                                                                             | `deno-format.ts`, `prettier-format.ts`, `generate.ts` and every caller in §5                                                                                                                                         | Success, exit 1, time limit, missing binary, missing folder, interrupt; one guarded run of the real `deno`; an unformatted developer file keeps its bytes; without a runner nothing is printed; a parent `.editorconfig`                                                                                                   |
+| `add.test.ts`, `add-guidance.test.ts`, `add-backend-guidance.test.ts`, `add-choice-prompts.test.ts`, `starter-arm-wiring.test.ts`, `plugin-wirings.test.ts`, `zero-config-docs.test.ts`, `add-redis-arms.test.ts`, `starter-wiring-output.test.ts` | `add.ts`, `plugin-wirings.ts`, `not-installed.ts`                                                                                                                                                                    | Each §3.15 call per template and runtime, written once, unchanged by a second run; the pinned printed forms updated; the log arm upgraded to SMTP on both shapes; idempotency re-runs; `add config` then `add auth` on minimal Deno, booted through `deno task start`; `corsMiddleware` and `loadConfig` alone get no W006 |
+| `add-database.test.ts`, `add-database-default.test.ts` (new), `add-database-tools.test.ts`, `add-backend-guidance.test.ts`                                                                                                                         | `add-database.ts`                                                                                                                                                                                                    | The selection rules; `generate` and `check` run without the variable, `migrate` names it; pgvector selects nothing; both tools exit 1; a batch; `--dialect` without `--type`; the `mysql` refusal                                                                                                                          |
+| `add-telemetry-database.test.ts`, `telemetry-preload.test.ts`                                                                                                                                                                                      | `telemetry-preload.ts`                                                                                                                                                                                               | Two drivers; every earlier text recognised                                                                                                                                                                                                                                                                                 |
+| `utils/name-conflicts.test.ts`, `test/plugin-claims-gate.test.ts`                                                                                                                                                                                  | `name-conflicts.ts`, `plugin-claims.ts`                                                                                                                                                                              | `health`, `logger`, `runtime` and a starter's plugins refused; the table is complete                                                                                                                                                                                                                                       |
+| `workspace-command.test.ts`, `app-command.test.ts`, `workspace/member-host.test.ts`, `workspace-docs.test.ts`                                                                                                                                      | `rewire.ts`, `workspace.ts`, `app.ts`, `member-host.ts`                                                                                                                                                              | §3.18, the healthcheck keys in the docs                                                                                                                                                                                                                                                                                    |
+| `prompt-picker.test.ts`, `new-interactive.test.ts`, `new-command.test.ts`, `examples.test.ts`, `project-lock.test.ts`, `filesystem-errors.test.ts`, `terminal-line.test.ts`, `process-boundary.test.ts`                                            | `prompt.ts`, `terminal-keys.ts`, `terminal-line.ts`, `main.ts`, `new-interactive.ts`, `new.ts`, `examples/new.ts`, `new-target.ts`, `devtool.ts`, `agents.ts`, `client.ts`, `file-writer.ts`, `filesystem-errors.ts` | §3.17, a rejected output write included; `new --agents` completes; `--check` works beside a held lock and on a read-only folder; a second abort is ignored                                                                                                                                                                 |
+| `bin-e2e.test.ts`, `terminal-close-e2e.test.ts` (new)                                                                                                                                                                                              | `bin.ts`, `packages/create/src/bin.ts`                                                                                                                                                                               | A deleted directory; a real pty closed at a list question and at a typed one, opened with `script(1)` and skipped where it is absent; the same with setu not the session leader, so no signal arrives                                                                                                                      |
+| `agents/render-brief.test.ts`, `agents/staleness.test.ts`, `generated-guidance.test.ts`                                                                                                                                                            | `agents/render.ts`, `project-files.ts`                                                                                                                                                                               | The §3.13 rule per style                                                                                                                                                                                                                                                                                                   |
+| `test/e2e/scaffold-runs-cases.ts`                                                                                                                                                                                                                  | generated output                                                                                                                                                                                                     | The boot cases named in §0.1; `/favicon.svg` through `dev.ts`                                                                                                                                                                                                                                                              |
+| `website/test/llms-txt.test.ts`                                                                                                                                                                                                                    | `website/scripts/llms.mjs`                                                                                                                                                                                           | Every example page listed                                                                                                                                                                                                                                                                                                  |
+| `packages/cloudflare-plugin/test/unit/wrangler-pin.test.ts`, `templates/project-files.test.ts`, `workers-install-e2e.test.ts`, the cloudflare-plugin e2e suites                                                                                    | the pin and the date                                                                                                                                                                                                 | One pin everywhere; the date equals the bundled workerd's; no advisory                                                                                                                                                                                                                                                     |
 
 **No boot case**, because the row changes no generated output: V14-128, V14-129, V14-132, V14-145,
 V14-146, V14-147, V14-149 and V13-16. Their tests run the real command.
@@ -512,6 +609,7 @@ pnpm run check
 setu-suite-queue pnpm run ci:local --shard cli
 setu-suite-queue pnpm run ci:local --shard packages
 setu-suite-queue pnpm run ci:local --shard tooling
+setu-suite-queue pnpm run test:deno-lane
 pnpm run release:publish --dry-run
 pnpm run release:verify <version>   # a package.json changes
 ```
@@ -525,6 +623,8 @@ A security audit runs in a fresh context on the exact commit to merge, over ever
 - An adopted project's Compose file and the workspace's publish the same port → `adopt` prints the
   overlap.
 - `deno fmt` runs a program → fixed arguments, no shell, content on stdin, a time limit.
+- An older CLI ignores `deploy.dockerignore` and would render the root file without those lines →
+  the upgrade guide says to run every member's workspace commands with 0.15.
 - The compatibility date changes the behaviour of new Workers → the Workers boot and install tests
   run on it, and an existing `wrangler.toml` is not touched.
 - The preload shape (M152c) and the account-mail sender (M152a) come from other branches → `develop`
@@ -547,7 +647,7 @@ A security audit runs in a fresh context on the exact commit to merge, over ever
 | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | The committed test secret signs production tokens                         | A separate random value with a `test-only-` prefix; `start` never loads it; excluded from images; `workspace deploy` refuses it | Start production with only `.env.test` present: it must refuse. Bun with `NODE_ENV` unset, `production` and `test`. Build the image: the file is absent |
 | `.env.test` becomes the production file                                   | `--dotenv .env.test` refused in any letter case; an existing configuration naming it stops the write                            | `new --dotenv .ENV.test`; `add auth` with `envFilePath: '.env.test'`                                                                                    |
-| An ignored `.env.test` with real values is exposed                        | Only a file this run created is un-ignored                                                                                      | A project with its own file: `git check-ignore` before and after `add` and `adopt`                                                                      |
+| An ignored `.env.test` with real values is exposed                        | Only a file this run created is un-ignored; the ignore line is anchored                                                         | A project with its own file: `git check-ignore` before and after `add` and `adopt`; the same for `config/.env.test`                                     |
 | The credentials key is committed                                          | Excluded by name from the test file                                                                                             | `credentials init` in a project with `.env.test`                                                                                                        |
 | Two projects share a test secret                                          | A random value per project                                                                                                      | Two scaffolds differ; `SIGNING_SECRET` differs from `JWT_SECRET`                                                                                        |
 | Image exclusions are lost by `adopt`                                      | `deploy.dockerignore`, negations refused                                                                                        | A key file listed in `.dockerignore`: absent from the workspace image; a `!` line refused                                                               |
