@@ -17,7 +17,7 @@ checks that the brief is still current.
 A coding agent has no training data for Setu-TS, so `setu agents` writes the brief it reads first:
 `AGENTS.md` in the project directory. The brief is rendered from the project's real state — the
 installed `@setu-ts/*` packages, the style, the runtime and the scripts its manifest defines — so
-re-run it after `setu add` or a framework upgrade.
+re-run it after a framework upgrade or an edit to your manifest.
 
 ```bash
 setu agents                      # write or refresh AGENTS.md

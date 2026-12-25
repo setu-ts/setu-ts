@@ -47,6 +47,9 @@ All notable changes to this project are documented here. The format follows
   as is `--dotenv .env.test`.
 - **cli** (M152d) — `setu add database` without `--type` keeps the Drizzle or Prisma setup a project
   has, and is refused when it has both.
+- **cli** (M152d) — `add`, `generate`, `sync`, `devtool enable` and the workspace broker, rpc and
+  ports commands refresh the `setu agents` section of an up-to-date `AGENTS.md` in the same write as
+  their own files. A section edited by hand is left alone and named.
 - **cli** (M152d) — Questions at a terminal offer only answers the command accepts beside the flags
   given; when one is left, it is applied and named.
 
