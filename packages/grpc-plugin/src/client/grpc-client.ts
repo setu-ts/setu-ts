@@ -877,7 +877,8 @@ export class GrpcClients {
       // One request an interceptor made may have run on a server although another
       // was refused, so the attempt is sent again only when none did.
       if (calls?.unprocessed(error) === false) throw failure;
-      calls?.seal(failure);
+      // Only a unary call's first attempt is sent again.
+      if (unary && setup === undefined) calls?.seal(failure);
       throw new RefusedStream(failure);
     }
   }

@@ -462,20 +462,22 @@ reuse the client and transport.
 Interceptors run inside each attempt. A unary call the peer refused before processing, or whose peer
 could not be reached, is sent again at most once, so its interceptors can run twice for one call.
 When an interceptor makes several calls to `next` in one attempt, the attempt is sent again only if
-every one of them has ended unprocessed: refused, or never connected. If one of them may have run,
-or is still running, the caller gets `Unavailable` instead. To repeat a call that is safe to run
-twice, wrap the client method in resilience-plugin's `retry`, which repeats `Unavailable` by
-default. A request that an interceptor starts after the attempt was given up for the resend is not
-sent. Always pass the request's own `contextValues` on to `next`: a request with others is not
-counted, so the call can be sent again although that request ran.
+every one of them has ended unprocessed: refused, or never connected. If the attempt ends in such a
+failure and another of its requests may have run, or is still running, the caller gets `Unavailable`
+instead. To repeat a call that is safe to run twice, wrap the client method in resilience-plugin's
+`retry`, which repeats `Unavailable` by default. A request that an interceptor starts after the
+attempt was given up for the resend is not sent. Always pass the request's own `contextValues` on to
+`next`: a request with others is not counted, so the call can be sent again although that request
+ran.
 
 What an interceptor of a unary call throws after such a failure decides too. Rethrowing the error it
 caught sends the call again. An error of its own ends the attempt and reaches the caller, even with
 the caught one as its `cause`, so an interceptor that calls a fallback service must throw its own
 error when it gives up. `retry` repeats that error too, whatever its code, unless it is a
 `ConnectError` marked with `withRetryHint(error, { retryable: false })`. A streaming call is never
-sent again; when its HTTP/2 stream is refused, its caller gets `Unavailable`, with an interceptor's
-own error as the `cause`. On a refused HTTP/2 stream an interceptor sees connect-node's own error,
+sent again. When its HTTP/2 stream is refused, its caller gets `Unavailable`; an interceptor's own
+error with the refusal as its `cause` becomes the `cause` of that `Unavailable`, unless it is
+`Unavailable` itself. On a refused HTTP/2 stream an interceptor sees connect-node's own error,
 usually `Internal`, because the plugin turns it into `Unavailable` after the interceptors have run,
 so only the caller sees `Unavailable`. To count or time a whole call, wrap the client method; do not
 read an interceptor's `Internal` as the server's answer.
