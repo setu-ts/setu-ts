@@ -215,9 +215,9 @@ request line, so `requestOriginOf` cannot be told a plain connection is secure.
 `error`, else `IRuntimeServices.reportError`, and a logger that throws or rejects never fails the
 report. The Node adapter calls it at most once per distinct message per handle when a server-side
 handshake fails — `ws` is missing or throws — before answering `500`. Only Node reports handshakes.
-Node, Deno and Bun also hand it `warn` records, among them one for each request
-[refused before routing](#requests-refused-before-routing); Workers ignores the option. Omitted, all
-of these are silent.
+It also receives other records, such as a WebSocket message limit the platform cannot honour and,
+except on Workers, each [request refused before routing](#requests-refused-before-routing). Omitted,
+all of these are silent.
 
 `adapters` and `httpAdapters` are marked `@internal` — they exist so unit tests can run without OS
 permissions or real runtime globals, not as application configuration.

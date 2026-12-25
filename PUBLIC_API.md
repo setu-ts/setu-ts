@@ -908,9 +908,10 @@ registered logger's `error`, else `IRuntimeServices.reportError`; a logger that 
 ignored. The Node adapter reports
 `{ level: 'error', msg: 'WebSocket handshake failed', ...serializeError(cause) }` at most once per
 distinct message per handle, then refuses the upgrade with the same `500` and no body as before.
-Only Node reports handshakes. Node, Deno and Bun also hand it `warn` records, among them one for
-each [request refused before routing](#requests-refused-before-routing); Workers ignores the option.
-Omitted, all of these are silent.
+Only Node reports handshakes. It also receives other records, such as a WebSocket message limit the
+platform cannot honour and, except on Workers, each
+[request refused before routing](#requests-refused-before-routing). Omitted, all of these are
+silent.
 
 ### Requests refused before routing
 
