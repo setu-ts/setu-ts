@@ -156,9 +156,10 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
     `.setu-ts/check.json` and the recorded credentials file.
   - Any other existing file at a path the workspace writes (`k8s/*`) is a collision: `adopt` refuses
     before the first move and names it, through the refusal it already has. The credentials file is
-    the `credentialsFile.path` literal in `setu.config.ts`, else `config/credentials.json`; a path
-    that is not a literal is printed as a step. `ADOPTED_DIRECTORIES` gains `docker`, `public`,
-    `drizzle`, `prisma` and the credentials folder, not `.setu-ts`, which holds the write lock.
+    `config/credentials.json`, or the `credentialsFile.path` literal in `setu.config.ts` when the
+    option is written once and the nearest call around it is of a `@setu-ts` import; anything else
+    is printed as a step. `ADOPTED_DIRECTORIES` gains `docker`, `public`, `drizzle`, `prisma` and
+    the credentials folder, not `.setu-ts`, which holds the write lock.
   - The new entries follow `setu.config.ts` in the list. While the configuration is at the root a
     re-run finds every fact there too; once it has moved, a re-run takes today's path.
   - An unedited generated `main.dev.ts` is rendered again for the member with an allocated
@@ -173,8 +174,9 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
 - **`.dockerignore`:** Docker reads only the root file, which `sync` renders. The lines the project
   added are recorded as `deploy.dockerignore` in the member's manifest entry and rendered under
   `apps/<name>/`.
-  - A line, trimmed of spaces and `\r`, is the project's unless it is blank, a comment, a line some
-    released `renderDockerignore` wrote (`!**/.env.example` included), or a dotenv file recorded in
+  - A line, trimmed of spaces and `\r`, is the project's unless it is blank, a comment, `.` in any
+    spelling (Docker ignores it, but not once it has the member's prefix), a line some released
+    `renderDockerignore` wrote (`!**/.env.example` included), or a dotenv file recorded in
     `envFilePaths`. Lines `add` appended, such as the SQLite file, are the project's.
   - A leading `/` is removed when recording, as `utils/env-planning.ts` reads it, and the line
     passes the validator the manifest reader uses.
@@ -264,8 +266,8 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
 
 ### 3.6 V12-125 — a stale agent brief (D6)
 
-- **Decision:** option A, taken on 2026-12-25 under the maintainer's delegation and not answered by
-  the maintainer; it is built last and in a commit of its own, so it can be dropped alone.
+- **Decision:** option A, confirmed by the user on 2026-12-25; it is built last and in a commit of
+  its own.
 - **What runs it:** `add` (`add view` and `add grpc` included), `generate`, `generate app`,
   `generate library`, `sync`, `devtool enable`, `workspace broker`, `workspace rpc` and
   `workspace ports --reallocate`. They rewrite the marked section of an `AGENTS.md` that already has
@@ -302,8 +304,9 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
 
 - **Decision:** `adopt` still edits no `setu.config.ts` (M143d OD1 B). It also prints the discovery
   line as a replacement of the template's static-map call, since a second registration throws at
-  start; a full-stack member gets the `serviceDiscovery` option, and a project without such a call
-  gets no discovery line.
+  start; a full-stack member gets the `serviceDiscovery` option, in place of its own
+  `ServiceDiscoveryPlugin` call when that registers the empty map; and a plugin-list project without
+  such a call gets no discovery line.
 - **Check:** `setu.W009` warns in a workspace member while its configuration imports nothing from
   the transport module, or still registers the template's literal static map. A member with its own
   provider, and every freshly generated member, gets no warning, and neither does a configuration
@@ -603,9 +606,9 @@ then "Yes, include it" for Drizzle).
   Deno config parses the dotenv files itself and fills only what is unset. The shell's
   `DATABASE_URL` wins there as it does on Node and Bun.
 - **Kept configs and formatting:** the write grant names the `out` folder a kept config sets, and
-  stays open when the folder cannot be read or holds a character other than a letter, a digit or
-  `_./-`. A folder that is known, relative and inside the project joins `fmt.exclude`. Node and Bun
-  put the default `drizzle/` in `.prettierignore`, as before.
+  stays open when the folder cannot be read or holds a character other than an ASCII letter, a digit
+  or `_./-`. A folder that is known, relative and inside the project joins `fmt.exclude`. Node and
+  Bun put the default `drizzle/` in `.prettierignore`, as before.
 - **Left as it is:** drizzle-kit loads `./.env` itself before it reads the config, on every runtime,
   so with several dotenv files that one wins; `docs/cli-add.md` says so.
 - **Permissions**, measured with prompts off: drizzle-kit needs
@@ -633,11 +636,11 @@ then "Yes, include it" for Drizzle).
 
 ### 4.1 Options — every option names its consumer
 
-| Option                              | Consumer               | Behavior (per implementation)                                                                                                                           |
-| ----------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `deploy.healthcheck.timeout`        | `workspace/compose.ts` | The member's Compose healthcheck timeout; `3s` when absent; validated as a duration                                                                     |
-| `deploy.dockerignore`               | `workspace/compose.ts` | Member-relative lines rendered into the root `.dockerignore` under `apps/<name>/`; a negation, `..`, an absolute path or a control character is refused |
-| `add vector-store --dimensions <n>` | `commands/add.ts`      | A positive integer; writes the memory call; refused with another adapter and on Workers                                                                 |
+| Option                              | Consumer               | Behavior (per implementation)                                                                                                                                                                |
+| ----------------------------------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deploy.healthcheck.timeout`        | `workspace/compose.ts` | The member's Compose healthcheck timeout; `3s` when absent; validated as a duration                                                                                                          |
+| `deploy.dockerignore`               | `workspace/compose.ts` | Member-relative lines rendered into the root `.dockerignore` under `apps/<name>/`; a negation, `..`, a rule that names the member itself, an absolute path or a control character is refused |
+| `add vector-store --dimensions <n>` | `commands/add.ts`      | A positive integer; writes the memory call; refused with another adapter and on Workers                                                                                                      |
 
 New finding ids: `setu.E021`, `setu.E022`, `setu.W009`.
 
@@ -769,6 +772,6 @@ conclusions.
 | 4     | `909be1f4a`                      | One, on what round 3 changed                                                   | No High, no Medium, 7 Low; all folded in                                     |
 
 **Decisions.** The maintainer delegated them on 2026-12-24 ("Take the recommended ones from the
-comparison table"). D1–D16 are each the recommended option, taken on 2026-12-25 under that
-delegation. D6 comes first in the report, because it reverses a documented rule. The review changed
-the recommendation of D5 and the shape of D2, D4 and D10, and added D15 and D16.
+comparison table"). D1–D16 are each the recommended option, confirmed by the user on 2026-12-25. D6
+comes first in the report, because it reverses a documented rule. The review changed the
+recommendation of D5 and the shape of D2, D4 and D10, and added D15 and D16.

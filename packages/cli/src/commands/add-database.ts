@@ -235,7 +235,8 @@ export async function otherSchemaToolRefusal(
  * `satisfies` or `as`, whose properties are all plain `key: value` pairs with
  * one `dialect` string. These shapes name none, and the caller says so: a
  * binding (its object can be changed after it is declared), a spread, a
- * computed or quoted key, a getter, another or a local `defineConfig`, any
+ * computed or quoted key, a `__proto__` key, a getter, another or a local
+ * `defineConfig`, any
  * mention of `module` or `exports` anywhere in the file (drizzle-kit loads
  * `default ?? module`, so they may hand it another config), or no default
  * export. The reader trusts the inline literal it reads: a change made to it at
@@ -268,7 +269,7 @@ export async function existingDrizzleDialect(
  * @param fs - The filesystem to read through
  * @param dir - The project directory
  * @returns The folder without a trailing slash, or `undefined` when a kept config cannot be
- *   read, or names a folder a shell would not take as a plain word
+ *   read, or names a folder with anything but ASCII letters, digits, `_`, `.`, `/` and `-`
  */
 export async function drizzleOutput(fs: IFileSystem, dir: string): Promise<string | undefined> {
   const existing = await readExistingText(fs, joinPath(dir, 'drizzle.config.ts'));
