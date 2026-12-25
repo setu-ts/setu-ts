@@ -1133,7 +1133,7 @@ describe('M139d add request and backend contracts', () => {
       expect(
         await runCli(['add', 'mail', 'database', 'vector-store', ...(yes ? ['--yes'] : [])], deps),
       ).toBe(0);
-      expect(fs.read('/app/setu.config.ts')).toContain('MailPlugin()');
+      expect(fs.read('/app/setu.config.ts')).toContain("provider: 'log'");
       for (const peer of ['nodemailer', 'drizzle-orm', 'drizzle-kit'])
         expect(fs.read('/app/package.json')).not.toContain(peer);
     }
@@ -5863,7 +5863,7 @@ it('prints the auth arm on a hand-written REST starter config', async () => {
 
 describe('the complete registrations are written', () => {
   const SMTP_CALL =
-    "MailPlugin({ provider: 'smtp', options: { host: process.env.SMTP_HOST || '127.0.0.1', port: Number(process.env.SMTP_PORT || '1025') } })";
+    "MailPlugin({ provider: 'smtp', options: { host: process.env.SMTP_HOST || '127.0.0.1', port: Number(process.env.SMTP_PORT || '1025') }, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } })";
   // A non-starter config: the plain `createApp` the rest and microservice
   // scaffolds emit, with the plugin list `withRegistration` inserts into.
   const plainNode = (config = FUNCTIONAL_CONFIG) =>
@@ -5892,7 +5892,7 @@ describe('the complete registrations are written', () => {
       'mail --provider ses',
       ['mail', '--provider', 'ses'],
       'mail-plugin',
-      "MailPlugin({ provider: 'ses', options: {} })",
+      "MailPlugin({ provider: 'ses', options: {}, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } })",
     ],
     ['telemetry', ['telemetry'], 'telemetry-plugin', 'TelemetryPlugin()'],
   ] as const)(
@@ -6888,7 +6888,7 @@ describe('the complete registrations are written', () => {
     expect(await h.run(['mail', '--provider', 'sendgrid']), h.err.join('\n')).toBe(0);
     expect(h.read('/app/setu.config.ts')).toBe(FUNCTIONAL_CONFIG);
     expect(h.out.join('\n')).toContain(
-      "In setu.config.ts: MailPlugin({ provider: 'sendgrid', options: { apiKey: process.env.SENDGRID_API_KEY || '' } })",
+      "In setu.config.ts: MailPlugin({ provider: 'sendgrid', options: { apiKey: process.env.SENDGRID_API_KEY || '' }, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } })",
     );
     expect(h.read('/app/.env')).toContain(
       'SENDGRID_API_KEY is required: the SendGrid provider refuses every send without it. MailPlugin refuses to start while it is empty.',

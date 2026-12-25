@@ -119,6 +119,7 @@ import {
   starterArmSet,
   starterOptionValue,
   withStarterOption,
+  withStarterOptionReplaced,
   withStarterArmEntry,
   starterLiteralEntries,
 } from './starter-options.ts';
@@ -651,9 +652,18 @@ function registrationLine(
  * @returns `true` when the same options are present
  */
 function sameOptions(existing: string, literal: string): boolean {
-  const normalize = (text: string): string => text.replace(/\s+/g, '').replace(/,([}\])])/g, '$1');
-  const body = normalize(literal).replace(/^\{|\}$/g, '');
-  return body !== '' && normalize(existing).includes(body);
+  const body = layoutFree(literal).replace(/^\{|\}$/g, '');
+  return body !== '' && layoutFree(existing).includes(body);
+}
+
+/** Options text without the whitespace and trailing commas a formatter chooses. */
+function layoutFree(text: string): string {
+  return text.replace(/\s+/g, '').replace(/,([}\])])/g, '$1');
+}
+
+/** Whether options are exactly these and nothing more, whatever their layout. */
+function onlyOptions(existing: string, literal: string): boolean {
+  return layoutFree(existing) === layoutFree(literal);
 }
 
 /**
@@ -713,10 +723,21 @@ function appFactoryScope(source: string): ReturnType<typeof factoryScope> {
  * @returns Each call's argument text; empty when the factory is not classified
  */
 function providerCallArguments(source: string, bare: string, symbol: string): readonly string[] {
+  return providerCallSpans(source, bare, symbol).map(({ open, close }) =>
+    source.slice(open + 1, close),
+  );
+}
+
+/** Where each of those calls opens and closes its parentheses. */
+function providerCallSpans(
+  source: string,
+  bare: string,
+  symbol: string,
+): readonly { readonly open: number; readonly close: number }[] {
   const binding = providerBinding(source, bare, symbol);
   const scope = appFactoryScope(source);
   if (binding === undefined || scope === undefined) return [];
-  const found: string[] = [];
+  const found: { open: number; close: number }[] = [];
   const call = new RegExp(`(?<![\\w$.])${escapeRegExp(binding)}\\s*\\(`, 'g');
   for (const match of scope.code.slice(scope.start, scope.end).matchAll(call)) {
     const open = scope.start + match.index + match[0].length - 1;
@@ -725,7 +746,7 @@ function providerCallArguments(source: string, bare: string, symbol: string): re
       const c = scope.code[at];
       if (c === '(' || c === '{' || c === '[') depth++;
       else if ((c === ')' || c === '}' || c === ']') && --depth === 0) {
-        found.push(source.slice(open + 1, at));
+        found.push({ open, close: at });
         break;
       }
     }
@@ -810,32 +831,43 @@ function printTransactionalNote(state: TransactionalState, log: (line: string) =
  * @param source - The configuration source
  * @param bare - The plugin package, without the scope
  * @param args - The transport options to pass
- * @returns The rewritten source, or `undefined` when the call is not that bare call
+ * @param own - Arguments this command itself writes by default; a call holding
+ *   exactly these is the CLI's as a bare one is
+ * @returns The rewritten source, or `undefined` when the call is not one of those
  */
-function withBareCallArguments(source: string, bare: string, args: string): string | undefined {
+function withBareCallArguments(
+  source: string,
+  bare: string,
+  args: string,
+  own?: string,
+): string | undefined {
   const symbol = ZERO_CONFIG_WIRINGS.get(bare)?.symbol;
   if (symbol === undefined) return undefined;
   const binding = providerBinding(source, bare, symbol);
   const scope = appFactoryScope(source);
   if (binding === undefined || scope === undefined) return undefined;
-  const body = scope.code.slice(scope.start, scope.end);
-  const bareCalls = [
-    ...body.matchAll(new RegExp(`(?<![\\w$.])${escapeRegExp(binding)}\\(\\s*\\)`, 'g')),
-  ];
+  const replaceable = providerCallSpans(source, bare, symbol).filter(({ open, close }) => {
+    const existing = source.slice(open + 1, close);
+    return (
+      scope.code.slice(open - binding.length, open) === binding &&
+      (existing.trim() === '' ||
+        (own !== undefined && onlyOptions(existing, own) && !onlyOptions(args, own)))
+    );
+  });
   const uses = [
     ...maskImportDeclarations(maskComments(source) ?? source).matchAll(
       new RegExp(`(?<![\\w$.])${escapeRegExp(binding)}(?![\\w$])`, 'g'),
     ),
   ];
-  if (bareCalls.length !== 1 || uses.length !== 1) return undefined;
-  const at = scope.start + bareCalls[0]!.index;
+  if (replaceable.length !== 1 || uses.length !== 1) return undefined;
+  const at = replaceable[0]!.open - binding.length;
   // Rendered at the width the project formats at, at the call's own column: a
   // long options literal — the SMTP arm, say — breaks the way `deno fmt` breaks
   // it instead of being written as one over-wide line. An upgrade that already
   // fits stays the one line it was.
   const lineStart = source.lastIndexOf('\n', at - 1) + 1;
   const call = renderPluginCall(binding, args, at - lineStart);
-  return `${source.slice(0, at)}${call}${source.slice(at + bareCalls[0]![0].length)}`;
+  return `${source.slice(0, at)}${call}${source.slice(replaceable[0]!.close + 1)}`;
 }
 
 /**
@@ -2306,6 +2338,7 @@ function mergeConfigImports(
  * @param bare - Bare package name of the provider
  * @param args - The written arguments for the upgraded call
  * @param extraImports - The imports the upgraded call reads, when any
+ * @param own - Arguments that mark a call as the CLI's own, beside none at all
  * @returns The edited configuration, or `undefined` when no bare call was
  *   upgraded or the imports cannot be merged
  */
@@ -2314,10 +2347,11 @@ function withUpgradedCall(
   bare: string,
   args: string,
   extraImports: readonly LocalImport[] | undefined,
+  own?: string,
 ): string | undefined {
   const merged = mergeConfigImports(source, extraImports);
   if (merged === undefined) return undefined;
-  const rewritten = withBareCallArguments(merged.source, bare, args);
+  const rewritten = withBareCallArguments(merged.source, bare, args, own);
   if (rewritten === undefined) return undefined;
   return merged.lines.length === 0
     ? rewritten
@@ -2563,6 +2597,7 @@ function withStarterWiring(
   seam: AddSeam | undefined,
   transportArgs: string | undefined,
   armLiteral: string | undefined,
+  own?: string,
 ): string | undefined {
   const starter = composingStarter(source);
   const arm = starter?.arms.get(bare);
@@ -2577,6 +2612,12 @@ function withStarterWiring(
       seam?.args ??
       armLiteral ??
       (GATED_STARTER_ARMS.has(bare) && ZERO_CONFIG_WIRINGS.has(bare) ? '{}' : undefined);
+    // The arm this command writes by default is its own to replace.
+    const existing = own === undefined ? undefined : starterOptionValue(source, arm);
+    if (own !== undefined && existing !== undefined && onlyOptions(existing, own))
+      return literal === undefined || onlyOptions(literal, own)
+        ? undefined
+        : withStarterOptionReplaced(source, arm, literal);
     return literal === undefined ? undefined : writeArmValue(source, arm, literal, seam?.imports);
   }
   // §3.21: a transport arm's key is the starter's own option — `cache`,
@@ -2925,7 +2966,7 @@ export const BACKEND_PEERS: Readonly<
  * local value `setu add mail` writes.
  *
  * SMTP without a host sends to localhost, and SendGrid refuses every send
- * without an API key (mail-plugin's providers). SES needs none: with `{}` the
+ * without an API key (mail-plugin's providers). SES has none: with `{}` the
  * AWS SDK resolves `AWS_REGION` and credentials from its own default chain, and
  * an empty `AWS_REGION=` written here would only shadow that.
  */
@@ -2951,6 +2992,17 @@ export const MAIL_ENV: Readonly<Record<string, readonly EnvVariable[]>> = {
         'SENDGRID_API_KEY is required: the SendGrid provider refuses every send without it. MailPlugin refuses to start while it is empty.',
     },
   ],
+};
+
+/** The sender a registration falls back to; `example.com` is reserved, so it reaches nobody. */
+const MAIL_FROM_PLACEHOLDER = 'no-reply@example.com';
+
+/** The sender every mail registration reads: account and notification mail name none themselves. */
+const MAIL_FROM: EnvVariable = {
+  name: 'MAIL_FROM',
+  develop: MAIL_FROM_PLACEHOLDER,
+  description:
+    'MAIL_FROM is the sender of every message that names none. Set your own address before production.',
 };
 
 /**
@@ -3082,20 +3134,60 @@ function inlineEnvRead(runtime: TargetRuntime, variable: string, fallback: strin
     .replace(/\s*\n\s*/g, ' ');
 }
 
+/** The options that give a mail registration its sender. */
+function mailSenderOption(runtime: TargetRuntime): string {
+  return `defaults: { from: ${inlineEnvRead(runtime, MAIL_FROM.name, MAIL_FROM_PLACEHOLDER)} }`;
+}
+
+/** The whole `MailPlugin` call for a provider. */
+function mailRegistration(arm: string, runtime: TargetRuntime): string {
+  const options: Readonly<Record<string, string>> = {
+    smtp: `{ host: ${inlineEnvRead(runtime, 'SMTP_HOST', '127.0.0.1')}, port: Number(${inlineEnvRead(runtime, 'SMTP_PORT', '1025')}) }`,
+    sendgrid: `{ apiKey: ${inlineEnvRead(runtime, 'SENDGRID_API_KEY', '')} }`,
+    ses: '{}',
+  };
+  const own = options[arm] === undefined ? '' : `, options: ${options[arm]}`;
+  return `MailPlugin({ provider: '${arm}'${own}, ${mailSenderOption(runtime)} })`;
+}
+
+/**
+ * The options of the configuration's mail registration: its direct call's, or a
+ * starter's `mail` arm.
+ *
+ * @param source - The configuration source
+ * @returns The options text, or `undefined` when nothing registers the plugin
+ */
+function mailOptions(source: string): string | undefined {
+  const calls = providerCallArguments(source, 'mail-plugin', 'MailPlugin');
+  if (calls.length > 0) return calls[0];
+  return composingStarter(source)?.arms.has('mail-plugin') === true
+    ? starterOptionValue(source, 'mail')
+    : undefined;
+}
+
+/**
+ * Whether a mail registration certainly has no sender. Options the CLI cannot
+ * read may name one, so they answer `false`.
+ *
+ * @param options - The registration's options text
+ * @returns `true` when neither `defaults` nor its `from` is there
+ */
+function lacksMailSender(options: string): boolean {
+  if (options.trim() === '') return true;
+  const entries = starterLiteralEntries(options.trim());
+  if (entries === undefined) return false;
+  const defaults = entries.find(([key]) => key === 'defaults');
+  if (defaults === undefined) return true;
+  const inner = starterLiteralEntries(defaults[1]);
+  return inner !== undefined && !inner.some(([key]) => key === 'from');
+}
+
 function backendRegistration(
   bare: string,
   arm: string,
   runtime: TargetRuntime,
 ): string | undefined {
-  if (bare === 'mail-plugin' && arm !== 'log') {
-    const options =
-      arm === 'smtp'
-        ? `{ host: ${inlineEnvRead(runtime, 'SMTP_HOST', '127.0.0.1')}, port: Number(${inlineEnvRead(runtime, 'SMTP_PORT', '1025')}) }`
-        : arm === 'sendgrid'
-          ? `{ apiKey: ${inlineEnvRead(runtime, 'SENDGRID_API_KEY', '')} }`
-          : '{}';
-    return `MailPlugin({ provider: '${arm}', options: ${options} })`;
-  }
+  if (bare === 'mail-plugin') return mailRegistration(arm, runtime);
   if (bare === 'database-plugin') {
     const options: Readonly<Record<string, string>> = {
       drizzle: '{ drizzleInstance, drizzleTables }',
@@ -3178,8 +3270,7 @@ function backendCallRegistration(
   arm: string,
   runtime: TargetRuntime,
 ): string | undefined {
-  if (bare === 'mail-plugin' && (arm === 'smtp' || arm === 'ses'))
-    return backendRegistration(bare, arm, runtime);
+  if (bare === 'mail-plugin' && arm !== 'sendgrid') return backendRegistration(bare, arm, runtime);
   if (bare === 'database-plugin' && arm === 'memory') return "DatabasePlugin({ type: 'memory' })";
   if (bare === 'auth-plugin') return 'AuthPlugin({ jwt: {}, rbac: { roles: {} } })';
   if (bare === 'telemetry-plugin') return 'TelemetryPlugin()';
@@ -3196,14 +3287,16 @@ function backendCallRegistration(
  * stays printed too: its reachability probe (`GetAccount`) cannot answer
  * without AWS credentials the Worker build does not record, so a written SES
  * registration would report the application unhealthy on `/health`. Telemetry,
- * websocket and auth with a usable signing secret write the call, exactly as on
- * Node, Deno and Bun.
+ * websocket, mail's log arm and auth with a usable signing secret write the
+ * call, exactly as on Node, Deno and Bun.
  *
  * @param bare - Bare package name of the provider
+ * @param arm - The selected backend arm
  * @param secretUsable - Whether a dotenv file holds a usable signing secret
  * @returns Whether the registration is written on Workers rather than printed
  */
-function workersWritesRegistration(bare: string, secretUsable: boolean): boolean {
+function workersWritesRegistration(bare: string, arm: string, secretUsable: boolean): boolean {
+  if (bare === 'mail-plugin') return arm === 'log';
   if (bare === 'telemetry-plugin' || bare === 'websocket-plugin') return true;
   if (bare === 'auth-plugin') return secretUsable;
   return false;
@@ -5246,7 +5339,8 @@ async function addOne(
   // waits for a JWT_SECRET the planning above left usable in a dotenv file, on
   // every runtime.
   const writtenCall =
-    (runtime === 'cloudflare-workers' && !workersWritesRegistration(bare, secretUsable)) ||
+    (runtime === 'cloudflare-workers' &&
+      !workersWritesRegistration(bare, backendArm, secretUsable)) ||
     (bare === 'auth-plugin' && !secretUsable)
       ? undefined
       : messagingBackplane
@@ -5276,6 +5370,9 @@ async function addOne(
   // The starter arm value (§3.1, §3.21): only the providers whose arm exists
   // and whose registration is not bare.
   const armLiteral = writtenArgs !== undefined && ARM_WRITABLE.has(bare) ? writtenArgs : undefined;
+  // What a plain `setu add mail` writes: a later provider choice replaces it.
+  const ownArgs =
+    bare === 'mail-plugin' ? callArgumentText(mailRegistration('log', runtime)) : undefined;
   // The one reader of the Workers messaging arm: whether the config's
   // CloudflarePlugin call already carries a `messaging` key, decided by the
   // config AST's fact and never by a separate text scan.
@@ -5327,12 +5424,11 @@ async function addOne(
           (bare === 'idempotency-plugin' || bare === 'messaging-plugin')) ||
         // A mail provider whose call the CLI cannot build (sendgrid: an empty
         // API key stops the app at startup) keeps today's printed registration —
-        // and never a bare MailPlugin() beside it. The log arm still writes the
-        // bare call, as it always has.
+        // and never a bare MailPlugin() beside it.
         (bare === 'mail-plugin' && backendArm !== 'log' && writtenArgs === undefined)
           ? undefined
           : composingStarter(config)?.arms.has(bare) === true
-            ? withStarterWiring(config, bare, artifactSeam, transportArgs, armLiteral)
+            ? withStarterWiring(config, bare, artifactSeam, transportArgs, armLiteral, ownArgs)
             : bare === 'cloudflare-plugin'
               ? withCloudflareWiring(config)
               : (signedValuesEdit ??
@@ -5360,7 +5456,7 @@ async function addOne(
                     writtenArgs === undefined
                     ? undefined
                     : (rewroteBareCall =
-                        withUpgradedCall(config, bare, writtenArgs, extraConfigImports) ??
+                        withUpgradedCall(config, bare, writtenArgs, extraConfigImports, ownArgs) ??
                         (transactionalWrite
                           ? withCallImportsBefore(
                               config,
@@ -5653,16 +5749,46 @@ async function addOne(
         ))
       )
         return EXIT_ERROR;
-      // A full-stack project generates no createTestApp test (the broker path's rule).
-      if (!installedAfter.has('react-router-plugin')) {
+    }
+    if (backendArm === 'smtp' && !installedAfter.has('react-router-plugin')) {
+      deps.log(
+        '  To keep generated tests offline, replace the provider in test/support/app.ts, the one place every generated in-process test builds the application:',
+      );
+      deps.log("  import { MailPlugin } from '@setu-ts/mail-plugin';");
+      deps.log(
+        `  return createTestApp({ app: await createApp(), without: ['mail-plugin'], overrides: [MailPlugin({ defaults: { from: '${MAIL_FROM_PLACEHOLDER}' } })] });`,
+      );
+    }
+  }
+  if (bare === 'mail-plugin') {
+    const existing = configSource === undefined ? undefined : mailOptions(configSource);
+    const senderless = !configWired && existing !== undefined && lacksMailSender(existing);
+    // An existing registration with a sender of its own needs no variable, unless
+    // a provider was chosen: its printed call reads one.
+    if (configWired || existing === undefined || senderless || args.flags.provider !== undefined) {
+      const env =
+        runtime === 'cloudflare-workers'
+          ? undefined
+          : await planAddEnvVariable(
+              deps,
+              dir,
+              runtime,
+              configText,
+              edits,
+              MAIL_FROM,
+              MAIL_FROM_PLACEHOLDER,
+            );
+      if (env?.ok === false) return EXIT_ERROR;
+      const place =
+        runtime === 'cloudflare-workers' ? 'MAIL_FROM under [vars] in wrangler.toml' : 'MAIL_FROM';
+      if (senderless)
         deps.log(
-          '  To keep generated tests offline, replace the provider in test/support/app.ts, the one place every generated in-process test builds the application:',
+          `  The mail registration in setu.config.ts was left as it is and has no sender, so a message that names none is refused. Add to its options, and set ${place} to your own address before production: ${mailSenderOption(runtime)}`,
         );
-        deps.log("  import { MailPlugin } from '@setu-ts/mail-plugin';");
+      else if (configWired || existing === undefined)
         deps.log(
-          "  return createTestApp({ app: await createApp(), without: ['mail-plugin'], overrides: [MailPlugin()] });",
+          `  A message that names no sender is sent from ${MAIL_FROM_PLACEHOLDER} until you set ${place}; set your own address before production.`,
         );
-      }
     }
   }
 
@@ -6053,6 +6179,16 @@ async function addOne(
           ? writtenArgs
           : undefined;
 
+  // The registration to print for a chosen backend. The log arm is mail's default
+  // rather than a choice: beside a registration that exists, there is none to print.
+  const printedBackend = (): string | undefined =>
+    bare === 'mail-plugin' &&
+    backendArm === 'log' &&
+    configSource !== undefined &&
+    mailOptions(configSource) !== undefined
+      ? undefined
+      : backendRegistration(bare, backendArm, runtime);
+
   // `setu add telemetry` hooks the project's database driver in the
   // preload. The file is CLI-owned, and recognised the honest way: a file the
   // CLI wrote is byte-identical to the arm-less contents, so it is rewritten
@@ -6122,7 +6258,7 @@ async function addOne(
     if (bare === 'session-plugin' && rememberSeconds !== undefined && maxAgeUnconfirmed)
       printMaxAgeUnconfirmed(deps.log);
     // A backend chosen for an installed plugin still needs its registration.
-    const backendLine = backendRegistration(bare, backendArm, runtime);
+    const backendLine = printedBackend();
     if (backendLine !== undefined)
       for (const guidance of backendGuidance(backendLine, configSource, bare, backendArm))
         deps.log(guidance);
@@ -6270,7 +6406,7 @@ async function addOne(
       composingStarter(configSource)?.pkg === 'full-stack-starter'
     )
       printAuthSignInRecipe(deps.log, signedValuesUsable);
-    const backendLine = backendRegistration(bare, backendArm, runtime);
+    const backendLine = printedBackend();
     // Whether the configuration already calls the provider: an existing call turns
     // the §3.20 comparison into the report, and the printed registration is not
     // also needed for it.

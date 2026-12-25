@@ -122,7 +122,9 @@ describe('setu add backend guidance', () => {
     ] as const) {
       const p = await project();
       expect(await p.run(['add', 'mail', '--provider', provider]), p.err.text()).toBe(0);
-      expect(p.out.text()).toContain(`MailPlugin({ provider: '${provider}', ${line} })`);
+      expect(p.out.text()).toContain(
+        `MailPlugin({ provider: '${provider}', ${line}, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } })`,
+      );
       for (const [name, value] of Object.entries(variables)) {
         expect(p.read('.env')).toContain(`\n${name}=${value}\n`);
         expect(p.read('.env.example')).toContain(`\n${name}=\n`);
@@ -637,7 +639,7 @@ describe('setu add backend guidance', () => {
     expect(p.read('docker/compose.yaml')).toContain('  mailpit:');
     expect(p.read('.env')).toContain('\nSMTP_PORT=1025\n');
     expect(p.out.text()).toContain(
-      "createTestApp({ app: await createApp(), without: ['mail-plugin'], overrides: [MailPlugin()] })",
+      "createTestApp({ app: await createApp(), without: ['mail-plugin'], overrides: [MailPlugin({ defaults: { from: 'no-reply@example.com' } })] })",
     );
     // The provider is replaced in the one app-owned file every generated test
     // builds the application through (V12-70).

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import * as nodeFs from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { type AddressInfo, createServer, type Socket } from 'node:net';
 /**
  * The gate M63 exists for: a stock scaffold is installed, formatted, linted,
  * type-checked, BOOTED under its own declared permissions, and asked for the
@@ -727,6 +728,51 @@ function expectEachReportedOnce(output: string, label: string): void {
   for (const [requestId, count] of reports) {
     expect(count, `${label}: request ${requestId} reported ${count} times`).toBe(1);
   }
+}
+
+/** A loopback SMTP server that accepts every message and keeps what it was sent. */
+async function smtpSink(): Promise<{
+  readonly port: number;
+  readonly received: () => string;
+  readonly close: () => Promise<void>;
+}> {
+  let received = '';
+  const sockets = new Set<Socket>();
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.on('error', () => {});
+    let inData = false;
+    let pending = '';
+    socket.write('220 sink\r\n');
+    socket.on('data', (chunk) => {
+      pending += chunk.toString('utf8');
+      for (let end = pending.indexOf('\r\n'); end >= 0; end = pending.indexOf('\r\n')) {
+        const line = pending.slice(0, end);
+        pending = pending.slice(end + 2);
+        received += `${line}\n`;
+        if (inData) {
+          if (line !== '.') continue;
+          inData = false;
+          socket.write('250 stored\r\n');
+        } else if (line === 'DATA') {
+          inData = true;
+          socket.write('354 go on\r\n');
+        } else if (line === 'QUIT') socket.end('221 bye\r\n');
+        else socket.write('250 ok\r\n');
+      }
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    port: (server.address() as AddressInfo).port,
+    received: () => received,
+    close: () =>
+      new Promise((resolve) => {
+        server.close(() => resolve());
+        for (const socket of sockets) socket.destroy();
+      }),
+  };
 }
 
 /**
@@ -4539,6 +4585,52 @@ export default function IndexRoute() {
           expect(booted.result.reread.title).toBe('Widget');
           expect(booted.result.reread.price).toBe(9);
         } finally {
+          await overlay.close();
+        }
+      }, 900_000);
+
+      it('a full-stack project sends mail with a sender and registers idempotency after its factory', async () => {
+        expect(await run(['new', '--runtime', 'node', 'shop', '--template', 'full-stack'])).toBe(0);
+        const project = `${root}/shop`;
+        expect(await run(['add', 'mail', '--provider', 'smtp', '--dir', project])).toBe(0);
+        expect(await run(['add', 'idempotency', '--dir', project])).toBe(0);
+        const overlay = await startOverlay();
+        const sink = await smtpSink();
+        try {
+          const installed = await npmInstall(project, overlay);
+          expect(installed.code, installed.output).toBe(0);
+          await nodeFs.writeFile(
+            `${project}/probe.ts`,
+            `import { CAPABILITIES, type IMailer } from '@setu-ts/common';
+import { createApp } from './setu.config.ts';
+const app = await createApp();
+await app.start();
+try {
+  if (!app.services.has(CAPABILITIES.IDEMPOTENCY)) throw new Error('idempotency is not registered');
+  // No \`from\`, as account and notification mail send it.
+  await app.services.get<IMailer>(CAPABILITIES.MAIL).send({ to: 'ada@example.com', subject: 'Hello', text: 'Hi' });
+} finally { await app.stop(); }
+`,
+          );
+          const sent = await runIn(project, 'npx', ['--no-install', 'tsx', 'probe.ts'], undefined, {
+            SMTP_PORT: String(sink.port),
+            MAIL_FROM: 'shop@example.com',
+            SESSION_SECRET: 's'.repeat(64),
+          });
+          expect(sent.code, sent.output).toBe(0);
+          expect(sink.received()).toContain('MAIL FROM:<shop@example.com>');
+          expect(sink.received()).toContain('RCPT TO:<ada@example.com>');
+          await nodeFs.rm(`${project}/probe.ts`);
+
+          expect(await run(['add', 'idempotency', '--store', 'redis', '--dir', project])).toBe(0);
+          const again = await npmInstall(project, overlay);
+          expect(again.code, again.output).toBe(0);
+          for (const script of ['check', 'format:check']) {
+            const checked = await npmRun(project, script);
+            expect(checked.code, checked.output).toBe(0);
+          }
+        } finally {
+          await sink.close();
           await overlay.close();
         }
       }, 900_000);
