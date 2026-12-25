@@ -18,8 +18,11 @@
  */
 const PLAIN_HOST = /^(?!.*xn--)(?:[a-z0-9_-]+\.)*[a-z][a-z0-9_-]*(?::[0-9]{1,4})?$/i;
 
-/** `uri-host [ ":" port ]` without userinfo, and without the comma that joins two lines. */
-const HOST_GRAMMAR = /^(?:\[[0-9a-f:.]+\]|[a-z0-9\-._~%!$&'()*+;=]+)(?::[0-9]*)?$/i;
+/**
+ * `uri-host [ ":" port ]` without userinfo, the comma that joins two lines, and
+ * `*`: Deno puts an HTTP/2 `:path` that starts with one right behind the host.
+ */
+const HOST_GRAMMAR = /^(?:\[[0-9a-f:.]+\]|[a-z0-9\-._~%!$&'()+;=]+)(?::[0-9]*)?$/i;
 
 /**
  * The authority of an absolute URL. A backslash is kept in it, and so refused:
