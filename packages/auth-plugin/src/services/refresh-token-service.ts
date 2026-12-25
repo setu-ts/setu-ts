@@ -72,6 +72,11 @@ export interface RefreshTokenOptions {
   readonly runtime: IRuntimeServices;
   /** Optional access token options (passed through to jwt.sign). */
   readonly accessToken?: {
+    /**
+     * Access token lifetime (default: '15m'). Read at construction, so an
+     * empty or unreadable value throws there. A token already minted keeps the
+     * lifetime it was minted with.
+     */
     readonly expiresIn?: string;
     readonly audience?: string;
     readonly issuer?: string;
@@ -119,8 +124,7 @@ export interface RefreshTokenOptions {
   readonly refreshTokenFamilyMaxAge?: string;
   /**
    * Optional shared store for invalidating paired access tokens at logout or
-   * refresh-token replay. Requires `accessToken.expiresIn` so entries remain
-   * bounded.
+   * refresh-token replay. Its entries last as long as an access token.
    */
   readonly accessTokenRevocationStore?: IAccessTokenRevocationStore;
   /**
@@ -160,27 +164,25 @@ export class RefreshTokenService {
   private readonly jwt: IJwtService;
   private readonly store: RefreshTokenStore;
   private readonly runtime: IRuntimeServices;
-  private readonly accessTokenOptions:
-    | {
-        readonly expiresIn?: string;
-        readonly audience?: string;
-        readonly issuer?: string;
-      }
-    | undefined;
+  private readonly accessTokenOptions: {
+    readonly expiresIn: string;
+    readonly audience?: string;
+    readonly issuer?: string;
+  };
   private readonly refreshTokenExpiresIn: string;
   private readonly refreshTokenExpiresInMs: number;
   private readonly refreshTokenFamilyMaxAgeMs: number;
   private readonly resolvePrincipal: RefreshPrincipal;
   private readonly accessTokenRevocationStore: IAccessTokenRevocationStore | undefined;
-  private readonly accessTokenExpiresInMs: number | undefined;
+  private readonly accessTokenExpiresInMs: number;
   private readonly sessionStamp: SessionStamp | undefined;
 
   /**
    * @param options - Service options; `resolvePrincipal` is required
    * @throws {TypeError} When `resolvePrincipal` is not a function, or
    *   `refreshTokenFamilyMaxAge` parses to less than one second
-   * @throws {Error} When `refreshTokenFamilyMaxAge` (or `refreshTokenExpiresIn`)
-   *   is not a duration `parseDuration` reads
+   * @throws {Error} When `accessToken.expiresIn`, `refreshTokenFamilyMaxAge` or
+   *   `refreshTokenExpiresIn` is not a duration `parseDuration` reads
    */
   constructor(options: RefreshTokenOptions) {
     if (typeof options.resolvePrincipal !== 'function') {
@@ -198,9 +200,12 @@ export class RefreshTokenService {
     this.jwt = options.jwt;
     this.store = options.store;
     this.runtime = options.runtime;
-    if (options.accessToken !== undefined) {
-      this.accessTokenOptions = options.accessToken;
-    }
+    // Always set and always parsed: a token without `exp` would never end.
+    this.accessTokenOptions = {
+      ...options.accessToken,
+      expiresIn: options.accessToken?.expiresIn ?? '15m',
+    };
+    this.accessTokenExpiresInMs = parseDuration(this.accessTokenOptions.expiresIn);
     this.refreshTokenExpiresIn = options.refreshTokenExpiresIn ?? '7d';
     this.refreshTokenExpiresInMs = parseDuration(this.refreshTokenExpiresIn);
     this.refreshTokenFamilyMaxAgeMs = parseDuration(options.refreshTokenFamilyMaxAge ?? '30d');
@@ -208,14 +213,6 @@ export class RefreshTokenService {
       throw new TypeError('RefreshTokenService: refreshTokenFamilyMaxAge must be at least 1s');
     }
     this.accessTokenRevocationStore = options.accessTokenRevocationStore;
-    if (this.accessTokenRevocationStore !== undefined) {
-      if (this.accessTokenOptions?.expiresIn === undefined) {
-        throw new Error(
-          'RefreshTokenService requires accessToken.expiresIn when accessTokenRevocationStore is configured',
-        );
-      }
-      this.accessTokenExpiresInMs = parseDuration(this.accessTokenOptions.expiresIn);
-    }
   }
 
   /**
@@ -296,10 +293,10 @@ export class RefreshTokenService {
           ? `${Math.floor((expiresAt - now) / 1000)}s`
           : this.refreshTokenExpiresIn,
     };
-    if (this.accessTokenOptions?.audience !== undefined) {
+    if (this.accessTokenOptions.audience !== undefined) {
       refreshOptions.audience = this.accessTokenOptions.audience;
     }
-    if (this.accessTokenOptions?.issuer !== undefined) {
+    if (this.accessTokenOptions.issuer !== undefined) {
       refreshOptions.issuer = this.accessTokenOptions.issuer;
     }
     const refreshToken = await this.jwt.sign(
@@ -317,14 +314,10 @@ export class RefreshTokenService {
       familyId,
       accessTokenJti,
       ...(stamp === undefined ? {} : { stamp }),
-      ...(this.accessTokenExpiresInMs === undefined
-        ? {}
-        : {
-            accessTokenExpiresAt: accessTokenRevocationExpiry(
-              accessToken,
-              this.runtime.now() + this.accessTokenExpiresInMs + 1_000,
-            ),
-          }),
+      accessTokenExpiresAt: accessTokenRevocationExpiry(
+        accessToken,
+        this.runtime.now() + this.accessTokenExpiresInMs + 1_000,
+      ),
     };
 
     return { pair: { accessToken, refreshToken }, record };

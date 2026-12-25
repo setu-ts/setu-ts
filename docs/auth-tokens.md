@@ -334,9 +334,9 @@ expired, or tampered input yields `null`/`false`.
 To make logout invalidate the paired access credential before its normal expiry, construct one
 `IAccessTokenRevocationStore` and pass that same instance to both `AuthPlugin` and
 `RefreshTokenService`. `MemoryAccessTokenRevocationStore` is single-process; a multi-instance
-application supplies a shared implementation. Access revocation requires `accessToken.expiresIn`, so
-revocation entries are bounded. `RefreshTokenStore` implementations must persist family lineage and
-make `rotate(jti, successor)` and `revokeFamily(jti)` linearizable per family; the shipped
+application supplies a shared implementation. Access tokens always end, so revocation entries are
+bounded. `RefreshTokenStore` implementations must persist family lineage and make
+`rotate(jti, successor)` and `revokeFamily(jti)` linearizable per family; the shipped
 `MemoryRefreshTokenStore` does both with lazy expiry on `get()` and amortised expiry sweeps on
 `save()` and `rotate()`. Sweeps remove only expired records; unexpired revoked records remain
 available for rotation reuse detection. No background timer is required. `MemoryRefreshTokenStore`
@@ -436,19 +436,19 @@ await refresh.revoke(next!.refreshToken); // logout
 
 <!-- version:history -->
 
-| Option                       | Type                          | Default     | Description                                                                                                                                                |
-| ---------------------------- | ----------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `jwt`                        | `IJwtService`                 | -           | Signs/verifies both tokens.                                                                                                                                |
-| `store`                      | `RefreshTokenStore`           | -           | Rotation/revocation backend.                                                                                                                               |
-| `runtime`                    | `IRuntimeServices`            | -           | `randomBytes` (jti) + `now()` (expiry).                                                                                                                    |
-| `accessToken.expiresIn`      | `string`                      | jwt default | Access-token lifetime.                                                                                                                                     |
-| `accessToken.audience`       | `string`                      | -           | `aud` on both tokens; enforced on verify.                                                                                                                  |
-| `accessToken.issuer`         | `string`                      | -           | `iss` on both tokens; enforced on verify.                                                                                                                  |
-| `refreshTokenExpiresIn`      | `string`                      | `'7d'`      | Refresh-token lifetime (JWT `exp` AND record).                                                                                                             |
-| `resolvePrincipal`           | `RefreshPrincipal`            | -           | Required. Re-reads the user at each refresh; decides the roles, permissions and claims to mint.                                                            |
-| `refreshTokenFamilyMaxAge`   | `string`                      | `'30d'`     | Absolute lifetime of one sign-in's token family; fixed at `issue()`.                                                                                       |
-| `accessTokenRevocationStore` | `IAccessTokenRevocationStore` | -           | Shared access-token invalidation store; requires `accessToken.expiresIn`.                                                                                  |
-| `sessionStamp`               | `SessionStamp`                | -           | Since 0.14.0. Records the stamp's digest at `issue()`; a refresh after it changed revokes the family. A custom store must keep `RefreshTokenRecord.stamp`. |
+| Option                       | Type                          | Default | Description                                                                                                                                                |
+| ---------------------------- | ----------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jwt`                        | `IJwtService`                 | -       | Signs/verifies both tokens.                                                                                                                                |
+| `store`                      | `RefreshTokenStore`           | -       | Rotation/revocation backend.                                                                                                                               |
+| `runtime`                    | `IRuntimeServices`            | -       | `randomBytes` (jti) + `now()` (expiry).                                                                                                                    |
+| `accessToken.expiresIn`      | `string`                      | `'15m'` | Access-token lifetime. Before 0.15.0 there was no default, and a token without one never expired.                                                          |
+| `accessToken.audience`       | `string`                      | -       | `aud` on both tokens; enforced on verify.                                                                                                                  |
+| `accessToken.issuer`         | `string`                      | -       | `iss` on both tokens; enforced on verify.                                                                                                                  |
+| `refreshTokenExpiresIn`      | `string`                      | `'7d'`  | Refresh-token lifetime (JWT `exp` AND record).                                                                                                             |
+| `resolvePrincipal`           | `RefreshPrincipal`            | -       | Required. Re-reads the user at each refresh; decides the roles, permissions and claims to mint.                                                            |
+| `refreshTokenFamilyMaxAge`   | `string`                      | `'30d'` | Absolute lifetime of one sign-in's token family; fixed at `issue()`.                                                                                       |
+| `accessTokenRevocationStore` | `IAccessTokenRevocationStore` | -       | Shared access-token invalidation store.                                                                                                                    |
+| `sessionStamp`               | `SessionStamp`                | -       | Since 0.14.0. Records the stamp's digest at `issue()`; a refresh after it changed revokes the family. A custom store must keep `RefreshTokenRecord.stamp`. |
 
 Every `refresh()` re-reads the user through `resolvePrincipal` with the principal the presented
 token was minted for, and mints its roles, permissions and claims — so the new access token carries

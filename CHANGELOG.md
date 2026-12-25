@@ -22,6 +22,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **auth-plugin** (M152a) — `RefreshTokenOptions.accessToken.expiresIn` defaults to `'15m'`, and an
+  empty value throws; without it, access tokens never expired.
 - **kernel** (#648) — The "Server listening" log line names the bind address `host`, so it no longer
   repeats the logger's own `hostname` field.
 - **cli** (#648) — `setu add logger` registers `LoggerPlugin()` like the other zero-configuration

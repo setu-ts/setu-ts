@@ -12,6 +12,14 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### End the access tokens that never expire
+
+**Who:** applications that create `RefreshTokenService` (`@setu-ts/auth-plugin`) without
+`accessToken.expiresIn`.
+
+New access tokens last 15 minutes; set `accessToken: { expiresIn }` for another lifetime. Tokens
+already minted have no `exp` and stay valid until you rotate the JWT secret, so rotate it.
+
 ### Return the previous record from a custom `revokeFamily`
 
 **Who:** applications with their own `RefreshTokenStore` (`@setu-ts/auth-plugin`).

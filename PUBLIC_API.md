@@ -4790,8 +4790,8 @@ family end.
 
 To invalidate an access credential at logout before its regular expiry, construct one
 `IAccessTokenRevocationStore` and pass that exact instance to `AuthPlugin({ jwt: { ... } })` and the
-`RefreshTokenService`. Its `revoke(jti, expiresAt)` entries are bounded, so setting
-`accessTokenRevocationStore` on the refresh service requires `accessToken.expiresIn`. The shipped
+`RefreshTokenService`. Its `revoke(jti, expiresAt)` entries last as long as an access token:
+`accessToken.expiresIn`, `'15m'` by default (0.15.0), is always parsed at construction. The shipped
 `MemoryAccessTokenRevocationStore` is single-process; multi-instance deployments must supply a
 shared implementation. Custom `RefreshTokenStore` implementations must preserve `familyId` (and,
 with `sessionStamp`, `stamp`: a dropped stamp makes every refresh refuse) and make
