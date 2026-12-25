@@ -16,8 +16,11 @@ import {
   readArtifactNames,
   readProjectWiring,
   scanArtifacts,
+  wiringFacts,
 } from '../../../src/utils/artifact-scanner.ts';
+import { loadConfigParser, parseFile } from '../../../src/diagnostics/config-ast.ts';
 import { FUNCTIONAL_CONTROLLERS_SEAM } from '../../../src/seams/http.ts';
+import { PLUGINS_SEAM } from '../../../src/seams/plugins.ts';
 import { FUNCTIONAL_SERVICES_SEAM } from '../../../src/seams/services.ts';
 import { createFakeFs } from '../../fixtures/fake-fs.ts';
 
@@ -128,12 +131,12 @@ describe('manual-wiring skip', () => {
       }),
       '/app',
       ROUTES,
-      {
+      await wiringFacts({
         path: 'setu.config.ts',
         source:
           "import { registerAdminRoutes } from './src/controllers/admin.controller.ts';\n" +
           'registerAdminRoutes(app.router);',
-      },
+      }),
     );
 
     expect(scan.names).toEqual(['report']);
@@ -153,10 +156,10 @@ describe('manual-wiring skip', () => {
       fsWith(['admin.controller.ts'], { 'src/controllers/admin.controller.ts': adminModule }),
       '/app',
       ROUTES,
-      {
+      await wiringFacts({
         path: 'setu.config.ts',
         source: "import { registerGeneratedRoutes } from './src/controllers/index.ts';",
-      },
+      }),
     );
 
     expect(scan.names).toEqual(['admin']);
@@ -168,7 +171,10 @@ describe('manual-wiring skip', () => {
       fsWith(['admin.controller.ts'], { 'src/controllers/admin.controller.ts': adminModule }),
       '/app',
       ROUTES,
-      { path: 'setu.config.ts', source: 'registerAdminRoutesLegacy(app.router);' },
+      await wiringFacts({
+        path: 'setu.config.ts',
+        source: 'registerAdminRoutesLegacy(app.router);',
+      }),
     );
 
     expect(scan.names).toEqual(['admin']);
@@ -197,6 +203,30 @@ describe('scanArtifacts aggregation', () => {
     expect(scan.manual).toHaveLength(2);
     expect(scan.adopted).toEqual([]);
   });
+
+  it('parses the same config once across scans and reparses a changed one', async () => {
+    let parses = 0;
+    const loader = async () => {
+      parses++;
+      return await loadConfigParser();
+    };
+    const files = {
+      'src/controllers/admin.controller.ts': adminModule,
+      'setu.config.ts': '// memo probe\nregisterAdminRoutes(app.router);',
+    };
+    await scanArtifacts(fsWith(['admin.controller.ts'], files), '/app', [ROUTES], loader);
+    await scanArtifacts(fsWith(['admin.controller.ts'], files), '/app', [ROUTES], loader);
+    expect(parses).toBe(1);
+
+    const changed = await scanArtifacts(
+      fsWith(['admin.controller.ts'], { ...files, 'setu.config.ts': '// memo probe\n' }),
+      '/app',
+      [ROUTES],
+      loader,
+    );
+    expect(parses).toBe(2);
+    expect(changed.manual).toEqual([]);
+  });
 });
 
 describe('a barrel that registers nothing', () => {
@@ -212,11 +242,16 @@ describe('a barrel that registers nothing', () => {
       'src/services/index.ts': "export { describeWidget } from './widget.service.ts';",
     });
 
-    const scan = await readArtifactNames(fs, '/app', FUNCTIONAL_SERVICES_SEAM, {
-      path: 'setu.config.ts',
-      source:
-        "import { describeWidget } from './src/services/index.ts';\nconst x = describeWidget;",
-    });
+    const scan = await readArtifactNames(
+      fs,
+      '/app',
+      FUNCTIONAL_SERVICES_SEAM,
+      await wiringFacts({
+        path: 'setu.config.ts',
+        source:
+          "import { describeWidget } from './src/services/index.ts';\nconst x = describeWidget;",
+      }),
+    );
 
     expect(scan.manual).toEqual([]);
     expect(scan.names).toEqual(['widget']);
@@ -245,5 +280,131 @@ describe('a barrel that registers nothing', () => {
     // from the artifact module.
     expect(FUNCTIONAL_SERVICES_SEAM.exports).toEqual([]);
     expect(ROUTES.exports.length).toBeGreaterThan(0);
+  });
+});
+
+describe('hand-registration shapes through scanArtifacts (setu.E005)', () => {
+  const pluginModule = 'export function SerializableCheckPlugin(): unknown { return {}; }';
+  const symbol = 'SerializableCheckPlugin';
+  const pluginPath = 'src/plugins/serializable-check.plugin.ts';
+  const pluginImport = `import { ${symbol} } from './${pluginPath}';`;
+  const aliasImport = `import { ${symbol} as P } from './${pluginPath}';`;
+  // Through scanArtifacts, the one path every command takes: it reads and parses
+  // setu.config.ts once before any family asks whether the artifact is wired by hand.
+  const scanPlugin = async (source: string) => {
+    const all = await scanArtifacts(
+      fsWith(['serializable-check.plugin.ts'], {
+        [pluginPath]: pluginModule,
+        'setu.config.ts': source,
+      }),
+      '/app',
+      [PLUGINS_SEAM],
+    );
+    return { names: all.artifacts['plugin'], manual: all.manual };
+  };
+  const expectManual = async (source: string) => {
+    const scan = await scanPlugin(source);
+    expect(scan.names).toEqual([]);
+    expect(scan.manual).toEqual([{ path: pluginPath, symbol, wiredIn: 'setu.config.ts' }]);
+  };
+  const expectKeptInBarrel = async (source: string) => {
+    const scan = await scanPlugin(source);
+    expect(scan.manual).toEqual([]);
+    expect(scan.names).toEqual(['serializable-check']);
+    expect(PLUGINS_SEAM.renderBarrel({ plugin: scan.names })).toContain(symbol);
+  };
+
+  it('reports plan row 5: an aliased import used in code', async () => {
+    await expectManual(`${aliasImport}\nexport function createApp() { app.register(P()); }\n`);
+  });
+
+  it('reports plan row 8: a namespace import destructured under an alias', async () => {
+    await expectManual(
+      `import * as p from './${pluginPath}';\n` +
+        `const { ${symbol}: P } = p;\n` +
+        'app.register(P());\n',
+    );
+  });
+
+  it('reports plan row 10: a dynamic import behind Object.freeze', async () => {
+    await expectManual(
+      'const options = Object.freeze({});\n' +
+        'export async function createApp() {\n' +
+        `  const { ${symbol}: P } = await import('./${pluginPath}');\n` +
+        '  app.register(P());\n' +
+        '}\n',
+    );
+  });
+
+  it('keeps plan row 20: a plain import that is never used', async () => {
+    await expectKeptInBarrel(`${pluginImport}\n`);
+  });
+
+  it('keeps plan row 21: declaration and specifier type-only imports', async () => {
+    await expectKeptInBarrel(
+      `import type { ${symbol} as Type } from './${pluginPath}';\n` +
+        `import { type ${symbol} as Value } from './${pluginPath}';\n`,
+    );
+  });
+
+  it('reports plan row 25: object keys and method keys (Object.keys reads them)', async () => {
+    await expectManual(
+      `const value = { ${symbol}: false };\n` + `const methods = { ${symbol}() {} };\n`,
+    );
+  });
+
+  it('keeps plan row 19: a comment naming the artifact', async () => {
+    await expectKeptInBarrel(
+      `// ${symbol} is generated; do not register it by hand.\n` +
+        'export function createApp() {}\n',
+    );
+  });
+
+  it('reports plan row 1: a registration in real code', async () => {
+    await expectManual(`export function createApp() { app.register(${symbol}()); }\n`);
+  });
+
+  it('falls back to plan row 11: raw text when the source does not parse', async () => {
+    const source = `export const = ;\n// ${symbol}\n`;
+    expect(parseFile(await loadConfigParser(), source)).toBeUndefined();
+    await expectManual(source);
+  });
+
+  it('parses the same config once across scans and reparses a changed one', async () => {
+    let parses = 0;
+    const loader = async () => {
+      parses++;
+      return await loadConfigParser();
+    };
+    const files = {
+      [pluginPath]: pluginModule,
+      'setu.config.ts': `// memo probe\napp.register(${symbol}());`,
+    };
+    await scanArtifacts(
+      fsWith(['serializable-check.plugin.ts'], files),
+      '/app',
+      [PLUGINS_SEAM],
+      loader,
+    );
+    await scanArtifacts(
+      fsWith(['serializable-check.plugin.ts'], files),
+      '/app',
+      [PLUGINS_SEAM],
+      loader,
+    );
+    expect(parses).toBe(1);
+
+    const changed = await scanArtifacts(
+      fsWith(['serializable-check.plugin.ts'], {
+        ...files,
+        'setu.config.ts': `// memo probe\nconst changed = 2;\n`,
+      }),
+      '/app',
+      [PLUGINS_SEAM],
+      loader,
+    );
+    expect(parses).toBe(2);
+    expect(changed.artifacts['plugin']).toEqual(['serializable-check']);
+    expect(changed.manual).toEqual([]);
   });
 });

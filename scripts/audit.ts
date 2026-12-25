@@ -1,5 +1,9 @@
 /* eslint-disable no-console -- vulnerability gate */
-/** Audits the pnpm lock, retrying registry failures within a fixed budget. @module */
+/**
+ * Audits a pnpm lock, retrying registry failures within a fixed budget. The optional argument is
+ * the directory holding the lock (`website` has its own); the default is the current directory.
+ * @module
+ */
 
 import { run as runProcess } from './lib/run.ts';
 
@@ -84,9 +88,11 @@ export async function runAuditLoop(deps: AuditDeps): Promise<number> {
 export async function runAudit(
   timeoutMs: number,
   run: typeof runProcess = runProcess,
+  cwd?: string,
 ): Promise<AuditRun> {
   const result = await run('pnpm', ['audit', '--audit-level', 'high', '--json'], {
     timeoutMs,
+    ...(cwd === undefined ? {} : { cwd }),
   });
   console.log(result.stdout);
   if (result.stderr) console.error(result.stderr);
@@ -101,4 +107,9 @@ export const auditDeps: AuditDeps = {
   log: (message) => console.log(message),
 };
 
-if (import.meta.main) process.exitCode = await runAuditLoop(auditDeps);
+/** The production dependencies auditing the lock in `cwd`, or in the current directory. */
+export function auditDepsFor(cwd?: string): AuditDeps {
+  return { ...auditDeps, run: (timeoutMs) => runAudit(timeoutMs, runProcess, cwd) };
+}
+
+if (import.meta.main) process.exitCode = await runAuditLoop(auditDepsFor(process.argv[2]));

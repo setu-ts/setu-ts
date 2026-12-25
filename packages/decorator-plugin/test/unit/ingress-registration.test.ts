@@ -888,8 +888,9 @@ describe('non-HTTP ingress registration', () => {
     const hook = lifecycleHooks.find((candidate) => candidate.phase === 'onInit');
     await expect(hook?.fn()).rejects.toBeInstanceOf(BatchConsumptionUnsupportedError);
     await expect(hook?.fn()).rejects.toThrow(
-      'The configured broker does not implement subscribeBatch; subscribe per message instead',
+      "The configured broker does not implement subscribeBatch, which Ingest.handle (@SubscribeBatch 'ingest.events') needs; subscribe per message instead",
     );
+    await expect(hook?.fn()).rejects.not.toThrow('subscribeBatch; subscribe per message instead');
   });
 
   it('refuses @UseIngressBehaviors on a @Respond method with an Error naming the kind', async () => {

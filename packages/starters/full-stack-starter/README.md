@@ -441,6 +441,8 @@ HTTP-security plugin keeps its own `no-referrer` default.
 
 ## Request body limit
 
+<!-- version:history -->
+
 Like the REST and microservice starters, a full-stack application refuses a request body over 1 MiB
 with `413` (since 0.13.0), whether declared or chunked. A client- or bidi-streaming gRPC call is
 streamed rather than buffered, so `GrpcPlugin({ readMaxBytes })` bounds it per message instead (a

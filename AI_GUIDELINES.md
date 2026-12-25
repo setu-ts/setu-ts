@@ -1005,8 +1005,9 @@ Closes #123
 - `main` holds only the last release: it changes only through a release or hotfix PR, merged with a
   merge commit, and every merge into it is followed by a back-merge PR from `main` into `develop`.
 - `plans/` and `ROADMAP.md` never reach `main`. A release branch removes them in its last commit,
-  the merge gate refuses a PR into `main` whose tree holds either, and the back-merge restores them
-  on `develop` (`docs/releasing.md`, "Keep plans and the roadmap off `main`").
+  and the merge gate refuses a PR into `main` whose tree holds either. The back-merge restores only
+  `ROADMAP.md`, `plans/TEMPLATE.md` and in-flight plans at the `plans/` root on `develop`
+  (`docs/releasing.md`, "Keep plans and the roadmap off `main`").
 - No direct commits to `develop`, `main` or `master`.
 - All PRs require review and the merge gate (CLAUDE.md, "The merge gate") to pass.
 
@@ -1106,9 +1107,10 @@ leaves on a PR line.
    contract will produce wrong code, so §16.5's verify-first rule applies to it like any file. The
    milestone's own PR moves the plan to `plans/archive/` when it flips the status, so a finding
    against a plan that PR archives is declined with that reason, and any half of it that lands on
-   the implementation (a symbol the plan names that the barrel never exported, say) is fixed. Plans
-   (archive included) and `ROADMAP.md` live on `develop` only; the release branch removes them, so
-   they never reach `main`.
+   the implementation (a symbol the plan names that the barrel never exported, say) is fixed. Each
+   release clears `plans/archive/`, `plans/evidence/` and `plans/reviews/`. The back-merge restores
+   only `ROADMAP.md`, `plans/TEMPLATE.md` and any in-flight plans at the `plans/` root. After the
+   release, completed plans are available in Git history.
 
 The same rules apply to a human reviewer's inline comments.
 

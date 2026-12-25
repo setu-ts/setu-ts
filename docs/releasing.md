@@ -310,21 +310,30 @@ either path (`git ls-tree -r --name-only HEAD -- plans ROADMAP.md` must print no
 outside them may link into them — `check:docs` resolves even a GitHub URL to this repository locally
 — so name them in text.
 
-**The back-merge restores them.** Merging `main` into `develop` would carry the removal back, so
-take `develop`'s copies before committing the merge. The restore needs a commit `main` cannot hold,
-so open the back-merge from a branch named `chore/back-merge-v<version>`: the changelog PR check
-exempts exactly that name, as it exempts a back-merge from `main`.
+**The back-merge restores the roadmap, the plan template and any in-flight plans.** Open it from
+`chore/back-merge-v<version>`, which the changelog PR check exempts like a back-merge from `main`.
+List the in-flight plans with the first command below. If it lists any, append those paths
+explicitly to both the `git checkout` and `git diff` commands.
 
 ```fish
-git switch -c chore/back-merge-v0.13.0 origin/develop
+git ls-tree --name-only origin/develop plans/ | grep -E '^plans/[^/]+\.md$' | grep -v '^plans/TEMPLATE.md$'
+git switch -c chore/back-merge-v0.14.0 origin/develop
 git merge --no-ff --no-commit origin/main
-git checkout origin/develop -- plans ROADMAP.md
+git checkout origin/develop -- ROADMAP.md plans/TEMPLATE.md
+git rm -r --ignore-unmatch -- plans/archive plans/evidence plans/reviews
 git commit
-git diff origin/develop HEAD -- plans ROADMAP.md
+git diff origin/develop HEAD -- ROADMAP.md plans/TEMPLATE.md
+git ls-tree -r --name-only HEAD -- plans/archive plans/evidence plans/reviews
 ```
 
-The last command must print nothing. If `develop` changed either path after the release was cut, the
-merge reports a modify/delete conflict on it; the `git checkout` line resolves that the same way.
+Both final commands must print nothing. If `develop` changed a restored path after the release was
+cut, the `git checkout` line also resolves its modify/delete conflict. The `git rm` line resolves
+conflicts on archived plans, evidence and reviews by deleting them, and clears files added to those
+directories on `develop` after the cut.
+
+Each release clears `plans/archive/`, `plans/evidence/` and `plans/reviews/` for good: those
+directories stay deleted on `develop` after the back-merge, and a completed plan survives only in
+Git history, on the commits before the release branch's last commit.
 
 ### 2. Verify the committed tree
 
@@ -386,21 +395,21 @@ git tag v0.9.0 <reviewed-main-merge-sha>
 git push origin v0.9.0
 ```
 
-`release.yml` has four jobs. `gates` has `contents: read` and runs as ten parallel shards, split
+`release.yml` has three jobs. `gates` has `contents: read` and runs as ten parallel shards, split
 like ci.yml's `node` job: static checks, four CLI shards, messaging, the other packages, the Deno
-lane, tooling, and the release checks that verify the tag and upload `resolved-set.json`.
-`cli-coverage` merges the four CLI shards' reports and enforces the per-file bar. Sharded, the gates
-should take about as long as PR CI rather than the ~75 minutes one job took for `v0.11.0`, and a
-failed shard can be re-run alone. `publish` needs every shard and `cli-coverage`, names environment
-`npm`, and alone holds `id-token: write` (plus `contents: read`). It checks out without credentials,
-installs with `--ignore-scripts`, builds, packs and publishes with scripts disabled, and runs no
-tests. It uses OIDC alone; there is no npm token. `release` needs publish, holds `contents: write`,
-downloads the resolved-set artifact and creates the GitHub Release. Both `publish` and `release` run
-only for a pushed `v*` tag. A manual `workflow_dispatch` is always a rehearsal: it runs the gates
-and then the publisher's dry run INSIDE the gates job, which cannot request an OIDC token, and
-neither later job runs. Every action in the workflow is pinned to a full commit SHA, with its
-version in a comment; update a pin by resolving the new tag to its commit, never by switching back
-to a tag.
+lane, tooling, and the release checks that verify the tag and upload `resolved-set.json`. The Node
+and tooling gates run without coverage, which ci.yml enforces on every PR; the Deno lane keeps its
+own coverage bar. Sharded, the gates should take about as long as PR CI rather than the ~75 minutes
+one job took for `v0.11.0`, and a failed shard can be re-run alone. `publish` needs every gate
+shard, names environment `npm`, and alone holds `id-token: write` (plus `contents: read`). It checks
+out without credentials, installs with `--ignore-scripts`, builds, packs and publishes with scripts
+disabled, and runs no tests. It uses OIDC alone; there is no npm token. `release` needs publish,
+holds `contents: write`, downloads the resolved-set artifact and creates the GitHub Release. Both
+`publish` and `release` run only for a pushed `v*` tag. A manual `workflow_dispatch` is always a
+rehearsal: it runs the gates and then the publisher's dry run INSIDE the gates job, which cannot
+request an OIDC token, and neither later job runs. Every action in the workflow is pinned to a full
+commit SHA, with its version in a comment; update a pin by resolving the new tag to its commit,
+never by switching back to a tag.
 
 The publisher requires npm ≥11.5.1 and adds `--provenance` on GitHub Actions. A local dry run cannot
 establish OIDC or live provenance; the first tag run supplies that proof. Back-merge `main` into
@@ -454,7 +463,8 @@ committed lock, and the job installs the fresh lock with `--frozen-lockfile` and
 lint, type-check and test gates against it. It never modifies the committed lockfile and cannot
 block a pull request or release. A changed resolution or failed gate creates or updates one
 `dependency-drift` GitHub issue whose table names each package, specifier, and committed→fresh
-version.
+version. The job also audits `website/pnpm-lock.yaml`, which ci.yml's audit does not read; a failed
+audit opens or updates the same issue even when nothing drifted.
 
 The job declares the same backend containers as ci.yml's `node` job, and must: it re-runs that job's
 suite, so a backend it does not start is a guarded suite that skips there while passing on every PR

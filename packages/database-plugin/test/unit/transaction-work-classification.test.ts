@@ -432,6 +432,55 @@ describe('an HTTP-layer error under a Drizzle wrapper is not classified', () => 
   });
 });
 
+describe("mysql2's pool refusal texts on an application's own error", () => {
+  class NoSeatsError extends Error {}
+
+  it.each(['Queue limit reached.', 'No connections available.'])(
+    'an application error saying "%s" reaches the caller as itself',
+    async (message) => {
+      const error = new NoSeatsError(message);
+      await expect(
+        service(undefined, 'drizzle').transaction(() => Promise.reject(error)),
+      ).rejects.toBe(error);
+    },
+  );
+
+  it('the coded refusal is still an outage', async () => {
+    const error = Object.assign(new Error('Queue limit reached.'), { code: 'POOL_ENQUEUELIMIT' });
+    const thrown = await service(undefined, 'drizzle')
+      .transaction(() => Promise.reject(error))
+      .catch((caught: unknown) => caught);
+    expect(httpStatusHintOf(thrown)?.status).toBe(503);
+  });
+
+  // A Drizzle custom column's converter throws from inside the repository call.
+  it.each(['Queue limit reached.', 'No connections available.'])(
+    'a repository call that throws "%s" reaches the caller as itself, in a transaction or not',
+    async (message) => {
+      const error = new NoSeatsError(message);
+      const failing: IDataSource = { ...source, findAll: () => Promise.reject(error) };
+      const adapter: IDatabaseAdapter = {
+        connect: () => Promise.resolve(),
+        disconnect: () => Promise.resolve(),
+        isReady: () => true,
+        createDataSource: () => failing,
+        rawQuery: () => Promise.resolve([]),
+        beginTransaction: () =>
+          Promise.resolve({
+            createDataSource: () => failing,
+            commit: () => Promise.resolve(),
+            rollback: () => Promise.resolve(),
+          }),
+      };
+      const database = new DatabaseService(adapter, () => failing, 'drizzle');
+      await expect(database.getRepository('Item').findAll()).rejects.toBe(error);
+      await expect(database.transaction((uow) => uow.getRepository('Item').findAll())).rejects.toBe(
+        error,
+      );
+    },
+  );
+});
+
 describe('a real Cosmos SDK error keeps its classification', () => {
   const cosmosError = (code: number): Error =>
     Object.assign(new ErrorResponse('Request rate is large'), {

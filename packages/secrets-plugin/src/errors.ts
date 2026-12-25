@@ -141,7 +141,7 @@ function describe(cause: unknown): string {
  * - `decrypt` — the key does not open the file, or the file was altered.
  * - `value` — the decrypted content is not an object of string values.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type CredentialsFileErrorReason = 'key' | 'file' | 'format' | 'decrypt' | 'value';
 
@@ -151,7 +151,7 @@ export type CredentialsFileErrorReason = 'key' | 'file' | 'format' | 'decrypt' |
  * never a key or a value. Thrown from `SecretsPlugin`'s `register()`, so the
  * application does not start.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class CredentialsFileError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */

@@ -73,6 +73,16 @@ const cases: {
     fields: { broker: 'custom' },
   },
   {
+    error: new BatchConsumptionUnsupportedError(
+      'configured',
+      "Orders.onBatch (@SubscribeBatch 'orders')",
+    ),
+    name: 'BatchConsumptionUnsupportedError',
+    message:
+      "The configured broker does not implement subscribeBatch, which Orders.onBatch (@SubscribeBatch 'orders') needs; subscribe per message instead",
+    fields: { broker: 'configured' },
+  },
+  {
     error: new StorageOperationUnsupportedError('b2', 'getSignedUploadUrl maxBytes'),
     name: 'StorageOperationUnsupportedError',
     message: 'The b2 storage provider does not support getSignedUploadUrl maxBytes',

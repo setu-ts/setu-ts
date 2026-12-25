@@ -190,6 +190,82 @@ describe('errorHandler logging and pure status prediction', () => {
       });
     }
   }
+
+  describe('the cause of a client error is logged without its stacks', () => {
+    /** A cause chain three levels deep, with an aggregate in the middle, each carrying a stack. */
+    function deepCause(): Error {
+      const root = Object.assign(new Error('root refused'), { code: 'ECONNREFUSED' });
+      const members = new AggregateError([new Error('member one')], 'members', { cause: root });
+      return new Error('driver said no', { cause: members });
+    }
+
+    it('drops every stack below 500, at every depth and inside the aggregate, keeping the rest', async () => {
+      const logger = new FakeLogger();
+      const { ctx, responseSnapshot } = createFakeContext({
+        services: new Map([[CAPABILITIES.LOGGER, logger]]),
+      });
+      await errorHandler()(ctx, () => {
+        throw new HttpError(406, 'not acceptable', undefined, deepCause());
+      });
+      expect(responseSnapshot().status).toBe(406);
+      expect(logger.calls).toHaveLength(1);
+      expect(logger.calls[0]?.level).toBe('warn');
+      const meta = logger.calls[0]?.meta as { statusCode: number; cause: Record<string, unknown> };
+      expect(meta.statusCode).toBe(406);
+      // Before, this one line carried three stacks — about 2 KiB per 406.
+      expect(JSON.stringify(meta.cause)).not.toContain('stack');
+      expect(meta.cause).toMatchObject({
+        name: 'Error',
+        message: 'driver said no',
+        cause: {
+          name: 'AggregateError',
+          message: 'members',
+          errors: [{ name: 'Error', message: 'member one' }],
+          cause: { name: 'Error', message: 'root refused', classifiers: { code: 'ECONNREFUSED' } },
+        },
+      });
+    });
+
+    it('keeps the count of aggregate members the serializer left out', async () => {
+      const logger = new FakeLogger();
+      const { ctx } = createFakeContext({ services: new Map([[CAPABILITIES.LOGGER, logger]]) });
+      const members = Array.from({ length: 10 }, (_, i) => new Error(`member ${i}`));
+      await errorHandler()(ctx, () => {
+        throw new HttpError(406, 'refused', undefined, new AggregateError(members, 'all refused'));
+      });
+      const cause = (logger.calls[0]?.meta as { cause: Record<string, unknown> }).cause;
+      expect(cause['errors']).toHaveLength(8);
+      expect(cause['omittedErrorCount']).toBe(2);
+      expect(JSON.stringify(cause)).not.toContain('stack');
+    });
+
+    it('keeps every stack at 500 or more', async () => {
+      const logger = new FakeLogger();
+      const { ctx } = createFakeContext({ services: new Map([[CAPABILITIES.LOGGER, logger]]) });
+      await errorHandler()(ctx, () => {
+        throw new HttpError(503, 'unavailable', undefined, deepCause());
+      });
+      expect(logger.calls).toHaveLength(1);
+      expect(logger.calls[0]?.level).toBe('error');
+      const cause = (logger.calls[0]?.meta as { cause: Record<string, unknown> }).cause;
+      expect(typeof cause['stack']).toBe('string');
+      expect(typeof (cause['cause'] as Record<string, unknown>)['stack']).toBe('string');
+      const member = (
+        (cause['cause'] as Record<string, unknown>)['errors'] as Record<string, unknown>[]
+      )[0];
+      expect(typeof member['stack']).toBe('string');
+    });
+
+    it('keeps logging a client error that has no cause exactly as before', async () => {
+      const logger = new FakeLogger();
+      const { ctx } = createFakeContext({ services: new Map([[CAPABILITIES.LOGGER, logger]]) });
+      await errorHandler()(ctx, () => {
+        throw notFound('missing');
+      });
+      expect(logger.calls).toHaveLength(1);
+      expect(logger.calls[0]?.meta).toEqual({ statusCode: 404, requestId: ctx.id });
+    });
+  });
 });
 
 it('M131b 3.4 serves and logs RequestBodyReadError safely at warn', async () => {

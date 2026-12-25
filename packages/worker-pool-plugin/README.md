@@ -373,7 +373,8 @@ if `CAPABILITIES.METRICS` does.
 
 `reason` is `handler` | `timeout` | `crash` | `clone` | `shutdown` on the failure counter, and
 `queue_full` | `pool_closed` | `unavailable` | `aborted` on the rejection counter. `aborted` covers
-signals aborted before admission, while queued, or while running.
+signals aborted before admission, while queued, or while running. `clone` covers task inputs only: a
+result that cannot be cloned back is reported as the task's own error and counts as `handler`.
 
 **Saturation** — the question a pool exists to raise — reads as `worker_pool_queued_tasks` rising
 while `worker_pool_busy_workers` sits at `worker_pool_workers`, with

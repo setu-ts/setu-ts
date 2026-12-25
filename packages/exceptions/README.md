@@ -30,13 +30,14 @@ app.router.get('/users/:id', async (ctx) => {
 
 ## Options
 
-Caught errors produce one diagnostic: `warn` for a served status below 500, `error` otherwise. The
-request logger records completion rather than a second failure diagnostic. With no registered
-logger, handled 5xx goes to `IRuntimeServices.reportError`, the runtime's last-resort JSON stderr
-sink (Workers uses its platform log channel); handled 4xx stays silent. `logErrors: false` disables
-both paths. The responder's optional, pure `statusFor(error)` lets request logging predict this
-middleware's status without reporting a clamp twice. A custom `respond` hook's different status is
-not reflected in request completion logs.
+Caught errors produce one diagnostic: `warn` for a served status below 500, `error` otherwise. A
+`warn` line's `cause` carries no stack at any depth (its name, message and classifier fields stay);
+an `error` line's keeps them. The request logger records completion rather than a second failure
+diagnostic. With no registered logger, handled 5xx goes to `IRuntimeServices.reportError`, the
+runtime's last-resort JSON stderr sink (Workers uses its platform log channel); handled 4xx stays
+silent. `logErrors: false` disables both paths. The responder's optional, pure `statusFor(error)`
+lets request logging predict this middleware's status without reporting a clamp twice. A custom
+`respond` hook's different status is not reflected in request completion logs.
 
 `errorHandler(options?)` takes:
 
@@ -117,8 +118,8 @@ terminal — an unmatched-path `404`, a guard's `401`, the rate limiter's `429` 
 
 - **`HttpError`** — the error type, carrying a status, a title, and optional validation details.
 - **Factories** — `badRequest`, `unauthorized`, `forbidden`, `notFound`, `conflict`,
-  `tooManyRequests`, `internalServerError`, `notImplemented`, `serviceUnavailable`,
-  `validationError`, plus `statusTitle` / `STATUS_TITLES`.
+  `payloadTooLarge`, `unsupportedMediaType`, `tooManyRequests`, `internalServerError`,
+  `notImplemented`, `serviceUnavailable`, `validationError`, plus `statusTitle` / `STATUS_TITLES`.
 - **Formatters** — `defaultFormatter` and `rfc9457Formatter` ([RFC 9457][rfc9457] Problem Details),
   plus a deprecated `rfc7807Formatter`, selected by `selectFormatter`. A Problem Details body
   carries `detail`, never `message`.
@@ -187,6 +188,7 @@ negotiation refusal can include Problem Details extensions. Error responses writ
 | `internalServerError`   | function  |
 | `notFound`              | function  |
 | `notImplemented`        | function  |
+| `payloadTooLarge`       | function  |
 | `rfc7807Formatter`      | function  |
 | `rfc9457Formatter`      | function  |
 | `selectFormatter`       | function  |
@@ -194,6 +196,7 @@ negotiation refusal can include Problem Details extensions. Error responses writ
 | `statusTitle`           | function  |
 | `tooManyRequests`       | function  |
 | `unauthorized`          | function  |
+| `unsupportedMediaType`  | function  |
 | `validationError`       | function  |
 | `HttpError`             | class     |
 | `ERROR_TYPE_BASE`       | const     |

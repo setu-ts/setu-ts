@@ -49,14 +49,16 @@ import { requireDecoratorMetadata } from '../metadata/symbol-metadata.ts';
  * parameters, in that order, because the replacement passes the method's
  * arguments straight through.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface CacheableOptions<A extends unknown[]> {
   /**
    * Builds the cache key from the method's arguments. Required, and never
    * derived: declare the parameters to mirror the decorated method's — the
    * replacement passes the method's arguments in order — so two calls that
-   * must not share a value cannot collide silently. An empty string or a
+   * must not share a value cannot collide silently. The compiler refuses a
+   * missing required parameter, but not a missing optional, defaulted or rest
+   * one. An empty string or a
    * non-string result throws `TypeError` (as a rejection) before the method
    * runs.
    */
@@ -81,12 +83,14 @@ export interface CacheableOptions<A extends unknown[]> {
  * exactly one arm. Both set (or neither) is refused at start, with the class
  * and method named.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface CacheEvictByKeyOptions<A extends unknown[]> {
   /**
    * Builds the key to delete from the method's arguments, the same way
-   * {@linkcode CacheableOptions.key} does.
+   * {@linkcode CacheableOptions.key} does. Declare every parameter of the
+   * decorated method, in order, used or not: the compiler refuses a missing
+   * required parameter, but not a missing optional, defaulted or rest one.
    */
   readonly key: (...args: A) => string;
   /** Never set on this arm: a declaration names `key` or `allEntries`, not both. */
@@ -104,7 +108,7 @@ export interface CacheEvictByKeyOptions<A extends unknown[]> {
  * store deletes only its prefixed keys, but a `store: 'custom'` cache clears the
  * whole wrapped store.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface CacheEvictAllEntriesOptions {
   /** The literal `true`: clear the whole cache instance instead of one key. */
@@ -122,7 +126,7 @@ export interface CacheEvictAllEntriesOptions {
  * Options for {@linkcode CacheEvict}: the by-key arm or the whole-instance
  * arm, never both.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type CacheEvictOptions<A extends unknown[]> =
   CacheEvictByKeyOptions<A> | CacheEvictAllEntriesOptions;
@@ -201,7 +205,7 @@ function cacheKeyOf<A extends unknown[]>(
  *   }
  * }
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function Cacheable<A extends unknown[]>(
   options: CacheableOptions<A>,
@@ -285,7 +289,7 @@ export function Cacheable<A extends unknown[]>(
  *   }
  * }
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function CacheEvict<A extends unknown[]>(
   options: CacheEvictOptions<A>,

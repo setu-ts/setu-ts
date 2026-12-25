@@ -2,14 +2,14 @@
 
 /**
  * The Node engine range declared by both CLI executables.
- * @since 0.14.0
+ * @since 0.14.1
  */
 export const SUPPORTED_NODE = '^22.23.4 || ^24.22.1 || >=26.12.1';
 
 /**
  * Node startup floor. The OpenTelemetry JS 3.x packages installed by
  * `setu add telemetry` declare `engines.node >=22.15.0`.
- * @since 0.14.0
+ * @since 0.14.1
  */
 export const HARD_FLOOR_NODE = '22.15.0';
 
@@ -18,7 +18,7 @@ export const HARD_FLOOR_NODE = '22.15.0';
  *
  * @param version - Host Node version without a leading v
  * @returns Whether the recognizable numeric version is below the floor
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function isNodeBelowFloor(version: string): boolean {
   const match = /^(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$/.exec(version);
@@ -39,7 +39,7 @@ export function isNodeBelowFloor(version: string): boolean {
  * @returns The exact refusal below the floor, or no refusal for other hosts
  * @example
  * nodeFloorRefusal({ node: '22.15.0' }, false); // undefined
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function nodeFloorRefusal(
   versions: Readonly<Record<string, string | undefined>>,
@@ -56,7 +56,7 @@ export function nodeFloorRefusal(
  *
  * @param version - Node's three-component version, without a leading v
  * @returns Whether the version satisfies SUPPORTED_NODE
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function isSupportedNode(version: string): boolean {
   const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);

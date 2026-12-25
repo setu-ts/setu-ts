@@ -36,6 +36,7 @@ export const ZERO_CONFIG_WIRINGS: ReadonlyMap<string, IPluginWiring> = new Map([
   ['openapi-plugin', { symbol: 'OpenApiPlugin' }],
   ['sse-plugin', { symbol: 'SsePlugin' }],
   ['realtime-backplane-plugin', { symbol: 'RealtimeBackplanePlugin' }],
+  ['logger-plugin', { symbol: 'LoggerPlugin' }],
 ]);
 
 /**

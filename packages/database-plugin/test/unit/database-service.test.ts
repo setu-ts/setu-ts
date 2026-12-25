@@ -17,7 +17,11 @@ import { DatabaseService } from '../../src/services/database-service.ts';
 import { httpStatusHintOf } from '@setu-ts/common';
 import { MemoryAdapter } from '../../src/adapters/memory/memory-adapter.ts';
 import type { IDatabaseAdapter, NormalizedQuery, PageResult } from '@setu-ts/common';
-import { DatabaseTimeoutError, UnsupportedQueryFeatureError } from '../../src/errors.ts';
+import {
+  DatabaseTimeoutError,
+  DatabaseUnavailableError,
+  UnsupportedQueryFeatureError,
+} from '../../src/errors.ts';
 import type { DataSource } from '../../src/repositories/base-repository.ts';
 import { DrizzleAdapter } from '../../src/adapters/drizzle/drizzle-adapter.ts';
 import {
@@ -508,7 +512,10 @@ describe('M113g driver timeout interception', () => {
       expect(httpStatusHintOf(error)).toEqual({
         status: 504,
         title: 'Gateway Timeout',
-        detail: 'The database did not answer in time.',
+        detail:
+          cause === 'Query read timeout'
+            ? 'The database did not answer in time.'
+            : 'The database connection closed before the call completed.',
         problem:
           cause === 'Query read timeout'
             ? { type: 'https://setu-ts.dev/errors/database-timeout', title: 'Database Timeout' }
@@ -608,6 +615,350 @@ describe('M119e refused PostgreSQL input through the service', () => {
     );
     await expect(passthrough.getRepository('User').findById('abc')).rejects.toBe(hinted);
   });
+});
+
+describe('refused MySQL input through the service', () => {
+  for (const [code, errno, message] of [
+    [
+      'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD',
+      1366,
+      "Incorrect integer value: 'private-canary' for column 'value' at row 1",
+    ],
+    [
+      'ER_TRUNCATED_WRONG_VALUE',
+      1292,
+      "Incorrect datetime value: 'private-canary' for column 'value' at row 1",
+    ],
+    ['WARN_DATA_TRUNCATED', 1265, "Data truncated for column 'value' at row 1"],
+  ] as const) {
+    it(`${code} answers 400 invalid-field-value`, async () => {
+      const { InvalidFieldValueError } = await import('@setu-ts/common');
+      // The shape Drizzle throws: its wrapper renders the bound params into the message.
+      const query = 'insert into `users` (`value`) values (?)';
+      const params = ['private-canary'];
+      const driver = Object.assign(
+        new Error(`Failed query: ${query}\nparams: ${params.join(',')}`, {
+          cause: Object.assign(new Error(message), {
+            code,
+            errno,
+            sqlMessage: message,
+          }),
+        }),
+        { query, params },
+      );
+      const fail = (): Promise<never> => Promise.reject(driver);
+      const source: DataSource = {
+        findById: fail,
+        findAll: fail,
+        create: fail,
+        update: fail,
+        delete: fail,
+        count: fail,
+        updateWhere: fail,
+        deleteWhere: fail,
+      };
+      const service = new DatabaseService(new MemoryAdapter(), () => source, 'drizzle');
+      const repo = service.getRepository('User');
+      for (const call of [
+        () => repo.create({ value: 'x' }),
+        () => repo.update('abc', { value: 'x' }),
+      ]) {
+        const error: unknown = await call().catch((error: unknown) => error);
+        expect(error).toBeInstanceOf(InvalidFieldValueError);
+        expect(httpStatusHintOf(error)).toEqual({
+          status: 400,
+          title: 'Bad Request',
+          detail: 'A supplied value does not fit the type of its field.',
+          problem: {
+            type: 'https://setu-ts.dev/errors/invalid-field-value',
+            title: 'Invalid Field Value',
+          },
+        });
+        expect(JSON.stringify(error)).not.toContain('private-canary');
+        expect(((error as Error).cause as Error).message).not.toContain('private-canary');
+        const inner = ((error as Error).cause as Error).cause as Error & { code?: string };
+        expect(inner.message).not.toContain('private-canary');
+        expect(inner.code).toBe(code);
+      }
+    });
+  }
+
+  it('a MySQL duplicate key stays 409 and drops the duplicated value', async () => {
+    const { DuplicateKeyError, serializeError } = await import('@setu-ts/common');
+    const query = 'insert into `users` (`email`) values (?)';
+    const message = "Duplicate entry 'private-canary' for key 'users.email'";
+    const driver = Object.assign(
+      new Error(`Failed query: ${query}\nparams: private-canary`, {
+        cause: Object.assign(new Error(message), {
+          code: 'ER_DUP_ENTRY',
+          errno: 1062,
+          sqlState: 'HY000',
+          sqlMessage: message,
+          sql: "insert into `users` (`email`) values ('private-canary')",
+          stack: `Error: ${message}\n    at PromisePool.query (mysql2.js:1:2)`,
+        }),
+      }),
+      { query, params: ['private-canary'] },
+    );
+    const fail = (): Promise<never> => Promise.reject(driver);
+    const source: DataSource = {
+      findById: fail,
+      findAll: fail,
+      create: fail,
+      update: fail,
+      delete: fail,
+      count: fail,
+      updateWhere: fail,
+      deleteWhere: fail,
+    };
+    const memory = new MemoryAdapter();
+    await memory.connect();
+    const service = new DatabaseService(memory, () => source, 'drizzle');
+    const error: unknown = await service
+      .getRepository('User')
+      .create({ value: 'x' })
+      .catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(DuplicateKeyError);
+    expect(httpStatusHintOf(error)?.status).toBe(409);
+    const serialized = JSON.stringify(serializeError(error));
+    expect(serialized).toContain('users.email');
+    expect(serialized).not.toContain('private-canary');
+
+    // Thrown on through a transaction, it is scrubbed a second time.
+    const rethrown: unknown = await service
+      .transaction(() => service.getRepository('User').create({ value: 'x' }))
+      .catch((error: unknown) => error);
+    expect(rethrown).toBeInstanceOf(DuplicateKeyError);
+    expect(JSON.stringify(serializeError(rethrown))).toContain('users.email');
+  });
+
+  it('a group of failed native writes in a transaction logs no submitted value', async () => {
+    const { serializeError } = await import('@setu-ts/common');
+    const failed = (): Promise<never> =>
+      Promise.reject(
+        Object.assign(new Error('Failed query: insert\nparams: private-canary'), {
+          query: 'insert',
+          params: ['private-canary'],
+        }),
+      );
+    const memory = new MemoryAdapter();
+    await memory.connect();
+    const service = new DatabaseService(
+      memory,
+      (entity) => memory.createDataSource(entity),
+      'drizzle',
+    );
+    const error: unknown = await service
+      .transaction(() => Promise.any([failed(), failed()]))
+      .catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(AggregateError);
+    const serialized = JSON.stringify(serializeError(error));
+    expect(serialized).toContain('Failed query: insert');
+    expect(serialized).not.toContain('private-canary');
+  });
+
+  it('a 1525 wrong value in a date filter answers 400 from findAll and count, not from query()', async () => {
+    const { InvalidFieldValueError, serializeError } = await import('@setu-ts/common');
+    const message = "Incorrect TIMESTAMP value: 'private-canary'";
+    const query = 'select * from `users` where `createdAt` = ?';
+    const driver = Object.assign(
+      new Error(`Failed query: ${query}\nparams: private-canary`, {
+        cause: Object.assign(new Error(message), {
+          code: 'ER_WRONG_VALUE',
+          errno: 1525,
+          sqlState: 'HY000',
+          sqlMessage: message,
+          sql: "select * from `users` where `createdAt` = 'private-canary'",
+          stack: `Error: ${message}\n    at PromisePool.query (mysql2.js:1:2)`,
+        }),
+      }),
+      { query, params: ['private-canary'] },
+    );
+    const chainText = (error: unknown): string => {
+      const parts: string[] = [];
+      let node: unknown = error;
+      while (node instanceof Error) {
+        parts.push(node.message, node.stack ?? '');
+        const own: Record<string, unknown> = {};
+        for (const key of Object.getOwnPropertyNames(node)) {
+          if (key !== 'cause') own[key] = (node as unknown as Record<string, unknown>)[key];
+        }
+        parts.push(JSON.stringify(own));
+        node = node.cause;
+      }
+      return parts.join('\n');
+    };
+    expect(chainText(driver)).toContain('private-canary');
+    const fail = (): Promise<never> => Promise.reject(driver);
+    const source: DataSource = {
+      findById: fail,
+      findAll: fail,
+      create: fail,
+      update: fail,
+      delete: fail,
+      count: fail,
+      updateWhere: fail,
+      deleteWhere: fail,
+    };
+    const filter = {
+      type: 'comparison',
+      field: 'createdAt',
+      operator: 'eq',
+      value: 'private-canary',
+    } as const;
+    const service = new DatabaseService(new MemoryAdapter(), () => source, 'drizzle');
+    const repo = service.getRepository('User');
+    for (const call of [() => repo.findAll({ filter }), () => repo.count({ filter })]) {
+      const error: unknown = await call().catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(InvalidFieldValueError);
+      expect(httpStatusHintOf(error)).toEqual({
+        status: 400,
+        title: 'Bad Request',
+        detail: 'A supplied value does not fit the type of its field.',
+        problem: {
+          type: 'https://setu-ts.dev/errors/invalid-field-value',
+          title: 'Invalid Field Value',
+        },
+      });
+      expect(JSON.stringify(serializeError(error))).not.toContain('private-canary');
+      expect(chainText(error)).not.toContain('private-canary');
+    }
+    const adapter: IDatabaseAdapter = {
+      connect: () => Promise.resolve(),
+      disconnect: () => Promise.resolve(),
+      isReady: () => true,
+      createDataSource: () => source,
+      rawQuery: () => Promise.reject(driver),
+      beginTransaction: () => Promise.reject(new Error('unused')),
+    };
+    const rawService = new DatabaseService(adapter, () => source, 'drizzle');
+    const rawError: unknown = await rawService.query('select 1').catch((caught: unknown) => caught);
+    expect(rawError).not.toBeInstanceOf(InvalidFieldValueError);
+    expect(chainText(rawError)).not.toContain('private-canary');
+  });
+});
+
+describe('refused MySQL values through Prisma', () => {
+  const originalMessage = "Incorrect integer value: 'private-canary' for column 'value' at row 1";
+  const prismaError = (prismaCode: string, originalCode: string): Error =>
+    Object.assign(
+      new Error(
+        '\nInvalid `prisma.user.create()` invocation:\n\n' +
+          `Database error. Code: \`${originalCode}\`. Message: \`${originalMessage}\``,
+      ),
+      {
+        name: 'PrismaClientKnownRequestError',
+        code: prismaCode,
+        meta: {
+          driverAdapterError: { cause: { kind: 'mysql', originalCode, originalMessage } },
+        },
+      },
+    );
+  const failingSource = (error: Error): DataSource => {
+    const fail = (): Promise<never> => Promise.reject(error);
+    return {
+      findById: fail,
+      findAll: fail,
+      create: fail,
+      update: fail,
+      delete: fail,
+      count: fail,
+      updateWhere: fail,
+      deleteWhere: fail,
+    };
+  };
+
+  for (const originalCode of ['1366', '1292', '1525']) {
+    it(`P2039 over mariadb ${originalCode} answers 400 invalid-field-value without the value`, async () => {
+      const { InvalidFieldValueError } = await import('@setu-ts/common');
+      const source = failingSource(prismaError('P2039', originalCode));
+      const service = new DatabaseService(new MemoryAdapter(), () => source, 'prisma');
+      const error: unknown = await service
+        .getRepository('User')
+        .create({ value: 'x' })
+        .catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(InvalidFieldValueError);
+      expect(httpStatusHintOf(error)).toEqual({
+        status: 400,
+        title: 'Bad Request',
+        detail: 'A supplied value does not fit the type of its field.',
+        problem: {
+          type: 'https://setu-ts.dev/errors/invalid-field-value',
+          title: 'Invalid Field Value',
+        },
+      });
+      expect(JSON.stringify(error)).not.toContain('private-canary');
+      expect(((error as Error).cause as Error).message).not.toContain('private-canary');
+    });
+  }
+
+  it('the same P2010 error through query() does not become InvalidFieldValueError', async () => {
+    const { InvalidFieldValueError } = await import('@setu-ts/common');
+    const driver = prismaError('P2010', '1366');
+    const adapter: IDatabaseAdapter = {
+      connect: () => Promise.resolve(),
+      disconnect: () => Promise.resolve(),
+      isReady: () => true,
+      createDataSource: () => failingSource(driver),
+      rawQuery: () => Promise.reject(driver),
+      beginTransaction: () => Promise.reject(new Error('unused')),
+    };
+    const service = new DatabaseService(adapter, () => failingSource(driver), 'prisma');
+    const error: unknown = await service.query('select 1').catch((caught: unknown) => caught);
+    expect(error).not.toBeInstanceOf(InvalidFieldValueError);
+    expect((error as Error).message).toBe(
+      'Raw query failed (P2010): Refused value (MySQL ER_TRUNCATED_WRONG_VALUE_FOR_FIELD)',
+    );
+    expect(JSON.stringify(error)).not.toContain('private-canary');
+  });
+});
+
+describe('mysql2 pool refusals through the service', () => {
+  for (const [code, message] of [
+    ['POOL_ENQUEUELIMIT', 'Queue limit reached.'],
+    ['POOL_CONNLIMIT', 'No connections available.'],
+  ] as const) {
+    it(`${code} answers 503 database-pool-saturated`, async () => {
+      const driver = Object.assign(new Error(message), { code });
+      const fail = (): Promise<never> => Promise.reject(driver);
+      const source: DataSource = {
+        findById: fail,
+        findAll: fail,
+        create: fail,
+        update: fail,
+        delete: fail,
+        count: fail,
+        updateWhere: fail,
+        deleteWhere: fail,
+      };
+      const adapter: IDatabaseAdapter = {
+        connect: () => Promise.resolve(),
+        disconnect: () => Promise.resolve(),
+        isReady: () => true,
+        createDataSource: () => source,
+        rawQuery: () => Promise.reject(driver),
+        beginTransaction: () => Promise.reject(new Error('unused')),
+      };
+      const service = new DatabaseService(adapter, () => source, 'drizzle');
+      for (const call of [
+        () => service.query('select 1'),
+        () => service.getRepository('User').create({ value: 'x' }),
+      ]) {
+        const error: unknown = await call().catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(DatabaseUnavailableError);
+        expect(error).toHaveProperty('reason', 'pool-saturated');
+        expect(httpStatusHintOf(error)).toEqual({
+          status: 503,
+          title: 'Service Unavailable',
+          detail: 'The database connection pool is busy. The request was not applied.',
+          problem: {
+            type: 'https://setu-ts.dev/errors/database-pool-saturated',
+            title: 'Database Pool Saturated',
+          },
+        });
+      }
+    });
+  }
 });
 
 describe('M119e Prisma refusal diagnostics contain no supplied values', () => {

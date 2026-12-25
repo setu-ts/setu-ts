@@ -402,7 +402,7 @@ export interface DatabaseConnectionOptions {
  *   },
  * });
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface WriteStampOptions {
   /**
@@ -437,7 +437,9 @@ export interface WriteStampOptions {
    * The current actor, read once per write for the `*By` fields: its value
    * is what they carry. `undefined` — no signed-in user, a background job —
    * leaves the fields unset and removes any caller-supplied value, so
-   * attribution is never forged.
+   * attribution is never forged. It takes no arguments: to stamp the
+   * signed-in user, keep the current request in an async context of your own
+   * (see `docs/database-transactions.md`, "Write stamps").
    */
   readonly actor?: () => string | number | undefined;
   /**
@@ -470,7 +472,7 @@ export interface WriteStampOptions {
  *   },
  * });
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface DatabaseEncryptionOptions {
   /** The encrypted fields, by entity name (the name passed to `getRepository`). */
@@ -494,7 +496,7 @@ export interface DatabaseEncryptionOptions {
 /**
  * The encrypted fields of one entity.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface EncryptedEntityOptions {
   /**
@@ -523,7 +525,7 @@ export interface EncryptedEntityOptions {
  * (`where`, a filter `eq` or `in`, a write precondition) without decrypting.
  * Rows with equal values share a blind-index value; the index leaks that much.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface EncryptedFieldOptions {
   /** The blind-index column and how a value is canonicalized for it. */
@@ -952,8 +954,11 @@ export interface DrizzleCompositeKeyOptions {
  * The application supplies the reading — it owns the driver and its
  * documented pool API, which a framework package cannot reach through the
  * opaque configured Drizzle instance. The adapter publishes the snapshot to
- * the `database` health indicator verbatim; no threshold is applied and no
- * status changes because of it: saturation is data before policy.
+ * the `database` health indicator verbatim. `idle === 0` with `waiting > 0`
+ * marks the pool saturated: the probe is skipped, and the indicator reads `up`
+ * while queries complete and `degraded` once they stop. On a client other than
+ * pg-pool it stays `up` once a native handle is taken, because queries through
+ * the handle are not counted. mysql2 has no public counters, so an application counts the queued callers itself.
  *
  * @since 0.5.0
  */
@@ -1051,8 +1056,11 @@ export interface DrizzleAdapterOptions extends DatabaseAdapterOptions {
    * default counters. mysql2 and Prisma have no such public counters. Without
    * either source the indicator carries no capacity fields. Error-free pg-pool
    * `release` events report progress, including queries through a native
-   * Drizzle handle; other clients count completed adapter calls, and their
-   * progress is unobservable once a native handle is taken.
+   * Drizzle handle; other clients count adapter calls only, so queries through a
+   * native handle are not seen there. An adapter call counts too when it fails
+   * with a recognized code for a statement the database refused itself (a
+   * duplicate, a refused value, a constraint). Without a callback, callers
+   * queueing in a mysql2 pool show that it is full.
    *
    * @example
    * ```typescript

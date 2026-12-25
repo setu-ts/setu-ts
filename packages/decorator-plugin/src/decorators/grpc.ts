@@ -47,7 +47,7 @@ import type { SetuClassDecorator, SetuMethodDecorator } from '../metadata/contex
  *   }
  * }
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function GrpcService(definition: GrpcServiceDefinition): SetuClassDecorator {
   return classDecorator((store, target) => {
@@ -89,7 +89,7 @@ export function GrpcService(definition: GrpcServiceDefinition): SetuClassDecorat
  * ```
  * A method may also answer under a different local name with
  * `@GrpcMethod('echo')`.
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function GrpcMethod(localName?: string): SetuMethodDecorator {
   return methodDecorator((store, target, handler) => {

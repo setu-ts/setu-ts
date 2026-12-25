@@ -730,6 +730,8 @@ the database: the jobs are removed, `dispatch()` becomes a no-op, and the in-fli
 within its deadline plus, when a pause made it overrun, one `storeTimeoutMs`. A failure caused by
 the application stopping is never counted against `maxAttempts`.
 
+<!-- version:history -->
+
 **RabbitMQ: a row is sent only when a queue took it.** Since 0.14.0 the relay publishes with
 `mandatory`, so a message no queue is bound for comes back, the publish rejects with
 `UnroutableMessageError` (naming the topic and routing key, never the payload), and the row is
@@ -1027,6 +1029,8 @@ eventually consistent, so a sequential duplicate inside the consistency window c
 Without `maxAttempts` (the default) a handler failure is rethrown and the broker's own budget
 applies:
 
+<!-- version:history -->
+
 | Broker        | On a handler failure                                                                                       |
 | ------------- | ---------------------------------------------------------------------------------------------------------- |
 | RabbitMQ      | retried and then dead-lettered by `consumerRetry` (a durable named queue — the inbox's default)            |
@@ -1049,13 +1053,16 @@ first wins: set `maxAttempts` at or below `consumerRetry.maxAttempts`, or set
 `consumerRetry: false`, or the broker dead-letters the delivery before it is ever parked.
 
 On Service Bus the subscription's platform `maxDeliveryCount` still applies even with
-`consumerRetry: false`: set it above the inbox `maxAttempts`. An existing Pub/Sub subscription's
-dead-letter policy likewise still applies. With Pub/Sub ordering and a `deadLetterTopic`, a
-held-back later message can exhaust its broker delivery budget through nacks without ever reaching
-the inbox handler, even with inbox `maxAttempts: 1`. Aligning these budgets does not guarantee
-parking for held-back messages. On a backend that defers writes, a concurrent delivery's park can
-commit while a sibling's successful transaction is still open; the sibling then rolls back and
-acknowledges, and the event ends parked — recoverable through `release('retry')`.
+`consumerRetry: false`: set it above the inbox `maxAttempts`. With `consumerRetry` on, each
+subscribe reads `maxDeliveryCount` through the admin connection before opening the receiver; see
+[Service Bus retries](messaging-brokers.md#service-bus-retries) for the 5 s bound on that read and
+the `adminConnectionString` fallback. An existing Pub/Sub subscription's dead-letter policy likewise
+still applies. With Pub/Sub ordering and a `deadLetterTopic`, a held-back later message can exhaust
+its broker delivery budget through nacks without ever reaching the inbox handler, even with inbox
+`maxAttempts: 1`. Aligning these budgets does not guarantee parking for held-back messages. On a
+backend that defers writes, a concurrent delivery's park can commit while a sibling's successful
+transaction is still open; the sibling then rolls back and acknowledges, and the event ends parked —
+recoverable through `release('retry')`.
 
 ```typescript
 import { CAPABILITIES, type IMessageBroker } from '@setu-ts/common';

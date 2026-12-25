@@ -2704,8 +2704,12 @@ ${
 }
 # \`max_batch_timeout = 0\` is REQUIRED for brokered request/reply: the default
 # of 5s alone exhausts the 5000ms default request budget.
+# A consumer needs a dead-letter decision, or process() refuses: name a second
+# producer binding — CloudflarePlugin({ queue: { binding: 'JOBS', deadLetterQueue: 'JOBS_DLQ' } })
+# — or set deadLetterQueue: false to discard exhausted jobs.
 # [[queues.consumers]]
 # queue = "<your-queue-name>"
+# dead_letter_queue = "<your-dead-letter-queue-name>"
 # max_batch_size = 10
 # max_batch_timeout = 0
 #

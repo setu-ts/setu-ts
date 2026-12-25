@@ -35,7 +35,7 @@ const REASON_TEXT: Readonly<Record<NotificationStoreUnavailableError['reason'], 
  *   throw error;
  * }
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class NotificationStoreUnavailableError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */

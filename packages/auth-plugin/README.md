@@ -160,6 +160,8 @@ stop.
 
 ## Strategies
 
+<!-- version:history -->
+
 - **JwtStrategy** — passive bearer-token authentication. `jwt.header: 'cookie'` (any case) is
   refused with `AuthPluginConfigurationError`, for both JWT and issuer strategies. Extracts
   `Authorization: Bearer <token>`, calls `IJwtService.verify`, and maps the claims to an
@@ -248,6 +250,8 @@ session principal and a token with no scope claim are unaffected. Authorization 
 the refusal as `token-confined`. A `scope` or `scp` claim that is present but malformed (a
 JSON-array `scope`, a number, an `scp` array with a non-string entry) counts as an empty scope list:
 the token is confined and satisfies no `requireScopes`, rather than passing as an unscoped token.
+
+<!-- version:history -->
 
 This is the default from 0.13.0 (`confineScopedTokens: true`). An application whose identity
 provider stamps every access token with scopes such as `openid profile`, and that authorizes those
@@ -382,6 +386,8 @@ request as the target's `context`, or the tenant comparison is skipped. Every bo
 The decorator form is `@ScopedRoles`/`@ScopedPermissions` in `@setu-ts/decorator-plugin`. Full
 guide:
 [Scoped Roles](https://github.com/setu-ts/setu-ts/blob/main/docs/authorization.md#scoped-roles).
+
+<!-- version:history -->
 
 **A grant source that cannot answer is an outage, not a refusal (0.14.0).** When a scoped grant
 source times out, fails, or exceeds its grant limit, the scoped guards (`requireScopedRole`,
@@ -528,6 +534,8 @@ behind `rateLimitMiddleware`. A deployed Cloudflare Worker is reported to refuse
 Workers application passes `new PasswordHasher(runtime, { iterations: 100_000 })`.
 
 ## Options
+
+<!-- version:history -->
 
 | Option                           | Type                                                            | Default             | Description                                                                                                                                                                                                                                     |
 | -------------------------------- | --------------------------------------------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

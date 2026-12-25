@@ -404,6 +404,14 @@ origins. [Outbound requests to user-supplied URLs](./outbound-requests.md) docum
 itself: its refusal reasons, the address rules, and the runtimes that offer it. A refusal is
 permanent: the delivery settles `refused` with the reason and is never retried.
 
+Every delivery of every endpoint of every tenant runs through one queue job name
+(`webhook-delivery`) with one concurrency limit — 1 in the example. Each attempt to a hanging
+endpoint holds a slot for the full 15 s guarded-fetch bound, so at concurrency 1 each attempt to one
+hanging endpoint stalls every other delivery, of every tenant, for up to 15 s. A production setup
+raises the queue's concurrency and keeps the 15 s bound. The queue's `concurrency` and `limiter` are
+per job name, not per endpoint, so a per-endpoint limit is the application's to build — for example
+by delaying or skipping a slow or failing endpoint's jobs while it is failing.
+
 ```typescript
 import { OutboundRequestRefusedError } from '@setu-ts/common';
 import type { GuardedFetch } from '@setu-ts/common';
@@ -498,10 +506,18 @@ The retry delay the example honours: `Retry-After` as integer seconds or an HTTP
 a non-integer, or garbage is ignored — capped at 24 hours; otherwise the backoff schedule for the
 attempt number (5 s, 5 min, 30 min, 2 h, 5 h after the first). After the sixth failed attempt the
 delivery settles `failed`, and an endpoint whose consecutive failures reach the limit (20) is
-disabled with `disabledReason: 'failing'`; a delivered message resets the count.
-`POST /endpoints/:id/rotate` issues the new secret and keeps the old one signing (and verifying) for
-a 24-hour window — the job signs with every secret the endpoint still honours, so a receiver updated
-to the new secret, or still holding the old one, verifies inside the window.
+disabled with `disabledReason: 'failing'`; a delivered message resets the count. The count is
+consecutive failed attempts across all of the endpoint's deliveries, not per message, so under
+steady traffic a short receiver outage disables the endpoint: about 20 seconds at the example's rate
+of one attempt per second, and sooner with more concurrency. A disabled endpoint gets no further
+deliveries: the fan-out creates rows only for enabled endpoints, and a row already pending when the
+endpoint was disabled settles `failed` with `lastError: 'endpoint-disabled'` on its next attempt.
+The example has no route that re-enables an endpoint; an application adds one that sets it back to
+`enabled` with `failureCount: 0` and `disabledReason: ''`, and chooses a limit (or a time window)
+that suits its volume. `POST /endpoints/:id/rotate` issues the new secret and keeps the old one
+signing (and verifying) for a 24-hour window — the job signs with every secret the endpoint still
+honours, so a receiver updated to the new secret, or still holding the old one, verifies inside the
+window.
 
 ### Redelivery, the delivery log, and cleanup
 

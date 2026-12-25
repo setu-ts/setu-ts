@@ -93,10 +93,10 @@ it('names only what a rewrite loses: not a moved statement, but a dropped commen
 `;
   const swapped = expected.replace('  first();\n  second();', '  // mine\n  second();\n  first();');
   const comparison = await compareManagedFiles(swapped, expected, budget());
-  expect(comparison).toMatchObject({ kind: 'edited', removed: ['/* mine */'] });
-  expect(rewriteLosses(comparison)).toEqual(['/* mine */']);
+  expect(comparison).toMatchObject({ kind: 'edited', removed: ['// mine'] });
+  expect(rewriteLosses(comparison)).toEqual(['// mine']);
   const commented = await compareManagedFiles(`${expected}// note\n`, expected, budget());
-  expect(commented).toEqual({ kind: 'same', removed: ['/* note */'] });
+  expect(commented).toEqual({ kind: 'same', removed: ['// note'] });
   expect(rewriteLosses({ kind: 'unparsable', reason: 'unclassifiable' })).toEqual([]);
 });
 
@@ -172,7 +172,18 @@ it('names a comment written twice when the render carries it once', async () => 
   const expected = `// keep\nexport const value = 1;\n`;
   expect(
     await compareManagedFiles(`// keep\n// keep\nexport const value = 1;\n`, expected, budget()),
-  ).toEqual({ kind: 'same', removed: ['/* keep */'] });
+  ).toEqual({ kind: 'same', removed: ['// keep'] });
+});
+
+it('names a removed comment as the file writes it: // for a line, the whole block as is', async () => {
+  const expected = `export const value = 1;\n`;
+  const line = await compareManagedFiles(`// text\n${expected}`, expected, budget());
+  expect(line).toEqual({ kind: 'same', removed: ['// text'] });
+  const block = await compareManagedFiles(`/** a */\n${expected}`, expected, budget());
+  expect(block).toEqual({ kind: 'same', removed: ['/** a */'] });
+  const jsdoc = '/**\n * One.\n * Two.\n */';
+  const multi = await compareManagedFiles(`${jsdoc}\n${expected}`, expected, budget());
+  expect(multi).toEqual({ kind: 'same', removed: [jsdoc] });
 });
 
 it('names each duplicate import a rewrite removes', async () => {

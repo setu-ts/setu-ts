@@ -113,6 +113,39 @@ describe('parseArgs', () => {
     expect(args.flags['out']).toBe('x');
     expect(args.positionals).toEqual([]);
   });
+
+  it('treats an empty next token as a missing value, exactly as --key= is', () => {
+    const args = parseArgs(['new', 'app', '--dir', '']);
+    expect(args.flags['dir']).toBe(true);
+    expect(args.positionals).toEqual(['new', 'app']);
+    // The empty token is consumed: what follows is a positional, never the value.
+    const later = parseArgs(['new', 'app', '--template', '', 'rest']);
+    expect(later.flags['template']).toBe(true);
+    expect(later.positionals).toEqual(['new', 'app', 'rest']);
+    expect(parseArgs(['new', 'app', '--template=', 'rest'])).toEqual(later);
+  });
+
+  it('keeps a repeated flag on the same rule as --key=', () => {
+    // First occurrence empty: a later value never replaces the missing one.
+    expect(parseArgs(['--depends-on', '', '--depends-on=billing']).flags['depends-on']).toBe(true);
+    expect(parseArgs(['--depends-on=', '--depends-on=billing']).flags['depends-on']).toBe(true);
+    // A later empty occurrence: the whole flag is refused, values before it included.
+    expect(parseArgs(['--depends-on=a', '--depends-on', '']).flags['depends-on']).toBe(true);
+    expect(parseArgs(['--depends-on=a', '--depends-on=']).flags['depends-on']).toBe(true);
+    expect(parseArgs(['--build-arg', '', '--build-arg=B=2']).flags['build-arg']).toBe(true);
+    expect(parseArgs(['--build-arg=A=1', '--build-arg', '']).flags['build-arg']).toBe(true);
+  });
+
+  it('leaves a boolean flag and an explicit =value exactly as they are', () => {
+    // A boolean flag never consumes the next token, empty or not: the empty one
+    // stays a positional, and `--flag=true` keeps the string it was given.
+    const args = parseArgs(['--dry-run', '', 'service']);
+    expect(args.flags['dry-run']).toBe(true);
+    expect(args.positionals).toEqual(['', 'service']);
+    expect(parseArgs(['--dry-run=true']).flags['dry-run']).toBe('true');
+    expect(parseArgs(['--dry-run=']).flags['dry-run']).toBe(true);
+    expect(parseArgs(['--yes=', '']).positionals).toEqual(['']);
+  });
 });
 
 describe('stringFlag', () => {

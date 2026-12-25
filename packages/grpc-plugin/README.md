@@ -342,6 +342,8 @@ are left to Connect's automatic `unimplemented` responder.
   client's base URL at `basePath`. Paths outside it — including prefix-adjacent ones like `/grpcfoo`
   — fall through to Hono untouched.
 
+<!-- version:history -->
+
 - **What each runtime serves** (since `0.13.0`):
 
   | Runtime and listener                                             | Connect, gRPC-Web | Server streams as sent | Client and bidi streaming                                    | Native gRPC, reflection via `grpcurl`      |
@@ -431,6 +433,13 @@ Set `clientInterceptors` on the plugin for all targets. A target can configure i
 `interceptors`; a per-call client option replaces that target's list. Global interceptors run before
 the selected local list. Define interceptor functions once and reuse their references so calls can
 reuse the client and transport.
+
+Interceptors run inside each attempt. A unary call the peer refused before processing is sent again
+at most once, so its interceptors can run twice for one call. On a refused HTTP/2 stream an
+interceptor sees connect-node's own error, usually `Internal`, because the plugin turns it into
+`Unavailable` after the interceptors have run, so only the caller sees `Unavailable`. To count or
+time a whole call, wrap the client method; do not read an interceptor's `Internal` as the server's
+answer.
 
 ## Exports
 

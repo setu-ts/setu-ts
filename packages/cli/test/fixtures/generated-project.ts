@@ -13,11 +13,12 @@ import { workspaceMembers } from '../../../../scripts/lib/workspace.ts';
  * Helpers for type-checking a project the CLI just scaffolded.
  *
  * Every e2e in this package does the same two things to a generated project:
- * repoints its `@setu-ts/*` specifiers at THIS workspace, and runs `deno check`
- * over it. They live here so the three gates cannot disagree about what
- * "checked against HEAD" means — a mapping that resolves a starter to the wrong
- * directory, or a compiler option one gate applies and another does not, would
- * make one of them pass vacuously.
+ * repoints its `@setu-ts/*` specifiers and its `npm:@setu-ts/cli` executable pin
+ * at THIS workspace, and runs `deno check` over it. They live here so the three
+ * gates cannot disagree about what "checked against HEAD" means — a mapping that
+ * resolves a starter to the wrong directory, or a compiler option one gate
+ * applies and another does not, would make one of them pass vacuously. Tests
+ * that exercise installed packages use the registry overlay instead.
  *
  * @module
  */
@@ -27,6 +28,41 @@ export const REPO_ROOT: string = fileURLToPath(new URL('../../../../', import.me
   /\/$/,
   '',
 );
+
+/** Source entry corresponding to the published `setu` bin. */
+export const WORKSPACE_CLI_BIN: string = `${REPO_ROOT}/packages/cli/src/bin.ts`;
+
+/** The start of a task that runs the published CLI through an inline npm specifier. */
+const CLI_TASK_PREFIX = 'deno run -A --no-lock npm:@setu-ts/cli@';
+
+/**
+ * Repoints a task's inline `npm:@setu-ts/cli` executable pin at this workspace,
+ * keeping the rest of the command. The source entry lives outside the project, so
+ * Deno would not find the project's `deno.json` from it: the rewritten task names
+ * it with `--config`, which is what lets the task run. The path is single-quoted,
+ * which Deno's task shell keeps literal (no `$` expansion, no split on spaces).
+ *
+ * @param command - The task command from a generated `deno.json`
+ * @returns The command with the pin replaced, or the command unchanged
+ */
+function rewriteCliTask(command: string): string {
+  if (!command.startsWith(CLI_TASK_PREFIX)) return command;
+  const remainder = command.slice(CLI_TASK_PREFIX.length);
+  const argument = remainder.search(/\s/);
+  const rest = argument === -1 ? '' : remainder.slice(argument);
+  return `deno run --config deno.json -A --no-lock ${quoteTaskPath(WORKSPACE_CLI_BIN)}${rest}`;
+}
+
+/**
+ * Single-quotes a path for Deno's task shell. A single quote inside the path
+ * closes the quote, adds a double-quoted `'`, and reopens it.
+ *
+ * @param path - The path to quote
+ * @returns The quoted path
+ */
+export function quoteTaskPath(path: string): string {
+  return `'${path.replaceAll("'", `'"'"'`)}'`;
+}
 
 /** Starter packages live one directory deeper than every other package. */
 const STARTER_PACKAGES: ReadonlySet<string> = new Set([
@@ -103,14 +139,19 @@ async function frameworkImports(): Promise<Record<string, string>> {
 }
 
 /**
- * Repoints a scaffolded project's `@setu-ts/*` imports at this workspace, so a
- * check measures drift against HEAD rather than against a published snapshot.
+ * Repoints a scaffolded Deno project's `@setu-ts/*` imports and the task runner's
+ * exact `npm:@setu-ts/cli` pin at this workspace. The package import
+ * `@setu-ts/cli` uses the library entry and the task's executable uses the bin;
+ * workspace-root `build` and `deploy` tasks invoke that executable through an
+ * inline specifier the import map never reaches, so those tasks are repointed
+ * too.
  *
  * That is both more correct and necessary: drift means "the template disagrees
  * with the framework as it is now", and `setu new` pins generated projects to
  * the CLI's OWN version, which during a version bump is not published yet —
- * checking against JSR would deadlock the release workflow against the publish
- * that would fix it.
+ * resolving those pins from npm would block the release that publishes them.
+ * Call this only for source-based fixtures. Installed-package tests use the
+ * unmodified pins with the registry overlay.
  *
  * @param root - The project directory holding the `deno.json` to rewrite
  */
@@ -120,6 +161,7 @@ export async function useWorkspacePackages(root: string): Promise<void> {
     imports?: Record<string, string>;
     scopes?: Record<string, Record<string, string>>;
     compilerOptions?: Record<string, unknown>;
+    tasks?: Record<string, string>;
   };
   // The project's own entries win: they are what the CLI emitted.
   const framework = await frameworkImports();
@@ -133,13 +175,20 @@ export async function useWorkspacePackages(root: string): Promise<void> {
     // Only framework specifiers are repointed. A template may also declare a
     // project-local alias (`~/` → `./app/`), and rewriting that to a package
     // path would break every module that imports through it.
-    if (!specifier.startsWith('@setu-ts/')) {
+    if (specifier === 'npm:@setu-ts/cli') {
+      imports[specifier] = WORKSPACE_CLI_BIN;
+    } else if (specifier.startsWith('@setu-ts/')) {
+      imports[specifier] = workspaceEntrypoint(specifier.slice('@setu-ts/'.length));
+    } else {
       imports[specifier] = target;
-      continue;
     }
-    imports[specifier] = workspaceEntrypoint(specifier.slice('@setu-ts/'.length));
   }
   manifest.imports = imports;
+  if (manifest.tasks !== undefined) {
+    manifest.tasks = Object.fromEntries(
+      Object.entries(manifest.tasks).map(([name, command]) => [name, rewriteCliTask(command)]),
+    );
+  }
   manifest.scopes = {
     ...manifest.scopes,
     [new URL('../../../../', import.meta.url).href]: framework,

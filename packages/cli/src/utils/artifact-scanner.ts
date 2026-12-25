@@ -15,11 +15,24 @@ import type { IFileSystem } from '@setu-ts/common';
 import type { SeamArtifacts, SeamSpec } from '../seams/seam-spec.ts';
 import { exportsSymbol } from '../seams/seam-spec.ts';
 import { escapeName, hasControlCharacter, isKebabIdentifier } from './names.ts';
-import { assertRealPathInside, joinPath, MAX_EXISTING_FILE_BYTES } from './file-writer.ts';
+import { joinPath, MAX_EXISTING_FILE_BYTES, readTextOrEmpty } from './file-writer.ts';
 import { isMissingPath } from './filesystem-errors.ts';
 import { artifactNames } from './artifact-path.ts';
 import { walkArtifactFiles, type IUnreadableDirectory } from './artifact-walk.ts';
 import type { UnreadableReason } from '../diagnostics/barrel-drift.ts';
+import {
+  loadConfigParser,
+  parseFile,
+  type ConfigParser,
+  type ConfigParserLoader,
+  type ParsedFile,
+} from '../diagnostics/config-ast.ts';
+import {
+  registersIn,
+  registrationFacts,
+  type RegistrationFacts,
+} from '../diagnostics/hand-registration.ts';
+import { importOrigins } from './import-origins.ts';
 
 /**
  * A file the barrel is claiming that the CLI did not generate.
@@ -55,7 +68,9 @@ export interface AdoptedArtifact {
  * wiring home the CLI's own architecture defines (M34b), and a GENERATED artifact's
  * symbol never appears there — a registration barrel exports an AGGREGATE
  * (`registerGeneratedRoutes`, `GENERATED_PLUGINS`, …), never the per-artifact symbol —
- * so a match means a hand registration and nothing else.
+ * so a match means a hand registration and nothing else. The same holds for a value the
+ * config imports from the artifact's own file under one of its registered symbols, as its
+ * default export or as a namespace (`WiringFacts.usesFile`), whatever the local name.
  *
  * That reasoning holds only for a barrel that IS a registration site, which is why the
  * check is gated on {@linkcode SeamSpec.exports} being non-empty. The functional
@@ -69,7 +84,10 @@ export interface AdoptedArtifact {
 export interface ManuallyWiredArtifact {
   /** The artifact's path, relative to the project root. */
   readonly path: string;
-  /** The symbol found already registered. */
+  /**
+   * The symbol found already registered, or, when only the import of the artifact's file
+   * matched, its first registered symbol.
+   */
   readonly symbol: string;
   /** The file the hand registration was found in, relative to the project root. */
   readonly wiredIn: string;
@@ -81,6 +99,34 @@ export interface ProjectWiring {
   readonly path: string;
   /** The module's source text. */
   readonly source: string;
+}
+
+/**
+ * The project's wiring module with its parsed hand-registration facts.
+ *
+ * Built once by {@linkcode wiringFacts}, so a scan across many families and a
+ * module scan across many modules parse the same config once.
+ */
+export interface WiringFacts {
+  /** Path relative to the project root, for the report. */
+  readonly path: string;
+  /**
+   * Applies the fail-safe hand-registration rule to one artifact symbol.
+   *
+   * @param symbol - The artifact's exported symbol
+   * @returns True when the wiring may register it by hand
+   */
+  registers(symbol: string): boolean;
+  /**
+   * Reports whether a used config value binding reaches the artifact's own
+   * module as a namespace, as `default`, or under one of the artifact's
+   * registered symbols, directly or through re-exports.
+   *
+   * @param path - The artifact's path relative to the project root
+   * @param symbols - The symbols the barrel would import from the artifact
+   * @returns True when the module rule counts the artifact as hand-registered
+   */
+  usesFile(path: string, symbols: readonly string[]): boolean;
 }
 
 /** One candidate the scan rejected, and what it was missing. */
@@ -138,7 +184,7 @@ export type WalkBlockingReason = (typeof WALK_BLOCKING_REASONS)[number];
  *
  * @param reason - Why a path could not be read
  * @returns Whether the reason blocks a walk
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function blocksWalk(
   reason: UnreadableArtifact['reason'] | 'outside-link',
@@ -177,38 +223,6 @@ export interface ArtifactScanAll {
 }
 
 /**
- * Reads a file's text, reporting absence as an empty string.
- *
- * A barrel that does not exist yet names nothing, and a project with no
- * `setu.config.ts` registers nothing by hand — both are ordinary states rather than
- * errors, and both mean "no evidence", which an empty source expresses exactly.
- *
- * @param fs - The filesystem to read through
- * @param dir - The project's root directory (absolute), which the read must stay inside
- * @param path - The absolute path to read
- * @returns The text, or `''` when it cannot be read or is not a regular file under the cap
- */
-async function readTextOrEmpty(fs: IFileSystem, dir: string, path: string): Promise<string> {
-  try {
-    // A committed link at a CLI-owned path must not move the read outside the
-    // project, whose content `check` would then quote: when links can be
-    // resolved, a file whose real path leaves the project counts as no
-    // evidence without being opened. A link to another file inside the project
-    // is ordinary evidence. Without `realPath` there is nothing to resolve, so
-    // the read stays as before.
-    if (fs.realPath !== undefined) await assertRealPathInside(fs, dir, path);
-    // A committed link or special file at a CLI-owned path (a link to
-    // `/dev/zero`) would otherwise read forever; only a regular file under the
-    // cap counts as evidence. The writer refuses the same path by name.
-    const stat = await fs.stat(path);
-    if (!stat.isFile || stat.size > MAX_EXISTING_FILE_BYTES) return '';
-    return new TextDecoder().decode(await fs.readFile(path));
-  } catch {
-    return '';
-  }
-}
-
-/**
  * Reads the project's wiring module, for the manual-registration check.
  *
  * @param fs - The filesystem to read through
@@ -227,18 +241,85 @@ export async function readProjectWiring(
 const CONFIG_MODULE = 'setu.config.ts';
 
 /**
- * Reports whether a source registers a symbol by name.
+ * Reports whether raw barrel source names a symbol as a whole word.
  *
- * A whole-word match rather than a parse, for the reason `exportsSymbol` gives: this
- * package carries no TypeScript parser. Every symbol passed in is a `deriveNames`
- * identifier, so it contains no regular-expression metacharacter.
+ * A generated barrel lists its symbols in imports or exports, so plain text is
+ * the membership check. Every symbol passed in is a `deriveNames` identifier,
+ * so it contains no regular-expression metacharacter.
  *
- * @param source - The module's source text
+ * @param source - The raw barrel source text
  * @param symbol - The identifier to look for
  * @returns True when the identifier appears
  */
 function mentionsSymbol(source: string, symbol: string): boolean {
   return new RegExp(`\\b${symbol}\\b`).test(source);
+}
+
+interface CachedParsedWiring {
+  readonly source: string;
+  readonly loader: ConfigParserLoader | undefined;
+  readonly parser: ConfigParser;
+  readonly parsed: ParsedFile | undefined;
+  readonly facts: RegistrationFacts;
+}
+
+/** One entry is enough: a module scan passes the same unchanged config in a row. */
+let lastParsedWiring: CachedParsedWiring | undefined;
+
+/**
+ * Parses one wiring module and exposes the fail-safe registration decision.
+ *
+ * The previous parse, and the facts proven from it, are reused for the same
+ * source and parser loader, so a scan per module parses and walks the config
+ * once. A source that does not parse stays in the memo too: its raw-text
+ * answer is deterministic. When `files` is supplied, the module rule's import
+ * origins are computed per call, because intermediate files may change between
+ * scans, unless the filesystem was registered with `shareImportOrigins`: a
+ * diagnosis registers the one view it scans through, so its module scans reuse
+ * one pass.
+ *
+ * @param read - The wiring module read from the project
+ * @param loader - Internal parser-loader seam for tests
+ * @param files - Filesystem and project root for following relative imports
+ * @returns The wiring path and its per-symbol registration tests
+ */
+export async function wiringFacts(
+  read: ProjectWiring,
+  loader?: ConfigParserLoader,
+  files?: { readonly fs: IFileSystem; readonly dir: string },
+): Promise<WiringFacts> {
+  let cached = lastParsedWiring;
+  if (cached === undefined || cached.source !== read.source || cached.loader !== loader) {
+    const parser = await loadConfigParser(loader);
+    const parsed = parseFile(parser, read.source);
+    cached = {
+      source: read.source,
+      loader,
+      parser,
+      parsed,
+      facts: registrationFacts(read.source, parsed),
+    };
+    lastParsedWiring = cached;
+  }
+  const { path } = read;
+  const { facts } = cached;
+  const origins =
+    files === undefined || cached.parsed === undefined
+      ? undefined
+      : await importOrigins(files.fs, files.dir, read.source, cached.parsed, facts, cached.parser);
+  return {
+    path,
+    registers: (symbol: string) => registersIn(facts, symbol),
+    usesFile: (file: string, symbols: readonly string[]) => {
+      const origin = origins?.get(file);
+      return (
+        origin !== undefined &&
+        (origin.namespace ||
+          origin.names.has('default') ||
+          symbols.some((symbol) => origin.names.has(symbol)))
+      );
+    },
+  };
 }
 
 /**
@@ -274,8 +355,8 @@ function mentionsSymbol(source: string, symbol: string): boolean {
  * @param fs - The filesystem to read through
  * @param dir - The project's root directory (absolute)
  * @param spec - The family to scan for
- * @param wiring - The project's wiring module, when it has one — supplied by
- *   {@linkcode scanArtifacts} so it is read once rather than once per family
+ * @param wiring - The project's parsed wiring facts, when it has one — supplied by
+ *   {@linkcode scanArtifacts} so it is read and parsed once rather than once per family
  * @returns The admitted names, the rejected candidates, the newly-claimed files and
  *   the hand-registered ones
  * @throws {DuplicateArtifactNameError} When two admitted paths share a base name
@@ -284,7 +365,7 @@ export async function readArtifactNames(
   fs: IFileSystem,
   dir: string,
   spec: SeamSpec,
-  wiring?: ProjectWiring,
+  wiring?: WiringFacts,
 ): Promise<ArtifactScan> {
   const root = joinPath(dir, spec.dir);
 
@@ -381,7 +462,8 @@ export async function readArtifactNames(
     const wired =
       wiring === undefined || spec.exports.length === 0
         ? undefined
-        : symbols.find((symbol) => mentionsSymbol(wiring.source, symbol));
+        : (symbols.find((symbol) => wiring.registers(symbol)) ??
+          (wiring.usesFile(relative, symbols) ? symbols[0] : undefined));
     if (wired !== undefined) {
       manual.push({ path: relative, symbol: wired, wiredIn: wiring!.path });
       continue;
@@ -441,6 +523,7 @@ export class DuplicateArtifactNameError extends Error {
  * @param fs - The filesystem to read through
  * @param dir - The project's root directory (absolute)
  * @param specs - The families to scan
+ * @param loader - Internal parser-loader seam for tests
  * @returns Admitted names by schematic name, plus every rejected, newly-claimed and
  *   hand-registered candidate
  */
@@ -448,15 +531,19 @@ export async function scanArtifacts(
   fs: IFileSystem,
   dir: string,
   specs: readonly SeamSpec[],
+  loader?: ConfigParserLoader,
 ): Promise<ArtifactScanAll> {
   const artifacts: Record<string, readonly string[]> = {};
   const skipped: SkippedArtifact[] = [];
   const adopted: AdoptedArtifact[] = [];
   const manual: ManuallyWiredArtifact[] = [];
   const unreadable: UnreadableArtifact[] = [];
-  // Read once for the whole scan: ten families would otherwise re-read one file ten
-  // times against a path that is the same for all of them.
-  const wiring = await readProjectWiring(fs, dir);
+  // Read and parse once for the whole scan: ten families would otherwise re-read
+  // and re-parse one file ten times against a path that is the same for all of
+  // them. The one-entry memo in wiringFacts reuses the result across module scans
+  // of the same unchanged config.
+  const read = await readProjectWiring(fs, dir);
+  const wiring = read === undefined ? undefined : await wiringFacts(read, loader, { fs, dir });
   for (const spec of specs) {
     const scan = await readArtifactNames(fs, dir, spec, wiring);
     artifacts[spec.schematic] = scan.names;

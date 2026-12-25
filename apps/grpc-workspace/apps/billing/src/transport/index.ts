@@ -52,7 +52,7 @@ export function queueOptions(): QueuePluginOptions {
  * `...transportPlugins({ grpc: { clientInterceptors: [log] } })` —
  * where sync never changes them.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface TransportOptions {
   /**

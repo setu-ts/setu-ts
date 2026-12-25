@@ -56,7 +56,7 @@ export type RoomPublisher = (name: string, data: string | Uint8Array, exceptId?:
  * @param room - The room broadcast to
  * @param data - The payload, exactly as handed to `broadcast`
  * @param options - The caller's options
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type RoomBroadcaster = (
   room: Room,

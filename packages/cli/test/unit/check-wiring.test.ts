@@ -60,6 +60,24 @@ it('V12-59 reports installed uncalled providers once and respects starter owners
   expect(await unregistered('', new Set())).toEqual([]);
 });
 
+it('reports an installed logger nothing registers, but not under a starter that registers it', async () => {
+  const installed = new Set(['logger-plugin']);
+  expect(await unregistered('', installed)).toEqual([
+    { kind: 'plugin-unregistered', pkg: 'logger-plugin', symbol: 'LoggerPlugin' },
+  ]);
+  expect(await unregistered('app.register(LoggerPlugin());', installed)).toEqual([]);
+  for (const [pkg, symbol] of [
+    ['rest-starter', 'createRestApp'],
+    ['microservice-starter', 'createMicroserviceApp'],
+    ['full-stack-starter', 'createFullStackAppFromConfig'],
+  ]) {
+    expect(
+      await unregistered(`import { ${symbol} } from '@setu-ts/${pkg}';\n${symbol}({});`, installed),
+      pkg,
+    ).toEqual([]);
+  }
+});
+
 it('V12-59 recognises a provider called through an aliased import', async () => {
   const installed = new Set(['queue-plugin']);
   const aliased = "import { QueuePlugin as queue } from '@setu-ts/queue-plugin';";
@@ -136,6 +154,48 @@ it('classifies code and imports, masks strings/comments and refuses undecidable 
   expect(await classification('const label = `APP_CONTROLLERS`;', 'APP_CONTROLLERS')).toBe(
     'unwired',
   );
+});
+
+it('follows value-import aliases when classifying barrel wiring', async () => {
+  expect(
+    await classification(
+      "import { registerModules as rm } from './src/modules/index.ts';\nrm(app.router, app.services);",
+      'registerModules',
+    ),
+  ).toBe('wired');
+  expect(
+    await classification(
+      `import { "registerModules" as rm } from './src/modules/index.ts';\nrm(app.router, app.services);`,
+      'registerModules',
+    ),
+  ).toBe('wired');
+  expect(
+    await finding(
+      "import { registerModules as rm } from './src/modules/index.ts';",
+      'src/modules/index.ts',
+      ['registerModules'],
+      'registerModules',
+    ),
+  ).toEqual({
+    kind: 'unwired',
+    barrel: 'src/modules/index.ts',
+    symbols: ['registerModules'],
+    site: 'registerModules',
+    outcome: 'unwired',
+    unusedImports: ['registerModules'],
+  });
+  expect(
+    await classification(
+      "import { GENERATED_PLUGINS as P } from './src/plugins/index.ts';\nconst value = { ...P };",
+      'GENERATED_PLUGINS',
+    ),
+  ).toBe('wired');
+  expect(
+    await classification(
+      `import type { GENERATED_PLUGINS as P } from './src/plugins/index.ts';\nlet value: P;`,
+      'GENERATED_PLUGINS',
+    ),
+  ).toBe('unwired');
 });
 
 it('classifies a config reading env by bracket access, still refusing a computed constructor', async () => {

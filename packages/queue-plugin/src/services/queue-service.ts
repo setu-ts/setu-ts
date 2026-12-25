@@ -62,7 +62,7 @@ const PROBE_TIMEOUT_MS = 2000;
  * @param options - Queue configuration subset
  * @returns Resolved health cache and timeout
  * @throws {RangeError} For invalid cache, timeout or retry delay
- * @since 0.14.0
+ * @since 0.14.1
  * @internal
  */
 export function resolveQueueServiceOptions(options?: {
@@ -95,7 +95,7 @@ export function resolveQueueServiceOptions(options?: {
  * @param value - The declared value
  * @returns The resolved bound
  * @throws {RangeError} For any value outside the range
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function resolveDrainTimeoutMs(value: number | undefined): number {
   if (value === undefined) {
@@ -116,7 +116,7 @@ export function resolveDrainTimeoutMs(value: number | undefined): number {
  * @param option - The option's name, for the refusal text
  * @returns The validated limit
  * @throws {RangeError} For any value outside the range
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function resolveTimeoutMs(value: number, option: string): number {
   if (!Number.isInteger(value) || value < 1 || value > 2147483647) {
@@ -133,7 +133,7 @@ export function resolveTimeoutMs(value: number, option: string): number {
  * @param value - The configured priority
  * @returns The validated priority
  * @throws {RangeError} For any value outside the range
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function resolvePriority(value: number): number {
   if (!Number.isInteger(value) || value < 0 || value > 9) {
@@ -149,7 +149,7 @@ export function resolvePriority(value: number): number {
  * @param value - The configured limit
  * @returns The validated limit
  * @throws {RangeError} For any value outside the range
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function resolveLimiter(value: QueueRateLimit): QueueRateLimit {
   // `null` (a JavaScript caller) is the caller's fault, refused with the

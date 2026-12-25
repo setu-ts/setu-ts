@@ -199,6 +199,7 @@ function countWindow(policy: CircuitBreakerCountPolicy, now: () => number): IBre
     reset(): void {
       stamps = [];
     },
+    // eslint-disable-next-line no-restricted-syntax -- one window per breaker, not per request
     get failures(): number {
       const at = now();
       return stamps.filter((stamp) => at - stamp < timeout).length;
@@ -260,6 +261,7 @@ function rateWindow(policy: CircuitBreakerRatePolicy, now: () => number): IBreak
       calls.fill(0);
       failed.fill(0);
     },
+    // eslint-disable-next-line no-restricted-syntax -- one window per breaker, not per request
     get failures(): number {
       return totals(currentKey()).failures;
     },

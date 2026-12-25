@@ -11,6 +11,7 @@ import { createFakeFs } from '../../fixtures/fake-fs.ts';
 import { ADD_CHOICES } from '../../../src/commands/add.ts';
 import { runCli } from '../../../src/cli.ts';
 import { EXIT_INTERRUPTED } from '../../../src/constants.ts';
+import { listBrokers } from '../../../src/workspace/transport.ts';
 import type { PromptChoice, PromptSelection } from '../../../src/prompt.ts';
 import type { IFileSystem } from '@setu-ts/common';
 
@@ -71,13 +72,66 @@ describe('setu add choice prompts', () => {
       expect(await runCli(['add', short(choice.packages[0]!)], run.deps), run.err.join('\n')).toBe(
         0,
       );
+      // `--backplane messaging` needs the project's message broker, and a bare
+      // project has none, so only a project with one is offered it (below).
+      const offered = choice
+        .values()
+        .filter((value) => !(choice.flag === 'backplane' && value === 'messaging'));
       expect(prompt.asked).toContainEqual({
         question: `Choose the ${choice.flag} for ${choice.packages[0]}`,
-        values: choice.values(),
+        values: offered,
       });
-      expect(choice.values().length).toBeGreaterThan(1);
+      expect(offered.length).toBeGreaterThan(1);
     });
   }
+
+  it('offers the values only setu add accepts, and wires them exactly as the flags do', async () => {
+    const brokerValues = ADD_CHOICES.find((choice) => choice.flag === 'broker')!.values();
+    expect(brokerValues.at(-1)).toBe('custom');
+    // `--broker custom` is offered wherever `setu add messaging` runs.
+    const bare = createFakeFs({ '/app/package.json': '{}' });
+    const custom = recorder(({ values }) => ({ kind: 'answer', value: values.at(-1)! }));
+    const customRun = deps(bare, custom.ask);
+    expect(await runCli(['add', 'messaging'], customRun.deps), customRun.err.join('\n')).toBe(0);
+    expect(custom.asked).toEqual([
+      { question: 'Choose the broker for messaging-plugin', values: brokerValues },
+    ]);
+    expect(JSON.parse(bare.read('/app/package.json')).dependencies).toHaveProperty(
+      '@setu-ts/messaging-plugin',
+    );
+    expect(customRun.out.join('\n')).toContain(
+      "A custom broker is your own ICustomMessageBroker instance; register MessagingPlugin({ broker: 'custom', instance: <your broker> }) in setu.config.ts.",
+    );
+
+    // `--backplane messaging` needs the project's broker, so a project with one is asked.
+    const fs = createFakeFs();
+    const scaffold = deps(fs, undefined, '/work');
+    expect(
+      await runCli(
+        ['new', 'svc', '--template', 'microservice', '--runtime', 'node'],
+        scaffold.deps,
+      ),
+      scaffold.err.join('\n'),
+    ).toBe(0);
+    const messaging = recorder(({ values }) => ({ kind: 'answer', value: values.at(-1)! }));
+    const messagingRun = deps(fs, messaging.ask, '/work/svc');
+    expect(
+      await runCli(['add', 'realtime-backplane'], messagingRun.deps),
+      messagingRun.err.join('\n'),
+    ).toBe(0);
+    expect(messaging.asked).toEqual([
+      {
+        question: 'Choose the backplane for realtime-backplane-plugin',
+        values: ['memory', 'redis', 'messaging'],
+      },
+    ]);
+    expect(fs.read('/work/svc/setu.config.ts')).toContain(
+      "RealtimeBackplanePlugin({ transport: 'messaging' })",
+    );
+    expect(messagingRun.out.join('\n')).toContain(
+      "setu.config.ts now registers RealtimeBackplanePlugin({ transport: 'messaging' }).",
+    );
+  });
 
   it('lists memory (or log, or no) first, so Enter keeps the documented default', () => {
     for (const choice of ADD_CHOICES) {
@@ -378,6 +432,36 @@ describe('setu add choice prompts', () => {
     expect(reads).toBeLessThan(200);
   });
 
+  it('never offers the messaging backplane without a broker, however wide the batch', async () => {
+    const batch = ['queue', 'cache', 'scheduler', 'realtime-backplane'];
+    const offeredTo = async (packages: readonly string[], manifest = '{}') => {
+      const prompt = recorder(({ values }) => ({ kind: 'answer', value: values[0]! }));
+      const run = deps(createFakeFs({ '/app/package.json': manifest }), prompt.ask);
+      expect(await runCli(['add', ...packages], run.deps), run.err.join('\n')).toBe(0);
+      return prompt.asked.find(({ question }) => question.startsWith('Choose the backplane'))!
+        .values;
+    };
+    // Past the 32-combination cap nothing is narrowed by the dry run.
+    expect(await offeredTo(['mail', 'storage', ...batch])).toEqual(['memory', 'redis']);
+    expect(await offeredTo(batch)).toEqual(['memory', 'redis']);
+    // An unreadable config names no broker, and silences no question.
+    const unreadable = createFakeFs({ '/app/package.json': '{}', '/app/setu.config.ts': 'x' });
+    const readFile = unreadable.readFile.bind(unreadable);
+    unreadable.readFile = (path) =>
+      path.endsWith('setu.config.ts')
+        ? Promise.reject(Object.assign(new Error('EACCES'), { code: 'EACCES' }))
+        : readFile(path);
+    const prompt = recorder(({ values }) => ({ kind: 'answer', value: values[0]! }));
+    await runCli(['add', ...batch], deps(unreadable, prompt.ask).deps);
+    expect(prompt.asked).toHaveLength(4);
+    expect(prompt.asked.at(-1)!.values).toEqual(['memory', 'redis']);
+    // An installed broker, or one the same batch adds, keeps it.
+    expect(
+      await offeredTo(batch, '{"dependencies":{"@setu-ts/messaging-plugin":"^0.14.0"}}'),
+    ).toEqual(['memory', 'redis', 'messaging']);
+    expect(await offeredTo(['messaging', ...batch])).toEqual(['memory', 'redis', 'messaging']);
+  });
+
   it('asks nothing when every offered database arm conflicts with an existing config', async () => {
     const prompt = recorder();
     const run = deps(
@@ -419,6 +503,9 @@ describe('setu add choice prompts', () => {
           : `--${choice.flag} ${choice.values().join('|')} selects`,
       );
     expect(help).toContain('--yes, -y takes');
+    // The two values only `setu add` accepts are listed with the rest.
+    expect(help).toContain(`--broker ${[...listBrokers(), 'custom'].join('|')} selects messaging.`);
+    expect(help).toContain('--backplane memory|redis|messaging selects realtime-backplane.');
   });
 });
 

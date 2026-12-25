@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Public website for Setu-TS. A standalone pnpm project outside the repository workspace, never in a published package's dependency graph.",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.23.4"
   },
   "scripts": {
     "dev": "ASTRO_TELEMETRY_DISABLED=1 astro dev",
@@ -14,9 +14,9 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@astrojs/sitemap": "^3.0.0",
-    "astro": "^5.0.0",
-    "zod": "^3.25.76"
+    "@astrojs/sitemap": "^3.7.8",
+    "astro": "^7.5.3",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "hast-util-from-html": "^2.0.0",

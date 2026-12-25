@@ -132,6 +132,8 @@ The selected `.br` sidecar is sent with `Content-Encoding: br`; the selected `.g
 with `Content-Encoding: gzip`. Every variant sends `Vary: Accept-Encoding`. Conditional requests are
 evaluated after negotiation, against the selected representation's ETag.
 
+<!-- version:history -->
+
 A sidecar is a second path the request never named, so it must stay inside `root` like the file it
 stands in for: a symlinked `app.js.br` whose real path leaves the root is ignored and the original
 is served (since 0.14.0). The check reads real paths through `fs.realPath`; on a file system without

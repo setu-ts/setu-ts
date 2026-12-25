@@ -1,6 +1,6 @@
 /** Shared SQS v1 wire codec. Internal; never barrel-exported. */
 
-/** Validated work envelope; headers are validated separately from work. @since 0.14.0 */
+/** Validated work envelope; headers are validated separately from work. @since 0.14.1 */
 export interface ISqsEnvelope<T = unknown> {
   /** Wire version, fixed at one. */
 
@@ -25,7 +25,7 @@ export interface ISqsEnvelope<T = unknown> {
  * @param job - Work identity, payload and optional delivery defaults
  * @returns The v1 JSON body
  * @throws {TypeError} When work is not a valid envelope or cannot be serialized
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function encodeSqsEnvelope<T>(job: Omit<ISqsEnvelope<T>, 'v'>): string {
   const body = JSON.stringify({ ...job, v: 1 });
@@ -40,7 +40,7 @@ export function encodeSqsEnvelope<T>(job: Omit<ISqsEnvelope<T>, 'v'>): string {
  * @param polledName - Name owned by the polled queue
  * @returns Validated envelope or a fixed refusal reason; never throws
  * @throws Never
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function decodeSqsEnvelope(
   body: string,

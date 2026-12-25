@@ -88,9 +88,8 @@ export class OutboundRequestRefusedError extends Error {
   readonly address?: string;
 
   /**
-   * The response status: the redirect's, for the `'redirect'` reason, and the
-   * status the server answered with, for a `'response-too-large'` refused on
-   * its declared `Content-Length` before the body was read.
+   * The status the server answered with, for the `'redirect'` and
+   * `'response-too-large'` reasons.
    */
   readonly status?: number;
 
@@ -105,7 +104,7 @@ export class OutboundRequestRefusedError extends Error {
    * @param origin - The request target's origin (scheme, host and port; no path or query)
    * @param details - The refused `address` for the `'address'` reason (with an
    *   optional range name for the message only), the response `status` for the
-   *   `'redirect'` reason and a declared-length `'response-too-large'`; omitted names use the rule's own wording
+   *   `'redirect'` and `'response-too-large'` reasons; omitted names use the rule's own wording
    */
   constructor(
     reason: OutboundRefusalReason,

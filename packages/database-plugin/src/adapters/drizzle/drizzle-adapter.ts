@@ -43,12 +43,14 @@ import {
   DATABASE_POOL_CAPACITY,
   DATABASE_PROBE_ACQUIRE_TIMEOUT,
   DATABASE_QUERY_PROGRESS,
+  DATABASE_UNCOUNTED_QUERIES,
   isSaturated,
   PoolSaturatedProbeSkipped,
   readPoolCapacity,
 } from '../../health/database-capacity.ts';
 import {
   isPoolAcquireTimeout,
+  isStatementRefusal,
   isUnansweredConnect,
   isValueTypeRefusal,
 } from '../../errors/classify.ts';
@@ -287,13 +289,17 @@ export class DrizzleAdapter implements IDatabaseAdapter {
    * runtime shape and the feature-detection contract unchanged.
    */
 
-  /** Queries this adapter has seen resolve: `rawQuery` and every data-source call. */
+  /**
+   * Queries this adapter has seen the database answer, by resolving or by
+   * refusing the statement: `rawQuery` and every data-source call.
+   */
   #completedQueries = 0;
 
   /**
    * Whether the typed query seam (`getDrizzleDatabase` /
    * `getDrizzleTransaction`) has handed out a native instance. Its queries
-   * bypass {@link #completedQueries}, so from then on progress is unobservable.
+   * bypass {@link #completedQueries}, so from then on a count that does not move
+   * proves nothing.
    */
   #nativeHandleIssued = false;
   /** Whether the last reachability probe timed out waiting for a pool client (M139f V8-3). */
@@ -350,6 +356,10 @@ export class DrizzleAdapter implements IDatabaseAdapter {
     if (poolStats !== undefined) {
       this.attachPoolStats(poolStats);
     }
+    const seams = this as unknown as Record<symbol, unknown>;
+    seams[DATABASE_QUERY_PROGRESS] = () => this.#completedQueries;
+    seams[DATABASE_UNCOUNTED_QUERIES] = () => this.#nativeHandleIssued;
+    seams[DATABASE_PROBE_ACQUIRE_TIMEOUT] = () => this.#probeAcquireTimedOut;
     // The typed-query seam (M70j) is attached here rather than declared as a
     // computed-key method for the same TS9038 reason recorded on the capacity
     // seams above; `readDrizzleQueryHandle` reads it structurally.
@@ -363,13 +373,9 @@ export class DrizzleAdapter implements IDatabaseAdapter {
     };
   }
 
-  /** Binds capacity, completed-query and acquire-timeout observations. */
+  /** Binds the capacity reader, from the option or from pg-pool's counters. */
   private attachPoolStats(poolStats: NonNullable<DrizzleAdapterOptions['poolStats']>): void {
-    const seams = this as unknown as Record<symbol, unknown>;
-    seams[DATABASE_POOL_CAPACITY] = poolStats;
-    seams[DATABASE_QUERY_PROGRESS] = () =>
-      this.#nativeHandleIssued ? null : this.#completedQueries;
-    seams[DATABASE_PROBE_ACQUIRE_TIMEOUT] = () => this.#probeAcquireTimedOut;
+    (this as unknown as Record<symbol, unknown>)[DATABASE_POOL_CAPACITY] = poolStats;
   }
 
   /** @inheritdoc */
@@ -575,11 +581,14 @@ export class DrizzleAdapter implements IDatabaseAdapter {
    * - When the capacity snapshot (`poolStats`, or pg-pool's counters) reports every connection busy with callers waiting
    *   (`idle === 0 && waiting > 0`), no `SELECT 1` is queued at all — a
    *   queued probe is one more waiter on the pool it is measuring.
-   * - A pool-wait, new-connection or query-read timeout is rethrown,
-   *   since the database never answered either way.
+   * - A pool-wait, new-connection or query-read timeout, or a mysql2 pool
+   *   refusal (`POOL_ENQUEUELIMIT`, `POOL_CONNLIMIT`), is rethrown, since the
+   *   database never answered either way.
    *
-   * The `database` indicator then reads the capacity snapshot to tell a
-   * saturated pool (`up`, `reachable: 'unknown'`) from an unanswered probe.
+   * The `database` indicator then reads the capacity snapshot or, when there is
+   * no capacity source, the refusal itself or a caller that had to queue in a
+   * mysql2 pool, to tell a saturated pool (`up`,
+   * `reachable: 'unknown'`) from an unanswered probe.
    */
   async #probeWithRawQuery(): Promise<boolean> {
     const generation = {};
@@ -725,8 +734,7 @@ export class DrizzleAdapter implements IDatabaseAdapter {
     // adapter used to do — fails inside Drizzle with `query.getSQL is not a
     // function`, so `query()` could never work on any driver.
     const statement = new sqlClass(bindRawStatement(sql, params ?? [], tag));
-    const result = await execute.call(this._db, statement);
-    this.#completedQueries++;
+    const result = await this.#countingAnswer(() => execute.call(this._db, statement));
     return (result as { rows?: T[] }).rows ?? (result as T[]);
   }
 
@@ -753,9 +761,27 @@ export class DrizzleAdapter implements IDatabaseAdapter {
   }
 
   /**
-   * Wraps every method of a data source so each call that RESOLVES counts as
-   * a completed query (M101a V8-3). A rejection is not progress: a hung
-   * database rejects at the pool's connection timeout, if at all. Each call
+   * Runs one call and counts it when the database answered: it resolved, or the
+   * server refused the statement itself (a duplicate, a refused value, a
+   * constraint). No other rejection is progress: a hung database rejects at the
+   * pool's connection timeout, if at all.
+   *
+   * @param call - The call to run
+   * @returns The call's result
+   */
+  async #countingAnswer<T>(call: () => Promise<T>): Promise<T> {
+    try {
+      const result = await call();
+      this.#completedQueries++;
+      return result;
+    } catch (error) {
+      if (isStatementRefusal(error)) this.#completedQueries++;
+      throw error;
+    }
+  }
+
+  /**
+   * Wraps every method of a data source in {@link #countingAnswer}. Each call
    * first refuses once a mysql2 session reported `NO_BACKSLASH_ESCAPES`, so a
    * repository obtained before the report refuses too.
    *
@@ -767,9 +793,9 @@ export class DrizzleAdapter implements IDatabaseAdapter {
     for (const [name, method] of Object.entries(source)) {
       wrapped[name] = async (...args: unknown[]): Promise<unknown> => {
         this.#assertSqlModeAccepted();
-        const result = await (method as (...a: unknown[]) => Promise<unknown>)(...args);
-        this.#completedQueries++;
-        return result;
+        return await this.#countingAnswer(() =>
+          (method as (...a: unknown[]) => Promise<unknown>)(...args),
+        );
       };
     }
     return wrapped as unknown as DataSource;
@@ -1680,8 +1706,8 @@ function containsExpression(
   // mysql2.query interpolates bound strings into the query text with
   // backslash escapes, so a backslash in the value is sent as char(92),
   // outside any literal. That does not make NO_BACKSLASH_ESCAPES supported:
-  // mysql2 escapes a quote as \', which does not parse under that mode, so
-  // the adapter refuses the mode on mysql2 (`mysql2-escape-guard.ts`).
+  // mysql2 before 3.25.0 escapes a quote as \', which does not parse under
+  // that mode, so the adapter refuses the mode on mysql2 (`mysql2-escape-guard.ts`).
   const segments = pattern.split('\\');
   if (segments.length === 1) return sql`${column} like ${pattern} escape '!'`;
   // One flat `concat(seg, char(92), seg, …)` with every segment bound. Nesting

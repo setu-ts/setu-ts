@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/session-plugin",
-  "version": "0.13.0",
+  "version": "0.14.1",
   "description": "Encrypted cookie sessions with pluggable stores and synchronizer-token form CSRF",
   "repository": {
     "type": "git",

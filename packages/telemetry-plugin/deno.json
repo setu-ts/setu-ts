@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/telemetry-plugin",
-  "version": "0.13.0",
+  "version": "0.14.1",
   "license": "MIT",
   "exports": "./src/index.ts",
   "tests": {
@@ -28,7 +28,7 @@
     "@opentelemetry/resources": "npm:@opentelemetry/resources@^3.1.2",
     "@opentelemetry/sdk-trace": "npm:@opentelemetry/sdk-trace@^3.1.2",
     "mongodb": "npm:mongodb@^7.8.0",
-    "mysql2/promise": "npm:mysql2@^3.24.4/promise",
+    "mysql2/promise": "npm:mysql2@^3.25.0/promise",
     "redis": "npm:redis@6.x",
     "vitest": "npm:vitest@5.0.3"
   }

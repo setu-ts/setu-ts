@@ -281,7 +281,7 @@ export function frameByteLength(data: string | Uint8Array): number {
  * @param options - The resolved plugin options
  * @param routeHeartbeat - Whether the matched route takes part in the heartbeat
  * @returns `true` when the frame is a heartbeat reply to drop
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function isHeartbeatEcho(
   data: string | Uint8Array,

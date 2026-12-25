@@ -40,6 +40,8 @@ import {
   buildUpdate,
   buildUpdateWhere,
   D1_COUNT_ALIAS,
+  D1_WRITE_REFUSED_DETAILS,
+  d1CallerRefusal,
 } from './d1-sql.ts';
 
 /**
@@ -473,12 +475,19 @@ export function createD1TransactionDataSource(
       // under a comment that had itself been pasted twice.
       for (const pk of target.primaryKey) {
         if (data[pk] === undefined) {
-          throw new CloudflareUnsupportedError(
-            `D1: create() inside a transaction requires an explicit ` +
-              `'${pk}' for '${target.table}'. D1 has no interactive ` +
-              'transaction, so writes are buffered and flushed as one batch() at commit, ' +
-              'and a generated key is not known until then. Supply the key, or create ' +
-              'outside the transaction where RETURNING * provides it.',
+          // The caller's write is the fault, so it answers 400 with a fixed
+          // detail: this message names the table and the platform's transaction
+          // model, which are the developer's to read in the log, not the
+          // caller's to be served.
+          throw d1CallerRefusal(
+            new CloudflareUnsupportedError(
+              `D1: create() inside a transaction requires an explicit ` +
+                `'${pk}' for '${target.table}'. D1 has no interactive ` +
+                'transaction, so writes are buffered and flushed as one batch() at commit, ' +
+                'and a generated key is not known until then. Supply the key, or create ' +
+                'outside the transaction where RETURNING * provides it.',
+            ),
+            D1_WRITE_REFUSED_DETAILS.missingKey,
           );
         }
       }

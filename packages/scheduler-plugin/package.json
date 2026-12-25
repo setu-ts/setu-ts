@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/scheduler-plugin",
-  "version": "0.13.0",
+  "version": "0.14.1",
   "description": "Cron, interval, and delayed jobs with distributed locking",
   "repository": {
     "type": "git",

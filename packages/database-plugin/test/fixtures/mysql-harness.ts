@@ -29,6 +29,9 @@ export async function mysqlHarness(
     port: Number(endpoint.port || 3306),
     user: decodeURIComponent(endpoint.username),
     password: decodeURIComponent(endpoint.password),
+    // mysql2 3.26 retrieves MySQL 8.4's RSA key over plain TCP only on request. The test
+    // containers are on loopback; the Prisma MariaDB adapter below takes the same option.
+    allowPublicKeyRetrieval: true,
   };
   const admin = await createConnection(options);
   // Every resource is owned from the moment it exists: the steps run newest
@@ -73,7 +76,6 @@ export async function mysqlHarness(
           ...options,
           database: name,
           connectionLimit: connections,
-          allowPublicKeyRetrieval: true,
           ...(lockWaitTimeout === undefined
             ? {}
             : { initSql: `SET SESSION innodb_lock_wait_timeout = ${lockWaitTimeout}` }),

@@ -48,7 +48,7 @@ import type { WriteStampOptions } from '../interfaces/index.ts';
  * says so).
  *
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type WriteStampValueForm = NonNullable<WriteStampOptions['value']>;
 
@@ -59,7 +59,7 @@ export type WriteStampValueForm = NonNullable<WriteStampOptions['value']>;
  * construction — and at a per-tenant build — never at the first write.
  *
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class WriteStampConfigError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */
@@ -83,7 +83,7 @@ export class WriteStampConfigError extends Error {
  * Internal — not exported from the package barrel.
  *
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface WriteStamps {
   /** The stamped entities' keys, through {@linkcode WriteStamps.entityKey}. */
@@ -158,7 +158,7 @@ const STAMP_FIELD_NAMES: ReadonlySet<string> = new Set([
  * @param options - The `stamps` option to check
  * @throws {WriteStampConfigError} When a member is malformed, a `*By` field
  *   is enabled without an actor, or two enabled fields share a column
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function checkWriteStampOptions(options: WriteStampOptions): void {
   // Read as untyped input: `stamps: null` from JavaScript is named, not a
@@ -296,7 +296,7 @@ export function checkWriteStampOptions(options: WriteStampOptions): void {
  * @returns The compiled layer, or `undefined` for an absent option
  * @throws {WriteStampConfigError} When the option is malformed — see
  *   {@linkcode checkWriteStampOptions} for every refused shape
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function compileWriteStamps(
   options: WriteStampOptions | undefined,
@@ -369,7 +369,7 @@ function formatStamp(form: WriteStampValueForm, ms: number): Date | string | num
  *   fields and strips creation attribution at the enabled fields' names
  * @param data - The write's payload, as the caller supplied it
  * @returns The data to write: the same object when unstamped, a stamped copy otherwise
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function stampWriteData(
   stamps: WriteStamps | undefined,

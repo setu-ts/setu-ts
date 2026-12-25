@@ -45,9 +45,11 @@ export type CronHandler = (controller: IScheduledController) => void | Promise<v
  */
 export interface WorkersCronOptions {
   /**
-   * Reports the two paths that would otherwise be silent: a trigger firing
-   * with no handler registered for its expression, and a handler that rejects.
-   * Omitted leaves both silent.
+   * Adds a structured log line to the two failure paths: a `warn` when a
+   * trigger fires with no handler registered for its expression, and an
+   * `error` for each handler that rejects. Both paths throw to the platform
+   * with or without a logger, so the invocation is counted as failed either
+   * way; omitted, the thrown error is the only report.
    */
   readonly logger?: ILogger;
 }

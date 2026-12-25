@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/runtime",
-  "version": "0.13.0",
+  "version": "0.14.1",
   "description": "Runtime services and HTTP adapters for Node.js, Deno, Bun, and Cloudflare Workers",
   "repository": {
     "type": "git",
@@ -45,7 +45,7 @@
     "build": "tsc -b"
   },
   "dependencies": {
-    "@hono/node-server": "^2.0.0",
+    "@hono/node-server": "^2.1.13",
     "@setu-ts/common": "workspace:^",
     "ipaddr.js": "^2.5.0"
   },

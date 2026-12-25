@@ -8,10 +8,26 @@ scrubbed before they reach the caller or log. Classification reads the raw signa
 `Failed query:` wrapper keeps its SQL with placeholders and loses its bound values, from the
 message, the whole multiline stack header and `params`. A SQLSTATE class 22 cause (data exception:
 invalid text, out of range, bad date, bad enum) is rebuilt from its code, because PostgreSQL's
-message quotes the rejected input. The scrub does not change how an error is classified. Two limits:
-an error from a query built through `getDrizzleDatabase(...)`, or a raw driver call, never passes
-through the service and is logged as the driver wrote it; and the scrub walks at most five causes,
-so a value nested deeper survives. It is not a general log-redaction policy, and request paths
+message quotes the rejected input. MySQL's wrong-type (1366), truncated-value (1292), wrong-value
+(1525, and 1411 for a function), no-partition (1526), out-of-range expression (1690), character-set
+conversion (3854) and duplicate-entry (1062) errors are rebuilt the same way, without mysql2's
+`sqlMessage` and `sql`; a duplicate entry keeps the name of the key it hit. MongoDB's duplicate key
+(11000) is rebuilt too and keeps the index name. An input Prisma refuses itself gets a fixed message
+on a repository call; a native Prisma call inside `db.transaction` keeps Prisma's own message, which
+prints the call's arguments, so that value reaches the log. Any other driver error keeps the
+driver's message, on every database, and that message can itself quote a value: a trigger that puts
+one in its own error text is an example. Drizzle's wrapper around such an error still loses its
+bound values. An error that is not rebuilt keeps the driver's own fields on the `cause` (mysql2's
+`sql` and `sqlMessage`, PostgreSQL's `detail`, the text in the `meta` of Prisma's `P2002`); the
+framework's logger does not write them, so do not log the raw `cause`. On Prisma, a `P2010` (raw
+statement) or `P2039` (model query) error, whose message embeds the driver's, is rebuilt when the
+driver error is one of the listed codes. The scrub does not change how an error is classified. Two
+limits: an error from a query built through `getDrizzleDatabase(...)`, or a raw driver call, never
+passes through the service and is logged as the driver wrote it; and the scrub follows causes and
+grouped `errors` (`Promise.any`) at most five levels deep, so a value deeper than that survives. Of
+the groups in one error it covers every member the framework's logger prints and up to 4,096 more;
+members past that stay as they are, except that a group holding a cleaned error can lose members
+when the error groups more than 100,000. It is not a general log-redaction policy, and request paths
 logged by the request logger are outside it.
 
 Seven built-in adapter arms ship — `memory` (the zero-dependency default), `prisma`, `drizzle`,
@@ -98,22 +114,34 @@ message naming only the name and code; the original query and payload are discar
 
 ### Drizzle pool setup
 
-The application owns the pool and should report its idle-client errors:
+The application owns the pool and should report its idle-client errors. The pool and the driver
+imports go in a module of their own that `setu.config.ts` imports, because `setu check` cannot read
+a `setu.config.ts` that imports `pg` or `drizzle-orm`: it warns (`setu.W001`), and fails under
+`--strict`:
 
 ```typescript
+// src/database.ts
 import { Pool } from 'pg';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { describeError } from '@setu-ts/common';
-import { createDrizzleDatabase, DatabasePlugin } from '@setu-ts/database-plugin';
+import { createDrizzleDatabase } from '@setu-ts/database-plugin';
 
-const pool = new Pool({ connectionString: process.env['DATABASE_URL']! });
-pool.on('error', (error: Error) => logger.warn('Database pool error', { error: describeError(error) }));
+export const pool = new Pool({ connectionString: process.env['DATABASE_URL']! });
+pool.on('error', (error: Error) => console.warn('Database pool error', describeError(error)));
 const database = drizzle(pool);
+export const drizzleInstance = createDrizzleDatabase(database, (db, work) => db.transaction(work));
+```
+
+```typescript
+// setu.config.ts
+import { DatabasePlugin } from '@setu-ts/database-plugin';
+import { drizzleInstance } from './src/database.ts';
+
 const plugin = DatabasePlugin({
   type: 'drizzle',
   options: {
-    drizzleInstance: createDrizzleDatabase(database, (db, work) => db.transaction(work)),
-    drizzleTables: { User: users },
+    drizzleInstance,
+    drizzleTables: { User: users }, // your Drizzle table objects
   },
 });
 ```
@@ -348,6 +376,16 @@ export const database = DatabasePlugin({
 });
 ```
 
+**MySQL 8.4's default sign-in.** Accounts use `caching_sha2_password` by default. The first sign-in
+after a server restart needs an encrypted connection or the server's RSA public key, and since
+mysql2 3.26.0 a plain TCP connection refuses to fetch that key. With the example as written, an app
+that is already running then answers `500` until its connections can sign in again, and a fresh
+start fails with `UnsupportedSqlModeError`, whose `cause.cause.code` is mysql2's
+`PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`. Give `createPool` one of these: `ssl` with your server's CA (the
+usual choice in production), `serverPublicKey` with the key you trust, or
+`allowPublicKeyRetrieval: true` on a network you trust, since anyone on the path could substitute
+their own key and recover the password.
+
 MySQL has no `RETURNING`, so a write builder without `returning()` takes the affected-row path:
 
 - `update` runs `UPDATE … WHERE key`, then reads the row back by key; it rejects as not found only
@@ -378,15 +416,18 @@ outside `LIMIT`. The adapter detects MySQL from the instance's class name; pass 
 cannot name it, or a `contains` keeps the backslash form and an `offset` with no `limit` sends
 invalid MySQL.
 
+<!-- version:history -->
+
 **`NO_BACKSLASH_ESCAPES` is refused on mysql2.** Drizzle on mysql2 does not support it for bound
-values: mysql2 writes each bound string into the query text, escaping `'` as `\'`, and under that
-mode the quote ends the literal, so a value such as `' OR 1=1 -- ` changes the statement. Since
-0.14.0 the adapter refuses it. `connect()` reads `@@SESSION.sql_mode`, on the primary and on every
-replica of a `withReplicas()` instance, and throws `UnsupportedSqlModeError` when any of them
-reports the mode. It also throws `UnsupportedSqlModeError` when a read fails or gets no answer
-within a fixed 2000 ms (the readiness probe's default bound; `requestTimeoutMs` does not change it),
-with the driver error or the expiry as its `cause`. So `connect()` now fails when MySQL is
-unreachable or stalls. A result with no `sql_mode`, or a `withReplicas()` wrapper whose members
+values: mysql2 before 3.25.0 writes each bound string into the query text, escaping `'` as `\'`, and
+under that mode the quote ends the literal, so a value that contains a quote can change the
+statement (GHSA-f763-mv98-7rv9). The application supplies mysql2, so the refusal holds on every
+version. Since 0.14.0 the adapter refuses it. `connect()` reads `@@SESSION.sql_mode`, on the primary
+and on every replica of a `withReplicas()` instance, and throws `UnsupportedSqlModeError` when any
+of them reports the mode. It also throws `UnsupportedSqlModeError` when a read fails or gets no
+answer within a fixed 2000 ms (the readiness probe's default bound; `requestTimeoutMs` does not
+change it), with the driver error or the expiry as its `cause`. So `connect()` now fails when MySQL
+is unreachable or stalls. A result with no `sql_mode`, or a `withReplicas()` wrapper whose members
 cannot all be read, is refused the same way, with no `cause`: a configuration fault a retry does not
 fix. Every such unread case sets the error's `unreadReason`; a session that reported the mode does
 not. A `withReplicas()` wrapper is recognised by its `$primary`/`$replicas` shape, nested wrappers
@@ -409,9 +450,9 @@ Three cases are not covered:
   holds no connection to read the mode from.
 
 Turn `NO_BACKSLASH_ESCAPES` off for the application's sessions (the global `sql_mode`,
-`init_connect`, the application's own `SET SESSION`). A mysql2 release containing
-sidorares/node-mysql2#4684 fixes the escaping once it is stable, but this refusal does not read the
-mysql2 version.
+`init_connect`, the application's own `SET SESSION`). mysql2 3.25.0 and later
+(sidorares/node-mysql2#4684) escape bound values for the mode the server reports, but this refusal
+does not read the mysql2 version.
 
 **mysql-proxy.** Drizzle's `drizzle-orm/mysql-proxy` driver refuses `transaction()`, so on it the
 write and its read-back run unwrapped. The outcome is still decided by the write's count, but the

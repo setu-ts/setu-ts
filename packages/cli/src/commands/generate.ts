@@ -6,6 +6,7 @@
 
 import { runWithProjectLock, type IProjectLockDependencies } from '../utils/project-lock.ts';
 import { reportAgentsHint } from '../utils/agents-hint.ts';
+import { dirArgument } from '../utils/dir-argument.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
 import { moduleRouteBase } from '../schematics/module-route-base.ts';
 import { API_REQUIRES_PAGE } from '../schematics/module-full-stack.ts';
@@ -165,7 +166,11 @@ export function availableSchematics(
 const MIDDLEWARE_SEAM_NOTE =
   'The middleware barrel (src/middleware/index.ts) adds this middleware to every request once setu.config.ts walks GENERATED_MIDDLEWARE.';
 
-function printSchematics(installed: ReadonlySet<string>, log: (message: string) => void): void {
+function printSchematics(
+  installed: ReadonlySet<string>,
+  log: (message: string) => void,
+  at: string,
+): void {
   log(`Usage: ${PROGRAM_NAME} generate <schematic> <name> [options]`);
   log('');
   log('Schematics:');
@@ -177,7 +182,7 @@ function printSchematics(installed: ReadonlySet<string>, log: (message: string) 
     } else {
       log(
         `  ${name}  (unavailable — run \`${PROGRAM_NAME} add ` +
-          `${requiresPlugin!.replace(/-plugin$/, '')}\`)`,
+          `${requiresPlugin!.replace(/-plugin$/, '')}${at}\`)`,
       );
     }
   }
@@ -220,7 +225,7 @@ function printSchematics(installed: ReadonlySet<string>, log: (message: string) 
  * @param deps - Filesystem, clock, and output sinks
  * @returns `0` on success or explicit help, `1` on a runtime error,
  *   or `2` on a usage error, including a missing schematic
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function runGenerateCommand(
   args: ParsedArgs,
@@ -274,7 +279,9 @@ export async function runGenerateCommand(
 
 /** Generates with exactly one acquisition owned by its caller. */
 async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): Promise<number> {
-  const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
+  const dirFlag = stringFlag(args.flags, 'dir');
+  const dir = resolveDir(deps.cwd, dirFlag);
+  const at = dirArgument(dirFlag);
 
   // Dispatched FIRST, before `--help` and before the plugin scan: `app` adds a
   // workspace member rather than generating a file into a project, so it has its
@@ -286,6 +293,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       fs: deps.fs,
       cwd: deps.cwd,
       dir,
+      at,
       log: deps.log,
       error: deps.error,
       ...(deps.portAvailable === undefined ? {} : { portAvailable: deps.portAvailable }),
@@ -300,6 +308,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     return await runLibraryCommand(args, {
       fs: deps.fs,
       dir,
+      at,
       log: deps.log,
       error: deps.error,
       ...(deps.interrupt === undefined ? {} : { interrupt: deps.interrupt }),
@@ -309,7 +318,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   // `--help` is never an error, with or without a schematic named.
   if (args.flags['help'] === true || args.flags['h'] === true) {
     const installed = await detectPlugins(deps.fs, dir);
-    printSchematics(installed, deps.log);
+    printSchematics(installed, deps.log, at);
     return EXIT_OK;
   }
 
@@ -392,7 +401,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   if (schematicName === undefined) {
     // A missing schematic is a usage error. Explicit help prints the same
     // listing on stdout and succeeds.
-    printSchematics(await detectPlugins(deps.fs, dir), deps.error);
+    printSchematics(await detectPlugins(deps.fs, dir), deps.error, at);
     return EXIT_USAGE;
   }
 
@@ -429,7 +438,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       );
       // The listing follows the bare form's stderr path: a usage error prints
       // its guidance where the exit code sends it.
-      printSchematics(await detectPlugins(deps.fs, dir), deps.error);
+      printSchematics(await detectPlugins(deps.fs, dir), deps.error, at);
       return EXIT_USAGE;
     }
 
@@ -470,7 +479,11 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
         project.marker,
       )}); generate inside a member instead.`,
     );
-    deps.error(`  Pass --dir apps/<member>.`);
+    deps.error(
+      dirFlag === undefined
+        ? '  Pass --dir apps/<member>.'
+        : `  Pass${dirArgument(dirFlag.replace(/\/+$/, ''))}/apps/<member>.`,
+    );
     return EXIT_USAGE;
   }
   if (project.kind === 'unreadable') {
@@ -577,7 +590,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       `Run \`${cliInvocation(runtime)} add ${requiredPlugin.replace(
         /-plugin$/,
         '',
-      )}\`, then this command again.`,
+      )}${at}\`, then this command again.`,
     );
     return EXIT_ERROR;
   }
@@ -593,7 +606,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   if (PLACED_SCHEMATICS.includes(schematicName)) {
     if (module !== undefined && modules.length === 0) {
       deps.error(
-        `This project has no modules; run \`${cliInvocation(runtime)} g module ${escapeName(module)}\` first, or drop --module.`,
+        `This project has no modules; run \`${cliInvocation(runtime)} g module ${escapeName(module)}${at}\` first, or drop --module.`,
       );
       return EXIT_ERROR;
     }
@@ -736,7 +749,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
         deps.error(
           schematicName === 'module'
             ? `Choose another module name: this project's module routes are mounted at ${moduleRouteBase('<module name>', installed)}.`
-            : `Choose another name, or place the ${schematicName} in a module: setu g module orders (with --adopt-controllers if the project has controllers), then setu g ${schematicName} ${names.kebab} --module orders (which yields ${moduleRouteBase('orders', installed)}/${names.kebab}).`,
+            : `Choose another name, or place the ${schematicName} in a module: setu g module orders${at} (with --adopt-controllers if the project has controllers), then setu g ${schematicName} ${names.kebab} --module orders${at} (which yields ${moduleRouteBase('orders', installed)}/${names.kebab}).`,
         );
         return EXIT_ERROR;
       }
@@ -871,6 +884,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
           plan.reasons,
           { kind: schematicName, name: names.kebab },
           deps.error,
+          at,
         );
       }
     }
@@ -896,6 +910,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
         artifacts: scan.artifacts,
         generated,
         cli: cliInvocation(runtime),
+        at,
       });
     } catch (cause) {
       // A linked directory under src/ or an unreadable file: nothing was written.
@@ -930,6 +945,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       aggregatePlan.reasons,
       { kind: schematicName, name: names.kebab },
       deps.error,
+      at,
     );
   }
 
@@ -1068,7 +1084,7 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
     }
     if (schematicName === 'middleware')
       deps.log(
-        `${MIDDLEWARE_SEAM_NOTE} For one route or page (pagePolicies), run ${cliInvocation(runtime)} generate policy <name>.`,
+        `${MIDDLEWARE_SEAM_NOTE} For one route or page (pagePolicies), run ${cliInvocation(runtime)} generate policy${at} <name>.`,
       );
     if (schematicName === 'job' && !installed.has('queue-plugin')) {
       // The same runtime restriction `add queue` would refuse with: a hint that
@@ -1077,14 +1093,19 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       deps.log(
         restriction !== undefined && !restriction.runtimes.includes(runtime)
           ? `@setu-ts/queue-plugin is not available on a ${runtime} project: ${restriction.reason}.`
-          : `Install the queue: ${cliInvocation(runtime)} add queue`,
+          : `Install the queue: ${cliInvocation(runtime)} add queue${at}`,
+      );
+    }
+    if (!installed.has('testing') && (await importsTestHelpers(deps.fs, dir, files, outcomes))) {
+      deps.log(
+        `Install the test helpers the generated tests import: ${cliInvocation(runtime)} add testing${at}`,
       );
     }
     if (schematicName === 'module' && args.flags['page'] === true)
       deps.log(
         `Add { to: '/${names.kebab}', label: '${names.pascal}' } to APP_NAV in app/lib/nav-utils.ts to link the page.`,
       );
-    await reportAgentsHint(deps, dir, runtime);
+    await reportAgentsHint(deps, dir, runtime, at);
     if (schematicName === 'migration' && customName === undefined) {
       deps.log(
         `Add readiness: { migrations: MIGRATION_NAMES } from ./src/migrations/index.ts to DatabasePlugin(...) and create the setu_migrations table: ${siteUrl('docs/database-errors-health/#migrations-and-readiness')}`,
@@ -1103,7 +1124,8 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
       }
       if (!hasZod) {
         const manager = await detectPackageManager(deps.fs, dir);
-        deps.log(`Install Zod: ${installCommand(runtime, manager, ['zod@^4.6.6'])}`);
+        const where = dirFlag === undefined ? '' : ` in ${escapeName(dirFlag)}`;
+        deps.log(`Install Zod${where}: ${installCommand(runtime, manager, ['zod@^4.6.6'])}`);
       }
     }
     // After the write, so a refused or failed run never reports a claim it did not
@@ -1146,6 +1168,29 @@ async function generateUnlocked(args: ParsedArgs, deps: GenerateDependencies): P
   }
 
   return EXIT_OK;
+}
+
+/**
+ * Whether a file this run leaves on disk imports `@setu-ts/testing`. A file the
+ * run kept as it was (an application-owned `test/support/app.ts`) is judged by
+ * what is on disk, not by the text the schematic planned for it.
+ */
+async function importsTestHelpers(
+  fs: IFileSystem,
+  dir: string,
+  files: readonly GeneratedFile[],
+  outcomes: Awaited<ReturnType<typeof writeFiles>>,
+): Promise<boolean> {
+  const kept = new Set(
+    outcomes.filter((entry) => entry.outcome === 'unchanged').map((entry) => entry.path),
+  );
+  for (const file of files) {
+    if (!file.contents.includes('@setu-ts/testing')) continue;
+    if (!kept.has(file.path)) return true;
+    const read = await readBarrel(fs, dir, file.path);
+    if (read.kind === 'source' && read.source.includes('@setu-ts/testing')) return true;
+  }
+  return false;
 }
 
 /**

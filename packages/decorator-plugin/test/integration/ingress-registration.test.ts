@@ -178,7 +178,7 @@ describe('decorated non-HTTP ingress through real plugins', () => {
         name: BatchConsumptionUnsupportedError.name,
         broker: 'configured',
         message:
-          'The configured broker does not implement subscribeBatch; subscribe per message instead',
+          "The configured broker does not implement subscribeBatch, which Ingest.handle (@SubscribeBatch 'ingest.events') needs; subscribe per message instead",
       });
     } finally {
       await app.stop();

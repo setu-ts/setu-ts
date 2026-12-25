@@ -80,6 +80,8 @@ RuntimePlugin({ platform: 'node' });
 
 ## Options
 
+<!-- version:history -->
+
 | Option         | Type                      | Default           | Description                                                                                                                                                                                                                                                                                                                                                         |
 | -------------- | ------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `platform`     | `RuntimePlatform`         | `detectRuntime()` | Force a platform instead of auto-detecting.                                                                                                                                                                                                                                                                                                                         |
@@ -193,7 +195,8 @@ request line, so `requestOriginOf` cannot be told a plain connection is secure.
 `error`, else `IRuntimeServices.reportError`, and a throwing logger never fails the report. The Node
 adapter calls it at most once per distinct message per handle when a server-side handshake fails —
 `ws` is missing or throws — before answering `500`; Deno, Workers and Bun ignore the option.
-Omitted, the refusal is silent as before.
+Omitted, the refusal is silent as before. It also receives `warn` records, among them one for each
+request [Node refuses before routing](#requests-node-refuses-before-routing).
 
 `adapters` and `httpAdapters` are marked `@internal` — they exist so unit tests can run without OS
 permissions or real runtime globals, not as application configuration.
@@ -201,6 +204,8 @@ permissions or real runtime globals, not as application configuration.
 `env` matters only on Workers: the edge has no ambient environment, so without it `runtime.env` is
 empty and `ConfigPlugin` reads nothing. Object bindings (KV, R2, D1, …) are filtered out here and
 published separately by `CloudflarePlugin`.
+
+<!-- version:history -->
 
 ## Chosen DNS servers (since 0.14.0)
 
@@ -252,6 +257,8 @@ On all four resolver implementations (default and chosen-server), `resolveHost` 
 AAAA. When both fail, the outer error has an `AggregateError` cause with `errors` in A-then-AAAA
 order. A single successful family still wins, even if it returns an empty list.
 
+<!-- version:history -->
+
 ## Guarded fetch (since 0.14.0)
 
 `IRuntimeServices.createGuardedFetch(options?)` returns a `GuardedFetch` — a `fetch`-compatible
@@ -275,9 +282,14 @@ sized up front and sent as one buffered multipart body; a refused call does not 
 `Request` passed as `input`. Refusals reject with `OutboundRequestRefusedError` (`reason`:
 `'protocol'`, `'address'`, `'redirect'`, `'response-too-large'`, `'request-too-large'`,
 `'credentials'`); a timeout rejects with the `DOMException('…', 'TimeoutError')` plain `fetch`
-produces, and a caller abort with its own reason. See
+produces, and a caller abort with its own reason. A network failure — a refused connection, a reset,
+a name that does not resolve, a failed TLS handshake — rejects like plain `fetch`: a
+`TypeError('fetch failed')` whose `cause` is the runtime's error with its `code` (`ECONNREFUSED`,
+`ENOTFOUND`). See
 [the outbound-requests guide](https://github.com/setu-ts/setu-ts/blob/main/docs/outbound-requests.md)
 for the full contract.
+
+<!-- version:history -->
 
 ## Worker transfer (since 0.14.0)
 
@@ -329,6 +341,8 @@ Node/Bun, no OS permissions.
 
 ## Reserved drain response
 
+<!-- version:history -->
+
 The response header `x-setu-unprocessed: shutdown` (`UNPROCESSED_HEADER` and `UNPROCESSED_SHUTDOWN`,
 since 0.14.0) is reserved for the kernel's pre-pipeline shutdown answer. No request lifecycle hook,
 middleware or handler ran; an error responder may format the answer. Its meaning is independent of
@@ -358,6 +372,20 @@ for the full API contract and
 [`ARCHITECTURE.md`](https://github.com/setu-ts/setu-ts/blob/main/ARCHITECTURE.md) for how this
 package fits the plugin architecture.
 
+## Requests Node refuses before routing
+
+On Node the server library refuses a request it cannot turn into a URL before any middleware runs,
+for example an encoded dot segment (`%2e`) or a backslash in the path, an unreadable `Host` header,
+or a target such as `OPTIONS *`. The answer is a fixed `400` `application/problem+json` document
+with `cache-control: no-store` and `x-content-type-options: nosniff`, and one `warn` line,
+`Request refused before routing`, gives the reason. Neither repeats anything from the request. Your
+middleware does not run for it, so the request logger, metrics, CORS and your own security headers
+do not cover it.
+
+Two cases differ. A request Node's own HTTP parser refuses, such as HTTP/1.1 without a `Host`, still
+gets Node's empty `400` with no log line. A WebSocket upgrade with such a path or `Host` gets an
+empty `400` too, with no log line, and your upgrade handling does not run.
+
 ## Bind failures and client body-read failures
 
 `IHttpAdapter.listen(port, hostname?)` resolves only after the socket is bound and rejects with the
@@ -378,6 +406,8 @@ the response body. Existing configured-cap detail is unchanged. Even without `er
 kernel now serves 4xx hints with standard titles and explicit details at warn; unhinted and
 5xx-hinted failures retain its opaque 500/error fallback. The body cap's omission does not remove a
 native runtime's own limit.
+
+<!-- version:history -->
 
 ## Runtime differences, stated (since 0.14.0)
 

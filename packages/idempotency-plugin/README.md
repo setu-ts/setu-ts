@@ -63,6 +63,13 @@ app.router.post('/payments', {
 await app.start({ port: 3000 });
 ```
 
+The route needs an authenticated principal (`ctx.request.user`), so put the application's
+authentication middleware before `idempotent()` (see [Placement](#placement)). A route with no
+authentication answers `401` until it sets `idempotent({ principal: 'optional' })`; read step 4 of
+[The HTTP check order](#the-http-check-order) first — anonymous callers share one scope. With
+`required: false`, a request without a key reaches the handler with no principal check, so guard the
+route itself; `idempotent()` is not an access check.
+
 ## Placement
 
 **List `idempotent()` LAST in the route's `middleware` array — after guards and validation.** An
@@ -98,6 +105,8 @@ The middleware runs these steps in this order:
 | claim in progress              | `409`  |
 | capacity exceeded              | `429`  |
 | claim failed / bad record      | `503`  |
+
+<!-- version:history -->
 
 `@setu-ts/openapi-plugin` documents this table for every non-GET/HEAD/OPTIONS route that carries the
 middleware (`deriveErrorResponses`, on by default): `400`, `409`, `422`, `429`, and `401` unless the

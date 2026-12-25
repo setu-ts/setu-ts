@@ -252,13 +252,15 @@ already is.
 ### Priorities
 
 `AddJobOptions.priority` is a whole number from 0 to 9; larger runs first, and 0 is the default.
-Priority orders jobs that are due; a delayed job joins its priority level when it becomes due.
-Memory sorts by priority then due time. Redis keeps one ready set per level with `eval`. Without
-`eval`, Redis refuses priorities above 0 with `JobPriorityUnsupportedError`. RabbitMQ declares the
-`.ready` queue with `x-max-priority: 9` — an existing non-priority `.ready` queue fails to
-redeclare, so delete it before upgrading (the upgrade guide carries the step). SQS and Workers
-refuse a priority above 0 with `JobPriorityUnsupportedError`; on SQS, use one queue name per
-priority level.
+Priority is strict: while higher-priority jobs keep arriving, lower levels do not run — they wait,
+and nothing is lost. The default 0 is the LOWEST level, so a job added without a priority waits
+behind every prioritised job. Priority orders jobs that are due; a delayed job joins its priority
+level when it becomes due. Memory sorts by priority then due time. Redis keeps one ready set per
+level with `eval`. Without `eval`, Redis refuses priorities above 0 with
+`JobPriorityUnsupportedError`. RabbitMQ declares the `.ready` queue with `x-max-priority: 9` — an
+existing non-priority `.ready` queue fails to redeclare, so delete it before upgrading (the upgrade
+guide carries the step). SQS and Workers refuse a priority above 0 with
+`JobPriorityUnsupportedError`; on SQS, use one queue name per priority level.
 
 ### Rate limits
 

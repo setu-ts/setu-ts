@@ -79,7 +79,9 @@ it('lowers a TC39 decorator and JSX before the runner parses the module', async 
   if (!plugin || !('transform' in plugin) || typeof plugin.transform !== 'function') {
     throw new Error('missing transformer');
   }
-  const lower = plugin.transform.bind({} as never);
+  // The plugin reads only the code and the id; the hook's third `meta` argument is unused.
+  const hook = plugin.transform.bind({} as never);
+  const lower = (code: string, id: string) => hook(code, id, {} as never);
   const root = new URL('../..', import.meta.url).pathname;
   expect(await lower('export const x = 1', `${root}/file.js`)).toBeNull();
   expect(await lower('export const x = 1', `${root}/node_modules/pkg/index.ts`)).toBeNull();

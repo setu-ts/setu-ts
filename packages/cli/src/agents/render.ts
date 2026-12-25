@@ -4,7 +4,7 @@ import type { ProjectFacts } from './facts.ts';
 import type { WorkspaceManifest } from '../workspace/manifest.ts';
 import { cliInvocation } from '../templates/project-files.ts';
 import { STARTER_ARMS } from '../utils/starter-arms.ts';
-import { notInstalledAddables } from './not-installed.ts';
+import { canDeclare, notInstalledAddables } from './not-installed.ts';
 import { PACKAGE_DATA, TOOLING_PACKAGES } from './package-data.ts';
 import { RULE_BLOCKS, verificationCommands } from './rules.ts';
 import { CORRECTIONS } from './corrections.ts';
@@ -36,6 +36,16 @@ function introduction(version: string, modules = 'node_modules', withIndex = fal
 /** A member always directs agents to the workspace-wide layout first. */
 export function renderMemberPointer(): string {
   return 'Read ../../AGENTS.md for workspace layout, ports and transport.\n';
+}
+
+/**
+ * The command that declares a package the text beside it imports from. A package the project has
+ * only through its starter is absent from its manifest, and importing it there fails on Deno and
+ * under a strict npm layout.
+ */
+function addFirst(facts: ProjectFacts, pkg: string | undefined): string {
+  if (pkg === undefined || facts.installed.has(pkg)) return '';
+  return ` Run \`setu add ${pkg.replace(/-plugin$/, '')}\` first.`;
 }
 
 function commandGloss(name: string, facts: ProjectFacts): string {
@@ -110,14 +120,23 @@ export function renderBrief(facts: ProjectFacts, member = false): string {
     '\n## Rules\n',
     ...RULE_BLOCKS.filter((rule) => rule.applies(facts)).map(
       (rule, index) =>
-        `${index + 1}. ${rule.text.replace('{{verify}}', joinCommands(verificationCommands(facts)))}`,
+        `${index + 1}. ${rule.text.replace('{{verify}}', joinCommands(verificationCommands(facts)))}${addFirst(facts, rule.importsFrom)}`,
     ),
   );
-  const corrections = CORRECTIONS.filter((entry) => entry.applies(facts));
+  // A correction importing a package this project neither declares nor can add
+  // (`storage` on Workers) shows code it cannot use.
+  const corrections = CORRECTIONS.filter(
+    (entry) =>
+      entry.applies(facts) &&
+      (entry.importsFrom === undefined || canDeclare(facts, entry.importsFrom)),
+  );
   if (corrections.length > 0) {
     sections.push(
       '\n## Corrections\n',
-      ...corrections.map((entry) => `- Wrong: ${entry.wrong}. Right: \`${entry.right}\``),
+      ...corrections.map(
+        (entry) =>
+          `- Wrong: ${entry.wrong}. Right: \`${entry.right}\`${addFirst(facts, entry.importsFrom)}`,
+      ),
     );
   }
   sections.push(

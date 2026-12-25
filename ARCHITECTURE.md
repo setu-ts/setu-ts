@@ -781,6 +781,8 @@ ctx.services.register(CAPABILITIES.HEALTH_INDICATOR, {
 const indicators = ctx.services.getAll(CAPABILITIES.HEALTH_INDICATOR);
 ```
 
+<!-- version:history -->
+
 Since 0.13.0, `CapabilityServices` binds standard token values to their interfaces. Plugins augment
 the map from their own interface modules. The registry infers reads and checks writes; an explicit
 type can widen the bound interface, but cannot downcast it. Custom strings and unmapped standard
@@ -891,6 +893,7 @@ interface IRuntimeServices {
   randomBytes(length: number): Uint8Array;
   subtle: SubtleCrypto;
 
+  // version:history
   now(): number;
   hrtime(): number;
   setTimeout(fn: () => void, ms: number): TimerHandle;
@@ -1389,6 +1392,8 @@ graph TB
 | **Public API**       | `QueuePlugin()`; `MemoryQueue`; `RedisQueue`; `RabbitMqQueue`; `SqsQueue`; `SnsPublisher`; `IQueue` (re-exported from `common`)                                                                                                                                                                                                                                    |
 | **Extension Points** | Custom queue adapter via internal `QueueAdapter` seam; custom retry strategies; custom SQS transport injection                                                                                                                                                                                                                                                     |
 | **Rules**            | Redis client is optional (injected or lazy-loaded via a bare specifier); Memory queue for testing; RabbitMQ adapter (polling via basicGet, TTL+DLX for delays); SQS adapter via AWS SDK `@aws-sdk/client-sqs` (injected or lazy-loaded); SNS publisher via AWS SDK `@aws-sdk/client-sns` (injected or lazy-loaded); DLQ forwards original body then deletes source |
+
+<!-- version:history -->
 
 **Architecture Notes:** The `QueuePlugin` factory registers a `QueueService` implementing the
 `IQueue` contract under the `queue` capability token (or `queue.<name>` for named instances). The
@@ -2726,6 +2731,8 @@ impossible. Every QueuePlugin instance therefore contributes one `IQueueDiagnost
 contribution-token pattern `HEALTH_INDICATOR` already uses — and the connector reads every source it
 finds at bootstrap (at most 16), identifying each only by a `q<N>` position so registry names and
 tokens never reach the wire.
+
+<!-- version:history -->
 
 The second is the settlement boundary. Since 0.14.0 the queue's outcome notification (the metrics
 sink) fires only after the adapter's settlement call resolved, and is not counted when it rejects.

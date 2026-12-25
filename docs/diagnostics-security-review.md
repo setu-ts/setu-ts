@@ -7,6 +7,8 @@ connector (`.roo/skills/security-audit/SKILL.md`) is checked against this docume
 
 ## Status and scope
 
+<!-- version:history -->
+
 **Completed 2026-09-27, retroactively.** M98b shipped (PR #347) with this review deferred: its plan
 (`plans/archive/milestone-98b-local-diagnostics-connector.md`, in git history before `v0.13.0`)
 records the threat design in §3 and states that a security review must cover "bootstrap, MAC

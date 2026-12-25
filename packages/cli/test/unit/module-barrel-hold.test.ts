@@ -1763,3 +1763,35 @@ describe('an aggregate barrel the rule cannot read still reports itself', () => 
     }
   }
 });
+
+describe('a held barrel names the project the run was pointed at', () => {
+  const generate = async (fs: FakeFs, ...argv: string[]): Promise<string> => {
+    const err = createRecorder();
+    await runGenerateCommand(parseArgs([...argv, '--dir=/app']), {
+      warnAboutAncestorManifest: () => {},
+      fs,
+      cwd: '/',
+      now: () => 0,
+      log: () => {},
+      error: err.sink,
+    });
+    return err.text();
+  };
+
+  it('for the module index', async () => {
+    const fs = holdFs(moduleIndexProject(), ['/app/src/modules/orders/extra.controller.ts']);
+    const printed = await generate(fs, 'sse', 'feed', '--module', 'orders');
+    expect(printed).toContain('Held src/modules/orders/index.ts:');
+    expect(printed).toContain('run setu sync --dir=/app after fixing the named path');
+  });
+
+  it('for the aggregate barrel', async () => {
+    const held = AGGREGATE_CASES.find(
+      (entry) => entry.refusedPath !== undefined && entry.absentBarrel !== true,
+    )!;
+    const fs = holdFs({ ...held.seed, [AGGREGATE_BARREL]: seedBarrel(held) }, held.outside ?? []);
+    const printed = await generate(held.wrap === undefined ? fs : held.wrap(fs), 'module', 'bar');
+    expect(printed).toContain('Held src/modules/index.ts:');
+    expect(printed).toContain('run setu sync --dir=/app after fixing the named path');
+  });
+});

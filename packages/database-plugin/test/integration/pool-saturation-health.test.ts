@@ -14,13 +14,14 @@
  * generator, a controllable transport, no server) inside a real kernel app
  * with the real HealthPlugin. Once the test saturates it, the transport BLOCKS
  * every query, so a probe that is run at all never answers: the saturated cell
- * can only pass because no `SELECT 1` was queued. The no-`poolStats` cell pins the documented
- * limit — without the snapshot the adapter cannot see saturation, and an
- * unanswered probe stays `degraded`.
+ * can only pass because no `SELECT 1` was queued. Without `poolStats` only a
+ * refused probe shows saturation: one that is never answered stays `degraded`,
+ * unless a caller queued in a mysql2 pool since the probe started.
  *
  * @module
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { pgTable, text } from 'drizzle-orm/pg-core';
 import { CAPABILITIES } from '@setu-ts/common';
@@ -29,7 +30,7 @@ import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { HealthPlugin } from '@setu-ts/health-plugin';
 import type { DatabasePoolCapacity } from '../../src/interfaces/index.ts';
-import { createDrizzleDatabase, DatabasePlugin } from '../../src/index.ts';
+import { createDrizzleDatabase, DatabasePlugin, getDrizzleDatabase } from '../../src/index.ts';
 
 const tenants = pgTable('tenants', {
   id: text('id').primaryKey(),
@@ -40,18 +41,18 @@ interface DatabaseCheck {
   data?: { reachable?: unknown; capacity?: DatabasePoolCapacity };
 }
 
-async function boot(poolStats?: () => DatabasePoolCapacity) {
+async function boot(poolStats?: () => DatabasePoolCapacity, client?: EventEmitter) {
   const queries: string[] = [];
   const releases: Array<() => void> = [];
   let hang = false;
-  let failure: string | undefined;
+  let failure: Error | undefined;
   // While `hang` is set every query blocks until the test releases it — the
   // transport of a pool with no free connection, or of a database that has
   // stopped answering. Until then queries answer at once.
   const database = drizzle((sql) => {
     queries.push(sql);
     if (failure !== undefined) {
-      return Promise.reject(new Error(failure));
+      return Promise.reject(failure);
     }
     if (!hang) {
       return Promise.resolve({ rows: [] });
@@ -60,15 +61,17 @@ async function boot(poolStats?: () => DatabasePoolCapacity) {
       releases.push(() => resolve({ rows: [] }));
     });
   });
+  if (client !== undefined) Object.assign(database, { $client: client });
+  const configured = createDrizzleDatabase(database, (instance, work) =>
+    instance.transaction(work),
+  );
   const app = createApplication({
     plugins: [
       RuntimePlugin(),
       DatabasePlugin({
         type: 'drizzle',
         options: {
-          drizzleInstance: createDrizzleDatabase(database, (instance, work) =>
-            instance.transaction(work),
-          ),
+          drizzleInstance: configured,
           drizzleTables: { Tenant: tenants },
           ...(poolStats !== undefined && { poolStats }),
         },
@@ -79,6 +82,7 @@ async function boot(poolStats?: () => DatabasePoolCapacity) {
   await app.start();
   return {
     app,
+    configured,
     queries,
     /** Completes one repository read, then makes every later query block. */
     async serveThenBlock(): Promise<void> {
@@ -89,9 +93,14 @@ async function boot(poolStats?: () => DatabasePoolCapacity) {
     block(): void {
       hang = true;
     },
-    /** Makes every later query reject with this pg error text. */
-    failWith(message: string): void {
-      failure = message;
+    /** Resolves once the reachability probe is waiting in the transport. */
+    async probing(): Promise<void> {
+      await vi.waitFor(() => expect(queries.at(-1)).toBe('SELECT 1'));
+    },
+    /** Makes every later query reject with this error text, optionally code-tagged. */
+    failWith(message: string, code?: string): void {
+      failure =
+        code === undefined ? new Error(message) : Object.assign(new Error(message), { code });
     },
     async stop(): Promise<void> {
       for (const release of releases) release();
@@ -212,7 +221,7 @@ describe('M139f V8-3: a pg acquire timeout under the probe bound is saturation',
     }
   });
 
-  it('stays degraded when poolStats cannot be read, even with progress unobservable', async () => {
+  it('stays degraded when poolStats cannot be read, even with queries uncounted', async () => {
     for (const poolStats of [
       () => {
         throw new Error('pool closed');
@@ -222,6 +231,7 @@ describe('M139f V8-3: a pg acquire timeout under the probe bound is saturation',
       const booted = await boot(poolStats);
       try {
         const service = booted.app.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
+        getDrizzleDatabase(service, booted.configured);
         await service.getRepository('Tenant').findAll();
         booted.failWith(ACQUIRE);
         const { ready, database } = await read(booted.app);
@@ -234,7 +244,7 @@ describe('M139f V8-3: a pg acquire timeout under the probe bound is saturation',
     }
   });
 
-  it('stays degraded without poolStats, as documented', async () => {
+  it('reads the timeout itself as the evidence when there is no capacity source', async () => {
     const booted = await boot();
     try {
       const service = booted.app.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
@@ -242,10 +252,208 @@ describe('M139f V8-3: a pg acquire timeout under the probe bound is saturation',
       booted.failWith(ACQUIRE);
       const { ready, database } = await read(booted.app);
 
-      expect(database?.status).toBe('degraded');
-      expect(ready).toBe(503);
+      expect(database?.status).toBe('up');
+      expect(database?.data?.reachable).toBe('unknown');
+      expect(ready).toBe(200);
     } finally {
       await booted.stop();
     }
   });
+});
+
+describe('mysql2 pool refusals under the probe are saturation', () => {
+  // mysql2 exposes no default counters, so a snapshot comes only from an
+  // explicit `poolStats` callback; without one the refusal is the evidence. The
+  // pool refuses before anything is sent, so the
+  // probe's `SELECT 1` rejects with the code and is rethrown as unanswered.
+  const drained = (): DatabasePoolCapacity => ({ total: 3, idle: 0, waiting: 0 });
+
+  for (const [code, message] of [
+    ['POOL_ENQUEUELIMIT', 'Queue limit reached.'],
+    ['POOL_CONNLIMIT', 'No connections available.'],
+  ] as const) {
+    it(`${code} reads up with reachable unknown while queries are completing`, async () => {
+      const booted = await boot(drained);
+      try {
+        const service = booted.app.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
+        await service.getRepository('Tenant').findAll();
+        booted.failWith(message, code);
+        const { ready, database } = await read(booted.app);
+
+        expect(database?.status).toBe('up');
+        expect(database?.data?.reachable).toBe('unknown');
+        expect(ready).toBe(200);
+      } finally {
+        await booted.stop();
+      }
+    });
+
+    it(`${code} without poolStats keeps /ready at 200 while queries are completing`, async () => {
+      const booted = await boot();
+      try {
+        const service = booted.app.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
+        await service.getRepository('Tenant').findAll();
+        booted.failWith(message, code);
+        const { ready, database } = await read(booted.app);
+
+        expect(database?.status).toBe('up');
+        expect(database?.data?.reachable).toBe('unknown');
+        expect(database?.data).not.toHaveProperty('capacity');
+        expect(ready).toBe(200);
+      } finally {
+        await booted.stop();
+      }
+    });
+
+    it(`${code} without poolStats is degraded when no query has completed`, async () => {
+      const booted = await boot();
+      booted.failWith(message, code);
+      try {
+        const { ready, database } = await read(booted.app);
+
+        expect(database?.status).toBe('degraded');
+        expect(database?.data?.reachable).toBe('unknown');
+        expect(ready).toBe(503);
+      } finally {
+        await booted.stop();
+      }
+    });
+
+    it(`${code} after a native handle was taken still sees repository calls complete`, async () => {
+      const booted = await boot();
+      try {
+        const service = booted.app.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
+        getDrizzleDatabase(service, booted.configured);
+        await service.getRepository('Tenant').findAll();
+        booted.failWith(message, code);
+        const { ready, database } = await read(booted.app);
+
+        expect(database?.status).toBe('up');
+        expect(ready).toBe(200);
+      } finally {
+        await booted.stop();
+      }
+    });
+
+    it(`${code} after a native handle was taken needs a capacity snapshot to stay ready`, async () => {
+      // The handle hides the application's queries, and a pool full of them on a
+      // frozen database refuses exactly like a busy one.
+      for (const [stats, status, expectedReady] of [
+        [undefined, 'degraded', 503],
+        [drained, 'up', 200],
+      ] as const) {
+        const booted = await boot(stats);
+        try {
+          getDrizzleDatabase(
+            booted.app.services.get<IDatabaseService>(CAPABILITIES.DATABASE),
+            booted.configured,
+          );
+          booted.failWith(message, code);
+          const { ready, database } = await read(booted.app);
+
+          expect(database?.status).toBe(status);
+          expect(ready).toBe(expectedReady);
+        } finally {
+          await booted.stop();
+        }
+      }
+    });
+  }
+});
+
+describe('callers queueing in a mysql2 pool are saturation', () => {
+  // mysql2's default pool queues without a limit, so the probe waits in it and
+  // expires instead of being refused. `enqueue` is what the pool emits then.
+  // `events` are emitted during the probe, `earlier` before it.
+  class QueueingPool extends EventEmitter {
+    getConnection(): void {}
+  }
+
+  for (const [name, prepare, stats, status, ready] of [
+    [
+      'keeps /ready at 200 while queries are completing',
+      { serve: true, earlier: [], events: ['enqueue'] },
+      undefined,
+      'up',
+      200,
+    ],
+    [
+      'is degraded when no query has completed: a hung database',
+      { serve: false, earlier: [], events: ['enqueue'] },
+      undefined,
+      'degraded',
+      503,
+    ],
+    [
+      'is degraded when nobody queues during the probe: the database did not answer',
+      { serve: true, earlier: ['enqueue'], events: [] },
+      undefined,
+      'degraded',
+      503,
+    ],
+    [
+      'keeps /ready at 200 when the queue drains before the next probe',
+      { serve: true, earlier: [], events: ['enqueue', 'acquire', 'release'] },
+      undefined,
+      'up',
+      200,
+    ],
+    [
+      'leaves the decision to an explicit poolStats',
+      { serve: true, earlier: [], events: ['enqueue'] },
+      () => ({ total: 3, idle: 1, waiting: 0 }),
+      'degraded',
+      503,
+    ],
+  ] as const) {
+    it(name, async () => {
+      const pool = new QueueingPool();
+      const booted = await boot(stats, pool);
+      try {
+        if (prepare.serve) await booted.serveThenBlock();
+        else booted.block();
+        for (const event of prepare.earlier) pool.emit(event);
+        const reading = read(booted.app);
+        await booted.probing();
+        for (const event of prepare.events) pool.emit(event);
+        const result = await reading;
+
+        expect(result.database?.status).toBe(status);
+        expect(result.database?.data?.reachable).toBe('unknown');
+        expect(result.ready).toBe(ready);
+      } finally {
+        await booted.stop();
+      }
+      expect(pool.listenerCount('enqueue')).toBe(0);
+    });
+  }
+});
+
+describe('a statement the database refuses is progress', () => {
+  for (const [name, code, status, ready] of [
+    ['a duplicate key', 'ER_DUP_ENTRY', 'up', 200],
+    ['a PostgreSQL constraint', '23514', 'up', 200],
+    ['a query timeout is not', 'PROTOCOL_SEQUENCE_TIMEOUT', 'degraded', 503],
+  ] as const) {
+    it(name, async () => {
+      const booted = await boot();
+      try {
+        const service = booted.app.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
+        for (const call of [
+          () => service.getRepository('Tenant').create({ id: 'a' }),
+          () => service.query('SELECT 1'),
+        ]) {
+          booted.failWith('refused', code);
+          await expect(call()).rejects.toThrow();
+        }
+        booted.failWith('No connections available.', 'POOL_CONNLIMIT');
+        const result = await read(booted.app);
+
+        expect(result.database?.status).toBe(status);
+        expect(result.ready).toBe(ready);
+      } finally {
+        await booted.stop();
+      }
+    });
+  }
 });

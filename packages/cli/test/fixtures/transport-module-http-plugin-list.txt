@@ -52,7 +52,7 @@ export function queueOptions(): QueuePluginOptions {
  * config's `grpc` entry compiles against it, then throws when the member
  * starts.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface TransportOptions {
   /**

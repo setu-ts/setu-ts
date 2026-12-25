@@ -18,7 +18,7 @@ import type { ClientRetryPolicy, IClientTiming } from '../http/contracts.ts';
 // SDK's browser bundle carries no other `common` runtime code.
 import { retryDelayFor } from '@setu-ts/common/retry-delay';
 
-import { HttpClientError } from '../errors.ts';
+import { HttpClientError, outboundRefusalReasonOf } from '../errors.ts';
 
 // JavaScript runtimes clamp larger setTimeout delays, commonly to 1 ms.
 const MAX_TIMER_DELAY_MS = 2_147_483_647;
@@ -147,7 +147,10 @@ function parseRetryAfterDelta(headers: Headers): number | null {
  * Retries transport rejections and `HttpClientError` responses with retryable
  * status codes, and only for safe/idempotent methods. When a retryable
  * response carries a `Retry-After` delta-seconds header, that delay replaces
- * the computed backoff for that attempt.
+ * the computed backoff for that attempt. A refusal from a guarded outbound
+ * request (`OutboundRequestRefusedError`, recognised by its name) is never
+ * retried, whatever its reason and method: the guard refuses the same request
+ * again.
  *
  * @internal
  */
@@ -202,13 +205,19 @@ export async function runWithRetry<T>(
         // request also retries 109a's and tier C's `409` (M109b §3.9).
         isRetryable = isRetryableStatus(error.status) || (keyed && error.status === 409);
         retryAfter = parseRetryAfterDelta(error.headers);
+      } else if (outboundRefusalReasonOf(error) !== undefined) {
+        // A guarded outbound request the guard refused is permanent, whatever
+        // its reason: the same request is refused again. Never repeated, on
+        // any method, keyed or not.
+        isRetryable = false;
       } else {
         // Transport rejection (non-HttpClientError throw) — retryable on
         // safe methods. No Retry-After header to consider.
         isRetryable = true;
       }
       // Transport rejections (non-HttpClientError throws) are retryable on
-      // safe methods; they carry no status or Retry-After.
+      // safe methods; they carry no status or Retry-After. A guard refusal
+      // is neither: nothing was sent, or the answer was final.
 
       if (!isRetryable) throw error;
       if (!canRetry) throw error;

@@ -1,7 +1,7 @@
 /** Portable consumer retry validation with transport-specific bounds. @module */
 import type { ConsumerRetryOptions } from '../interfaces/index.ts';
 
-/** Validated retry configuration, owned by one broker. @since 0.14.0 */
+/** Validated retry configuration, owned by one broker. @since 0.14.1 */
 export type ResolvedConsumerRetry = {
   /** Whether handler failures use the configured retry policy. @since 0.14.0 */
   readonly retry: boolean;
@@ -20,7 +20,7 @@ export type ResolvedConsumerRetry = {
  * @param bounds - Defaults and transport limits
  * @returns A snapshot of the validated retry policy
  * @throws {RangeError} When a budget, delay sequence or classifier is invalid
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function resolveConsumerRetry(
   value: false | ConsumerRetryOptions | undefined,
@@ -80,7 +80,7 @@ export function resolveConsumerRetry(
  * @param options - Retry policy and optional dead-letter topic
  * @returns The validated policy snapshot
  * @throws {RangeError} For invalid platform bounds or a classifier without a target
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function resolvePubSubRetry(options?: {
   consumerRetry?: false | ConsumerRetryOptions;
@@ -104,7 +104,7 @@ export function resolvePubSubRetry(options?: {
  * @param value - Consumer retry policy
  * @returns The validated held-retry policy
  * @throws {RangeError} For an invalid budget, classifier or unsafe hold
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function resolveServiceBusRetry(
   value?: false | ConsumerRetryOptions,

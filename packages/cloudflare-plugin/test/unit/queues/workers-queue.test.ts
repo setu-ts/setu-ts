@@ -649,6 +649,44 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
     });
   });
 
+  it('names the error in the exhausted warning, as the retry warning does', async () => {
+    // Two attempts retried with the error named, the third exhausted: the final
+    // warning says the same thing, or the log stops short of the cause.
+    const { queue, logger, dlq } = build();
+    queue.process('j', always);
+
+    const deliveries = [1, 2, 3].map((attempts) => delivered('j', {}, { attempts }));
+    for (const message of deliveries) await queue.dispatch(new FakeQueueBatch('q', [message]));
+
+    expect(deliveries.map((m) => m.disposition)).toEqual(['retried', 'retried', 'acked']);
+    const warnings = logger.records.filter((record) =>
+      record.message.startsWith('cloudflare-queue: job exhausted its attempts'),
+    );
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.level).toBe('warn');
+    expect(warnings[0]?.meta).toMatchObject({
+      queue: 'q',
+      job: 'j',
+      attempts: 3,
+      budget: 3,
+      error: 'always fails',
+    });
+    expect(dlq.sends.at(0)?.body).toMatchObject({ attempts: 3 });
+  });
+
+  it('names a bare-string rejection in the exhausted warning', async () => {
+    const { queue, logger } = build();
+    queue.process('j', () => Promise.reject('a bare string'));
+
+    await queue.dispatch(new FakeQueueBatch('q', [delivered('j', {}, { attempts: 3 })]));
+
+    expect(
+      logger.records.find((record) =>
+        record.message.startsWith('cloudflare-queue: job exhausted its attempts'),
+      )?.meta,
+    ).toMatchObject({ attempts: 3, error: 'a bare string' });
+  });
+
   it('honours a lower maxAttempts, and caps a higher one with one warning per name', async () => {
     const { queue, dlq, logger } = build();
     queue.process('j', always);
@@ -1235,6 +1273,32 @@ describe('WorkersQueue exhausted jobs (V13-197)', () => {
     expect(logger.messages()).toContain(
       'cloudflare-queue: job discarded after 3 attempts; deadLetterQueue is false',
     );
+    // The warning names the failure, as the retry and exhausted ones do.
+    expect(
+      logger.records.find((record) =>
+        record.message.startsWith('cloudflare-queue: job discarded after 3 attempts'),
+      )?.meta,
+    ).toMatchObject({ queue: 'q', job: 'j', attempts: 3, error: 'always fails' });
+    expect(JSON.stringify(logger.records)).not.toContain('"secret"');
+  });
+
+  it('names the reason a discarded job had no processor for, never the payload', async () => {
+    const { queue, logger } = build({ deadLetter: false });
+
+    const message = new FakeQueueMessage('cf-9', { secret: 'p' }, 3);
+    await queue.dispatch(new FakeQueueBatch('q', [message]));
+
+    expect(message.disposition).toBe('acked');
+    expect(
+      logger.records.find((record) =>
+        record.message.startsWith('cloudflare-queue: job discarded after 3 attempts'),
+      )?.meta,
+    ).toMatchObject({
+      queue: 'q',
+      messageId: 'cf-9',
+      attempts: 3,
+      error: 'body is not a job envelope',
+    });
     expect(JSON.stringify(logger.records)).not.toContain('"secret"');
   });
 

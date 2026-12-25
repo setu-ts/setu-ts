@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/notification-plugin",
-  "version": "0.13.0",
+  "version": "0.14.1",
   "description": "Email, SMS, push, and Slack notifications over one injectable HTTP seam",
   "repository": {
     "type": "git",

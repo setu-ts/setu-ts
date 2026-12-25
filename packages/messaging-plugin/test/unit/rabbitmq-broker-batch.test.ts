@@ -125,6 +125,63 @@ describe('RabbitMqBroker.subscribeBatch', () => {
     await broker.disconnect();
   });
 
+  it('reports a thrown batch once, with the message count, then retries every message', async () => {
+    const { clock, connection, broker, logs } = setup(
+      { seededMessages: seeded(3) },
+      { consumerRetry: { delaysMs: [200] } },
+    );
+    await broker.connect();
+    await broker.subscribeBatch(
+      't',
+      () => {
+        throw new Error('batch failed');
+      },
+      { queue: 'q' },
+    );
+    await clock.advance(1000);
+    await flush();
+
+    // ONE line for the three messages that failed together; a retried message
+    // adds nothing until it is dead-lettered.
+    expect(logs).toEqual(['Message handler failed (batch of 3): Error: batch failed']);
+    const channel = batchChannel(connection);
+    const copies = channel.calls.filter((call) => call.method === 'publish');
+    expect(copies.map((call) => call.args[1])).toEqual([
+      'q.retry.200ms',
+      'q.retry.200ms',
+      'q.retry.200ms',
+    ]);
+    expect(channel.calls.filter((call) => call.method === 'ack')).toHaveLength(3);
+    await broker.disconnect();
+  });
+
+  it('keeps a dead-letter line per message of a batch that spent its budget', async () => {
+    const { clock, connection, broker, logs } = setup(
+      { seededMessages: seeded(3) },
+      { consumerRetry: { maxAttempts: 1, delaysMs: [10] } },
+    );
+    await broker.connect();
+    await broker.subscribeBatch(
+      't',
+      () => {
+        throw new Error('batch failed');
+      },
+      { queue: 'q' },
+    );
+    await clock.advance(1000);
+    await flush();
+
+    const dead = 'RabbitMQ dead-lettered to "q.dead", topic "t", attempts 1: Error: batch failed';
+    expect(logs).toEqual([
+      'Message handler failed (batch of 3): Error: batch failed',
+      dead,
+      dead,
+      dead,
+    ]);
+    expect(batchChannel(connection).calls.filter((call) => call.method === 'ack')).toHaveLength(3);
+    await broker.disconnect();
+  });
+
   it('an undecodable message fails alone while the rest of the batch runs', async () => {
     const { clock, connection, broker } = setup({
       seededMessages: [

@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/openapi-plugin",
-  "version": "0.13.0",
+  "version": "0.14.1",
   "description": "OpenAPI 3.1 generated from routes, with a Zod transformer and Swagger UI",
   "repository": {
     "type": "git",

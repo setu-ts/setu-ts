@@ -59,7 +59,10 @@ export class TracedBroker implements MessageBrokerAdapter {
               async () => await handler(messages as readonly BatchMessage<T>[]),
               {
                 kind: 'consumer',
-                attributes: this.#attributes(topic, 'receive'),
+                attributes: {
+                  ...this.#attributes(topic, 'receive'),
+                  'messaging.batch.message_count': messages.length,
+                },
                 root: true,
                 ...(links.length > 0 ? { links } : {}),
               },

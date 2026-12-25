@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/telemetry-plugin",
-  "version": "0.13.0",
+  "version": "0.14.1",
   "description": "OpenTelemetry tracing with W3C propagation and optional auto-instrumentation",
   "repository": {
     "type": "git",
@@ -124,7 +124,7 @@
     "@setu-ts/runtime": "workspace:^",
     "@types/node": "^24",
     "mongodb": "^7.8.0",
-    "mysql2": "^3.24.4",
+    "mysql2": "^3.25.0",
     "redis": "6.x",
     "typescript": "6.0.3",
     "vitest": "5.0.3"
