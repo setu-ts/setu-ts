@@ -383,3 +383,107 @@ function formatPem(der: Uint8Array, label: string): string {
   lines.push(`-----END ${label}-----`);
   return lines.join('\n');
 }
+
+describe('token lifetimes and claims', () => {
+  const NOW_S = 1_700_000_000;
+  const secret = 'token-claims-test-secret-at-least-32-bytes';
+  const runtime = createFakeRuntime(NOW_S * 1000);
+  const jwt = new JwtService(runtime, { algorithm: 'HS256', secret });
+
+  /** A correctly signed token with any header members and any payload text. */
+  async function signed(payload: string, header: object = {}): Promise<string> {
+    const encode = (text: string) => Buffer.from(text).toString('base64url');
+    const head = encode(JSON.stringify({ alg: 'HS256', typ: 'JWT', ...header }));
+    const input = `${head}.${encode(payload)}`;
+    const key = await crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['sign'],
+    );
+    const mac = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(input));
+    return `${input}.${Buffer.from(mac).toString('base64url')}`;
+  }
+
+  it('ends a token after 15 minutes when nothing says otherwise', async () => {
+    for (const options of [undefined, {}, { audience: 'api' }]) {
+      const token = await jwt.sign({ sub: 'u' }, options);
+      expect(jwt.decode<{ exp: number }>(token)?.exp).toBe(NOW_S + 900);
+    }
+  });
+
+  it("keeps the payload's own end, and signs an endless token only for 'never'", async () => {
+    const own = await jwt.sign({ sub: 'u', exp: NOW_S + 5 });
+    expect(jwt.decode<{ exp: number }>(own)?.exp).toBe(NOW_S + 5);
+    const endless = await jwt.sign({ sub: 'u' }, { expiresIn: 'never' });
+    expect(jwt.decode(endless)).toEqual({ sub: 'u', iat: NOW_S });
+    expect(await jwt.verify(endless)).toMatchObject({ sub: 'u' });
+    await expect(jwt.sign({ exp: NOW_S + 5 }, { expiresIn: '1h' })).rejects.toThrow('not both');
+  });
+
+  it.each([undefined, null, '', '  ', '0', '-5', '0.5s', 'soon', 60, Number.NaN, {}])(
+    'sign refuses %j as expiresIn',
+    async (expiresIn) => {
+      const signing = jwt.sign({ sub: 'u' }, { expiresIn: expiresIn as string });
+      await expect(signing).rejects.toThrow(TypeError);
+      await expect(jwt.sign({}, { expiresIn: expiresIn as string })).rejects.toThrow('expiresIn');
+    },
+  );
+
+  it.each([undefined, null, '', ' ', 7, ['api']])(
+    'sign refuses %j as audience or issuer',
+    async (value) => {
+      for (const member of ['audience', 'issuer']) {
+        const signing = jwt.sign({ sub: 'u' }, { [member]: value });
+        await expect(signing).rejects.toThrow(`jwt.sign: ${member}`);
+      }
+    },
+  );
+
+  it.each(['exp', 'nbf', 'iat'])('sign refuses a %s that is not a time', async (claim) => {
+    for (const value of ['9999999999', null, Number.NaN, Infinity, new Date(), true]) {
+      await expect(jwt.sign({ [claim]: value })).rejects.toThrow(`payload's ${claim}`);
+    }
+    expect(await jwt.sign({ [claim]: undefined })).toBeTypeOf('string');
+  });
+
+  it.each(['exp', 'nbf', 'iat'])('verify refuses a %s that is not a time', async (claim) => {
+    for (const value of ['"9999999999"', 'null', '1e999', 'true', '[]', '{}']) {
+      const token = await signed(`{"sub":"u","${claim}":${value}}`);
+      await expect(jwt.verify(token)).rejects.toThrow(`Invalid token ${claim}`);
+    }
+    const good = claim === 'exp' ? NOW_S + 60 : NOW_S;
+    expect(await jwt.verify(await signed(`{"sub":"u","${claim}":${good}}`))).toMatchObject({
+      sub: 'u',
+    });
+  });
+
+  it.each(['null', '[]', '"text"', '7'])('verify refuses the payload %s', async (payload) => {
+    await expect(jwt.verify(await signed(payload))).rejects.toThrow('Invalid token payload');
+  });
+
+  it('verify refuses a critical header, whatever it lists', async () => {
+    for (const crit of [['b64'], [], null]) {
+      const token = await signed('{"sub":"u"}', { crit });
+      await expect(jwt.verify(token)).rejects.toThrow('critical');
+    }
+  });
+
+  it.each(['null', '7', '[]'])('verify refuses the header %s', async (header) => {
+    const [, payload, mac] = (await signed('{"sub":"u"}')).split('.');
+    const token = `${Buffer.from(header).toString('base64url')}.${payload}.${mac}`;
+    await expect(jwt.verify(token)).rejects.toThrow('Invalid token header');
+  });
+
+  it('checks an audience and an issuer whenever they are configured', async () => {
+    const strict = new JwtService(runtime, {
+      algorithm: 'HS256',
+      secret,
+      expectedAudience: '',
+      expectedIssuer: 'me',
+    });
+    const other = await signed(JSON.stringify({ sub: 'u', aud: 'someone-else', iss: 'me' }));
+    await expect(strict.verify(other)).rejects.toThrow('Invalid token audience');
+  });
+});

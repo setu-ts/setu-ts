@@ -70,6 +70,7 @@ import { GrantResolutionError } from '../scoped/errors.ts';
 import type { LoadedSamlProvider } from '../saml/routes.ts';
 import { jwtAlgorithm, resolveJwtSecret } from '../secret/jwt-secret.ts';
 import { VERSION } from '../version.ts';
+import { checkStrategyOptions } from '../utils/options.ts';
 import { SignedValuesService } from '../signing/signed-values.ts';
 import { resolveSigningSecrets } from '../signing/signing-secret.ts';
 import { resolveAccountFlows } from '../accounts/config.ts';
@@ -118,14 +119,7 @@ export function AuthPlugin(options: AuthPluginOptions): IPlugin {
     throw new AuthPluginConfigurationError('auth-plugin: confineScopedTokens must be a boolean');
   }
   const confineScopedTokens = options.confineScopedTokens ?? true;
-  if (
-    options.jwt?.tenantClaim !== undefined &&
-    (typeof options.jwt.tenantClaim !== 'string' || options.jwt.tenantClaim.length === 0)
-  ) {
-    throw new AuthPluginConfigurationError(
-      'auth-plugin: jwt.tenantClaim must be a non-empty string',
-    );
-  }
+  checkStrategyOptions(options);
   if (
     options.middleware !== undefined &&
     options.middleware !== false &&

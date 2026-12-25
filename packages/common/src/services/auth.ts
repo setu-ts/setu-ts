@@ -59,11 +59,15 @@ export interface IPrincipal {
  * @since 0.1.0
  */
 export interface JwtSignOptions {
-  /** Token lifetime (e.g. `"1h"`, `"7d"`). */
+  /**
+   * Token lifetime (e.g. `"1h"`, `"7d"`), at least one second. Left out, a token
+   * whose payload has no `exp` ends after 15 minutes. `"never"` (0.15.0) signs a
+   * token that does not end: only changing the key ends it.
+   */
   readonly expiresIn?: string;
-  /** Token audience. */
+  /** Token audience; left out, the service's own. */
   readonly audience?: string;
-  /** Token issuer. */
+  /** Token issuer; left out, the service's own. */
   readonly issuer?: string;
 }
 
@@ -82,9 +86,11 @@ export interface IJwtService {
   /**
    * Signs a payload into a JWT.
    *
-   * @param payload - Claims to embed
+   * @param payload - Claims to embed; `exp`, `nbf` and `iat` must be finite numbers
    * @param options - Expiry, audience, issuer
    * @returns The signed token
+   * @throws {TypeError} If an option is present but blank or unusable, or `expiresIn` is given
+   *   beside a payload `exp`
    */
   sign(payload: Readonly<Record<string, unknown>>, options?: JwtSignOptions): Promise<string>;
   /**
@@ -92,7 +98,7 @@ export interface IJwtService {
    *
    * @typeParam T - The expected payload shape
    * @param token - The token to verify
-   * @returns The verified payload
+   * @returns The verified payload; a token without `exp` is accepted, so check for one if you need it
    * @throws {Error} If the token is invalid, expired, or tampered with
    */
   verify<T = Readonly<Record<string, unknown>>>(token: string): Promise<T>;

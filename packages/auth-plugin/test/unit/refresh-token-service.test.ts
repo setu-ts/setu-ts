@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest';
 import type { IPrincipal, IRequest } from '@setu-ts/common';
 import { JwtStrategy } from '../../src/strategies/jwt-strategy.ts';
 import { RefreshTokenService } from '../../src/services/refresh-token-service.ts';
+import type { TokenPair } from '../../src/services/refresh-token-service.ts';
 import { MemoryRefreshTokenStore } from '../../src/stores/refresh-token-store.ts';
 import { MemoryAccessTokenRevocationStore } from '../../src/stores/access-token-revocation-store.ts';
 import { JwtService } from '../../src/services/jwt-service.ts';
@@ -221,17 +222,22 @@ describe('RefreshTokenService', () => {
       expect((await strategy.authenticate(bearer(pair.accessToken)))?.scopes).toEqual(['read']);
     });
 
-    it('writes no scope claim for absent, empty or all-invalid scopes', async () => {
+    it('writes no scope claim for a user without scopes', async () => {
       const { jwt, service } = makeService();
-      const principals: IPrincipal[] = [
-        { id: 'u' },
-        { id: 'u', scopes: [] },
-        { id: 'u', scopes: ['a b'] },
-      ];
-      for (const principal of principals) {
-        const pair = await service.issue(principal);
-        const payload = await jwt.verify<Record<string, unknown>>(pair.accessToken);
-        expect('scope' in payload).toBe(false);
+      const pair = await service.issue({ id: 'u' });
+      expect('scope' in (await jwt.verify<object>(pair.accessToken))).toBe(false);
+    });
+
+    it('keeps a user confined to no scopes confined, on every rotation', async () => {
+      const { jwt, service } = makeService();
+      const strategy = new JwtStrategy({ jwtService: jwt });
+      for (const scopes of [[], ['a b']]) {
+        let pair: TokenPair | null = await service.issue({ id: 'u', roles: ['admin'], scopes });
+        for (let round = 0; round < 2; round++) {
+          expect(await jwt.verify(pair!.accessToken)).toMatchObject({ scope: '' });
+          expect((await strategy.authenticate(bearer(pair!.accessToken)))?.scopes).toEqual([]);
+          pair = await service.refresh(pair!.refreshToken);
+        }
       }
     });
 
@@ -564,4 +570,92 @@ it('refuses refresh when the store loses the record during atomic rotation', asy
   const pair = await service.issue({ id: 'user' });
   store.rotate = () => Promise.resolve({ rotated: false, record: null });
   expect(await service.refresh(pair.refreshToken)).toBeNull();
+});
+
+describe('audience and issuer of a token pair', () => {
+  it('names the receiver on the access token alone, so the refresh token still works', async () => {
+    const runtime = createFakeRuntime();
+    const jwt = new JwtService(runtime, {
+      algorithm: 'HS256',
+      secret: 'test-secret-at-least-32-characters',
+      expectedAudience: 'this-service',
+      expectedIssuer: 'https://me.test',
+    });
+    const service = new RefreshTokenService({
+      jwt,
+      store: new MemoryRefreshTokenStore(runtime),
+      runtime,
+      resolvePrincipal: (stored) => stored,
+      accessToken: { audience: 'orders-api', issuer: 'https://tokens.test' },
+    });
+    const first = await service.issue({ id: 'u' });
+    expect(jwt.decode(first.accessToken)).toMatchObject({
+      aud: 'orders-api',
+      iss: 'https://tokens.test',
+    });
+    expect(jwt.decode(first.refreshToken)).toMatchObject({
+      aud: 'this-service',
+      iss: 'https://me.test',
+    });
+    const second = await service.refresh(first.refreshToken);
+    expect(jwt.decode(second!.accessToken)).toMatchObject({ aud: 'orders-api' });
+    expect(await service.revoke(second!.refreshToken)).toBe(true);
+  });
+});
+
+describe('a revocation store that fails', () => {
+  function withFailingStore() {
+    const runtime = createFakeRuntime();
+    const jwt = new JwtService(runtime, {
+      algorithm: 'HS256',
+      secret: 'test-secret-at-least-32-characters',
+    });
+    const revocations = new MemoryAccessTokenRevocationStore(runtime);
+    const real = revocations.revoke.bind(revocations);
+    const tried: string[] = [];
+    const failing = new Set<string>();
+    const jtiOf = (token: string) => jwt.decode<{ jti: string }>(token)!.jti;
+    revocations.revoke = async (jti, expiresAt) => {
+      tried.push(jti);
+      if (failing.has(jti)) throw new Error(`store down for ${jti}`);
+      await real(jti, expiresAt);
+    };
+    const service = new RefreshTokenService({
+      jwt,
+      store: new MemoryRefreshTokenStore(runtime),
+      runtime,
+      resolvePrincipal: (stored) => stored,
+      accessTokenRevocationStore: revocations,
+    });
+    return { runtime, service, revocations, tried, failing, jtiOf };
+  }
+
+  it('leaves the presented refresh token usable', async () => {
+    const { service, revocations, failing, jtiOf } = withFailingStore();
+    const pair = await service.issue({ id: 'u' });
+    const jti = jtiOf(pair.accessToken);
+    failing.add(jti);
+    await expect(service.refresh(pair.refreshToken)).rejects.toThrow('store down');
+    failing.clear();
+    expect(await service.refresh(pair.refreshToken)).not.toBeNull();
+    expect(await revocations.isRevoked(jti)).toBe(true);
+  });
+
+  it('still revokes the rest of the family, then reports the failure', async () => {
+    const { runtime, service, revocations, tried, failing, jtiOf } = withFailingStore();
+    const first = await service.issue({ id: 'u' });
+    const second = await service.refresh(first.refreshToken);
+    const third = await service.refresh(second!.refreshToken);
+    const jtis = [first, second!, third!].map((pair) => jtiOf(pair.accessToken));
+    tried.length = 0;
+    failing.add(jtis[0]!);
+    await expect(service.revoke(third!.refreshToken)).rejects.toThrow('store down');
+    expect(new Set(tried)).toEqual(new Set(jtis));
+    expect(await revocations.isRevoked(jtis[2]!)).toBe(true);
+    // Access tokens past their end are refused anyway and cost no write.
+    tried.length = 0;
+    runtime.setNow(runtime.now() + 16 * 60_000);
+    await service.revoke(third!.refreshToken);
+    expect(tried).toEqual([]);
+  });
 });
