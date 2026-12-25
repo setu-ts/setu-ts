@@ -120,6 +120,8 @@ positive quality, the plugin serves the fallback file instead of returning 404. 
 directory's index, whose real path leaves `root` (a symlink pointing outside) is treated as missing
 and answers 404.
 
+A 404 carries the application's configured error body.
+
 ## Precompressed Sidecars
 
 The plugin automatically negotiates precompressed variants. Given a request for `/app.js`, it checks

@@ -4,12 +4,19 @@
  * @module
  */
 
-import type { IFileSystem, RouteHandler, StatResult } from '@setu-ts/common';
+import type {
+  HandlerResult,
+  IFileSystem,
+  IRequestContext,
+  RouteHandler,
+  StatResult,
+} from '@setu-ts/common';
 import {
   acceptsMediaType,
   appendVary,
   assertRealPathContained,
   isLexicallyContained,
+  respondWithError,
   sendStaticFile,
 } from '@setu-ts/common';
 
@@ -56,6 +63,23 @@ export function normalizePrefix(prefix: string): string {
   return stripped === '' ? '/' : `/${stripped}`;
 }
 
+/** Tells the caller that the response is written, as `ctx.response`'s own methods do. */
+const RESPONDED: HandlerResult = { __handlerResult: true };
+
+/**
+ * Refuses a request in the application's configured error format.
+ *
+ * @param ctx - The request context
+ * @param status - The response status
+ * @param title - The status' name
+ * @returns The handler result, so that a caller of `serve()` can return it
+ * @internal
+ */
+export function refuse(ctx: IRequestContext, status: 400 | 404, title: string): HandlerResult {
+  respondWithError(ctx, { status, title });
+  return RESPONDED;
+}
+
 /**
  * Creates a static file RouteHandler.
  *
@@ -95,7 +119,7 @@ export function createStaticHandler(options: StaticHandlerOptions): RouteHandler
     try {
       decodedPath = decodeURIComponent(ctx.request.path);
     } catch {
-      return ctx.response.status(400).send(new TextEncoder().encode('Bad Request'));
+      return refuse(ctx, 400, 'Bad Request');
     }
 
     // Strip the URL prefix — must match exactly, not prefix-adjacent
@@ -123,7 +147,7 @@ export function createStaticHandler(options: StaticHandlerOptions): RouteHandler
 
     // Reject path traversal
     if (!isLexicallyContained(normalizedPath)) {
-      return ctx.response.status(404).send();
+      return refuse(ctx, 404, 'Not Found');
     }
 
     // Resolve the filesystem path
@@ -135,12 +159,12 @@ export function createStaticHandler(options: StaticHandlerOptions): RouteHandler
       try {
         realBase = await fs.realPath(root);
       } catch {
-        return ctx.response.status(404).send();
+        return refuse(ctx, 404, 'Not Found');
       }
       try {
         const realTarget = await fs.realPath(fullPath);
         if (realTarget !== realBase && !realTarget.startsWith(`${realBase}/`)) {
-          return ctx.response.status(404).send();
+          return refuse(ctx, 404, 'Not Found');
         }
       } catch {
         // Path doesn't exist yet — fall through to stat/fallback
@@ -190,7 +214,7 @@ export function createStaticHandler(options: StaticHandlerOptions): RouteHandler
           }
         }
       }
-      return ctx.response.status(404).send();
+      return refuse(ctx, 404, 'Not Found');
     }
 
     // Directory handling
@@ -220,7 +244,7 @@ export function createStaticHandler(options: StaticHandlerOptions): RouteHandler
           // Index doesn't exist
         }
       }
-      return ctx.response.status(404).send();
+      return refuse(ctx, 404, 'Not Found');
     }
 
     // Serve the file
