@@ -69,7 +69,7 @@ const SLOW_CLOSE_MS = 1_000;
 /** How long a hung close counts as proof that closing does not work at the moment. */
 const HUNG_CLOSE_WINDOW_MS = 10_000;
 
-/** The least time between two warnings of one kind. */
+/** The window of the churn warning, and the least time between two about hung closes. */
 const WARNING_WINDOW_MS = 60_000;
 
 /**
@@ -621,7 +621,7 @@ export class TenantDatabases {
     if (now - this.#stuckReportedAt < WARNING_WINDOW_MS) return;
     this.#stuckReportedAt = now;
     this.#warn(
-      `The per-tenant database pool stopped making room for new tenants: ${String(hung)} of its closes have not finished (maxOpen ${String(this.#maxOpen)}). A tenant without an open service gets a 503 until enough of them do; check onClose and the connections to the databases.`,
+      `The per-tenant database pool stopped making room for new tenants: ${String(hung)} of its closes have not finished (maxOpen ${String(this.#maxOpen)}). A tenant without an open service gets a 503 until a close finishes; check onClose and the connections to the databases.`,
     );
   }
 

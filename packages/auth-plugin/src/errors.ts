@@ -195,11 +195,11 @@ export class RefreshTokenStoreUnavailableError extends Error {
  * `accounts` option), when a flow that was not configured is called, when a call
  * states no tenant although multi-tenancy is registered, when a
  * `sendEmailVerification` call and the record disagree (only the record names a
- * tenant, or the call names one and the record has no `tenant` field), when they
- * come to disagree like that during a password reset, when `link` returns no
- * absolute http(s) URL for a verification mail, or when a password reset stored
- * the new hash but the session stamp did not change, so the user's sessions
- * would have stayed signed in.
+ * tenant, or the call names one and the record has no `tenant` field), when a
+ * `resetPassword` call and the record it reads again after the write disagree in
+ * the same way, when `link` returns no absolute http(s) URL for a verification
+ * mail, or when a password reset stored the new hash but the session stamp did
+ * not change, so the user's sessions would have stayed signed in.
  *
  * @since 0.14.0
  */
