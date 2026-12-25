@@ -37,6 +37,11 @@ export interface ToolchainProseRules {
 export const TOOLCHAIN_PROSE_RULES: ToolchainProseRules = {
   allowlist: [
     {
+      path: 'packages/cli/test/unit/env-test-file.test.ts',
+      category: 'deno-target',
+      reason: 'Reads and rewrites the test task of a generated Deno project.',
+    },
+    {
       path: 'docs/deployment.md',
       category: 'deno-target',
       reason: 'Gives the root test command of a generated Deno workspace (M122).',

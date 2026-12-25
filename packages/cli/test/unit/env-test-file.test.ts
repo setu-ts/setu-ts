@@ -336,7 +336,7 @@ describe('the file’s own rules', () => {
     ['node', 'vitest run', false],
     ['node', "tsx --test --test-force-exit '**/*.test.ts' && echo done", false],
     ['deno', "deno test -A --ignore='**/*.e2e.test.ts'", true],
-    ['deno', "deno task build && deno test -A --env-file=local.env '**/*.e2e.test.ts'", true],
+    ['deno', "deno task css && deno test -A --env-file=local.env '**/*.e2e.test.ts'", true],
     ['deno', 'deno test', false],
     ['bun', 'bun test --env-file=local.env .e2e.test', true],
     ['bun', 'vitest', false],
