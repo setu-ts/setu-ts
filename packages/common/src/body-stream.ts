@@ -35,8 +35,8 @@ export interface BodyStreamOptions {
  * passed. Nothing is read ahead of the consumer.
  *
  * The stream errors with {@linkcode RequestBodyTooLargeError} past the bound
- * and {@linkcode RequestBodyReadError} when the source fails, and stops the
- * source when it is refused or cancelled.
+ * and {@linkcode RequestBodyReadError} when the source fails or gives a chunk
+ * that is not bytes, and stops the source when it is refused or cancelled.
  *
  * @param source - The body: a stream, the bytes a buffered read returned, or
  *   `null` for no body
@@ -70,6 +70,9 @@ export function boundedBodyStream(
           next = await reader.read();
           // Cancelled meanwhile: the read ended because of that, not the body.
           if (stopped) return;
+          if (!next.done && !ArrayBuffer.isView(next.value)) {
+            throw new TypeError(`A request body stream must give bytes, got ${typeof next.value}.`);
+          }
           if (!next.done && (total += next.value.byteLength) > maxBytes) {
             throw new RequestBodyTooLargeError(maxBytes, limitName);
           }

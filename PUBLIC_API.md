@@ -852,9 +852,10 @@ or below it. Past the bound the stream errors with `RequestBodyTooLargeError`, n
 when that was the bound. A request without a body gives an empty stream. The body can be taken once:
 a later `bodyStream()` throws and the other readers reject. After a buffered reader has read the
 body, `bodyStream()` streams those bytes, as often as asked. A `maxBytes` that is not a non-negative
-safe integer throws a `RangeError` and leaves the body unread. It is optional for a custom
-`IRequest`; the framework's own requests, `app.inject()` and `MockRequest` provide it. Bun's own
-server refuses a body over 128 MiB, whatever `maxBytes` says.
+safe integer throws a `RangeError` and leaves the body unread; a chunk that is not bytes, which only
+an in-process request can hold, errors the stream with `RequestBodyReadError`. It is optional for a
+custom `IRequest`; the framework's own requests, `app.inject()` and `MockRequest` provide it. Bun's
+own server refuses a body over 128 MiB, whatever `maxBytes` says.
 
 A component that wraps its own body read in a `try` must honour that hint rather than reporting its
 own status: the read can now REJECT, and a `catch` that assumes a parse failure reports the wrong
@@ -910,7 +911,8 @@ Since 0.15.0 Node, Deno and Bun answer a served request whose `Host`, HTTP/2 `:a
 absolute target is not a host with an optional port, or that has two `Host` lines, with one fixed
 `400` `application/problem+json` document and one `warn` record. The application never sees it. Deno
 answers two `Host` lines itself, with an empty `400`; Bun ignores the host of an absolute target. A
-WebSocket upgrade follows the same rule. `inject()`, in-process `fetch` and Workers are not checked.
+host that holds a `*` is refused too. A WebSocket upgrade follows the same rule. `inject()`,
+in-process `fetch` and Workers are not checked.
 
 <!-- version:history -->
 
