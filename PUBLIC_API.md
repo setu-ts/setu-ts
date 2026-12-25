@@ -270,10 +270,13 @@ queue 10 s + kernel 10 s + 5 s hooks = 25 s = grace − pre-stop, with or withou
 more queues, lower the queue bounds so their sum and the kernel drain still fit. When RabbitMQ does
 not answer, the RabbitMQ queue adapter adds up to 10 s in its close hook for a connection it opened;
 count it under hooks. On a connection you pass as `client`, a poll RabbitMQ never answers can hold
-the hook until that connection ends. Count these under hooks too: an OTLP collector that does not
-answer (up to 10 s for traces and 20 s for metrics; `OTEL_EXPORTER_OTLP_TIMEOUT` shortens both) and
-a mail event listener that hangs (twice `events.drainTimeoutMs`, 10 s by default). Change any one of
-the grace period, the pre-stop sleep or either drain bound, and recheck the others.
+the hook until that connection ends. Other plugins can wait in their hooks too, and those waits add
+up, so count under hooks what your application uses. For example: an OTLP collector that does not
+answer (up to 10 s for traces and 20 s for metrics; `OTEL_EXPORTER_OTLP_TIMEOUT` shortens both), a
+mail event listener or an authentication event listener that hangs (twice `events.drainTimeoutMs` or
+`signIn.events.drainTimeoutMs`, 10 s each by default), and a password reset whose account lookup or
+mail hangs (10 s). Change any one of the grace period, the pre-stop sleep or either drain bound, and
+recheck the others.
 
 The kernel's pre-pipeline drain answer sets `UNPROCESSED_HEADER: UNPROCESSED_SHUTDOWN`
 (`x-setu-unprocessed: shutdown`), after the error responder, independent of its status. The header
@@ -904,8 +907,8 @@ error with its hinted status or 500 and increments its errors counter only for s
 `HttpAdapterOptions.reportError?: (record: Readonly<Record<string, unknown>>) => void`
 (`@since 0.10.0`) is a last-resort sink for a server-side Node handshake failure: `ws` is not
 installed, or it throws while upgrading. `RuntimePlugin` supplies one resolved at call time — the
-registered logger's `error`, else `IRuntimeServices.reportError`; a logger that throws or rejects is
-ignored. The Node adapter reports
+registered logger's `error` (`warn` for a record with `level: 'warn'`), else
+`IRuntimeServices.reportError`; a logger that throws or rejects is ignored. The Node adapter reports
 `{ level: 'error', msg: 'WebSocket handshake failed', ...serializeError(cause) }` at most once per
 distinct message per handle, then refuses the upgrade with the same `500` and no body as before.
 Only Node reports handshakes. It also receives other records, such as a WebSocket message limit the
@@ -1104,7 +1107,8 @@ cancel-then-cleanup chain when a client leaves a streamed body, a late asynchron
 handler still running after an early response with its cleanups, and the cleanups of a request whose
 error responder threw. A missing or throwing `waitUntil` loses only the extension, never the
 cleanup. `CloudflarePlugin` uses it when its own `waitUntil` option is omitted; an explicit option
-wins. Trace exports, mail events, auth events, account mails and stale cache refreshes use it too.
+wins. Trace exports, mail events, auth events, password reset mails and stale cache refreshes use it
+too.
 
 `onSignal` registers a process-termination handler so an application can run `app.stop()` — its
 shutdown hooks, discovery deregistration, and broker disconnects — before the process dies. Handlers
@@ -16701,10 +16705,10 @@ document and `addSchema(name: string, schema: unknown): void` registers a named 
 `getDocument(name)` retrieves a named slice. The CLI reads it after app startup.
 `@setu-ts/openapi-plugin` retains its type re-export.
 
-| Runtime/error contract member                                                    | Consumer                                                                                                                                                                                                                       | Behavior                                                                                                                       |
-| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
-| `IRuntimeServices.reportError?(record: Readonly<Record<string, unknown>>): void` | Kernel unhandled errors and `errorHandler` 5xx, only without a logger; `AuditPlugin`'s lost sign-in records with `storage: 'log'`; without a logger, the records of `RuntimePlugin`'s HTTP adapters, such as a refused request | Last-resort JSON line to stderr (Workers platform log channel); serialization and write failures never throw                   |
-| `IErrorResponder.statusFor?(error: unknown): number`                             | Request logger                                                                                                                                                                                                                 | Pure prediction of the owner's served status rule; no clamp reporting; custom response-hook status overrides are not reflected |
+| Runtime/error contract member                                                    | Consumer                                                                                                                                                                                                                                                                                                                 | Behavior                                                                                                                       |
+| -------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------ |
+| `IRuntimeServices.reportError?(record: Readonly<Record<string, unknown>>): void` | Kernel unhandled errors and `errorHandler` 5xx, only without a logger; `AuditPlugin`'s lost sign-in records with `storage: 'log'`; without a logger, the records of `RuntimePlugin`'s HTTP adapters, such as a refused request; `GraphqlPlugin`'s masked internal errors and failed subscriptions, also without a logger | Last-resort JSON line to stderr (Workers platform log channel); serialization and write failures never throw                   |
+| `IErrorResponder.statusFor?(error: unknown): number`                             | Request logger                                                                                                                                                                                                                                                                                                           | Pure prediction of the owner's served status rule; no clamp reporting; custom response-hook status overrides are not reflected |
 
 `isConnectionFault(error: unknown): boolean` walks up to five cause objects, stops at cycles, and
 recognises the eight node/net connection-fault codes plus measured ioredis 5 outage rejections and,

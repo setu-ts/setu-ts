@@ -1,6 +1,6 @@
 /**
  * The answer for a request that is refused before it reaches the framework's
- * pipeline: a host that is none, on every runtime, and on Node what
+ * pipeline: a host that is none, on Node, Deno and Bun, and on Node what
  * `@hono/node-server` refuses itself, for example an encoded dot segment
  * (`%2e`) or a backslash in the path. The library's own answer is an empty
  * `400` that nothing logs.

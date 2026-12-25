@@ -569,8 +569,8 @@ interface GuardedFetchOptions {
 channel on Workers. Serialization and write failures never escape. The kernel uses it for unhandled
 errors and `errorHandler` for handled 5xx, only when no logger is registered; handled 4xx stays
 silent without a logger. Without a logger `RuntimePlugin`'s HTTP adapters report there too, for
-example a request refused before routing. `AuditPlugin` with `storage: 'log'` reports a lost sign-in
-record there.
+example a request refused before routing, and `GraphqlPlugin` its masked internal errors and failed
+subscriptions. `AuditPlugin` with `storage: 'log'` reports a lost sign-in record there.
 
 `onSignal` registers a graceful-shutdown handler, so application code never needs a runtime's own
 signal API. It is **optional in two directions**, and both matter: Cloudflare Workers omits it

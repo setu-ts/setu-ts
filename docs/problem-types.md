@@ -26,9 +26,10 @@ twelve entries and their titles. The table and each entry are frozen at runtime.
 | `database-connection-lost` / Database Connection Lost | 504    | `DatabaseTimeoutError`, `reason: 'connection-lost'`      | The connection closed before the call completed. The write outcome is unknown: retry only idempotently or reconcile it first.                                                                                                                                                         |
 | `database-unconfirmed` / Database Unconfirmed         | 504    | `DatabaseTimeoutError`, `reason: 'unconfirmed'`          | MongoDB did not meet the write concern, or interrupted the call. The write may already be stored: read it back or retry only idempotently. Since 0.15.0.                                                                                                                              |
 
-`DuplicateKeyError` and `InvalidFieldValueError` come from `@setu-ts/common`. The other classes come
-from `@setu-ts/database-plugin`. The `reason` fields are on errors in application code; they select
-the problem type and are not separate fields in the HTTP body.
+`DuplicateKeyError`, `InvalidFieldValueError` and `SerializationConflictError` come from
+`@setu-ts/common` (`@setu-ts/database-plugin` exports the last one too). The other classes come from
+`@setu-ts/database-plugin`. The `reason` fields are on errors in application code; they select the
+problem type and are not separate fields in the HTTP body.
 
 For example, a version mismatch on `PUT /items/42` under `rfc9457` is:
 

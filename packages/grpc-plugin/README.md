@@ -473,8 +473,9 @@ ran.
 What an interceptor of a unary call throws after such a failure decides too. Rethrowing the error it
 caught sends the call again. An error of its own ends the attempt and reaches the caller, even with
 the caught one as its `cause` (one that is no `ConnectError` arrives as the `cause` of an `Unknown`
-one), so an interceptor that calls a fallback service must throw its own error when it gives up.
-`retry` repeats that error too, whatever its code, unless it is a `ConnectError` marked with
+one; an `AbortError` or `TimeoutError` arrives as `Canceled`, without a `cause`), so an interceptor
+that calls a fallback service must throw its own error when it gives up. `retry` repeats that error
+too, whatever its code, unless it is a `ConnectError` marked with
 `withRetryHint(error, { retryable: false })`. A streaming call is never sent again. When its HTTP/2
 stream is refused, its caller gets `Unavailable`. An interceptor's own error reaches the caller
 instead when it is `Unavailable` itself or does not have the refusal as its `cause`; otherwise it

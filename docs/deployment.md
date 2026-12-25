@@ -613,9 +613,12 @@ its deadline. An ordinary application 503 has no such guarantee.
    queue the whole budget fits: queue 10 s + kernel 10 s + 5 s hooks = 25 s = 30 s grace − 5 s
    pre-stop, with or without `QueuePlugin` (`PUBLIC_API.md`, "The two drain numbers, in one place").
    When RabbitMQ does not answer, the RabbitMQ queue adapter adds up to 10 s in its close hook for a
-   connection it opened; count it under hooks. So do an OTLP collector that does not answer (up to
-   10 s for traces and 20 s for metrics; `OTEL_EXPORTER_OTLP_TIMEOUT` shortens both) and a mail
-   event listener that hangs (twice `events.drainTimeoutMs`, 10 s by default).
+   connection it opened; count it under hooks. Other plugins can wait in their hooks too, and those
+   waits add up. For example: an OTLP collector that does not answer (up to 10 s for traces and 20 s
+   for metrics; `OTEL_EXPORTER_OTLP_TIMEOUT` shortens both), a mail event listener or an
+   authentication event listener that hangs (twice `events.drainTimeoutMs` or
+   `signIn.events.drainTimeoutMs`, 10 s each by default), and a password reset whose account lookup
+   or mail hangs (10 s).
 5. If the process has not exited after `terminationGracePeriodSeconds` (default 30), it is killed.
 
 Keep `preStopSleepSeconds` comfortably below `terminationGracePeriodSeconds`.

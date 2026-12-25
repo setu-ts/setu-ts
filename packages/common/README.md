@@ -2,8 +2,9 @@
 
 `IRuntimeServices.reportError?` is the optional last-resort JSON error sink used by the kernel and
 `errorHandler` when no logger is registered, by `RuntimePlugin`'s HTTP adapters then too (a refused
-request, a failed WebSocket handshake), and by `AuditPlugin` for a sign-in record its log storage
-lost. Implementations contain serialization and write failures. `IErrorResponder.statusFor?` purely
+request, a failed WebSocket handshake), by `GraphqlPlugin` then too (a masked internal error, a
+failed subscription), and by `AuditPlugin` for a sign-in record its log storage lost.
+Implementations contain serialization and write failures. `IErrorResponder.statusFor?` purely
 predicts the owner's served status for a thrown value; request logging consumes it without reporting
 a clamp twice. A custom response hook can serve a different status, which the predictor does not
 reflect.
