@@ -174,11 +174,12 @@ describe('the fan-out adds jobs after the inbox commits', () => {
     });
     assert.equal(order.statusCode, 201);
 
-    // The row appears once the outbox sweep publishes the event; wait for it
-    // bounded, then judge its status: the job ran synchronously on add —
-    // after the commit, because the row was found, POSTed through the fake
-    // fetch, and settled `delivered`. A job added inside the transaction
-    // would have found no row and left this one `pending` forever.
+    // The row appears as `pending` once the outbox sweep publishes the event,
+    // and the job settles it a moment later; wait, bounded, for it to leave
+    // `pending`. The job was added after the commit, because the row was found,
+    // POSTed through the fake fetch, and settled `delivered`. A job added
+    // inside the transaction would have found no row and left this one
+    // `pending` until the deadline.
     const runtime = app.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
     const store = app.services.get<IDatabaseService>(CAPABILITIES.DATABASE);
     const repository = store.getRepository<WebhookDelivery, string>(DELIVERIES_ENTITY);
@@ -186,8 +187,14 @@ describe('the fan-out adds jobs after the inbox commits', () => {
     let rows: readonly WebhookDelivery[];
     for (;;) {
       rows = await repository.findAll();
-      if (rows.length > 0) break;
-      if (runtime.now() > deadline) assert.fail('the fan-out never created the delivery row');
+      if (rows.length > 0 && rows.every((row) => row.status !== 'pending')) break;
+      if (runtime.now() > deadline) {
+        assert.fail(
+          rows.length === 0
+            ? 'the fan-out never created the delivery row'
+            : 'the delivery row never left `pending`',
+        );
+      }
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
     assert.equal(rows.length, 1);
