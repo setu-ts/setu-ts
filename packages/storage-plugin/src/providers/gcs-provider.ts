@@ -897,20 +897,20 @@ export class GcsProvider implements StorageProvider {
     const deadline = this.#deadline;
     const release = releaseWhenAttached(readable);
     const iterator = readable[Symbol.asyncIterator]();
+    // Lets go of a source whose read failed. Never awaited, and never in place
+    // of the read's own error, whether `return()` throws or rejects.
+    const abandon = (): void => {
+      release();
+      if (typeof (readable as { destroy?: unknown }).destroy === 'function') return;
+      void Promise.resolve()
+        .then(() => iterator.return?.())
+        .catch(() => {});
+    };
     let first: IteratorResult<unknown>;
     try {
       first = await runBounded(deadline, 'gcs', 'getStream', () => iterator.next());
     } catch (error) {
-      release();
-      if (typeof (readable as { destroy?: unknown }).destroy !== 'function') {
-        // Cleanup never replaces the first-read error, whether `return()`
-        // throws synchronously or rejects.
-        try {
-          void Promise.resolve(iterator.return?.()).catch(() => {});
-        } catch {
-          // Ignored: the first-read error is the one reported.
-        }
-      }
+      abandon();
       if (isGcsNotFound(error)) return null;
       throw toGcsReadError(error, 'getStream');
     }
@@ -928,7 +928,7 @@ export class GcsProvider implements StorageProvider {
           if (next.done === true) controller.close();
           else controller.enqueue(toBytes(next.value));
         } catch (error) {
-          release();
+          abandon();
           controller.error(toGcsReadError(error, 'getStream'));
         }
       },

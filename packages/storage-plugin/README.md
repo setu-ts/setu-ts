@@ -285,10 +285,10 @@ reads as `NotFound`, and GCS answers `404` for a missing bucket as for a missing
 `exists` and `delete` answer `false`. Azure downloads without a body reject unless
 `deleted === true`. Injected Azure operations receive `{ abortSignal }`; injected
 `IS3Backend.put(path, data, options?, signal?)`, `delete(path, signal?)` and `head(path, signal?)`
-receive the deadline signal. Buffered GCS downloads destroy their SDK stream on deadline; a failed
-first streaming read releases an iterator without waiting for `return()`. Omit a provider's
-`getStream` for the buffered fallback over `get`; an implemented `getStream` returning `null` makes
-the service throw `StorageObjectNotFoundError` with no fallback.
+receive the deadline signal. A GCS download that outlives its deadline destroys its SDK stream once
+the answer has arrived; a failed first streaming read releases an iterator without waiting for
+`return()`. Omit a provider's `getStream` for the buffered fallback over `get`; an implemented
+`getStream` returning `null` makes the service throw `StorageObjectNotFoundError` with no fallback.
 
 The GCS, Azure and B2/S3 arms were run against local stand-ins (fake-gcs-server, Azurite, MinIO):
 upload, download, exists, delete, a signed URL fetched back, an outage and a refused credential. No
@@ -333,9 +333,10 @@ on demand.
 **A download cut short.** On `gcs` and `azure`, a connection lost after the stream was handed back
 errors the stream with `BackendUnavailableError`, and rejects `get` with it. On `gcs` a wait for the
 next chunk longer than `requestTimeoutMs` ends the stream the same way; time your code takes to read
-does not count. On `s3`, `b2` and `azure` a backend that stops sending without closing the
-connection is not bounded once the stream is handed back, so bound the response yourself where that
-matters.
+does not count. With `requestTimeoutMs: 0`, a GCS answer with a `Content-Length` that is cut short
+is never noticed, because the SDK does not report it. On `s3`, `b2` and `azure` a backend that stops
+sending without closing the connection is not bounded once the stream is handed back, so bound the
+response yourself where that matters.
 
 For the Azure provider and the two fallbacks a large object is resident in memory regardless of how
 slowly the client reads; cancelling an Azure download releases the upstream stream but cannot undo
