@@ -285,7 +285,7 @@ describe('inbox through a real kernel app', () => {
     const app = buildApp({
       scheduler: false,
       before: [
-        createMockPlugin({ name: 'logger', service: { warn, error: warn, info: warn } }),
+        createMockPlugin({ name: 'logger', service: { warn, error: warn, info: () => {} } }),
         createMockPlugin({
           name: CAPABILITIES.SCHEDULER,
           service: {

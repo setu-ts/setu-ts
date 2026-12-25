@@ -1,6 +1,6 @@
 /**
- * The one place a broker's logger is made safe to call: a lost log line never
- * changes a delivery, a subscription, a publish, a recovery or a shutdown.
+ * Makes the logger an application gives a broker safe to call: a lost log line
+ * never changes a delivery, a subscription, a publish, a recovery or a shutdown.
  *
  * @module
  */
@@ -19,20 +19,21 @@ export interface BrokerLogger {
 export type GuardedLogger = Required<BrokerLogger>;
 
 /**
- * Runs one log call and ignores what it throws.
+ * Runs one log call and ignores what it throws, or what a promise it returns
+ * rejects with: an `async` method is assignable to one returning `void`.
  *
  * @param write - The call, including reading the logger it is made on
  */
-export function writeLogLine(write: () => void): void {
+export function writeLogLine(write: () => unknown): void {
   try {
-    write();
+    Promise.resolve(write()).catch(() => {});
   } catch {
     // The logger is where a failure would be reported; there is no other place.
   }
 }
 
 /**
- * Wraps a broker's logger so that calling it never throws. `LoggerPlugin`
+ * Wraps a broker's logger so that calling it never throws or rejects. `LoggerPlugin`
  * already guards a logger the application gives it; one registered or passed in
  * by hand is not guarded.
  *
@@ -47,10 +48,9 @@ export function guardLogger(logger: BrokerLogger | undefined): GuardedLogger | u
   return {
     error: (message) => writeLogLine(() => logger.error(message)),
     warn: (message) =>
-      writeLogLine(() => {
-        if (logger.warn !== undefined) logger.warn(message);
-        else logger.error(message);
-      }),
+      writeLogLine(() =>
+        logger.warn !== undefined ? logger.warn(message) : logger.error(message),
+      ),
     info: (message) => writeLogLine(() => logger.info?.(message)),
   };
 }

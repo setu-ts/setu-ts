@@ -957,7 +957,7 @@ export class NatsBroker implements MessageBrokerAdapter {
         // comes back for as long as the stream retains it. Discarding the
         // error left that loop completely silent — the one broker that
         // retries was the only one that reported nothing. Report first,
-        // exactly as the RabbitMQ adapter does, then nak.
+        // then nak.
         const fail = (error: unknown): void => {
           this.#logger?.error(`Message handler failed: ${describeError(error)}`);
           msgTyped.nak();

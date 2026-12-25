@@ -1,6 +1,6 @@
 /**
- * A logger that throws loses its line and nothing else: each broker still
- * delivers, retries, dead-letters, publishes, recovers and shuts down.
+ * A logger that throws loses its line and nothing else, at the calls that had
+ * no guard of their own. Kafka's cases are in `kafka-broker.test.ts`.
  */
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
@@ -131,7 +131,7 @@ describe('RabbitMQ with a logger that throws', () => {
 
   it('opens a new channel after a channel error', async () => {
     const clock = clockRuntime();
-    const client = new FakeAmqpConnection();
+    const client = new FakeAmqpConnection({ distinctChannels: true });
     const logger = throwingLogger();
     const broker = new RabbitMqBroker(clock.runtime, new JsonSerializer(), { client, logger });
     await broker.connect();

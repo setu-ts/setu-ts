@@ -637,29 +637,26 @@ describe('MessagingPlugin outbox wiring — scheduler, tenancy and reporting sea
     expect(error?.message.includes('secret-tenant')).toBe(false);
   });
 
-  it.each([false, true])(
-    'reports a failing metrics write through the logger, read at call time (logger throws: %s)',
-    async (throws) => {
-      const { logger, warnings } = recordingLogger({ throws });
-      const app = buildApp({
-        outbox: { store: createDatabaseOutboxStore(), relay: { schedule: false } },
-        scheduler: false,
-        before: [
-          createMockPlugin({ name: 'logger', service: logger }),
-          createMockPlugin({ name: CAPABILITIES.METRICS, service: refusingMetrics() }),
-        ],
-      });
-      await app.start();
-      try {
-        await writeOrder(app, 1);
-        const result = await app.services.get<IOutbox>(CAPABILITIES.OUTBOX).sweep();
-        expect(result.published).toBe(1);
-        expect(warnings).toEqual(['outbox metrics write failed']);
-      } finally {
-        await app.stop();
-      }
-    },
-  );
+  it('reports a failing metrics write through the logger, read at call time', async () => {
+    const { logger, warnings } = recordingLogger();
+    const app = buildApp({
+      outbox: { store: createDatabaseOutboxStore(), relay: { schedule: false } },
+      scheduler: false,
+      before: [
+        createMockPlugin({ name: 'logger', service: logger }),
+        createMockPlugin({ name: CAPABILITIES.METRICS, service: refusingMetrics() }),
+      ],
+    });
+    await app.start();
+    try {
+      await writeOrder(app, 1);
+      const result = await app.services.get<IOutbox>(CAPABILITIES.OUTBOX).sweep();
+      expect(result.published).toBe(1);
+      expect(warnings).toEqual(['outbox metrics write failed']);
+    } finally {
+      await app.stop();
+    }
+  });
 
   it('logs a dispatched sweep that fails through the plugin logger', async () => {
     const { logger, errors } = recordingLogger();

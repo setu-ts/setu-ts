@@ -354,9 +354,11 @@ export function MessagingPlugin(options: MessagingPluginOptions = {}): IPlugin {
               ? ctx.services.get<{ error: (msg: string) => void }>('logger')
               : undefined;
             const detail = error instanceof Error ? error.message : String(error);
-            logger?.error(
-              `In-memory broker handler rejected for topic "${metadata.topic}" ` +
-                `(messageId: ${metadata.messageId}): ${detail}`,
+            writeLogLine(() =>
+              logger?.error(
+                `In-memory broker handler rejected for topic "${metadata.topic}" ` +
+                  `(messageId: ${metadata.messageId}): ${detail}`,
+              ),
             );
           },
         });

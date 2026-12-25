@@ -400,17 +400,15 @@ export class OutboxService implements IOutbox {
   }
 
   #logSaturation(level: 'warn' | 'info'): void {
-    try {
+    writeLogLine(() => {
       const logger = this.#deps.logger?.();
-      if (level === 'warn')
-        logger?.warn('outbox relay is at its sweep budget', {
-          publishLimit: this.#deps.options.publishLimit,
-          intervalMs: this.#deps.options.intervalMs,
-        });
-      else logger?.info('outbox relay caught up');
-    } catch {
-      /* A diagnostic cannot change relay scheduling. */
-    }
+      return level === 'warn'
+        ? logger?.warn('outbox relay is at its sweep budget', {
+            publishLimit: this.#deps.options.publishLimit,
+            intervalMs: this.#deps.options.intervalMs,
+          })
+        : logger?.info('outbox relay caught up');
+    });
   }
 
   /** One sweep over every store, in rotating order, within one budget. */

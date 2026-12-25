@@ -1,5 +1,6 @@
 /** The guard every broker puts around its logger. */
-import { describe, expect, it } from 'vitest';
+import process from 'node:process';
+import { describe, expect, it, vi } from 'vitest';
 import { guardLogger, writeLogLine } from '../../src/brokers/broker-logger.ts';
 import type { BrokerLogger, GuardedLogger } from '../../src/brokers/broker-logger.ts';
 
@@ -47,6 +48,21 @@ describe('guardLogger', () => {
     ).not.toThrow();
     const unreadable = Object.defineProperty({ error: throwing }, level, { get: throwing });
     expect(() => guardLogger(unreadable)![level]('x')).not.toThrow();
+  });
+
+  it.each(LEVELS)('ignores a logger whose %s is async and rejects', async (level) => {
+    // Vitest fails the run on an unhandled rejection; the listener names it here.
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+      const rejecting = vi.fn(() => Promise.reject(new Error('sink closed')));
+      guardLogger({ error: rejecting, warn: rejecting, info: rejecting })![level]('x');
+      expect(rejecting).toHaveBeenCalledOnce();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(unhandled).not.toHaveBeenCalled();
+    } finally {
+      process.off('unhandledRejection', unhandled);
+    }
   });
 
   it('stays absent without a logger', () => {
