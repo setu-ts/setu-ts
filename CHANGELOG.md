@@ -172,8 +172,8 @@ All notable changes to this project are documented here. The format follows
 - **messaging-plugin** (#648) — The batch consumer span carries `messaging.batch.message_count`, the
   number of messages in the batch.
 - **cli** (M152d) — `setu adopt` moves the project's own Docker files, ORM folders, `public/` and
-  credentials file with the member, repeats its `.gitignore` rules there when one is anchored to a
-  folder that moves, records the broker its config names, and refuses to replace a file under
+  credentials file with the member, repeats its `.gitignore` rules there when one is anchored to
+  something that moves, records the broker its config names, and refuses to replace a file under
   `k8s/`.
 - **cli** (M152d) — `setu workspace broker` and `rpc` no longer refuse a member whose queue is on a
   backend or connection of its own; the queue stays there.

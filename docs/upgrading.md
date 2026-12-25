@@ -93,15 +93,16 @@ finding prints.
 ### Check a project `setu adopt` converted with 0.14
 
 **Who:** workspaces made with `setu adopt` from a project with a broker, or with its own `docker/`,
-`k8s/`, `public/` or ORM files (`@setu-ts/cli`).
+`k8s/`, `public/`, ORM or credentials files (`@setu-ts/cli`).
 
 - `adopt` replaced files in `docker/` and `k8s/`. Take yours back from git history: the Docker ones
   into `apps/<member>/docker/`, where `compose.yaml` needs a `name:` other than the root one's, and
   the `k8s/` ones under another name.
 - It left `public/`, `prisma/`, `drizzle/`, their config files and the credentials file at the root.
   Move them into `apps/<member>/`, with the ignore rules for them, such as `/prisma/dev.db`.
-- It recorded the `memory` broker. Give the member's messaging call `messagingOptions()` from its
-  transport module, then run `setu workspace broker <name>`.
+- It recorded the `memory` broker. Add the `setu.W009` lines, give the member's messaging call
+  `messagingOptions()` (full-stack: `messagingOptions(config)`), then run
+  `setu workspace broker <name>`.
 
 ### Move Wrangler and `compatibility_date` together on Workers
 

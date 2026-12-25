@@ -295,7 +295,7 @@ Each member may carry a `deploy` object in `setu.workspace.json`. An absent fiel
   `<name>-workspace`, so the two stacks stay apart. A port both publish is named.
 - The rules of the project's `.dockerignore` are recorded in the member's `deploy.dockerignore` and
   rendered into the root's file, because a member's image is built from the root.
-- When `.gitignore` has a rule anchored to a folder that moves, such as `/prisma/dev.db`, the
+- When `.gitignore` has a rule anchored to something that moves, such as `/prisma/dev.db`, the
   project's rules are repeated in `apps/<member>/.gitignore`. The root file is not changed.
 - A file of yours at a path the workspace writes, such as one under `k8s/`, is refused before the
   first move.
