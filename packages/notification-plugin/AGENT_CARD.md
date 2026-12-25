@@ -43,8 +43,8 @@ await notifier.send({
 - `send` waits for all channels, then throws an `AggregateError`; only outages answer 503 or 504.
 - `sendSettled` returns results in requested channel order without rejecting. Retry only failed
   ones.
-- Email uses the mail capability, `to.email` and plain text `body`. `from: { email }` overrides the
-  mail plugin's default sender. SMS sends `body` only.
+- Email uses the mail capability, `to.email` and plain text `body`. `from: { email }`, one address,
+  overrides the mail plugin's sender. SMS sends `body` only.
 - Configure one channel with `{ provider: 'store', store }` and send to `to.user`. Use
   `MemoryNotificationStore` or `createDatabaseNotificationStore` from @setu-ts/database-plugin.
 

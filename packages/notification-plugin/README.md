@@ -77,8 +77,11 @@ What each channel sends:
 | `slack` | a bold first line                                  | —                                                 |
 | `store` | stored beside `body`                               | —                                                 |
 
-An empty `from.email`, or one with a line break, fails the email channel before it reaches the
-mailer.
+`from.email` is exactly one address: `shop@example.com`, `Shop <shop@example.com>`, or
+`"Doe, Jane" <jane@example.com>`. Put a name that contains any of `( ) < > [ ] : ; @ \ , "` in
+quotes. Anything else fails the email channel before it reaches the mailer: a second address, an
+empty value, a control character or a line separator. To send from several addresses, call
+`mailer.send` yourself, which takes `from` as given.
 
 ## Store channel and inbox
 

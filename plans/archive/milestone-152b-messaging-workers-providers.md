@@ -2,7 +2,7 @@
 
 > **Status:** Built; revised after a four-part plan review, before implementation. The options in
 > §3.1 to §3.14 and §3.16 to §3.18 are the recommended ones; the maintainer confirmed them as built
-> on 2026-12-25. §3.15 and §3.20 to §3.34 are added scope, approved by the maintainer the same day.
+> on 2026-12-25. §3.15 and §3.20 to §3.37 are added scope, approved by the maintainer the same day.
 > Branch: `feat/152b-messaging-workers-providers`, targeting `develop`. All work (code and fixes)
 > stays on this one branch until it merges via a single PR.
 
@@ -398,9 +398,9 @@ refused provider answer has a bound and a named status.
 ### 3.17 A sender on notifications (V14-12's piece)
 
 - **Decision:** `NotificationMessage.from?: { readonly email?: string }`, mirroring `to.email`. The
-  email channel passes it on when set; otherwise `MailPlugin`'s `defaults.from` applies. An empty
-  sender, or one with a line break, is refused by the channel before it reaches the mailer, which
-  checks only that it is a string.
+  email channel passes it on when set; otherwise `MailPlugin`'s `defaults.from` applies. The channel
+  refuses anything but one address before it reaches the mailer, which checks only that it is a
+  string (§3.36).
 - **Why:** The message reaches several channels, so a sender has to say which one it is for.
 - **Test home:** `email-channel.test.ts`.
 
@@ -644,7 +644,7 @@ refused provider answer has a bound and a named status.
 - **Decision:** `CachePlugin` logs through `ctx.logger` and drops its own registry read, like
   `SecretsPlugin` in §3.28.
 - **Why:** Of 19 plugins driven with a throwing and a rejecting logger, it was the only one a
-  throwing logger still stopped, and the only one that left a rejection unhandled.
+  throwing logger still stopped, and the only one that left a rejection unhandled while starting.
 - **Test home:** `cache-plugin/test/integration/logger-binding-regression.test.ts`.
 
 ### 3.34 Audit records and a logger that fails (added scope, maintainer 2026-12-25)
@@ -659,6 +659,31 @@ refused provider answer has a bound and a named status.
   usually hides a write error, and `pino` usually writes after the call has returned, so
   `audit.log()` usually resolves. The README says so.
 - **Why:** The log line is the record. Behind the guard it was lost while the call succeeded.
+- **Test home:** `audit-plugin/test/integration/log-storage-failure.test.ts`.
+
+### 3.35 `QueuePlugin`'s own log lines (security audit, maintainer 2026-12-25)
+
+- **Decision:** the queue service and the SQS adapter log through `ctx.logger`. They took the
+  registered logger, so an `async` one that rejected ended the process on one unreadable message.
+- **Deferred:** the other packages that read the raw logger go on one `fix/` branch with a shared
+  guard, after the four M152 merges and before 0.15.0. `audit-plugin`'s log storage keeps the raw
+  logger (§3.34).
+- **Test home:** `queue-plugin/test/integration/queue-plugin-broken-logger.test.ts`.
+
+### 3.36 One sender in `from.email` (security audit, maintainer 2026-12-25)
+
+- **Decision:** exactly one address, bare or in angle brackets after an optional name. A name with
+  any of `()<>[]:;@\,"` must be quoted. Control characters, U+2028 and U+2029 are refused. The error
+  does not repeat the value.
+- **Why:** Nodemailer sends `a@x.test, b@x.test` with two senders, and drops a NUL so that the text
+  after it becomes the envelope sender.
+- **Way out:** `mailer.send` takes `from` as given.
+- **Test home:** `email-channel.test.ts`, one table of accepted and one of refused values.
+
+### 3.37 A lost sign-in record is reported (security audit, maintainer 2026-12-25)
+
+- **Decision:** with `storage: 'log'` the fixed warning also goes to `runtime.reportError`, because
+  the logger that lost the record may lose the warning too. It carries the message alone.
 - **Test home:** `audit-plugin/test/integration/log-storage-failure.test.ts`.
 
 ## 4. Exported surface — every symbol names its consumer
@@ -849,11 +874,12 @@ published packages.
 | FCM's shared token refresh                                                              | One stalled refresh holds every sender                                                                  | The refresh has its own bound and ends for all; the next send starts another                                                                                                                                              | `service-account-token-source.test.ts`    |
 | Mail errors that now answer 503 or 504                                                  | An SMTP reply or an address leaks through the response                                                  | The named errors answer with fixed text; the provider's text stays in `cause`, for logs                                                                                                                                   | `mail-fault-status.test.ts`               |
 | Storage failure text (V14-165)                                                          | A signed URL or key in the SDK's message                                                                | Only a numeric status and a string `code`, stripped of control characters, are added                                                                                                                                      | `storage-fault.test.ts`                   |
-| `NotificationMessage.from`                                                              | Header injection, or an envelope sender changed by a line break                                         | The email channel refuses a line break and an empty value; the README says not to take it from a request                                                                                                                  | `email-channel.test.ts`                   |
+| `NotificationMessage.from`                                                              | Header injection, or an envelope sender changed by a line break                                         | The email channel accepts one address and refuses control characters and line separators (§3.36)                                                                                                                          | `email-channel.test.ts`                   |
 | A Service Bus peek for health                                                           | Message content reaches a log                                                                           | The adapter discards it; `peek` answers nothing                                                                                                                                                                           | `service-bus-consume-only-health.test.ts` |
 | A duplicated Redis connection                                                           | It loses the original's credentials, TLS or database number                                             | It is made by the client's own `duplicate()` or the application's factory, never rebuilt from options                                                                                                                     | `redis-streams-reader.test.ts`            |
 | `ctx.logger`, the kernel's own lines and `SecretsPlugin`'s go through a wrapper (§3.28) | A line, its redaction or a child's bindings is lost, or a broken logger is hidden                       | Level, message, metadata and bindings pass through unchanged; the wrapper is outside `LoggerPlugin`'s redaction, which still runs; the kernel has no other channel for a broken logger, and already dropped its own lines | `guarded-logger.test.ts`                  |
 | A password in an SQS URL (§3.26)                                                        | It is printed by the SDK                                                                                | Removed before any command; the warning prints the rest                                                                                                                                                                   | `sqs-url-userinfo.test.ts`                |
+| A sign-in record the logger loses (§3.37)                                               | Failed sign-ins go unrecorded and nobody is told                                                        | The fixed warning also goes to the runtime's last-resort channel, without the user, the method or the error text                                                                                                          | `log-storage-failure.test.ts`             |
 
 No row changes authentication, authorization or tenancy.
 

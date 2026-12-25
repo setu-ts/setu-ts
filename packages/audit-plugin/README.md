@@ -463,7 +463,9 @@ and skips this listener while one of its calls is past the 5000 ms limit (see au
 `action` is `sign-in`, `sign-in-failed` or `sign-out`, `result` is `failure` for a refusal and
 `success` otherwise. The start refuses with `AuditRecordingUnavailableError` when nothing provides
 `CAPABILITIES.AUTH_EVENTS` (an optional dependency, declared only with the flag on), and a rejecting
-audit sink leaves the sign-in unchanged — one fixed warn, never the event.
+audit sink leaves the sign-in unchanged — one fixed warn, never the event. With `storage: 'log'` the
+same message also goes to standard error (the log channel on Workers), because the logger that lost
+the record may lose the warning too.
 
 ```typescript
 app.register(

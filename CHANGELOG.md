@@ -15,7 +15,7 @@ All notable changes to this project are documented here. The format follows
   `unsupportedMediaType(message, details?)` a `415`, completing the factory set; both take optional
   details and carry the 4xx status hint like their neighbours.
 - **notification-plugin, common** (M152b) — A notification may carry `from: { email }`, the sender
-  of its email channel.
+  of its email channel: exactly one address, with or without a display name.
 - **notification-plugin** (M152b) — `requestTimeoutMs` bounds a whole Twilio, FCM or Slack send
   (default 15 seconds). A refused, lost or expired send fails with `BackendUnavailableError` or
   `BackendOutcomeUnknownError`
@@ -71,13 +71,15 @@ All notable changes to this project are documented here. The format follows
 - **messaging-plugin** (M152b) — A logger that throws or rejects no longer stops a broker's
   dead-lettering, recovery or shutdown, or ends the process. This covers a logger registered or
   passed in by hand.
-- **kernel, secrets-plugin, logger-plugin, common** (M152b) — A logger that throws or rejects no
-  longer stops `start()` or ends the process through the kernel's own lines, `ctx.logger`,
-  `SecretsPlugin`, `LoggerPlugin`'s custom transport or a connection-error report. `ctx.logger` is
-  now a guard around the registered logger
+- **kernel, secrets-plugin, queue-plugin, logger-plugin, common** (M152b) — A logger that throws or
+  rejects no longer stops `start()` or ends the process through the kernel's own lines,
+  `ctx.logger`, `SecretsPlugin`, `QueuePlugin`, `LoggerPlugin`'s custom transport or a
+  connection-error report. `ctx.logger` is now a guard around the registered logger
   ([upgrade step](docs/upgrading.md#read-a-loggers-own-extra-members-from-the-registry-not-ctxlogger)).
 - **cache-plugin** (M152b) — A logger that throws or rejects no longer stops `CachePlugin` from
   starting or ends the process.
+- **audit-plugin** (M152b) — With `storage: 'log'`, the warning about a sign-in record that could
+  not be written also goes to standard error, or the log channel on Workers.
 - **audit-plugin** (M152b) — With `storage: 'log'`, `audit.log()` waits for the logger and rejects
   when its method rejects, as it does when it throws
   ([upgrade step](docs/upgrading.md#auditlog-rejects-when-an-async-logger-fails)).

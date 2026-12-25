@@ -7940,7 +7940,8 @@ and skips this listener while one of its calls is past the 5000 ms limit (see au
 and the metadata keeps the method, the refusal reason and the resolved tenant. The start refuses
 with the exported `AuditRecordingUnavailableError` when nothing provides `CAPABILITIES.AUTH_EVENTS`
 (it is an optional dependency declared only with `record.authentication`), and a rejecting audit
-sink leaves the sign-in unchanged — one fixed warn, never the event.
+sink leaves the sign-in unchanged — one fixed warn, never the event. With `storage: 'log'` that
+message also goes to `runtime.reportError`, since 0.15.0.
 
 `record.dataChanges.attribute` attributes each recorded row to an actor the application decides: the
 framework itself records no actor — no `userId`, no IP, no user agent, no principal — and the hook
@@ -11899,9 +11900,10 @@ through `CAPABILITIES.MAIL`.
 - `INotificationHttp`, `NotificationHttpResponse`, `SmsTransport`, `SmsMessage`, `PushTransport`,
   `PushMessage`, `SlackTransport`, `SlackMessage` — injection/transport types.
 - `INotifier`, `NotificationMessage` — re-exported from `@setu-ts/common`. Since 0.15.0 a message
-  may carry `from: { email }`, the sender of its email channel; without it `MailPlugin`'s
-  `defaults.from` applies. Since 0.14.0 the store port and the read side too: `INotificationStore`,
-  `INotificationInbox`, `StoredNotification`, `NotificationListOptions` and `NotificationPage`.
+  may carry `from: { email }`, the sender of its email channel: exactly one address, with or without
+  a display name, and no control character. Without it `MailPlugin`'s `defaults.from` applies. Since
+  0.14.0 the store port and the read side too: `INotificationStore`, `INotificationInbox`,
+  `StoredNotification`, `NotificationListOptions` and `NotificationPage`.
 
 ### Notes
 
