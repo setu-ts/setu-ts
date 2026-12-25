@@ -993,23 +993,21 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
     const runtimeFlag = stringFlag(args.flags, 'runtime');
     const runtime =
       runtimeFlag !== undefined && isTargetRuntime(runtimeFlag) ? runtimeFlag : 'node';
-    const validate = (current: ParsedArgs, settled: ReadonlySet<string>): boolean => {
+    const refusalOf = (current: ParsedArgs, settled: ReadonlySet<string>): string | undefined => {
       const rawRuntime = stringFlag(current.flags, 'runtime');
       const target = rawRuntime === undefined ? 'node' : rawRuntime;
       const name =
         rawName === undefined
           ? undefined
           : readProjectName(rawName, isTargetRuntime(target) ? target : 'node');
-      if (name?.ok === false) {
-        deps.error(name.message);
-        return false;
-      }
-      const refusal = newOptionsRefusal(current, name?.name ?? '<name>', settled);
-      if (refusal === undefined) return true;
-      deps.error(refusal);
-      return false;
+      if (name?.ok === false) return name.message;
+      return newOptionsRefusal(current, name?.name ?? '<name>', settled);
     };
-    if (!validate(args, new Set())) return EXIT_USAGE;
+    const refusal = refusalOf(args, new Set());
+    if (refusal !== undefined) {
+      deps.error(refusal);
+      return EXIT_USAGE;
+    }
 
     if (rawName === undefined) {
       for (;;) {
@@ -1037,7 +1035,7 @@ export async function runNewCommand(args: ParsedArgs, deps: NewDependencies): Pr
       ))
     )
       return EXIT_ERROR;
-    const selection = await resolveNewChoices(args, ask, deps.log, validate);
+    const selection = await resolveNewChoices(args, ask, deps.log, refusalOf, deps.error);
     if (selection.kind === 'cancelled') {
       deps.error('Cancelled; nothing was written.');
       return EXIT_INTERRUPTED;
