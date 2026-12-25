@@ -14,7 +14,7 @@
  *
  * @module
  */
-import type { WritePrecondition } from '@setu-ts/common';
+import type { IDatabaseAdapter, WritePrecondition } from '@setu-ts/common';
 
 /** Text a data source must match by its exact characters. */
 export class ExactText {
@@ -22,17 +22,32 @@ export class ExactText {
   constructor(readonly value: string) {}
 }
 
-/** Adapters whose data sources match an {@linkcode ExactText}. */
-const EXACT_TEXT_ADAPTERS = new WeakSet<object>();
+/** The methods of an adapter that make its data sources. */
+type SourceMethods = Pick<IDatabaseAdapter, 'beginTransaction' | 'createDataSource'>;
 
-/** Records that every data source of `adapter` matches an {@linkcode ExactText}. */
-export function declareExactText(adapter: object): void {
-  EXACT_TEXT_ADAPTERS.add(adapter);
+/** Adapters whose data sources match an {@linkcode ExactText}, with the methods that make them. */
+const EXACT_TEXT_ADAPTERS = new WeakMap<object, SourceMethods>();
+
+/**
+ * Records that the data sources `adapter` makes match an {@linkcode ExactText}.
+ *
+ * @param adapter - The adapter
+ * @param own - The object whose methods make those data sources: the adapter
+ *   class's prototype, so a subclass that replaces one is not trusted
+ */
+export function declareExactText(adapter: object, own: SourceMethods): void {
+  const { beginTransaction, createDataSource } = own;
+  EXACT_TEXT_ADAPTERS.set(adapter, { beginTransaction, createDataSource });
 }
 
-/** Whether `adapter` was recorded with {@linkcode declareExactText}. */
-export function matchesExactText(adapter: object): boolean {
-  return EXACT_TEXT_ADAPTERS.has(adapter);
+/** Whether `adapter` was recorded and still makes its data sources with the recorded methods. */
+export function matchesExactText(adapter: SourceMethods): boolean {
+  const own = EXACT_TEXT_ADAPTERS.get(adapter);
+  return (
+    own !== undefined &&
+    adapter.createDataSource === own.createDataSource &&
+    adapter.beginTransaction === own.beginTransaction
+  );
 }
 
 /** A precondition in plain values, and the fields that must match exactly. */

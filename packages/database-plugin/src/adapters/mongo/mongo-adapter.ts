@@ -94,7 +94,7 @@ export class MongoAdapter implements IDatabaseAdapter {
     if (options.client === undefined && options.url === undefined) {
       throw new Error('MongoAdapter requires either options.client or options.url');
     }
-    declareExactText(this);
+    declareExactText(this, MongoAdapter.prototype);
     this.#options = options;
     this.#databaseName = options.database ?? '';
     this.#mapping = options.collections ?? undefined;

@@ -566,10 +566,13 @@ export function encryptingDataSource(
               () => preconditionTenant,
             )) as WritePrecondition;
             const encrypted = await encryptData(data, tenant);
+            // The tenancy column can be another column than the one the values
+            // are bound to, so it stays exact when that one is pinned as well.
+            const exact = wrapExactText(rewritten, storedNames(plain.exact));
             const condition: WritePrecondition =
               pinned === undefined
-                ? wrapExactText(rewritten, storedNames(plain.exact))
-                : { ...rewritten, [tenantColumn!]: pinned as string | number };
+                ? exact
+                : { ...exact, [tenantColumn!]: pinned as string | number };
             const row = await updateWhereImpl(id, condition, encrypted);
             return row === null ? null : decryptRow(row);
           },

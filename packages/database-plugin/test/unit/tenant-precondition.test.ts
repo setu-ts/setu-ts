@@ -383,10 +383,10 @@ describe('DatabaseTenantDataStore writes on a source that ignores case', () => {
     fake.rows.set('1', { id: '1', tenant_id: 'Acme', name: 'old', version: 1 });
     const adapter = new MemoryAdapter();
     await adapter.connect();
-    if (declared) declareExactText(adapter);
     const begin = adapter.beginTransaction.bind(adapter);
     adapter.beginTransaction = async (options) =>
       Object.assign(await begin(options), { createDataSource: () => fake.source });
+    if (declared) declareExactText(adapter, adapter);
     const service = new Service(adapter, () => fake.source, type);
     return { ...fake, adapter, service };
   }
@@ -458,7 +458,7 @@ describe('DatabaseTenantDataStore writes on a source that ignores case', () => {
 
     it("an application's own service, also one that forwards to a declared adapter", async () => {
       const env = await setup(false);
-      declareExactText(env.adapter);
+      declareExactText(env.adapter, env.adapter);
       const proxied = new Proxy(env.service, {
         get: (target, key) => {
           const value: unknown = Reflect.get(target, key, target);
@@ -468,20 +468,30 @@ describe('DatabaseTenantDataStore writes on a source that ignores case', () => {
       await readFirst(env, new DatabaseTenantDataStore(proxied));
     });
 
+    it.each(['createDataSource', 'beginTransaction'] as const)(
+      'an adapter whose %s is not the declared one',
+      async (method) => {
+        const env = await setup(false);
+        declareExactText(env.adapter, env.adapter);
+        Object.assign(env.adapter, { [method]: env.adapter[method].bind(env.adapter) });
+        await readFirst(env, new DatabaseTenantDataStore(env.service));
+      },
+    );
+
     it('a subclass that chooses its repositories itself', async () => {
       class Sharded extends DatabaseService {
         override getRepository: DatabaseService['getRepository'] = (entity) =>
           DatabaseService.prototype.getRepository.call(this, entity) as never;
       }
       const env = await setup(false, 'custom', Sharded);
-      declareExactText(env.adapter);
+      declareExactText(env.adapter, env.adapter);
       await readFirst(env, new DatabaseTenantDataStore(env.service));
     });
 
     it("a hand-written unit of work, another service's, and one that was altered", async () => {
       for (const kind of ['written', 'foreign', 'altered'] as const) {
         const env = await setup(false);
-        declareExactText(env.adapter);
+        declareExactText(env.adapter, env.adapter);
         const repo = new Repo(env.source);
         const store = new DatabaseTenantDataStore(env.service);
         const run = (uow: ITenantUnitOfWork): Promise<void> =>
@@ -550,10 +560,11 @@ describe('DatabaseTenantDataStore writes on a source that ignores case', () => {
     expect(seen[0]).not.toEqual(seen[1]);
   });
 
-  it('binds encrypted values to the tenant and passes it on still exact', async () => {
+  // The column the values are bound to may differ from the tenancy column, which is always `tenantId`.
+  it.each(['tenantId', 'account'])('keeps the tenant exact, values bound to %s', async (column) => {
     const seen: Record<string, unknown>[] = [];
     const plan = compileEncryptionPlans({
-      entities: { Row: { tenantColumn: 'tenantId', fields: { secret: true } } },
+      entities: { Row: { tenantColumn: column, fields: { secret: true } } },
     }).get('Row')!;
     const subtle = globalThis.crypto.subtle;
     const cipher = new FieldCipher(
@@ -577,11 +588,13 @@ describe('DatabaseTenantDataStore writes on a source that ignores case', () => {
       },
       cipher,
     );
-    await enc.create({ id: '1', tenantId: 'Acme', secret: 'a' });
+    await enc.create({ id: '1', tenantId: 'Acme', account: 'x1', secret: 'a' });
     expect(await enc.updateWhere!('1', { tenantId: exact('Acme') }, { secret: 'b' })).toMatchObject(
       { secret: 'b' },
     );
-    expect(seen).toEqual([{ tenantId: new ExactText('Acme') }]);
+    expect(seen).toEqual([
+      { tenantId: new ExactText('Acme'), ...(column === 'account' ? { account: 'x1' } : {}) },
+    ]);
     expect(await enc.findById('1')).toMatchObject({ secret: 'b' });
   });
 });

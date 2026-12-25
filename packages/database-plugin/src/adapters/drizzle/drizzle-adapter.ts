@@ -452,7 +452,7 @@ export class DrizzleAdapter implements IDatabaseAdapter {
         throw new Error('drizzle-orm did not export the required query operators');
       }
       this._operators = operators;
-      if (jsonDialect !== undefined) declareExactText(this);
+      if (jsonDialect !== undefined) declareExactText(this, DrizzleAdapter.prototype);
       if (operators.mysqlProxy && !this._proxyWarned) {
         this._proxyWarned = true;
         this._warn?.(
