@@ -488,18 +488,20 @@ and README edits of its package; "step" means a short step in `docs/upgrading.md
 
 `PUBLIC_API.md` gets every symbol and option below, and the corrections of §2.
 
-| Exported symbol                                                                         | Kind             | Consumer / real code path that READS it                           |
-| --------------------------------------------------------------------------------------- | ---------------- | ----------------------------------------------------------------- |
-| `TELEMETRY_SPAN_KEY` (`common`, re-exported as today)                                   | const            | telemetry middleware writes it, metrics collector reads it        |
-| `RouteVersionSelector` (`common`)                                                       | type             | `RouteInfo.versionSelector`, read by the document generator       |
-| `BatchSpanProcessorConfig` (`telemetry-plugin`)                                         | type             | the `batch` option, read by the span processor factory            |
-| `RouteInfo.versionSelector`                                                             | optional field   | kernel fills it, `openapi-plugin` document generator reads        |
-| `ITelemetryService.serviceName`                                                         | optional field   | metrics OTLP producer                                             |
-| `IRequest.bodyStream`                                                                   | optional method  | the upload routes of both background-jobs examples                |
-| `boundedBodyStream` (`common/body-stream`)                                              | function         | the four `IRequest` implementers                                  |
-| `RequestBodyTooLargeError`, `RequestBodyReadError` (`common`, re-exported by `runtime`) | classes          | `boundedBodyStream` throws them; error handler reads their status |
-| `x-setu-api-version`, `x-setu-accept` on the OpenAPI types                              | optional members | written by the document generator, read by the client generator   |
-| `IHttpAdapter.setUpgradeRouter` second parameter                                        | optional param   | `websocket-plugin` passes it, the Bun adapter reads it            |
+| Exported symbol                                                                                  | Kind             | Consumer / real code path that READS it                           |
+| ------------------------------------------------------------------------------------------------ | ---------------- | ----------------------------------------------------------------- |
+| `TELEMETRY_SPAN_KEY` (`common`, re-exported as today)                                            | const            | telemetry middleware writes it, metrics collector reads it        |
+| `RouteVersionSelector` (`common`)                                                                | type             | `RouteInfo.versionSelector`, read by the document generator       |
+| `BatchSpanProcessorConfig` (`telemetry-plugin`)                                                  | type             | the `batch` option, read by the span processor factory            |
+| `RouteInfo.versionSelector`                                                                      | optional field   | kernel fills it, `openapi-plugin` document generator reads        |
+| `ITelemetryService.serviceName`                                                                  | optional field   | metrics OTLP producer                                             |
+| `IRequest.bodyStream`                                                                            | optional method  | the upload routes of both background-jobs examples                |
+| `boundedBodyStream` (`common/body-stream`)                                                       | function         | the four `IRequest` implementers                                  |
+| `BodyStreamOptions`, `asBodyReadFailure`, `bodyTakenError`, `isInProcessFormData` (same subpath) | type, functions  | the same implementers                                             |
+| `isCounting` on the options of `ZodToOpenApi`                                                    | optional option  | the generator's counting pass, read by the transformer            |
+| `RequestBodyTooLargeError`, `RequestBodyReadError` (`common`, re-exported by `runtime`)          | classes          | `boundedBodyStream` throws them; error handler reads their status |
+| `x-setu-api-version`, `x-setu-accept` on the OpenAPI types                                       | optional members | written by the document generator, read by the client generator   |
+| `IHttpAdapter.setUpgradeRouter` second parameter                                                 | optional param   | `websocket-plugin` passes it, the Bun adapter reads it            |
 
 ### 4.1 Options — every option names its consumer
 
@@ -534,7 +536,7 @@ and README edits of its package; "step" means a short step in `docs/upgrading.md
 | `grpc-plugin/src/transports/connect-router-builder.ts`, `client/{grpc-client,call-outcome}.ts`                                                                                                                                                                                           | §3.6, V14-64                                               |
 | `static-plugin/src/handler/static-handler.ts`, `services/static-files-service.ts`                                                                                                                                                                                                        | V14-46                                                     |
 | `apps/background-jobs`, `apps/background-jobs-decorators` upload routes                                                                                                                                                                                                                  | §3.11                                                      |
-| `website/src/data/problem-types.ts`, `src/pages/errors/{index,[type]}.astro` (new), `scripts/check-links.mjs`                                                                                                                                                                            | V14-23                                                     |
+| `website/src/lib/problem-types.ts`, `src/pages/errors/{index,[type]}.astro` (new), `scripts/check-links.mjs`                                                                                                                                                                             | V14-23                                                     |
 
 ## 6. Test plan (every `src/` file mapped; per-file 90% bar)
 
