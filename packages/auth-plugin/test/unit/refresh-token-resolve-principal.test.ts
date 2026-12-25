@@ -210,14 +210,15 @@ describe('RefreshTokenService — resolvePrincipal', () => {
       sub: string;
       roles?: string[];
       permissions?: string[];
-      claims?: Record<string, unknown>;
+      tenant?: string;
     }>(second!.accessToken);
     expect(claims).toMatchObject({
       sub: 'u1',
       roles: ['editor'],
       permissions: ['posts:write'],
-      claims: { tenant: 'acme' },
+      tenant: 'acme',
     });
+    expect(claims).not.toHaveProperty('claims');
     await service.refresh(second!.refreshToken);
     expect(seen[1]).toEqual(current);
   });

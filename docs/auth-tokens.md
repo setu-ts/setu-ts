@@ -420,11 +420,16 @@ await refresh.revoke(next!.refreshToken); // logout
 
 Every `refresh()` re-reads the user through `resolvePrincipal` with the principal the presented
 token was minted for, and mints its roles, permissions and claims — so the new access token carries
-the user's **current** roles and permissions, not the issue-time snapshot. A returned principal
-whose `id` differs from the stored one, or `null` (a disabled or deleted user, a changed session
-stamp), refuses the refresh: `refresh()` returns `null` and the whole token family is revoked,
-together with its paired access tokens when `accessTokenRevocationStore` is set. A resolver that
-throws makes `refresh()` reject with that error and revokes nothing.
+the user's **current** roles and permissions, not the issue-time snapshot. Custom `claims` are
+top-level members of the access token (since 0.15.0), so `jwt.tenantClaim`, `requireMfa()` (`amr`)
+and any other verifier find them where they look. The names the service writes itself are dropped
+from them without an error: `sub`, `roles`, `permissions`, `act`, `scope`, `scp`, `type`, `jti`,
+`iat`, `exp`, `nbf`, `aud` and `iss`. A resolver that rebuilds `claims` must copy `amr`, or a route
+behind `requireMfa()` refuses the token after the first refresh. A returned principal whose `id`
+differs from the stored one, or `null` (a disabled or deleted user, a changed session stamp),
+refuses the refresh: `refresh()` returns `null` and the whole token family is revoked, together with
+its paired access tokens when `accessTokenRevocationStore` is set. A resolver that throws makes
+`refresh()` reject with that error and revokes nothing.
 
 The family end is `refreshTokenFamilyMaxAge` (`'30d'`) fixed at `issue()` — rotation never extends
 it, and each successor's store record and JWT expire at the earlier of `refreshTokenExpiresIn` from

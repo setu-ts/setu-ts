@@ -26,6 +26,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **auth-plugin** (M152a) — `RefreshTokenService` writes custom claims at the top level of the
+  access token, where `jwt.tenantClaim` and `requireMfa()` read them, not under `claims`.
 - **kernel** (#646) — Finished requests are freed by V8's quick garbage collections again, as in
   0.13.0. In 0.14.0 and 0.14.1 they were not, which cost about 12% of the requests a second on a
   route with no database and about 4% on a 20-row database page.

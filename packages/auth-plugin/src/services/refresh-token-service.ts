@@ -32,6 +32,34 @@ function scopeClaimOf(principal: IPrincipal): { readonly scope?: string } {
 }
 
 /**
+ * The claim names this service or `JwtService` writes itself. A custom claim
+ * with one of these names is dropped, so it can never become a role, a scope,
+ * an actor or a lifetime.
+ */
+const OWNED_CLAIMS: ReadonlySet<string> = new Set([
+  'sub',
+  'roles',
+  'permissions',
+  'act',
+  'scope',
+  'scp',
+  'type',
+  'jti',
+  'iat',
+  'exp',
+  'nbf',
+  'aud',
+  'iss',
+]);
+
+/** The principal's custom claims, without the names {@linkcode OWNED_CLAIMS} reserves. */
+function customClaimsOf(principal: IPrincipal): Record<string, unknown> {
+  const claims: unknown = principal.claims;
+  if (typeof claims !== 'object' || claims === null || Array.isArray(claims)) return {};
+  return Object.fromEntries(Object.entries(claims).filter(([name]) => !OWNED_CLAIMS.has(name)));
+}
+
+/**
  * Options for constructing a RefreshTokenService.
  */
 export interface RefreshTokenOptions {
@@ -59,7 +87,9 @@ export interface RefreshTokenOptions {
    *
    * - A returned principal's `roles`, `permissions` and `claims` are minted and
    *   are what the next refresh receives; its `id` must equal the stored one,
-   *   and the stored `id` is the one minted. The token's `scopes` and `actor`
+   *   and the stored `id` is the one minted. A resolver that rebuilds `claims`
+   *   must copy `amr` when `requireMfa()` guards a route, or the refreshed token
+   *   is refused there. The token's `scopes` and `actor`
    *   always stay the stored
    *   principal's: a resolver cannot widen a scope-confined token, narrow its
    *   scopes, or turn a delegated token into the user. Refusing the refresh
@@ -226,10 +256,12 @@ export class RefreshTokenService {
     // Mint access token
     const accessToken = await this.jwt.sign(
       {
+        // Top-level members, where the JWT strategy, `jwt.tenantClaim` and
+        // `requireMfa()` read them. First, so nothing below can be replaced.
+        ...customClaimsOf(principal),
         sub: principal.id,
         roles: principal.roles,
         permissions: principal.permissions,
-        claims: principal.claims,
         // A delegated principal stays delegated: the actor is written back as
         // the RFC 8693 `act` claim, which the JWT strategy reads into
         // `principal.actor`, so `requireAuth({ delegation })` still sees it on

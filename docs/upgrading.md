@@ -12,6 +12,14 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Read custom claims at the top level of access tokens
+
+**Who:** code that reads `claims` inside a token `RefreshTokenService` minted
+(`@setu-ts/auth-plugin`).
+
+Read `payload.tenant` instead of `payload.claims.tenant`. `principal.claims` holds the custom claims
+directly, not under a nested `claims`.
+
 ### State the tenant in every account-flow call
 
 **Who:** applications that use `accounts` with multi-tenancy, or whose account records have a
