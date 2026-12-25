@@ -565,7 +565,7 @@ export function manifestProblemDetail(problem: WorkspaceManifestProblem): string
  * A workspace walk could not read a manifest. Commands can print the escaped
  * diagnostic at their refusal boundary while retaining the original cause.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class WorkspaceManifestReadError extends Error {
   /**
@@ -584,7 +584,7 @@ export class WorkspaceManifestReadError extends Error {
  * @param dir - The expected workspace root
  * @param problem - The manifest reader's refusal
  * @param error - The command's diagnostic sink
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function reportUnusableWorkspace(
   dir: string,

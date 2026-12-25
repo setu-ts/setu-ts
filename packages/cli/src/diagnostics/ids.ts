@@ -1,7 +1,7 @@
 /** Stable, append-only diagnostic identities. @module */
 import type { Finding } from './diagnose.ts';
 
-/** The id letter is the severity; unclassifiable wiring has its own identity. */
+/** The id letter is the default severity (`--strict` raises a warning to an error); unclassifiable wiring has its own identity. */
 export const FINDING_IDS = {
   'artifact-skipped': 'setu.E001',
   'artifact-invalid': 'setu.E002',

@@ -63,6 +63,8 @@ and `actionData?.error`. `app/routes/_app/products._index.tsx` in the template i
 
 ## One intent of an action
 
+<!-- version:history -->
+
 A page policy can name the action intents it guards (0.14.0). `PagePolicy.intent` takes one intent
 or a list of them; when set, the policy runs only on action requests whose body names one of those
 intents, and `on` must be `'action'` or unset. The intent is read the way the action reads its body:
@@ -79,6 +81,12 @@ skipped by omitting or garbling the field; it is skipped only when a read body n
 intent. An action request that carries no `intent` field at all still runs the policy, and the
 plugin logs one `warn` per policy route id, naming that policy, which catches a forgotten
 `name="intent"` in development. A route with no intent policy reads no body.
+
+The policy reads that one field and no other. An action that branches on a field with another name —
+`action`, `type`, or a submit button's `name` — is not guarded by an intent policy: a request can
+carry a harmless `intent` beside any value in the other field, the policy then reads a different
+intent and is skipped, and the action runs the branch the policy was meant to guard. The action must
+branch on the same `intent` field the policy reads: read `intent` from the body and switch on it.
 
 ```ts
 import { rateLimitMiddleware } from '@setu-ts/auth-plugin';

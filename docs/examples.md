@@ -15,8 +15,12 @@ npm run smoke   # the example's own proof; exits when done
 npm start       # serves until stopped
 ```
 
-`accounts` needs `npm run setup` once before `npm start`, to create its sealed credentials file and
-keys; its smoke seals its own and needs no setup.
+The printed steps name the setup an example needs first. `accounts` needs `npm run setup` once
+before `npm start`, to create its sealed credentials file and keys; its smoke seals its own and
+needs no setup. `teams` and `webhooks` need `cp .env.example .env`. `durable-agent` and
+`semantic-search` also need a model server to serve requests; their READMEs name it. The same goes
+for their class-based and decorator versions. The `cqrs` and `microservices` examples run a demo and
+exit.
 
 <!-- version:history -->
 
@@ -450,6 +454,8 @@ a successful write response.
 
 `DatabasePlugin` on the in-memory adapter, behind a `notes` repository: create, read, update, and a
 transaction that is rolled back.
+
+<!-- version:history -->
 
 The write layer shows its 0.14.0 features on the same notes. `POST /notes/rollback-check` runs an
 inner `db.transaction` whose failure the outer work catches: the joined transaction is rollback-only

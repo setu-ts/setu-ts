@@ -28,7 +28,7 @@ import {
   ScheduledDeliveryUnsupportedError,
 } from '@setu-ts/common';
 
-/** Internal outbox intent: accepting a publish requires a bound route. @since 0.14.0 */
+/** Internal outbox intent: accepting a publish requires a bound route. @since 0.14.1 */
 export const PUBLISH_REQUIRE_ROUTE: unique symbol = Symbol('publish-require-route');
 /**
  * Internal registry: a broker that can only honour a required route with
@@ -44,7 +44,7 @@ const ROUTED_PUBLISH_PROBES = new WeakMap<object, () => boolean | undefined>();
  * @param probe - Answers at call time; `undefined` means not applicable
  * @returns Nothing
  * @throws Never
- * @since 0.14.0
+ * @since 0.14.1
  * @internal
  */
 export function registerRoutedPublish(broker: object, probe: () => boolean | undefined): void {
@@ -57,7 +57,7 @@ export function registerRoutedPublish(broker: object, probe: () => boolean | und
  * @param broker - The (possibly wrapped) broker
  * @returns The broker's answer, or undefined
  * @throws Never
- * @since 0.14.0
+ * @since 0.14.1
  * @internal
  */
 export function routedPublishAvailable(broker: object): boolean | undefined {
@@ -101,7 +101,7 @@ export async function validatePublishOptions(options: unknown): Promise<Validate
  * @param validated - The frozen copy `validatePublishOptions` returned
  * @throws {ScheduledDeliveryUnsupportedError} When the caller asked for a delay
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function refuseScheduledDelivery(broker: string, validated: ValidatedPublishOptions): void {
   if (validated.delayMs !== undefined) {
@@ -129,7 +129,7 @@ const MAX_DATE_MS = 8.64e15;
  * @returns The scheduled instant
  * @throws {RangeError} When `now + delayMs` is past the latest `Date` instant
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function scheduledInstant(broker: string, now: number, delayMs: number): Date {
   const due = now + delayMs;

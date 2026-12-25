@@ -40,25 +40,26 @@ A malformed handshake is refused before the connection opens: no `onOpen` or `on
 `Sec-WebSocket-Key` that is not 16 bytes of base64 gets 400 on every runtime. A
 `Sec-WebSocket-Version` the runtime does not speak is refused too: Node (`ws`) and Deno accept 13
 and 8 and answer anything else 400 with `Sec-WebSocket-Version: 13, 8`; Bun and Workers accept 13
-only and answer 426 (Workers with `Upgrade: websocket`, `Connection: Upgrade` and
-`Sec-WebSocket-Version: 13`; Bun's own 426 carries no `Upgrade`). On Workers the adapter applies
-these checks itself, before the platform creates the socket pair, because workerd checks the
-handshake only after the Worker has accepted it. It checks requests from the edge, which workerd
-marks with `request.cf`. A Worker-to-Worker call over a service binding or Durable Object stub has
-no `cf` and no key (workerd builds that handshake), so it is not checked and opens as before —
-including Cloudflare's documented form, `fetch(url, { headers: { Upgrade: 'websocket' } })` with no
-`Connection: Upgrade`. On Node, Bun and Deno a request without `Connection: Upgrade` is not an
-upgrade (RFC 6455) and gets the route's 404. Three limits remain. In local dev (`wrangler dev` puts
-its own proxy Worker in front) and behind any gateway Worker, workerd gives the app a rebuilt
-handshake (a fresh valid key) whatever the client sent, so the pre-check cannot see a malformed one
-there and the route's `onOpen` runs before the client is refused. A gateway that forwards with
-`new Request(url, request)` keeps `cf`; one that forwards only the headers
-(`fetch(url, { headers: request.headers })`) does not, and the request is then treated as a
-Worker-to-Worker call. Where an edge request lacks `cf`, as in the dashboard preview, it is treated
-as a Worker-to-Worker call: the check is skipped and an Upgrade-only request is routed as an
-upgrade. And whether production Cloudflare hands the Worker the client's own handshake headers,
-which is what the pre-check needs, is not verified by this repository's tests, which run on local
-workerd. Browsers send version 13.
+only and answer 426 (the Workers adapter sets `Upgrade: websocket`, `Connection: Upgrade` and
+`Sec-WebSocket-Version: 13`, but only `Sec-WebSocket-Version: 13` is guaranteed to reach the client
+— local workerd drops `Upgrade` and `Connection` as hop-by-hop headers; Bun's own 426 carries no
+`Upgrade`). On Workers the adapter applies these checks itself, before the platform creates the
+socket pair, because workerd checks the handshake only after the Worker has accepted it. It checks
+requests from the edge, which workerd marks with `request.cf`. A Worker-to-Worker call over a
+service binding or Durable Object stub has no `cf` and no key (workerd builds that handshake), so it
+is not checked and opens as before — including Cloudflare's documented form,
+`fetch(url, { headers: { Upgrade: 'websocket' } })` with no `Connection: Upgrade`. On Node, Bun and
+Deno a request without `Connection: Upgrade` is not an upgrade (RFC 6455) and gets the route's 404.
+Three limits remain. In local dev (`wrangler dev` puts its own proxy Worker in front) and behind any
+gateway Worker, workerd gives the app a rebuilt handshake (a fresh valid key) whatever the client
+sent, so the pre-check cannot see a malformed one there and the route's `onOpen` runs before the
+client is refused. A gateway that forwards with `new Request(url, request)` keeps `cf`; one that
+forwards only the headers (`fetch(url, { headers: request.headers })`) does not, and the request is
+then treated as a Worker-to-Worker call. Where an edge request lacks `cf`, as in the dashboard
+preview, it is treated as a Worker-to-Worker call: the check is skipped and an Upgrade-only request
+is routed as an upgrade. And whether production Cloudflare hands the Worker the client's own
+handshake headers, which is what the pre-check needs, is not verified by this repository's tests,
+which run on local workerd. Browsers send version 13.
 
 Because Bun's `server.upgrade` needs the `Server` instance and its handlers must be supplied at
 `Bun.serve()` time, and Node's upgrades never touch `fetch` at all, WebSockets on those two runtimes
@@ -314,7 +315,8 @@ ws.route('/ws', handlers, { protocols: ['chat', 'json'] });
   the runtime's own `101`, so security headers and `Set-Cookie` set on `ctx.response` are not
   carried onto the handshake response. The pipeline still _runs_, which is what lets a guard refuse;
   it just has no response left to decorate once the socket is taken over. A refused upgrade is an
-  ordinary HTTP response and carries everything.
+  ordinary HTTP response and carries everything, except the `400` the Node adapter answers before
+  the pipeline runs to a malformed upgrade (a refused `Host` or path, or a body).
 - **Authenticate inside `onOpen` — a cookie session is verifiable there.** Browsers cannot set
   headers on a `WebSocket` constructor, so a bearer header never arrives — but a cookie does, and
   the framework now reads it. When `@setu-ts/auth-plugin` runs with a `session` arm (see

@@ -60,15 +60,17 @@ import { CosmosAdapter } from '../adapters/cosmos/cosmos-adapter.ts';
 import { BigtableAdapter } from '../adapters/bigtable/bigtable-adapter.ts';
 import type { IDatabaseAdapter } from '@setu-ts/common';
 import {
+  hasPoolCapacitySource,
   isSaturated,
   probeHitAcquireTimeout,
-  QUERY_PROGRESS_UNOBSERVABLE,
   QueryProgressTracker,
   readPoolCapacity,
+  hasUncountedQueries,
   readQueryProgress,
 } from '../health/database-capacity.ts';
 import type { DataSource } from '../repositories/base-repository.ts';
 import { observePoolReleases } from '../health/pool-progress.ts';
+import { clearQueuedCallers, hasQueuedCallers, observePoolQueue } from '../health/pool-queue.ts';
 import { VERSION } from '../version.ts';
 import {
   createMigrationReadiness,
@@ -93,7 +95,7 @@ const PLUGIN_NAME = 'database-plugin';
  * Internal — not exported from the package barrel.
  *
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface ConstructionLogger {
   /** One debug line, with optional metadata. */
@@ -108,14 +110,14 @@ export interface ConstructionLogger {
  * Internal — not exported from the package barrel.
  *
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface ConstructedDatabaseService {
   /** The adapter the service reads and writes through. */
   readonly adapter: IDatabaseAdapter;
   /** The connected service over that adapter. */
   readonly service: DatabaseService;
-  /** The Drizzle pool-progress observation to stop at close, when one was attached. */
+  /** The Drizzle pool observation to stop at close, when one was attached. */
   readonly stopPoolProgress: (() => void) | undefined;
   /**
    * The compiled field encryption with its key→plan index, when the caller
@@ -154,7 +156,7 @@ export interface ConstructedDatabaseService {
  *   given
  * @throws {FieldEncryptionConfigError} When `encryption` names two entities
  *   whose names the adapter keys alike
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function constructDatabaseService(
   options: DatabasePluginOptions | undefined,
@@ -216,8 +218,11 @@ export async function constructDatabaseService(
       const database = readDrizzleDatabase(identity).database;
       attachPoolErrorListener(database, (message, meta) => logger?.warn(message, meta));
       // pg-pool releases are progress for every query, the native handle's
-      // included, so they keep a hung database observable.
-      stopPoolProgress = observePoolReleases(database, adapter);
+      // included, so they keep a hung database observable. mysql2 publishes no
+      // counters, but its events tell a probe that waits in a full pool's queue
+      // from one the database did not answer.
+      stopPoolProgress =
+        observePoolReleases(database, adapter) ?? observePoolQueue(database, adapter);
     }
 
     const now = (): number => runtime.hrtime();
@@ -429,7 +434,8 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
       // adapter call and coalesces concurrent polls, so a driver that
       // answers readiness slowly cannot hold `/health` past the bound. A
       // Drizzle registration publishes a capacity snapshot from `poolStats`,
-      // or from pg-pool's public counters — data, never a threshold.
+      // or from pg-pool's public counters; the saturation rule below
+      // reads it.
       const probe = createCachedProbe({
         probe: () => service.isHealthy(),
         ttlMs: PROBE_TTL_MS,
@@ -445,7 +451,10 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
       // answer" `degraded` — never `up`, which is the claim that put a
       // dead-database pod back in rotation.
       const reachabilityProbe = createCachedProbe<boolean | undefined>({
-        probe: () => service.reachability(),
+        probe: () => {
+          clearQueuedCallers(adapter);
+          return service.reachability();
+        },
         fallback: undefined,
         ttlMs: PROBE_TTL_MS,
         timeoutMs: PROBE_TIMEOUT_MS,
@@ -520,26 +529,32 @@ export function DatabasePlugin(options?: DatabasePluginOptions): IPlugin {
           // completing is a hung database and falls through to `degraded`.
           // Both are re-read here: the probe above awaited, and the snapshot
           // taken before it may be stale.
-          // An adapter that cannot see all traffic (a native handle on a
-          // client without pg-pool release events) reports progress as
-          // unobservable: a count that does not move then proves nothing, so
-          // a saturated pool keeps the pre-M101a-review reading (`up`) rather
-          // than pulling every busy replica at once.
+          // When some queries go uncounted (a native handle on a client without
+          // pg-pool release events), a count that does not move proves nothing,
+          // so a saturated pool reads `up` rather than pulling every busy
+          // replica at once. That needs a capacity snapshot: without one, a
+          // refusal looks the same on a frozen database, so only counted
+          // progress keeps the replica ready.
           const now = ctx.runtime.hrtime();
-          const completed = readQueryProgress(adapter);
-          progress.observe(completed, now);
+          progress.observe(readQueryProgress(adapter), now);
           const current = readPoolCapacity(adapter);
           // M139f V8-3: pg-pool drops a timed-out waiter before rejecting it,
           // so with `connectionTimeoutMillis` under the probe bound `waiting`
           // already reads 0; the probe's own acquire timeout is the evidence.
-          // Both forms need a readable snapshot: a `poolStats` callback that
-          // throws or returns a malformed shape is "no capacity", which the
-          // documented rule reads as `degraded`.
+          // mysql2 exposes no counters, so without `poolStats` the evidence that
+          // the pool was full is its refusal, or a caller that had to queue in it
+          // since the probe started. A
+          // `poolStats` callback that throws or returns a malformed shape is a
+          // broken source, which the documented rule reads as `degraded`.
           const saturated =
-            current !== undefined && (isSaturated(current) || probeHitAcquireTimeout(adapter));
+            current === undefined
+              ? !hasPoolCapacitySource(adapter) &&
+                (probeHitAcquireTimeout(adapter) || hasQueuedCallers(adapter))
+              : isSaturated(current) || probeHitAcquireTimeout(adapter);
           if (
             saturated &&
-            (completed === QUERY_PROGRESS_UNOBSERVABLE || progress.progressedWithin(now))
+            (progress.progressedWithin(now) ||
+              (current !== undefined && hasUncountedQueries(adapter)))
           ) {
             return { status: 'up', data: { ...data, reachable: 'unknown' } };
           }
@@ -724,7 +739,7 @@ function buildAdapterOptions(opts?: DatabaseAdapterOptions): DatabaseAdapterOpti
  *
  * @param services - The registry to read `'logger'` from
  * @returns The logger if available, otherwise `undefined`
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function resolveLogger(services: IServiceRegistry): ConstructionLogger | undefined {
   if (services.has('logger')) {

@@ -864,6 +864,90 @@ describe('runGenerateCommand', () => {
     expect(await h.run(['module', 'invoice'])).toBe(0);
     expect(h.out.text()).toContain('Install Zod: deno add npm:zod@^4.6.6');
   });
+
+  it('names add testing when the generated tests import @setu-ts/testing and it is absent', async () => {
+    const h = bareHarness({ '/app/package.json': validationProject });
+    expect(await h.run(['module', 'invoice']), h.err.text()).toBe(0);
+    expect(h.out.text()).toContain(
+      `Install the test helpers the generated tests import: npx @setu-ts/cli@${VERSION} add testing`,
+    );
+  });
+
+  it.each([
+    ['apps/api', '/app/apps/api', 'apps/api'],
+    ['../my api', '/my api', '../my\\ api'],
+    ['-api', '/app/-api', '-api'],
+    ['~/svc', '/app/~/svc', '\\~/svc'],
+  ])(
+    'names the project a command advised with --dir %s must run against',
+    async (dir, root, shown) => {
+      const cli = `npx @setu-ts/cli@${VERSION}`;
+      const run = async (argv: string[], seed: Readonly<Record<string, string>> = {}) => {
+        const h = bareHarness(
+          Object.fromEntries(
+            Object.entries({ 'package.json': validationProject, ...seed }).map(([path, text]) => [
+              `${root}/${path}`,
+              text,
+            ]),
+          ),
+        );
+        await h.run([...argv, `--dir=${dir}`]);
+        return h.out.text() + h.err.text();
+      };
+      expect(await run(['--help'])).toContain(`run \`setu add cqrs --dir=${shown}\``);
+      const module = await run(['module', 'invoice'], {
+        'AGENTS.md': '<!-- setu-agents:begin -->\n<!-- setu-agents:end -->\n',
+      });
+      expect(module).toContain(`Run \`${cli} agents --dir=${shown}\` to update AGENTS.md.`);
+      expect(module).toContain(`\`${cli} agents --check --dir=${shown}\``);
+      expect(module).toContain(`generated tests import: ${cli} add testing --dir=${shown}`);
+      expect(module).toContain(`Install Zod in ${dir}: npm install zod@^4.6.6`);
+      expect(await run(['job', 'nightly'])).toContain(
+        `Install the queue: ${cli} add queue --dir=${shown}`,
+      );
+      expect(await run(['middleware', 'audit'])).toContain(
+        `generate policy --dir=${shown} <name>.`,
+      );
+      expect(await run(['event-handler', 'order-placed'])).toContain(
+        `Run \`${cli} add events --dir=${shown}\`, then this command again.`,
+      );
+      expect(await run(['service', 'tax', '--module', 'billing'])).toContain(
+        `run \`${cli} g module billing --dir=${shown}\` first`,
+      );
+      const refused = await run(['module', 'invoice'], {
+        'src/services/tax.service.ts': 'export const tax = 1;\n',
+      });
+      expect(refused).toContain(`g module invoice --adopt-controllers --dir=${shown}\``);
+      expect(refused).toContain(`${cli} sync --dir=${shown}\``);
+    },
+  );
+
+  it('judges a kept test/support/app.ts by its content on disk, not the planned text', async () => {
+    for (const [own, named] of [
+      ['export const support = true;\n', false],
+      ["import { createTestApp } from '@setu-ts/testing';\nexport { createTestApp };\n", true],
+    ] as const) {
+      const h = bareHarness({
+        '/app/package.json': validationProject,
+        '/app/test/support/app.ts': own,
+      });
+      expect(await h.run(['module', 'invoice']), h.err.text()).toBe(0);
+      expect(h.out.text()).toContain('unchanged /app/test/support/app.ts');
+      expect(h.out.text().includes('add testing')).toBe(named);
+    }
+  });
+
+  it('prints no add testing line when @setu-ts/testing is installed', async () => {
+    const h = bareHarness({
+      '/app/package.json': JSON.stringify({
+        scripts: { start: 'node main.ts' },
+        dependencies: { '@setu-ts/validation-plugin': '^0.9' },
+        devDependencies: { '@setu-ts/testing': '^0.9' },
+      }),
+    });
+    expect(await h.run(['module', 'invoice']), h.err.text()).toBe(0);
+    expect(h.out.text()).not.toContain('add testing');
+  });
 });
 
 // `app` is dispatched before the schematic registry, exactly as `custom` is,

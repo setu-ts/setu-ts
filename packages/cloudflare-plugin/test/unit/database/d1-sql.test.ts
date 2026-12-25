@@ -16,7 +16,7 @@ afterAll(() => {
 
 import { describe, expect, it } from 'vitest';
 import type { NormalizedQuery } from '@setu-ts/common';
-import { UnknownPayloadFieldError } from '@setu-ts/common';
+import { httpStatusHintOf, UnknownPayloadFieldError } from '@setu-ts/common';
 
 import { CloudflareUnsupportedError } from '../../../src/index.ts';
 import {
@@ -26,6 +26,7 @@ import {
   buildSelect,
   buildSelectById,
   buildUpdate,
+  buildUpdateWhere,
   D1_MAX_BOUND_PARAMS,
   quoteIdentifier,
 } from '../../../src/database/d1-sql.ts';
@@ -40,6 +41,21 @@ const COMPOSITE_TARGET = {
 /** A normalized query with every field at its documented default. */
 function query(partial: Partial<NormalizedQuery> = {}): NormalizedQuery {
   return { where: {}, orderBy: {}, limit: -1, offset: 0, select: [], ...partial };
+}
+
+/** The error a builder refuses with; fails the test when it builds instead. */
+function refusalOf(build: () => unknown): unknown {
+  try {
+    build();
+  } catch (error) {
+    return error;
+  }
+  throw new Error('expected the builder to refuse');
+}
+
+/** `count` numbered columns. */
+function columns(count: number): Record<string, number> {
+  return Object.fromEntries(Array.from({ length: count }, (_, i) => [`c${i}`, i]));
 }
 
 describe('quoteIdentifier', () => {
@@ -311,19 +327,36 @@ describe('buildInsert', () => {
     });
   });
 
-  it('refuses an empty row', () => {
-    expect(() => buildInsert(TARGET, {})).toThrow(CloudflareUnsupportedError);
+  it('refuses an empty row with a 400 and a caller-safe detail', () => {
+    const error = refusalOf(() => buildInsert(TARGET, {}));
+    expect(error).toBeInstanceOf(CloudflareUnsupportedError);
+    // The class and the message (which names the table) stay for the log.
+    expect((error as Error).message).toContain("'users'");
+    // Before, this was a masked 500.
+    expect(httpStatusHintOf(error)).toEqual({
+      status: 400,
+      title: 'Bad Request',
+      detail: 'The write has no fields.',
+    });
+    expect(JSON.stringify(httpStatusHintOf(error))).not.toContain('users');
   });
 
   it('rejects an injected column name', () => {
     expect(() => buildInsert(TARGET, { 'a" , "b': 1 })).toThrow(UnknownPayloadFieldError);
   });
 
-  it('refuses a row wider than the parameter budget', () => {
+  it('refuses a row wider than the parameter budget with a 400', () => {
     const wide = Object.fromEntries(
       Array.from({ length: D1_MAX_BOUND_PARAMS + 1 }, (_, i) => [`c${i}`, i]),
     );
-    expect(() => buildInsert(TARGET, wide)).toThrow(/insert would bind 101 parameters/);
+    const error = refusalOf(() => buildInsert(TARGET, wide));
+    expect(error).toBeInstanceOf(CloudflareUnsupportedError);
+    expect((error as Error).message).toMatch(/insert would bind 101 parameters/);
+    expect(httpStatusHintOf(error)).toEqual({
+      status: 400,
+      title: 'Bad Request',
+      detail: 'The write has too many fields.',
+    });
   });
 });
 
@@ -348,12 +381,30 @@ describe('buildUpdate', () => {
     expect(() => buildUpdate(TARGET, 'u1', {})).toThrow(CloudflareUnsupportedError);
   });
 
-  it('counts the key against the parameter budget', () => {
+  it('counts the key against the parameter budget, and answers 400', () => {
     const patch = Object.fromEntries(
       Array.from({ length: D1_MAX_BOUND_PARAMS }, (_, i) => [`c${i}`, i]),
     );
     // 100 columns + the key = 101 bound values.
-    expect(() => buildUpdate(TARGET, 'u1', patch)).toThrow(/101 parameters/);
+    const error = refusalOf(() => buildUpdate(TARGET, 'u1', patch));
+    expect((error as Error).message).toMatch(/101 parameters/);
+    expect(httpStatusHintOf(error)?.status).toBe(400);
+    expect(httpStatusHintOf(error)?.detail).toBe('The write has too many fields.');
+  });
+
+  it('counts the precondition against the parameter budget of a conditional write, and answers 400', () => {
+    // 98 columns + the key + 2 precondition fields = 101 bound values: the
+    // update alone fits, the precondition tips it over.
+    const error = refusalOf(() =>
+      buildUpdateWhere(TARGET, 'u1', { before: 1, after: 2 }, columns(D1_MAX_BOUND_PARAMS - 2)),
+    );
+    expect(error).toBeInstanceOf(CloudflareUnsupportedError);
+    expect((error as Error).message).toMatch(/conditional write would bind 101 parameters/);
+    expect(httpStatusHintOf(error)).toEqual({
+      status: 400,
+      title: 'Bad Request',
+      detail: 'The write has too many fields.',
+    });
   });
 
   it('refuses a composite key missing a required column', () => {
@@ -430,5 +481,24 @@ describe('buildCount', () => {
       Array.from({ length: D1_MAX_BOUND_PARAMS + 1 }, (_, i) => [`c${i}`, i]),
     );
     expect(() => buildCount(TARGET, wide)).toThrow(/count would bind 101 parameters/);
+  });
+});
+
+describe('only a write the caller shaped is branded with a 400', () => {
+  it('leaves a read that is too wide, and an invalid identifier, without a status hint', () => {
+    const keys = Array.from({ length: D1_MAX_BOUND_PARAMS + 1 }, (_, i) => `c${i}`);
+    const refusals = [
+      refusalOf(() => buildCount(TARGET, columns(D1_MAX_BOUND_PARAMS + 1))),
+      refusalOf(() => buildSelect(TARGET, query({ where: columns(D1_MAX_BOUND_PARAMS + 1) }))),
+      refusalOf(() =>
+        buildSelectById({ entity: 'x', table: 'x', primaryKey: keys }, columns(keys.length)),
+      ),
+      refusalOf(() => quoteIdentifier('1bad', 'filter column')),
+      refusalOf(() => buildUpdate(TARGET, 'u1', {})),
+    ];
+    for (const error of refusals) {
+      expect(error).toBeInstanceOf(Error);
+      expect(httpStatusHintOf(error)).toBeUndefined();
+    }
   });
 });

@@ -111,4 +111,12 @@ Along the way the smoke checks tenant isolation: a second tenant sees none of th
   purpose; real deployments inject their own and never commit them.
 - **One delivery job at a time.** The delivery job assumes one job per delivery is in flight — true
   of the example's memory queue (concurrency 1). A shared queue across replicas needs the delivery
-  row claimed before the attempt runs.
+  row claimed before the attempt runs. The shared concurrency of 1 also means one hanging endpoint
+  slows every endpoint of every tenant by up to 15 s per attempt.
+- **Twenty failures disable an endpoint for good.** `FAILURE_LIMIT` counts consecutive failed
+  attempts across all of the endpoint's deliveries, not per message. This example's queue starts
+  about one attempt per second, so a receiver that fails fast is disabled after about 20 seconds of
+  steady traffic (`disabledReason: 'failing'`); more concurrency reaches the limit sooner. A
+  disabled endpoint gets no new delivery rows, and the example has no route that re-enables one — an
+  application adds a route that sets it back to `enabled` with `failureCount: 0` and
+  `disabledReason: ''`, and picks a limit (or a time window) for its volume.

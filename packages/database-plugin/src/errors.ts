@@ -83,7 +83,7 @@ export class UnsupportedIsolationLevelError extends Error {
  * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3),
  * never a caller-facing status.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class TransactionRollbackOnlyError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */
@@ -108,7 +108,7 @@ export class TransactionRollbackOnlyError extends Error {
  * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3),
  * never a caller-facing status.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class NestedTransactionOptionsError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */
@@ -144,7 +144,7 @@ export class NestedTransactionOptionsError extends Error {
  * Both schema names have passed the identifier grammar before they are bound,
  * so the message may name them.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class TenantSchemaConflictError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */
@@ -188,7 +188,7 @@ export class TenantSchemaConflictError extends Error {
  * Problem Details type: `DATABASE_PROBLEM_TYPES` has no 404 row, and the one
  * sibling 404 sets none either.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class TenantIdRefusedError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */
@@ -234,7 +234,7 @@ export class TenantIdRefusedError extends Error {
  * deliberately carries NO `HttpStatusHint`: it stays a masked `500` (X12-3),
  * never a caller-facing status.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class OuterWriteInTransactionError extends Error {
   /** Discriminant for consumers that cannot use `instanceof` across realms. */
@@ -858,7 +858,10 @@ export class DatabaseTimeoutError extends Error {
         DATABASE_PROBLEM_TYPES[
           this.reason === 'connection-lost' ? 'database-connection-lost' : 'database-timeout'
         ],
-      detail: 'The database did not answer in time.',
+      detail:
+        this.reason === 'connection-lost'
+          ? 'The database connection closed before the call completed.'
+          : 'The database did not answer in time.',
     });
   }
 }
@@ -913,7 +916,7 @@ export class VersionConflictError extends Error {
  * The write refers to a missing record or removes a referenced record.
  * The server refused the write; changing the input is required.
  * Problem identity and client action: docs/problem-types.md.
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class ForeignKeyViolationError extends Error {
   /** Stable error discriminant. */
@@ -938,7 +941,7 @@ export class ForeignKeyViolationError extends Error {
 /**
  * A required field has no value and the server refused the write.
  * Problem identity and client action: docs/problem-types.md.
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class NotNullViolationError extends Error {
   /** Stable error discriminant. */
@@ -1039,12 +1042,12 @@ export class TenantColumnUnresolvedError extends Error {
 
 /** Why `NO_BACKSLASH_ESCAPES` is refused, shared by both refusal messages. */
 const SQL_MODE_HAZARD =
-  ": mysql2 escapes a quote in a bound string as \\', which that mode does not honour, so a value holding ' could end its literal and change the statement.";
+  ": mysql2 before 3.25.0 escapes a quote in a bound string as \\', which that mode does not honour, so a value holding ' could end its literal and change the statement.";
 
 /**
  * Drizzle over mysql2 refuses a MySQL session whose `sql_mode` includes
- * `NO_BACKSLASH_ESCAPES`: mysql2 writes bound strings into the statement
- * text escaping `'` as `\'`, which that mode does not honour, so a bound
+ * `NO_BACKSLASH_ESCAPES`: mysql2 before 3.25.0 writes bound strings into the
+ * statement text escaping `'` as `\'`, which that mode does not honour, so a bound
  * value could end its literal and append SQL. Thrown by `connect()` when a
  * session (the primary's or a `withReplicas()` replica's) reports the mode,
  * or when the mode cannot be read (a fixed 2000 ms bound, the readiness
@@ -1052,7 +1055,7 @@ const SQL_MODE_HAZARD =
  * the expiry is the `cause`), and, once a connection a pool opened later
  * reported the mode, by every later call on the adapter. The unread case
  * carries `unreadReason`. This configuration fault has no HTTP status hint.
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class UnsupportedSqlModeError extends Error {
   /** Stable error discriminant. */
@@ -1078,7 +1081,7 @@ export class UnsupportedSqlModeError extends Error {
       unread === undefined
         ? 'Drizzle over mysql2 refuses a MySQL session whose sql_mode includes NO_BACKSLASH_ESCAPES' +
             SQL_MODE_HAZARD +
-            " Turn NO_BACKSLASH_ESCAPES off for the application's sessions (the global sql_mode, init_connect, or the application's own SET SESSION), or keep the mode and wait for a stable mysql2 release containing sidorares/node-mysql2#4684 and a Setu release that accepts it (this refusal does not read the mysql2 version)."
+            " Turn NO_BACKSLASH_ESCAPES off for the application's sessions (the global sql_mode, init_connect, or the application's own SET SESSION), or keep the mode once a Setu release accepts it: mysql2 3.25.0 and later (sidorares/node-mysql2#4684) escape bound values for the mode the server reports, but this refusal does not read the mysql2 version."
         : `Drizzle over mysql2 could not read @@SESSION.sql_mode (${unread.reason}), so it cannot rule out NO_BACKSLASH_ESCAPES` +
             SQL_MODE_HAZARD +
             (unread.cause === undefined
@@ -1104,7 +1107,7 @@ export class UnsupportedSqlModeError extends Error {
  * `updateVersioned` and `deleteVersioned` too, at the call; the mode is read
  * at `connect()` from the client's datasource block. This configuration fault
  * has no HTTP status hint.
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class UnsupportedRelationModeError extends Error {
   /** Stable error discriminant. */

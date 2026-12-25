@@ -79,7 +79,8 @@ recommended option is the one this plan is written against.
   does.
 - **D2 Job relation:** A (recommended; approved 2026-12-22) — `jsr` job
   `needs: [gates, cli-coverage]` only, in parallel with `publish`, as Hono and Valibot do; B — after
-  `publish`, as Zod does.
+  `publish`, as Zod does. As shipped it is `needs: gates`: PR #638 removed `cli-coverage` from
+  `release.yml` before this merged.
 - **D3 First JSR version:** A (recommended; approved 2026-12-22) — 0.14.0 (or the next tag if D9 is
   B); 0.9–0.13 stay missing. With D9 revised to C, the first JSR version is the first tag after this
   merges, as Hono started at 4.4.0-rc.1.

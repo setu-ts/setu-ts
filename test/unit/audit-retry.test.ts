@@ -6,6 +6,7 @@ import {
   runAuditLoop,
   runAudit,
   auditDeps,
+  auditDepsFor,
   shouldRetry,
   type AuditRun,
 } from '../../scripts/audit.ts';
@@ -40,6 +41,22 @@ describe('pnpm audit', () => {
         timedOut: code === 124,
       });
     }
+  });
+  it('audits the lock in the directory it is given, and the current directory otherwise', async () => {
+    const directories: (string | undefined)[] = [];
+    for (const cwd of ['website', undefined]) {
+      await runAudit(
+        123,
+        (_command, _args, options) => {
+          directories.push(options?.cwd);
+          return Promise.resolve({ code: 0, stdout: '{}', stderr: '' });
+        },
+        cwd,
+      );
+    }
+    expect(directories).toEqual(['website', undefined]);
+    // Bound to the real runner: a directory that does not exist can never read as a clean scan.
+    await expect(auditDepsFor('no-such-directory').run(5000)).rejects.toThrow('ENOENT');
   });
   it('distinguishes clean, advisory, registry and unclassifiable outcomes', () => {
     expect(classifyAudit(clean).kind).toBe('clean');

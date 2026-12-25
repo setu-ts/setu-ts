@@ -32,7 +32,7 @@ export const TELEMETRY_PRELOAD_FLAG: string = `--import ./${TELEMETRY_PRELOAD_PA
  * `setu add database` arm the project runs, when a hook-based driver
  * instrumentation exists for it.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type TelemetryDriverArm = 'pg' | 'mysql2' | 'mongodb';
 
@@ -69,7 +69,7 @@ const DRIVER_DEPENDENCIES: Readonly<Record<TelemetryDriverArm, readonly string[]
  *
  * @param arm - The project's database arm, when it has one
  * @returns The hook module list
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function telemetryHookModules(arm?: TelemetryDriverArm): readonly string[] {
   return arm === undefined
@@ -77,7 +77,7 @@ export function telemetryHookModules(arm?: TelemetryDriverArm): readonly string[
     : [...BASE_TELEMETRY_HOOK_MODULES, ...DRIVER_HOOK_MODULES[arm]];
 }
 
-/** The hook modules the arm-less preload wraps (fixed set). @since 0.14.0 */
+/** The hook modules the arm-less preload wraps (fixed set). @since 0.14.1 */
 export const TELEMETRY_HOOK_MODULES: readonly string[] = telemetryHookModules();
 
 /**
@@ -88,7 +88,7 @@ export const TELEMETRY_HOOK_MODULES: readonly string[] = telemetryHookModules();
  *
  * @param dependencies - The dependency names the project's manifests declare
  * @returns The database arm, or `undefined` when none matches
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function telemetryArmOfDependencies(
   dependencies: Iterable<string>,
@@ -109,7 +109,7 @@ export function telemetryArmOfDependencies(
  *
  * @param arm - The project's database arm, when it has one
  * @returns The preload file contents
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function telemetryPreloadContents(arm?: TelemetryDriverArm): string {
   const modules = telemetryHookModules(arm);
@@ -135,5 +135,5 @@ ${modules.map((name) => `        '${name}',`).join('\n')}
 `;
 }
 
-/** The preload's contents without a database driver (fixed set). @since 0.14.0 */
+/** The preload's contents without a database driver (fixed set). @since 0.14.1 */
 export const TELEMETRY_PRELOAD_CONTENTS: string = telemetryPreloadContents();

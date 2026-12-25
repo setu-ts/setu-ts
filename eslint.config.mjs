@@ -11,6 +11,18 @@ import tseslint from 'typescript-eslint';
 
 const gitignore = fileURLToPath(new URL('.gitignore', import.meta.url));
 
+// Shared, because a later block's `no-restricted-syntax` replaces an earlier one's selectors.
+const restrictedSyntax = [
+  {
+    selector: ":matches(NewExpression, CallExpression)[callee.name='Function']",
+    message: 'The Function constructor is eval (AI_GUIDELINES §13.5).',
+  },
+  {
+    selector: 'TSEnumDeclaration[body.members.length=0]',
+    message: 'An empty enum declares nothing.',
+  },
+];
+
 export default tseslint.config(
   includeIgnoreFile(gitignore),
   // The website's build output and its own installed graph are generated, not authored.
@@ -79,19 +91,26 @@ export default tseslint.config(
       'no-with': 'error',
       'valid-typeof': ['error', { requireStringLiterals: true }],
       'no-inner-declarations': ['error', 'functions', { blockScopedFunctions: 'disallow' }],
-      'no-restricted-syntax': [
-        'error',
-        {
-          selector: ":matches(NewExpression, CallExpression)[callee.name='Function']",
-          message: 'The Function constructor is eval (AI_GUIDELINES §13.5).',
-        },
-        {
-          selector: 'TSEnumDeclaration[body.members.length=0]',
-          message: 'An empty enum declares nothing.',
-        },
-      ],
+      'no-restricted-syntax': ['error', ...restrictedSyntax],
       // deno's ban-untagged-ignore: a directive must name the rules it suppresses.
       '@eslint-community/eslint-comments/no-unlimited-disable': 'error',
+    },
+  },
+  {
+    // The packages on every request's path. An accessor on an object literal is a new function for
+    // each object, and one that closes over a request keeps it alive past the quick garbage
+    // collections. A class puts the accessor on one shared prototype instead.
+    files: ['packages/{kernel,runtime,common}/src/**/*.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        ...restrictedSyntax,
+        {
+          selector: 'ObjectExpression > Property[kind=/^[gs]et$/]',
+          message:
+            'Built per request, an accessor on an object literal can keep finished requests in memory. Declare it on a class.',
+        },
+      ],
     },
   },
   {

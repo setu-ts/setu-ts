@@ -10,6 +10,53 @@ is the union of every section between the version you are on and the one you are
 `## Unreleased` holds entries written as their milestone landed, which is where the knowledge is;
 cutting a release renames that heading to the version and is a rename, not a recall.
 
+## Unreleased
+
+### The "Server listening" log line names the bind address `host`
+
+**Who:** log pipelines that read the bind address from that line (`@setu-ts/kernel`).
+
+Read `host` instead of `hostname`; `hostname` is now only the logger's machine name.
+
+### `setu check` reports a logger nothing registers
+
+**Who:** projects that ran `setu add logger` without registering `LoggerPlugin()` (`@setu-ts/cli`).
+
+`setu check` now warns `setu.W006`, and `setu check --strict` fails. Add `LoggerPlugin()` to
+`setu.config.ts`, or remove the package.
+
+### Read a guarded fetch's network error from `cause`
+
+**Who:** code that reads `code` or `name` from a `createGuardedFetch` rejection
+(`@setu-ts/runtime`).
+
+A network failure now rejects like `fetch`, with `TypeError('fetch failed')`. Read
+`error.cause.code` instead of `error.code`.
+
+### `setu sync --dry-run` fails when an error would remain
+
+**Who:** scripts that run it and expect exit `0` (`@setu-ts/cli`).
+
+It now exits `1`, as `setu sync` does. Fix the reported finding.
+
+### Regenerate clients when `openapi-plugin` schemas carry an id
+
+**Who:** API clients generated from schemas with an explicit id (`@setu-ts/openapi-plugin`).
+
+A schema one route uses is now a component under its id, or under the next free name (`Line2`) when
+a schema registered with `addSchema` also contains it. Regenerate the client and rename the types
+your code imports.
+
+## 0.14.1
+
+### Send request bodies without `Upgrade` on Node
+
+With a WebSocket router installed, a Node server now answers 400 to an upgrade request that carries
+a body, such as a POST asking for `h2c`, instead of dropping the body. A client that sends one
+should send the same request without the `Upgrade` and `Connection: Upgrade` headers.
+
+<!-- version:history -->
+
 ## 0.14.0
 
 ### Use a non-blank `@Subscribe` topic
@@ -788,8 +835,11 @@ An operation naming a scheme the document's `securitySchemes` do not declare fai
 **Who:** projects whose generated client imports document component names
 (`@setu-ts/openapi-plugin`).
 
-- An anonymous definition referenced exactly once is now inlined, and a component nothing references
-  is dropped: a generated client that imported such a type name loses it.
+- An anonymous object or array definition referenced exactly once is now inlined, and an anonymous
+  primitive (a reused date string, for example) is inlined wherever it is used, except a reused
+  `formFile()` schema, which keeps one component. An anonymous enum is inlined unless separate
+  bodies or responses use the same enum schema. A component nothing references is dropped, so a
+  generated client that imported such a type name loses it.
 - The way out is `.meta({ id })` on that child, or registering the schema with `addSchema`, which is
   always kept.
 
@@ -1552,9 +1602,12 @@ deleted module index is `setu.E007`, and `setu sync` writes it again.
 
 **Who:** existing workspaces (`@setu-ts/cli`).
 
-The workspace Compose file, local image tags and the deploy step's image regex now carry the
-workspace's slug. After regeneration, `docker compose -f docker/compose.yaml up` starts under a new
-project name while the old `setu-workspace` containers still hold the published ports — run
+The workspace Compose file and the Kubernetes dev manifests now tag images
+`<workspace>-<member>:dev`, and the deploy step's image regex matches that line.
+`setu workspace deploy` still builds, loads and pushes `<member>:<commit>`, so two workspaces with a
+member of the same name share image names in one cluster or registry. After regeneration,
+`docker compose -f docker/compose.yaml up` starts under a new project name while the old
+`setu-workspace` containers still hold the published ports — run
 `docker compose -p setu-workspace down --remove-orphans` first.
 
 ### `GrpcPlugin` serves at the root, not `/grpc`
@@ -2208,6 +2261,8 @@ const app = await boot().catch((error: unknown) => {
 });
 ```
 
+<!-- version:history -->
+
 `describeError` comes from `@setu-ts/common`. The `StartCancelledError` branch a project created now
 also carries is its own 0.14.0 step,
 [`start()` rejects with `StartCancelledError`](#start-rejects-with-startcancellederror).
@@ -2616,8 +2671,7 @@ RateLimit: "default";r=99;t=60
 **Who:** projects that register routes (`@setu-ts/cli`).
 
 A project that followed the guide without this change fails `setu check` (E014, E006, E003); the
-layout is in [the CLI guide](cli-generate.md#controllers-and-domain-modules). A flat project
-switches once:
+layout is in [the CLI guide](cli-generate.md#where-files-go). A flat project switches once:
 
 ```bash
 setu g module orders --adopt-controllers
@@ -2762,7 +2816,7 @@ A Workers project with a build keeps its build first. In a Deno project, add a `
 ```json
 {
   "tasks": {
-    "check": "deno check main.ts setu.config.ts && deno run -A npm:@setu-ts/cli@^0.14.0 check"
+    "check": "deno check main.ts setu.config.ts && deno run -A npm:@setu-ts/cli@^0.14.1 check"
   }
 }
 ```

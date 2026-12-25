@@ -91,9 +91,11 @@ the messages from the provider in process; when embedding the app, pass `mailSin
 | `DELETE /files/:id`              | The same guard; a link signed for GET cannot reach it                                                          |
 | `GET /audit/verify`              | Signed in: `verifyAuditEntries` over every stored audit row: `valid`, or each failure with its reason          |
 
-Accounts and refresh tokens live in memory, so a restart starts over. Sign-up answers `409` for an
-existing address, unlike forgot-password: it is a direct API call with an actionable conflict, and
-the password is hashed before the check so the answer costs the same either way.
+Accounts and refresh tokens live in memory, so a restart starts over. The in-memory refresh store is
+for development and a single process; a deployment implements `RefreshTokenStore` on a shared store.
+Sign-up answers `409` for an existing address, unlike forgot-password: it is a direct API call with
+an actionable conflict, and the password is hashed before the check so the answer costs the same
+either way.
 
 ## Mail policy
 

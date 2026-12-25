@@ -19,3 +19,22 @@ it('M131b 3.15 generates distinct site roots and one named reused model without 
   expect(source).toContain('SdkOrderLine');
   expect(source).not.toContain('Body2');
 });
+
+it('a schema one operation uses is typed under its id when it carries one', () => {
+  // An id names the component at ANY use count. Before, a single-use schema
+  // inlined and the client had no such type, whatever its `.meta({ id })` said.
+  const line = z.object({ sku: z.string() }).meta({ id: 'SdkSingleUseLine' });
+  const doc = new OpenApiGenerator({}).generate([
+    {
+      method: 'POST',
+      path: '/orders',
+      definition: {
+        handler: (ctx) => ctx.response.send(),
+        schema: { body: z.object({ line }) },
+      },
+    },
+  ]);
+  expect(Object.keys(doc.components?.schemas ?? {})).toEqual(['SdkSingleUseLine']);
+  const source = generateOpenApiClient(doc as unknown as SdkOpenApiDocument);
+  expect(source).toContain('SdkSingleUseLine');
+});

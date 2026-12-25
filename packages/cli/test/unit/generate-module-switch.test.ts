@@ -584,6 +584,7 @@ describe('the first setu g module', () => {
       artifacts: { controller: ['greeting', 'admin/shipment'], service: ['greeting'] },
       generated,
       cli: 'setu',
+      at: '',
     });
     expect(plan).toEqual({
       kind: 'refused',

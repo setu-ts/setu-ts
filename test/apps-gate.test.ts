@@ -869,7 +869,6 @@ describe('M111c npm workflow boundaries', () => {
     expect(text.split('\njobs:\n')[0]).not.toContain('id-token: write');
     expect([...jobs.matchAll(/^ {2}([a-z-]+):$/gm)].map((m) => m[1])).toEqual([
       'gates',
-      'cli-coverage',
       'publish',
       'jsr',
       'release',
@@ -878,8 +877,8 @@ describe('M111c npm workflow boundaries', () => {
     // One identity per registry: npm's `publish` and JSR's `jsr`.
     expect(text.match(/id-token: write/g)).toHaveLength(2);
     for (const fragment of [
-      // Every gate shard and the merged CLI coverage, so no partial run publishes.
-      'needs: [gates, cli-coverage]',
+      // Every gate shard, so no partial run publishes.
+      'needs: gates',
       'environment: npm',
       'contents: read',
       'id-token: write',
@@ -900,7 +899,7 @@ describe('M111c npm workflow boundaries', () => {
     const jsr = text.split('\n  jsr:')[1]!.split('\n  release:')[0]!;
     for (const fragment of [
       // The gates, not `publish`: an npm refusal cannot hold JSR back.
-      'needs: [gates, cli-coverage]',
+      'needs: gates\n',
       "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')",
       'environment: jsr',
       'contents: read',
@@ -1019,6 +1018,12 @@ describe('M111b workflow lanes', () => {
     'pnpm run test:deno-lane',
     'pnpm run test:tooling:coverage',
   ];
+  const plainCommands = [
+    'node scripts/codemods/std-to-vitest.ts --check',
+    'pnpm test --no-tooling',
+    'pnpm run test:deno-lane',
+    'pnpm run test:tooling',
+  ];
   const inOrder = (text: string, expected: readonly string[]): void => {
     let previous = -1;
     for (const command of expected) {
@@ -1113,6 +1118,32 @@ describe('M111b workflow lanes', () => {
     expect(source).toContain("format('ci-run-{0}', github.run_id)");
   });
 
+  it('shards the release gates without dropping or duplicating a lane', async () => {
+    const source = await readFile('.github/workflows/release.yml', 'utf8');
+    const gates = jobOf(source, 'gates')!;
+    expect(gates).toContain('fail-fast: false');
+    expect(gates).toContain(
+      'shard: [static, cli-1, cli-2, cli-3, cli-4, messaging, packages, deno-lane, tooling, release-checks]',
+    );
+    const runs = [...gates.matchAll(/if: matrix\.shard == '([\w-]+)'\n {8}run: (.+)/g)].map(
+      (match) => [match[1], match[2]],
+    );
+    expect(runs.filter(([, run]) => run!.startsWith('pnpm test '))).toEqual([
+      ['cli-1', 'pnpm test --no-tooling cli --shard 1/4'],
+      ['cli-2', 'pnpm test --no-tooling cli --shard 2/4'],
+      ['cli-3', 'pnpm test --no-tooling cli --shard 3/4'],
+      ['cli-4', 'pnpm test --no-tooling cli --shard 4/4'],
+      ['messaging', 'pnpm test --no-tooling messaging-plugin'],
+      ['packages', 'pnpm test --no-tooling --skip cli --skip messaging-plugin'],
+    ]);
+    expect(runs.filter(([, run]) => run === 'pnpm run test:tooling')).toEqual([
+      ['tooling', 'pnpm run test:tooling'],
+    ]);
+    expect(runs.filter(([, run]) => run === 'pnpm run test:deno-lane')).toEqual([
+      ['deno-lane', 'pnpm run test:deno-lane'],
+    ]);
+  });
+
   it('installs Deno in exactly the jobs where Deno is the subject', async () => {
     const source = await readFile('.github/workflows/ci.yml', 'utf8');
     const jobs = [...source.matchAll(/^ {2}([a-z][\w-]*):\n/gm)].map((match) => match[1]!);
@@ -1139,7 +1170,14 @@ describe('M111b workflow lanes', () => {
       const source = await readFile(`.github/workflows/${workflow}.yml`, 'utf8');
       const testJob = jobOf(source, job);
       expect(testJob).toBeDefined();
-      inOrder(testJob!, commands);
+      inOrder(testJob!, workflow === 'release' ? plainCommands : commands);
+      if (workflow === 'release') {
+        // Release gates run plain tests; coverage stays on the PR path in ci.yml.
+        expect(source).not.toContain('test:coverage');
+        expect(source).not.toContain('cli-coverage');
+        expect(source).not.toContain('test:tooling:coverage');
+        expect(source).not.toContain('cli-blob-');
+      }
       expect(source).not.toMatch(/\bdeno (task|ci|run)\b/);
       // release.yml pins actions to commit SHAs (security audit F2); drift uses the tag.
       expect(source).toMatch(/pnpm\/action-setup@(?:v4\b|[0-9a-f]{40} # v4\.)/);

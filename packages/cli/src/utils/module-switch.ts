@@ -161,6 +161,8 @@ export interface IModuleSwitchInput {
   readonly generated: readonly GeneratedFile[];
   /** How to name the CLI in advice, e.g. `npx setu`. */
   readonly cli: string;
+  /** The ` --dir=…` the advised command needs, or `''` in the project's own directory. */
+  readonly at: string;
 }
 
 /** Posix `dirname` for project-relative paths. */
@@ -266,8 +268,8 @@ export async function planModuleSwitch(input: IModuleSwitchInput): Promise<Modul
       lines: [
         `Cannot create the first module while controllers or services live outside modules; a project keeps them in one place:`,
         ...flat.map((path) => `  ${escapeName(path)}`),
-        `Move them into src/modules/${module}/ with \`${input.cli} g module ${module} --adopt-controllers\` (their URLs stay the same),`,
-        `or move them into a module by hand and run \`${input.cli} sync\`.`,
+        `Move them into src/modules/${module}/ with \`${input.cli} g module ${module} --adopt-controllers${input.at}\` (their URLs stay the same),`,
+        `or move them into a module by hand and run \`${input.cli} sync${input.at}\`.`,
       ],
     };
 
@@ -393,7 +395,7 @@ export async function planModuleSwitch(input: IModuleSwitchInput): Promise<Modul
       kind: 'refused',
       lines: [
         `Cannot rewrite the imports of ${escapeName(read.path)}: ${read.reason}. Nothing was moved.`,
-        `Move the files into src/modules/${module}/ by hand and run \`${input.cli} sync\`.`,
+        `Move the files into src/modules/${module}/ by hand and run \`${input.cli} sync${input.at}\`.`,
       ],
     };
 

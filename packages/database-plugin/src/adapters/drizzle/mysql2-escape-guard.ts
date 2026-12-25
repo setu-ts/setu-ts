@@ -2,11 +2,12 @@
  * The `NO_BACKSLASH_ESCAPES` guard for Drizzle over mysql2 (internal).
  *
  * Drizzle's mysql2 session sends `client.query(sql, params)`, so mysql2 writes
- * every bound string into the statement text, escaping `'` as `\'`. Under
+ * every bound string into the statement text. Before 3.25.0 it escaped `'` as
+ * `\'` whatever the session's mode (GHSA-f763-mv98-7rv9). Under
  * `NO_BACKSLASH_ESCAPES` the server reads that backslash as a literal
  * character and the quote as the end of the string, so a bound value can
- * close its literal and append SQL. The adapter therefore refuses while a
- * session reports the mode.
+ * close its literal and append SQL. The application supplies mysql2, so the
+ * adapter refuses while a session reports the mode, whatever its version.
  *
  * mysql2 exposes the server's `SERVER_STATUS_NO_BACKSLASH_ESCAPES` flag only
  * on the handshake (the GLOBAL mode at connect, not `init_connect`) and on OK

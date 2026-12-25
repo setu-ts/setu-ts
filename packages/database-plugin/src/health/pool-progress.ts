@@ -1,6 +1,6 @@
 /** Pool release observations shared by native and repository queries. @module */
 import type { IDatabaseAdapter } from '@setu-ts/common';
-import { DATABASE_QUERY_PROGRESS } from './database-capacity.ts';
+import { DATABASE_QUERY_PROGRESS, DATABASE_UNCOUNTED_QUERIES } from './database-capacity.ts';
 
 /**
  * Observes pg-pool at the plugin's pool-listener registration point.
@@ -10,12 +10,11 @@ import { DATABASE_QUERY_PROGRESS } from './database-capacity.ts';
  * against a frozen database is not progress. A client checked out by hand or
  * by a Drizzle transaction is released with no error even when its work
  * failed, and pg-pool gives no way to tell that release apart: it counts.
- * Adapter calls the adapter already counted are added on top; once the
- * adapter reports its own count unobservable (`null`, a native handle is in
- * use) the releases alone carry progress, because every query on the pool
- * releases its client.
+ * Adapter calls the adapter already counted are added on top. No query on the
+ * pool goes uncounted, even through a native handle, because each releases its
+ * client.
  * @param database - The application-owned Drizzle instance
- * @param adapter - The connected adapter whose progress seam is replaced
+ * @param adapter - The connected adapter whose progress seams are replaced
  * @returns The shutdown cleanup, or undefined for a client without public pg counters/events
  * @internal
  */
@@ -43,22 +42,20 @@ export function observePoolReleases(
     return undefined;
   const seams = adapter as unknown as Record<symbol, unknown>;
   const previous = seams[DATABASE_QUERY_PROGRESS];
+  const previousUncounted = seams[DATABASE_UNCOUNTED_QUERIES];
   let completed = 0;
-  // The adapter's own count turns `null` once a native handle is issued. Its
-  // last numeric value is kept so the sum never falls: a drop would read as
-  // progress to the tracker.
-  let lastOwn = 0;
   const released = (error?: unknown): void => {
     if (error === undefined || error === null || error === false) completed++;
   };
   pool.on('release', released);
   seams[DATABASE_QUERY_PROGRESS] = (): number => {
     const own = typeof previous === 'function' ? (previous as () => unknown)() : undefined;
-    if (typeof own === 'number') lastOwn = own;
-    return completed + lastOwn;
+    return completed + (typeof own === 'number' ? own : 0);
   };
+  seams[DATABASE_UNCOUNTED_QUERIES] = (): boolean => false;
   return () => {
     pool.removeListener!('release', released);
     seams[DATABASE_QUERY_PROGRESS] = previous;
+    seams[DATABASE_UNCOUNTED_QUERIES] = previousUncounted;
   };
 }

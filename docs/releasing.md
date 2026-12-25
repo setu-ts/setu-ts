@@ -398,18 +398,18 @@ git tag v0.9.0 <reviewed-main-merge-sha>
 git push origin v0.9.0
 ```
 
-`release.yml` has five jobs. `gates` has `contents: read` and runs as ten parallel shards, split
+`release.yml` has four jobs. `gates` has `contents: read` and runs as ten parallel shards, split
 like ci.yml's `node` job: static checks, four CLI shards, messaging, the other packages, the Deno
-lane, tooling, and the release checks that verify the tag and upload `resolved-set.json`.
-`cli-coverage` merges the four CLI shards' reports and enforces the per-file bar. Sharded, the gates
-should take about as long as PR CI rather than the ~75 minutes one job took for `v0.11.0`, and a
-failed shard can be re-run alone. `publish` needs every shard and `cli-coverage`, names environment
-`npm`, and with `jsr` is the only job holding `id-token: write` (plus `contents: read`). It checks
-out without credentials, installs with `--ignore-scripts`, builds, packs and publishes with scripts
-disabled, and runs no tests. It uses OIDC alone; there is no npm token. `release` needs publish,
-holds `contents: write`, downloads the resolved-set artifact and creates the GitHub Release. `jsr`
-needs every shard and `cli-coverage` but not `publish`, names environment `jsr`, holds
-`id-token: write`, and publishes the same tree to JSR (see [The JSR mirror](#the-jsr-mirror)).
+lane, tooling, and the release checks that verify the tag and upload `resolved-set.json`. The Node
+and tooling gates run without coverage, which ci.yml enforces on every PR; the Deno lane keeps its
+own coverage bar. Sharded, the gates should take about as long as PR CI rather than the ~75 minutes
+one job took for `v0.11.0`, and a failed shard can be re-run alone. `publish` needs every gate
+shard, names environment `npm`, and with `jsr` is the only job holding `id-token: write` (plus
+`contents: read`). It checks out without credentials, installs with `--ignore-scripts`, builds,
+packs and publishes with scripts disabled, and runs no tests. It uses OIDC alone; there is no npm
+token. `release` needs publish, holds `contents: write`, downloads the resolved-set artifact and
+creates the GitHub Release. `jsr` needs every gate shard but not `publish`, names environment `jsr`,
+holds `id-token: write`, and publishes the same tree to JSR (see [The JSR mirror](#the-jsr-mirror)).
 `publish`, `jsr` and `release` run only for a pushed `v*` tag. A manual `workflow_dispatch` is
 always a rehearsal: it runs the gates and then the publisher's dry run INSIDE the gates job, which
 cannot request an OIDC token, and none of the three later jobs runs. Every action in the workflow is
@@ -468,7 +468,8 @@ committed lock, and the job installs the fresh lock with `--frozen-lockfile` and
 lint, type-check and test gates against it. It never modifies the committed lockfile and cannot
 block a pull request or release. A changed resolution or failed gate creates or updates one
 `dependency-drift` GitHub issue whose table names each package, specifier, and committed→fresh
-version.
+version. The job also audits `website/pnpm-lock.yaml`, which ci.yml's audit does not read; a failed
+audit opens or updates the same issue even when nothing drifted.
 
 The job declares the same backend containers as ci.yml's `node` job, and must: it re-runs that job's
 suite, so a backend it does not start is a guarded suite that skips there while passing on every PR
@@ -574,7 +575,7 @@ arms the suite, and any other status fails.
 <!-- version:history -->
 
 Every release tagged after the mirror merged is published to JSR as well as npm, under the same
-`@setu-ts` scope, from the same tagged tree. Earlier tags, `0.14.0` included, are not mirrored. npm
+`@setu-ts` scope, from the same tagged tree. Earlier tags, `0.14.1` included, are not mirrored. npm
 stays the primary registry; JSR is the hedge for an npm outage or a refused upload (the npm 403 that
 stopped `0.14.0` after 12 packages). The `jsr` job needs the gates but not `publish`, so either
 registry can fail without holding the other back.

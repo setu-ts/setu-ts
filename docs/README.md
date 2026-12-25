@@ -73,10 +73,13 @@ building production-ready applications with our plugin-first, runtime-independen
 ## Tooling
 
 - [CLI Guide](./cli.md)
+  - Each page opens with a quick-reference table and task sections; flag rules, refusals and
+    internals are in its Details section
   - Scaffolding projects: templates, runtimes, and the functional/class-based choice
-  - Generating code: the schematics and where each one is wired
-  - Controllers and domain modules: one place for routes, and the first `setu g module`
-  - Monorepo workspaces and service discovery
+  - Adding packages: `setu add`, backends, secrets and Workers
+  - Generating code: the schematics, modules, and where files go
+  - Wiring checks, builds, typed clients and credentials, and agent briefs
+  - Monorepo workspaces, brokers, service discovery and deployment
 
 ## Plugin Reference
 

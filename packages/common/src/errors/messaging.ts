@@ -53,7 +53,10 @@ export class ScheduledDeliveryUnsupportedError extends Error {
  * ```typescript
  * import { BatchConsumptionUnsupportedError } from '@setu-ts/common';
  *
- * const error = new BatchConsumptionUnsupportedError('configured');
+ * const error = new BatchConsumptionUnsupportedError(
+ *   'configured',
+ *   "Orders.onBatch (@SubscribeBatch 'orders')",
+ * );
  * // error.broker → 'configured'
  * ```
  * @since 0.14.0
@@ -65,9 +68,17 @@ export class BatchConsumptionUnsupportedError extends Error {
   /** The broker without batch consumption. */
   readonly broker: string;
 
-  /** @param broker - The broker without batch consumption */
-  constructor(broker: string) {
-    super(`The ${broker} broker does not implement subscribeBatch; subscribe per message instead`);
+  /**
+   * @param broker - The broker without batch consumption
+   * @param consumer - The subscriber that needs batch consumption (for
+   *   example `Orders.onBatch (@SubscribeBatch 'orders')`)
+   */
+  constructor(broker: string, consumer?: string) {
+    super(
+      `The ${broker} broker does not implement subscribeBatch` +
+        (consumer === undefined ? '' : `, which ${consumer} needs`) +
+        '; subscribe per message instead',
+    );
     this.broker = broker;
   }
 }

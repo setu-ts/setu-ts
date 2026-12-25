@@ -147,6 +147,8 @@ when a credential was sent in the header and scheme the bearer strategies read
 application-set header is left alone, an unrelated status (including the sign-in redirect) is
 untouched, and nothing from the request is echoed into the header.
 
+<!-- version:history -->
+
 **The challenge is written only where a bearer applies (0.14.0).** A `401` to a request that carried
 the configured API-key header and no bearer credential gets no `WWW-Authenticate` header — the
 challenge names a credential the route does not take, and RFC 9110 §11.6.1 asks for one applicable
@@ -165,6 +167,8 @@ application middleware that replaces the principal (an impersonation middleware,
 leaves the stale name behind, and the swapped principal is refused with `401` — the strategy is
 unknown for it. A custom `IAuthService` that lacks `authenticateWithSource` records no strategy, so
 every request on a `strategies` route is refused with `401`.
+
+<!-- version:history -->
 
 **Per-host resource (0.14.0).** `resourceServer.resourceHosts` is a predicate over the request's
 `RequestOrigin` (`{ protocol, host, origin }`). When set, a request whose origin differs from
@@ -335,7 +339,11 @@ revocation entries are bounded. `RefreshTokenStore` implementations must persist
 make `rotate(jti, successor)` and `revokeFamily(jti)` linearizable per family; the shipped
 `MemoryRefreshTokenStore` does both with lazy expiry on `get()` and amortised expiry sweeps on
 `save()` and `rotate()`. Sweeps remove only expired records; unexpired revoked records remain
-available for rotation reuse detection. No background timer is required.
+available for rotation reuse detection. No background timer is required. `MemoryRefreshTokenStore`
+is likewise single-process and for development: a second instance does not see its records and a
+restart loses them, so a deployment supplies a shared implementation. It keeps every rotated record
+until it expires — the refresh lifetime, 7 days by default — so its heap grows with the refresh
+rate.
 
 `sessionStamp` (`RefreshTokenOptions.sessionStamp` — pass the same function you give
 `signIn.sessionStamp`) records a digest of the user's stamp when a pair is issued; a refresh after
@@ -394,6 +402,8 @@ const next = await refresh.refresh(pair.refreshToken); // new pair; old token no
 await refresh.revoke(next!.refreshToken); // logout
 ```
 
+<!-- version:history -->
+
 | Option                       | Type                          | Default     | Description                                                                                                                                                |
 | ---------------------------- | ----------------------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `jwt`                        | `IJwtService`                 | -           | Signs/verifies both tokens.                                                                                                                                |
@@ -421,6 +431,8 @@ it, and each successor's store record and JWT expire at the earlier of `refreshT
 now and the family end; a family past its end (or with less than 1 s left) refuses and is revoked,
 and a family max age under 1 s throws `TypeError` at construction. `(stored) => stored` keeps the
 issue-time snapshot behaviour.
+
+<!-- version:history -->
 
 A custom store must persist `familyExpiresAt` — a record without a finite value refuses to refresh,
 so a refresh token stored before 0.14.0 is refused once and its user signs in again. A resolver that

@@ -1,6 +1,6 @@
 {
   "name": "@setu-ts/localization-plugin",
-  "version": "0.14.0",
+  "version": "0.14.1",
   "description": "Localization: message catalogues, request locale resolution, a formatter shared with the browser",
   "repository": {
     "type": "git",

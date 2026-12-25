@@ -111,7 +111,8 @@ describe('RabbitMQ consumer retry', () => {
     await channel.deliver('1');
     expect(channel.calls.some((c) => ['publish', 'ack', 'nack'].includes(c.method))).toBe(false);
     expect(channel.listenerCount('return')).toBe(0);
-    expect(channel.listenerCount('close')).toBe(0);
+    // The broker keeps one listener of each kind per opened channel; a publish leaves none.
+    expect(channel.listenerCount('close')).toBe(channel.listenerCount('error'));
     await broker.disconnect();
   });
   it('a hung retry publish reaches its deadline without acking, then a late confirm does not ack', async () => {
@@ -142,7 +143,7 @@ describe('RabbitMQ consumer retry', () => {
     await clock.advance(1);
     await delivery;
     expect(channel.listenerCount('return')).toBe(0);
-    expect(channel.listenerCount('close')).toBe(0);
+    expect(channel.listenerCount('close')).toBe(channel.listenerCount('error'));
     channel.releaseConfirms();
     expect(channel.calls.some((c) => c.method === 'ack' || c.method === 'nack')).toBe(false);
     expect(logs.some((l) => l.includes('original remains unacked'))).toBe(true);
@@ -233,7 +234,7 @@ describe('RabbitMQ consumer retry', () => {
       '2',
     );
     expect(channel.listenerCount('return')).toBe(0);
-    expect(channel.listenerCount('close')).toBe(0);
+    expect(channel.listenerCount('close')).toBe(channel.listenerCount('error'));
     await broker.disconnect();
   });
 
@@ -408,7 +409,7 @@ describe('RabbitMQ consumer retry', () => {
       await channel.deliver('1', { headers: { 'x-setu-attempt': attempt } });
       expect(channel.calls.some((c) => c.method === 'ack' || c.method === 'nack')).toBe(false);
       expect(channel.listenerCount('return')).toBe(0);
-      expect(channel.listenerCount('close')).toBe(0);
+      expect(channel.listenerCount('close')).toBe(channel.listenerCount('error'));
       await broker.disconnect();
     });
   }
@@ -559,6 +560,32 @@ describe('RabbitMQ consumer retry', () => {
       await broker.disconnect();
     });
   }
+
+  it('names the handler error when the dead-letter publish fails', async () => {
+    const logs: string[] = [];
+    const client = new FakeAmqpConnection({ rejectPublish: true });
+    const broker = new RabbitMqBroker(createFakeRuntime(), new JsonSerializer(), {
+      client,
+      logger: { error: (text) => logs.push(text) },
+      consumerRetry: { maxAttempts: 1, delaysMs: [200] },
+    });
+    await broker.connect();
+    await broker.subscribe(
+      't',
+      () => {
+        throw Error('poison');
+      },
+      { queue: 'q' },
+    );
+    const channel = await client.createChannel();
+    await channel.deliver('1');
+    expect(channel.calls.some((call) => call.method === 'ack')).toBe(false);
+    expect(logs.filter((line) => line.includes('poison'))).toEqual([
+      expect.stringContaining('Message handler failed: Error: poison'),
+    ]);
+    expect(logs.some((line) => line.startsWith('RabbitMQ disposition failed'))).toBe(true);
+    await broker.disconnect();
+  });
 
   for (const [name, body, header, error, classifier, target, attempts] of [
     ['tier two', '1', 2, Error('temporary'), undefined, 'q.retry.800ms', 3],
@@ -734,4 +761,117 @@ describe('RabbitMQ consumer retry', () => {
       await broker.disconnect();
     });
   }
+});
+
+describe('RabbitMQ reports a failed delivery where it happened', () => {
+  /** A connected broker whose every error line is collected, or handed to `error`. */
+  async function reporting(
+    options: RabbitMqOptions = {},
+    error?: (message: string) => void,
+  ): Promise<{ client: FakeAmqpConnection; broker: RabbitMqBroker; logs: string[] }> {
+    const logs: string[] = [];
+    const client = new FakeAmqpConnection();
+    const broker = new RabbitMqBroker(createFakeRuntime(), new JsonSerializer(), {
+      client,
+      logger: { error: error ?? ((message) => logs.push(message)) },
+      ...options,
+    });
+    await broker.connect();
+    return { client, broker, logs };
+  }
+
+  it('logs a retried failure once, at error, with the attempt and the limit', async () => {
+    const { client, broker, logs } = await reporting();
+    await broker.subscribe(
+      't',
+      () => {
+        throw Error('temporary');
+      },
+      { queue: 'q' },
+    );
+    const channel = await client.createChannel();
+    await channel.deliver('1');
+    // Before, with retries on, nothing was logged until the dead letter —
+    // about 12 minutes later at the defaults.
+    expect(logs).toEqual(['Message handler failed (attempt 1 of 5): Error: temporary']);
+    // The copy went to the first retry tier and the original was acked.
+    expect(channel.calls.find((c) => c.method === 'publish')?.args[1]).toBe('q.retry.5000ms');
+    expect(channel.calls.filter((c) => c.method === 'ack')).toHaveLength(1);
+    await broker.disconnect();
+  });
+
+  it('names the attempt a redelivered copy failed and the limit it is inside', async () => {
+    const { client, broker, logs } = await reporting();
+    await broker.subscribe(
+      't',
+      () => {
+        throw Error('temporary');
+      },
+      { queue: 'q' },
+    );
+    const channel = await client.createChannel();
+    await channel.deliver('1', { headers: { 'x-setu-attempt': 3 } });
+    expect(logs).toEqual(['Message handler failed (attempt 3 of 5): Error: temporary']);
+    expect(channel.calls.find((c) => c.method === 'publish')?.args[1]).toBe('q.retry.120000ms');
+    await broker.disconnect();
+  });
+
+  it('reports a dead-lettered delivery once, by its dead-letter line alone', async () => {
+    const { client, broker, logs } = await reporting({
+      consumerRetry: { maxAttempts: 1, delaysMs: [10] },
+    });
+    await broker.subscribe(
+      't',
+      () => {
+        throw Error('poison');
+      },
+      { queue: 'q' },
+    );
+    const channel = await client.createChannel();
+    await channel.deliver('1');
+    expect(logs).toEqual([
+      'RabbitMQ dead-lettered to "q.dead", topic "t", attempts 1: Error: poison',
+    ]);
+    expect(channel.calls.filter((c) => c.method === 'ack')).toHaveLength(1);
+    await broker.disconnect();
+  });
+
+  it('keeps the single line a failure with retries off already logged', async () => {
+    const { client, broker, logs } = await reporting({ consumerRetry: false });
+    await broker.subscribe(
+      't',
+      () => {
+        throw Error('temporary');
+      },
+      { queue: 'q' },
+    );
+    const channel = await client.createChannel();
+    await channel.deliver('1');
+    expect(logs).toEqual(['Message handler failed: Error: temporary']);
+    expect(channel.calls.filter((c) => c.method === 'nack')).toHaveLength(1);
+    await broker.disconnect();
+  });
+
+  it('lets a reporter that throws cost the delivery nothing', async () => {
+    const { client, broker } = await reporting({}, () => {
+      throw new Error('sink closed');
+    });
+    await broker.subscribe(
+      't',
+      () => {
+        throw Error('temporary');
+      },
+      { queue: 'q' },
+    );
+    const channel = await client.createChannel();
+    await channel.deliver('1');
+    // The retry copy and the ack both happened, and no recovery was started
+    // (a replay would register a second consumer): a throwing logger is not a
+    // failed disposition.
+    expect(channel.calls.filter((c) => c.method === 'publish')).toHaveLength(1);
+    expect(channel.calls.filter((c) => c.method === 'ack')).toHaveLength(1);
+    expect(channel.calls.filter((c) => c.method === 'consume')).toHaveLength(1);
+    expect(await broker.isHealthy()).toBe(true);
+    await broker.disconnect();
+  });
 });

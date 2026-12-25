@@ -22,6 +22,15 @@ function policyHint(path: string): readonly string[] {
     : [];
 }
 
+/**
+ * Appended to setu.W001 when the stop is `Object`. The check treats every use of
+ * `Object` as reflection, which can change an options object without the source
+ * showing it, so `Object.freeze` and `Object.assign` stop classification too; a
+ * literal does not.
+ */
+const OBJECT_STOP_HINT =
+  '. setu check treats the name `Object` in code as reflection, which can change an object without the source showing it; write an `Object.freeze` or `Object.assign` value as a plain literal, such as `{ … } as const`, and rename a key or member called `Object`';
+
 function lines(finding: Finding): readonly string[] {
   const f = finding;
   switch (f.kind) {
@@ -96,7 +105,8 @@ function lines(finding: Finding): readonly string[] {
         ];
       if (f.stop !== undefined)
         return [
-          `could not classify setu.config.ts at line ${f.stop.line} (\`${escapeName(f.stop.reason)}\`); setu check cannot tell whether it registers ${escapeName(symbol)}`,
+          `could not classify setu.config.ts at line ${f.stop.line} (\`${escapeName(f.stop.reason)}\`); setu check cannot tell whether it registers ${escapeName(symbol)}` +
+            (f.stop.reason === 'Object' ? OBJECT_STOP_HINT : ''),
         ];
       if (f.unusedImports !== undefined) {
         const unused = f.unusedImports;
@@ -413,19 +423,19 @@ export function renderGenerateFindings(
 }
 
 /**
- * One check finding prepared for output: its identity, its id's own severity
+ * One check finding prepared for output: its identity, its effective severity
  * and its rendered lines split into the message and the fix hints. The text
  * and `--json` paths share this preparation, so they sort, count and word
  * every finding identically.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface ICheckFindingView {
   /** The finding this view renders. */
   readonly finding: Finding;
   /** The stable identity, for example `setu.E001`. */
   readonly id: string;
-  /** The id's own severity; `--strict` promotes warnings only in the counts. */
+  /** The effective severity; `--strict` promotes warnings to errors. */
   readonly severity: 'error' | 'warning';
   /**
    * The first rendered line, with the ` (<barrel>)` suffix an unwired finding
@@ -445,7 +455,7 @@ export interface ICheckFindingView {
  * @param findings - The findings to prepare, in any order
  * @param strict - Whether warnings count as errors
  * @returns The sorted views and the effective error/warning counts
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function prepareCheckFindings(
   findings: readonly Finding[],
@@ -462,8 +472,8 @@ export function prepareCheckFindings(
     (a, b) => findingPath(a).localeCompare(findingPath(b)) || a.kind.localeCompare(b.kind),
   )) {
     const id = findingId(finding);
-    const severity = id.startsWith('setu.E') ? 'error' : 'warning';
-    if (severity === 'error' || strict) errors++;
+    const severity = id.startsWith('setu.E') || strict ? 'error' : 'warning';
+    if (severity === 'error') errors++;
     else warnings++;
     const rendered = lines(finding);
     views.push({
@@ -615,18 +625,20 @@ function holdReasonPhrase(reason: BarrelHoldReason): string {
  * @param reasons - One reason per blocking path, from the shared hold rule
  * @param added - What the run generated: the schematic kind and its name
  * @param error - The command's error channel
+ * @param at - The ` --dir=…` the advised command needs, or `''`
  */
 export function renderHeldBarrel(
   barrel: string,
   reasons: readonly BarrelHoldReason[],
   added: { readonly kind: string; readonly name: string },
   error: (line: string) => void,
+  at = '',
 ): void {
   const phrases = reasons.map(holdReasonPhrase);
   error(
     `Held ${escapeName(barrel)}: ${phrases.join('; ')}. The new ${escapeName(
       added.kind,
-    )} "${escapeName(added.name)}" is not active yet: run setu sync after fixing the named path.`,
+    )} "${escapeName(added.name)}" is not active yet: run setu sync${at} after fixing the named path.`,
   );
 }
 
@@ -635,7 +647,10 @@ export function renderHeldBarrel(
  * statements and comments the rewrite removes (plan §3.6): each statement on disk
  * that appears nowhere in the render, then each comment the render lacks. A file
  * whose rewrite only restores or reorders statements gets no warning: nothing of
- * the developer's is lost.
+ * the developer's is lost. A multi-line entry prints one indented line per source
+ * line, so a removed block comment stays readable instead of escaping its
+ * newlines; every piece still passes `escapeName`, which escapes the other
+ * control characters (terminal escape injection from file contents).
  *
  * @param losses - The diagnosis's `rewriteLosses`, by project-relative path
  * @param dir - The project root the planned paths are under
@@ -656,7 +671,8 @@ export function renderEditWarnings(
     sink(
       `warning: ${escapeName(relative)} differs from what setu sync writes; rewriting it removes:`,
     );
-    for (const line of removed) sink(`    ${escapeName(line)}`);
+    for (const entry of removed)
+      for (const piece of entry.split(/\r?\n/)) sink(`    ${escapeName(piece)}`);
   }
 }
 

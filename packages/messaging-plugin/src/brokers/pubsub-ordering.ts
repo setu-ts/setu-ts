@@ -1,6 +1,6 @@
 /** Serial handler dispatch per Pub/Sub ordering key. @module */
 
-/** Minimal delivery identity and nack operation owned by the gate. @since 0.14.0 */
+/** Minimal delivery identity and nack operation owned by the gate. @since 0.14.1 */
 export interface IOrderedDelivery {
   /** Native ordering key, absent for concurrent delivery. @since 0.14.0 */
   readonly orderingKey?: string;
@@ -42,7 +42,7 @@ type KeyState = {
   failedAt: number;
 };
 
-/** Per-key completion barriers survive stream replacement; buffered callbacks do not. @since 0.14.0 */
+/** Per-key completion barriers survive stream replacement; buffered callbacks do not. @since 0.14.1 */
 export class PubSubOrdering {
   readonly #keys = new Map<string, KeyState>();
   readonly #maxKeys: number;

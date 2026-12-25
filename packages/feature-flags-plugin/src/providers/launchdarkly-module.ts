@@ -25,7 +25,7 @@
  * built) so LaunchDarkly's own rules can read them — the built-in evaluator
  * ignores them, but the provider does not.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface LaunchDarklyUserContext {
   /** Context kind — always `'user'` for the contexts this provider builds. */
@@ -47,7 +47,7 @@ export interface LaunchDarklyUserContext {
  * name. The user context inside the multi-context carries the same shape as a
  * {@linkcode LaunchDarklyUserContext}.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface LaunchDarklyMultiContext {
   /** Context kind — always `'multi'` for the contexts this provider builds. */
@@ -70,7 +70,7 @@ export interface LaunchDarklyMultiContext {
  * context carrying a `user` and a `tenant` when the framework context names
  * one.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type LaunchDarklyContext = LaunchDarklyUserContext | LaunchDarklyMultiContext;
 

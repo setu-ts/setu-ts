@@ -70,6 +70,9 @@ const SERVICE_BUS_MIN_AUTO_DELETE_ON_IDLE_MS = 300000;
 /** Yield between failed fan-out recovery operations without sharing job retry policy. */
 const SERVICE_BUS_RECOVERY_RETRY_MS = 1000;
 
+/** How long a subscribe call waits for the subscription's `maxDeliveryCount`. */
+const SERVICE_BUS_INSPECTION_MS = 5000;
+
 /**
  * Bound on one recovery or cleanup call that could otherwise hang a caller, in
  * ms: a fan-out recovery create, the delete after a failed recovery open, the
@@ -355,7 +358,7 @@ export interface IServiceBusSubscription {
  * One delivery from a Service Bus batch receiver (M149 D8): the payload,
  * the platform identity, and the settlement members the batch path uses.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface IServiceBusBatchMessage {
   /** The serialized message body. */
@@ -394,7 +397,7 @@ export interface IServiceBusBatchMessage {
  * A batch receiver opened on a topic subscription (M149 D8): pages of up to
  * `maxMessages` deliveries, each waited for up to `maxWaitMs`.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface IServiceBusBatchReceiver {
   /**
@@ -422,7 +425,10 @@ export interface ServiceBusOptions {
   consumerRetry?: false | ConsumerRetryOptions;
   /** Connection string for the Service Bus namespace. Required unless {@link client} is injected. */
   connectionString?: string;
-  /** Connection string for the administration client (reply-subscription creation). Defaults to {@link connectionString}. */
+  /**
+   * Connection string for the administration client (reply-subscription creation and the
+   * `consumerRetry` `maxDeliveryCount` read). Defaults to {@link connectionString}.
+   */
   adminConnectionString?: string;
   /** Injected transport (bypasses lazy SDK load). */
   client?: IServiceBusTransport;
@@ -1007,6 +1013,8 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
   #logger: { error: (msg: string) => void; warn?: (msg: string) => void } | undefined;
   readonly #retry: ResolvedConsumerRetry;
   readonly #warnings = new Set<string>();
+  /** Ends each pending `maxDeliveryCount` read at once; `disconnect` calls them. */
+  readonly #inspections = new Map<TimerHandle, () => void>();
   #generation = 0;
   #transport: IServiceBusTransport | null = null;
   #ready = false;
@@ -1209,6 +1217,9 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
   async disconnect(): Promise<void> {
     this.#generation++;
     await this.#rr.close({ retireBoundMs: SERVICE_BUS_RECOVERY_CALL_MS });
+
+    // A subscribe call still reading `maxDeliveryCount` stops waiting now.
+    for (const cancel of [...this.#inspections.values()]) cancel();
 
     // Every subscription is closed even when one close fails; the first
     // failure is rethrown once the transport is closed too.
@@ -1484,7 +1495,6 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       return work;
     };
     const holds = new Set<() => Promise<void>>();
-    let cancelInspection: (() => void) | undefined;
     const warnings = independent ? new Set<string>() : this.#warnings;
     const deleteCreated = async (): Promise<void> => {
       if (!created) return;
@@ -1507,7 +1517,6 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
       ended = true;
       receiverGeneration++;
       cancelRecovery?.();
-      cancelInspection?.();
       if (independent) warnings.clear();
       closing = (async () => {
         await Promise.all([...holds].map((cancel) => cancel()));
@@ -1846,42 +1855,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
         throw new Error('ServiceBusBroker disconnected while subscribing');
       }
       if (this.#retry.retry && transport.getSubscription !== undefined) {
-        try {
-          const { maxDeliveryCount } = await withDeadline(
-            () => transport.getSubscription!(topic, queue),
-            {
-              timeoutMs: 5000,
-              onTimeout: () => new Error('Service Bus subscription inspection timed out'),
-              timing: {
-                setTimer: (fn, ms) => {
-                  cancelInspection = fn;
-                  return this.#runtime.setTimeout(fn, ms);
-                },
-                clearTimer: (handle) => {
-                  this.#runtime.clearTimeout(handle);
-                  cancelInspection = undefined;
-                },
-              },
-            },
-          );
-          if (
-            maxDeliveryCount !== undefined &&
-            Number.isSafeInteger(maxDeliveryCount) &&
-            maxDeliveryCount >= 1 &&
-            maxDeliveryCount < budget
-          ) {
-            budget = maxDeliveryCount;
-            warnOnce(
-              'clamp',
-              'Service Bus consumerRetry.maxAttempts clamped to subscription maxDeliveryCount',
-            );
-          }
-        } catch {
-          warnOnce(
-            'budget',
-            'Service Bus could not inspect subscription maxDeliveryCount; configured retry budget retained',
-          );
-        }
+        budget = await this.#inspectedBudget(transport, topic, queue, warnOnce);
       }
       if (ended || generation !== this.#generation)
         throw new Error('ServiceBusBroker disconnected while subscribing');
@@ -1919,6 +1893,66 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     options?: SubscribeOptions,
   ): Promise<ISubscription> {
     return this.subscribe(topic, handler, options);
+  }
+
+  /**
+   * Reads the subscription's `maxDeliveryCount` before a receiver opens, for
+   * `subscribe` and `subscribeBatch` alike, and lowers the retry budget to it
+   * when it is smaller. The read is bounded at 5 s and `disconnect` ends it at
+   * once; a read that fails or is cut short keeps the configured budget, with
+   * one warning.
+   *
+   * @param transport - The transport, which implements `getSubscription`
+   * @param topic - The subscribed topic
+   * @param queue - The subscription name
+   * @param warnOnce - The caller's warning reporter
+   * @returns The attempt budget to apply
+   */
+  async #inspectedBudget(
+    transport: IServiceBusTransport,
+    topic: string,
+    queue: string,
+    warnOnce: (kind: string, message: string) => void,
+  ): Promise<number> {
+    const budget = this.#retry.maxAttempts;
+    try {
+      const { maxDeliveryCount } = await withDeadline(
+        () => transport.getSubscription!(topic, queue),
+        {
+          timeoutMs: SERVICE_BUS_INSPECTION_MS,
+          onTimeout: () => new Error('Service Bus subscription inspection timed out'),
+          timing: {
+            setTimer: (fn, ms) => {
+              const handle = this.#runtime.setTimeout(fn, ms);
+              this.#inspections.set(handle, fn);
+              return handle;
+            },
+            clearTimer: (handle) => {
+              this.#runtime.clearTimeout(handle);
+              this.#inspections.delete(handle);
+            },
+          },
+        },
+      );
+      if (
+        maxDeliveryCount !== undefined &&
+        Number.isSafeInteger(maxDeliveryCount) &&
+        maxDeliveryCount >= 1 &&
+        maxDeliveryCount < budget
+      ) {
+        warnOnce(
+          'clamp',
+          'Service Bus consumerRetry.maxAttempts clamped to subscription maxDeliveryCount',
+        );
+        return maxDeliveryCount;
+      }
+    } catch {
+      warnOnce(
+        'budget',
+        'Service Bus could not inspect subscription maxDeliveryCount; configured retry budget retained',
+      );
+    }
+    return budget;
   }
 
   /**
@@ -2101,26 +2135,7 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
     if (ended || generation !== this.#generation)
       throw new Error('ServiceBusBroker disconnected while subscribing');
     if (this.#retry.retry && transport.getSubscription !== undefined) {
-      try {
-        const { maxDeliveryCount } = await transport.getSubscription(topic, queue);
-        if (
-          maxDeliveryCount !== undefined &&
-          Number.isSafeInteger(maxDeliveryCount) &&
-          maxDeliveryCount >= 1 &&
-          maxDeliveryCount < budget
-        ) {
-          budget = maxDeliveryCount;
-          warnOnce(
-            'clamp',
-            'Service Bus consumerRetry.maxAttempts clamped to subscription maxDeliveryCount',
-          );
-        }
-      } catch {
-        warnOnce(
-          'budget',
-          'Service Bus could not inspect subscription maxDeliveryCount; configured retry budget retained',
-        );
-      }
+      budget = await this.#inspectedBudget(transport, topic, queue, warnOnce);
     }
     if (ended || generation !== this.#generation)
       throw new Error('ServiceBusBroker disconnected while subscribing');

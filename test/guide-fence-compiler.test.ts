@@ -292,10 +292,11 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   // The budget recipe uses modules generated from the AI guide; replacing
   // its existing fence preserves these inventory counts.
   'docs/durable-runs.md': { total: 3, ts: 2, compile: 2, external: 0, pseudocode: 0, skipped: 1 },
+  // +1: the write-stamps `actor()` example (the signed-in user from an async context).
   'docs/database-transactions.md': {
-    total: 5,
-    ts: 5,
-    compile: 5,
+    total: 6,
+    ts: 6,
+    compile: 6,
     external: 0,
     pseudocode: 0,
     skipped: 0,
@@ -351,15 +352,15 @@ const EXPECTED_INVENTORY: Readonly<Record<string, FenceCounts>> = {
   },
   // The team-management recipe page: five TypeScript fences, all compiling
   // (the composition as a fragment, the four application-rule excerpts the
-  // same way through the ctx/app preludes), plus three shell fences for
+  // same way through the ctx/app preludes), plus four shell fences for
   // running the examples by hand.
   'docs/team-management.md': {
-    total: 8,
+    total: 9,
     ts: 5,
     compile: 5,
     external: 0,
     pseudocode: 0,
-    skipped: 3,
+    skipped: 4,
   },
   // M142: +1 compiling fence, the full-stack page's request-bound chat service.
   'docs/ai.md': { total: 11, ts: 10, compile: 10, external: 0, pseudocode: 0, skipped: 1 },
@@ -440,12 +441,14 @@ const EXPECTED_AGGREGATE: FenceCounts = {
   // The accounts and background-jobs example sections, and the ten decorator-twin
   // sections, add ten skipped shell fences in docs/examples.md.
   // The JSR mirror: +1 skipped shell fence in docs/getting-started.md.
-  total: 479,
-  ts: 351,
-  compile: 318,
+  // The write-stamps `actor()` example (+1 compiling) in docs/database-transactions.md and the
+  // class-based commands (+1 skipped shell fence) in docs/team-management.md.
+  total: 481,
+  ts: 352,
+  compile: 319,
   external: 33,
   pseudocode: 0,
-  skipped: 128,
+  skipped: 129,
 };
 
 describe('actual-fence compiler — every curated guide (shared engine)', () => {

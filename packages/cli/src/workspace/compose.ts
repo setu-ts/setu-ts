@@ -327,13 +327,15 @@ COPY --from=frontend /srv/${MEMBERS_DIR}/\${MEMBER}/buil[d] ./build/
 # mounted for this one no-op step only, so nothing the check wrote reaches a layer.
 RUN --mount=type=bind,from=check,source=/tmp/.setu-checked,target=/tmp/.setu-checked true
 
-# Remove the development-only pin before resolving the production import map.
+# Remove the development-only pins (the diagnostics plugin, the test helpers
+# and the CLI, which only the check stage runs) before resolving the production
+# import map.
 # Deno 2.9 needs the full-map install pair to complete lazy broker npm edges;
 # an entrypoint-only frozen install can pass while the real broker later refuses.
 # The parser is pinned to an exact version and may read and write only the
 # member and root manifests, so this unlocked fetch cannot float or touch any
 # other file in the image.
-RUN printf '%s' 'import { parse } from "jsr:@std/jsonc@1.0.3"; for (const directory of [".", "/srv"]) { for (const name of ["deno.json", "deno.jsonc"]) { const path = directory + "/" + name; let source; try { source = Deno.readTextFileSync(path); } catch (error) { if (error instanceof Deno.errors.NotFound) continue; throw error; } const manifest = parse(source); if (manifest.imports) { delete manifest.imports["@setu-ts/diagnostics-plugin"]; delete manifest.imports["@setu-ts/testing"]; } Deno.writeTextFileSync(path, JSON.stringify(manifest)); break; } }' | DENO_DIR=/srv/.setu-build-cache deno run --no-config --no-lock --no-prompt --allow-read=./deno.json,./deno.jsonc,/srv/deno.json,/srv/deno.jsonc --allow-write=./deno.json,./deno.jsonc,/srv/deno.json,/srv/deno.jsonc - && rm -rf /srv/.setu-build-cache
+RUN printf '%s' 'import { parse } from "jsr:@std/jsonc@1.0.3"; for (const directory of [".", "/srv"]) { for (const name of ["deno.json", "deno.jsonc"]) { const path = directory + "/" + name; let source; try { source = Deno.readTextFileSync(path); } catch (error) { if (error instanceof Deno.errors.NotFound) continue; throw error; } const manifest = parse(source); if (manifest.imports) { delete manifest.imports["@setu-ts/diagnostics-plugin"]; delete manifest.imports["@setu-ts/testing"]; delete manifest.imports["@setu-ts/cli"]; delete manifest.imports["npm:@setu-ts/cli"]; } Deno.writeTextFileSync(path, JSON.stringify(manifest)); break; } }' | DENO_DIR=/srv/.setu-build-cache deno run --no-config --no-lock --no-prompt --allow-read=./deno.json,./deno.jsonc,/srv/deno.json,/srv/deno.jsonc --allow-write=./deno.json,./deno.jsonc,/srv/deno.json,/srv/deno.jsonc - && rm -rf /srv/.setu-build-cache
 FROM runtime AS fetch
 # The registry the install step resolves from. Unset by default, which is the
 # public npm registry; a gate building against a local registry passes it with

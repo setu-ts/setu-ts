@@ -47,6 +47,8 @@ Without `requiredBy`, the message says `the package that loads it` generically.
 | Shared types        | `HttpMethod`, `RuntimePlatform`, `LogLevel`, `LifecyclePhase`, `HealthStatus`, `MetricType`, `PLUGIN_PRIORITY`                                                                                                                                                                                                  |
 | Utility types       | `Result<T, E>` (`ok`, `err`, `isOk`, `isErr`, `unwrap`), `Option<T>` (`some`, `none`, `isSome`, `isNone`, `fromNullable`), `PathPattern` (`createPathMatcher`)                                                                                                                                                  |
 
+<!-- version:history -->
+
 ## Brands for form parts, JSON Schemas and conditional requests (since 0.14.0)
 
 `FORM_JSON_METADATA` (`Symbol.for('setu.form-json.metadata')`), `FormJsonMetadata`
@@ -78,6 +80,8 @@ otherwise, an ISO 8601 date included (RFC 9110 §13.1.3); and `Date.toUTCString(
 `@setu-ts/react-router-plugin` read the helpers through `sendStaticFile`, which sends no validator
 then, so the two first-party file servers cannot disagree again.
 
+<!-- version:history -->
+
 ## Static files, CSP nonces and field keys (since 0.14.0)
 
 Three helpers two or more plugins share, so none imports another:
@@ -107,12 +111,16 @@ export function inlineScript(ctx: IRequestContext, code: string): string {
 }
 ```
 
+<!-- version:history -->
+
 ## DNS and unprocessed responses (since 0.14.0)
 
 `DnsResolverOptions` configures the optional `IRuntimeServices.createDnsResolver` with readonly
 IP-literal `servers` and a whole-lookup `timeoutMs`. Node, Bun and Deno implement it; Workers omits
 it. `IDnsResolver.resolveHost` rejects with an `AggregateError` cause holding both family errors in
 A-then-AAAA order when both fail. One successful family is still returned.
+
+<!-- version:history -->
 
 The response header `x-setu-unprocessed: shutdown` (`UNPROCESSED_HEADER` and `UNPROCESSED_SHUTDOWN`,
 since 0.14.0) is reserved for the kernel's pre-pipeline shutdown answer. No request lifecycle hook,
@@ -124,6 +132,8 @@ may send that request again.
 
 `uploadMetadataOf` treats throwing brand or metadata getters as absent and returns valid metadata by
 identity.
+
+<!-- version:history -->
 
 ## Retry hints (since 0.14.0)
 
@@ -140,6 +150,8 @@ call, or the opening of a streaming call; resets, peer cancels, discovery failur
 stay unmarked. The default retry predicate can then tell a transient `UNAVAILABLE` from a permanent
 `NOT_FOUND` without knowing gRPC's code table.
 
+<!-- version:history -->
+
 ## Guarded outbound requests (since 0.14.0)
 
 `GuardedFetch` — the `fetch`-compatible function the optional `IRuntimeServices.createGuardedFetch`
@@ -147,7 +159,7 @@ returns on Node, Bun and Deno (Workers omits the member); `GuardedFetchOptions` 
 `trustedOrigins`, `timeoutMs` (default 30 000), `maxResponseBytes` (default 1 048 576),
 `maxRequestBytes` (default 1 048 576) and `resolver` settings; `OutboundRequestRefusedError` — the
 one named refusal, carrying `origin` (scheme, host and port only, never the path or query) `address`
-for the address reason, and `status` for a redirect or a declared-length size refusal;
+for the address reason, and `status` for a redirect or a response-size refusal;
 `OutboundRefusalReason` —
 `'protocol' | 'address' | 'redirect' | 'response-too-large' | 'request-too-large' | 'credentials'`,
 the rule the refusal names.
@@ -249,6 +261,8 @@ finite numbers, and booleans are kept; objects such as driver query payloads and
 omitted. Classifier strings are capped at 512 Unicode code points, aggregate errors keep at most
 eight direct members, and the complete serialized tree is bounded to 64 nodes. An aggregate that is
 truncated reports `omittedErrorCount`.
+
+<!-- version:history -->
 
 ## Cron presets (since 0.14.0)
 

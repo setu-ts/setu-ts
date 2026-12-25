@@ -51,7 +51,7 @@ const ENDED = new WeakSet<IUnitOfWork>();
  *
  * @internal
  * @param uow - The unit of work whose transaction has ended
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function markUnitOfWorkEnded(uow: IUnitOfWork): void {
   ENDED.add(uow);

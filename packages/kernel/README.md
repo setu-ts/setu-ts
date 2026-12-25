@@ -32,6 +32,8 @@ deno add npm:@setu-ts/kernel
 Only the eight public exports listed above are part of the public API; all concrete classes are
 internal.
 
+<!-- version:history -->
+
 ## Stopping, crashes and HEAD (since 0.14.0)
 
 - `app.start({ port, drainTimeoutMs })` sets how long `stop()` waits for in-flight requests (default
@@ -60,7 +62,11 @@ internal.
   the platform cuts it at 30 s), so a handler that never settles keeps what it holds; a failed
   response stream is logged once as `Response stream failed`.
 
+<!-- version:history -->
+
 ## Reserved drain response (since 0.14.0)
+
+<!-- version:history -->
 
 The response header `x-setu-unprocessed: shutdown` (`UNPROCESSED_HEADER` and `UNPROCESSED_SHUTDOWN`,
 since 0.14.0) is reserved for the kernel's pre-pipeline shutdown answer. No request lifecycle hook,

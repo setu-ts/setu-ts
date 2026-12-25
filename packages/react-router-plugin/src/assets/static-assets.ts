@@ -78,7 +78,7 @@ interface ResolvedFile {
  * @param fs - The injected filesystem seam
  * @param baseDir - The directory every served path must stay inside
  * @returns The resolver and the sidecar containment check
- * @since 0.14.0
+ * @since 0.14.1
  */
 function createContainedResolver(
   fs: IFileSystem,

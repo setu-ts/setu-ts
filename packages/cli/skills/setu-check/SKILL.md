@@ -12,9 +12,10 @@ finding prints one line, then indented fix lines the check has already shaped fo
     error setu.E003: src/controllers/index.ts has barrel drift: unlisted src/controllers/admin.controller.ts; stale (none).
       Run `setu sync` to rewrite src/controllers/index.ts from src/controllers.
 
-The first line is `<severity> <id>: <what the check saw>`; the id's letter is its severity, so
-`setu.E…` ids are errors and fail the run (exit 1) while `setu.W…` ids are warnings. With
-`--strict`, warnings fail too. The summary line counts errors, warnings and silenced findings.
+The first line is `<severity> <id>: <what the check saw>`; the id's letter is its default severity,
+so `setu.E…` ids are errors and fail the run (exit 1) while `setu.W…` ids are warnings. With
+`--strict`, a `setu.W…` finding is printed as `error` and fails the run too. The summary line counts
+errors, warnings and silenced findings.
 
 The first finding of each id in a run — of `setu check`, `setu build` or `setu sync` — also prints
 two pointer lines — `Docs:`, the repair page on the site, and `Repair:`, this file installed at the
@@ -114,8 +115,45 @@ on purpose.
 What `setu check` saw:
 `Skipped <path>: <symbol> is already registered by hand in <wiredIn>, so listing it in the generated barrel would register it twice.`
 with `Remove the manual registration to let the barrel own it, or leave it as it is.` under it. The
-config, or the wiring file the finding names, registers the symbol itself, so the scan skips the
-artifact instead of letting both paths register it.
+config, or the wiring file the finding names, mentions the symbol or uses a value import that the
+module rule below matches, so the scan skips the artifact instead of letting both paths register it.
+When only the module rule below matched, `<symbol>` is the artifact's first registered symbol, which
+the config may never spell.
+
+A name in a comment is not a registration: comment out a registration and the barrel lists the
+artifact again. The rule excludes only mentions that never run: comments, static import
+declarations, and these type positions, which TypeScript erases — type annotations, type arguments
+and parameters, type aliases, interfaces, and the type operand of `as`, `satisfies` and `<T>`. Every
+other mention counts: a use through an import alias, a namespace member, a shorthand property,
+`typeof` in code, an `export … from`, a string and an object key, since a string or a key read back
+through `Object.keys` can select the artifact from any object that holds it
+(`registry['AuditPlugin']`). An identifier written with a unicode escape, or a string or template
+text written with any escape, counts by its decoded value. A name the config computes at run time
+(`p['Audit' + 'Plugin']`) is not seen by the name rule; the module rule below still counts it when
+`p` is a namespace import of the artifact's file, or of a module that re-exports it. Rename a string
+or a key that only mentions the artifact.
+
+The module rule counts a value binding that reaches the artifact's own file as one of the artifact's
+registered symbols (the names the barrel imports), as its default export, or as a namespace, under
+any local name: a renamed or string-named import, a default import, or a namespace on any use
+(`p[k]`, `Object.values(p)`). A binding counts as used when its local name appears outside comments,
+import declarations and type positions, so a key, a property or a string with that name counts too.
+The rule follows re-exports in other project files (`export { … } from`, `export * from`,
+`export * as ns from`, and an imported binding exported again), so a renamed re-export counts, and a
+namespace of a module that re-exports the artifact counts on any use. A helper or constant the
+artifact file exports does not count when imported by name, so taking `embeddingDimensions` from a
+plugin's file leaves the plugin in the barrel; a namespace import of that file does count, so import
+the helper by name instead.
+
+Only relative specifiers are followed, at most 8 re-export levels, 32 files, 4 MiB of source, 256
+steps and 1,024 file lookups per scan. A bare or aliased specifier, a link outside the project, a
+file the check cannot read, a re-export written as an assignment (`export const Y = AuditPlugin`),
+or a chain past those limits adds nothing (each direct import of the config is still checked, unless
+the direct imports alone spend the file lookups), and only the name rule applies: register such an
+artifact under its name, or keep it out of the scanned folder. A config that loads a module with
+`import()` is matched as text with its comments blanked, and there a static value import of the
+artifact's names, its default export or a namespace counts, used or not. A config the parser cannot
+read is matched as raw text by the name rule alone.
 
 When the file is a middleware under `src/middleware/` used per route or per page (`pagePolicies`),
 the finding also prints
@@ -305,7 +343,8 @@ the fix lines depend on the site:
   `setu.config.ts does not reference <symbols>; consume the barrel exports:`.
 
 Every case ends with the import line to add. Wiring needs a value use outside import declarations:
-importing a barrel alone does not wire it.
+importing a barrel alone does not wire it. A use under an import alias counts:
+`import { registerModules as rm } …` then `rm(app.router, app.services)` wires the module barrel.
 
 ### setu.E012
 
@@ -349,6 +388,12 @@ Constructs that stop classification include the guarded names (`Object`, `global
 number literal, any `import(`, an import from anything but a relative path or a `@setu-ts/*`
 package, and source the parser cannot read. After a re-exported `createApp`, setu.W006 and setu.E019
 are not checked for that config.
+
+`Object` stops classification wherever it appears in code, `Object.freeze({ … })` included:
+reflection can change what an object holds without the source showing it, so the check does not try
+to tell the safe calls apart. Write the value as a literal, `{ … } as const`; the warning names this
+rewrite when `Object` was the stop. A key or member named `Object` (`{ Object: 1 }`, `x.Object`)
+stops it too, and needs renaming.
 
 Do not silence setu.W001 to make the run pass: an unclassifiable config hides every wiring finding
 behind it, and a CI run with `--strict --no-silence` fails on it regardless.

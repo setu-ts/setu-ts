@@ -38,6 +38,7 @@ import {
 import { isFileSystemFailure, refusedPathOf } from '../utils/filesystem-errors.ts';
 import type { UnreadableArtifact } from '../utils/artifact-scanner.ts';
 import { formatForTarget } from '../utils/prettier-format.ts';
+import { plannedFileSystem } from '../utils/planned-file-system.ts';
 import { interruptionMessage } from '../utils/interruption.ts';
 import { EXIT_ERROR, EXIT_INTERRUPTED, EXIT_OK } from '../constants.ts';
 import type { IFileSystem } from '@setu-ts/common';
@@ -69,9 +70,9 @@ function unquotableSkipLine(module: string, path: string): string {
  * The one line naming a module whose declaration imports were not relocated:
  * the module, the project-relative path that held them out and the remedy.
  * The blocked path is escaped, and a link target never reaches it. The line
- * carries its own remedy rather than pointing at a finding: a dry run and the
- * lost-marker refusal print no findings, and a silenced `setu.E013` still
- * holds the module out while its finding stays hidden.
+ * carries its own remedy rather than pointing at a finding: a refused write,
+ * in a dry run too, prints no findings, and a silenced `setu.E013` still holds
+ * the module out while its finding stays hidden.
  *
  * @param module - The module's name
  * @param blocked - The project-relative path that blocked the walk
@@ -248,13 +249,16 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
   if (args.flags.help === true || args.flags.h === true) {
     deps.log('Usage: setu sync [--dir <path>] [--dry-run]');
     deps.log('  --dir <path>  Sync this project or workspace instead of the CWD');
-    deps.log('  --dry-run     Print the project or workspace file plan, write nothing');
+    deps.log(
+      '  --dry-run     Print the file plan and the findings a sync would leave, write nothing',
+    );
     return EXIT_OK;
   }
   const dir = resolveDir(deps.cwd, stringFlag(args.flags, 'dir'));
   // One set per invocation, as in `setu check`: the first finding of an id
   // prints its Docs and Repair lines once, across every member of the run.
   const seen = new Set<string>();
+  const dryRun = args.flags['dry-run'] === true;
   const outcome: ICheckPassOutcome = { workspaceRoot: false, manifestRefused: false };
   const code = await forEachProject(
     dir,
@@ -281,25 +285,31 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
           });
           // The transport module does not depend on the config, so it is still
           // regenerated: it is what a member migrating to it needs first.
-          if (transportModule !== undefined && args.flags['dry-run'] !== true) {
-            const outcomes = await writeFiles(
-              deps.fs,
-              await formatForTarget(
-                [
-                  {
-                    path: joinPath(dir, TRANSPORT_MODULE),
-                    contents: transportModule,
-                    managed: true,
-                  },
-                ],
-                await detectTargetRuntime(deps.fs, dir),
-                dir,
-                deps.error,
-              ),
-              { root: dir, ...(deps.interrupt === undefined ? {} : { signal: deps.interrupt }) },
+          if (transportModule !== undefined) {
+            const formatted = await formatForTarget(
+              [
+                {
+                  path: joinPath(dir, TRANSPORT_MODULE),
+                  contents: transportModule,
+                  managed: true,
+                },
+              ],
+              await detectTargetRuntime(deps.fs, dir),
+              dir,
+              deps.error,
             );
-            for (const outcome of outcomes)
-              deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+            if (dryRun) {
+              // A refused target ends the run here, as the write's refusal does.
+              const code = await reportDryRunPlan(deps, formatted, dir);
+              if (code !== EXIT_OK) return code;
+            } else {
+              const outcomes = await writeFiles(deps.fs, formatted, {
+                root: dir,
+                ...(deps.interrupt === undefined ? {} : { signal: deps.interrupt }),
+              });
+              for (const outcome of outcomes)
+                deps.log(`${outcome.outcome} ${escapeName(outcome.path)}`);
+            }
           }
           deps.error(
             `setu sync wrote ${transportModule === undefined ? 'nothing' : 'no barrels'}: setu.config.ts cannot be read, so hand registrations cannot be checked.`,
@@ -409,7 +419,26 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
           formatted.map((file) => file.path),
           deps.error,
         );
-        if (args.flags['dry-run'] === true) return reportDryRunPlan(deps, formatted, dir);
+        // What the sync leaves, printed after the write; a dry run reads the tree
+        // through its plan instead, so both runs report and exit the same.
+        const reportRemaining = async (fs: ICheckDependencies['fs']): Promise<number> => {
+          const result = await readSilence(
+            fs,
+            dir,
+            (await diagnoseProject(fs, dir, installed)).findings,
+          );
+          const counts = renderCheckFindings(result.findings, deps.error, false, {
+            seen,
+            member: workspace !== undefined,
+          });
+          return counts.errors > 0 ? EXIT_ERROR : EXIT_OK;
+        };
+        if (dryRun) {
+          const code = await reportDryRunPlan(deps, formatted, dir);
+          // A refused plan writes nothing, and neither run prints findings then.
+          if (code !== EXIT_OK) return code;
+          return await reportRemaining(await plannedFileSystem(deps.fs, formatted));
+        }
         // A module index that lost its marker line since the diagnosis is the
         // project's own by now (D16): refuse the whole write, as a dry run would.
         const refused = await findExisting(deps.fs, formatted);
@@ -429,16 +458,7 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
         // Only a sync that rewrote a barrel can have moved what the brief describes.
         if (outcomes.some((outcome) => outcome.outcome !== 'unchanged'))
           await reportAgentsHint(deps, dir, await detectTargetRuntime(deps.fs, dir));
-        const result = await readSilence(
-          deps.fs,
-          dir,
-          (await diagnoseProject(deps.fs, dir, installed)).findings,
-        );
-        const counts = renderCheckFindings(result.findings, deps.error, false, {
-          seen,
-          member: workspace !== undefined,
-        });
-        return counts.errors > 0 ? EXIT_ERROR : EXIT_OK;
+        return await reportRemaining(deps.fs);
       } catch (cause) {
         const interrupted = interruptionMessage(cause);
         if (interrupted !== undefined) {

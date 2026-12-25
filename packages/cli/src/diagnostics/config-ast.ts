@@ -116,6 +116,12 @@ export interface ConfigAst {
   readonly references: ReadonlySet<string>;
   readonly calls: ReadonlySet<string>;
   readonly imports: ReadonlySet<string>;
+  /**
+   * Value-imported names mapped to every local name they were bound to, so
+   * `classifyWiring` can follow an alias. Type-only, namespace and default
+   * imports are absent.
+   */
+  readonly importLocals: ReadonlyMap<string, ReadonlySet<string>>;
   readonly factoryCalls: readonly FactoryCallFact[];
   readonly starterCalls: readonly StarterCallFact[];
   readonly starterOwnedPackages: ReadonlySet<string>;
@@ -280,6 +286,7 @@ interface WalkState {
   readonly references: Set<string>;
   readonly calls: Set<string>;
   readonly imports: Set<string>;
+  readonly importLocals: Map<string, Set<string>>;
   readonly factoryImports: Map<string, ImportedFactory>;
   readonly namespaceImports: Map<string, string>;
   readonly constBindings: Set<string>;
@@ -563,6 +570,18 @@ function inspectNode(node: AstNode, context: WalkContext, state: WalkState): voi
       const local = identifierName(entry.local);
       if (imported !== undefined) state.imports.add(imported);
       if (local !== undefined) state.imports.add(local);
+      if (
+        node.importKind !== 'type' &&
+        entry.type === 'ImportSpecifier' &&
+        entry.importKind !== 'type'
+      ) {
+        const importedName = imported ?? stringLiteral(entry.imported)?.value;
+        if (importedName !== undefined && local !== undefined) {
+          const locals = state.importLocals.get(importedName) ?? new Set<string>();
+          locals.add(local);
+          state.importLocals.set(importedName, locals);
+        }
+      }
       if (pkg === undefined || local === undefined || entry.importKind === 'type') continue;
       if (entry.type === 'ImportSpecifier' && imported !== undefined)
         state.factoryImports.set(local, { pkg, factory: imported });
@@ -1143,6 +1162,7 @@ function failedAst(reason: string, line: number): ConfigAst {
     references: new Set(),
     calls: new Set(),
     imports: new Set(),
+    importLocals: new Map(),
     factoryCalls: [],
     starterCalls: [],
     starterOwnedPackages: new Set(),
@@ -1184,6 +1204,7 @@ export async function parseConfigAst(
     references: new Set(),
     calls: new Set(),
     imports: new Set(),
+    importLocals: new Map(),
     factoryImports: new Map(),
     namespaceImports: new Map(),
     constBindings: new Set(),
@@ -1209,6 +1230,7 @@ export async function parseConfigAst(
       references: state.references,
       calls: state.calls,
       imports: state.imports,
+      importLocals: state.importLocals,
       factoryCalls: finalizeFactoryCalls(state),
       starterCalls: finalizeStarterCalls(state),
       starterOwnedPackages: state.starterOwnedPackages,

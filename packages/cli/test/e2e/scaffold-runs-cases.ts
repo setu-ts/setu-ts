@@ -2877,7 +2877,9 @@ describe('the generated report job', () => {
     });
 
     describe('a scaffolded full-stack project type-checks its own routes', () => {
-      it('runs the generated check:app task over the app tree', async () => {
+      // The first full-stack install of a run downloads every package, so its time
+      // depends on the network and on which file ran first.
+      it('runs the generated check:app task over the app tree', { timeout: 900_000 }, async () => {
         expect(await run(['new', '--runtime', 'deno', 'shop', '--template', 'full-stack'])).toBe(0);
         const project = `${root}/shop`;
 

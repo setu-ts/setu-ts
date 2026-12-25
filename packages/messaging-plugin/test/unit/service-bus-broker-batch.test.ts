@@ -408,4 +408,58 @@ describe('ServiceBusBroker.subscribeBatch', () => {
     await subscription.unsubscribe();
     await broker.disconnect();
   });
+
+  it('opens the receiver after 5 s when the maxDeliveryCount read never answers', async () => {
+    const { runtime, advance, timerCount } = clockRuntime();
+    const { transport, batches } = serviceBusTransport();
+    vi.mocked(transport.getSubscription!).mockReturnValue(new Promise(() => {}));
+    const logger = { error: vi.fn(), warn: vi.fn() };
+    const broker = new ServiceBusBroker(runtime, new JsonSerializer(), {
+      client: transport,
+      logger,
+    });
+    await broker.connect();
+    const pending = broker.subscribeBatch('orders', () => {
+      throw new Error('batch failed');
+    });
+    await flush();
+    await advance(4999);
+    expect(batches).toHaveLength(0);
+    await advance(1);
+    await pending;
+    expect(logger.warn.mock.calls).toEqual([
+      [
+        'Service Bus could not inspect subscription maxDeliveryCount; configured retry budget retained',
+      ],
+    ]);
+    expect(timerCount()).toBe(0);
+
+    // The configured budget (5) applies: attempt 2 is held, attempt 5 is not.
+    const held = batchMsg({ n: 1 }, { deliveryCount: 1 });
+    const spent = batchMsg({ n: 2 }, { deliveryCount: 4 });
+    const receiver = batches[0];
+    if (receiver === undefined) throw new Error('the batch receiver was never opened');
+    receiver.push([held.message, spent.message]);
+    await flush();
+    expect(held.deadLetter).not.toHaveBeenCalled();
+    expect(spent.deadLetter).toHaveBeenCalledOnce();
+    await broker.disconnect();
+  });
+
+  it('ends a stalled maxDeliveryCount read at disconnect, opening no receiver', async () => {
+    const { runtime, timerCount } = clockRuntime();
+    const { transport, batches } = serviceBusTransport();
+    vi.mocked(transport.getSubscription!).mockReturnValue(new Promise(() => {}));
+    const broker = new ServiceBusBroker(runtime, new JsonSerializer(), { client: transport });
+    await broker.connect();
+    const refusal = expect(broker.subscribeBatch('orders', () => {})).rejects.toThrow(
+      'disconnected while subscribing',
+    );
+    await flush();
+    expect(timerCount()).toBe(1);
+    await broker.disconnect();
+    await refusal;
+    expect(batches).toHaveLength(0);
+    expect(timerCount()).toBe(0);
+  });
 });

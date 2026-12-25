@@ -48,7 +48,10 @@ export function classifyWiring(
   symbol: string,
 ): 'wired' | 'unwired' | 'unclassifiable' {
   if (ast.undecidable !== undefined) return 'unclassifiable';
-  const used = symbol === 'registerModules' ? ast.calls.has(symbol) : ast.references.has(symbol);
+  const names = [symbol, ...(ast.importLocals.get(symbol) ?? [])];
+  const used = names.some((name) =>
+    symbol === 'registerModules' ? ast.calls.has(name) : ast.references.has(name),
+  );
   return used ? 'wired' : 'unwired';
 }
 

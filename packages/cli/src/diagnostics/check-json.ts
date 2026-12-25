@@ -16,7 +16,7 @@ import { escapeName } from '../utils/names.ts';
  * One finding in the `--json` document: the effective severity, the escaped
  * path and rendered text, and both repair pointers on every finding.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface ICheckJsonFinding {
   /** The stable identity, for example `setu.E001`. */
@@ -39,7 +39,7 @@ export interface ICheckJsonFinding {
  * One project's entry in the `--json` document, with the counts the text run
  * computes for the same findings.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface ICheckJsonProject {
   /** The project's absolute directory, escaped like the text summary prints it. */
@@ -62,7 +62,7 @@ export interface ICheckJsonProject {
 /**
  * The one document `setu check --json` writes to stdout.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface ICheckJsonDocument {
   /** The document shape's version. */
@@ -74,7 +74,7 @@ export interface ICheckJsonDocument {
 /**
  * The inputs for one project's `--json` entry.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface ICheckJsonProjectInput {
   /** The project's absolute directory. */
@@ -102,7 +102,7 @@ export interface ICheckJsonProjectInput {
  *
  * @param input - The project's directory, membership, findings and counts
  * @returns The project entry, its `member` present only when `input.member` is
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function checkJsonProject(input: ICheckJsonProjectInput): ICheckJsonProject {
   const { views, errors, warnings } = prepareCheckFindings(input.findings, input.strict);
@@ -114,7 +114,7 @@ export function checkJsonProject(input: ICheckJsonProjectInput): ICheckJsonProje
     silenced: input.silenced,
     findings: views.map((view) => ({
       id: view.id,
-      severity: input.strict ? 'error' : view.severity,
+      severity: view.severity,
       path: escapeName(findingPath(view.finding)),
       message: view.message,
       lines: view.lines,
@@ -130,7 +130,7 @@ export function checkJsonProject(input: ICheckJsonProjectInput): ICheckJsonProje
  *
  * @param projects - The entries, in the order the run checked them
  * @returns The `{ version: 1, projects }` document
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function checkJsonDocument(projects: readonly ICheckJsonProject[]): ICheckJsonDocument {
   return { version: 1, projects };

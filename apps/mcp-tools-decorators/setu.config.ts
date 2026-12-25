@@ -3,7 +3,7 @@ import {
   type IKernelApplication,
   type KernelDiagnosticsOptions,
 } from '@setu-ts/kernel';
-import type { IPlugin } from '@setu-ts/common';
+import type { IPlugin, LogLevel } from '@setu-ts/common';
 import { createRuntimeServices, RuntimePlugin } from '@setu-ts/runtime';
 import { ConfigPlugin } from '@setu-ts/config-plugin';
 import { LoggerPlugin } from '@setu-ts/logger-plugin';
@@ -53,11 +53,13 @@ export function resolveJwtSecret(secret: string | undefined): string {
  * the kernel diagnostics option — supplied by `main.dev.ts` alone. The SECOND
  * parameter deliberately: `setu commands` passes its inert discovery env as the
  * FIRST argument on every target, which the unused `_env` above absorbs.
+ * @param logLevel - The logger's level; `token.ts` raises it so stdout carries the token alone.
  * @returns The configured, unstarted application
  */
 export function createApp(
   _env?: Readonly<Record<string, unknown>>,
   devtool?: { plugins?: readonly IPlugin[]; diagnostics?: KernelDiagnosticsOptions },
+  logLevel?: LogLevel,
 ): IKernelApplication {
   const app = createApplication({
     plugins: [
@@ -71,6 +73,7 @@ export function createApp(
         requestLogging: true,
         excludePaths: ['/live', '/ready', '/health', '/metrics'],
         transport: 'pino',
+        ...(logLevel === undefined ? {} : { level: logLevel }),
       }),
       ValidationPlugin({ errorFormat: 'rfc9457' }),
       HttpSecurityPlugin(),

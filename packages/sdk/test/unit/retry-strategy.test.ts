@@ -10,9 +10,11 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { OutboundRequestRefusedError } from '@setu-ts/common';
 import { runWithRetry, validateRetryPolicy } from '../../src/retry/retry-strategy.ts';
 import { HttpClientError } from '../../src/errors.ts';
 import type { IClientTiming } from '../../src/http/contracts.ts';
+import { createClient } from '../../src/sdk.ts';
 
 const TIMER_MAX = 2_147_483_647;
 
@@ -62,6 +64,101 @@ describe('runWithRetry', () => {
     expect(sleepCalls.length).toEqual(2);
     expect(sleepCalls[0].ms).toEqual(50);
     expect(sleepCalls[1].ms).toEqual(50);
+  });
+
+  describe('a guarded outbound refusal is permanent', () => {
+    const reasons = [
+      'protocol',
+      'address',
+      'redirect',
+      'response-too-large',
+      'request-too-large',
+      'credentials',
+    ] as const;
+
+    it.each(reasons)(
+      'is never retried for reason %s, on any method, keyed or not',
+      async (reason) => {
+        for (const [method, keyed] of [
+          ['GET', false],
+          ['POST', false],
+          ['POST', true],
+        ] as const) {
+          const { timing, sleepCalls } = createTiming();
+          const refusal = new OutboundRequestRefusedError(reason, 'https://hooks.example.com');
+          const fn = vi.fn(() => Promise.reject(refusal));
+          // Before, every non-HttpClientError was a retryable transport failure.
+          await expect(
+            runWithRetry(
+              fn,
+              { limit: 3, delay: 50, backoff: 'fixed' },
+              method,
+              timing,
+              undefined,
+              keyed,
+            ),
+          ).rejects.toBe(refusal);
+          expect(fn).toHaveBeenCalledTimes(1);
+          expect(sleepCalls).toEqual([]);
+        }
+      },
+    );
+
+    it('is recognised by its name alone, as a second copy of its module spells it', async () => {
+      const { timing, sleepCalls } = createTiming();
+      const refusal = { name: 'OutboundRequestRefusedError', reason: 'address' };
+      const fn = vi.fn(() => Promise.reject(refusal));
+      await expect(
+        runWithRetry(fn, { limit: 3, delay: 50, backoff: 'fixed' }, 'GET', timing),
+      ).rejects.toBe(refusal);
+      expect(fn).toHaveBeenCalledTimes(1);
+      expect(sleepCalls).toEqual([]);
+    });
+
+    it('is not repeated when its reason throws on read', async () => {
+      const { timing } = createTiming();
+      const refusal = {
+        name: 'OutboundRequestRefusedError',
+        get reason(): never {
+          throw new Error('unreadable');
+        },
+      };
+      const fn = vi.fn(() => Promise.reject(refusal));
+      await expect(
+        runWithRetry(fn, { limit: 3, delay: 50, backoff: 'fixed' }, 'GET', timing),
+      ).rejects.toBe(refusal);
+      expect(fn).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not mistake a similarly named error, or a refusal-shaped value, for one', async () => {
+      for (const error of [
+        { name: 'OutboundRequestRefusedError2', reason: 'address' },
+        { name: 'Error', reason: 'address' },
+        { message: 'OutboundRequestRefusedError' },
+      ]) {
+        const { timing, sleepCalls } = createTiming();
+        const fn = vi.fn(() => Promise.reject(error));
+        await expect(
+          runWithRetry(fn, { limit: 2, delay: 50, backoff: 'fixed' }, 'GET', timing),
+        ).rejects.toBe(error);
+        expect(fn).toHaveBeenCalledTimes(2);
+        expect(sleepCalls).toEqual([{ ms: 50 }]);
+      }
+    });
+
+    it('reaches the retry loop unwrapped through the client, so it fetches once', async () => {
+      // Nothing between the fetch seam and the retry loop wraps a rejection.
+      const refusal = new OutboundRequestRefusedError('address', 'https://api.example.com');
+      const fetch = vi.fn(() => Promise.reject(refusal));
+      const client = createClient({
+        baseUrl: 'https://api.example.com',
+        timing: createTiming().timing,
+        retry: { limit: 3, delay: 5, backoff: 'fixed' },
+        fetch,
+      });
+      await expect(client.request({ method: 'GET', path: 'x' })).rejects.toBe(refusal);
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
   });
 
   it('uses exponential backoff', async () => {

@@ -112,7 +112,7 @@ const TEST_DEV_DEPENDENCIES: Readonly<Record<string, string>> = {
   vitest: '5.0.3',
   '@vitest/coverage-v8': '5.0.3',
   esbuild: '0.28.2',
-  '@hono/node-server': '^2.0.0',
+  '@hono/node-server': '^2.1.13',
 };
 
 /** The repository's formatter and linter, root-only and pinned like the test tools (M111e1 §3.5). */

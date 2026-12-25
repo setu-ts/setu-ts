@@ -16,7 +16,7 @@ import type { FormFile } from '@setu-ts/common';
  * subtype — is refused before matching, so the allow-list judges the string the
  * handler receives rather than a prefix of it.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export const PART_ESSENCE: RegExp = /^[!#$%&'+.^_`|~0-9a-z-]+\/[!#$%&'+.^_`|~0-9a-z-]+$/i;
 /**
@@ -24,7 +24,7 @@ export const PART_ESSENCE: RegExp = /^[!#$%&'+.^_`|~0-9a-z-]+\/[!#$%&'+.^_`|~0-9
  * a character such as U+212A (KELVIN SIGN) lower-cases to an ASCII letter, and
  * a non-ByteString value cannot be set as a header at all.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export const UNSAFE_PART_TYPE: RegExp = /[^\u0020-\u007e]|,/;
 
@@ -37,7 +37,7 @@ export const UNSAFE_PART_TYPE: RegExp = /[^\u0020-\u007e]|,/;
  *
  * @param value - The parsed form value to test
  * @returns `true` when the value has the `FormFile` shape
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function isFormFileShape(value: unknown): value is FormFile {
   return (

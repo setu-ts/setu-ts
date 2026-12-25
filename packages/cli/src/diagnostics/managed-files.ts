@@ -51,11 +51,18 @@ function surplus(left: readonly StatementUnit[], right: readonly StatementUnit[]
   return out;
 }
 
-/** The text of each comment, trimmed, as a multiset key list; an empty comment has none. */
-function commentTexts(comments: readonly AstNode[]): string[] {
+/**
+ * Each non-empty comment's trimmed value — the multiset key a comparison counts
+ * — beside the comment as written (`//` or the whole block, its inner lines
+ * and spacing kept), so a removed comment prints the way the file has it. An
+ * empty comment has none.
+ */
+function commentTexts(comments: readonly AstNode[]): { value: string; source: string }[] {
   return comments.flatMap((comment) => {
-    const value = String(comment.value).trim();
-    return value === '' ? [] : [value];
+    const raw = String(comment.value);
+    const value = raw.trim();
+    const source = comment.type === 'CommentLine' ? `//${raw}` : `/*${raw}*/`;
+    return value === '' ? [] : [{ value, source }];
   });
 }
 
@@ -279,17 +286,17 @@ export async function compareManagedFiles(
     ...new Map(statements.map((entry) => [`${entry.side}\0${entry.line}`, entry])).values(),
   ].filter((entry) => entry.line.length > 0);
   const renderedComments = new Map<string, number>();
-  for (const text of commentTexts(expectedFile.comments))
-    renderedComments.set(text, (renderedComments.get(text) ?? 0) + 1);
+  for (const { value } of commentTexts(expectedFile.comments))
+    renderedComments.set(value, (renderedComments.get(value) ?? 0) + 1);
   const removed = [
     ...surplus([...left.importList, ...left.ordered], [...right.importList, ...right.ordered]),
     ...commentTexts(actualFile.comments)
-      .filter((text) => {
-        const count = renderedComments.get(text) ?? 0;
-        renderedComments.set(text, count - 1);
+      .filter(({ value }) => {
+        const count = renderedComments.get(value) ?? 0;
+        renderedComments.set(value, count - 1);
         return count <= 0;
       })
-      .map((text) => `/* ${text} */`),
+      .map(({ source }) => source),
   ];
   return unique.length === 0
     ? { kind: 'same', removed }

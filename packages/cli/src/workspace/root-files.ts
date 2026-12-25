@@ -9,6 +9,7 @@
  */
 
 import { cliCommand, cliInvocation } from '../templates/project-files.ts';
+import { frameworkSpecifier } from '../templates/framework-specifier.ts';
 import { siteUrl } from '../utils/repository-links.ts';
 import type { GeneratedFile } from '../utils/file-writer.ts';
 import {
@@ -178,7 +179,9 @@ export function replaceTransportSection(
  * pins living only here would make every gated schematic refuse inside a member.
  * Members' import maps merge with the root's rather than replacing it, so
  * per-member pins are additive and two members may legitimately install
- * different plugin sets.
+ * different plugin sets. An npm root makes one exception, in
+ * `devDependencies`: the CLI its own `build` and `deploy` scripts run, which
+ * only a member would otherwise declare.
  *
  * @param name - The workspace directory name, used in the README
  * @param basePort - The port the first member will bind
@@ -267,6 +270,11 @@ export function workspaceRootFiles(
               // opt-out from the package.json at npm's INIT_CWD — this root —
               // and ignores a member's own setting (M113f audit R2-F6).
               scarfSettings: { enabled: false },
+              // The `build` and `deploy` scripts run `setu`, so the root names the
+              // CLI it runs: before the first member exists nothing else declares
+              // it, and the script failed with `setu` not found. A Deno root runs
+              // the CLI through a ranged `npm:` specifier instead.
+              devDependencies: { '@setu-ts/cli': frameworkSpecifier('cli', 'npm') },
             },
             null,
             2,

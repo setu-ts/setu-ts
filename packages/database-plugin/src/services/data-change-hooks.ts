@@ -33,7 +33,7 @@ import type { DataChangeEvent, DataChangeSubscription, IDataChangeSource } from 
  * {@linkcode DataChangeHooks}: `entity` → the key of the table it reaches.
  * The `IDatabaseAdapter.entityKey` shape, bound to its adapter.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export type EntityKeyOf = (entity: string) => string;
 
@@ -45,7 +45,7 @@ export type EntityKeyOf = (entity: string) => string;
  * a service asks with, never per write.
  *
  * @internal
- * @since 0.14.0
+ * @since 0.14.1
  */
 interface Subscription {
   /** The entities this subscription lists. */
@@ -73,7 +73,7 @@ function keyedEntitiesOf(subscription: Subscription, key: EntityKeyOf): Readonly
 /**
  * The subscription registry behind `CAPABILITIES.DATA_CHANGES`.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class DataChangeHooks implements IDataChangeSource {
   /** Live subscriptions, in insertion order. */

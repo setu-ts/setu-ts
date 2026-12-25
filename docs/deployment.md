@@ -431,13 +431,14 @@ as context; the member directory alone omits shared libraries and root metadata.
 
 ### The Deno image is the member's only dependency source at runtime
 
-The generated Deno image first removes the development-only diagnostics-plugin pin from the member
-and root import maps. It accepts comments and trailing commas in `deno.json` or `deno.jsonc`, and a
-member may inherit imports from the root. This changes only the copies inside the image. The parser
-is pinned to an exact `@std/jsonc` version and runs through `deno run --no-config --no-lock` with
-read and write granted only to the member's and the root's `deno.json`/`deno.jsonc`, in a temporary
-build cache removed in the same layer: it cannot float to a newer release, touch any other file in
-the image, alter the project lockfile, or add parser modules to the production cache.
+The generated Deno image first removes the development-only pins (the diagnostics plugin,
+`@setu-ts/testing` and the CLI) from the member and root import maps. It accepts comments and
+trailing commas in `deno.json` or `deno.jsonc`, and a member may inherit imports from the root. This
+changes only the copies inside the image. The parser is pinned to an exact `@std/jsonc` version and
+runs through `deno run --no-config --no-lock` with read and write granted only to the member's and
+the root's `deno.json`/`deno.jsonc`, in a temporary build cache removed in the same layer: it cannot
+float to a newer release, touch any other file in the image, alter the project lockfile, or add
+parser modules to the production cache.
 
 The `fetch` stage then runs, with the registry secret mounted,
 `deno cache --node-modules-dir=none main.ts && deno install --node-modules-dir=none && deno install --node-modules-dir=none --frozen && deno install --node-modules-dir=none --entrypoint main.ts && deno install --node-modules-dir=none --entrypoint main.ts --frozen`,
@@ -447,11 +448,11 @@ the secret, copies that cache in and runs
 any script the project approves with `allowScripts` runs there, never beside the token. The full-map
 install/frozen pair completes and verifies lazy broker npm edges; the entrypoint checks verify the
 production entry too. The remaining import map is cached, including dependencies not reachable from
-`main.ts`. The verified exclusion is the development connector.
+`main.ts`. The verified exclusions are the development-only pins above.
 
 Deno can record a jsr package's npm edge list incompletely on a cold cache. An entrypoint-only
 frozen install can pass while lazy `amqplib`/`ioredis` imports later fail at startup. Retaining the
-full-map pair after removing the development pin prevents that failure. Runtime uses `--frozen` and
+full-map pair after removing the development pins prevents that failure. Runtime uses `--frozen` and
 the lockfile completed during the image build without modifying it.
 
 Refusing to write is also what closes the original read-only-root failure, where the first lazy
@@ -477,7 +478,7 @@ They mount no `npmrc` secret; a Dockerfile that does should copy the generated o
 so that no install script runs beside the token:
 
 ```dockerfile
-RUN printf '%s' 'import { parse } from "jsr:@std/jsonc@1.0.3"; for (const directory of [".", "/srv"]) { for (const name of ["deno.json", "deno.jsonc"]) { const path = directory + "/" + name; let source; try { source = Deno.readTextFileSync(path); } catch (error) { if (error instanceof Deno.errors.NotFound) continue; throw error; } const manifest = parse(source); if (manifest.imports) delete manifest.imports["@setu-ts/diagnostics-plugin"]; Deno.writeTextFileSync(path, JSON.stringify(manifest)); break; } }' | DENO_DIR=/srv/.setu-build-cache deno run --no-config --no-lock --no-prompt --allow-read=./deno.json,./deno.jsonc,/srv/deno.json,/srv/deno.jsonc --allow-write=./deno.json,./deno.jsonc,/srv/deno.json,/srv/deno.jsonc - && rm -rf /srv/.setu-build-cache
+RUN printf '%s' 'import { parse } from "jsr:@std/jsonc@1.0.3"; for (const directory of [".", "/srv"]) { for (const name of ["deno.json", "deno.jsonc"]) { const path = directory + "/" + name; let source; try { source = Deno.readTextFileSync(path); } catch (error) { if (error instanceof Deno.errors.NotFound) continue; throw error; } const manifest = parse(source); if (manifest.imports) { delete manifest.imports["@setu-ts/diagnostics-plugin"]; delete manifest.imports["@setu-ts/testing"]; delete manifest.imports["@setu-ts/cli"]; delete manifest.imports["npm:@setu-ts/cli"]; } Deno.writeTextFileSync(path, JSON.stringify(manifest)); break; } }' | DENO_DIR=/srv/.setu-build-cache deno run --no-config --no-lock --no-prompt --allow-read=./deno.json,./deno.jsonc,/srv/deno.json,/srv/deno.jsonc --allow-write=./deno.json,./deno.jsonc,/srv/deno.json,/srv/deno.jsonc - && rm -rf /srv/.setu-build-cache
 RUN deno cache main.ts && deno install && deno install --frozen && deno install --entrypoint main.ts && deno install --entrypoint main.ts --frozen && chown -R 1000:1000 /srv /deno-dir
 ```
 
@@ -582,6 +583,8 @@ await startup;
 
 With the handler in place the same container exits **0** rather than 143. Every example the
 deployment gate builds carries it.
+
+<!-- version:history -->
 
 The response header `x-setu-unprocessed: shutdown` (`UNPROCESSED_HEADER` and `UNPROCESSED_SHUTDOWN`,
 since 0.14.0) is reserved for the kernel's pre-pipeline shutdown answer. No request lifecycle hook,

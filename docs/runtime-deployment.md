@@ -155,9 +155,9 @@ console.log('Server running on http://localhost:3000');
     "dev": "tsx watch main.ts"
   },
   "dependencies": {
-    "@setu-ts/common": "^0.14.0",
-    "@setu-ts/kernel": "^0.14.0",
-    "@setu-ts/runtime": "^0.14.0"
+    "@setu-ts/common": "^0.14.1",
+    "@setu-ts/kernel": "^0.14.1",
+    "@setu-ts/runtime": "^0.14.1"
   },
   "devDependencies": {
     "tsx": "^4.20.0"
@@ -268,9 +268,9 @@ console.log('Server running on http://localhost:3000');
     "dev": "deno run --watch --allow-net --allow-env main.ts"
   },
   "imports": {
-    "@setu-ts/kernel": "npm:@setu-ts/kernel@^0.14.0",
-    "@setu-ts/runtime": "npm:@setu-ts/runtime@^0.14.0",
-    "@setu-ts/common": "npm:@setu-ts/common@^0.14.0"
+    "@setu-ts/kernel": "npm:@setu-ts/kernel@^0.14.1",
+    "@setu-ts/runtime": "npm:@setu-ts/runtime@^0.14.1",
+    "@setu-ts/common": "npm:@setu-ts/common@^0.14.1"
   }
 }
 ```
@@ -598,7 +598,7 @@ time out. A queue also has exactly one active consumer, so cross-service fan-out
 not available.
 
 `setu new --template microservice --runtime cloudflare-workers` scaffolds this wiring, including the
-`wrangler.toml` stanzas — see the [CLI Guide](./cli-scaffolding.md#runtime-targets).
+`wrangler.toml` stanzas — see the [CLI Guide](./cli-scaffolding.md#pick-a-runtime).
 
 ### Runtime Environment
 

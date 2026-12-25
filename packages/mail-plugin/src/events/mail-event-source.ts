@@ -98,7 +98,7 @@ const LISTENER_BUSY_WARNING = 'A mail event listener is still busy after a timeo
  * Exported from this module for the tests that fill the backlog — never from
  * the package barrel.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export const MAX_PENDING_DELIVERIES = 1000;
 
@@ -132,7 +132,7 @@ interface MailSubscription {
  * stop();
  * ```
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class MailEventSource implements IMailEventSource {
   #subscriptions: MailSubscription[] = [];

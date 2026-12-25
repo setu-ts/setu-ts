@@ -10,26 +10,29 @@ surface.
 The classifier maps six driver conditions at `DatabaseService`. Repository input refusals also map
 to 400 when the call names an entity. The same status can require different client actions:
 
-| Condition and driver signals                                                                                                                                                                                                                                                                                                       | Thrown as                                             | Served status |
-| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------- |
-| Write conflict: SQLSTATE `40001`/`40P01`, Prisma `P2034`, mysql2 `ER_LOCK_DEADLOCK`, adapter kind `TransactionWriteConflict`, MongoDB `TransientTransactionError`, DynamoDB `TransactionConflictException`, Bigtable gRPC `10` (`ABORTED`), Cosmos `449`                                                                           | `SerializationConflictError`, reason `write-conflict` | 409           |
-| Lock wait timeout: `55P03`, `ER_LOCK_WAIT_TIMEOUT`, mariadb `1205` only inside Prisma's `kind: 'mysql'` adapter cause                                                                                                                                                                                                              | `SerializationConflictError`, reason `lock-timeout`   | 409           |
-| Unavailable: SQLSTATE class `08`, `57P01`/`57P03`, Prisma `P1001`/`P2028`, adapter kind `DatabaseNotReachable`, mysql2 `ER_SERVER_SHUTDOWN`, libsql `SQLITE_BUSY`, MongoDB network/server-selection/wait-queue/pool-cleared names, Bigtable gRPC `14`, Cosmos `429`/`503`, `NetworkingError` and the connection-fault errno family | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
-| Connection limit: SQLSTATE `53300`, Prisma `P2037`, adapter kind `TooManyConnections`, mysql2 `ER_CON_COUNT_ERROR`/`ER_TOO_MANY_USER_CONNECTIONS`                                                                                                                                                                                  | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
-| pg-pool acquire timeout: exact message `timeout exceeded when trying to connect`, with no string code in the chain                                                                                                                                                                                                                 | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
-| Per-tenant pool wait: `acquireTimeoutMs` elapsed at the `maxOpen` bound, no slot freed                                                                                                                                                                                                                                             | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
-| New pg connection handshake timeout: `Connection terminated due to connection timeout`, with no string code in the chain                                                                                                                                                                                                           | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
-| Bound elapsed: `Query read timeout`, `TimeoutError`, Cosmos `code: 'TimeoutError'`, Bigtable gRPC `4` (`DEADLINE_EXCEEDED`), Prisma `P1008`, adapter kind `SocketTimeout`, MongoDB `MongoNetworkTimeoutError`/`MongoOperationTimeoutError`                                                                                         | `DatabaseTimeoutError`, reason `bound`                | 504           |
-| Connection lost mid-call: Prisma `P1017`, adapter kind `ConnectionClosed`, mysql2 `PROTOCOL_CONNECTION_LOST`, the pg terminated-connection anchor, namespaced mariadb `45009`, or `TimeoutError` with `ECONNRESET`/`EPIPE`                                                                                                         | `DatabaseTimeoutError`, reason `connection-lost`      | 504           |
-| Duplicate key: `23505`, `P2002`, adapter kind `UniqueConstraintViolation`, `ER_DUP_ENTRY`, MongoDB `11000`, Cosmos `409`, SQLite `UNIQUE constraint failed:` or `D1_ERROR: UNIQUE constraint failed:`                                                                                                                              | `DuplicateKeyError`                                   | 409           |
-| Foreign key / restrict: `23503`/`23001`, `P2003`, kinds `ForeignKeyConstraintViolation`/`RestrictViolation`, `ER_NO_REFERENCED_ROW_2`/`ER_ROW_IS_REFERENCED_2`, SQLite `FOREIGN KEY constraint failed` or `D1_ERROR: FOREIGN KEY constraint failed`                                                                                | `ForeignKeyViolationError`                            | 409           |
-| NOT NULL: `23502`, `P2011`, kind `NullConstraintViolation`, `ER_BAD_NULL_ERROR`/`ER_NO_DEFAULT_FOR_FIELD`, SQLite `NOT NULL constraint failed:` or `D1_ERROR: NOT NULL constraint failed:`                                                                                                                                         | `NotNullViolationError`                               | 400           |
-| Refused field value, on repository calls only: `22P02`, `22001`, `22003`, `22007`, `22008`; `PrismaClientValidationError`; `P2000`/`P2007`/`P2020` on `PrismaClientKnownRequestError`; kinds `LengthMismatch`/`ValueOutOfRange`; `ER_DATA_TOO_LONG`/`ER_WARN_DATA_OUT_OF_RANGE`                                                    | `InvalidFieldValueError`                              | 400           |
+| Condition and driver signals                                                                                                                                                                                                                                                                                                                                                                                                                                            | Thrown as                                             | Served status |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------- |
+| Write conflict: SQLSTATE `40001`/`40P01`, Prisma `P2034`, mysql2 `ER_LOCK_DEADLOCK`, adapter kind `TransactionWriteConflict`, MongoDB `TransientTransactionError`, DynamoDB `TransactionConflictException`, Bigtable gRPC `10` (`ABORTED`), Cosmos `449`                                                                                                                                                                                                                | `SerializationConflictError`, reason `write-conflict` | 409           |
+| Lock wait timeout: `55P03`, `ER_LOCK_WAIT_TIMEOUT`, mariadb `1205` only inside Prisma's `kind: 'mysql'` adapter cause                                                                                                                                                                                                                                                                                                                                                   | `SerializationConflictError`, reason `lock-timeout`   | 409           |
+| Unavailable: SQLSTATE class `08`, `57P01`/`57P03`, Prisma `P1001`/`P2028`, adapter kind `DatabaseNotReachable`, mysql2 `ER_SERVER_SHUTDOWN`, libsql `SQLITE_BUSY`, MongoDB network/server-selection/wait-queue/pool-cleared names, Bigtable gRPC `14`, Cosmos `429`/`503`, `NetworkingError` and the connection-fault errno family                                                                                                                                      | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
+| Connection limit: SQLSTATE `53300`, Prisma `P2037`, adapter kind `TooManyConnections`, mysql2 `ER_CON_COUNT_ERROR`/`ER_TOO_MANY_USER_CONNECTIONS`                                                                                                                                                                                                                                                                                                                       | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
+| pg-pool acquire timeout: exact message `timeout exceeded when trying to connect`, with no string code in the chain                                                                                                                                                                                                                                                                                                                                                      | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
+| mysql2 pool refusal: `POOL_ENQUEUELIMIT` (queue full) or `POOL_CONNLIMIT` (`waitForConnections: false`, every connection busy), from mysql2 3.26.7, the first release with these codes; nothing was sent                                                                                                                                                                                                                                                                | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
+| Per-tenant pool wait: `acquireTimeoutMs` elapsed at the `maxOpen` bound, no slot freed                                                                                                                                                                                                                                                                                                                                                                                  | `DatabaseUnavailableError`, reason `pool-saturated`   | 503           |
+| New pg connection handshake timeout: `Connection terminated due to connection timeout`, with no string code in the chain                                                                                                                                                                                                                                                                                                                                                | `DatabaseUnavailableError`, reason `unreachable`      | 503           |
+| Bound elapsed: `Query read timeout`, `TimeoutError`, Cosmos `code: 'TimeoutError'`, Bigtable gRPC `4` (`DEADLINE_EXCEEDED`), Prisma `P1008`, adapter kind `SocketTimeout`, MongoDB `MongoNetworkTimeoutError`/`MongoOperationTimeoutError`                                                                                                                                                                                                                              | `DatabaseTimeoutError`, reason `bound`                | 504           |
+| Connection lost mid-call: Prisma `P1017`, adapter kind `ConnectionClosed`, mysql2 `PROTOCOL_CONNECTION_LOST`, the pg terminated-connection anchor, namespaced mariadb `45009`, or `TimeoutError` with `ECONNRESET`/`EPIPE`                                                                                                                                                                                                                                              | `DatabaseTimeoutError`, reason `connection-lost`      | 504           |
+| Duplicate key: `23505`, `P2002`, adapter kind `UniqueConstraintViolation`, `ER_DUP_ENTRY`, MongoDB `11000`, Cosmos `409`, SQLite `UNIQUE constraint failed:` or `D1_ERROR: UNIQUE constraint failed:`                                                                                                                                                                                                                                                                   | `DuplicateKeyError`                                   | 409           |
+| Foreign key / restrict: `23503`/`23001`, `P2003`, kinds `ForeignKeyConstraintViolation`/`RestrictViolation`, `ER_NO_REFERENCED_ROW_2`/`ER_ROW_IS_REFERENCED_2`, SQLite `FOREIGN KEY constraint failed` or `D1_ERROR: FOREIGN KEY constraint failed`                                                                                                                                                                                                                     | `ForeignKeyViolationError`                            | 409           |
+| NOT NULL: `23502`, `P2011`, kind `NullConstraintViolation`, `ER_BAD_NULL_ERROR`/`ER_NO_DEFAULT_FOR_FIELD`, SQLite `NOT NULL constraint failed:` or `D1_ERROR: NOT NULL constraint failed:`                                                                                                                                                                                                                                                                              | `NotNullViolationError`                               | 400           |
+| Refused field value, on repository calls only: `22P02`, `22001`, `22003`, `22007`, `22008`; `PrismaClientValidationError`; `P2000`/`P2007`/`P2020` on `PrismaClientKnownRequestError`; kinds `LengthMismatch`/`ValueOutOfRange`; `ER_DATA_TOO_LONG`/`ER_WARN_DATA_OUT_OF_RANGE`/`ER_TRUNCATED_WRONG_VALUE_FOR_FIELD`/`ER_TRUNCATED_WRONG_VALUE`/`ER_WRONG_VALUE`/`WARN_DATA_TRUNCATED`; mariadb `1366`/`1292`/`1525` only inside Prisma's `kind: 'mysql'` adapter cause | `InvalidFieldValueError`                              | 400           |
 
 Numeric driver codes are read only in their backend's namespace. Prisma adapter kinds are read from
 `meta.driverAdapterError.cause`, even without `originalCode`. mariadb numeric strings are read only
 from that adapter cause with `kind: 'mysql'`; `45028` is an unavailable pool timeout, not pg-pool
-saturation.
+saturation, and `1366`/`1292`/`1525` there are refused values. MySQL raises 1525 when a filter
+compares a date column with a non-date string sent as text (`=` or `<`, but not an `IN` list);
+through `query()` the status is unchanged and only the value is dropped.
 
 Structured signals are checked before generic names. A bare `TimeoutError` maps to 504, and so does
 a `TimeoutError` whose own `code` is a connection errno such as `ETIMEDOUT`. The rule reads each
@@ -43,11 +46,12 @@ Under `rfc9457`, classified errors carry a problem `type` from `DATABASE_PROBLEM
 `@setu-ts/common`; the `default` response format is unchanged. `SerializationConflictError.reason`
 distinguishes `write-conflict` from `lock-timeout`, and `DatabaseTimeoutError.reason` distinguishes
 `bound` from `connection-lost`. A pg-pool acquire timeout is `DatabaseUnavailableError` with
-`reason: 'pool-saturated'` and type `database-pool-saturated` — so is the tenant pool's bounded
-acquire wait; other unavailable failures use `reason: 'unreachable'` and type
-`database-unavailable`. The mariadb pool timeout `45028` stays `unreachable`. Repository value
-refusals include SQLSTATE `22001`, Prisma `P2000`/`P2020` and `LengthMismatch`/`ValueOutOfRange`,
-and mysql2 length/range codes, as `InvalidFieldValueError`. See
+`reason: 'pool-saturated'` and type `database-pool-saturated` — so are the tenant pool's bounded
+acquire wait and mysql2's `POOL_ENQUEUELIMIT`/`POOL_CONNLIMIT` pool refusals; other unavailable
+failures use `reason: 'unreachable'` and type `database-unavailable`. The mariadb pool timeout
+`45028` stays `unreachable`. Repository value refusals include SQLSTATE `22001`, Prisma
+`P2000`/`P2020` and `LengthMismatch`/`ValueOutOfRange`, and mysql2 length, range, wrong-type and
+wrong-value codes, as `InvalidFieldValueError`. See
 [Database problem types](https://github.com/setu-ts/setu-ts/blob/main/docs/problem-types.md) for all
 eleven types, titles and client actions.
 
@@ -59,6 +63,8 @@ themselves, and it carries the targeted `entity` when the failing call names one
 at `commit()` (D1's batch, a Cosmos transactional batch, a DynamoDB `TransactWriteItems` cancelled
 by a create's guard, a buffered memory or Bigtable create) is mapped too.
 
+<!-- version:history -->
+
 Since 0.14.0 a DynamoDB, Cosmos DB or Bigtable commit whose precondition failed (a conditional
 write, or a buffered plain update of a row deleted meanwhile) or that DynamoDB cancelled with a
 `TransactionConflict` reason is `SerializationConflictError` (`409`): each of those primitives
@@ -66,6 +72,8 @@ applies nothing when it refuses. Commit also maps serialization and lock conflic
 violations, and NOT NULL violations: each is a server refusal. An `UnknownTransactionCommitResult`
 label always passes through, as do unavailable and timeout failures, because their outcome can be
 unknown.
+
+<!-- version:history -->
 
 **Through `query()` on MySQL (since 0.14.0).** Prisma reports a raw statement's failure as `P2010`,
 with the driver error under `meta.driverAdapterError.cause`. Its `kind` is read on every connector:
@@ -83,6 +91,8 @@ connection dropped under a statement in flight, with no answer, it is `DatabaseT
 (`504`), because a write's outcome is then unknown. One exception: a bare `ECONNRESET`, `EPIPE` or
 `MongoNetworkError` also answers `503`, even for a write already sent (see below), so retry a write
 after a `503` only when it is idempotent.
+
+<!-- version:history -->
 
 | Driver        | `503` (not applied, for the signals listed)                                                                                  | `504` (outcome unknown)                                                                       |
 | ------------- | ---------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
@@ -103,13 +113,15 @@ the process. The plugin attaches one to every checked-out client of the pool beh
 `drizzleInstance` (through pg-pool's `'acquire'`/`'release'` events) and logs the event at `warn`;
 the transaction's next statement answers `503`.
 
+<!-- version:history -->
+
 **Database errors from transaction work (since 0.14.0).** Inside `db.transaction(async (uow) => …)`,
 a driver error thrown by a native handle, including `getDrizzleTransaction`, is classified from its
 own database-specific signals or a Drizzle query wrapper. An application error with a driver cause
 stays itself, including an error carrying an HTTP status hint; bound values in its Drizzle cause are
-still scrubbed. A frozen hinted error whose cause must be relinked is replaced by a scrubbed copy, a
-plain `Error` that keeps its status but not its class. Already-classified repository errors keep
-their hints.
+still scrubbed. A frozen error whose cause must be relinked is replaced by a scrubbed copy, a plain
+`Error` (or `AggregateError`) that keeps its name, message and any status hint but not its class.
+Already-classified repository errors keep their hints.
 
 Generic errno codes, AWS/Cosmos timeout names and numeric codes are excluded here, so a refused
 webhook is not reported as database unavailability. An error with a numeric `statusCode` (an
@@ -121,12 +133,39 @@ native transaction work.
 
 Classified errors carry the scrubbed driver diagnostic as `cause` — the SQLSTATE and the failing
 statement stay reachable for the log (M90j) — and none serves driver text: the body's `detail` is a
-fixed sentence. Unlike a `DatabaseUnavailableError`, a `DatabaseTimeoutError` does not say the
-operation did not happen: the timed-out statement may have run, so a write's outcome is unknown and
-a retry of a write must be idempotent. **No classified answer carries `Retry-After`**: the hint
-channel has no header, and the framework holds no honest horizon for a pool's saturation. A native
-Drizzle error thrown outside `db.transaction` still bypasses this classifier. Inside transaction
-work the database-specific rule above applies.
+fixed sentence. MySQL's wrong-type (1366), truncated-value (1292, whose quoted text can be a stored
+value), wrong-value (1525, and 1411 for a function), no-partition (1526), out-of-range expression
+(1690), character-set conversion (3854) and duplicate-entry (1062) causes are rebuilt from their
+code, without mysql2's `sqlMessage` and `sql`; a duplicate entry keeps the name of the key it hit. A
+PostgreSQL data exception (SQLSTATE class 22) is rebuilt from its code too, and so is MongoDB's
+duplicate key (11000), which keeps the index name and loses `keyValue`. An input Prisma refuses
+itself gets a fixed message on a repository call; a native Prisma call inside `db.transaction` keeps
+Prisma's own message, which prints the call's arguments, so that value reaches the log. Any other
+driver error keeps the driver's message, on every database, and that message can itself quote a
+value: a trigger's own error text (`RAISE EXCEPTION`, `SIGNAL`), a PostgreSQL cast such as
+`$1::regclass`, or a MySQL syntax error, which quotes the statement near the fault. Drizzle's
+wrapper around such an error still loses its bound values. The driver's own fields, such as mysql2's
+`sql` and `sqlMessage` or PostgreSQL's `detail`, also stay on that `cause`: the framework's logger
+does not write them, so do not log the raw `cause` yourself. On Prisma, a `P2010` (raw statement) or
+`P2039` (model query) error, whose message embeds the driver's, is rebuilt when the driver error is
+one of the listed codes or a PostgreSQL data exception (SQLSTATE class 22). Prisma's own duplicate
+error, `P2002`, is not rebuilt: on MySQL its `meta.driverAdapterError` keeps the server's
+`Duplicate entry '<value>' …` text, which the framework's logger does not write either.
+
+A database reports a refused input and bad stored data with the same codes. On a repository call, a
+refused-value code that comes from a stored row or from a trigger therefore also answers `400`
+`invalid-field-value` although the caller sent nothing wrong. Examples are a MySQL 1292 or 1366 for
+a row an `update` or `delete` compares, and a PostgreSQL `22P02` when a numeric filter on a JSON
+path meets stored text. When such a `400` surprises you, look at the `cause`: with Drizzle its chain
+ends in the driver's code, while with Prisma it names at most Prisma's own code (such as `P2007` or
+`P2039`), so check the statement on the database.
+
+Unlike a `DatabaseUnavailableError`, a `DatabaseTimeoutError` does not say the operation did not
+happen: the timed-out statement may have run, so a write's outcome is unknown and a retry of a write
+must be idempotent. **No classified answer carries `Retry-After`**: the hint channel has no header,
+and the framework holds no honest horizon for a pool's saturation. A native Drizzle error thrown
+outside `db.transaction` still bypasses this classifier. Inside transaction work the
+database-specific rule above applies.
 
 ## What a refused query returns to the client
 
@@ -220,24 +259,28 @@ connection lost under a statement is answered the same way for the same reason, 
 the connection closed before the call completed, so the log does not claim a bound fired (since
 0.13.0).
 
-| Adapter                                     | The driver's own call bound                                                                                                                                                                                           | Status                         |
-| ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| Drizzle on node-postgres                    | Set `query_timeout` and `connectionTimeoutMillis` on the `Pool` you pass Drizzle                                                                                                                                      | **verified** (M113g)           |
-| Drizzle on mysql2                           | no pool acquire-wait timeout; bound the pool with `queueLimit` (beside `waitForConnections`), and a call with the per-query `timeout` option — `connectTimeout` bounds only new connections                           | **unverified**                 |
-| Prisma                                      | no per-call option; Prisma 7 runs over a driver adapter, so set that driver's bound (for `@prisma/adapter-pg`, the same `pg` `Pool` options)                                                                          | **unverified**                 |
-| Prisma on MySQL (`@prisma/adapter-mariadb`) | the pool config's `acquireTimeout` bounds the acquire wait (default 10 s); a wait that expires surfaces as mariadb `45028`, classified `DatabaseUnavailableError` (503), and the pool config carries a `queryTimeout` | **unverified**                 |
-| libsql                                      | none verified                                                                                                                                                                                                         | **unverified**                 |
-| MongoDB                                     | `MongoClient`'s `timeoutMS` (client-side operation timeout), or a per-operation `maxTimeMS`                                                                                                                           | **unverified**                 |
-| DynamoDB                                    | `requestTimeoutMs`, default 15 000 ms: an `abortSignal` on every `send`                                                                                                                                               | **set by the plugin** (0.14.0) |
-| Cosmos DB                                   | `requestTimeoutMs`, default 15 000 ms: an `abortSignal` in the request options of every call                                                                                                                          | **set by the plugin** (0.14.0) |
-| Bigtable                                    | `requestTimeoutMs`, default 15 000 ms: `gaxOptions.timeout` on every read and conditional write, and a whole-read deadline                                                                                            | **set by the plugin** (0.14.0) |
-| D1                                          | none the binding exposes; only the platform's own query limits apply                                                                                                                                                  | **unverified**                 |
+<!-- version:history -->
+
+| Adapter                                     | The driver's own call bound                                                                                                                                                                                                                                                                                          | Status                         |
+| ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| Drizzle on node-postgres                    | Set `query_timeout` and `connectionTimeoutMillis` on the `Pool` you pass Drizzle                                                                                                                                                                                                                                     | **verified** (M113g)           |
+| Drizzle on mysql2                           | no pool acquire-wait timeout; bound the pool with `queueLimit` (beside `waitForConnections`), and a call with the per-query `timeout` option — `connectTimeout` bounds only new connections; a full queue (`POOL_ENQUEUELIMIT`) or `POOL_CONNLIMIT` refusal answers 503 `database-pool-saturated` from mysql2 3.26.7 | **unverified**                 |
+| Prisma                                      | no per-call option; Prisma 7 runs over a driver adapter, so set that driver's bound (for `@prisma/adapter-pg`, the same `pg` `Pool` options)                                                                                                                                                                         | **unverified**                 |
+| Prisma on MySQL (`@prisma/adapter-mariadb`) | the pool config's `acquireTimeout` bounds the acquire wait (default 10 s); a wait that expires surfaces as mariadb `45028`, classified `DatabaseUnavailableError` (503), and the pool config carries a `queryTimeout`                                                                                                | **unverified**                 |
+| libsql                                      | none verified                                                                                                                                                                                                                                                                                                        | **unverified**                 |
+| MongoDB                                     | `MongoClient`'s `timeoutMS` (client-side operation timeout), or a per-operation `maxTimeMS`                                                                                                                                                                                                                          | **unverified**                 |
+| DynamoDB                                    | `requestTimeoutMs`, default 15 000 ms: an `abortSignal` on every `send`                                                                                                                                                                                                                                              | **set by the plugin** (0.14.0) |
+| Cosmos DB                                   | `requestTimeoutMs`, default 15 000 ms: an `abortSignal` in the request options of every call                                                                                                                                                                                                                         | **set by the plugin** (0.14.0) |
+| Bigtable                                    | `requestTimeoutMs`, default 15 000 ms: `gaxOptions.timeout` on every read and conditional write, and a whole-read deadline                                                                                                                                                                                           | **set by the plugin** (0.14.0) |
+| D1                                          | none the binding exposes; only the platform's own query limits apply                                                                                                                                                                                                                                                 | **unverified**                 |
 
 Inside `service.transaction(...)` the bound applies twice. The timed-out statement rejects after
 `query_timeout`, and the `ROLLBACK` that follows waits behind it on the same connection until its
 own bound expires, so the caller receives `DatabaseTimeoutError` after about twice `query_timeout`
 (measured: about 2.03 s with `query_timeout: 1000` against a paused PostgreSQL 16), still while the
 database is paused. It is a bound on each statement, not a deadline on the transaction.
+
+<!-- version:history -->
 
 **`requestTimeoutMs` (DynamoDB, Cosmos DB, Bigtable, since 0.14.0)** bounds the whole call, retries
 included, and applies by default: a call still running after 15 000 ms rejects with
@@ -280,7 +323,8 @@ carries `reachable` whenever the adapter can probe:
 | `'unknown'` while the pool is saturated and queries are completing | `up`       | 200      |
 | omitted                                                            | `up`       | 200      |
 
-The rows are the whole decision. **Since M101a** a saturated pool is not an outage.
+**Since M101a** a saturated pool is not an outage. When queries run that the plugin cannot count, a
+readable capacity snapshot keeps the saturated row `up` as well; see below.
 
 <!-- version:history -->
 
@@ -291,34 +335,58 @@ every connection busy with callers waiting (`idle === 0` and `waiting > 0`), the
 saturated replica out of rotation at once. **Since 0.13.0** a probe that timed out waiting for a
 pool client (node-postgres's `timeout exceeded when trying to connect`) is the same evidence:
 pg-pool removes the timed-out waiter before it rejects, so with `connectionTimeoutMillis` under the
-2-second probe bound the snapshot already reads `waiting: 0`.
+2-second probe bound the snapshot already reads `waiting: 0`. mysql2's `POOL_ENQUEUELIMIT` and
+`POOL_CONNLIMIT` refusals are the same evidence: the pool refused before anything was sent. They
+need mysql2 3.26.7 or later: an earlier release gives them no code, so a full pool answers `500` and
+the probe reads it as an unreachable database, which fails `/ready`. mysql2 exposes no default
+counters, but its default pool queues callers without a limit, and it emits an event when one has to
+queue. So without `poolStats` a refusal, or an unanswered probe with a caller queued since that
+probe started (the probe itself counts), is the evidence: with recent progress the indicator is `up`
+with `reachable: 'unknown'` and no `data.capacity`, and without it `degraded`.
 
 An explicit `poolStats` callback wins. Without it, a Drizzle instance whose public `$client` has
 numeric `totalCount`, `idleCount` and `waitingCount` gets pg-pool counters by default. mysql2 and
-Prisma expose no matching public counters; an explicit callback is still needed where supported. A
-callback that throws or returns malformed data leaves this saturation case `degraded`. A
-new-connection handshake timeout does not count as pool saturation.
+Prisma expose no matching public counters, so `data.capacity` needs an explicit callback where
+supported. When the probe goes unanswered, a callback that throws or returns malformed data leaves
+the indicator `degraded`. A new-connection handshake timeout does not count as pool saturation.
 
 A full pool can also mean a hung database. With pg-pool, the plugin counts `release` events as
 progress for all traffic, including queries through `getDrizzleDatabase`, `getDrizzleTransaction`
 and the application's own Drizzle instance. A `pool.query` release that carries an error (a failed
-query, a client-side query timeout, a broken client) does not count. A transaction's client, or one
-the application checked out with `pool.connect()`, is released without an error even when its work
-failed, so it counts. The plugin removes its listener on shutdown.
+query, a client-side query timeout, a broken client) does not count as one. A transaction's client,
+or one the application checked out with `pool.connect()`, is released without an error even when its
+work failed, so it counts. The plugin removes its listener on shutdown.
 
 The indicator samples progress on each poll: no observed completion in the last 10 seconds makes
 saturation `degraded`, with `/ready` 503. Detection lags by one poll interval plus that window, and
 by longer while transactions that were in flight when the database stopped answering are still
 ending. A busy pool that keeps releasing clients stays `up` with `reachable: 'unknown'`. Other
-clients (mysql2 with an explicit `poolStats`) count completed adapter calls only. Once such an
-application takes a native handle, progress is unobservable and a saturated pool stays `up` with
-`reachable: 'unknown'`.
+clients (mysql2, with or without `poolStats`) count adapter calls only. On every client an adapter
+call counts when it succeeds or when it fails with a code that shows the database refused the
+statement itself, because a database that has stopped answering cannot refuse. Only these codes
+count:
+
+- PostgreSQL: SQLSTATE classes 22, 23 and 54, and `P0001` (a trigger's `RAISE EXCEPTION`).
+- MySQL constraints: 1048, 1062, 1216, 1217, 1364, 1451, 1452 and 3819.
+- MySQL refused values: 1264, 1265, 1292, 1366, 1406, 1411, 1525, 1526, 1690, 3140, 3141, 3151, 3157
+  and 3854.
+- MySQL 1644, a trigger's `SIGNAL` without its own `MYSQL_ERRNO`.
+
+A timeout, a lost connection or a pool refusal does not count, and neither does a refusal with any
+other code, for example a PostgreSQL trigger with its own `ERRCODE`, a MySQL trigger with its own
+`MYSQL_ERRNO`, an SQLite constraint or MariaDB's CHECK failure (4025). A saturated pool whose only
+traffic is such refusals reads `degraded`. Once such an application takes a native handle, its
+queries through that handle are not counted. With a valid `poolStats` snapshot, a saturated pool or
+a refused probe then stays `up` with `reachable: 'unknown'` for as long as it lasts, even if the
+database has stopped answering. Without `poolStats`, a refused or queued probe is `up` only while
+adapter calls count, so a busy replica whose traffic is mostly native can read `degraded`. To keep
+it ready, set `poolStats` and return `total`, `idle: 0` and the number of queued callers as
+`waiting`; mysql2 has no public counters for them, so count them yourself.
 
 The vector-store plugin owns a different pool/probe. Its pgvector arm also treats `idle === 0` and
 `totalCount >= options.max` as saturation, and counts its own statement completions. DatabasePlugin
-uses `idle === 0 && waiting > 0`, or a probe acquire timeout, plus recent progress. Without a
-readable counter source, the indicator cannot identify saturation: a pool timeout or unanswered
-probe is `degraded`.
+uses `idle === 0 && waiting > 0`, a probe acquire timeout, a mysql2 pool refusal, or callers
+queueing in a mysql2 pool, plus recent progress.
 
 A probe that **exists and did not answer** inside the 2-second bound is evidence of trouble and
 reports `degraded` — never `up`, which is the claim that let a stopped database keep taking traffic
@@ -326,6 +394,8 @@ reports `degraded` — never `up`, which is the claim that let a stopped databas
 succeeded). An adapter that ships **no probe** is the opposite case: a probe that was never written
 is evidence of nothing, so the payload omits `reachable` and the status is today's: a probe that was
 never written says nothing about the backend.
+
+<!-- version:history -->
 
 Shipped probes: MongoDB (`db.command({ ping: 1 })` through the optional `IMongoDatabase.command?`
 facade member), Prisma and Drizzle (`SELECT 1`; Drizzle omits the probe for instances without
@@ -339,6 +409,8 @@ the service stops waiting; a probe that expires rejects, which the indicator rep
 | Cosmos DB | `database.read()`, the call `connect()` already requires                            | `401`, `403`, `404`, or an unreachable service                                                                 |
 | DynamoDB  | `GetItem` of the absent key `'__setu_readiness__'` on the `readinessEntity`'s table | `ResourceNotFoundException`, `AccessDeniedException`, `UnrecognizedClientException`, or an unreachable service |
 | Bigtable  | a read of the absent row `'__setu_readiness__'` on the `readinessEntity`'s table    | gRPC `NOT_FOUND`, `PERMISSION_DENIED`, `UNAVAILABLE`, `UNAUTHENTICATED`                                        |
+
+<!-- version:history -->
 
 `readinessEntity` (DynamoDB and Bigtable) names the entity whose mapped table the probe reads, so
 the probe needs only the read permission the application already holds. It defaults to the first

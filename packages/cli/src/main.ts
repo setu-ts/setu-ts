@@ -101,7 +101,7 @@ export function nodeRuntime(): MainRuntime {
 
 /**
  * @ignore Runs the CLI boundary, offering prompts on a TTY when CI allows them.
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function runMain(runtime: MainRuntime, host: MainProcess): Promise<number> {
   if (host.nodeVersion !== undefined && !isSupportedNode(host.nodeVersion)) {
@@ -212,7 +212,7 @@ export async function runMain(runtime: MainRuntime, host: MainProcess): Promise<
  * on Windows, and on any platform where no handler was registered.
  *
  * @param onInterrupt - Replaces the event; for tests
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function nodeProcess(onInterrupt: () => void = emitInterrupt): MainProcess {
   const reader = createLineReader({

@@ -53,6 +53,7 @@ import {
 import { rfc9457Formatter } from '../formatters/rfc9457-formatter.ts';
 import { rfc7807Formatter } from '../formatters/rfc7807-formatter.ts';
 import { maskUrlUserinfoDeep, stringifyMasked } from './mask-url-userinfo-deep.ts';
+import { withoutStacks } from './without-stacks.ts';
 
 /**
  * Options for the {@linkcode errorHandler} middleware factory.
@@ -106,7 +107,9 @@ export interface ErrorHandlerOptions {
   readonly maskInternalErrors?: boolean;
   /**
    * When `true` (the default), logs once at `warn` below 500 and `error`
-   * otherwise. Without a logger, only 5xx reaches runtime.reportError.
+   * otherwise. Without a logger, only 5xx reaches runtime.reportError. A
+   * `warn` line's serialized `cause` carries no `stack` at any depth; an
+   * `error` line's keeps them.
    */
   readonly logErrors?: boolean;
   /**
@@ -162,7 +165,8 @@ const PROBLEM_DETAILS_FORMATTERS: ReadonlySet<ErrorHandlerFormatter> = new Set([
  *    through.
  * 5. When `logErrors` is on and a logger is registered, the error's own message
  *    and cause (URL userinfo masked) are logged with the status the selected
- *    response serves.
+ *    response serves. Below 500 the cause is logged without any stack, at
+ *    every depth; at 500 or more the stacks stay.
  * 6. Otherwise, formats the error via {@linkcode selectFormatter}, optionally
  *    enriches it with a `stack` trace, and sends it with the right status and
  *    content type. The middleware **returns a `HandlerResult`** (short-circuit)
@@ -341,6 +345,12 @@ export function errorHandler(options?: ErrorHandlerOptions): MiddlewareFunction 
  * Logs once through the registered logger, or the runtime sink for 5xx when
  * no logger is registered. Handled 4xx without a logger stays silent.
  *
+ * A served status below 500 logs the error's cause WITHOUT any stack — at
+ * every depth of the cause chain and inside an aggregate's members — keeping
+ * its name, message and classifiers: a client error repeats with every bad
+ * request, and the frames cost kilobytes per line while saying nothing about
+ * the caller's mistake. A served status of 500 or more keeps the stacks.
+ *
  * @param ctx - The request context
  * @param error - The error to log; its message is logged with URL userinfo masked
  * @param statusCode - The status actually served, which a hint may have changed
@@ -376,7 +386,11 @@ function logError(ctx: IRequestContext, error: HttpError, statusCode: number): v
   logger[statusCode < 500 ? 'warn' : 'error'](message, {
     statusCode,
     requestId: ctx.id,
-    ...(error.cause !== undefined && { cause: maskUrlUserinfoDeep(serializeError(error.cause)) }),
+    ...(error.cause !== undefined && {
+      cause: maskUrlUserinfoDeep(
+        statusCode < 500 ? withoutStacks(serializeError(error.cause)) : serializeError(error.cause),
+      ),
+    }),
     ...schemaFailure,
   });
 }

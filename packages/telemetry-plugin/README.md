@@ -211,12 +211,15 @@ sweep dispatched from inside a request does not attribute that row to the reques
 carries the option to OpenTelemetry's own `SpanOptions.root`; an `ITelemetryService` implementation
 that ignores it starts the span under the active span.
 
+<!-- version:history -->
+
 `SpanOptions.links` (since 0.14.0) attaches linked contexts to a span instead of parenting to one of
 them — for a span that summarizes many causally independent inputs. The real implementation converts
 each context exactly as it converts `parentContext` and passes them to the tracer's `startSpan`,
 skipping an invalid one; the no-op service ignores links. The messaging plugin's traced broker uses
 it: a batch delivery opens ONE consumer span with no parent and passes a link to each message's
-propagated context, so the batch relates to each message's trace without being a child of any. The
+propagated context, so the batch relates to each message's trace without being a child of any. That
+batch span also carries `messaging.batch.message_count`, the number of messages in the batch. The
 OpenTelemetry SDK keeps at most `linkCountLimit` links per span (128 by default; set
 `OTEL_SPAN_LINK_COUNT_LIMIT` or the tracer provider's `spanLimits`): each link past the limit drops
 the OLDEST one, counted as a dropped link. A batch larger than that limit (`maxSize` allows up

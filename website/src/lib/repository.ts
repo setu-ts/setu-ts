@@ -1,13 +1,24 @@
 import { execFile } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { PUBLISHED_PACKAGES } from '../../../scripts/release-packages.ts';
 import { EXAMPLES_REPOSITORY_ROUTE } from './docs-links.ts';
 
+/**
+ * Finds the repository root above `from`. This module runs from `src/lib` under the tests and from
+ * a compiled chunk during a build, and Astro decides how deep that chunk sits in `dist`.
+ */
+export function findRepositoryRoot(from: string): string {
+  if (existsSync(resolve(from, 'scripts/release-packages.ts'))) return from;
+  const parent = dirname(from);
+  if (parent === from) throw new Error('website/ must be built inside the Setu-TS repository');
+  return findRepositoryRoot(parent);
+}
+
 /** Repository inputs are read in place; only Astro's output/cache receives rendered content. */
-export const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+export const REPO_ROOT = findRepositoryRoot(dirname(fileURLToPath(import.meta.url)));
 
 /** Reads a canonical repository file. */
 export function readSource(file: string): string {

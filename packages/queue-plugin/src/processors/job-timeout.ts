@@ -52,7 +52,7 @@ export interface AttemptTimeoutOptions {
  * abort. Created per dispatch; {@linkcode AttemptTimeout.dispose} is called in
  * the dispatch finally, so the deadline timer never outlives the attempt.
  *
- * @since 0.14.0
+ * @since 0.14.1
  */
 export class AttemptTimeout {
   readonly #runtime: IRuntimeServices;

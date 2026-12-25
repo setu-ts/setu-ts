@@ -14,13 +14,13 @@ subpaths.
 
 ```bash
 # npm / pnpm / yarn
-npm install @setu-ts/sdk@^0.14.0
+npm install @setu-ts/sdk@^0.14.1
 
 # Bun
-bun add @setu-ts/sdk@^0.14.0
+bun add @setu-ts/sdk@^0.14.1
 
 # Deno
-deno add npm:@setu-ts/sdk@^0.14.0
+deno add npm:@setu-ts/sdk@^0.14.1
 ```
 
 ## Quick Start
@@ -199,11 +199,13 @@ const client = createClient({
 ```
 
 Retries transport rejections and statuses 408, 425, 429, 500-599. By default, only retries safe
-methods (GET, HEAD, OPTIONS, PUT, DELETE). When a retryable response carries a `Retry-After` header
-with delta-seconds, that delay replaces the computed backoff only when it is within the policy cap.
-Set `maxRetryAfterMs` explicitly, or omit it to use the policy's largest backoff after applying
-`maxDelay` and before jitter. A larger hint surfaces the original `HttpClientError` immediately,
-with its headers intact.
+methods (GET, HEAD, OPTIONS, PUT, DELETE). A refusal from a guarded outbound request — the
+`OutboundRequestRefusedError` a `fetch` from `runtime.createGuardedFetch` rejects with — is never
+retried, whatever its reason and method: the guard refuses the same request again. When a retryable
+response carries a `Retry-After` header with delta-seconds, that delay replaces the computed backoff
+only when it is within the policy cap. Set `maxRetryAfterMs` explicitly, or omit it to use the
+policy's largest backoff after applying `maxDelay` and before jitter. A larger hint surfaces the
+original `HttpClientError` immediately, with its headers intact.
 
 A supplied `backoff` must be `'fixed'` or `'exponential'`. An unknown value raises `RangeError` at
 construction.
@@ -300,7 +302,10 @@ on every request.
 What counts as a failure: a 5xx response, a transport rejection, or an exhausted retry sequence. A
 4xx `HttpClientError` does **not** — a bad request means the caller was wrong, not that the origin
 is unhealthy — and on the rate arm it counts as a call the origin answered, so a mostly-404 client
-does not trip on a rare 5xx. A caller abort is not recorded at all.
+does not trip on a rare 5xx. A caller abort is not recorded at all. A guarded outbound refusal
+(`OutboundRequestRefusedError`) is judged by its reason: `redirect` and `response-too-large` mean
+the origin answered, so a refused 5xx is a failure and any other a call it answered; `address`,
+`protocol`, `credentials` and `request-too-large` reasons were never sent and are not recorded.
 
 ### Rate Limiting
 

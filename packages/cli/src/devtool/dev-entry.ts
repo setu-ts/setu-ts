@@ -5,7 +5,7 @@
  * graph imports the diagnostics plugin: the devtool composition exists only
  * here. The production image excludes each member's main.dev.ts through .dockerignore
  * and installs only production dependencies on Node. Deno removes the development-only
- * import pin before caching main.ts through --entrypoint.
+ * import pins before caching main.ts through --entrypoint.
  *
  * The entry READS its credentials; it never generates, writes or prints a pair.
  * The two variable names are approved CLI surface (AI_GUIDELINES §10.2): a
@@ -410,7 +410,7 @@ function isDevEntryPath(path: string): boolean {
  * @param report - Receives one line per file Prettier could not format
  * @param load - Loads Prettier; defaults to the real package
  * @returns The files to write, in the planned order
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function formatForWriter(
   files: readonly GeneratedFile[],

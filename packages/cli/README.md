@@ -34,16 +34,16 @@ setu check
 
 ## Commands
 
-| Command                                                               | What it does                                                                | Guide                                                                     |
-| --------------------------------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
-| `setu new <name>`                                                     | Scaffold a project, or a monorepo root with `--workspace`                   | [Scaffolding projects](https://setu-ts.dev/docs/cli-scaffolding/)         |
-| `setu generate <schematic> <name>` (`setu g`)                         | Generate wired code: controllers, services, jobs, modules and more          | [Generating code and modules](https://setu-ts.dev/docs/cli-generate/)     |
-| `setu add <package>`                                                  | Install a Setu-TS package and register it                                   | [Adding packages](https://setu-ts.dev/docs/cli-add/)                      |
-| `setu generate app <name>`, `setu adopt`, `setu workspace …`          | Add members, convert a project, build and deploy every member               | [Workspaces](https://setu-ts.dev/docs/cli-workspaces/)                    |
-| `setu check`, `setu sync`                                             | Find unregistered code; rewrite CLI-owned files                             | [Wiring check](https://setu-ts.dev/docs/cli-check/)                       |
-| `setu build`, `setu client`, `setu credentials init`, `setu commands` | Production bundle, typed API client, encrypted credentials, plugin commands | [Builds, clients and credentials](https://setu-ts.dev/docs/cli-build/)    |
-| `setu agents`                                                         | Write or check the project's `AGENTS.md` brief                              | [Agent briefs](https://setu-ts.dev/docs/cli-agents/)                      |
-| `setu devtool enable`                                                 | Enable the local diagnostics connector                                      | [Scaffolding projects](https://setu-ts.dev/docs/cli-scaffolding/#devtool) |
+| Command                                                               | What it does                                                                | Guide                                                                                |
+| --------------------------------------------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `setu new <name>`                                                     | Scaffold a project, or a monorepo root with `--workspace`                   | [Scaffolding projects](https://setu-ts.dev/docs/cli-scaffolding/)                    |
+| `setu generate <schematic> <name>` (`setu g`)                         | Generate wired code: controllers, services, jobs, modules and more          | [Generating code and modules](https://setu-ts.dev/docs/cli-generate/)                |
+| `setu add <package>`                                                  | Install a Setu-TS package and register it                                   | [Adding packages](https://setu-ts.dev/docs/cli-add/)                                 |
+| `setu generate app <name>`, `setu adopt`, `setu workspace …`          | Add members, convert a project, build and deploy every member               | [Workspaces](https://setu-ts.dev/docs/cli-workspaces/)                               |
+| `setu check`, `setu sync`                                             | Find unregistered code; rewrite CLI-owned files                             | [Wiring check](https://setu-ts.dev/docs/cli-check/)                                  |
+| `setu build`, `setu client`, `setu credentials init`, `setu commands` | Production bundle, typed API client, encrypted credentials, plugin commands | [Builds, clients and credentials](https://setu-ts.dev/docs/cli-build/)               |
+| `setu agents`                                                         | Write or check the project's `AGENTS.md` brief                              | [Agent briefs](https://setu-ts.dev/docs/cli-agents/)                                 |
+| `setu devtool enable`                                                 | Enable the local diagnostics connector                                      | [Scaffolding projects](https://setu-ts.dev/docs/cli-scaffolding/#enable-the-devtool) |
 
 Options, exit codes and what is not yet supported are on the
 [CLI guide's overview](https://setu-ts.dev/docs/cli/#options).

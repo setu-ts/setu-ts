@@ -1,6 +1,6 @@
 /** Ordered application guidance, checked against source exports by the card gate. */
 import type { ProjectFacts } from './facts.ts';
-import { notInstalledAddables } from './not-installed.ts';
+import { hasPackage, notInstalledAddables } from './not-installed.ts';
 
 /**
  * The verification commands a brief may tell an agent to run, in order.
@@ -26,6 +26,8 @@ export interface IRuleBlock {
   readonly packages: readonly string[];
   readonly text: string;
   readonly applies: (facts: ProjectFacts) => boolean;
+  /** The addable package `text` imports from; one a starter provides may be undeclared. */
+  readonly importsFrom?: string;
 }
 
 /** Fixed order is the priority order in the generated brief. */
@@ -66,7 +68,8 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
   {
     id: 'functional-validation',
     packages: ['validation-plugin'],
-    applies: (f) => f.style === 'functional' && f.installed.has('validation-plugin'),
+    applies: (f) => f.style === 'functional' && hasPackage(f, 'validation-plugin'),
+    importsFrom: 'validation-plugin',
     text: 'Bind const body = validateBody(S); use body as middleware, read body.value(ctx).',
   },
   {
@@ -84,6 +87,8 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
   {
     id: 'errors',
     packages: ['exceptions'],
+    // Read from the manifest alone: `exceptions` is no starter arm, so only a
+    // direct dependency gives a project the factories this rule names.
     applies: (f) => f.installed.has('exceptions'),
     text: 'Use `notFound`, `badRequest`, `unauthorized` factories from `@setu-ts/exceptions`. Preserve the project’s error-handler config; it can render RFC 9457 Problem Details.',
   },
@@ -126,22 +131,19 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
   {
     id: 'full-stack',
     packages: ['react-router-plugin'],
-    applies: (f) => f.installed.has('react-router-plugin') && f.runtime !== 'cloudflare-workers',
+    applies: (f) => hasPackage(f, 'react-router-plugin') && f.runtime !== 'cloudflare-workers',
     text: "Routes: app/routes/. Loaders resolve services with `getService(context, TOKEN)` from `@setu-ts/react-router-plugin`; context keys carry only non-service values. Route middleware (`export const middleware = [requireUser]`) guards pages and actions for sign-in. `pagePolicies` map a route id to `{ middleware: [...], on: 'action' }` — kernel middleware `(ctx, next)` for kernel-level guards (rate limits, uploads) on one operation. The module’s `Map` is a sample store a repository replaces; no other module-level caches. Dev: start:dev (Vite in-process; no build). Production: build then start on Node, Deno, Bun. Style: Tailwind, app/components/ui/, cn. Kernel routes beat pages (generate refuses collisions); prefix APIs /api/. Pages write through their `action` (`<Form>`/`useFetcher`; refusals: `pageAction`, `serviceCall`); files and streams: resource routes. `/api` is for outside callers (`g module --page --api`).",
   },
   {
     id: 'full-stack-workers',
     packages: ['react-router-plugin'],
-    applies: (f) => f.installed.has('react-router-plugin') && f.runtime === 'cloudflare-workers',
+    applies: (f) => hasPackage(f, 'react-router-plugin') && f.runtime === 'cloudflare-workers',
     text: "Routes: app/routes/. Loaders resolve services with `getService(context, TOKEN)` from `@setu-ts/react-router-plugin`; context keys carry only non-service values. Route middleware (`export const middleware = [requireUser]`) guards pages and actions for sign-in. `pagePolicies` map a route id to `{ middleware: [...], on: 'action' }` — kernel middleware `(ctx, next)` for kernel-level guards (rate limits, uploads) on one operation. The module’s `Map` is a sample store a repository replaces; no other module-level caches. Develop: dev script (wrangler dev builds client and server first; no in-process Vite loop). Ship: deploy script. Style: Tailwind, app/components/ui/, cn. Kernel routes beat pages (generate refuses collisions); prefix APIs with /api/. Pages write through their `action` (`<Form>`/`useFetcher`; refusals: `pageAction`, `serviceCall`); files and streams: resource routes. `/api` is for outside callers (`g module --page --api`).",
   },
   {
     id: 'messaging',
     packages: ['messaging-plugin'],
-    applies: (f) =>
-      ['messaging-plugin', 'full-stack-starter', 'microservice-starter'].some((pkg) =>
-        f.installed.has(pkg),
-      ),
+    applies: (f) => hasPackage(f, 'messaging-plugin'),
     text: 'Publish versioned integration-event topics via `CAPABILITIES.MESSAGING`. Consumers: `MessagingPlugin` options or the starter’s messaging option. setu add messaging --broker <name> edits setu.config.ts when it can, else prints the line.',
   },
   {

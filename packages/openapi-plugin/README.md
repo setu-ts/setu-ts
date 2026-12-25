@@ -44,8 +44,9 @@ response bodies — including one nested inside another — is hoisted into `com
 by `$ref` from each of those sites.
 
 Reuse means the **same schema object**, not an equal one: two separately constructed but
-structurally identical schemas are two schemas and each stays where it is. Only object, array,
-composition and enum shapes are hoisted; nullable primitives stay inline, like other primitives,
+structurally identical schemas are two schemas and each stays where it is. Without an id, only
+object, array, `anyOf`/`allOf` composition and enum shapes are hoisted; a discriminated union that
+separate bodies or responses share stays inline, and so do primitives and nullable primitives,
 because a reused primitive is smaller inline than as a `$ref`. Parameter schemas are never hoisted,
 because a parameter list is built by destructuring the transformed object's `properties`, and a
 `$ref` has none.
@@ -89,17 +90,31 @@ await app.start({ port: 3000 });
 
 A hoisted node uses its own Zod `.meta({ id })` / registry id when it has one; otherwise its name
 uses the first operation's body/response hint plus the node's schema path, such as
-`PostOrdersBodyLinesItems`. Roots reserve their own name before descending. Nullable primitives stay
-inline. Explicit ids keep names independent of operation order; anonymous nodes still depend on
-their first use site. This changes some component/type names from 0.11.0: regenerate the document
-and client together and review the `setu client --check` diff.
+`PostOrdersBodyLinesItems`. Roots reserve their own name before descending. Nullable primitives
+without an id stay inline. An explicit id keeps the base name independent of operation order;
+anonymous nodes still depend on their first use site. This changes some component/type names from
+0.11.0: regenerate the document and client together and review the `setu client --check` diff. A
+schema carrying an id is a component at any use count, a primitive included, where an anonymous
+schema used once would inline. The id names one component. A use that is documented separately gets
+a name of its own, either the next free one (`Order2`) or one from the place it is used
+(`PostOrdersBody`): the other form, when the request and response forms differ, as a plain
+`z.object`'s do (only the response form closes it to extra fields); a `.describe()`, `.meta()` or
+refined copy in another body or response than its original; a use in `params`, `query` or `headers`;
+and a use of a schema that an `addSchema` schema contains. The order of operations decides which use
+keeps the id. In bodies and responses, a schema registered with `addSchema` keeps the registered
+name instead of its id, and its request form, when it differs, is `<name>Input`; when it carries an
+id, each of those names is a `$ref` to an extra component such as `Schema`.
+
+<!-- version:history -->
 
 **Single-use and primitive anonymous definitions inline (0.14.0).** An anonymous definition
-referenced exactly once among the reachable references — or one whose content is a primitive, a
-nullable primitive or an enum, whatever its count — is inlined: the `$ref` node is replaced with the
-definition, with any sibling keys already on the ref node (a `description`) kept and winning. Every
-other anonymous definition (an object or array referenced twice or more, or a recursive one) stays
-and is hoisted as before; named definitions (`.meta({ id })`, registry ids) stay components.
+referenced exactly once among the reachable references — or one whose content is a primitive or a
+nullable primitive, whatever its count, or an enum or a union of primitives repeated inside one body
+or response (a reused `formFile()` schema keeps one component) — is inlined: the `$ref` node is
+replaced with the definition, with any sibling keys already on the ref node (a `description`) kept
+and winning. Every other anonymous definition (an object or array referenced twice or more, or a
+recursive one) stays and is hoisted as before, and so is one enum or union of primitives that
+separate bodies or responses use; named definitions (`.meta({ id })`, registry ids) stay components.
 Documents therefore lose components named `<Root><Property>` that were single-use, and their content
 moves inline: a generated client that imported such a type name loses it, and the way out is
 `.meta({ id })` on that child.
@@ -166,11 +181,15 @@ throw `TypeError` at construction. `SwaggerUiOptions.assets` selects the same mo
 | `deriveErrorResponses` | `boolean`                        | `true`                                | Document the errors a route's own middleware answers with.   |
 | `errorSchema`          | `'rfc9457'`                      | —                                     | Give generated error responses an RFC 9457 body.             |
 
+<!-- version:history -->
+
 The remaining options come from `OpenApiGeneratorOptions` (title, version, servers,
 `securitySchemes`, and the rest of the document metadata). `OpenApiPluginOptions.documents` (a
 record of `OpenApiDocumentDefinition`) and `SwaggerOptions.primary` /
 `SwaggerOptions.persistAuthorization` (0.14.0) are described under
 [Several documents in one Swagger UI](#several-documents-in-one-swagger-ui-0140).
+
+<!-- version:history -->
 
 ### Several documents in one Swagger UI (0.14.0)
 
@@ -182,8 +201,7 @@ document is served at its own endpoint (default `/openapi/<name>.json`), exclude
 document, and built at start-up with the whole document; the built documents are the cached ones the
 spec routes serve (a later `addSchema` invalidates them as today).
 `OpenApiService.getDocument(name)` returns one (unknown name → `OpenApiDocumentOptionsError`);
-`getDocument` is a method on the class, not on the `IOpenApiService` interface a capability lookup
-returns, so it is reached through the class instance.
+`getDocument` is on the `IOpenApiService` interface, so a capability lookup reaches it.
 
 `OpenApiDocumentDefinition` is
 `{ prefixes, endpoint?, title?, version?, description?, servers?, securitySchemes?, security?, deriveSecurity? }`,
@@ -221,12 +239,16 @@ app.register(
 // GET /openapi/v1.json → the named document, listed in the same Swagger UI
 ```
 
+<!-- version:history -->
+
 `OpenApiGeneratorOptions.onWarning` (0.14.0) receives the generator's warnings — a reserved header
 name dropped from a route's parameters, an empty named document, and any other diagnostic the
 generator cannot surface in the document itself. Each distinct message fires at most once per
 generator instance. Unset, warnings are discarded: a standalone `OpenApiGenerator` user opts in by
 setting it. `OpenApiPlugin` sets it to the registered logger's `warn` when none is given and a
 logger is registered.
+
+<!-- version:history -->
 
 **The `Authorization` header parameter (0.14.0).** A header parameter named `Authorization`,
 `Accept` or `Content-Type` (case-insensitive) is dropped from the operation's parameters with one
@@ -413,14 +435,14 @@ as `multipart/form-data` only, whether or not it declares a body schema. The gen
 upload brand each upload middleware carries, and every one adds its field as a binary file:
 `{ type: 'string', format: 'binary', contentMediaType: 'application/octet-stream' }`, or an array of
 it unless `maxFiles` is exactly 1. The field is not required (the middleware accepts zero files)
-unless the declared body lists it as required, and a `mimeTypes` allow-list becomes the field's
-`encoding` `contentType`. The declared body's properties are merged into one flat object, never
-`allOf`, so a body schema shared by several upload routes still generates a client; a component that
-inlining leaves unreferenced is not emitted. A body that is not a plain object (a union or a
-nullable object; an intersection of objects is merged with no warning) is documented by its file
-fields alone, with one `onWarning` naming the route. A validation body brand without `forms: true`
-keeps the document multipart and warns once, naming the route: that validator answers a multipart
-request `415` until `forms: true` is added.
+unless the declared body lists it as required, and an `allowedMimeTypes` allow-list (which the brand
+records as `mimeTypes`) becomes the field's `encoding` `contentType`. The declared body's properties
+are merged into one flat object, never `allOf`, so a body schema shared by several upload routes
+still generates a client; a component that inlining leaves unreferenced is not emitted. A body that
+is not a plain object (a union or a nullable object; an intersection of objects is merged with no
+warning) is documented by its file fields alone, with one `onWarning` naming the route. A validation
+body brand without `forms: true` keeps the document multipart and warns once, naming the route: that
+validator answers a multipart request `415` until `forms: true` is added.
 
 A route whose multipart body has a file field **and** a `formJson()` field generates a typed client:
 the generated client sends the `formJson()` field as a JSON part — a `Blob` with the field's JSON

@@ -69,7 +69,7 @@ export interface RealtimeArm {
 
 /**
  * How a caller composes the starter's plugin list.
- * @since 0.14.0
+ * @since 0.14.1
  */
 export interface StarterComposition {
   /**

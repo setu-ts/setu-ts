@@ -81,7 +81,7 @@ async function importKey(
  * ```typescript
  * const key = generateCredentialsKey(runtime);
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export function generateCredentialsKey(runtime: Pick<IRuntimeServices, 'randomBytes'>): string {
   return encode(runtime.randomBytes(KEY_BYTES));
@@ -100,7 +100,7 @@ export function generateCredentialsKey(runtime: Pick<IRuntimeServices, 'randomBy
  * ```typescript
  * const text = await sealCredentials(subtle, key, { DATABASE_URL: 'postgres://…' }, randomBytes);
  * ```
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function sealCredentials(
   subtle: SubtleCrypto,
@@ -144,7 +144,7 @@ export async function sealCredentials(
  * @param text - The file content
  * @returns The credentials, as a frozen object without a prototype
  * @throws {CredentialsFileError} `key`, `format`, `decrypt` or `value`; never with a key or value in the message
- * @since 0.14.0
+ * @since 0.14.1
  */
 export async function openCredentials(
   subtle: SubtleCrypto,
