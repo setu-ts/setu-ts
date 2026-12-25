@@ -134,7 +134,16 @@ describe.each(RUNTIMES)('the host rule on $name', (runtime) => {
     .each(['http://canary@b.test/seen', 'http://canary.test\\y/seen'])(
     'refuses the target %s',
     async (target) => {
-      await refused(server, send(server.port, get(['a.test'], target)));
+      const answer = send(server.port, get(['a.test'], target));
+      if (runtime.name === 'node' && target.includes('\\')) {
+        // Node's own parser refuses this one, with no body.
+        expect(await answer).toMatchObject({
+          status: 400,
+          reply: expect.not.stringContaining('canary'),
+        });
+        return;
+      }
+      await refused(server, answer);
     },
   );
 

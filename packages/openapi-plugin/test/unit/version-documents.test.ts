@@ -491,7 +491,7 @@ describe('how a document says which version a call selects', () => {
     'keeps %s, which names the version by hand, over its plain twin, and says so',
     (type) => {
       const byHand = z.object({ mine: z.string() });
-      const content = { 'application/json': z.object({}), [type]: byHand };
+      const content = { 'application/json': { schema: z.object({}) }, [type]: { schema: byHand } };
       const { operation, warnings } = operationOf(MEDIA, {
         schema: { response: { 200: { content } } } as never,
       });
@@ -505,6 +505,23 @@ describe('how a document says which version a call selects', () => {
       ]);
     },
   );
+
+  it('knows the same media type whatever the order of its parameters', () => {
+    const content = { 'text/x;b=2;a=1': {}, 'text/x;v=1;a=1;b=2': {} };
+    const { operation, warnings } = operationOf(MEDIA, {
+      schema: { response: { 200: { content } } },
+    });
+    expect(Object.keys(operation.responses['200']!.content!)).toEqual(['text/x;v=1;a=1;b=2']);
+    expect(warnings).toHaveLength(1);
+  });
+
+  it('adds the version to a media type it cannot read', () => {
+    const { operation, warnings } = operationOf(MEDIA, {
+      schema: { response: { 200: { content: { json: {} } } } },
+    });
+    expect(Object.keys(operation.responses['200']!.content!)).toEqual(['json;v=1']);
+    expect(warnings).toEqual([]);
+  });
 
   it.each(['Accept', 'content-type', 'Authorization'])(
     'warns once when the version header is %s, which OpenAPI ignores',

@@ -564,13 +564,14 @@ describe('an id names its component however many sites reach the schema', () => 
           z.object({ kind: z.literal('b') }),
         ]),
       ],
-    ])('adds no number to the name of a copy that stays inline: %s', (_, schema) => {
+    ])('refers a copy to the component it was made from, with no number: %s', (_, schema) => {
       const copy = schema.meta({ id: 'Original' }).describe('Old').meta({ deprecated: true });
       const doc = new OpenApiGenerator({}).generate(
         ['/a', '/b'].map((path) => response(path, z.object({ copy }))),
       );
-      expect(schemasOf(doc)).toContain('GetAResponse200Copy');
-      expect(schemasOf(doc)).not.toContain('GetAResponse200Copy2');
+      expect(schemasOf(doc)).toContain('Original');
+      expect(schemasOf(doc)).not.toContain('Original2');
+      expect(JSON.stringify(doc.paths).split('"#/components/schemas/Original"')).toHaveLength(3);
     });
 
     it('keeps the fields of a recursive schema refined after its id', () => {
