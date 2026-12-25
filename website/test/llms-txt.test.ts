@@ -10,6 +10,7 @@ import {
   docsPageSlug,
   docsPageRoute,
   docsPageTitle,
+  exampleEntry,
   markdownLinkTargets,
   orderDocsPages,
   renderedDocPages,
@@ -17,7 +18,7 @@ import {
   writeLlmsFiles,
 } from '../scripts/llms.mjs';
 import { DOCS_DESCRIPTIONS, DOCS_NAV } from '../src/lib/docs-nav.ts';
-import { EXAMPLE_FILES, PACKAGES, TRACKED_FILES, readSource } from '../src/lib/repository.ts';
+import { APPS, EXAMPLE_FILES, PACKAGES, TRACKED_FILES, readSource } from '../src/lib/repository.ts';
 
 const scratch = resolve('../.tmp/site-llms');
 afterEach(() => rm(scratch, { recursive: true, force: true }));
@@ -136,6 +137,7 @@ describe('buildLlmsIndex', () => {
     const { grouped, more } = orderDocsPages(pages, nav);
     return buildLlmsIndex({
       grouped,
+      examples: [{ app: 'minimal', title: 'Minimal example', description: 'One route.' }],
       more,
       descriptions,
       packages,
@@ -160,6 +162,10 @@ describe('buildLlmsIndex', () => {
       '- [MVC pattern](https://setu-ts.dev/docs/mvc/): Views.',
       '- [Pages and actions](https://setu-ts.dev/docs/pages/): Loaders.',
       '',
+      '## Examples',
+      '',
+      '- [Minimal example](https://setu-ts.dev/examples/minimal/): One route.',
+      '',
       '## More',
       '',
       '- [Setu-TS Framework Documentation](https://setu-ts.dev/docs/): The hub.',
@@ -183,6 +189,7 @@ describe('buildLlmsIndex', () => {
     expect(() =>
       buildLlmsIndex({
         grouped,
+        examples: [],
         more,
         descriptions: {},
         packages: [],
@@ -193,6 +200,7 @@ describe('buildLlmsIndex', () => {
     expect(() =>
       buildLlmsIndex({
         grouped: headed.grouped,
+        examples: [],
         more: headed.more,
         descriptions,
         packages: [],
@@ -209,13 +217,31 @@ describe('buildLlmsIndex', () => {
     const { grouped, more } = orderDocsPages(pages, DOCS_NAV);
     const text = buildLlmsIndex({
       grouped,
+      examples: APPS.map((app) =>
+        exampleEntry(app, readSource(`apps/${app}/README.md`), EXAMPLE_FILES),
+      ),
       more,
       descriptions: DOCS_DESCRIPTIONS,
       packages: PACKAGES,
       checkRepairs: { title: docsPageTitle(readSource('packages/cli/skills/setu-check/SKILL.md')) },
     });
     const headings = [...text.matchAll(/^## (.+)$/gm)].map((match) => match[1]);
-    expect(headings).toEqual([...DOCS_NAV.map((group) => group.label), 'More', 'Packages']);
+    expect(headings).toEqual([
+      ...DOCS_NAV.map((group) => group.label),
+      'Examples',
+      'More',
+      'Packages',
+    ]);
+    // Every walkthrough page once, on one line, with something to say and no relative link.
+    const examples = text.slice(text.indexOf('## Examples'), text.indexOf('## More')).trim();
+    const entries = examples.split('\n').slice(2);
+    expect(entries).toHaveLength(APPS.length);
+    entries.forEach((entry, index) => {
+      expect(entry).toMatch(
+        new RegExp(`^- \\[.+\\]\\(https://setu-ts\\.dev/examples/${APPS[index]}/\\): .{20,}$`),
+      );
+      expect(entry).not.toMatch(/<!--|\]\((?!https?:)/);
+    });
     const docUrls = [...text.matchAll(/\((https:\/\/setu-ts\.dev\/docs[^)]*)\)/g)].map(
       (match) => match[1],
     );
@@ -228,6 +254,46 @@ describe('buildLlmsIndex', () => {
     expect(text).not.toContain('releasing');
     expect(text).toContain('https://setu-ts.dev/packages/cli/check-repairs/');
   });
+});
+
+describe('exampleEntry', () => {
+  it('reads the first heading and paragraph, past comments, joined and with absolute links', () => {
+    const readme = [
+      '\uFEFF<!-- # Not the title -->',
+      '',
+      '<!--',
+      'Not the paragraph either.',
+      '-->',
+      '',
+      '# The `teams` example',
+      '',
+      '<!-- a note for editors -->',
+      '',
+      '> A quote is not the first paragraph.',
+      '',
+      'Roles per team, as the',
+      '  [CLI guide](../../docs/cli.md) and [below](#run) say.  ',
+      'See [the site](https://example.com/x).',
+      '',
+      'A second paragraph.',
+      '',
+    ].join('\r\n');
+    expect(exampleEntry('teams', readme)).toEqual({
+      app: 'teams',
+      title: 'The `teams` example',
+      description:
+        'Roles per team, as the [CLI guide](https://setu-ts.dev/docs/cli/) and [below](https://setu-ts.dev/examples/teams/#run) say. See [the site](https://example.com/x).',
+    });
+  });
+
+  it.each(['no heading\n', '# Only a title\n', '#\n\nText.\n', '## Two\n\nText.\n'])(
+    'refuses %j by the README it cannot name',
+    (readme) => {
+      expect(() => exampleEntry('teams', readme)).toThrow(
+        'llms: apps/teams/README.md has no H1 and paragraph to name in the index',
+      );
+    },
+  );
 });
 
 describe('rewriteMarkdownLinks', () => {
