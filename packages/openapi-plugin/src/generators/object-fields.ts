@@ -171,7 +171,7 @@ function listedKeys(
  * record is merged with other fields.
  *
  * @returns The part without `propertyNames`, or `undefined` when its key schema
- * is no list of names
+ * is no list of names, or has fields or patterns beside it
  */
 function withoutPropertyNames(part: ObjectPart, resolve: Resolve): ObjectPart | undefined {
   const { propertyNames, ...rest } = part;
@@ -180,7 +180,9 @@ function withoutPropertyNames(part: ObjectPart, resolve: Resolve): ObjectPart | 
   const rules = Object.keys(names).filter((key) => asserts(key) && key !== 'type');
   if (rules.length === 0) return rest;
   const keys = listedKeys(names, resolve);
-  if (keys === undefined || rest.properties !== undefined) return undefined;
+  if (keys === undefined || rest.properties !== undefined || rest.patternProperties !== undefined) {
+    return undefined;
+  }
   const { additionalProperties, ...other } = rest;
   const value = typeof additionalProperties === 'object' ? additionalProperties : {};
   const properties = Object.fromEntries(keys.map((key) => [key, value]));

@@ -1698,16 +1698,19 @@ export class OpenApiGenerator {
       paramsTransformed = paramsObj.properties ?? {};
     }
 
-    // Add path parameters. A path parameter with no entry in the route's
-    // `params` schema falls back to `{ type: 'string' }` rather than the empty
+    // Add path parameters. A path parameter that the route's `params` schema
+    // does not list, or says nothing about, falls back to `{ type: 'string' }` rather than the empty
     // schema, which OpenAPI reads as "any type": every path segment arrives as
     // a string, so an untyped parameter renders as `any` in Swagger UI and
     // generates an `unknown` argument in client codegen for no reason.
     for (const paramName of pathParams) {
-      const paramSchema =
-        paramsTransformed && paramName in paramsTransformed
+      const declared =
+        paramsTransformed !== undefined && Object.hasOwn(paramsTransformed, paramName)
           ? paramsTransformed[paramName]
-          : defaultPathParamSchema();
+          : {};
+      const paramSchema = constrains(declared)
+        ? declared
+        : { ...defaultPathParamSchema(), ...declared };
 
       parameters.push({
         name: paramName,

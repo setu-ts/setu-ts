@@ -34,7 +34,7 @@ describe('the fields of each part of a body', () => {
     expect(names(z.record(z.union([z.literal(['x', 'y']), z.enum(['z'])]), value))).toEqual([
       ['x', 'y', 'z'],
     ]);
-    expect(names(z.record(z.enum(Level), value))[0]).toContain('1');
+    expect(names(z.record(z.enum(Level), value))).toEqual([['1']]);
     expect(names(z.record(z.string(), value))).toEqual([[]]);
   });
 

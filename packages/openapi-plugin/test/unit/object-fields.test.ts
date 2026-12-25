@@ -145,6 +145,7 @@ describe('objectFieldsOf', () => {
   it.each([
     ['a pattern', record({ type: 'string', pattern: '^x' })],
     ['a length', record({ type: 'string', minLength: 2 })],
+    ['patterns beside them', record({ enum: ['x'] }, { patternProperties: { '^x': text } })],
     ['fields beside its keys', record({ enum: ['x'] }, { properties: { x: text } })],
   ])('leaves out a record whose keys have %s', (_name, part) => {
     expect(merge(object({ a: text }), part)).toEqual({

@@ -96,8 +96,14 @@ function objectShapeOf(schema: unknown): Shape | undefined {
 function listedKeysOf(keySchema: unknown): readonly string[] {
   const def = record(internals(unwrap(keySchema))?.['def']);
   switch (def?.['type']) {
-    case 'enum':
-      return Object.values(record(def['entries']) ?? {}).map(String);
+    case 'enum': {
+      const entries = Object.entries(record(def['entries']) ?? {});
+      const numbers = entries.flatMap(([, value]) => (typeof value === 'number' ? [value] : []));
+      // A numeric TypeScript enum also maps each number back to its name.
+      return entries
+        .filter(([name]) => !numbers.includes(Number(name)))
+        .map(([, value]) => String(value));
+    }
     case 'literal':
       return (def['values'] as readonly unknown[]).map(String);
     case 'union':
