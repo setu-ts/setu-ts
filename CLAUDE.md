@@ -1061,7 +1061,7 @@ here.
   that name the queue, Workers realtime links that reopen and leave no socket behind, mail events
   with a queue per listener, a sender per email notification, and a guard around `ctx.logger` so a
   failing logger cannot stop the application, while `audit.log()` reports it; 27 V14/V13 rows) —
-  complete (PR pending).
+  complete (PR #652).
 - **JSR mirror** (`.github/workflows/` + `scripts/` + `runtime` + docs — every release also
   published to JSR by a `jsr` job beside npm's, staged from package.json, a PR dry-run gate and a
   manual backfill for a failed JSR job; off-roadmap, `chore/` approved 2026-12-22) — complete (PR
