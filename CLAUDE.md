@@ -1071,7 +1071,7 @@ here.
   flows bound to a tenant, refresh families in one record, audit rows that say when a sign-in
   happened, one event queue per listener, tenant writes compared exactly, conditional writes checked
   again at a memory or D1 commit, and error texts that say only what failed; security-audited) —
-  complete (PR pending).
+  complete (PR #654).
 - **Milestone 152c** (`runtime`, `kernel`, `common`, `telemetry-plugin`, `metrics-plugin`,
   `openapi-plugin`, `sdk`, `grpc-plugin`, `websocket-plugin`, `decorator-plugin`, `static-plugin`,
   `testing` and the website — HTTP, observability and clients: OpenTelemetry peers that install
