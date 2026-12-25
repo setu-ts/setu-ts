@@ -333,10 +333,12 @@ describe('DurableObjectBackplane.connect bound', () => {
       answers[index]!(socket);
       await connecting;
     }
-    old.receive(JSON.stringify(FRAME));
+    // From another replica: this one's own frames are ignored on any socket.
+    const theirs = { ...FRAME, origin: 'replica-b' };
+    old.receive(JSON.stringify(theirs));
     expect(received).toEqual([]);
-    live.receive(JSON.stringify(FRAME));
-    expect(received).toEqual([FRAME]);
+    live.receive(JSON.stringify(theirs));
+    expect(received).toEqual([theirs]);
   });
 
   it('rejects a call that joined an attempt another call gave up on', async () => {
@@ -632,10 +634,11 @@ describe('DurableObjectBackplane links and hub publish', () => {
     const got: RealtimeFrame[] = [];
     backplane.openConnectionLink('c1', (f) => got.push(f));
     await setImmediate();
+    const opening = held.length;
 
     await backplane.publishViaHub(FRAME);
 
-    expect(held).toHaveLength(1);
+    expect([opening, held.length]).toEqual([1, 2]);
     expect(got).toEqual([FRAME]);
   });
 

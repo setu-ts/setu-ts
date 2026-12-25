@@ -118,7 +118,7 @@ release whose `SendEmailCommand` accepts `Content.Simple.Attachments`.
 
   | Provider   | Failure                                                                                                                                            | Answer       |
   | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
-  | `smtp`     | refused, unknown host, or a connect or greeting timeout                                                                                            | `503`        |
+  | `smtp`     | refused or reset while connecting, unknown host, or a connect or greeting timeout                                                                  | `503`        |
   | `smtp`     | a temporary refusal (a `4xx` reply, the greeting included)                                                                                         | `503`        |
   | `smtp`     | any other lost or stalled connection                                                                                                               | `504`        |
   | `sendgrid` | refused, unknown host, `429`, `503`                                                                                                                | `503`        |

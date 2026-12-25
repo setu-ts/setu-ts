@@ -150,8 +150,8 @@ export function toAnsweredFault(
  * measured to give.
  *
  * nodemailer reports a connection lost after the message body the same way as
- * one lost before it, so every lost connection is a `504`, one lost during the
- * TLS handshake included. An untrusted certificate, a plain port or a port that
+ * one lost before it, so every connection lost after it opened is a `504`, one
+ * lost during the TLS handshake included. An untrusted certificate, a plain port or a port that
  * is not one (`originalCode` says which) is a configuration mistake and stays
  * as it is.
  *

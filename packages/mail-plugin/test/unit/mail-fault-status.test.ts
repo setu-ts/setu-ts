@@ -141,9 +141,11 @@ describe('SMTP', () => {
         }
       });
     };
+    // Once the client's bytes arrive: a reset at accept can reach it as a failed connect.
+    const resetHandshake = (socket: Socket): void => void socket.once('data', () => reset(socket));
     for (const [name, options, status] of [
       ['closed', { port: await listen(createServer(close)), secure: true }, 504],
-      ['reset', { port: await listen(createServer(reset)), secure: true }, 504],
+      ['reset', { port: await listen(createServer(resetHandshake)), secure: true }, 504],
       ['STARTTLS', { port: await listen(createServer(offersStartTls)) }, 504],
       ['port 99999', { port: 99_999 }, MASKED],
     ] as const) {

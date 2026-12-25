@@ -268,8 +268,9 @@ export class SesProvider implements MailProvider {
    *
    * @param message - The outgoing mail
    * @throws {Error} If the provider is not connected, or on any other refusal
-   * @throws {BackendUnavailableError} When SES refuses the connection, throttles
-   *   the send or answers 503, on the SDK's first attempt
+   * @throws {BackendUnavailableError} When no connection could be opened
+   *   (refused, unknown host), or SES throttles the send or answers 503, on the
+   *   SDK's first attempt
    * @throws {BackendOutcomeUnknownError} When the send does not settle within
    *   `requestTimeoutMs`, SES answers 500, 502 or 504, the connection is lost,
    *   or one of the cases above follows an SDK retry

@@ -177,10 +177,14 @@ describe('mail event delivery', () => {
     source.subscribe(never);
     for (const subject of ['called', 'waits', 'dropped']) await source.dispatch(event(subject));
     expect(warnings).toEqual([droppedWarning(1)]);
-    // The alert of the first warning was dropped too.
+    // The first warning's own alert was dropped too, and is reported next.
     await vi.advanceTimersByTimeAsync(WARNING_INTERVAL_MS);
     await source.dispatch(event('dropped'));
-    expect(warnings.filter((text) => text === droppedWarning(2))).toHaveLength(1);
+    expect(warnings).toEqual([droppedWarning(1), droppedWarning(1)]);
+    // That warning's alert and the event itself wait for the interval after it.
+    await vi.advanceTimersByTimeAsync(WARNING_INTERVAL_MS);
+    await source.dispatch(event('dropped'));
+    expect(warnings).toEqual([droppedWarning(1), droppedWarning(1), droppedWarning(2)]);
   });
 
   it('gives a function subscribed twice each event twice, still one call at a time', async () => {
