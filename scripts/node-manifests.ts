@@ -613,7 +613,8 @@ export function renderRootPackageJson(): string {
         'release:publish': 'node scripts/npm-publish.ts',
         'release:link-repos': 'node scripts/link-jsr-repos.ts',
         'release:archive-old-scope': 'node scripts/archive-old-scope.ts',
-        'release:set-metadata': 'node scripts/set-jsr-metadata.ts',
+        'release:jsr-manifests': 'node scripts/jsr-manifests.ts',
+        'release:jsr-publish': 'node scripts/jsr-publish.ts',
         lint: 'eslint .',
         // `'!**/.tmp'` keeps Prettier out of every `.tmp`, the root's and any nested one (a
         // worktree's under `.claude/worktrees/`). Its CLI lists every file under `.` before it
