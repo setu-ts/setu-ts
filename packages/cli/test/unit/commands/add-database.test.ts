@@ -76,7 +76,7 @@ it.each(['optionalDependencies', 'peerDependencies'] as const)(
   },
 );
 
-it('loads each generated config without DATABASE_URL, leaving the check to the tool', async () => {
+it('loads each generated config without DATABASE_URL, and names it when drizzle-kit reads the URL', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'setu-db-config-'));
   try {
     for (const type of ['drizzle', 'prisma'] as const) {
@@ -91,7 +91,9 @@ it('loads each generated config without DATABASE_URL, leaving the check to the t
       await writeFile(file, source);
       const env: NodeJS.ProcessEnv = { ...process.env };
       delete env['DATABASE_URL'];
-      const script = `const c = await import(${JSON.stringify(pathToFileURL(file).href)}); console.log(JSON.stringify(c.default));`;
+      const script = `const { default: c } = await import(${JSON.stringify(pathToFileURL(file).href)});
+let error; try { c.dbCredentials?.url; } catch (cause) { error = cause.message; }
+console.log(JSON.stringify({ dialect: c.dialect, datasource: c.datasource, error }));`;
       const result = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
         cwd: dir,
         env,
@@ -99,12 +101,20 @@ it('loads each generated config without DATABASE_URL, leaving the check to the t
       });
       expect(result.status, result.stderr).toBe(0);
       const loaded = JSON.parse(result.stdout) as {
-        dbCredentials?: { url?: string };
+        dialect?: string;
         datasource?: { url?: string };
+        error?: string;
       };
-      // drizzle-kit types the URL as a string, so it gets ''; Prisma names a missing one.
-      if (type === 'drizzle') expect(loaded.dbCredentials?.url).toBe('');
-      else expect(loaded.datasource).toEqual({});
+      // Prisma names a missing URL itself; drizzle-kit names only its option.
+      expect(loaded).toEqual(
+        type === 'drizzle'
+          ? {
+              dialect: 'postgresql',
+              error:
+                'DATABASE_URL is not set: set it in .env (.env.example shows it) or in the environment.',
+            }
+          : { datasource: {} },
+      );
     }
   } finally {
     await rm(dir, { recursive: true, force: true });

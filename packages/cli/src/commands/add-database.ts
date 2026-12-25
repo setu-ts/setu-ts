@@ -339,9 +339,9 @@ export function withDatabaseScripts(
 /**
  * Create-only config the chosen schema tool reads; schemas belong to the application.
  *
- * Each config reads `DATABASE_URL` and leaves the check to the tool: with no URL, Prisma 7 and
- * drizzle-kit 0.31 run the commands that never connect and refuse the ones that do
- * (Prisma names the command, drizzle-kit the missing `url`).
+ * With no `DATABASE_URL`, both tools run the commands that never connect. Prisma 7 refuses the
+ * others itself. drizzle-kit 0.31 reads `dbCredentials.url` only for a command that connects and
+ * names the option rather than the variable, so its config throws an error that names the variable.
  * `add-database-tools.test.ts` runs both installed tools to keep that true.
  */
 export function databaseConfig(
@@ -373,14 +373,18 @@ for (const file of ${JSON.stringify(envFiles)}) {
           : 'postgresql://postgres:postgres@127.0.0.1:5432/app',
       contents: `import { defineConfig } from 'drizzle-kit';
 ${loadEnv}
-// Unset in a fresh checkout: copy .env.example to .env. generate and check never connect;
-// drizzle-kit refuses a command that does when the URL is empty.
-const url = process.env.DATABASE_URL ?? '';
 export default defineConfig({
   dialect: '${dialect}',
   schema: './src/database/schema.ts',
   out: './drizzle',
-  dbCredentials: { url },
+  dbCredentials: {
+    // Read only by a command that connects: generate and check run without it.
+    get url() {
+      const url = process.env.DATABASE_URL;
+      if (url) return url;
+      throw new Error(${JSON.stringify(`DATABASE_URL is not set: set it in ${envFiles.join(' or ')} (.env.example shows it) or in the environment.`)});
+    },
+  },
 });
 `,
     };
