@@ -10,18 +10,24 @@ import type { NotificationChannel } from '../interfaces/index.ts';
 /** A control character (a line break and NUL included) or a Unicode line separator. */
 const CONTROL = /[\p{Cc}\u2028\u2029]/u;
 
-/** One bare address: no space, and none of the characters that separate or group addresses. */
-const ADDRESS = String.raw`[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+`;
-
 /** An address alone, or in angle brackets after an optional quoted or plain name. */
-const ONE_SENDER = new RegExp(
-  String.raw`^(?:${ADDRESS}|(?:"(?:[^"\\]|\\.)*"\s*|[^@<>()[\]\\,;:"]*)<${ADDRESS}>)$`,
-  'u',
-);
+const SENDER = /^(?:([^<>"]+)|(?:"(?:[^"\\]|\\.)*"\s*|[^@<>()[\]\\,;:"]*)<([^<>]+)>)$/u;
+
+/**
+ * One label of an address: no space, no invisible character, and none of the
+ * characters that separate or group addresses.
+ */
+const LABEL = String.raw`[^\s@.<>()[\]\\,;:"\p{Cf}\p{DI}]+`;
+const ADDRESS = new RegExp(String.raw`^${LABEL}(?:\.${LABEL})*@${LABEL}(?:\.${LABEL})*$`, 'u');
 
 /** Whether a sender is exactly one address, with or without a display name. */
 function isOneSender(from: string): boolean {
-  return !CONTROL.test(from) && ONE_SENDER.test(from.trim());
+  if (CONTROL.test(from)) return false;
+  const match = SENDER.exec(from.trim());
+  const address = match?.[1] ?? match?.[2];
+  // A mail library rewrites a domain to its compatibility form, which turns a
+  // full-width comma into a plain one, so that form is checked as well.
+  return address !== undefined && ADDRESS.test(address) && ADDRESS.test(address.normalize('NFKC'));
 }
 
 /**

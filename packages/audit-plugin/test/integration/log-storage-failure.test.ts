@@ -151,13 +151,16 @@ describe("AuditPlugin({ storage: 'log' }) with a logger that fails", () => {
 
   it('leaves a sign-in unchanged when the last-resort channel fails too', async () => {
     const { app, signIn } = recordingApplication(deadLogger(failures[0]![1]));
+    let calls = 0;
     const unhandled = await onApplication(app, async () => {
       const runtime = app.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
       vi.spyOn(runtime, 'reportError').mockImplementation(() => {
+        calls++;
         throw new Error('stderr');
       });
       await expect(signIn()).resolves.toBeUndefined();
     });
+    expect(calls).toBe(1);
     expect(unhandled).toEqual([]);
   });
 
