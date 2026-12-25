@@ -43,6 +43,8 @@ All notable changes to this project are documented here. The format follows
 
 - **database-plugin** (M152a) — A stored value that does not decrypt names its row:
   `FieldDecryptionError` has `key`, the row's primary key, which the logged message includes.
+- **database-plugin** (M152a) — The logged `DatabaseUnavailableError` says whether the connection
+  pool was full or the database could not be reached; both read alike before.
 - **database-plugin** (M152a) — Under column isolation a write compares the tenant exactly, so
   tenant `Acme` can no longer change or delete rows of `acme` on a column that ignores case.
 - **database-plugin** (M152a) — With schema or database isolation, updating an unknown id answers

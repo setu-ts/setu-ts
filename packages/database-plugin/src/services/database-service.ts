@@ -296,7 +296,9 @@ function classifiedOrOriginal(
   }
   if (kind === 'unavailable') {
     return new DatabaseUnavailableError(
-      'The database or its connection pool is temporarily unavailable.',
+      saturated
+        ? 'The database connection pool had no free connection; nothing was sent.'
+        : 'The database is temporarily unavailable or could not be reached.',
       { cause: error, reason: saturated ? 'pool-saturated' : 'unreachable' },
     );
   }
