@@ -829,9 +829,10 @@ as `/.env` is anchored to the repository root and would stop matching after the 
 `.gitignore` is anchored to its own directory, so the secret stays ignored. A moved name the generic
 rules do not cover is recorded in the member's `envFilePaths`, so the root `.dockerignore` lists it.
 The member's `.gitignore` also repeats the project's own `.gitignore` rules when one is anchored to
-something that moved. A multi-segment `envFilePath` is left at the root with the step printed: move
-it by hand and add an ignore rule beside it, because a pattern containing a slash is anchored to its
-directory and the root rule would stop matching after the move.
+something that moved. A multi-segment `envFilePath` inside a folder that moves, such as `src/`, goes
+with it, and the member's `.gitignore` names it. Any other is left at the root with the step
+printed: move it by hand and add an ignore rule beside it, because a pattern containing a slash is
+anchored to its directory and the root rule would stop matching after the move.
 
 #### Pin the base image and pnpm
 

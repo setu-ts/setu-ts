@@ -18949,8 +18949,8 @@ schema leaves no wrong reference in the document, and Deno and Bun refuse a malf
 
 ### Milestone 152d: CLI
 
-**Kind:** fix. **Rows:** 47. **Packages:** `cli`, `full-stack-starter`, and the website's `llms.txt`
-builder. Ships in `0.15.0`.
+**Kind:** fix. **Rows:** 47. **Packages:** `cli`, `create`, and the website's `llms.txt` builder.
+Ships in `0.15.0`.
 
 **Outcome.** Each `add` and `new` answer produces wiring that works or a refusal, and an interrupted
 prompt leaves the project usable. Every ordinary name generates a project that builds and starts,
