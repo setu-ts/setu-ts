@@ -48,6 +48,8 @@ import { ignoreRulesOf, ruleHidingFolder } from '../utils/git-ignore.ts';
 import { escapeName } from '../utils/names.ts';
 import { type AdoptedConfig, readAdoptedConfig } from './adopt-config.ts';
 import { DOCKERIGNORE, renderDockerignore } from './compose.ts';
+import { LIBS_DIR } from './library.ts';
+import { rulesInsideLibs, WHOLE_LIBS_RULE } from './libs-ignore.ts';
 import { dockerignoreLineProblem, namesOwnFolder } from './manifest.ts';
 
 /**
@@ -215,6 +217,8 @@ export type AdoptPlan =
       readonly emptyStaticDiscovery: boolean;
       /** The `.dockerignore` lines the project added, relative to the member. */
       readonly dockerignore: readonly string[];
+      /** Those lines that also reach the `libs/` folder left at the root, relative to it. */
+      readonly libsDockerignore: readonly string[];
       /** The credentials file's top-level folder, pruned once it is empty. */
       readonly credentialsFolder?: string;
     }
@@ -467,6 +471,23 @@ export async function planAdoption(
     envFilePath === undefined ? [] : [envFilePath],
   );
   if (!ignored.ok) return ignored;
+  // Stays at the root, where npm resolves it as shared packages and every image copies it.
+  const libsPath = joinPath(project, LIBS_DIR);
+  let ownLibs: boolean;
+  try {
+    ownLibs = (await fs.stat(libsPath)).isDirectory;
+  } catch (cause) {
+    if (!isMissingPath(cause)) {
+      return { ok: false, message: inspectionFailureMessage(libsPath, cause) };
+    }
+    ownLibs = false;
+  }
+  const libsDockerignore = ownLibs ? [...new Set(ignored.lines.flatMap(rulesInsideLibs))] : [];
+  if (libsDockerignore.includes(WHOLE_LIBS_RULE))
+    notes.push(
+      `Your ${DOCKERIGNORE} leaves out all of ${LIBS_DIR}/, so no image gets it: before a member uses ` +
+        `code from ${LIBS_DIR}/, remove "${WHOLE_LIBS_RULE}" from libsDockerignore in setu.workspace.json and run setu sync.`,
+    );
 
   return {
     ok: true,
@@ -474,6 +495,7 @@ export async function planAdoption(
     config,
     emptyStaticDiscovery,
     dockerignore: ignored.lines,
+    libsDockerignore,
     ...(credentials.path?.includes('/') === true
       ? { credentialsFolder: credentials.path.slice(0, credentials.path.indexOf('/')) }
       : {}),
@@ -675,7 +697,29 @@ function credentialsEntry(
         `make its path in ${joinPath(memberRoot, CONFIG_MODULE)} relative to ${memberRoot}.`,
     };
   }
+  if (segments.some(isToolFolder)) {
+    return {
+      note:
+        `The credentials file "${escapeName(credentials.path)}" is in a folder that Git or a tool owns, so it was not moved: ` +
+        `make its path in ${joinPath(memberRoot, CONFIG_MODULE)} relative to ${memberRoot}.`,
+    };
+  }
   return { path: segments.join('/') };
+}
+
+/** Folders whose files belong to Git, this CLI or the package manager, never to the service. */
+const TOOL_FOLDERS: ReadonlySet<string> = new Set(['.git', '.setu-ts', 'node_modules']);
+
+/**
+ * Whether a path segment opens a folder no conversion may take a file from.
+ *
+ * Compared as the most forgiving filesystem would: macOS and Windows ignore letter
+ * case, and Windows drops trailing dots and spaces and splits on a backslash.
+ */
+function isToolFolder(segment: string): boolean {
+  return segment
+    .split('\\')
+    .some((name) => TOOL_FOLDERS.has(name.toLowerCase().replace(/[. ]+$/, '')));
 }
 
 /** The lines a project added to its `.dockerignore`, or why it cannot be adopted. */

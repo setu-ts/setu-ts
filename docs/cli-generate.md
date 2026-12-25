@@ -445,9 +445,11 @@ module.
 - In full-stack, fields render into the module's `types`, its `parse` and `parsePatch` rules, the
   page form and list, and the example payloads. A PATCH sets only the fields its body sends: `null`
   clears an optional field, and so does a blank value, which is what a form sends for an emptied
-  input. On create a blank optional value is left out. A wrong-typed value is refused with the
-  field's message, and a boolean takes only `true`, `false`, `'true'`, `'false'` or a checkbox's
-  `'on'`.
+  input (for a boolean, only an empty string). On create a blank optional value is left out.
+  `form.get()` answers `null` for an input the form does not have, so an edit action of your own
+  passes `form.get('note') ?? undefined` to `parsePatch` to leave that field alone. A wrong-typed
+  value is refused with the field's message, and a boolean takes only `true`, `false`, `'true'`,
+  `'false'` or a checkbox's `'on'`.
 - `--fields` is accepted by `g module`, `g job` and `g event-handler`, and refused on every other
   schematic.
 

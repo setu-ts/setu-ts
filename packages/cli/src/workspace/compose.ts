@@ -794,14 +794,14 @@ secrets:
     { path: DOCKERFILE, contents: renderDockerfile(profile), managed: true },
     {
       path: DOCKERIGNORE,
-      contents: renderDockerignore(
-        'workspace',
-        members.flatMap((member) =>
+      contents: renderDockerignore('workspace', [
+        ...members.flatMap((member) =>
           [...(member.envFilePaths ?? []), ...(member.deploy?.dockerignore ?? [])].map(
             (path) => `${MEMBERS_DIR}/${member.name}/${path}`,
           ),
         ),
-      ),
+        ...(manifest.libsDockerignore ?? []).map((path) => `${LIBS_DIR}/${path}`),
+      ]),
       managed: true,
     },
     { path: COMPOSE_FILE, contents: compose, managed: true },

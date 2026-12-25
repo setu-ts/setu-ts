@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { parseArgs } from '../../src/args.ts';
+import { runCli } from '../../src/cli.ts';
 import { runAdoptCommand } from '../../src/commands/adopt.ts';
 import { devEntryPort, renderDevEntry } from '../../src/devtool/dev-entry.ts';
 import { SERVICE_PORT_EXPORT } from '../../src/workspace/discovery-module.ts';
@@ -60,6 +61,7 @@ interface RecordedManifest {
   readonly broker: string;
   readonly brokerUrl?: string;
   readonly redisClient?: string;
+  readonly libsDockerignore?: readonly string[];
   readonly members: readonly {
     readonly devtoolPort?: number;
     readonly deploy?: { readonly dockerignore?: readonly string[] };
@@ -274,6 +276,36 @@ describe('the credentials file', () => {
     expect(fs.read('/work/shop/apps/shop/secrets/prod.json')).toBe('the app\n');
   });
 
+  it.each([
+    '.git/config',
+    './.git/config',
+    '.GIT/config',
+    '.git/hooks/deep/x.json',
+    'vendor/tool/.git/config',
+    '.setu-ts/credentials.json',
+    'node_modules/tool/credentials.json',
+    '.git./config',
+  ])('is not taken out of a folder another tool owns: %s', async (path) => {
+    const file = `/work/shop/${path.replace(/^\.\//, '')}`;
+    const seed = { [CONFIG]: withPath(`'${path}'`), [file]: 'mine\n' };
+    const planned = await adopt(seed, '--dry-run');
+    expect(planned.code, planned.err).toBe(0);
+    expect(planned.out).not.toContain(path.replace(/^\.\//, ''));
+    const { code, fs, out, err } = await adopt(seed);
+    expect(code, err).toBe(0);
+    expect(fs.read(file)).toBe('mine\n');
+    expect(out).toContain(`"${path}" is in a folder that Git or a tool owns, so it was not moved`);
+    expect(out).toContain('make its path in apps/shop/setu.config.ts relative to apps/shop');
+  });
+
+  it('is taken from a folder whose name only starts like one', async () => {
+    const { fs } = await adopt({
+      [CONFIG]: withPath("'.github/credentials.json'"),
+      '/work/shop/.github/credentials.json': 'mine\n',
+    });
+    expect(fs.read('/work/shop/apps/shop/.github/credentials.json')).toBe('mine\n');
+  });
+
   it('leaves an absolute path alone', async () => {
     const { code, out } = await adopt({ [CONFIG]: withPath("'/run/secrets/credentials.json'") });
     expect(code).toBe(0);
@@ -356,6 +388,107 @@ describe('the project’s .dockerignore', () => {
       expect(fs.projectWrites).toEqual([]);
       expect(fs.read('/work/shop/.dockerignore')).toBe(text);
     }
+  });
+});
+
+describe('a rule for the libs/ folder that stays at the root', () => {
+  const project = (rules: string): Record<string, string> => ({
+    '/work/shop/.dockerignore': rules,
+    '/work/shop/libs/secret.key': 'k\n',
+    '/work/shop/libs/money/index.ts': 'export {};\n',
+  });
+  const rendered = (fs: FakeFs): readonly string[] =>
+    fs
+      .read('/work/shop/.dockerignore')
+      .split('\n')
+      // The one rule every workspace has.
+      .filter((line) => line.startsWith('libs/') && line !== 'libs/*/node_modules');
+
+  it.each([
+    ['libs/secret.key', ['libs/secret.key']],
+    ['/libs/secret.key', ['libs/secret.key']],
+    ['**/*.key', ['libs/**/*.key']],
+    ['secrets/', []],
+  ])('%s is written for the root folder as %j', async (rule, lines) => {
+    const { code, fs, out, err } = await adopt(project(`${rule}\n`));
+    expect(code, err).toBe(0);
+    expect(rendered(fs)).toEqual(lines);
+    // The member keeps its own copy of the rule.
+    expect(fs.read('/work/shop/.dockerignore').split('\n')).toContain(
+      `apps/shop/${rule.replace(/^\//, '')}`,
+    );
+    expect(manifestOf(fs).libsDockerignore).toEqual(
+      lines.length === 0 ? undefined : lines.map((line) => line.replace('libs/', '')),
+    );
+    expect(fs.read('/work/shop/libs/secret.key')).toBe('k\n');
+    expect(out).not.toContain('leaves out all of libs/');
+    expect((await readWorkspaceManifest(fs, '/work/shop')).ok).toBe(true);
+  });
+
+  it('says so when the rule names the folder itself', async () => {
+    const { fs, out } = await adopt(project('libs\n'));
+    expect(rendered(fs)).toEqual(['libs/**']);
+    expect(out).toContain('Your .dockerignore leaves out all of libs/');
+    expect(out).toContain('remove "**" from libsDockerignore');
+  });
+
+  it('records nothing for a project without the folder', async () => {
+    const { fs, out } = await adopt({ '/work/shop/.dockerignore': '**/*.key\nlibs\n' });
+    expect(manifestOf(fs).libsDockerignore).toBeUndefined();
+    expect(rendered(fs)).toEqual([]);
+    expect(out).not.toContain('leaves out all of libs/');
+  });
+
+  it('refuses when the folder cannot be inspected', async () => {
+    const fs = createFakeFs({ ...PROJECT, ...project('libs/secret.key\n') });
+    const stat = fs.stat.bind(fs);
+    fs.stat = (path) =>
+      path === '/work/shop/libs'
+        ? Promise.reject(Object.assign(new Error('denied'), { code: 'EACCES' }))
+        : stat(path);
+    const err = createRecorder();
+    const sinks = { log: () => {}, error: err.sink };
+    expect(await runAdoptCommand(parseArgs([]), { fs, cwd: '/work/shop', ...sinks })).toBe(1);
+    expect(err.text()).toContain('Failed to inspect existing files: /work/shop/libs (EACCES)');
+    expect(fs.projectWrites).toEqual([]);
+  });
+
+  it.each([
+    [['sync'], false],
+    [['generate', 'app', 'billing'], true],
+    [['generate', 'library', 'dates'], false],
+    [['workspace', 'broker', 'redis'], true],
+    [['workspace', 'rpc', 'shop', 'grpc'], true],
+    [['workspace', 'ports', '--reallocate'], true],
+  ])('survives setu %j, which rewrites the manifest: %s', async (argv, rewrites) => {
+    const { fs } = await adopt(project('**/*.key\n'));
+    // The lines `adopt` prints, without which a broker or RPC change is refused.
+    await fs.writeFile(
+      '/work/shop/apps/shop/setu.config.ts',
+      new TextEncoder().encode(
+        [
+          "import { messagingOptions, queueOptions, runtimeOptions, transportPlugins } from './src/transport/index.ts';",
+          'export const createApp = () => createApplication({ plugins: [',
+          '  RuntimePlugin({ ...runtimeOptions() }), MessagingPlugin(messagingOptions()),',
+          '  QueuePlugin({ ...queueOptions() }), ...transportPlugins(),',
+          '] });',
+          '',
+        ].join('\n'),
+      ),
+    );
+    const err = createRecorder();
+    const before = fs.writes.length;
+    const code = await runCli(argv, {
+      fs,
+      cwd: '/work/shop',
+      now: () => 0,
+      log: () => {},
+      error: err.sink,
+    });
+    expect(code, err.text()).toBe(0);
+    expect(fs.writes.slice(before).includes('/work/shop/setu.workspace.json')).toBe(rewrites);
+    expect(manifestOf(fs).libsDockerignore).toEqual(['**/*.key']);
+    expect(rendered(fs)).toEqual(['libs/**/*.key']);
   });
 });
 
@@ -453,6 +586,48 @@ describe('the broker the project already uses', () => {
     });
     expect(nodeRedis.fs.has('/work/shop/apps/shop/src/node-redis.ts')).toBe(true);
     expect(nodeRedis.out).not.toContain('does not pass');
+  });
+
+  it.each([
+    ['redis-streams', 'redis://ada:canary@h:6379', 'REDIS_URL'],
+    ['redis-streams', 'redis://:canary@h:6379', 'REDIS_URL'],
+    ['redis-streams', 'redis://canary@h:6379', 'REDIS_URL'],
+    ['redis-streams', 'redis://ada:canary%40x@h:6379/0', 'REDIS_URL'],
+    ['redis-streams', 'redis://h:6379?password=canary', 'REDIS_URL'],
+    ['redis-streams', 'redis://h:6379/0#canary', 'REDIS_URL'],
+    ['redis-streams', 'ada:canary@h:6379', 'REDIS_URL'],
+    ['rabbitmq', 'amqp://ada:canary@h:5672/%2F', 'RABBITMQ_URL'],
+    ['rabbitmq', 'amqp://h:5672?password=canary', 'RABBITMQ_URL'],
+    ['nats', 'nats://canary@h:4222', 'NATS_URL'],
+    ['nats', 'nats://a:4222,nats://u:canary@b:4222', 'NATS_URL'],
+    ['nats', 'nats://h:4222?token=canary', 'NATS_URL'],
+  ])('copies no credential from a %s address: %s', async (broker, address, variable) => {
+    for (const url of [`'${address}'`, `process.env.${variable} || '${address}'`]) {
+      const source = config(`MessagingPlugin({ broker: '${broker}', url: ${url} })`);
+      const { code, fs, out, err } = await adopt({ [CONFIG]: source });
+      expect(code, err).toBe(0);
+      expect(manifestOf(fs).broker).toBe(broker.replace('-streams', ''));
+      expect(out).toContain(`may hold a password and was not copied: set ${variable} to it`);
+      expect(`${out}${err}`).not.toContain('canary');
+      // Only the config the project already had still says it.
+      const holding = [...new Set(fs.writes)].filter(
+        (path) => fs.has(path) && fs.read(path).includes('canary'),
+      );
+      expect(holding).toEqual(['/work/shop/apps/shop/setu.config.ts']);
+    }
+  });
+
+  it.each([
+    'redis://cache:6379/2',
+    'cache.internal:6379',
+    'redis://[::1]:6379',
+    'rediss://10.0.0.4',
+  ])('still records the plain address %s', async (address) => {
+    const { fs, out } = await adopt({
+      [CONFIG]: config(`MessagingPlugin({ broker: 'redis-streams', url: '${address}' })`),
+    });
+    expect(manifestOf(fs).brokerUrl).toBe(address);
+    expect(out).not.toContain('was not copied');
   });
 
   it('names what the printed line would drop', async () => {

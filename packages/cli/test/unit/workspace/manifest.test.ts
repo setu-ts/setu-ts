@@ -835,8 +835,8 @@ describe('deploy settings', () => {
       ['../other/.env', 'leaves the folder it is written for'],
       ['a/../../b', 'leaves the folder it is written for'],
       ['/secrets', 'is an absolute path'],
-      ['.', 'leaves out the whole member'],
-      ['././', 'leaves out the whole member'],
+      ['.', 'names the whole folder'],
+      ['././', 'names the whole folder'],
       ['# note', 'is a comment'],
       ['', 'is empty or has spaces around it'],
       [' !dist', 'is empty or has spaces around it'],
@@ -863,6 +863,34 @@ describe('deploy settings', () => {
     expect(result).toMatchObject({
       ok: false,
       problem: { requirement: 'must be a list of rules' },
+    });
+  });
+
+  it('reads the rules for libs/, and refuses one that would reach outside it', async () => {
+    const read = (libsDockerignore: unknown) =>
+      readWorkspaceManifest(
+        workspace(JSON.stringify({ ...JSON.parse(withDeploy({})), libsDockerignore })),
+        '/ws',
+      );
+    const kept = await read(['secret.key', '**/*.key']);
+    expect(kept.ok && kept.manifest.libsDockerignore).toEqual(['secret.key', '**/*.key']);
+    expect(kept.ok && JSON.parse(renderWorkspaceManifest(kept.manifest)).libsDockerignore).toEqual([
+      'secret.key',
+      '**/*.key',
+    ]);
+    const absent = await read(undefined);
+    expect(absent.ok && 'libsDockerignore' in absent.manifest).toBe(false);
+    expect(await read(['ok', '../apps/shop/src'])).toEqual({
+      ok: false,
+      problem: {
+        kind: 'invalid-deploy-setting',
+        field: 'libsDockerignore[1]',
+        requirement:
+          'must be a path or pattern inside libs/; it leaves the folder it is written for',
+      },
+    });
+    expect(await read('secret.key')).toMatchObject({
+      problem: { field: 'libsDockerignore', requirement: 'must be a list of rules' },
     });
   });
 

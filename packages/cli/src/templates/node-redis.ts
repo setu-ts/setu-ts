@@ -21,7 +21,7 @@ const LINE_WIDTH = 100;
 /** The helper's path, relative to the project root. */
 export const NODE_REDIS_MODULE_PATH = 'src/node-redis.ts';
 
-/** The helper's exported factory, called once per Redis-backed plugin. */
+/** The helper's exported factory, called once per client a Redis-backed plugin takes. */
 export const NODE_REDIS_FACTORY = 'nodeRedisClient';
 
 /** How `setu.config.ts` imports the helper. */
@@ -77,8 +77,9 @@ export function nodeRedisModuleFile(): GeneratedFile {
     contents: `/**
  * node-redis connections for the Redis-backed plugins (\`--redis-client node-redis\`).
  *
- * One client per plugin: each plugin closes its client when the application
- * stops, so a client shared between plugins would be closed under the others.
+ * Each plugin gets a client of its own, and the realtime backplane two: a plugin
+ * closes its clients when the application stops, so a client shared between
+ * plugins would be closed under the others.
  * On the \`redis-streams\` broker each subscription, responder and reply inbox
  * opens a connection of its own through the same factory.
  * \`fromNodeRedis\` bounds every command (15 s by default) and keeps an

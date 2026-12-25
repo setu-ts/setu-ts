@@ -311,6 +311,16 @@ function endpointOf(value: unknown): EndpointFact {
   return variable === undefined ? { computed: true } : { variable };
 }
 
+/**
+ * Whether an address is only a scheme, host, port and path, or a list of those, so it can be
+ * copied into committed files. A user, password, query or anything unexpected may be a credential.
+ */
+function isPlainAddress(address: string): boolean {
+  const plain =
+    /^(?:[a-z][a-z\d+.-]*:\/\/)?(?:[\w.-]+|\[[\da-f:.]+\])(?::\d{1,5})?(?:\/[\w.%-]*)?$/i;
+  return address.split(',').every((part) => plain.test(part.trim()));
+}
+
 /** One spelling for this machine: the plugins default to one, the CLI's templates to the other. */
 function sameHost(address: string | undefined): string | undefined {
   return address?.replace(/(^|\/\/|@)127\.0\.0\.1(?=[:/]|$)/, '$1localhost');
@@ -723,7 +733,7 @@ export function planAdoptedBus(
       if (
         connection?.urlOverridable === true &&
         fact.endpoint.literal !== undefined &&
-        fact.endpoint.literal !== '' &&
+        isPlainAddress(fact.endpoint.literal) &&
         fact.endpoint.literal !== connection.localDefault
       )
         brokerUrl = fact.endpoint.literal;
@@ -772,6 +782,17 @@ export function planAdoptedBus(
     ) {
       notes.push(
         `${factory} builds its connection in code; the transport module reads one address from ${variable}, so set that variable.`,
+      );
+    }
+    if (
+      spec.connection?.urlOverridable === true &&
+      own.endpoint.literal !== undefined &&
+      own.endpoint.literal !== '' &&
+      !isPlainAddress(own.endpoint.literal)
+    ) {
+      notes.push(
+        `${factory}'s address has more than a host, port and path, so it may hold a password and was not copied: ` +
+          `set ${spec.connection.variable} to it. Without that, the transport module uses ${spec.connection.localDefault}.`,
       );
     }
     if (spec.connection?.urlOverridable === false && own.endpoint.literal !== undefined) {

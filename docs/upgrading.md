@@ -176,10 +176,13 @@ named with what to add. A `.env.test` of your own is left alone.
 **Who:** modules generated with an optional field (`note:string?`) before 0.15 (`@setu-ts/cli`).
 
 - **With a `<name>.schemas.ts`:** replace `.optional()` with `.nullish()` on those fields. Without
-  it the module answers `500` once a database returns `null` for one, after the record is saved.
-- **Full-stack:** nothing breaks, but a PATCH still ignores `null`. To let it clear a field,
-  generate the same module in a scratch project and copy its `<name>.types.ts` and the `_apply`
-  function of its `<name>.service.ts`.
+  it the module answers `500` once a database returns `null` for one: on create after saving, and on
+  every list that holds it. Then run the `client` script if the project has one, or `client:check`
+  fails.
+- **Full-stack:** no request fails, but the types refuse a row holding `null` and a PATCH ignores
+  it. Generate the same module in a scratch project and copy its `<name>.types.ts` and the `_apply`
+  function of its `<name>.service.ts`. A blank value in a PATCH then clears the field too.
+- **Any other module:** nothing.
 
 ### Repair the files `setu.E021` and `setu.E022` name
 
@@ -225,9 +228,19 @@ first if that file is missing, then make the changes the finding prints.
   the `k8s/` ones under another name.
 - It left `public/`, `prisma/`, `drizzle/`, their config files and the credentials file at the root.
   Move them into `apps/<member>/` with their ignore rules, such as `/prisma/dev.db`.
-- It recorded the `memory` broker. Add the `setu.W009` lines, import `messagingOptions` from
-  `src/transport/index.ts`, pass `messagingOptions()` (full-stack: `messagingOptions(config)`) to
-  the messaging call, then run `setu workspace broker <name>`.
+- It recorded the `memory` broker. Make the changes `setu.W009` prints, import `messagingOptions`
+  from `src/transport/index.ts`, pass `messagingOptions()` (full-stack: `messagingOptions(config)`)
+  to the messaging call, then run `setu workspace broker <name>`.
+
+### Restore the `.dockerignore` rules `setu adopt` dropped
+
+**Who:** workspaces made with `setu adopt` before 0.15 from a project with rules of its own in
+`.dockerignore` (`@setu-ts/cli`).
+
+Take the rules from git history. In `setu.workspace.json`, list them in the member's
+`deploy.dockerignore`, without a leading `/`. List those for a `libs/` folder in the top-level
+`libsDockerignore`, relative to `libs/`. Then run `setu sync`. Until then the images hold the files
+those rules kept out.
 
 ### Move Wrangler and `compatibility_date` together on Workers
 
@@ -266,8 +279,8 @@ is true.
 
 No command rewrites this file. Run `setu new` with `--workspace` and the same `--runtime` in an
 empty folder, then copy its `scripts/dev.mjs` over yours. It stops on the first service whose
-command exits with an error. In watch mode a command can outlive a crash and wait for an edit, as
-`tsx watch` does; the runner then still waits for that service.
+command exits with an error or cannot start. In watch mode a command can outlive a crash and wait
+for an edit, as `tsx watch` does; the runner does not see that crash.
 
 ## 0.14.1
 

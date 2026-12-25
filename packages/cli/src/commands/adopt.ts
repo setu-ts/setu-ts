@@ -685,6 +685,7 @@ async function adoptProject(
     broker: bus.broker,
     ...(bus.brokerUrl === undefined ? {} : { brokerUrl: bus.brokerUrl }),
     ...(bus.redisClient === undefined ? {} : { redisClient: bus.redisClient }),
+    ...(plan.libsDockerignore.length === 0 ? {} : { libsDockerignore: plan.libsDockerignore }),
     members: [
       {
         name: names.kebab,

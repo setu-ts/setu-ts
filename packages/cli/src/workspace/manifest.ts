@@ -344,6 +344,15 @@ export interface WorkspaceManifest {
    * uses.
    */
   readonly runtime: TargetRuntime;
+  /**
+   * Rules the root `.dockerignore` adds for `libs/`, relative to that folder.
+   *
+   * `setu adopt` records them from the project's own `.dockerignore` when the project has a
+   * `libs/` folder: it stays at the root, and every member's image copies it. Absent means none.
+   *
+   * @since 0.15.0
+   */
+  readonly libsDockerignore?: readonly string[];
   /** Every member, in creation order. */
   readonly members: readonly WorkspaceMember[];
 }
@@ -874,7 +883,34 @@ export function dockerignoreLineProblem(line: string): string | undefined {
   if (line.startsWith('#')) return 'is a comment';
   if (line.startsWith('/')) return 'is an absolute path';
   if (line.split('/').includes('..')) return 'leaves the folder it is written for';
-  if (namesOwnFolder(line)) return 'leaves out the whole member';
+  if (namesOwnFolder(line)) return 'names the whole folder';
+  return undefined;
+}
+
+/**
+ * Why a recorded list of `.dockerignore` rules cannot be rendered.
+ *
+ * @param value - The raw list
+ * @param field - The field it is in, for the message
+ * @param folder - What the rules are relative to, for the message
+ * @returns The problem, or undefined when every rule can be rendered
+ */
+function dockerignoreRefusal(
+  value: unknown,
+  field: string,
+  folder: string,
+): WorkspaceManifestProblem | undefined {
+  const kind = 'invalid-deploy-setting';
+  if (!Array.isArray(value)) return { kind, field, requirement: 'must be a list of rules' };
+  for (const [position, line] of value.entries()) {
+    const problem = typeof line === 'string' ? dockerignoreLineProblem(line) : 'is not a string';
+    if (problem !== undefined)
+      return {
+        kind,
+        field: `${field}[${position}]`,
+        requirement: `must be a path or pattern inside ${folder}; it ${problem}`,
+      };
+  }
   return undefined;
 }
 
@@ -1020,16 +1056,8 @@ function readDeploy(value: unknown, member: string, index: number): DeployRead {
       continue;
     }
     if (key === 'dockerignore') {
-      if (!Array.isArray(child)) return refuse(`${base}.dockerignore`, 'must be a list of rules');
-      for (const [position, line] of child.entries()) {
-        const problem =
-          typeof line === 'string' ? dockerignoreLineProblem(line) : 'is not a string';
-        if (problem !== undefined)
-          return refuse(
-            `${base}.dockerignore[${position}]`,
-            `must be a path or pattern inside the member; it ${problem}`,
-          );
-      }
+      const refusal = dockerignoreRefusal(child, `${base}.dockerignore`, 'the member');
+      if (refusal !== undefined) return { ok: false, problem: refusal };
       deploy.dockerignore = child as readonly string[];
       continue;
     }
@@ -1276,6 +1304,12 @@ export async function readWorkspaceManifest(
     return { ok: false, problem: { kind: 'unknown-runtime', runtime: String(runtime) } };
   }
 
+  const libsDockerignore = record['libsDockerignore'];
+  if (libsDockerignore !== undefined) {
+    const refusal = dockerignoreRefusal(libsDockerignore, 'libsDockerignore', 'libs/');
+    if (refusal !== undefined) return { ok: false, problem: refusal };
+  }
+
   const rawMembers = record['members'];
   if (!Array.isArray(rawMembers)) return { ok: false, problem: { kind: 'malformed' } };
 
@@ -1398,6 +1432,9 @@ export async function readWorkspaceManifest(
       ...(redisClient === undefined ? {} : { redisClient }),
       runtime,
       ...(bus.brokerUrl === undefined ? {} : { brokerUrl: bus.brokerUrl }),
+      ...(libsDockerignore === undefined
+        ? {}
+        : { libsDockerignore: libsDockerignore as readonly string[] }),
       members,
     },
   };

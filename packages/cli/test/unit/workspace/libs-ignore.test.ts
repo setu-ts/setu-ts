@@ -1,0 +1,73 @@
+import { describe, expect, it } from 'vitest';
+
+import { rulesInsideLibs } from '../../../src/workspace/libs-ignore.ts';
+
+/**
+ * Each row was checked against `docker build`: the project with the rule, and the
+ * workspace with the rewritten rules, put the same `libs/` files into the image.
+ */
+describe('a project rule rewritten for its libs/ folder', () => {
+  it.each<readonly [string, readonly string[]]>([
+    // Written for the folder outright, in every spelling Docker cleans.
+    ['libs/secret.key', ['secret.key']],
+    ['./libs//./secret.key', ['secret.key']],
+    ['libs/money/', ['money']],
+    ['libs/**/*.key', ['**/*.key']],
+    ['libs/mon**', ['mon**']],
+    // The first segment is a pattern the folder matches.
+    ['*/secret.key', ['secret.key']],
+    ['*/*/secret.key', ['*/secret.key']],
+    ['li*s/m?/*.ts', ['m?/*.ts']],
+    ['lib[a-s]/ok.ts', ['ok.ts']],
+    ['lib[^a]/ok.ts', ['ok.ts']],
+    ['lib\\w/ok.ts', ['ok.ts']],
+    // `**` reaches any depth, the folder itself included.
+    ['**/*.key', ['**/*.key']],
+    ['**/libs/secret.key', ['**/libs/secret.key', 'secret.key']],
+    ['**/*s/ok.ts', ['**/*s/ok.ts', 'ok.ts']],
+    ['lib**/secret.key', ['**/secret.key']],
+    ['li**/bs/secret.key', ['**/bs/secret.key', 'secret.key']],
+    ['l**s/ok.ts', ['**/s/ok.ts']],
+    // Before plain text, a leading `**` means "ends with".
+    ['**.key', ['**/*.key']],
+    ['**bs/secret.key', ['**/*bs/secret.key', 'secret.key']],
+    // On its own a leading `#` or `!` would not be a rule.
+    ['libs/#x', ['./#x']],
+    ['libs/!x', ['./!x']],
+  ])('%s', (rule, expected) => {
+    expect(rulesInsideLibs(rule)).toEqual(expected);
+  });
+
+  it.each([
+    'libs',
+    'libs/',
+    'libs/.',
+    'libs/**',
+    'l*',
+    '*',
+    '**',
+    '**/',
+    '**/libs',
+    '**s',
+    'lib**',
+  ])('%s leaves the whole folder out', (rule) => {
+    expect(rulesInsideLibs(rule)).toEqual(['**']);
+  });
+
+  it.each([
+    'secret.key',
+    '*.key',
+    'src/libs',
+    'libsx/**',
+    'lib/ok.ts',
+    'LIBS/ok.ts',
+    'a**/ok.ts',
+    'a**',
+    'lib[^s]/ok.ts',
+    // Docker refuses a build with this pattern.
+    'lib[z-a]/ok.ts',
+    'lib.s/ok.ts',
+  ])('%s matches nothing in it', (rule) => {
+    expect(rulesInsideLibs(rule)).toEqual([]);
+  });
+});
