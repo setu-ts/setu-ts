@@ -486,9 +486,11 @@ made before 0.12 lacks them too, so run `setu sync` first if `src/transport/inde
 - The printed calls stand for calls you already have. Merge each into the existing one and keep its
   other options.
 
-A comment line that says to keep a capability's own options means the member uses another backend
-than the workspace; leave that call as it is. A change of broker or RPC style then leaves that queue
-where it is, and a change of broker still refuses while the messaging call keeps its own options.
+A comment line that says to keep a capability's own options means the transport module would not
+give that call what it has: another backend, another connection, or a registration the CLI cannot
+read. Leave that call as it is. A change of RPC style then passes it over, and a change of broker
+leaves a queue on another backend or connection where it is. A change of broker still refuses while
+the messaging call keeps its own options, or while the CLI cannot read the queue's registration.
 
 ## Pages under `app/`
 

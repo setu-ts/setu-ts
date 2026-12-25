@@ -156,7 +156,7 @@
   {
     "id": "setu.W001",
     "severity": "warning",
-    "trigger": "`setu.config.ts` could not be classified (one warning names the construct, line and affected symbols), or another module of the project composes the application: the file re-exports `createApp`, exports an imported function as `createApp` or as the default, or returns the result of calling one (the warning names the module; `setu.E006` and `setu.W006` are not reported for it, and nothing is reported when the file itself registers everything the check looks for)",
+    "trigger": "`setu.config.ts` could not be classified (one warning names the construct, line and affected symbols), or another module of the project composes the application: the file re-exports `createApp`, exports an imported function as `createApp` or as the default, or returns the result of calling one (the warning names the module; `setu.E006` and `setu.W006` are not reported for it, and where `createApp` returns that result, nothing is reported when the file itself registers everything the check looks for)",
     "repair": "Rewrite the named construct so the config classifies — a dynamic `import()` becomes a static import, a config that takes `createApp` from another module, or returns what that module built, composes the application in `setu.config.ts` instead, and a refusal the check names is rewritten into plain `name: value` wiring.",
     "docsUrl": "https://setu-ts.dev/packages/cli/check-repairs/#setuw001"
   },

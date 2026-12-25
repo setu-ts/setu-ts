@@ -65,11 +65,13 @@ modules scaffolded before 0.11 (`@setu-ts/cli`).
 
 ### Register or rename your own `.subscription.ts` and `.responder.ts` files
 
-**Who:** projects with hand-written files of those names in `src/messaging/` (`@setu-ts/cli`).
+**Who:** projects with `@setu-ts/messaging-plugin` and hand-written files of those names in
+`src/messaging/` (`@setu-ts/cli`).
 
-They are now generated artifacts, and without `src/messaging/index.ts` `setu check` fails with
-`setu.E001`. Run `setu sync` to list them, move them out of the folder, or keep an
-`src/messaging/index.ts` of your own.
+They are now generated artifacts, and `setu check` fails on them. Export
+`register<Name>Subscription` or `register<Name>Responder` from each, run `setu sync`, and add the
+`messageHandlers()` lines `setu check` prints to `setu.config.ts`. Or move them out of the folder,
+or keep an `src/messaging/index.ts` of your own.
 
 ### Write plain flags without a value
 

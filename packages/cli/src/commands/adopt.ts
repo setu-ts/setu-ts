@@ -1423,7 +1423,7 @@ async function adoptProject(
     if (missing.length > 0) {
       deps.log('');
       deps.log(
-        `Add to ${joinPath(memberRoot, CONFIG_MODULE)}; a broker or RPC switch refuses until every call it moves reads the transport module:`,
+        `Add to ${joinPath(memberRoot, CONFIG_MODULE)}; a broker or RPC switch refuses until the config has these lines:`,
       );
       for (const line of missing) deps.log(`  ${line}`);
     }
