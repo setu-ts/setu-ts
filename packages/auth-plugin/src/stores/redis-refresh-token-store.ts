@@ -335,7 +335,8 @@ const PRINCIPAL_MEMBERS = ['id', 'roles', 'permissions', 'scopes', 'actor', 'cla
 /**
  * The path of the first value that reads back differently, or `undefined`. An
  * `undefined` member is fine: it reads back absent. Only the principal itself
- * may be a class instance, and then its getters must have been written too.
+ * may be a class instance, and then a getter for one of
+ * {@linkcode PRINCIPAL_MEMBERS} must have been written too.
  */
 function lostInJson(
   value: unknown,

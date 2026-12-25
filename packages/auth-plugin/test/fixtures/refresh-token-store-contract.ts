@@ -113,7 +113,10 @@ export function refreshTokenStoreContract(
       rotated: false,
       record: { jti: record('1').jti, revoked: true },
     });
-    expect(await store.get(record('2').jti)).toBeNull();
+    // A store may answer an id it never held as a consumed one of the family.
+    expect((await store.get(record('2').jti))?.revoked ?? true).toBe(true);
+    // The family's own records show whether a successor was written, revoked or not.
+    expect(ids(await store.revokeFamily(record('1').jti))).toEqual([record('1').jti]);
   });
 
   it('never un-revokes a family by saving its record again', async () => {

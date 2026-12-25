@@ -141,6 +141,12 @@ describe('RedisRefreshTokenStore', () => {
         return { id: this.id, roles: ['admin'] };
       }
     }
+    class Extended {
+      readonly id = 'u1';
+      toJSON() {
+        return { id: this.id, tenantId: 'acme' };
+      }
+    }
     class Renamed {
       readonly id = 'u1';
       readonly email = undefined;
@@ -157,6 +163,7 @@ describe('RedisRefreshTokenStore', () => {
       [{ id: 'u1', claims: { f: () => 1 } }, 'principal.claims.f does not survive'],
       [new User(), 'principal.roles does not survive'],
       [new Promoted(), 'principal.roles does not survive'],
+      [new Extended(), 'principal.tenantId does not survive'],
       [new Renamed(), 'principal.email does not survive'],
       [{ id: 'u1', claims: { list: { toJSON: () => [] } } }, 'principal.claims.list.toJSON'],
       [{ id: 'u1', claims: { a: Object.assign([1], { toJSON: () => 'x' }) } }, 'claims.a does not'],
