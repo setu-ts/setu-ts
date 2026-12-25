@@ -796,15 +796,20 @@ export async function diagnoseProject(
   }
   const starter = composingStarter(config);
   if (elsewhere !== undefined) {
-    // One this config registers itself is checked; the rest may be registered over there.
+    // One this config registers itself, or a starter it calls does, is checked; the
+    // rest may be registered over there.
+    const checked = new Set([
+      ...configAst.factoryCalls.filter((call) => call.composed).map((call) => call.pkg),
+      ...(configAst.starterCalls.length === 0 ? [] : configAst.starterOwnedPackages),
+    ]);
     const uncheckedProviders = installedProviderPackages(installed).filter(
-      (name) =>
-        elsewhere.whole ||
-        !configAst.factoryCalls.some((call) => call.registered && `@setu-ts/${call.pkg}` === name),
+      (name) => elsewhere.whole || !checked.has(name.slice('@setu-ts/'.length)),
     );
     const collapse = (group: Finding[], always: boolean): void => {
       const wiring = group.filter((finding) => finding.kind === 'unwired');
-      if (!always && wiring.length === 0) return;
+      // Nothing the other module could hide: the file itself answers every question.
+      const hidden = always && (elsewhere.whole || uncheckedProviders.length > 0);
+      if (!hidden && wiring.length === 0) return;
       for (let i = group.length - 1; i >= 0; i--)
         if (group[i]!.kind === 'unwired') group.splice(i, 1);
       group.push({

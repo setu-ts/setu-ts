@@ -92,6 +92,8 @@ export interface FactoryCallFact {
   readonly factory: string;
   readonly line: number;
   readonly registered: boolean;
+  /** Whether the call is `registered`, or stands in a `plugins` list. */
+  readonly composed: boolean;
   readonly discarded: boolean;
   readonly name: PluginNameFact;
 }
@@ -1050,22 +1052,26 @@ function starterArmFact(
 }
 
 function finalizeFactoryCalls(state: WalkState): FactoryCallFact[] {
-  return state.pendingFactoryCalls.map((call) => ({
-    pkg: call.pkg,
-    factory: call.factory,
-    line: call.line,
-    registered:
+  return state.pendingFactoryCalls.map((call) => {
+    const registered =
       call.registered ||
-      (call.binding !== undefined && state.registerIdentifiers.has(call.binding)),
-    discarded:
-      call.discarded || (call.binding !== undefined && !state.references.has(call.binding)),
-    name:
-      call.argument === undefined
-        ? { kind: 'absent' }
-        : call.argument.type === 'ObjectExpression'
-          ? nameFromObjectFact(state.objects.get(startOf(call.argument)))
-          : { kind: 'opaque' },
-  }));
+      (call.binding !== undefined && state.registerIdentifiers.has(call.binding));
+    return {
+      pkg: call.pkg,
+      factory: call.factory,
+      line: call.line,
+      registered,
+      composed: registered || call.direct,
+      discarded:
+        call.discarded || (call.binding !== undefined && !state.references.has(call.binding)),
+      name:
+        call.argument === undefined
+          ? { kind: 'absent' }
+          : call.argument.type === 'ObjectExpression'
+            ? nameFromObjectFact(state.objects.get(startOf(call.argument)))
+            : { kind: 'opaque' },
+    };
+  });
 }
 
 /**

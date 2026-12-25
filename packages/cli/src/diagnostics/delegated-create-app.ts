@@ -138,6 +138,8 @@ function originOf(
   if (node.type === 'ConditionalExpression') return first([node.consequent, node.alternate], local);
   if (node.type === 'LogicalExpression') return first([node.left, node.right], local);
   if (isFunctionNode(node)) return returnedOrigin(node, scope, seen);
+  // `return built.app`: what the other module returned, by property.
+  if (MEMBERS.has(node.type)) return first([node.object], local);
   if (CALLS.has(node.type)) {
     let callee = isNode(node.callee) ? unwrapValue(node.callee) : undefined;
     // `factories.create()`: the module is the one the object comes from.
@@ -145,7 +147,9 @@ function originOf(
       callee = unwrapValue(callee.object);
     const direct = callee === node.callee;
     const name = identifierName(callee);
-    if (name === undefined) return undefined;
+    // `build().then(…)`: the value starts at the first call.
+    if (name === undefined)
+      return callee !== undefined && CALLS.has(callee.type) ? first([callee], local) : undefined;
     const specifier = local.has(name) ? undefined : scope.imported.get(name);
     if (specifier !== undefined) return { name, specifier, node, called: true };
     // A method of a value built here says nothing about where the value came from.

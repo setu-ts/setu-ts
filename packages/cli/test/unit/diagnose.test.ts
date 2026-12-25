@@ -334,6 +334,36 @@ it('reports what a createApp built elsewhere hides, and still what it holds', as
   );
 });
 
+it('lists no plugin the file registers, and says nothing when none is left', async () => {
+  const check = async (plugins: string, installed: readonly string[], barrel = {}) =>
+    (
+      await diagnoseProject(
+        createFakeFs({
+          '/app/package.json': '{}',
+          '/app/setu.config.ts':
+            "import { createApplication } from '@setu-ts/kernel';\n" +
+            "import { CachePlugin } from '@setu-ts/cache-plugin';\n" +
+            "import { withErrors } from './src/errors.ts';\n" +
+            `export function createApp() {\n  const app = createApplication({ plugins: [${plugins}] });\n  return withErrors(app);\n}\n`,
+          ...barrel,
+        }),
+        '/app',
+        new Set(installed),
+      )
+    ).findings.filter((finding) => finding.kind === 'unwired');
+  expect(await check('CachePlugin()', ['cache-plugin'])).toEqual([]);
+  expect(await check('CachePlugin()', ['cache-plugin', 'view-plugin'])).toMatchObject([
+    { uncheckedProviders: ['@setu-ts/view-plugin'] },
+  ]);
+  expect(await check('', ['cache-plugin'])).toMatchObject([
+    { uncheckedProviders: ['@setu-ts/cache-plugin'] },
+  ]);
+  // A generated barrel nothing here calls is still named.
+  expect(
+    await check('CachePlugin()', ['cache-plugin'], { '/app/src/modules/index.ts': '' }),
+  ).toMatchObject([{ symbols: ['registerModules'], uncheckedProviders: [] }]);
+});
+
 it('keeps a local createApp and unrelated re-export on the normal wiring path', async () => {
   const local = createFakeFs({
     '/app/package.json': '{}',

@@ -156,6 +156,7 @@ describe('parseConfigAst createApp built by another module', () => {
     ['export const createApp = build;', 'a createApp that is build from ./src/app.ts'],
     ['const createApp = build;\nexport { createApp };', 'that is build from ./src/app.ts'],
     ['const start = build;\nexport const createApp = start as Factory;', 'that is build from'],
+    ['export const createApp = build.createApp;', 'that is build from ./src/app.ts'],
     ['export default build;', 'a default export of build from ./src/app.ts but no export named'],
   ])('reads an alias as the whole application: %s', async (body, reason) => {
     const found = await delegated(BUILD + body);
@@ -179,6 +180,9 @@ describe('parseConfigAst createApp built by another module', () => {
     'function compose() { return build(); }\nexport function createApp() { return compose(); }',
     'const compose = () => build();\nexport { compose as createApp };',
     'export function createApp() { return build.create(); }',
+    'export async function createApp() { const built = await build(); return built.app; }',
+    'export async function createApp() { return (await build()).app; }',
+    'export function createApp() { return build().then((app) => app); }',
   ])('reads a returned call: %s', async (body) => {
     const found = await delegated(BUILD + body);
     expect(found).toEqual({
@@ -214,6 +218,7 @@ describe('parseConfigAst createApp built by another module', () => {
     // A named export decides, whatever the default is.
     `${BUILD}export default build;\nexport function createApp() { return createApplication(); }`,
     `${BUILD}export function createApp() { return createApplication().start(); }`,
+    `${BUILD}export function createApp() { const own = { app: createApplication() }; return own.app; }`,
     `${BUILD}export function createApp() { return (() => 1)(); }`,
     'export let createApp;',
   ])('leaves a configuration that composes its own application alone: %s', async (source) => {
