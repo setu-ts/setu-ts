@@ -521,8 +521,6 @@ it('reports unlisted registrars in flat and module layouts but not helpers, impo
   expect((await diagnoseProject(flat, '/app', new Set())).findings).toContainEqual({
     kind: 'artifact-unlisted',
     path: 'src/controllers/legacy.ts',
-    missing: [],
-    reason: 'unlisted-registrar',
     registrars: ['registerLegacyRoutes'],
   });
 
@@ -536,8 +534,6 @@ it('reports unlisted registrars in flat and module layouts but not helpers, impo
   expect((await diagnoseProject(module, '/app', new Set())).findings).toContainEqual({
     kind: 'artifact-unlisted',
     path: 'src/modules/orders/legacy.ts',
-    missing: [],
-    reason: 'unlisted-registrar',
     registrars: ['registerLegacyRoutes'],
   });
 

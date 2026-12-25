@@ -68,7 +68,6 @@ export const CHECK_FINDINGS: readonly Finding[] = [
     reason: 'value-import',
   },
   { kind: 'page-unreadable', path: 'app/routes/broken.tsx' },
-  { kind: 'artifact-unlisted', path: 'src/services/plain.service.ts', missing: ['describePlain'] },
   { kind: 'plugin-unregistered', pkg: 'mcp-plugin', symbol: 'McpPlugin' },
   {
     kind: 'page-fetches-own-api',
@@ -98,8 +97,6 @@ export const CHECK_FINDINGS: readonly Finding[] = [
   {
     kind: 'artifact-unlisted',
     path: 'src/controllers/legacy.ts',
-    missing: [],
-    reason: 'unlisted-registrar',
     registrars: ['registerLegacyRoutes'],
   },
   {

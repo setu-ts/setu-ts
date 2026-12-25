@@ -400,17 +400,17 @@ it('V11-8 emits one located config warning and silences it by the config path', 
   }
 });
 
-it('X93-10 warns about an unlisted plain service but still refuses a missing registrar', async () => {
+it('says nothing about a hand-written service but refuses a missing registrar', async () => {
   const plain = harness({
     '/app/package.json': '{}',
     '/app/src/services/plain.service.ts': 'export function work() {}',
   });
   expect(await plain.run(['check'])).toBe(0);
-  expect(plain.err.text()).toContain('setu.W005');
-  expect(plain.err.text()).toContain(
-    'not re-exported from src/services/index.ts: it does not export describePlain',
-  );
-  expect(plain.err.text()).not.toContain('nothing registers it');
+  expect(plain.err.lines).toEqual([]);
+  // Beside a generated service too, whose barrel lists only that one.
+  expect(await plain.run(['g', 'service', 'stock'])).toBe(0);
+  expect(plain.err.lines).toEqual([]);
+  expect(plain.fs.read('/app/src/services/index.ts')).not.toContain('plain');
   const route = harness({
     '/app/package.json': '{}',
     '/app/src/controllers/plain.controller.ts': 'export function work() {}',
@@ -467,7 +467,6 @@ it('renders each stable id with its severity and strict counts', () => {
     'Two controller files share a base name and would bind one symbol: src/controllers/a/orders.controller.ts, src/controllers/b/orders.controller.ts.',
     'app/routes/_app/products._index.tsx:7 imports ~kernel/modules/products/products.service.ts by value, which would carry kernel code into the browser bundle.',
     'Cannot read the imports of app/routes/broken.tsx, so whether it imports kernel code by value cannot be checked.',
-    'src/services/plain.service.ts is not re-exported from src/services/index.ts: it does not export describePlain.',
     'Installed @setu-ts/mcp-plugin has no McpPlugin call in setu.config.ts.',
     "app/routes/_app/products._index.tsx:12 fetches /api/products, the application's own API.",
     'CachePlugin is registered by hand at line 4, and createFullStackAppFromConfig already registers it through its `cache` option; configure it there instead (a second registration is a "Duplicate plugin name" error at startup).',

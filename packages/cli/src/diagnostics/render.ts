@@ -67,10 +67,7 @@ function lines(finding: Finding): readonly string[] {
         ...policyHint(f.path),
       ];
     case 'artifact-unlisted':
-      if (f.reason === 'unlisted-registrar') return [unlistedRegistrarLine(f.path, f.registrars)];
-      return [
-        `${escapeName(f.path)} is not re-exported from src/services/index.ts: it does not export ${escapeName(f.missing.join(', '))}.`,
-      ];
+      return [unlistedRegistrarLine(f.path, f.registrars)];
     case 'manual-registration':
       return [
         `Skipped ${escapeName(f.path)}: ${escapeName(f.symbol)} is already registered by hand in ${escapeName(f.wiredIn)}, so listing it in the generated barrel would register it twice.`,

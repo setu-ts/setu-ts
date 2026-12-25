@@ -309,8 +309,6 @@ export async function findUnlistedRegistrars(
       findings.push({
         kind: 'artifact-unlisted',
         path,
-        missing: [],
-        reason: 'unlisted-registrar',
         registrars: [first, ...rest],
       });
     }

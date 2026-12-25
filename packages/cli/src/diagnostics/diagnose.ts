@@ -97,16 +97,13 @@ export type Finding =
       readonly held?: true;
     }
   | {
-      readonly kind: 'artifact-skipped' | 'artifact-unlisted';
+      readonly kind: 'artifact-skipped';
       readonly path: string;
       readonly missing: readonly string[];
-      readonly reason?: never;
     }
   | {
       readonly kind: 'artifact-unlisted';
       readonly path: string;
-      readonly missing: readonly [];
-      readonly reason: 'unlisted-registrar';
       /** The route registrars the file plainly defines, in source order; at least one. */
       readonly registrars: readonly [string, ...string[]];
     }
@@ -377,7 +374,7 @@ export async function diagnoseProject(
         skip.invalidName === true
           ? { kind: 'artifact-invalid', path: skip.path }
           : {
-              kind: skip.listingOnly === true ? 'artifact-unlisted' : 'artifact-skipped',
+              kind: 'artifact-skipped',
               path: skip.path,
               missing: skip.missing,
             },

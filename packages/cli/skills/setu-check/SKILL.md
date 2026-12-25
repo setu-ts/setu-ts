@@ -243,20 +243,13 @@ to add to it.
 
 ### setu.W005
 
-Add the export the barrel lists, or rename the file — and its export, when named — to the
-`.controller.ts` name the finding prints.
+Rename the file — and its export, when named — to the `.controller.ts` name the finding prints.
 
-What `setu check` saw, by case:
-
-- A plain-function service without `describe<Name>`:
-  `<path> is not re-exported from src/services/index.ts: it does not export <missing>.` Add the
-  `describe<Name>` export the barrel lists — or rename an existing export to it — so the listing
-  carries the service.
-- A file that plainly defines `register<Name>Routes` but is not a `.controller.ts` file: a line
-  saying no barrel lists it, with the rename — one registrar gets the file name its export matches
-  (``rename it to `orders-v2.controller.ts` ``, as the finding spells it), and the export rename too
-  when the registrar's name does not map back from that file — some all-capitals runs, such as
-  `HTTP`, cannot. Several registrars ask for a split into one `.controller.ts` file per registrar.
+`setu check` saw a file that plainly defines `register<Name>Routes` but is not a `.controller.ts`
+file, so no barrel lists it. One registrar gets the file name its export matches
+(``rename it to `orders-v2.controller.ts` ``, as the finding spells it), and the export rename too
+when the registrar's name does not map back from that file — some all-capitals runs, such as `HTTP`,
+cannot. Several registrars ask for a split into one `.controller.ts` file per registrar.
 
 Only a registrar the file plainly defines counts: a function declaration, or a `const` holding a
 function or arrow expression, exported where it is defined or by name — never a class, which the
