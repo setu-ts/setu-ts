@@ -3,6 +3,7 @@ import { CAPABILITIES, PLUGIN_PRIORITY } from '@setu-ts/common';
 import type { IDomainEvent, IEventBus } from '@setu-ts/common';
 import type { IMessageBroker } from '@setu-ts/common';
 import type { EventsMessagingBridgeOptions } from '../interfaces/index.ts';
+import { writeLogLine } from '../brokers/broker-logger.ts';
 import { VERSION } from '../version.ts';
 
 /**
@@ -74,8 +75,10 @@ export function EventsMessagingBridge(options: EventsMessagingBridgeOptions): IP
         errorHandler ??
         ((error: unknown, eventType: string) => {
           const errorMsg = error instanceof Error ? error.message : String(error);
-          logger?.error(
-            `EventsMessagingBridge failed to publish event "${eventType}": ${errorMsg}`,
+          writeLogLine(() =>
+            logger?.error(
+              `EventsMessagingBridge failed to publish event "${eventType}": ${errorMsg}`,
+            ),
           );
         });
 

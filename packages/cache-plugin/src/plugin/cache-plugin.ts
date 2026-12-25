@@ -159,17 +159,12 @@ export function CachePlugin(options?: CachePluginOptions): IPlugin {
       // Connect the backend.
       await backend.connect();
 
-      // Optional logger resolution.
-      const logger = resolveLogger(ctx);
-
-      if (logger) {
-        logger.debug(`CachePlugin registered`, {
-          store: storeType,
-          token,
-          prefix,
-          defaultTtl: storeOptions.defaultTtl,
-        });
-      }
+      ctx.logger?.debug('CachePlugin registered', {
+        store: storeType,
+        token,
+        prefix,
+        defaultTtl: storeOptions.defaultTtl,
+      });
 
       // Wrap in CacheService (applies prefix + defaultTtl). The
       // stale-while-revalidate runtime reads the wall clock and
@@ -441,25 +436,3 @@ const PROBE_TTL_MS = 5000;
 
 /** Per-probe timeout, in milliseconds. A slower probe counts as unreachable. */
 const PROBE_TIMEOUT_MS = 2000;
-
-/**
- * Resolve an optional logger from the plugin context.
- *
- * @param ctx - Plugin context
- * @returns The logger if available, otherwise `undefined`
- */
-function resolveLogger(
-  ctx: IPluginContext,
-): { debug(msg: string, meta?: Record<string, unknown>): void } | undefined {
-  if (ctx.services.has('logger')) {
-    const logger = ctx.services.get<Record<string, unknown>>('logger');
-    return {
-      debug: (msg: string, meta?: Record<string, unknown>): void => {
-        if (logger && typeof logger.debug === 'function') {
-          logger.debug.call(logger, msg, meta);
-        }
-      },
-    };
-  }
-  return undefined;
-}

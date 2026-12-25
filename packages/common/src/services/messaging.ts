@@ -562,8 +562,12 @@ export interface BatchSubscribeOptions extends SubscribeOptions {
   /** Most messages in one batch: a whole number from 1 to 1000 (default 100). */
   readonly maxSize?: number;
   /**
-   * Longest wait, in milliseconds, before a partial batch is delivered: a whole
-   * number from 1 to 60000 (default 1000).
+   * Longest wait for messages, in milliseconds: a whole number from 1 to 60000
+   * (default 1000). The in-memory, RabbitMQ, Pub/Sub and NATS brokers gather
+   * messages until it has passed. Service Bus waits this long for the first
+   * message and at most one second more for others. Redis Streams and Kafka
+   * deliver what one read returned, so a partial batch comes sooner; this bounds
+   * the wait of a Redis Streams read, and Kafka does not use it.
    */
   readonly maxWaitMs?: number;
 }
@@ -576,14 +580,14 @@ export interface BatchSubscribeOptions extends SubscribeOptions {
 export interface ParsedBatchBounds {
   /** Most messages in one batch. */
   readonly maxSize: number;
-  /** Longest wait before a partial batch is delivered, in milliseconds. */
+  /** Longest wait for messages; see {@linkcode BatchSubscribeOptions.maxWaitMs}. */
   readonly maxWaitMs: number;
 }
 
 /** Default batch size. @since 0.14.0 */
 export const DEFAULT_BATCH_MAX_SIZE = 100;
 
-/** Default wait before a partial batch is delivered, in milliseconds. @since 0.14.0 */
+/** Default of {@linkcode BatchSubscribeOptions.maxWaitMs}, in milliseconds. @since 0.14.0 */
 export const DEFAULT_BATCH_MAX_WAIT_MS = 1000;
 
 /**
@@ -674,6 +678,10 @@ export interface IMessageBroker {
   connect(): Promise<void>;
   /**
    * Closes the broker connection.
+   *
+   * Wait for it before calling {@linkcode IMessageBroker.connect} again. A
+   * broker that is still closing can count as connected: `connect()` then
+   * returns at once, and the broker is closed when `disconnect()` finishes.
    */
   disconnect(): Promise<void>;
   /**
@@ -705,7 +713,8 @@ export interface IMessageBroker {
   ): Promise<ISubscription>;
   /**
    * Subscribes to a topic and receives messages in batches of up to
-   * `options.maxSize`, delivering a partial batch after `options.maxWaitMs`.
+   * `options.maxSize`; see {@linkcode BatchSubscribeOptions.maxWaitMs} for how
+   * long a partial batch waits.
    * Settlement is per batch: resolving acknowledges every message and throwing
    * fails every message.
    *

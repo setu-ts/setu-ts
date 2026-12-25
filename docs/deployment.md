@@ -613,6 +613,8 @@ its deadline. An ordinary application 503 has no such guarantee.
    generated entry passes 10 000 ms for the kernel drain, so on the generated manifests with one
    queue the whole budget fits: queue 10 s + kernel 10 s + 5 s hooks = 25 s = 30 s grace − 5 s
    pre-stop, with or without `QueuePlugin` (`PUBLIC_API.md`, "The two drain numbers, in one place").
+   When RabbitMQ does not answer, the RabbitMQ queue adapter adds up to 10 s in its close hook for a
+   connection it opened; count it under hooks.
 5. If the process has not exited after `terminationGracePeriodSeconds` (default 30), it is killed.
 
 Keep `preStopSleepSeconds` comfortably below `terminationGracePeriodSeconds`.

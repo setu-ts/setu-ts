@@ -8,7 +8,6 @@ import type {
   DeadlineOptions,
   IConfig,
   IFileSystem,
-  ILogger,
   IPlugin,
   IPluginContext,
   IRuntimeServices,
@@ -212,9 +211,8 @@ export function SecretsPlugin(options?: SecretsPluginOptions): IPlugin {
         );
       }
 
-      const logger = resolveLogger(ctx);
       // Log metadata only — never a secret value (AI_GUIDELINES §13.3).
-      logger?.debug('SecretsPlugin registered', {
+      ctx.logger?.debug('SecretsPlugin registered', {
         provider: providerType,
         configFallback: config !== undefined,
       });
@@ -273,14 +271,6 @@ function resolveClock(ctx: IPluginContext): (() => number) | undefined {
   if (ctx.services.has(CAPABILITIES.RUNTIME)) {
     const runtime = ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME);
     return runtime.hrtime.bind(runtime);
-  }
-  return undefined;
-}
-
-/** Resolves an optional logger from the plugin context. */
-function resolveLogger(ctx: IPluginContext): ILogger | undefined {
-  if (ctx.services.has(CAPABILITIES.LOGGER)) {
-    return ctx.services.get<ILogger>(CAPABILITIES.LOGGER);
   }
   return undefined;
 }

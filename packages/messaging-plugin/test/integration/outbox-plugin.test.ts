@@ -67,14 +67,22 @@ function settle(ms = 120): Promise<void> {
 }
 
 /** A recording logger honoring the real `ILogger` contract. */
-function recordingLogger(): { logger: ILogger; warnings: string[]; errors: string[] } {
+function recordingLogger(options: { throws?: boolean } = {}): {
+  logger: ILogger;
+  warnings: string[];
+  errors: string[];
+} {
   const warnings: string[] = [];
   const errors: string[] = [];
+  const record = (lines: string[], message: string): void => {
+    lines.push(message);
+    if (options.throws === true) throw new Error('sink closed');
+  };
   const logger: ILogger = {
     level: 'info',
     fatal: () => {},
-    error: (message) => errors.push(message),
-    warn: (message) => warnings.push(message),
+    error: (message) => record(errors, message),
+    warn: (message) => record(warnings, message),
     info: () => {},
     debug: () => {},
     trace: () => {},
@@ -534,28 +542,31 @@ describe('MessagingPlugin outbox wiring — scheduler, tenancy and reporting sea
     expect(scheduler.removed).toEqual(['outbox-relay', 'outbox-purge']);
   });
 
-  it('reports a job the scheduler refuses to remove, and still completes the drain', async () => {
-    const { logger, warnings } = recordingLogger();
-    const scheduler = new RecordingScheduler();
-    scheduler.removeFails = true;
-    const app = createApplication({
-      plugins: [
-        RuntimePlugin(),
-        createMockPlugin({ name: 'logger', service: logger }),
-        createMockPlugin({ name: CAPABILITIES.SCHEDULER, service: scheduler }),
-        DatabasePlugin({ type: 'memory' }),
-        MessagingPlugin({ outbox: { store: createDatabaseOutboxStore() } }),
-      ],
-    });
-    await app.start();
-    const outbox = app.services.get(CAPABILITIES.OUTBOX);
-    await app.stop();
-    expect(outbox).toHaveProperty('closing', true);
-    expect(warnings).toEqual([
-      'outbox: could not remove a scheduled job while draining',
-      'outbox: could not remove a scheduled job while draining',
-    ]);
-  });
+  it.each([false, true])(
+    'reports a job the scheduler refuses to remove, and still completes the drain (logger throws: %s)',
+    async (throws) => {
+      const { logger, warnings } = recordingLogger({ throws });
+      const scheduler = new RecordingScheduler();
+      scheduler.removeFails = true;
+      const app = createApplication({
+        plugins: [
+          RuntimePlugin(),
+          createMockPlugin({ name: 'logger', service: logger }),
+          createMockPlugin({ name: CAPABILITIES.SCHEDULER, service: scheduler }),
+          DatabasePlugin({ type: 'memory' }),
+          MessagingPlugin({ outbox: { store: createDatabaseOutboxStore() } }),
+        ],
+      });
+      await app.start();
+      const outbox = app.services.get(CAPABILITIES.OUTBOX);
+      await app.stop();
+      expect(outbox).toHaveProperty('closing', true);
+      expect(warnings).toEqual([
+        'outbox: could not remove a scheduled job while draining',
+        'outbox: could not remove a scheduled job while draining',
+      ]);
+    },
+  );
 
   it('a start that fails before the outbox is built runs a drain that does nothing', async () => {
     const { logger, warnings } = recordingLogger();

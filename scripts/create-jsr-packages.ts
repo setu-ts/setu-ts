@@ -135,6 +135,8 @@ async function main(): Promise<void> {
     return;
   }
 
-  console.log('All packages exist. `pnpm run release:publish` can now run.');
+  console.log(
+    "All packages exist. Link them with `pnpm run release:link-repos`; the next tag's `jsr` job publishes them.",
+  );
 }
 if (import.meta.main) await main();

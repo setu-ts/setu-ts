@@ -194,17 +194,20 @@ export class SseConnection implements IConn {
       this.#heartBeatHandle = null;
     }
 
-    // Close the stream controller.
-    if (this.#controller) {
-      try {
-        this.#controller.close();
-      } catch {
-        // Already closed.
+    // Prune from the live set, the channels and the hub links BEFORE the stream
+    // ends: ending it can end the request that owns the link's socket, and only
+    // that request can close it.
+    try {
+      this.#onClosed();
+    } finally {
+      if (this.#controller) {
+        try {
+          this.#controller.close();
+        } catch {
+          // Already closed.
+        }
+        this.#controller = null;
       }
-      this.#controller = null;
     }
-
-    // Invoke the service callback to prune from live set & channels.
-    this.#onClosed();
   }
 }

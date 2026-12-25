@@ -776,7 +776,8 @@ await startup;
  * The socket entry sets `StartOptions.drainTimeoutMs` to 10 000 ms. The whole
  * budget is queue 10 s + kernel 10 s + 5 s hooks = 25 s, which fits the
  * generated 30 s grace minus the 5 s pre-stop sleep with or without
- * `QueuePlugin`.
+ * `QueuePlugin`. A RabbitMQ that does not answer can hold the queue's close hook
+ * for up to 10 s more; `docs/deployment.md` counts it.
  *
  * @param runtime - The selected runtime target
  * @param duringStartup - Install before start, when the logger may still be absent.

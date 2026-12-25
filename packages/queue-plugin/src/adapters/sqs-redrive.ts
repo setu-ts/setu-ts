@@ -4,6 +4,7 @@ import type { IRuntimeServices, TimerHandle } from '@setu-ts/common';
 import type { ISqsTransport } from './sqs-queue.ts';
 import { SqsDeadLetterTargetMissingError } from '../errors.ts';
 import type { SqsDeadLetterTargetMissingReason } from '../errors.ts';
+import { isTransientSqsFault } from './sqs-faults.ts';
 
 /** Warning text per refusal reason, for an explicit target that is kept. */
 const TARGET_TEXT: Readonly<Record<SqsDeadLetterTargetMissingReason, string>> = {
@@ -17,6 +18,8 @@ const TARGET_TEXT: Readonly<Record<SqsDeadLetterTargetMissingReason, string>> = 
 export interface ISqsRedriveTarget {
   readonly url: string | false;
   readonly maxReceiveCount?: number;
+  /** The policy read failed for a reason that passes, so it is worth repeating. */
+  readonly policyUnread?: true;
 }
 
 /** Owns bounded preparation reads, including their shutdown boundary. @since 0.14.1 */
@@ -59,6 +62,7 @@ export class SqsRedrive {
     if (explicit === false) return { url: false };
     type Refusal = SqsDeadLetterTargetMissingReason;
     let refusal: { reason: Refusal; cause?: unknown } = { reason: 'no-target' };
+    let timedOut = false;
     const refuse = (reason: Refusal, cause?: unknown): never => {
       refusal = cause === undefined ? { reason } : { reason, cause };
       throw new SqsDeadLetterTargetMissingError(name, queueUrl, reason, cause);
@@ -72,12 +76,14 @@ export class SqsRedrive {
       try {
         return await withDeadline(read, {
           timeoutMs,
-          onTimeout: () =>
-            new Error(
+          onTimeout: () => {
+            timedOut = true;
+            return new Error(
               this.#closed
                 ? 'SqsQueue is disconnecting'
                 : `SQS read timed out after ${timeoutMs} ms`,
-            ),
+            );
+          },
           timing: {
             setTimer: (fn, ms) => {
               const handle = runtime.setTimeout(fn, ms);
@@ -142,7 +148,9 @@ export class SqsRedrive {
         warn(
           `SQS "${name}": ${TARGET_TEXT[refusal.reason]}, so a redrive policy cannot be detected; using the explicit deadLetterQueues target without an attempt clamp`,
         );
-        return { url: explicit };
+        return timedOut || isTransientSqsFault(refusal.cause)
+          ? { url: explicit, policyUnread: true }
+          : { url: explicit };
       }
       throw error;
     }

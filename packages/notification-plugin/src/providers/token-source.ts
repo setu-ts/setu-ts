@@ -12,6 +12,8 @@
 
 import type { IRuntimeServices } from '@setu-ts/common';
 import type { FcmTokenSource, INotificationHttp } from '../interfaces/index.ts';
+import type { NotificationDeadline } from '../http/bounded-http.ts';
+import { boundedExchange } from '../http/bounded-http.ts';
 import { pemToDer } from './pem.ts';
 
 /** Google's OAuth2 token endpoint, and the JWT assertion's `aud`. */
@@ -43,6 +45,8 @@ export interface ServiceAccountTokenSourceOptions {
   readonly runtime: IRuntimeServices;
   /** HTTP seam used for the token exchange. */
   readonly http: INotificationHttp;
+  /** Bound on one token exchange, which every sender waiting for it shares. */
+  readonly deadline: NotificationDeadline;
 }
 
 /** Base64url-encodes bytes or a string, unpadded, per JWS. */
@@ -85,6 +89,7 @@ export class ServiceAccountTokenSource implements FcmTokenSource {
   readonly #privateKey: string;
   readonly #runtime: IRuntimeServices;
   readonly #http: INotificationHttp;
+  readonly #deadline: NotificationDeadline;
   #signKey: CryptoKey | null = null;
   #cachedToken: string | null = null;
   #expiresAtMs = 0;
@@ -98,6 +103,7 @@ export class ServiceAccountTokenSource implements FcmTokenSource {
     this.#privateKey = options.privateKey;
     this.#runtime = options.runtime;
     this.#http = options.http;
+    this.#deadline = options.deadline;
   }
 
   /**
@@ -126,14 +132,20 @@ export class ServiceAccountTokenSource implements FcmTokenSource {
 
   /** Signs a fresh assertion and exchanges it for an access token. */
   async #refresh(): Promise<string> {
-    const assertion = await this.#createAssertion();
-    const body = `grant_type=${encodeURIComponent(JWT_BEARER_GRANT)}&assertion=${encodeURIComponent(
-      assertion,
-    )}`;
-
-    const response = await this.#http.post(TOKEN_ENDPOINT, body, {
-      'Content-Type': 'application/x-www-form-urlencoded',
-    });
+    // The bound also ends the shared attempt, so one exchange that never answers
+    // does not hold every later sender.
+    const response = await boundedExchange(
+      this.#deadline,
+      'notification-plugin (fcm): token exchange',
+      this.#http,
+      async (post) => {
+        const assertion = await this.#createAssertion();
+        const body = `grant_type=${encodeURIComponent(JWT_BEARER_GRANT)}&assertion=${encodeURIComponent(
+          assertion,
+        )}`;
+        return post(TOKEN_ENDPOINT, body, { 'Content-Type': 'application/x-www-form-urlencoded' });
+      },
+    );
     if (!response.ok) {
       throw new Error(`FCM token exchange failed (${response.status}): ${response.text}`);
     }

@@ -5,7 +5,12 @@
  */
 
 import type { ChannelSendResult, INotifier, NotificationMessage } from '@setu-ts/common';
-import { serializeError } from '@setu-ts/common';
+import {
+  BackendOutcomeUnknownError,
+  BackendUnavailableError,
+  serializeError,
+  withHttpStatusHint,
+} from '@setu-ts/common';
 import type { NotificationChannel } from '../interfaces/index.ts';
 
 /**
@@ -79,6 +84,49 @@ async function dispatch(
 }
 
 /**
+ * Says how a failed `send` should be answered, when only outages failed it.
+ *
+ * The details speak of the notification alone: a handler may have done other
+ * work before the send, so neither says that repeating the request is safe.
+ *
+ * @param error - The error `send` is about to throw
+ * @param outcomes - One outcome per requested channel
+ * @returns The same error, with a `503` hint when every channel was unavailable,
+ *   a `504` hint when the notification may have gone out, and none otherwise
+ */
+function withOutageStatus(
+  error: AggregateError,
+  outcomes: readonly ChannelOutcome[],
+): AggregateError {
+  try {
+    if (outcomes.every((outcome) => outcome.error instanceof BackendUnavailableError)) {
+      return withHttpStatusHint(error, {
+        status: 503,
+        title: 'Service Unavailable',
+        detail: 'The notification was not sent: every channel was unavailable.',
+      });
+    }
+    const onlyOutages = outcomes.every(
+      ({ error: failure }) =>
+        failure === undefined ||
+        failure instanceof BackendUnavailableError ||
+        failure instanceof BackendOutcomeUnknownError,
+    );
+    if (!onlyOutages) return error;
+    return withHttpStatusHint(error, {
+      status: 504,
+      title: 'Gateway Timeout',
+      detail:
+        'The notification may have been sent on some channels; at least one was unavailable or did not confirm it.',
+    });
+  } catch {
+    // `instanceof` runs a `Proxy` error's traps, which may throw here after
+    // `toError` accepted it. The aggregate is still what the caller gets.
+    return error;
+  }
+}
+
+/**
  * `NotificationService` implements `INotifier`, fanning out a single
  * `NotificationMessage` across all requested channels in parallel via
  * `Promise.allSettled`. If any channel fails, it throws an `AggregateError`
@@ -105,6 +153,9 @@ export class NotificationService implements INotifier {
    * @throws {AggregateError} If one or more channels fail — each member names
    *   its channel (`"channel '<name>' failed"`) and carries the original error
    *   on `cause`, so the failure is attributable without rendering `.errors`.
+   *   An uncaught one answers `503` when every channel failed with
+   *   `BackendUnavailableError`, `504` when only outages failed but the
+   *   notification may have gone out, and otherwise a masked `500`.
    */
   async send(notification: NotificationMessage): Promise<void> {
     if (notification.channels.length === 0) {
@@ -119,7 +170,10 @@ export class NotificationService implements INotifier {
       .map((o) => new Error(`channel '${o.channel}' failed`, { cause: o.error }));
 
     if (errors.length > 0) {
-      throw new AggregateError(errors, 'One or more notification channels failed');
+      throw withOutageStatus(
+        new AggregateError(errors, 'One or more notification channels failed'),
+        outcomes,
+      );
     }
   }
 

@@ -4,8 +4,12 @@ import type {
   ServiceBusSdkModule,
 } from '../../src/brokers/service-bus-broker.ts';
 
-/** SDK-shaped receiver recording calls without AMQP I/O. */
-export function serviceBusSdk() {
+/**
+ * SDK-shaped receiver recording calls without AMQP I/O.
+ *
+ * @param peekMessages - The receivers' `peekMessages`; without it they have none
+ */
+export function serviceBusSdk(peekMessages?: NonNullable<IServiceBusReceiver['peekMessages']>) {
   const subscribe = vi.fn<IServiceBusReceiver['subscribe']>(() => ({ close: async () => {} }));
   const sendMessages = vi.fn(() => Promise.resolve());
   const createSubscription = vi.fn(() => Promise.resolve());
@@ -30,6 +34,7 @@ export function serviceBusSdk() {
           abandonMessage,
           deadLetterMessage,
           receiveMessages,
+          ...(peekMessages === undefined ? {} : { peekMessages }),
           close: async () => {},
         };
       }

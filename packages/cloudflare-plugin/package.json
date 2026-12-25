@@ -11,6 +11,10 @@
   "bugs": {
     "url": "https://github.com/setu-ts/setu-ts/issues"
   },
+  "funding": {
+    "type": "github",
+    "url": "https://github.com/sponsors/dkpaul91"
+  },
   "publishConfig": {
     "access": "public"
   },
@@ -47,6 +51,7 @@
     "@setu-ts/runtime": "workspace:^",
     "@setu-ts/scheduler-plugin": "workspace:^",
     "@setu-ts/session-plugin": "workspace:^",
+    "@setu-ts/sse-plugin": "workspace:^",
     "@setu-ts/testing": "workspace:^",
     "@setu-ts/websocket-plugin": "workspace:^",
     "@types/node": "^24",

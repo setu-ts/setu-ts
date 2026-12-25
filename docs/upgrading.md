@@ -18,6 +18,25 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 Read `host` instead of `hostname`; `hostname` is now only the logger's machine name.
 
+### Read a logger's own extra members from the registry, not `ctx.logger`
+
+**Who:** plugins that use extra members of `ctx.logger` or of its `child()`, compare the object,
+await a log call, or rely on a throwing logger to stop `start()` (`@setu-ts/kernel`).
+
+`ctx.logger` and its children are now guards with only `ILogger`'s members, and a logger's own
+failure is dropped without a report. Read the logger itself with
+`ctx.services.get(CAPABILITIES.LOGGER)`.
+
+### `audit.log()` rejects when an async logger fails
+
+**Who:** `AuditPlugin({ storage: 'log' })` with a logger whose methods return a promise
+(`@setu-ts/audit-plugin`).
+
+`audit.log()` now waits for that promise, and rejects when it does. Handle the rejection where you
+call it. A recorded sign-in still succeeds: a failure is logged as a warning, on standard error too
+(the log channel on Workers), and while one log call stays pending for more than 5 seconds, later
+sign-ins, failed sign-ins and sign-outs are not recorded until it settles.
+
 ### `setu check` reports a logger nothing registers
 
 **Who:** projects that ran `setu add logger` without registering `LoggerPlugin()` (`@setu-ts/cli`).
@@ -46,6 +65,102 @@ It now exits `1`, as `setu sync` does. Fix the reported finding.
 A schema one route uses is now a component under its id, or under the next free name (`Line2`) when
 a schema registered with `addSchema` also contains it. Regenerate the client and rename the types
 your code imports.
+
+### Allow one Redis connection per `redis-streams` subscription
+
+**Who:** applications using `MessagingPlugin({ broker: 'redis-streams' })`
+(`@setu-ts/messaging-plugin`).
+
+Each subscription, responder and reply inbox now opens its own Redis connection. Check the server's
+`maxclients` and any proxy limit. If you pass a node-redis factory to `fromNodeRedis`, return a new
+client on each call; returning a shared one is refused.
+
+### Give each `SqsQueue` job name its own standard queue
+
+**Who:** `QueuePlugin({ adapter: 'sqs' })` with two job names on one URL, or a `.fifo` queue or SNS
+topic (`@setu-ts/queue-plugin`).
+
+Both now throw at construction. Create one standard queue per name.
+
+### Grant an SQS consumer `sqs:SendMessage` on its own queue
+
+**Who:** SQS consumers with a restricted IAM policy (`@setu-ts/queue-plugin`).
+
+Grant `sqs:SendMessage` on the source queue, and `kms:GenerateDataKey` when it is encrypted. Without
+them a job stopped by a shutdown still spends an attempt.
+
+### `IMailEventSource` listeners are no longer skipped
+
+**Who:** code that subscribes to `CAPABILITIES.MAIL_EVENTS` (`@setu-ts/mail-plugin`).
+
+A slow listener now gets its events late instead of missing them, and listeners no longer wait for
+each other. Events are still dropped at a full queue, after 25 seconds on Workers, and after the
+last drain at shutdown. A listener that never settles can hold a stop for two
+`events.drainTimeoutMs`, 10 seconds by default.
+
+### A mail outage answers `503` or `504`
+
+**Who:** clients and alerts that read a masked `500` as a mail outage (`@setu-ts/mail-plugin`).
+
+Expect `503` when the message was not accepted, and `504` when it may have gone out. Retry only the
+first without a duplicate check. Code that read an SMTP error's `code` or `responseCode` finds them
+on `error.cause` for these two.
+
+### An outage in `notifier.send` answers `503` or `504`
+
+**Who:** clients and alerts that read a masked `500` from a route that sends notifications
+(`@setu-ts/notification-plugin`).
+
+Expect `503` when an outage stopped every channel, and `504` when only outages failed but the
+notification may have gone out on some channel. An error answer from Twilio, FCM or Slack, a `5xx`
+included, and a database error in a `store` channel still answer `500`. Neither the `503` nor the
+`504` says that repeating the request is safe: the handler may have done other work first. The
+`AggregateError` itself is unchanged.
+
+### `requestTimeoutMs` bounds a notification send at 15 seconds
+
+**Who:** applications using the Twilio, FCM or Slack channels (`@setu-ts/notification-plugin`).
+
+Set `requestTimeoutMs` if a send may take longer, or `0` for no bound. A refused, lost or expired
+send now fails with `BackendUnavailableError` or `BackendOutcomeUnknownError` instead of the `fetch`
+error.
+
+### A stalled `gcs` download stream now ends
+
+**Who:** `getStream` on the `gcs` provider (`@setu-ts/storage-plugin`).
+
+A wait for the next chunk longer than `requestTimeoutMs` errors the stream. Raise the bound if your
+bucket can pause for longer.
+
+### Call `connect()` before subscribing to the Durable Object backplane
+
+**Who:** code that calls `subscribe()` on `DurableObjectBackplane` itself
+(`@setu-ts/cloudflare-plugin`).
+
+A publish no longer opens the socket. Call `connect()` from the request that subscribes.
+
+### Omit `delayMs` instead of passing `NaN`
+
+**Who:** callers of `add()` that compute `delayMs` (`@setu-ts/queue-plugin`,
+`@setu-ts/cloudflare-plugin`).
+
+A `delayMs` that is not a finite number (`NaN`, `Infinity`, or `null` from JavaScript) now throws a
+`RangeError`. Omit it to run the job at once.
+
+### Queue jobs are aborted before `drainTimeoutMs` ends
+
+**Who:** processors that finish work after a shutdown begins (`@setu-ts/queue-plugin`).
+
+`job.signal` now aborts one second before `drainTimeoutMs` ends, or halfway through a bound under
+two seconds. Raise `drainTimeoutMs` by a second if your jobs need all of it.
+
+### Pub/Sub limits one backplane `orderingKey` to 1 MB a second
+
+**Who:** `RealtimeBackplanePlugin({ transport: 'messaging' })` over the Pub/Sub broker
+(`@setu-ts/realtime-backplane-plugin`).
+
+Frames now carry one ordering key per instance, and Pub/Sub accepts 1 MB a second per key. Add
+instances or use the `'redis'` transport if one instance sends more.
 
 ### Commit `.env.test` so a fresh clone's tests run
 
@@ -3749,9 +3864,9 @@ yours does, following the `plugin:command` convention (`ICliApi.register`).
 - **Node, Bun or Workers project.** Replace each `npm:@jsr/setu-ts__<pkg>@^0.8.0` dependency with
   `^0.9.0` under `"@setu-ts/<pkg>"`, delete the `@jsr:registry=…` line from `.npmrc` (or the file if
   it was the only line), and reinstall.
-- **Deno project.** Replace each `jsr:@setu-ts/<pkg>@…` import with `npm:@setu-ts/<pkg>@^0.9.0`, add
-  `"nodeModulesDir": "auto"` to `deno.json`, and run `deno install`; until then `setu <command>`
-  refuses, reading `node_modules`.
+- **Deno project.** Swap each `jsr:@setu-ts/<pkg>@…` import for `npm:@setu-ts/<pkg>@^0.9.0`, add
+  `"nodeModulesDir": "auto"` to the Deno workspace root's `deno.json`/`deno.jsonc` (or the
+  project's) and run `deno install`.
 - **An adopted project.** `setu adopt` rewrites both pre-0.9 forms onto npm and reports each pin
   changed.
 

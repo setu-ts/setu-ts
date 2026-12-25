@@ -3069,7 +3069,7 @@ export const MAIL_ENV: Readonly<Record<string, readonly EnvVariable[]>> = {
 /** The sender a registration falls back to; `example.com` is reserved, so it reaches nobody. */
 const MAIL_FROM_PLACEHOLDER = 'no-reply@example.com';
 
-/** The sender every mail registration reads: account and notification mail name none themselves. */
+/** The sender every mail registration reads, for each message that names none of its own. */
 const MAIL_FROM: EnvVariable = {
   name: 'MAIL_FROM',
   develop: MAIL_FROM_PLACEHOLDER,

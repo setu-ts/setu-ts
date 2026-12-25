@@ -123,6 +123,14 @@ describe('job state records (plan M149 D2)', () => {
   it('answers null for an id that was never enqueued', async () => {
     await adapter.connect();
     expect(await adapter.getJobRecord('resize', 'nope')).toBeNull();
+    // A name nobody enqueued under is looked up without keeping anything for it.
+    const kept = vi.spyOn(Map.prototype, 'set');
+    try {
+      expect(await adapter.getJobRecord('unknown', 'missing')).toBeNull();
+      expect(kept).not.toHaveBeenCalled();
+    } finally {
+      kept.mockRestore();
+    }
     await adapter.disconnect();
   });
 

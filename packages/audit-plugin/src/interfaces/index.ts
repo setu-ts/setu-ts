@@ -144,7 +144,7 @@ export type AuditStorageType = 'memory' | 'log' | 'database' | 'file';
 
 /** Options passed to individual storage backends. */
 export interface AuditStorageOptions {
-  /** Injected `ILogger` for `LogAuditStorage`; overrides `ctx.logger`. */
+  /** Injected `ILogger` for `LogAuditStorage`; overrides the registered logger. */
   logger?: ILogger;
   /** Logger method to emit at (`'info'`/`'warn'`/`'error'`); default `'info'`. */
   level?: 'info' | 'warn' | 'error';

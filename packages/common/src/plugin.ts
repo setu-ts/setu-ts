@@ -669,7 +669,14 @@ export interface IPluginContext {
   readonly runtime: IRuntimeServices;
   /** Configuration access (from the ConfigPlugin, when registered). */
   readonly config?: IConfig;
-  /** Logger (from the LoggerPlugin, when registered). */
+  /**
+   * Logger (from the LoggerPlugin, when registered).
+   *
+   * The kernel hands out a guard around the registered logger: a log method or
+   * `child()` that throws or rejects does not reach the plugin. It has only
+   * {@linkcode ILogger}'s own members; read the registered object itself from
+   * the service registry under `CAPABILITIES.LOGGER`.
+   */
   readonly logger?: ILogger;
   /** Decorator metadata store (from the DecoratorPlugin, when registered). */
   readonly metadata?: IMetadataStore;

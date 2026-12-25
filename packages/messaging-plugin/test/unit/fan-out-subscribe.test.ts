@@ -217,7 +217,8 @@ describe('Redis Streams independent reader', () => {
     );
     await clock.advance(100);
     const reads = client.calls.filter((call) => call.method === 'xread');
-    expect(reads.map((call) => call.args.at(-1))).toEqual(['10-0', '11-0', '11-0']);
+    // One read per tick, and one more at once after each message.
+    expect(reads.map((call) => call.args.at(-1))).toEqual(['10-0', '11-0', '11-0', '11-0', '12-0']);
     expect(reads[0]!.args).toEqual(['COUNT', '100', 'BLOCK', '100', 'STREAMS', 'frames', '10-0']);
     expect(
       client.calls.some((call) => ['xgroup', 'xpending', 'xclaim'].includes(call.method)),

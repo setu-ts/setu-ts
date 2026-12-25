@@ -555,8 +555,8 @@ describe.skipIf(skip)('rooms on workerd across two Workers (V13-195, V13-196, V1
       expect(listener.got).toHaveLength(ids.length);
       for (const s of [a, b]) {
         expect(s.posts).toBe(20);
-        // One receiving socket each: a publish from another request never
-        // touches it, so nothing retires and reopens it.
+        // The one receiving socket is the one `connect()` opened: a publish
+        // neither opens a socket nor touches this one.
         expect(s.opens).toBe(1);
         expect(s.warnings).toEqual([]);
       }

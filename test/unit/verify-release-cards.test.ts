@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 import {
   agentCardProblems,
+  FUNDING,
   packedManifestProblems,
   REPOSITORY_URL,
 } from '../../scripts/npm-release-gate.ts';
@@ -24,6 +25,7 @@ describe('release agent card backstops', () => {
       publishConfig: { access: 'public' },
       license: 'MIT',
       files: ['dist', 'src', 'AGENT_CARD.md'],
+      funding: FUNDING,
     };
     expect(packedManifestProblems(manifest, '1.0.0', false, ['package/AGENT_CARD.md'])).toEqual([]);
     expect(packedManifestProblems(manifest, '1.0.0', false, [])).toEqual([

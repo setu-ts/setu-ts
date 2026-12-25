@@ -84,6 +84,23 @@ export interface IRedisStreamsClient {
    * `'connecting'`, `'reconnecting'`, `'end'`, …
    */
   status?: string;
+  /**
+   * Creates another client to the same server with the same options.
+   *
+   * Each subscription reads on its own duplicate, because a blocking read holds
+   * its whole connection. Without this method a subscription checks for
+   * messages once per `pollIntervalMs` on the publishing connection.
+   *
+   * The duplicate should have a `disconnect()` that ends its connection at once,
+   * as the ioredis and `fromNodeRedis` clients do. Without one, a read that must
+   * be given up is ended with `quit()`, which a dead connection never answers.
+   *
+   * @param override - Options to change; the broker asks for a client that does
+   *   not connect by itself, and calls `connect()`
+   * @returns A client of its own, never this one
+   * @since 0.15.0
+   */
+  duplicate?(override?: { readonly lazyConnect?: boolean }): IRedisStreamsClient;
 }
 
 /**
@@ -408,13 +425,20 @@ export interface InMemoryBrokerOptions {
  * an application writes instead of calling `subscribe()` imperatively after
  * `start()`.
  *
+ * @typeParam T - The message type the handler takes
  * @since 0.3.0
  */
-export interface SubscriptionDefinition {
+export interface SubscriptionDefinition<T = unknown> {
   /** The topic to subscribe to (the `subscribe()` topic argument). */
   readonly topic: string;
-  /** Invoked per delivered message, exactly as the imperative `subscribe()` accepts. */
-  readonly handler: MessageHandler;
+  /**
+   * Invoked per delivered message, exactly as the imperative `subscribe()`
+   * accepts, on this definition: a handler written as a method may use `this`.
+   *
+   * @param message - The message
+   * @param metadata - Its topic, headers and identity
+   */
+  handler(message: T, metadata: MessageMetadata): ReturnType<MessageHandler>;
   /** Consumer-group configuration, exactly as the imperative `subscribe()` accepts. */
   readonly options?: SubscribeOptions;
 }
@@ -496,7 +520,17 @@ export interface RedisStreamsMessagingOptions extends MessagingCommonOptions {
   url?: string;
   client?: IRedisStreamsClient;
   defaultQueue?: string;
+  /**
+   * How often an idle or failed subscription starts reading again, in ms
+   * (default 100). While its own connection works, a subscription reads without
+   * pauses; this is the only wait for an injected client without `duplicate()`.
+   */
   pollIntervalMs?: number;
+  /**
+   * How long one read waits for a message, in ms (default 100; `0` is sent as
+   * 5000, or as `maxWaitMs` on a batch subscription). A message ends the wait at once, so this does not delay delivery.
+   * Not used by an injected client without `duplicate()`.
+   */
   blockSizeMs?: number;
 }
 
@@ -959,12 +993,19 @@ export interface RedisStreamsOptions {
   client?: IRedisStreamsClient;
   /** Default consumer group name. */
   defaultQueue?: string;
-  /** Poll interval in milliseconds. */
+  /** Poll interval in milliseconds; see RedisStreamsMessagingOptions. */
   pollIntervalMs?: number;
-  /** Block timeout in milliseconds. */
+  /** How long a read waits, in milliseconds; see RedisStreamsMessagingOptions. */
   blockSizeMs?: number;
-  /** Optional logger for error reporting. */
-  logger?: { error: (msg: string) => void };
+  /**
+   * Optional logger. An outage of a subscription's connection goes to `warn`
+   * (`error` when absent) and its end to `info`.
+   */
+  logger?: {
+    error: (msg: string) => void;
+    warn?: (msg: string) => void;
+    info?: (msg: string) => void;
+  };
   /**
    * Receives the connection errors (`'error'` events) of the client the broker
    * uses, instead of `ioredis` printing each reconnect failure to the console.

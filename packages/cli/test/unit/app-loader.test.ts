@@ -296,6 +296,39 @@ describe('denoInstallRefusal', () => {
     expect(await denoInstallRefusal(fs, '/tmp/app')).toContain('deno install');
   });
 
+  // Deno reads `nodeModulesDir` only from the workspace root's manifest and finds
+  // that root by its own rule, so the refusal describes the root for a member as
+  // for a standalone project, and names only the project's own manifest.
+  it('describes the Deno workspace root rather than naming a file', async () => {
+    const fs = createFakeFs({
+      '/ws/setu.workspace.json': workspace('api'),
+      '/ws/deno.json': '{ "workspace": ["./apps/*"] }',
+      '/ws/package.json': '{ "workspaces": ["apps/api"] }',
+      '/ws/apps/deno.json': '{}',
+      '/ws/apps/api/deno.json':
+        '{ "imports": { "@setu-ts/kernel": "jsr:@setu-ts/kernel@^0.8.0" } }',
+    });
+    expect(await denoInstallRefusal(fs, '/ws/apps/api')).toBe(
+      '/ws/apps/api/deno.json pins the framework from JSR, which this CLI cannot load. ' +
+        'Import each package from npm at the same version (npm:@setu-ts/<pkg>@<version>), set ' +
+        '"nodeModulesDir": "auto" in the deno.json or deno.jsonc at your Deno workspace root ' +
+        '(create a deno.json there only if it has neither), or in /ws/apps/api/deno.json if this project is not in a Deno ' +
+        "workspace, and run `deno install` (the CLI finds a workspace root's install only for " +
+        "a member at apps/<name> listed in that root's setu.workspace.json); " +
+        'for 0.8.0 and earlier, which are not on npm, follow docs/upgrading.md.',
+    );
+  });
+
+  it('names deno.json, the manifest Deno reads, when deno.jsonc is also present', async () => {
+    const fs = createFakeFs({
+      '/app/deno.json': '{ "imports": { "@setu-ts/kernel": "jsr:@setu-ts/kernel@^0.8.0" } }',
+      '/app/deno.jsonc': '{}',
+    });
+    const refusal = await denoInstallRefusal(fs, '/app');
+    expect(refusal).toContain('/app/deno.json pins the framework from JSR');
+    expect(refusal).toContain('or in /app/deno.json if this project is not in a Deno workspace');
+  });
+
   it('ignores a kernel above the workspace root', async () => {
     const fs = createFakeFs({
       '/tmp/ws/setu.workspace.json': workspace('api'),
@@ -348,17 +381,27 @@ describe('denoInstallRefusal', () => {
       '/app/deno.jsonc': '{ "imports": { "@setu-ts/kernel": "npm:@setu-ts/kernel@^0.9.0" } }',
     });
     const refusal = await denoInstallRefusal(fs, '/app');
-    expect(refusal).toContain('deno install');
-    expect(refusal).not.toContain('upgrading');
+    expect(refusal).toBe(
+      "This Deno project's packages are not installed where Node can import them. " +
+        'Run `deno install` in /app with "nodeModulesDir": "auto" set in the Deno workspace ' +
+        "root's manifest, or in this project's own outside one (the CLI finds a workspace " +
+        "root's install only for a member at apps/<name> listed in that root's " +
+        'setu.workspace.json), then run this command again.',
+    );
   });
 
-  it('refuses a JSR-pinned project, naming the upgrade guide', async () => {
+  it('refuses a JSR-pinned project, naming the same-version npm swap and the upgrade guide', async () => {
     const fs = createFakeFs({
       '/app/deno.json': '{ "imports": { "@setu-ts/kernel": "jsr:@setu-ts/kernel@^0.8.0" } }',
     });
     const refusal = await denoInstallRefusal(fs, '/app');
+    expect(refusal).toContain('pins the framework from JSR');
+    expect(refusal).toContain('npm:@setu-ts/<pkg>@<version>');
+    expect(refusal).toContain(
+      '"nodeModulesDir": "auto" in the deno.json or deno.jsonc at your Deno workspace root',
+    );
+    expect(refusal).toContain('`deno install`');
     expect(refusal).toContain('docs/upgrading.md');
-    expect(refusal).not.toContain('deno install');
   });
 });
 

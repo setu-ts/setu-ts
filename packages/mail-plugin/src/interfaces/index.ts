@@ -313,6 +313,37 @@ export interface MailPluginOptions {
    * @since 0.14.0
    */
   interceptors?: readonly MailInterceptor[];
+  /**
+   * Limits of the mail event delivery to `CAPABILITIES.MAIL_EVENTS` listeners.
+   *
+   * @since 0.15.0
+   */
+  events?: MailEventOptions;
+}
+
+/**
+ * Limits of the mail event delivery. Each listener has its own queue and gets
+ * one event at a time.
+ *
+ * @since 0.15.0
+ */
+export interface MailEventOptions {
+  /**
+   * The most events waiting for one listener (default 10,000). An event arriving
+   * at a full queue is dropped for that listener, with a warning.
+   */
+  readonly maxPending?: number;
+  /**
+   * When a listener call still running is reported, in milliseconds (default
+   * 5000). The call goes on, and that listener's next event waits for it.
+   */
+  readonly listenerTimeoutMs?: number;
+  /**
+   * How long each of the two drains at shutdown waits for listeners, in
+   * milliseconds (default 5000). What the last one leaves is discarded, with a
+   * warning giving the count.
+   */
+  readonly drainTimeoutMs?: number;
 }
 
 /**
