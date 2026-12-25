@@ -31,6 +31,7 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#mail-event-listeners-are-no-longer-skipped)).
 - **mail-plugin** (M152b) — A mail outage answers `503` when the message was not accepted and `504`
   when it may have gone out ([upgrade step](docs/upgrading.md#a-mail-outage-answers-503-or-504)).
+- **queue-plugin** (M152b) — `SqsDeadLetterTargetMissingError` shows only the path of the queue URL.
 - **queue-plugin** (M152b) — `SqsQueue` refuses two job names on one queue URL, and `.fifo` queues
   and topics, at construction
   ([upgrade step](docs/upgrading.md#give-each-sqs-job-name-its-own-standard-queue)).

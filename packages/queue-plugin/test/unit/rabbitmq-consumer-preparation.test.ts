@@ -50,7 +50,11 @@ async function connected(answer: (queue: string) => Promise<void>, publishTimeou
 
 describe('declaring the RabbitMQ queues of a job name', () => {
   it.each([
-    [406, 'ready', /"he\.queue\.old\.ready" \(406\).*x-max-priority 9/],
+    [
+      406,
+      'ready',
+      /"he\.queue\.old\.ready" \(406\).*x-max-priority 9.*delete it once it is empty.*make classic the default/,
+    ],
     [406, 'delay', /"he\.queue\.old\.delay" \(406\).*dead-lettering to "he\.queue\.old\.ready"/],
     [403, 'dead', /"he\.queue\.old\.dead" \(403\).*permission/],
   ])('names the queue of a %i on .%s', async (code, suffix, message) => {

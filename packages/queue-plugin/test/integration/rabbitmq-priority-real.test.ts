@@ -67,10 +67,11 @@ describe('RabbitMQ priority', { skip: process.env['RABBITMQ_URL'] === undefined 
         const first = await queue.reserve(name, 5, Date.now());
         expect(first.map((job) => job.id)).toEqual(['high', 'low']);
 
-        // Retry the priority-9 job through the delay queue; a fresh priority-0
-        // job is due at the same time. The dead-letter exchange delivers the
-        // replacement at the level the requeue re-set, so 9 still beats 0.
-        await queue.requeue(name, 'high', Date.now(), 2, first[0]!.claimToken!);
+        // Retry the priority-9 job through the delay queue, for long enough that
+        // a fresh priority-0 job is ready before it. The dead-letter exchange
+        // delivers the replacement at the level the requeue re-set, so 9 beats
+        // the job that arrived first.
+        await queue.requeue(name, 'high', Date.now() + 500, 2, first[0]!.claimToken!);
         await queue.enqueue({
           id: 'fresh-low',
           name,

@@ -101,8 +101,9 @@ export class RabbitMqQueueRefusedError extends Error {
         (code === 403
           ? 'the user lacks the permission to declare it.'
           : `it exists with other settings than ${settings}, or the server's default queue type ` +
-            'does not support them. Delete an existing queue once it is empty and restart the ' +
-            'application, or use another prefix.'),
+            'does not support them. If it exists, delete it once it is empty and restart the ' +
+            'application, or use another prefix. If it does not, make classic the default queue ' +
+            'type of the virtual host.'),
       { cause },
     );
     this.name = 'RabbitMqQueueRefusedError';
