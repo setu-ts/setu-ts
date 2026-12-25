@@ -1,6 +1,7 @@
 import { parseEnv as parseNodeEnv } from 'node:util';
 
 import { parseEnv } from '@setu-ts/common';
+import { format } from 'prettier';
 import { describe, expect, it } from 'vitest';
 
 import { runCli } from '../../src/cli.ts';
@@ -115,6 +116,8 @@ describe('a scaffold that declares a secret', () => {
   it.each([
     ['above a rule that ignores it', '!/.env.test\n.env\n.env.*\n', 2],
     ['after the last such rule', '.env.*\n!/.env.test\ndist/\n', 1],
+    ['above a rule for .env alone', '.env.*\n!/.env.test\n.env\n', 1],
+    ['behind a space, which Git reads as part of the name', '.env.*\n !/.env.test\n', 1],
   ])('puts the exception where it wins when it stands %s', async (_where, ignore, count) => {
     const { fs, run } = await scaffold('node');
     await fs.writeFile('/work/shop/.gitignore', new TextEncoder().encode(ignore));
@@ -257,17 +260,20 @@ describe('a project that gains a secret', () => {
   it('leaves an edited Workers test server alone and says what to pass', async () => {
     const { fs, run, out } = await scaffold('cloudflare-workers');
     const path = '/work/shop/test/support/server.ts';
-    // The text 0.14 wrote, laid out by the project's own formatter.
-    await fs.writeFile(
-      path,
-      new TextEncoder().encode(
-        renderWorkersTestServerWithoutSecrets()
-          .replaceAll("'", '"')
-          .replace(/\n {2}/g, '\n\t'),
-      ),
-    );
-    expect(await run(['add', 'auth'])).toBe(0);
-    expect(fs.read(path)).toContain('testSecrets()');
+    // The text 0.14 wrote, as its own formatter and as the project's laid it out.
+    for (const [options, plugin] of [
+      [{ singleQuote: true, printWidth: 100 }, 'auth'],
+      [{ singleQuote: false, useTabs: true, trailingComma: 'none' }, 'session'],
+    ] as const) {
+      const earlier = await scaffold('cloudflare-workers');
+      const text = await format(renderWorkersTestServerWithoutSecrets(), {
+        parser: 'typescript',
+        ...options,
+      });
+      await earlier.fs.writeFile(path, new TextEncoder().encode(text));
+      expect(await earlier.run(['add', plugin])).toBe(0);
+      expect(earlier.fs.read(path), plugin).toContain('testSecrets()');
+    }
 
     const own = `${renderWorkersTestServerWithoutSecrets()}// mine\n`;
     await fs.writeFile(path, new TextEncoder().encode(own));

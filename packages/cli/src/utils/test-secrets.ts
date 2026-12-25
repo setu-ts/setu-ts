@@ -26,6 +26,7 @@ import {
 import { assignedEnvValue } from './env-assignment.ts';
 import { type IEnvPlanningDependencies, readProjectText } from './env-planning.ts';
 import { type GeneratedFile, joinPath } from './file-writer.ts';
+import { decidingRule, ignoreRulesOf } from './git-ignore.ts';
 
 /** The Workers test server a generated test boots the application with. */
 const TEST_SERVER = 'test/support/server.ts';
@@ -62,17 +63,11 @@ async function currentText(
 }
 
 /**
- * Whether an ignore file lets the test file be committed. The last matching rule
- * decides, so the exception has to follow every rule that could ignore the file;
- * a rule naming an env file or holding a wildcard counts, and a repeated exception
- * changes nothing.
+ * Whether an ignore file has an exception that lets the test file be committed. A
+ * file with no rule for it still gains one: a folder above may hold the rule.
  */
 function unignoredLast(text: string): boolean {
-  const lines = text.split('\n').map((line) => line.trim());
-  const rule = lines.findLastIndex(
-    (line) => !/^[#!]/.test(line) && !/^\/?\.env$/.test(line) && /env|\*/.test(line),
-  );
-  return lines.lastIndexOf(ENV_TEST_IGNORE_LINE) > rule;
+  return decidingRule(ignoreRulesOf(text), ENV_TEST_FILE)?.startsWith('!') === true;
 }
 
 /** Plans a file's new contents, replacing an edit this run already holds for it. */
@@ -150,12 +145,12 @@ async function planWorkersTestServer(
   const current = await currentText(deps, request, TEST_SERVER);
   if (current === null) return false;
   if (current === undefined) return true;
-  // A project formats its own files, so layout, quotes and commas do not count.
+  // A project formats its own files, so layout, quotes and closing commas and semicolons do not count.
   const shape = (text: string): string =>
     text
       .replace(/\s+/g, '')
       .replaceAll('"', "'")
-      .replace(/,(?=[)\]}>;])/g, '');
+      .replace(/[,;](?=[)\]}>;])/g, '');
   if (shape(current) === shape(renderWorkersTestServerWithoutSecrets())) {
     plan(request, TEST_SERVER, renderTestServer(request.runtime));
   } else if (!current.includes(ENV_TEST_FILE)) {

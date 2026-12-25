@@ -143,8 +143,8 @@ export function renderTestServer(runtime: TargetRuntime): string {
 /**
  * The Workers test server as releases before 0.15 wrote it, without the secrets.
  *
- * `setu add` replaces a file with exactly this text, so an existing project's
- * tests read `.env.test`; anything else is the developer's.
+ * `setu add` replaces a file that holds this text, however it is laid out, so an
+ * existing project's tests read `.env.test`; anything else is the developer's.
  *
  * @returns The earlier `test/support/server.ts` contents
  */

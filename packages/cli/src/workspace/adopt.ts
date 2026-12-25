@@ -44,6 +44,7 @@ import {
   type ICliFileSystem,
 } from '../utils/file-writer.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
+import { ignoreRulesOf, ruleHidingFolder } from '../utils/git-ignore.ts';
 import { escapeName } from '../utils/names.ts';
 import { type AdoptedConfig, readAdoptedConfig } from './adopt-config.ts';
 import { DOCKERIGNORE, renderDockerignore } from './compose.ts';
@@ -417,7 +418,7 @@ export async function planAdoption(
     } catch (cause) {
       return { ok: false, message: inspectionFailureMessage(project, cause) };
     }
-    const kept = (ignore ?? '').split('\n').some((line) => line.trim() === ENV_TEST_IGNORE_LINE);
+    const kept = ignoreRulesOf(ignore ?? '').includes(ENV_TEST_IGNORE_LINE);
     if (kept && test !== undefined && isGeneratedEnvTest(test))
       ignoreRules.push(ENV_TEST_IGNORE_LINE);
     else if (kept && test !== undefined)
@@ -431,6 +432,7 @@ export async function planAdoption(
     fs,
     project,
     files.map((file) => file.from),
+    memberRoot,
   );
   if (!carried.ok) return carried;
   if (carried.hidesMembers !== undefined)
@@ -486,13 +488,10 @@ type IgnoreLines =
   | {
       readonly ok: true;
       readonly lines: readonly string[];
-      /** The root rule that ignores the folder members live in, when one does. */
+      /** The root rule that ignores the member's folder, when one does. */
       readonly hidesMembers?: string;
     }
   | { readonly ok: false; readonly message: string };
-
-/** A rule, or an exception, for every folder of the root, or for `apps/` or all it holds. */
-const MEMBERS_RULE = /^!?\/?(?:\*\*\/)?(?:\*{1,2}|apps)(?:\/\*{0,2})?$/;
 
 /**
  * The root `.gitignore` rules the moved files still need.
@@ -506,12 +505,14 @@ const MEMBERS_RULE = /^!?\/?(?:\*\*\/)?(?:\*{1,2}|apps)(?:\/\*{0,2})?$/;
  * @param fs - The filesystem to read through
  * @param project - The project directory (absolute)
  * @param moved - The files that move, relative to the project
+ * @param memberRoot - The folder they move to, relative to the project
  * @returns The rules, none when nothing anchored moves, or the refusal to print
  */
 async function carriedIgnoreRules(
   fs: IFileSystem,
   project: string,
   moved: readonly string[],
+  memberRoot: string,
 ): Promise<IgnoreLines> {
   const path = joinPath(project, '.gitignore');
   let text: string | undefined;
@@ -522,13 +523,9 @@ async function carriedIgnoreRules(
   } catch (cause) {
     return { ok: false, message: inspectionFailureMessage(path, cause) };
   }
-  const lines = (text ?? '')
-    .replace(/^\uFEFF/, '')
-    .split('\n')
-    .map((line) => line.replace(/\r$/, ''))
-    .filter((line) => line.trim() !== '' && !line.startsWith('#'))
+  const lines = ignoreRulesOf(text ?? '')
     // Carried by its own rule, which also asks whose file `.env.test` is.
-    .filter((line) => line.trim() !== ENV_TEST_IGNORE_LINE);
+    .filter((line) => line !== ENV_TEST_IGNORE_LINE);
   const folders = new Set(moved.map((file) => file.split('/')[0]));
   const reachesAMove = lines.some((line) => {
     const pattern = line.replace(/^!/, '').trimEnd();
@@ -536,11 +533,11 @@ async function carriedIgnoreRules(
     const [first = ''] = pattern.replace(/^\//, '').split('/');
     return first !== '**' && (folders.has(first) || /[*?[\\]/.test(first));
   });
-  const members = lines.map((line) => line.trimEnd()).findLast((line) => MEMBERS_RULE.test(line));
+  const hides = ruleHidingFolder(lines, memberRoot);
   return {
     ok: true,
     lines: reachesAMove ? lines : [],
-    ...(members === undefined || members.startsWith('!') ? {} : { hidesMembers: members }),
+    ...(hides === undefined ? {} : { hidesMembers: hides }),
   };
 }
 
