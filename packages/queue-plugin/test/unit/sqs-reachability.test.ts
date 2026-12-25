@@ -24,7 +24,7 @@ describe('SQS reachability', () => {
       error === undefined ? Promise.resolve({}) : Promise.reject(error),
     );
     const h = await sqsHarness(
-      { queues: { build: 'source', duplicate: 'source', other: 'other' } },
+      { queues: { build: 'source', other: 'other' } },
       { getQueueAttributes },
     );
     expect(await h.queue.isHealthy!()).toBe(reachable);

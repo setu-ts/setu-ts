@@ -22,6 +22,7 @@ import {
 import type { ReserveOptions } from './queue-adapter.ts';
 import { resolveSqsRequestTimeout, toSqsFault } from './sqs-faults.ts';
 import { decodeSqsEnvelope, encodeSqsEnvelope } from './sqs-envelope.ts';
+import { assertSqsLayout } from './sqs-layout.ts';
 import { SqsRedrive } from './sqs-redrive.ts';
 import type { ISqsRedriveTarget } from './sqs-redrive.ts';
 import type { QueueAdapter } from './queue-adapter.ts';
@@ -184,7 +185,10 @@ export interface SqsQueueOptions {
   requestTimeoutMs?: number;
   /** SQS long poll duration, integer 0–20, default 20. @since 0.14.0 */
   waitTimeSeconds?: number;
-  /** Job name → queue URL mapping. */
+  /**
+   * Job name → queue URL mapping. Each name needs a standard queue of its own:
+   * a URL used twice, or a FIFO queue, throws at construction.
+   */
   queues: Record<string, string>;
   /**
    * Consumed name → target URL, or false to discard exhausted work. A URL wins
@@ -445,7 +449,8 @@ export class SqsQueue implements QueueAdapter {
    * @param logger - Optional sink; warnings fall back to error when warn is absent
    * @param defaults - Consumer attempt default for externally published work (default 3)
    * @returns The queue adapter
-   * @throws {RangeError} For an invalid visibilityTimeoutSeconds or maxAttempts default
+   * @throws {RangeError} For an invalid visibilityTimeoutSeconds or maxAttempts default, two
+   *   names with one queue URL, or a FIFO queue
    * @since 0.14.0
    */
 
@@ -466,6 +471,7 @@ export class SqsQueue implements QueueAdapter {
       throw new RangeError('waitTimeSeconds must be an integer from 0 to 20');
     this.#queues = options.queues;
     this.#deadLetterQueues = options.deadLetterQueues ?? {};
+    assertSqsLayout(this.#queues, this.#deadLetterQueues);
     this.#visibilityTimeoutSeconds = options.visibilityTimeoutSeconds ?? DEFAULT_VISIBILITY_TIMEOUT;
     if (
       !Number.isInteger(this.#visibilityTimeoutSeconds) ||

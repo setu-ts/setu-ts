@@ -29,6 +29,34 @@ function createRuntime(platform: string = 'node'): IRuntimeServices {
   } as unknown as IRuntimeServices;
 }
 
+describe('the queues SqsQueue refuses at construction', () => {
+  const build = (queues: Record<string, string>, deadLetterQueues?: Record<string, string>) => () =>
+    new SqsQueue(createRuntime(), {
+      queues,
+      ...(deadLetterQueues === undefined ? {} : { deadLetterQueues }),
+    });
+
+  it('one URL for two names, naming both', () => {
+    expect(build({ mail: 'https://sqs/1/work', other: 'x', report: 'https://sqs/1/work' })).toThrow(
+      /"mail" and "report" have the same queue URL \(https:\/\/sqs\/1\/work\)/,
+    );
+  });
+
+  it.each([
+    ['queues', { mail: 'https://sqs/1/mail.fifo' }, undefined],
+    ['deadLetterQueues', { mail: 'https://sqs/1/mail' }, { mail: 'https://sqs/1/dead.fifo' }],
+  ])('a FIFO queue in %s', (option, queues, dead) => {
+    const refused = build(queues, dead);
+    expect(refused).toThrow(RangeError);
+    expect(refused).toThrow(`SQS ${option}["mail"] is a FIFO queue`);
+    expect(refused).toThrow('only standard queues');
+  });
+
+  it('nothing else: names may share a dead-letter queue', () => {
+    expect(build({ a: 'one', b: 'two' }, { a: 'dead', b: 'dead' })).not.toThrow();
+  });
+});
+
 describe('SqsQueue', () => {
   describe('connect()', () => {
     it('uses injected client', async () => {
