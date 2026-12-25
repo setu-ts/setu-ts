@@ -277,13 +277,14 @@ describe('the credentials file', () => {
   });
 
   it.each(['src/config/.env', 'src/node_modules/.env'])(
-    'gives no step for an envFilePath of %s, which moves with its folder',
+    'keeps an envFilePath of %s ignored, which moves with its folder, and gives no step',
     async (path) => {
       const { fs, out } = await adopt({
         [CONFIG]: `export const config = { envFilePath: '${path}' };\n`,
         [`/work/shop/${path}`]: 'A=1\n',
       });
       expect(fs.read(`/work/shop/apps/shop/${path}`)).toBe('A=1\n');
+      expect(fs.read('/work/shop/apps/shop/.gitignore').split('\n')).toContain(`/${path}`);
       expect(out).not.toContain('envFilePath');
     },
   );
