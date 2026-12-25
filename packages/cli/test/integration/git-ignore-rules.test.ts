@@ -67,7 +67,7 @@ const FILES: readonly string[] = [
   '.env.[[:\n',
   '.env.[!]est\n',
   '.env.[[:t]est\n',
-  '.env.[[:]est\n',
+  '.env.[![:]est\n',
   '.env.[[]t]est\n',
   '.env.[t-a]est\n',
   '/apps\\/shop\n',
@@ -122,6 +122,7 @@ describe('ignore rules', { skip: !gitRuns }, () => {
     ['wildcards', `${'*a'.repeat(50_000)}b`],
     ['spaces', `a${' '.repeat(200_000)}b`],
     ['open sets', '['.repeat(100_000)],
+    ['unnamed sets', `[${'[:a'.repeat(200_000)}]`],
   ])('are read at once when a line repeats %s', (_what, line) => {
     const started = performance.now();
     expect(ruleHidingFolder(ignoreRulesOf(line), `apps/${'a'.repeat(64)}`)).toBeUndefined();

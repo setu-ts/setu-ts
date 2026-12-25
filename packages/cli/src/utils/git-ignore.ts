@@ -33,10 +33,12 @@ function readSet(
   const negated = pattern[at] === '!' || pattern[at] === '^';
   if (negated) at++;
   const tests: ((char: string) => boolean)[] = [];
+  // Up to here no `[:` starts a name, so a run of them is searched once.
+  let unnamedBefore = 0;
   // A `]` that comes first is a member of the set, not its end.
   for (let first = true; first || pattern[at] !== ']'; first = false) {
     if (at >= pattern.length) return undefined;
-    if (pattern.startsWith('[:', at)) {
+    if (at >= unnamedBefore && pattern.startsWith('[:', at)) {
       const close = pattern.indexOf(']', at + 2);
       if (close < 0) return undefined;
       // Without its second colon it is no name, and `[` is a member like any other.
@@ -47,6 +49,7 @@ function readSet(
         at = close + 1;
         continue;
       }
+      unnamedBefore = close;
     }
     if (pattern[at] === '\\') at++;
     const low = pattern[at];
