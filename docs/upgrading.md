@@ -465,12 +465,13 @@ add `'assetsDir'` to the `Pick<ReactRouterPluginOptions, …>` that `createApp` 
 
 ### Refresh `instrumentation.mjs`
 
-**Who:** Node projects with telemetry and a `pg`, `mysql2` or `mongodb` driver (`@setu-ts/cli`).
+**Who:** Node projects with telemetry and a `pg`, `mysql2` or `mongodb` driver, or with worker
+threads (`@setu-ts/cli`).
 
-Run `setu add telemetry` again. The file then hooks the driver and does nothing in worker threads;
-spans also need the `instrumentations` option the command names. In a file you edited, add the
-driver modules it prints and register the hook only when `isMainThread` from `node:worker_threads`
-is true.
+With one of the drivers, run `setu add telemetry` again. The file then hooks the driver and does
+nothing in worker threads; spans also need the `instrumentations` option the command names. In a
+file you edited, add the driver modules it prints. There, and in a project without those drivers,
+register the hook only when `isMainThread` from `node:worker_threads` is true.
 
 ### Copy the new `scripts/dev.mjs`
 

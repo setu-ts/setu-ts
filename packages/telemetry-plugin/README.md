@@ -223,7 +223,8 @@ root under any package manager. Without that package no hook is registered and t
 starts with nothing wrapped.
 
 A Node project from `setu new` or `setu generate app` already has this file (one generated before
-0.15.0 needs the `isMainThread` check added by hand), runs it from its `start`, `start:dev` and
+0.15.0 lacks the `isMainThread` check: run `setu add telemetry` again when the project has a `pg`,
+`mysql2` or `mongodb` driver, otherwise add it by hand), runs it from its `start`, `start:dev` and
 `start:debug` scripts, and copies it into the production image, whose `CMD` passes the same flag.
 `setu add telemetry` installs `@opentelemetry/instrumentation`, the OTLP exporter, the
 instrumentation for the Redis client the project uses, and the `pg`, `mysql2` or `mongodb`
