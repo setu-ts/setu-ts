@@ -7,24 +7,15 @@
  * at `warn` and never changes a send's outcome or stops later listeners; and a
  * send without interceptors or listeners behaves exactly as before.
  *
- * Listener delivery is bounded (the M148 D40/D41 rule): a listener call that
- * never settles times out once and is skipped while its abandoned call runs —
- * the send still completes and the provider is still called — a late rejection
- * is never an unhandled rejection, and the plugin threads `ctx.runtime` so the
- * bound applies through the registered mailer.
- *
- * Delivery is serialized through ONE chain per source (a listener is never
- * called twice at once under overlapping sends, and the backlog is capped),
- * but dispatch returns once the event is QUEUED: concurrent sends finish
- * without waiting for events queued by other sends, and their detached
- * deliveries still never overlap. A malformed address field — including a
+ * How the events are delivered (queues, limits, the shutdown drain) is tested in
+ * `mail-event-delivery.test.ts`. A malformed address field — including a
  * getter that throws — never replaces a send's error, a rejecting sink is
  * reported at warn and swallowed on every emit, and a `sendTemplate` render
  * failure emits `failed` with the message envelope.
  *
  * @module
  */
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { setImmediate as realSetImmediate } from 'node:timers/promises';
 
 import {
@@ -60,14 +51,6 @@ const ENVELOPE: MailEnvelope = {
 /** A sending event for direct `dispatch` tests. */
 const SENDING: MailEvent = { type: 'sending', envelope: ENVELOPE };
 
-/**
- * Mirrors the source's exported `MAX_PENDING_DELIVERIES` — hardcoded here so
- * the fails-without-fix revert run (whose pre-fix source has no such export)
- * can still collect this file. The delivered-count assertions below fail if
- * the source's cap ever drifts from this value.
- */
-const BACKLOG_CAP = 1000;
-
 /** A provider failure with a distinctive name, to prove only the name surfaces. */
 class ProviderError extends Error {
   constructor(message: string) {
@@ -91,16 +74,10 @@ function capturingLogger(): {
   return { logger, warns };
 }
 
-/**
- * A runtime double carrying the two timer members `MailEventSource` races
- * listener calls against. It defers to the environment's `setTimeout` and
- * `clearTimeout`, so under `vi.useFakeTimers()` `vi.runAllTimers()` fires a
- * listener's limit deterministically — no sleeps, no wall-clock ratios. The
- * cast past the full interface is the fixture's: a runtime's other members
- * play no part in dispatch, and `fake-context.ts` stands in the same way.
- */
+/** The runtime members the event source uses. */
 function timerRuntime(): IRuntimeServices {
   return {
+    hrtime: () => performance.now(),
     setTimeout: (fn: () => void, ms: number): TimerHandle => setTimeout(fn, ms),
     clearTimeout: (handle: TimerHandle): void => clearTimeout(handle as number),
   } as unknown as IRuntimeServices;
@@ -113,17 +90,6 @@ function timerRuntime(): IRuntimeServices {
  */
 async function flushMicrotasks(): Promise<void> {
   for (let hop = 0; hop < 50; hop++) await Promise.resolve();
-}
-
-/**
- * Flushes microtask rounds until `done()` holds, or a generous bound passes.
- * Detached deliveries chain: draining a full backlog of 1000 of them takes
- * thousands of hops, so a fixed flush cannot bound them — this waits on the
- * observable outcome instead. Deterministic: pure microtasks, no timers, and
- * the bound makes a stuck drain fail the test rather than hang it.
- */
-async function flushUntil(done: () => boolean): Promise<void> {
-  for (let round = 0; round < 400 && !done(); round++) await flushMicrotasks();
 }
 
 describe('MailPlugin — CAPABILITIES.MAIL_EVENTS', () => {
@@ -170,7 +136,7 @@ describe('MailPlugin — CAPABILITIES.MAIL_EVENTS', () => {
 describe('MailEvent listener ordering', () => {
   it('calls listeners in subscription order for sending (after interceptors, before provider), then sent', async () => {
     const timeline: string[] = [];
-    const source = new MailEventSource();
+    const source = new MailEventSource(timerRuntime());
     source.subscribe(() => {
       timeline.push('listener1');
     });
@@ -207,7 +173,7 @@ describe('MailEvent listener ordering', () => {
 
   it('emits failed with the error name only when the provider rejects', async () => {
     const events: MailEvent[] = [];
-    const source = new MailEventSource();
+    const source = new MailEventSource(timerRuntime());
     source.subscribe((event) => {
       events.push(event);
     });
@@ -231,7 +197,7 @@ describe('MailEvent listener ordering', () => {
 
 describe('MailEvent envelope', () => {
   it('preserves the event and envelope for later listeners', async () => {
-    const source = new MailEventSource();
+    const source = new MailEventSource(timerRuntime());
     const events: MailEvent[] = [];
     source.subscribe((event) => {
       const { envelope } = event;
@@ -277,7 +243,7 @@ describe('MailEvent envelope', () => {
 
   it('carries only addresses, subject and attachment names with byte sizes', async () => {
     const events: MailEvent[] = [];
-    const source = new MailEventSource();
+    const source = new MailEventSource(timerRuntime());
     source.subscribe((event) => {
       events.push(event);
     });
@@ -323,7 +289,7 @@ describe('MailEvent envelope', () => {
 
   it('normalizes a lone string recipient to a one-element array and defaults cc/bcc', async () => {
     const events: MailEvent[] = [];
-    const source = new MailEventSource();
+    const source = new MailEventSource(timerRuntime());
     source.subscribe((event) => {
       events.push(event);
     });
@@ -342,7 +308,7 @@ describe('MailEvent envelope', () => {
 
   it('omits from from the envelope when no sender can be resolved', async () => {
     const events: MailEvent[] = [];
-    const source = new MailEventSource();
+    const source = new MailEventSource(timerRuntime());
     source.subscribe((event) => {
       events.push(event);
     });
@@ -363,7 +329,7 @@ describe('MailEvent envelope', () => {
 describe('MailEventSource listener failures', () => {
   it('logs a throwing listener at warn and still runs later listeners', async () => {
     const { logger, warns } = capturingLogger();
-    const source = new MailEventSource(logger);
+    const source = new MailEventSource(timerRuntime(), logger);
     const seen: string[] = [];
     source.subscribe(() => {
       seen.push('first');
@@ -383,7 +349,7 @@ describe('MailEventSource listener failures', () => {
 
   it('logs a rejecting listener at warn', async () => {
     const { logger, warns } = capturingLogger();
-    const source = new MailEventSource(logger);
+    const source = new MailEventSource(timerRuntime(), logger);
     source.subscribe(() => Promise.reject(new Error('listener reject')));
 
     await source.dispatch(SENDING);
@@ -393,7 +359,7 @@ describe('MailEventSource listener failures', () => {
   });
 
   it('drops a failing listener silently when no logger is registered', async () => {
-    const source = new MailEventSource();
+    const source = new MailEventSource(timerRuntime());
     const seen: string[] = [];
     source.subscribe(() => {
       seen.push('first');
@@ -415,7 +381,7 @@ describe('MailEventSource listener failures', () => {
         throw new Error('logger boom');
       },
     } as unknown as ILogger;
-    const source = new MailEventSource(logger);
+    const source = new MailEventSource(timerRuntime(), logger);
     source.subscribe(() => {
       throw new Error('listener boom');
     });
@@ -428,7 +394,7 @@ describe('MailEventSource listener failures', () => {
 
   it('never changes a successful send outcome when a listener throws', async () => {
     const { logger } = capturingLogger();
-    const source = new MailEventSource(logger);
+    const source = new MailEventSource(timerRuntime(), logger);
     source.subscribe(() => {
       throw new Error('listener boom');
     });
@@ -443,7 +409,7 @@ describe('MailEventSource listener failures', () => {
 
   it('never masks a failing send when a listener throws', async () => {
     const { logger } = capturingLogger();
-    const source = new MailEventSource(logger);
+    const source = new MailEventSource(timerRuntime(), logger);
     source.subscribe(() => {
       throw new Error('listener boom');
     });
@@ -464,12 +430,12 @@ describe('MailEventSource listener failures', () => {
 
 describe('MailEventSource subscription management', () => {
   it('resolves when there are no listeners', async () => {
-    const source = new MailEventSource();
+    const source = new MailEventSource(timerRuntime());
     await expect(source.dispatch(SENDING)).resolves.toBeUndefined();
   });
 
   it('makes the unsubscribe function idempotent', async () => {
-    const source = new MailEventSource();
+    const source = new MailEventSource(timerRuntime());
     const seen: string[] = [];
     const stop = source.subscribe(() => {
       seen.push('called');
@@ -484,7 +450,7 @@ describe('MailEventSource subscription management', () => {
   });
 
   it('does not break the dispatch loop when a listener unsubscribes during dispatch', async () => {
-    const source = new MailEventSource();
+    const source = new MailEventSource(timerRuntime());
     const seen: string[] = [];
     let stopMiddle: () => void = () => undefined;
     source.subscribe(() => {
@@ -523,581 +489,6 @@ describe('send without interceptors or listeners (negative)', () => {
       from: 'from@x.com',
     });
     expect(provider.sent[1]).toEqual(provider.sent[0]);
-  });
-});
-
-describe('MailEventSource — bounded listener delivery', () => {
-  afterEach(() => {
-    // A test that timed out on a hung send never reaches its own `finally`;
-    // the hook restores real timers even then, so no fake timer leaks into
-    // the next test.
-    vi.useRealTimers();
-  });
-
-  it('a listener that never settles times out once; the send completes and the provider is called', async () => {
-    vi.useFakeTimers();
-    const { logger, warns } = capturingLogger();
-    const source = new MailEventSource(logger, timerRuntime());
-    const hungCalls: MailEvent['type'][] = [];
-    const healthy: MailEvent['type'][] = [];
-    source.subscribe((event) => {
-      hungCalls.push(event.type);
-      return new Promise<void>(() => {}); // never settles
-    });
-    source.subscribe((event) => {
-      healthy.push(event.type);
-      return Promise.resolve();
-    });
-    const provider = new RecordingMailProvider();
-    const svc = new MailService(provider, new TemplateEngine(), {
-      defaultFrom: 'from@x.com',
-      onEvent: (event) => source.dispatch(event),
-    });
-
-    const send = svc.send({ to: 'to@x.com', subject: 'Hi' });
-    await flushMicrotasks(); // the hung call starts; its limit is armed
-    vi.runAllTimers(); // the fixed limit wins
-    await flushMicrotasks(); // the timed-out delivery moves on and resolves
-    await expect(send).resolves.toBeUndefined();
-
-    // The send completed and the provider WAS called — the hung listener did
-    // not stop the mail.
-    expect(provider.sent).toHaveLength(1);
-    // Delivery moved on: the healthy listener saw both events, and the hung
-    // listener was called exactly once (its `sent` dispatch was skipped).
-    expect(healthy).toEqual(['sending', 'sent']);
-    expect(hungCalls).toEqual(['sending']);
-    // ONE timeout warn for the timed-out call — the fixed line, with the
-    // event type, never the event.
-    const timedOut = warns.filter((warn) => warn.message === 'A mail event listener timed out');
-    expect(timedOut).toHaveLength(1);
-    expect(timedOut[0]?.meta).toEqual({ eventType: 'sending' });
-  });
-
-  it('a second send while the timed-out call still runs skips that listener, with one busy warn for the skipped run', async () => {
-    vi.useFakeTimers();
-    const { logger, warns } = capturingLogger();
-    const source = new MailEventSource(logger, timerRuntime());
-    const hungCalls: MailEvent['type'][] = [];
-    source.subscribe((event) => {
-      hungCalls.push(event.type);
-      return new Promise<void>(() => {}); // never settles
-    });
-    const provider = new RecordingMailProvider();
-    const svc = new MailService(provider, new TemplateEngine(), {
-      defaultFrom: 'from@x.com',
-      onEvent: (event) => source.dispatch(event),
-    });
-
-    // Send one: the `sending` call times out (one timeout warn); its own
-    // `sent` dispatch finds the listener still busy — the FIRST skip of the
-    // run — and warns the busy line once.
-    const sendOne = svc.send({ to: 'to@x.com', subject: 'one' });
-    await flushMicrotasks();
-    vi.runAllTimers();
-    await flushMicrotasks(); // the timeout and the first busy skip land
-    await expect(sendOne).resolves.toBeUndefined();
-
-    // Send two while that call is STILL hung: both of its dispatches skip the
-    // listener SILENTLY — the run already warned — and the send still
-    // completes through the provider.
-    const sendTwo = svc.send({ to: 'to@x.com', subject: 'two' });
-    await expect(sendTwo).resolves.toBeUndefined();
-    await flushMicrotasks(); // its two skipped deliveries run
-
-    expect(provider.sent.map((message) => message.subject)).toEqual(['one', 'two']);
-    // The hung listener was called exactly once: no second call ever
-    // overlapped the first.
-    expect(hungCalls).toEqual(['sending']);
-    // Exactly ONE busy warn across both sends' skips: one per skipped RUN,
-    // never per skipped event.
-    expect(warns.map((warn) => warn.message)).toEqual([
-      'A mail event listener timed out',
-      'A mail event listener is still busy after a timeout; events skipped',
-    ]);
-  });
-
-  it('after the timed-out call settles, the listener receives events again', async () => {
-    vi.useFakeTimers();
-    const { logger, warns } = capturingLogger();
-    const source = new MailEventSource(logger, timerRuntime());
-    const calls: MailEvent['type'][] = [];
-    const finished: MailEvent['type'][] = [];
-    let releaseFirst: (() => void) | undefined;
-    source.subscribe(async (event) => {
-      calls.push(event.type);
-      if (calls.length === 1) {
-        // The first call hangs until the test releases it; every later call
-        // settles at once.
-        await new Promise<void>((resolve) => {
-          releaseFirst = resolve;
-        });
-      }
-      finished.push(event.type);
-    });
-    const provider = new RecordingMailProvider();
-    const svc = new MailService(provider, new TemplateEngine(), {
-      defaultFrom: 'from@x.com',
-      onEvent: (event) => source.dispatch(event),
-    });
-
-    // Send one: the `sending` call hangs past its limit (timeout warn); the
-    // `sent` dispatch skips the busy listener (the run's one busy warn).
-    const sendOne = svc.send({ to: 'to@x.com', subject: 'one' });
-    await flushMicrotasks();
-    vi.runAllTimers();
-    await flushMicrotasks(); // the timeout and the first busy skip land
-    await expect(sendOne).resolves.toBeUndefined();
-
-    // Send two while the first call is still running: fully skipped, yet the
-    // send still completes.
-    const sendTwo = svc.send({ to: 'to@x.com', subject: 'two' });
-    await expect(sendTwo).resolves.toBeUndefined();
-    expect(calls).toEqual(['sending']);
-
-    // The first call settles: the listener is back, and later sends reach it
-    // again — in send order.
-    releaseFirst?.();
-    await flushMicrotasks(); // the settle unblocks the busy entry's removal
-    const sendThree = svc.send({ to: 'to@x.com', subject: 'three' });
-    await expect(sendThree).resolves.toBeUndefined();
-    await flushMicrotasks(); // its two deliveries run detached
-
-    expect(calls).toEqual(['sending', 'sending', 'sent']);
-    expect(finished).toEqual(['sending', 'sending', 'sent']);
-    expect(provider.sent).toHaveLength(3);
-    // No new warns: the skipped run ended when the call settled.
-    expect(warns.map((warn) => warn.message)).toEqual([
-      'A mail event listener timed out',
-      'A mail event listener is still busy after a timeout; events skipped',
-    ]);
-  });
-
-  it('returns from drain without a runtime while delivery is pending', async () => {
-    const source = new MailEventSource();
-    const gate = Promise.withResolvers<void>();
-    const listener = vi.fn(() => gate.promise);
-    source.subscribe(listener);
-    await source.dispatch(SENDING);
-    expect(listener).toHaveBeenCalledOnce();
-
-    let drained = false;
-    const draining = source.drain().then(() => {
-      drained = true;
-    });
-    try {
-      await flushMicrotasks();
-      expect(drained).toBe(true);
-    } finally {
-      gate.resolve();
-      await draining;
-    }
-  });
-
-  it('warns once when the drain reaches its bound with delivery pending', async () => {
-    vi.useFakeTimers();
-    const { logger, warns } = capturingLogger();
-    const source = new MailEventSource(logger, timerRuntime());
-    const gate = Promise.withResolvers<void>();
-    source.subscribe(() => gate.promise);
-    // The delivery stays pending while the second listener takes its turn.
-    source.subscribe(() => gate.promise);
-    await source.dispatch(SENDING);
-    await vi.advanceTimersByTimeAsync(0);
-
-    let drained = false;
-    const draining = source.drain().then(() => {
-      drained = true;
-    });
-    try {
-      await vi.advanceTimersByTimeAsync(4999);
-      expect(drained).toBe(false);
-      expect(warns).toEqual([]);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(drained).toBe(true);
-      expect(warns).toEqual([
-        { message: 'A mail event listener timed out', meta: { eventType: 'sending' } },
-        { message: 'mail-plugin: mail event drain timed out; deliveries abandoned' },
-      ]);
-    } finally {
-      gate.resolve();
-      await draining;
-    }
-  });
-
-  it('a listener that rejects late is never an unhandled rejection', async () => {
-    vi.useFakeTimers();
-    const { logger, warns } = capturingLogger();
-    const source = new MailEventSource(logger, timerRuntime());
-    let calls = 0;
-    let lateReject: ((error: Error) => void) | undefined;
-    source.subscribe(() => {
-      calls += 1;
-      if (calls === 1) {
-        // The first call hangs; the test rejects it only AFTER the limit won.
-        return new Promise<void>((_resolve, reject) => {
-          lateReject = reject;
-        });
-      }
-      return Promise.resolve();
-    });
-    const provider = new RecordingMailProvider();
-    const svc = new MailService(provider, new TemplateEngine(), {
-      defaultFrom: 'from@x.com',
-      onEvent: (event) => source.dispatch(event),
-    });
-
-    // Capture any unhandled rejection while the test runs; the detached call
-    // must swallow a late one instead.
-    const unhandled: unknown[] = [];
-    const onUnhandled = (reason: unknown): void => {
-      unhandled.push(reason);
-    };
-    process.on('unhandledRejection', onUnhandled);
-    try {
-      const send = svc.send({ to: 'to@x.com', subject: 'Hi' });
-      await flushMicrotasks();
-      vi.runAllTimers(); // the limit wins while the listener call still runs
-      await flushMicrotasks(); // the timeout and the busy skip on `sent` land
-      await expect(send).resolves.toBeUndefined();
-
-      // The call rejects only now — after the limit won the race.
-      lateReject?.(new Error('late rejection'));
-      // A real macrotask hop: Node's unhandled-rejection detection runs
-      // between macrotasks, and this test's fake timers would swallow a
-      // synthetic one.
-      await realSetImmediate();
-      await flushMicrotasks();
-      expect(unhandled).toEqual([]);
-
-      // The late rejection also settled the call: the listener is no longer
-      // busy, so a later send reaches it again and completes.
-      const sendTwo = svc.send({ to: 'to@x.com', subject: 'two' });
-      await expect(sendTwo).resolves.toBeUndefined();
-      await flushMicrotasks(); // its two deliveries run detached
-      expect(provider.sent).toHaveLength(2);
-      expect(calls).toBe(3);
-      // The timed-out call warned once; the busy skip on `sent` warned the
-      // busy line once; nothing after the settle warned again.
-      expect(warns.map((warn) => warn.message)).toEqual([
-        'A mail event listener timed out',
-        'A mail event listener is still busy after a timeout; events skipped',
-      ]);
-    } finally {
-      process.off('unhandledRejection', onUnhandled);
-    }
-  });
-
-  it('a listener that rejects within the limit is reported once and the next listener still runs', async () => {
-    const { logger, warns } = capturingLogger();
-    const source = new MailEventSource(logger, timerRuntime());
-    const seen: string[] = [];
-    source.subscribe(() => {
-      seen.push('first');
-      return Promise.reject(new Error('listener reject'));
-    });
-    source.subscribe(() => {
-      seen.push('second');
-      return Promise.resolve();
-    });
-
-    // No fake timers needed: the rejection lands within the limit, so the
-    // race resolves through the call and the armed timer is cleared before it
-    // could fire.
-    await expect(source.dispatch(SENDING)).resolves.toBeUndefined();
-    await flushMicrotasks(); // the delivery runs detached
-
-    expect(seen).toEqual(['first', 'second']);
-    expect(warns.map((warn) => warn.message)).toEqual([
-      'A mail event listener failed; the send outcome is unaffected',
-    ]);
-    expect(warns[0]?.meta?.eventType).toBe('sending');
-  });
-
-  it('MailPlugin threads ctx.runtime into the source, so the bound applies through the registered mailer', async () => {
-    vi.useFakeTimers();
-    // A capturing logger on ctx.logger: the source reports the timeout warn
-    // through it, and the fake context records every line.
-    const fake = createFakeContext(true);
-    await MailPlugin({
-      provider: 'log',
-      defaults: { from: 'from@x.com' },
-      options: { sink: () => undefined },
-    }).register(fake.ctx);
-
-    const source = fake.registered.get(CAPABILITIES.MAIL_EVENTS) as IMailEventSource;
-    source.subscribe(() => new Promise<void>(() => {})); // never settles
-
-    const mailer = fake.registered.get(CAPABILITIES.MAIL) as IMailer;
-    const send = mailer.send({ to: 'to@x.com', subject: 'Hi' });
-    await flushMicrotasks();
-    // The limit fires ONLY because the plugin supplied the runtime whose
-    // timers bound the call — without that wiring `send` would hang here.
-    vi.runAllTimers();
-    await flushMicrotasks(); // the timed-out delivery moves on and resolves
-    await expect(send).resolves.toBeUndefined();
-
-    expect(fake.logs.some((log) => log.message === 'A mail event listener timed out')).toBe(true);
-    await Promise.all(fake.onCloseHandlers.map((hook) => hook()));
-  });
-});
-
-describe('MailEventSource — serialized delivery under overlapping sends', () => {
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it('two overlapping sends never call a listener twice at once', async () => {
-    const source = new MailEventSource();
-    let running = 0;
-    let maxRunning = 0;
-    const seen: string[] = [];
-    let release: (() => void) | undefined;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    source.subscribe((event) => {
-      running += 1;
-      maxRunning = Math.max(maxRunning, running);
-      seen.push(`${event.type}:${event.envelope.to.join(',')}`);
-      return gate.then(() => {
-        running -= 1;
-      });
-    });
-    const provider = new RecordingMailProvider();
-    const svc = new MailService(provider, new TemplateEngine(), {
-      defaultFrom: 'from@x.com',
-      onEvent: (event) => source.dispatch(event),
-    });
-
-    // Both sends start before either delivery finishes: the second send's
-    // events queue behind the first on the source's ONE chain — and both
-    // sends RESOLVE at queue time, while every delivery is still gated.
-    const sendOne = svc.send({ to: 'one@x.com', subject: 'one' });
-    const sendTwo = svc.send({ to: 'two@x.com', subject: 'two' });
-    await flushMicrotasks();
-    release?.();
-    await flushMicrotasks(); // the four gated deliveries drain
-    await Promise.all([sendOne, sendTwo]);
-
-    // The listener was never called twice at once...
-    expect(maxRunning).toBe(1);
-    // ...and every event of both sends was still delivered: four calls in
-    // all, each send's own events in order.
-    expect(seen).toHaveLength(4);
-    expect(seen.filter((entry) => entry.endsWith('one@x.com'))).toEqual([
-      'sending:one@x.com',
-      'sent:one@x.com',
-    ]);
-    expect(seen.filter((entry) => entry.endsWith('two@x.com'))).toEqual([
-      'sending:two@x.com',
-      'sent:two@x.com',
-    ]);
-    expect(provider.sent).toHaveLength(2);
-  });
-
-  it('two overlapping sends to a hung listener start exactly one call, re-entered only after it settles', async () => {
-    vi.useFakeTimers();
-    const { logger, warns } = capturingLogger();
-    const source = new MailEventSource(logger, timerRuntime());
-    let calls = 0;
-    let running = 0;
-    let maxRunning = 0;
-    let releaseFirst: (() => void) | undefined;
-    source.subscribe(() => {
-      calls += 1;
-      running += 1;
-      maxRunning = Math.max(maxRunning, running);
-      if (calls === 1) {
-        return new Promise<void>((resolve) => {
-          releaseFirst = resolve;
-        }).then(() => {
-          running -= 1;
-        });
-      }
-      return Promise.resolve().then(() => {
-        running -= 1;
-      });
-    });
-    const provider = new RecordingMailProvider();
-    const svc = new MailService(provider, new TemplateEngine(), {
-      defaultFrom: 'from@x.com',
-      onEvent: (event) => source.dispatch(event),
-    });
-
-    const sendOne = svc.send({ to: 'one@x.com', subject: 'one' });
-    const sendTwo = svc.send({ to: 'two@x.com', subject: 'two' });
-    await flushMicrotasks(); // call 1 starts; its limit is armed
-    vi.runAllTimers(); // the hung call's limit wins
-    await flushMicrotasks(); // the timeout, the busy skip and the silent skips land
-    await Promise.all([sendOne, sendTwo]);
-
-    // Exactly ONE call was ever started: the second send's events found the
-    // listener busy and skipped it — no second call ever overlapped the
-    // first, so no busy entry could be overwritten while it ran.
-    expect(calls).toBe(1);
-    expect(maxRunning).toBe(1);
-    // One timeout warn for the hung call, then the busy line on the first
-    // skip — and nothing per skipped event after that.
-    expect(warns.map((warn) => warn.message)).toEqual([
-      'A mail event listener timed out',
-      'A mail event listener is still busy after a timeout; events skipped',
-    ]);
-    // Both sends still completed through the provider.
-    expect(provider.sent.map((message) => message.subject)).toEqual(['one', 'two']);
-
-    // The hung call settles: the listener is reachable again, in order.
-    releaseFirst?.();
-    await flushMicrotasks();
-    await svc.send({ to: 'three@x.com', subject: 'three' });
-    await flushMicrotasks(); // three's two deliveries run detached
-    expect(calls).toBe(3); // three's sending and sent both reached it
-  });
-
-  it('concurrent sends finish without waiting for events queued by other sends, and their deliveries still never overlap', async () => {
-    vi.useFakeTimers();
-    // A runtime with a recording waitUntil: the detached deliveries ride it
-    // (the Workers keep-alive), and its timers drive the listener limit.
-    const waitUntilTasks: Promise<unknown>[] = [];
-    const runtime = {
-      setTimeout: (fn: () => void, ms: number): TimerHandle => setTimeout(fn, ms),
-      clearTimeout: (handle: TimerHandle): void => clearTimeout(handle as number),
-      waitUntil: (task: Promise<unknown>): void => {
-        waitUntilTasks.push(task);
-      },
-    } as unknown as IRuntimeServices;
-    const source = new MailEventSource(undefined, runtime);
-    let running = 0;
-    let maxRunning = 0;
-    let calls = 0;
-    source.subscribe(async () => {
-      running += 1;
-      maxRunning = Math.max(maxRunning, running);
-      calls += 1;
-      // A 100 ms listener: the finding's shape — ten sends, this listener,
-      // and the SUM would be two seconds of chained waiting.
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 100);
-      });
-      running -= 1;
-    });
-    const provider = new RecordingMailProvider();
-    const svc = new MailService(provider, new TemplateEngine(), {
-      defaultFrom: 'from@x.com',
-      onEvent: (event) => source.dispatch(event),
-    });
-
-    const sends: Promise<void>[] = [];
-    for (let i = 0; i < 10; i++) {
-      sends.push(svc.send({ to: `to${i}@x.com`, subject: `s${i}` }));
-    }
-    let settled = 0;
-    for (const send of sends) {
-      void send.then(() => {
-        settled += 1;
-      });
-    }
-    // A PURE-microtask flush cannot fire the listeners' 100 ms timers: if a
-    // send waits for delivery — its own, or one queued by ANOTHER send (the
-    // awaited chain) — it is still pending when the flush ends. All ten
-    // settle at queue time instead: never the sum, not even one listener
-    // time.
-    await flushUntil(() => settled === 10);
-    expect(settled).toBe(10);
-    expect(provider.sent).toHaveLength(10);
-    // Every queued event rode waitUntil (the Workers keep-alive), one per
-    // dispatch: ten sendings and ten sents.
-    expect(waitUntilTasks).toHaveLength(20);
-
-    // Drain the chained deliveries: 20 calls of 100 ms, serialized.
-    await vi.advanceTimersByTimeAsync(2_500);
-    expect(calls).toBe(20);
-    // ...and they never overlapped: the ONE chain still serializes.
-    expect(maxRunning).toBe(1);
-  });
-
-  it('drops events at a full backlog with one warn per run, and delivers everything queued when it drains', async () => {
-    const { logger, warns } = capturingLogger();
-    const source = new MailEventSource(logger);
-    let releaseGate: (() => void) | undefined;
-    let gate: Promise<void> = new Promise<void>((resolve) => {
-      releaseGate = resolve;
-    });
-    let calls = 0;
-    source.subscribe(() => {
-      calls += 1;
-      return gate;
-    });
-
-    // The first BACKLOG_CAP dispatches hold the chain on the gated listener;
-    // the backlog is then FULL. Each dispatch returns once its event is
-    // QUEUED — the deliveries run detached behind the chain.
-    for (let i = 0; i < BACKLOG_CAP; i++) {
-      void source.dispatch(SENDING);
-    }
-    // Two more arrive at the full backlog: both drop, and ONE warn names the
-    // run — the second drop is silent.
-    const dropped = source.dispatch(SENDING);
-    const droppedAgain = source.dispatch(SENDING);
-    await expect(dropped).resolves.toBeUndefined();
-    await expect(droppedAgain).resolves.toBeUndefined();
-    expect(warns.map((warn) => warn.message)).toEqual([
-      'A mail event backlog is full; events dropped',
-    ]);
-
-    // The gate opens: everything queued is still delivered — the drop hit
-    // only the events that arrived at a full backlog. The detached deliveries
-    // are chained, so the drain is awaited on its observable outcome.
-    releaseGate?.();
-    await flushUntil(() => calls >= BACKLOG_CAP);
-    expect(calls).toBe(BACKLOG_CAP);
-
-    // A SECOND flood warns again: the run's flag cleared when the backlog
-    // drained to empty.
-    let releaseSecond: (() => void) | undefined;
-    gate = new Promise<void>((resolve) => {
-      releaseSecond = resolve;
-    });
-    for (let i = 0; i < BACKLOG_CAP; i++) {
-      void source.dispatch(SENDING);
-    }
-    const droppedThird = source.dispatch(SENDING);
-    await expect(droppedThird).resolves.toBeUndefined();
-    expect(warns).toHaveLength(2);
-    releaseSecond?.();
-    await flushUntil(() => calls >= BACKLOG_CAP * 2);
-    expect(calls).toBe(BACKLOG_CAP * 2);
-  });
-
-  it('a hostile runtime (cleanup and waitUntil throw) never breaks delivery or the chain', async () => {
-    // A runtime whose timer API AND keep-alive misbehave: the limit never
-    // fires (no timer is armed), and the delivery's cleanup THROWS after the
-    // listener call settled — #deliver's own failure report catches it (the
-    // listener counts as failed, silently, with no logger), so the delivery
-    // COMPLETES instead of rejecting. waitUntil throws too, which dispatch
-    // must ignore (the delivery is already queued). Both events are still
-    // delivered and the chain never breaks: an observer never changes a send's
-    // outcome, and one broken delivery never breaks every later one.
-    const source = new MailEventSource(undefined, {
-      setTimeout: (): TimerHandle => 1,
-      clearTimeout: (): void => {
-        throw new Error('clearTimeout boom');
-      },
-      waitUntil: (): void => {
-        throw new Error('waitUntil boom');
-      },
-    } as unknown as IRuntimeServices);
-    const seen: string[] = [];
-    source.subscribe(() => {
-      seen.push('called');
-    });
-
-    await expect(source.dispatch(SENDING)).resolves.toBeUndefined();
-    await expect(source.dispatch(SENDING)).resolves.toBeUndefined();
-    await flushMicrotasks(); // both deliveries run detached
-
-    // Both events were delivered despite the rejecting cleanups.
-    expect(seen).toEqual(['called', 'called']);
   });
 });
 

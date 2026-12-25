@@ -84,6 +84,9 @@ export type { SendGridProviderOptions } from './providers/sendgrid-provider.ts';
 /** Options for the MailPlugin factory. */
 export type { MailPluginOptions } from './interfaces/index.ts';
 
+/** Limits of the mail event delivery. */
+export type { MailEventOptions } from './interfaces/index.ts';
+
 /** Supported provider backend types. */
 export type { MailProviderType } from './interfaces/index.ts';
 

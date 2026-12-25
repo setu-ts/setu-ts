@@ -20,7 +20,7 @@ import type {
   MailProviderType,
   MailTemplate,
 } from '../interfaces/index.ts';
-import { MailEventSource } from '../events/mail-event-source.ts';
+import { MailEventSource, resolveMailEventOptions } from '../events/mail-event-source.ts';
 import { MailService } from '../services/mail-service.ts';
 import { isComponentTemplate, TemplateEngine } from '../templates/template-engine.ts';
 import { LogProvider, type LogProviderOptions } from '../providers/log-provider.ts';
@@ -151,6 +151,7 @@ function validateInterceptors(value: unknown): readonly MailInterceptor[] | unde
  * @param options - Plugin configuration
  * @returns The plugin instance
  * @throws {TypeError} When `options.interceptors` is not an array of functions
+ * @throws {RangeError} When a limit in `options.events` is out of range
  * @since 0.1.0
  */
 export function MailPlugin(options?: MailPluginOptions): IPlugin {
@@ -159,6 +160,7 @@ export function MailPlugin(options?: MailPluginOptions): IPlugin {
   // Refused at creation, before the plugin can be registered: a malformed
   // interceptor list is a configuration error, not a first-send surprise.
   const interceptors = validateInterceptors(options?.interceptors);
+  const eventOptions = resolveMailEventOptions(options?.events);
 
   return {
     name: PLUGIN_NAME,
@@ -189,14 +191,13 @@ export function MailPlugin(options?: MailPluginOptions): IPlugin {
       // through the ONE source registered under CAPABILITIES.MAIL_EVENTS. The
       // logger capability (optional, ordered before this plugin) is captured
       // here; a failing listener is then reported through it at `warn`. The
-      // runtime is captured too: it supplies the timers that bound each
-      // listener call, so a listener that never settles cannot stop the mail.
-      const eventSource = new MailEventSource(ctx.logger, ctx.runtime);
+      // runtime supplies the clock and timers its limits run on.
+      const eventSource = new MailEventSource(ctx.runtime, ctx.logger, eventOptions);
       ctx.services.register<IMailEventSource>(CAPABILITIES.MAIL_EVENTS, eventSource);
       // Drain before the kernel waits on in-flight requests, then again for
       // events those requests emitted before services are closed.
       ctx.lifecycle.onStopping(() => eventSource.drain());
-      ctx.lifecycle.onShutdown(() => eventSource.drain());
+      ctx.lifecycle.onShutdown(() => eventSource.drain(true));
       // The runtime's clock and timers reach the service, which is where the
       // reachability probe is cached and bounded: this indicator and every
       // email channel in `notification-plugin` ask the same question, and the
