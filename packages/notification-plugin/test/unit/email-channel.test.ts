@@ -4,7 +4,7 @@
  * @module
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { IMailer, MailMessage, NotificationMessage } from '@setu-ts/common';
 import { EmailChannel } from '../../src/channels/email-channel.ts';
 
@@ -89,6 +89,27 @@ describe('EmailChannel', () => {
     return messages;
   };
 
+  it('refuses a long address without normalizing it, which takes quadratic time', async () => {
+    const normalize = vi.spyOn(String.prototype, 'normalize');
+    const channel = new EmailChannel('email', {
+      send: () => Promise.resolve(),
+      sendTemplate: () => Promise.resolve(),
+    });
+    try {
+      await expect(
+        channel.send({
+          channels: ['email'],
+          to: { email: 'to@x.test' },
+          body: 'b',
+          from: { email: `a${'\u0301\u0316'.repeat(200)}@x.test` },
+        }),
+      ).rejects.toThrow('from.email');
+      expect(normalize).not.toHaveBeenCalled();
+    } finally {
+      normalize.mockRestore();
+    }
+  });
+
   it('passes from.email on, and names no sender without one', async () => {
     expect((await sent({ email: 'Shop <shop@example.com>' }))[0]!.from).toBe(
       'Shop <shop@example.com>',
@@ -104,6 +125,9 @@ describe('EmailChannel', () => {
     "o'brien_1=x@example.com",
     'ordrer@blåbær.example',
     'ordrer@bla\u030abær.example',
+    'a@xn--fiqs8s.example',
+    'a@例え\u3002example',
+    `${'a'.repeat(247)}@x.test`,
     'Family \u{1f468}\u200d\u{1f469} <family@example.com>',
     '山田（太郎） <taro@example.com>',
     '用户@例え.example',
@@ -132,6 +156,9 @@ describe('EmailChannel', () => {
     'a@x.test.',
     'Shop <.a@x.test>',
     'a@x.test, b@x.test',
+    'a@x.test\u3002',
+    'a@\uff61x.test',
+    `${'a'.repeat(248)}@x.test`,
     'a@x.test\uff0cb.test',
     'a@x.test\uff1bb.test',
     'a@x.test\uff08b.test',

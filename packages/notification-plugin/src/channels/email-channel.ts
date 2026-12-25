@@ -20,14 +20,22 @@ const SENDER = /^(?:([^<>"]+)|(?:"(?:[^"\\]|\\.)*"\s*|[^@<>()[\]\\,;:"]*)<([^<>]
 const LABEL = String.raw`[^\s@.<>()[\]\\,;:"\p{Cf}\p{DI}]+`;
 const ADDRESS = new RegExp(String.raw`^${LABEL}(?:\.${LABEL})*@${LABEL}(?:\.${LABEL})*$`, 'u');
 
+/** The longest address SMTP carries (RFC 5321, section 4.5.3.1.3, less its angle brackets). */
+const MAX_ADDRESS_LENGTH = 254;
+
 /** Whether a sender is exactly one address, with or without a display name. */
 function isOneSender(from: string): boolean {
   if (CONTROL.test(from)) return false;
   const match = SENDER.exec(from.trim());
   const address = match?.[1] ?? match?.[2];
+  // The length is checked first: normalizing a long run of combining marks
+  // takes quadratic time.
+  if (address === undefined || address.length > MAX_ADDRESS_LENGTH) return false;
   // A mail library rewrites a domain to its compatibility form, which turns a
-  // full-width comma into a plain one, so that form is checked as well.
-  return address !== undefined && ADDRESS.test(address) && ADDRESS.test(address.normalize('NFKC'));
+  // full-width comma into a plain one, and reads an ideographic full stop as a
+  // dot, so that form is checked as well.
+  const rewritten = address.normalize('NFKC').replaceAll('\u3002', '.');
+  return ADDRESS.test(address) && ADDRESS.test(rewritten);
 }
 
 /**

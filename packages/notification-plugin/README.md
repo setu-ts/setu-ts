@@ -80,10 +80,11 @@ What each channel sends:
 `from.email` is exactly one address: `shop@example.com`, `Shop <shop@example.com>`, or
 `"Doe, Jane" <jane@example.com>`. Put a name that contains any of `( ) < > [ ] : ; @ \ , "` in
 quotes. Anything else fails the email channel before it reaches the mailer: a second address, an
-empty value, a misplaced dot, an invisible character in the address, a control character or a line
-separator. With SendGrid give the address alone: `MailPlugin` puts the whole sender in SendGrid's
-address field. To send from several addresses, call `mailer.send` yourself, which takes `from` as
-given.
+empty value, an address over 254 characters, a misplaced dot, an invisible character in the address,
+a control character or a line separator. Write a domain that needs an invisible character, as some
+Persian ones do, in its `xn--` form. With SendGrid give the address alone: `MailPlugin` puts the
+whole sender in SendGrid's address field. To send from several addresses, call `mailer.send`
+yourself, which takes `from` as given.
 
 ## Store channel and inbox
 

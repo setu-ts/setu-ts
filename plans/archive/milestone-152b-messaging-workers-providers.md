@@ -675,8 +675,9 @@ refused provider answer has a bound and a named status.
 - **Decision:** exactly one address, bare or in angle brackets after an optional name. A name with
   any of `()<>[]:;@\,"` must be quoted. Control characters, U+2028 and U+2029 are refused. The error
   does not repeat the value.
-- **Address part:** no invisible character and no empty label (a leading, trailing or doubled dot),
-  also in its NFKC form, to which mail libraries rewrite a domain.
+- **Address part:** at most 254 characters, no invisible character and no empty label (a leading,
+  trailing or doubled dot). The same holds for the form mail libraries rewrite a domain to: NFKC,
+  with U+3002 read as a dot. The length is checked first, because normalizing takes quadratic time.
 - **Why:** Nodemailer sends `a@x.test, b@x.test` with two senders, and drops a NUL so that the text
   after it becomes the envelope sender.
 - **Way out:** `mailer.send` takes `from` as given.
