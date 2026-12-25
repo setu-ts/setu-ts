@@ -10,12 +10,12 @@
  */
 
 import process from 'node:process';
-import { nodeFloorRefusal } from './utils/node-version.ts';
+import { nodeFloorRefusal, workingDirectoryRefusal } from './utils/node-version.ts';
 
 /**
- * Writes the floor refusal.
+ * Writes a startup refusal.
  *
- * @param message - The refusal from nodeFloorRefusal
+ * @param message - The refusal from a startup check
  * @returns The exit code, 1
  */
 function refuse(message: string): number {
@@ -33,5 +33,7 @@ async function start(): Promise<number> {
   return await runMain(nodeRuntime(), nodeProcess());
 }
 
-const refusal = nodeFloorRefusal(process.versions, 'Deno' in globalThis);
+const refusal =
+  nodeFloorRefusal(process.versions, 'Deno' in globalThis) ??
+  workingDirectoryRefusal(() => process.cwd());
 process.exitCode = refusal === undefined ? await start() : refuse(refusal);

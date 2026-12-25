@@ -1,4 +1,4 @@
-/** The Node floor and supported range both executables check at startup. @module */
+/** What both executables check at startup: the Node floor, the supported range and the working directory. @module */
 
 /**
  * The Node engine range declared by both CLI executables.
@@ -49,6 +49,27 @@ export function nodeFloorRefusal(
   if (versions.bun !== undefined || isDeno || version === undefined || !isNodeBelowFloor(version))
     return undefined;
   return `setu needs Node ${HARD_FLOOR_NODE} or newer; this is Node ${version}. Supported: ${SUPPORTED_NODE}.`;
+}
+
+/**
+ * Checks that the working directory can be read, before command modules that
+ * read it while they load.
+ *
+ * @param cwd - Reads the working directory, throwing when it is gone
+ * @returns The refusal to print, or `undefined` when the directory can be read
+ * @example
+ * workingDirectoryRefusal(() => process.cwd()); // undefined
+ * @since 0.15.0
+ */
+export function workingDirectoryRefusal(cwd: () => string): string | undefined {
+  try {
+    cwd();
+    return undefined;
+  } catch (cause) {
+    return cause instanceof Error && 'code' in cause && cause.code === 'ENOENT'
+      ? 'The current directory no longer exists; change to one that does and run setu again.'
+      : `The current directory cannot be read: ${cause instanceof Error ? cause.message : String(cause)}`;
+  }
 }
 
 /**

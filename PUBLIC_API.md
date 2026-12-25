@@ -13779,15 +13779,17 @@ supplied only when stdin is a terminal and `ci` is unset, empty, or `0`/`false` 
 ### `@setu-ts/cli/node-version` — the Node floor (since 0.14.0)
 
 Dependency-free, so an executable can import it before anything else. Both `setu` and
-`npm create @setu-ts` call `nodeFloorRefusal` first and stop with exit 1 when it returns a message.
+`npm create @setu-ts` call `nodeFloorRefusal` first, then `workingDirectoryRefusal`, and stop with
+exit 1 when either returns a message.
 
-| Export             | Kind     | Description                                                                                                                                                                                        |
-| ------------------ | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `SUPPORTED_NODE`   | constant | `'^22.23.4 \|\| ^24.22.1 \|\| >=26.12.1'`, the `engines.node` range of both packages                                                                                                               |
-| `HARD_FLOOR_NODE`  | constant | `'22.15.0'`, the Node startup floor                                                                                                                                                                |
-| `isSupportedNode`  | function | `(version: string) => boolean` — whether a three-part version satisfies `SUPPORTED_NODE`                                                                                                           |
-| `isNodeBelowFloor` | function | `(version: string) => boolean` — whether a recognizable version is below `HARD_FLOOR_NODE`                                                                                                         |
-| `nodeFloorRefusal` | function | `(versions, isDeno: boolean) => string \| undefined` — the refusal message below the floor; `undefined` at or above it, under Bun (`versions.bun` set), under Deno, or for an unrecognized version |
+| Export                    | Kind     | Description                                                                                                                                                                                        |
+| ------------------------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SUPPORTED_NODE`          | constant | `'^22.23.4 \|\| ^24.22.1 \|\| >=26.12.1'`, the `engines.node` range of both packages                                                                                                               |
+| `HARD_FLOOR_NODE`         | constant | `'22.15.0'`, the Node startup floor                                                                                                                                                                |
+| `isSupportedNode`         | function | `(version: string) => boolean` — whether a three-part version satisfies `SUPPORTED_NODE`                                                                                                           |
+| `isNodeBelowFloor`        | function | `(version: string) => boolean` — whether a recognizable version is below `HARD_FLOOR_NODE`                                                                                                         |
+| `nodeFloorRefusal`        | function | `(versions, isDeno: boolean) => string \| undefined` — the refusal message below the floor; `undefined` at or above it, under Bun (`versions.bun` set), under Deno, or for an unrecognized version |
+| `workingDirectoryRefusal` | function | `(cwd: () => string) => string \| undefined` — the refusal message when reading the working directory throws, as it does in a deleted one (since 0.15.0)                                           |
 
 ### `@setu-ts/create`
 
@@ -13796,8 +13798,8 @@ Dependency-free, so an executable can import it before anything else. Both `setu
 | `createArgs` | function | `(argv: readonly string[]) => string[]` — the `setu new` arguments `npm create` stands for |
 
 Its `create` executable runs `runMain` with `createArgs(process.argv.slice(2))`, so it accepts
-exactly what `setu new` accepts. Like `setu`, it first checks the Node floor through
-`@setu-ts/cli/node-version` and refuses below it.
+exactly what `setu new` accepts. Like `setu`, it first checks the Node floor and the working
+directory through `@setu-ts/cli/node-version`.
 
 ### Commands
 
