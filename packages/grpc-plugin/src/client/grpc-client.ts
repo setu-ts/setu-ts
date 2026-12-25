@@ -83,12 +83,13 @@ function attemptContext(values: unknown, calls: TransportCalls): CallContextValu
 }
 
 /** The innermost interceptor: records each request that enters the transport. */
-function watchTransport<Request extends { readonly contextValues: CallContextValues }, Result>(
-  next: (request: Request) => Promise<Result>,
-): (request: Request) => Promise<Result> {
+function watchTransport<
+  Request extends { readonly contextValues: CallContextValues; readonly signal: AbortSignal },
+  Result,
+>(next: (request: Request) => Promise<Result>): (request: Request) => Promise<Result> {
   return (request) => {
     const calls = request.contextValues.get(TRANSPORT_CALLS);
-    return calls === undefined ? next(request) : calls.watch(() => next(request));
+    return calls === undefined ? next(request) : calls.watch(() => next(request), request.signal);
   };
 }
 

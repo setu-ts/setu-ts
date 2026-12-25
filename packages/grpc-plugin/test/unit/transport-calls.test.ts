@@ -45,6 +45,23 @@ describe('TransportCalls', () => {
     }
   });
 
+  it('answers false when a running call was aborted with the refusal of another', async () => {
+    const calls = new TransportCalls();
+    const attempt = new AbortController();
+    const running = calls.watch(
+      () =>
+        new Promise((_, reject) => {
+          attempt.signal.addEventListener('abort', () => reject(attempt.signal.reason));
+        }),
+      attempt.signal,
+    );
+    const error = refused();
+    await calls.watch(() => Promise.reject(error), attempt.signal).catch(() => {});
+    attempt.abort(error);
+    await expect(running).rejects.toBe(error);
+    expect(calls.neverConnected(error)).toBe(false);
+  });
+
   it('answers false while another call is still running', async () => {
     const calls = new TransportCalls();
     let finish = (_error: Error): void => {};

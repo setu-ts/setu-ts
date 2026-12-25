@@ -8,6 +8,8 @@
  *
  * @module
  */
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Code, ConnectError } from '@connectrpc/connect';
 import { CAPABILITIES } from '@setu-ts/common';
@@ -292,6 +294,43 @@ describeNode('grpcClient — a member calling another through the plugin', () =>
       expect(error.rawMessage).not.toContain('could not connect to "echo"');
       expect(seen).toEqual(['a']);
       expect(runs()).toBe(1);
+    });
+
+    it('sends nothing again while another call of the attempt has reached a server', async () => {
+      const seen: string[] = [];
+      const port = await startServer(seen);
+      // Takes one request, then stops listening and never answers.
+      let stopped = (): void => {};
+      const received = new Promise<void>((resolve) => (stopped = resolve));
+      const stopping = createServer((request) => {
+        request.resume();
+        stopping.close();
+        stopped();
+      });
+      await new Promise<void>((resolve) => stopping.listen(0, '127.0.0.1', resolve));
+      const caller = await startCaller([
+        { id: 'stopping', port: (stopping.address() as AddressInfo).port },
+        { id: 'live', port },
+      ]);
+      const { echo } = await definitions();
+      let runs = 0;
+      // Hedges: a second call once the first is under way, and the first to settle wins.
+      const hedge: Interceptor = (next) => async (request) => {
+        runs++;
+        const first = next(request);
+        first.catch(() => {});
+        await received;
+        return Promise.race([first, next(request)]);
+      };
+      const client = grpcClient(caller.services, echo as never, 'echo', {
+        httpVersion: '1.1',
+        interceptors: [hedge],
+      }) as unknown as EchoClient;
+      const error = await failure(client.echo({ message: 'pay' }));
+      stopping.closeAllConnections();
+      expect(Code[error.code]).toBe('Unavailable');
+      expect(seen).toEqual([]);
+      expect(runs).toBe(1);
     });
 
     it('keeps the answer of an interceptor that calls a fallback', async () => {

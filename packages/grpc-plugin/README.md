@@ -458,7 +458,9 @@ the selected local list. Define interceptor functions once and reuse their refer
 reuse the client and transport.
 
 Interceptors run inside each attempt. A unary call the peer refused before processing, or whose peer
-could not be reached, is sent again at most once, so its interceptors can run twice for one call. An
+could not be reached, is sent again at most once, so its interceptors can run twice for one call.
+When an interceptor makes several calls to `next` in one attempt, a failed connection sends the
+attempt again only if all of them had already failed to connect when the attempt ended. An
 interceptor that handles a failed connection itself, by calling a fallback service for example, must
 throw an error of its own when it gives up: rethrowing the one it caught sends the call again. On a
 refused HTTP/2 stream an interceptor sees connect-node's own error, usually `Internal`, because the

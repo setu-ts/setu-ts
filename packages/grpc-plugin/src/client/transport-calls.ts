@@ -29,18 +29,23 @@ export class TransportCalls {
   /**
    * Runs one transport call and records how it ended.
    *
+   * A call whose signal is aborted rejects with the abort's reason, which can
+   * be the refusal of another call. That says nothing about its own
+   * connection, so it counts as one that got through.
+   *
    * @typeParam T - What the call resolves with
    * @param call - Starts the call
+   * @param signal - The signal the call was given
    * @returns The call's own result or rejection, unchanged
    */
-  async watch<T>(call: () => Promise<T>): Promise<T> {
+  async watch<T>(call: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     this.#pending++;
     try {
       const result = await call();
       this.#connected = true;
       return result;
     } catch (error) {
-      if (isConnectFailure(error)) this.#failures.add(error);
+      if (isConnectFailure(error) && !signal?.aborted) this.#failures.add(error);
       else this.#connected = true;
       throw error;
     } finally {
