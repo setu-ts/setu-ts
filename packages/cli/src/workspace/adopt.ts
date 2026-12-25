@@ -6,8 +6,8 @@
  * conversion has to MOVE files — which is the reason this was left out of M62 and
  * the reason it is written the way it is here.
  *
- * **It moves only what the CLI itself emits.** The list comes from the project
- * renderer, not from a directory walk, and that is a correctness property rather
+ * **It moves only what belongs to the service.** The list is fixed and not a walk
+ * of the directory, and that is a correctness property rather
  * than caution: `.git` must stay at the repository root, so must a CI
  * configuration, and so must `deno.lock` — a workspace has ONE lockfile, at the
  * top. A conversion that moved "everything" would relocate the repository's
@@ -49,7 +49,7 @@ import { escapeName } from '../utils/names.ts';
 import { type AdoptedConfig, readAdoptedConfig } from './adopt-config.ts';
 import { DOCKERIGNORE, renderDockerignore } from './compose.ts';
 import { LIBS_DIR } from './library.ts';
-import { rulesInsideLibs, WHOLE_LIBS_RULE } from './libs-ignore.ts';
+import { cannotBeCarried, leavesNothing, rulesInsideLibs } from './libs-ignore.ts';
 import { dockerignoreLineProblem, namesOwnFolder } from './manifest.ts';
 
 /**
@@ -482,11 +482,19 @@ export async function planAdoption(
     }
     ownLibs = false;
   }
-  const libsDockerignore = ownLibs ? [...new Set(ignored.lines.flatMap(rulesInsideLibs))] : [];
-  if (libsDockerignore.includes(WHOLE_LIBS_RULE))
+  const libsDockerignore: string[] = [];
+  for (const line of ownLibs ? ignored.lines : []) {
+    for (const rule of rulesInsideLibs(line)) {
+      const problem = dockerignoreLineProblem(rule);
+      if (problem !== undefined) return dockerignoreLineRefusal(project, line, problem);
+      if (!libsDockerignore.includes(rule)) libsDockerignore.push(rule);
+    }
+  }
+  const whole = libsDockerignore.filter(leavesNothing);
+  if (whole.length > 0)
     notes.push(
       `Your ${DOCKERIGNORE} leaves out all of ${LIBS_DIR}/, so no image gets it: before a member uses ` +
-        `code from ${LIBS_DIR}/, remove "${WHOLE_LIBS_RULE}" from libsDockerignore in setu.workspace.json and run setu sync.`,
+        `code from ${LIBS_DIR}/, remove ${whole.map((rule) => `"${rule}"`).join(' and ')} from libsDockerignore in setu.workspace.json and run setu sync.`,
     );
 
   return {
@@ -707,11 +715,11 @@ function credentialsEntry(
   return { path: segments.join('/') };
 }
 
-/** Folders whose files belong to Git, this CLI or the package manager, never to the service. */
+/** Folders of Git, this CLI and the package manager: a configured credentials path adds no move out of one. */
 const TOOL_FOLDERS: ReadonlySet<string> = new Set(['.git', '.setu-ts', 'node_modules']);
 
 /**
- * Whether a path segment opens a folder no conversion may take a file from.
+ * Whether a path segment names one of those folders.
  *
  * Compared as the most forgiving filesystem would: macOS and Windows ignore letter
  * case, and Windows drops trailing dots and spaces and splits on a backslash.
@@ -726,6 +734,21 @@ function isToolFolder(segment: string): boolean {
 type DockerignoreLines =
   | { readonly ok: true; readonly lines: readonly string[] }
   | { readonly ok: false; readonly message: string };
+
+/** The refusal for a line of the project's own that the root's ignore file cannot carry. */
+function dockerignoreLineRefusal(
+  project: string,
+  line: string,
+  problem: string,
+): { readonly ok: false; readonly message: string } {
+  return {
+    ok: false,
+    message:
+      `${escapeName(joinPath(project, DOCKERIGNORE))} has the line "${escapeName(line)}", which ${problem}. ` +
+      `Docker reads only the workspace root's ${DOCKERIGNORE}, which this CLI writes, so adopt cannot carry that line there. ` +
+      `Rewrite it as plain rules naming what to leave out, then run setu adopt again.`,
+  };
+}
 
 /**
  * Reads the lines a project added to its own `.dockerignore`.
@@ -769,16 +792,12 @@ async function projectDockerignoreLines(
     // Docker ignores this rule, so the project never had it.
     if (namesOwnFolder(relative)) continue;
     if (envFilePaths.includes(relative) || lines.includes(relative)) continue;
-    const problem = dockerignoreLineProblem(relative);
-    if (problem !== undefined) {
-      return {
-        ok: false,
-        message:
-          `${escapeName(path)} has the line "${escapeName(line)}", which ${problem}. ` +
-          `Docker reads only the workspace root's ${DOCKERIGNORE}, which this CLI writes, so adopt cannot carry that line there. ` +
-          `Rewrite it as plain rules naming what to leave out, then run setu adopt again.`,
-      };
-    }
+    const problem =
+      dockerignoreLineProblem(relative) ??
+      (cannotBeCarried(relative)
+        ? 'uses pattern syntax this CLI cannot carry to another folder'
+        : undefined);
+    if (problem !== undefined) return dockerignoreLineRefusal(project, line, problem);
     lines.push(relative);
   }
   return { ok: true, lines };

@@ -866,13 +866,13 @@ function readBoundedInteger(value: unknown, minimum: 0 | 1): number | undefined 
 }
 
 /**
- * Why a member's own `.dockerignore` rule cannot be rendered at the workspace root.
+ * Why a recorded `.dockerignore` rule cannot be rendered at the workspace root.
  *
- * The rule is written after `apps/<member>/`, so one that leaves that folder, or
+ * The rule is written after `apps/<member>/`, or after `libs/`, so one that leaves that folder, or
  * negates another rule, would change what other members' images hold. Shared by
  * the manifest reader and by `adopt`, so what one records the other accepts.
  *
- * @param line - The rule, relative to the member's folder
+ * @param line - The rule, relative to the folder it is written for
  * @returns What is wrong, or undefined when it can be rendered
  */
 export function dockerignoreLineProblem(line: string): string | undefined {

@@ -282,7 +282,7 @@ All notable changes to this project are documented here. The format follows
   `k8s/`.
 - **cli** (M152d) — `setu adopt` keeps the project's `.dockerignore` rules working, those for a root
   `libs/` folder too (`libsDockerignore`). It copies no broker address that may hold a password, and
-  leaves a credentials file under `.git`, `.setu-ts` or `node_modules` in place.
+  leaves a credentials file under the root's `.git`, `.setu-ts` or `node_modules` in place.
 - **cli** (M152d) — `setu workspace broker` and `rpc` no longer refuse a member whose queue is on a
   backend or connection of its own; the queue stays there.
 - **cli** (M152d) — `setu generate module` with a name its template uses, such as `form`, `card` or

@@ -210,7 +210,8 @@ Each member may carry a `deploy` object in `setu.workspace.json`. An absent fiel
   folder. `setu adopt` fills it from the project's own file.
 - `libsDockerignore` is the same kind of list for the root `libs/` folder, which every member's
   image copies. It sits at the top level of `setu.workspace.json`, beside `members`. Run `setu sync`
-  after you change either list.
+  after you change either list. Both refuse a `!` rule, a comment, a leading `/`, `..` and a rule
+  that names the whole folder, except `**` in `libsDockerignore`.
 - An invalid known value refuses the whole manifest with `invalid-deploy-setting`, the exact field
   path and its requirement.
 - An unknown key, at any level, is ignored and kept in `setu.workspace.json` until you fix or remove
@@ -286,10 +287,12 @@ Each member may carry a `deploy` object in `setu.workspace.json`. An absent fiel
 
 ### Adopting
 
+A real run prints the notes below. `--dry-run` lists only the files, and what stays at the root.
+
 - What moves: source, tests, manifest and tool settings, plus `docker/`, `Dockerfile`,
   `.dockerignore`, `public/`, `.env.test`, `main.dev.ts`, the Drizzle and Prisma config and folders,
-  `components.json` and the encrypted credentials file. A credentials file under `.git`, `.setu-ts`
-  or `node_modules` stays where it is, and the run says so.
+  `components.json` and the encrypted credentials file. A credentials file under the root's `.git`,
+  `.setu-ts` or `node_modules` stays where it is, and the run says so.
 - The workspace's broker is the one `MessagingPlugin` names in `setu.config.ts` (`QueuePlugin` when
   there is no messaging). When it cannot be read, or a workspace has no such broker, `memory` is
   recorded and the run says so. A capability on another backend, or a queue with another connection
@@ -303,7 +306,11 @@ Each member may carry a `deploy` object in `setu.workspace.json`. An absent fiel
 - The rules of the project's `.dockerignore` are recorded in the member's `deploy.dockerignore` and
   rendered into the root's file, because a member's image is built from the root. A `libs/` folder
   of the project's own stays at the root, so the rules that reach into it are also recorded in
-  `libsDockerignore`. A rule that leaves out all of `libs/` still does, and the run says so.
+  `libsDockerignore`. When a rule leaves nothing in the folder, as `libs` or `libs/*` do, the run
+  says that no image gets it.
+- A `.dockerignore` with a `!` rule, a rule with `..`, or pattern syntax that cannot be carried to
+  another folder (a `^` outside a set, a set with a slash or a class such as `[:alpha:]`, an escaped
+  slash or star) is refused before the first move, and the line is named.
 - When `.gitignore` has a rule anchored to something that moves, such as `/prisma/dev.db`, the
   project's rules are repeated in `apps/<member>/.gitignore`. The root file is not changed.
 - A file of yours at a path the workspace writes, such as one under `k8s/`, is refused before the

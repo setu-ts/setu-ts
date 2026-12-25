@@ -171,7 +171,7 @@ function printUsage(log: (message: string) => void): void {
   log(`first member: its own files move into ${MEMBERS_DIR}/<name>/ and a workspace`);
   log('root is written above them.');
   log('');
-  log('Only files this CLI emits are moved. Anything else — .git, CI configuration,');
+  log('Only files of the service are moved. Anything else — .git, CI configuration,');
   log('deno.lock, node_modules — stays at the root, which is where a workspace');
   log('wants them.');
   log('');

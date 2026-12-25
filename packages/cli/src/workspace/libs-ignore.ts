@@ -11,6 +11,30 @@ import { dockerignoreLineProblem } from './manifest.ts';
 /** The rule for a `libs/` folder that was left out whole. */
 export const WHOLE_LIBS_RULE = '**';
 
+/** Whether a rule relative to `libs/` leaves nothing in the folder. */
+export function leavesNothing(rule: string): boolean {
+  return /^(?:\*\*\/)*(?:\*+|\?\*|\*\?)$/.test(rule);
+}
+
+/**
+ * Whether a rule uses pattern syntax this CLI cannot carry to another folder.
+ *
+ * Docker reads `^` as text in some rules and as an anchor in others, and a folder written before
+ * the rule can change which. A slash inside a set or after a backslash hides where the first
+ * folder ends, so `rulesInsideLibs` could miss a rule that reaches `libs/`.
+ *
+ * @param rule - The rule, relative to the project
+ * @returns Whether `setu adopt` has to refuse it
+ */
+export function cannotBeCarried(rule: string): boolean {
+  const outside = rule.replace(/\\([^])|\[\^?([^\]]*)\]/g, (_, escaped?: string, set?: string) => {
+    const unclear =
+      escaped === undefined ? set === '' || /[\\/]|\[:/.test(set ?? '') : /[*/]/.test(escaped);
+    return unclear ? '^' : '';
+  });
+  return outside.includes('^');
+}
+
 /** Every start of the folder's name, the empty one and the whole one included. */
 const LIBS_STARTS = Array.from({ length: LIBS_DIR.length + 1 }, (_, end) => LIBS_DIR.slice(0, end));
 

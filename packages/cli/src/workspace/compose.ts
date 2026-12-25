@@ -458,7 +458,7 @@ CMD ["run", "--frozen", "--allow-net", "--allow-env", "--allow-read", "--allow-s
  *   `'standalone'` (the build context is this project's directory)
  * @param envFilePaths - Paths and rules relative to the build context, excluded beside
  *   `.env`: a single project's own dotenv path, or each member's dotenv paths and recorded
- *   rules under `apps/<member>/`
+ *   rules under `apps/<member>/` and `libs/`
  * @returns The ignore file's contents
  */
 export function renderDockerignore(

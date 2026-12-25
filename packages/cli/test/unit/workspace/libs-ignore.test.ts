@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { rulesInsideLibs } from '../../../src/workspace/libs-ignore.ts';
+import { cannotBeCarried, rulesInsideLibs } from '../../../src/workspace/libs-ignore.ts';
 
 /**
  * Each row was checked against `docker build`: the project with the rule, and the
@@ -69,5 +69,26 @@ describe('a project rule rewritten for its libs/ folder', () => {
     'lib.s/ok.ts',
   ])('%s matches nothing in it', (rule) => {
     expect(rulesInsideLibs(rule)).toEqual([]);
+  });
+});
+
+/** `docker build` stops applying the first two rows once a folder is written before them. */
+describe('a rule that cannot be carried to another folder', () => {
+  it.each([
+    ['**/a^b', true],
+    ['^libs/x', true],
+    ['libs\\/x', true],
+    ['l\\**ibs/x', true],
+    ['libs[/]x', true],
+    ['lib[\\]s]/x', true],
+    ['lib[[:alpha:]]/x', true],
+    ['lib[]s]/x', true],
+    ['lib[^a]/x', false],
+    ['lib[a-s]/**/*.key', false],
+    ['a\\^b', false],
+    ['lib\\s/#x', false],
+    ['**/*.key', false],
+  ])('%s: %s', (rule, expected) => {
+    expect(cannotBeCarried(rule)).toBe(expected);
   });
 });

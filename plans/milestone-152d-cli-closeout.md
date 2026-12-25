@@ -189,8 +189,10 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
     Docker's matching: a first segment that is a pattern, `**` at any depth, and a leading `**`
     before plain text, which means "ends with". It was compared with `docker build` on 67 chosen and
     700 random rules (199 of the random ones took a file of `libs/` out), with no difference. A rule
-    for the whole folder is kept as `**`, with a note, because a library added later would be left
-    out too.
+    that leaves nothing in the folder is kept, with a note, because a library added later would be
+    left out too. A rule whose rewrite the manifest reader would refuse, or whose syntax changes
+    meaning under a prefix (`^` outside a set, a slash inside a set or after a backslash), refuses
+    the adoption before the first move.
   - A negated line of the project's own refuses the whole adoption before the first move and names
     the line: rendered at the root it could copy a secret into an image, and left out it would empty
     the image of a project that lists what to keep.
@@ -205,8 +207,9 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
   - Only an address that is a scheme, host, port and path, or a list of those, is recorded (F2,
     option A). Anything else may be a credential, so the run names the variable to set and does not
     print the address. An allowed shape is stated rather than a list of credential names.
-- **Credentials file:** one under `.git`, `.setu-ts` or `node_modules`, at any depth and in any
-  letter case, stays where it is with a printed step (F3, option A).
+- **Credentials file:** one configured under a `.git`, `.setu-ts` or `node_modules` folder, at any
+  depth and in any letter case, is not added to the files that move, so it stays unless a folder
+  around it moves, with a printed step (F3, option A).
 - **Runtime:** `detectProjectRuntime` keeps its order; the start-script check is its last step
   before Node.
 - **Dry run:** it checks every destination inside `apps/<name>`.
@@ -838,7 +841,7 @@ A security audit runs in a fresh context on the exact commit to merge, over ever
 | The credentials key is committed                                                                         | Excluded by name from the test file                                                                                             | `credentials init` in a project with `.env.test`                                                                                                                                                                                                                        |
 | Two projects share a test secret                                                                         | A random value per project                                                                                                      | Two scaffolds differ; `SIGNING_SECRET` differs from `JWT_SECRET`                                                                                                                                                                                                        |
 | Image exclusions are lost by `adopt`                                                                     | `deploy.dockerignore`, negations refused                                                                                        | A key file listed in `.dockerignore`: absent from the workspace image; a `!` line refused                                                                                                                                                                               |
-| A project's own `libs/` keeps no exclusion, a password in an address is copied, Git's settings are moved | `libsDockerignore`; only a plain address is recorded; three folders are never moved from                                        | Compare the images' `libs/` with `docker build`; an address with a user, a password, a query; `.GIT/config`                                                                                                                                                             |
+| A project's own `libs/` keeps no exclusion, a password in an address is copied, Git's settings are moved | `libsDockerignore`; only a plain address is recorded; the configured path is never followed into three folders                  | Compare the images' `libs/` with `docker build`; an address with a user, a password, a query; `.GIT/config`                                                                                                                                                             |
 | `deno fmt` runs project code, a planted binary or a foreign configuration                                | Arguments fixed, no shell, content on stdin, `--no-config` for `new`, a time limit                                              | Shell characters in a name; a `deno.json` above the project; a hanging `deno`; a `deno` in the project folder                                                                                                                                                           |
 | Two `new` runs mix one folder, or a dead claim blocks it                                                 | The project lock on every run, then a second check                                                                              | Two simultaneous runs, `--example` included; a leftover lock of a dead process                                                                                                                                                                                          |
 | A move, claim or write follows a link out of the project                                                 | Existing containment checks run on every new entry                                                                              | A linked `docker/`, `public/`, `config/`, `.env.test` and `.setu-ts/`, dangling links included                                                                                                                                                                          |

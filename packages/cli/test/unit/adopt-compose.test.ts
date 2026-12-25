@@ -425,11 +425,41 @@ describe('a rule for the libs/ folder that stays at the root', () => {
     expect((await readWorkspaceManifest(fs, '/work/shop')).ok).toBe(true);
   });
 
-  it('says so when the rule names the folder itself', async () => {
-    const { fs, out } = await adopt(project('libs\n'));
-    expect(rendered(fs)).toEqual(['libs/**']);
+  it.each([
+    ['libs', '**'],
+    ['libs/*', '*'],
+    ['libs/**/*', '**/*'],
+    ['libs/?*', '?*'],
+  ])('says so when %s leaves nothing in the folder', async (rule, recorded) => {
+    const { fs, out } = await adopt(project(`${rule}\n`));
+    expect(rendered(fs)).toEqual([`libs/${recorded}`]);
     expect(out).toContain('Your .dockerignore leaves out all of libs/');
-    expect(out).toContain('remove "**" from libsDockerignore');
+    expect(out).toContain(`remove "${recorded}" from libsDockerignore`);
+  });
+
+  it.each(['libs/*.ts', 'libs/*/*', 'libs/a*'])('says nothing for %s', async (rule) => {
+    const { out } = await adopt(project(`${rule}\n`));
+    expect(out).not.toContain('leaves out all of libs/');
+  });
+
+  it.each([
+    ['libs/x /', 'is empty or has spaces around it'],
+    ['lib**../x', 'leaves the folder it is written for'],
+    ['**/a^b', 'uses pattern syntax this CLI cannot carry to another folder'],
+    ['lib[[:alpha:]]/x', 'uses pattern syntax this CLI cannot carry to another folder'],
+  ])('refuses %j, which it could not record, before moving anything', async (rule, problem) => {
+    for (const argv of [[], ['--dry-run']]) {
+      const { code, fs, err } = await adopt(project(`${rule}\n`), ...argv);
+      expect(code).toBe(1);
+      expect(err).toContain(`has the line "${rule}", which ${problem}`);
+      expect(fs.projectWrites).toEqual([]);
+    }
+  });
+
+  it('writes a manifest it can read back for a rule that needs `./`', async () => {
+    const { fs, code, err } = await adopt(project('libs/#x\n'));
+    expect(code, err).toBe(0);
+    expect((await readWorkspaceManifest(fs, '/work/shop')).ok).toBe(true);
   });
 
   it('records nothing for a project without the folder', async () => {
@@ -622,12 +652,28 @@ describe('the broker the project already uses', () => {
     'cache.internal:6379',
     'redis://[::1]:6379',
     'rediss://10.0.0.4',
+    'redis://cache:6379/a/b/',
   ])('still records the plain address %s', async (address) => {
     const { fs, out } = await adopt({
       [CONFIG]: config(`MessagingPlugin({ broker: 'redis-streams', url: '${address}' })`),
     });
     expect(manifestOf(fs).brokerUrl).toBe(address);
     expect(out).not.toContain('was not copied');
+  });
+
+  it('names the variable for a microservice starter too', async () => {
+    const { code, fs, out, err } = await adopt({
+      '/work/shop/package.json': '{"dependencies":{"@setu-ts/microservice-starter":"^0.14.0"}}\n',
+      [CONFIG]: `import { createMicroserviceApp } from '@setu-ts/microservice-starter';
+export const createApp = () =>
+  createMicroserviceApp({ messaging: { broker: 'redis-streams', url: 'redis://ada:canary@h' } });
+`,
+    });
+    expect(code, err).toBe(0);
+    expect(manifestOf(fs).broker).toBe('redis');
+    expect(manifestOf(fs).brokerUrl).toBeUndefined();
+    expect(out).toContain('was not copied: set REDIS_URL to it');
+    expect(out).not.toContain('canary');
   });
 
   it('names what the printed line would drop', async () => {

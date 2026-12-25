@@ -127,6 +127,10 @@ Each member may carry a `deploy` object in `setu.workspace.json`. An absent fiel
 | `healthcheck.interval` / `healthcheck.timeout` / `healthcheck.startPeriod` | An integer immediately followed by `ms`, `s`, `m` or `h`, at most 2^63-1 nanoseconds (`2562047h`). Compose renders a healthcheck only for a member with `healthProbes: true`; on any other member `healthcheck` is ignored, with a warning.                                        | `5s` / `3s` / `30s` |
 | `healthcheck.retries`                                                      | An integer from 1 through 2147483647.                                                                                                                                                                                                                                              | `10`                |
 
+`deploy.dockerignore` (relative to the member's folder) and the manifest's top-level
+`libsDockerignore` (relative to `libs/`) are lists of rules added to the root `.dockerignore`.
+[What they refuse](./cli-workspaces.md).
+
 An invalid known value refuses the whole manifest with `invalid-deploy-setting`, the exact field
 path and its requirement. An unknown key, at any level, is ignored and kept in `setu.workspace.json`
 until you fix or remove it, with one warning per unknown key, per run, from the commands that
@@ -817,11 +821,12 @@ from the record, the entry survives every later `generate app`.
 `envFilePath` reads it, and writes `apps/<member>/.gitignore` with `/<name>` for the moved dotenv
 file (never its `.example`, which stays committed). The member rule matters because a root rule such
 as `/.env` is anchored to the repository root and would stop matching after the move; a nested
-`.gitignore` is anchored to its own directory, so the secret stays ignored. When the moved name is
-not covered by the generic rules, adopt prints the same `.dockerignore` note. A multi-segment
-`envFilePath` is left at the root with the step printed: move it by hand and add an ignore rule
-beside it, because a pattern containing a slash is anchored to its directory and the root rule would
-stop matching after the move.
+`.gitignore` is anchored to its own directory, so the secret stays ignored. A moved name the generic
+rules do not cover is recorded in the member's `envFilePaths`, so the root `.dockerignore` lists it.
+The file also repeats the project's own rules when one is anchored to something that moved. A
+multi-segment `envFilePath` is left at the root with the step printed: move it by hand and add an
+ignore rule beside it, because a pattern containing a slash is anchored to its directory and the
+root rule would stop matching after the move.
 
 #### Pin the base image and pnpm
 

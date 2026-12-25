@@ -176,12 +176,12 @@ named with what to add. A `.env.test` of your own is left alone.
 **Who:** modules generated with an optional field (`note:string?`) before 0.15 (`@setu-ts/cli`).
 
 - **With a `<name>.schemas.ts`:** replace `.optional()` with `.nullish()` on those fields. Without
-  it the module answers `500` once a database returns `null` for one: on create after saving, and on
-  every list that holds it. Then run the `client` script if the project has one, or `client:check`
-  fails.
-- **Full-stack:** no request fails, but the types refuse a row holding `null` and a PATCH ignores
-  it. Generate the same module in a scratch project and copy its `<name>.types.ts` and the `_apply`
-  function of its `<name>.service.ts`. A blank value in a PATCH then clears the field too.
+  it a module whose database returns `null` for one answers `500`, even after it saved the row. Then
+  run the `client` script if there is one.
+- **Full-stack:** a PATCH ignores `null`. Generate the same module in a scratch project and copy its
+  `<name>.types.ts` and the `_apply` function of its `<name>.service.ts`. A blank value or `null` in
+  a PATCH then clears the field. `form.get()` answers `null` for an input the form lacks, so pass
+  `form.get('note') ?? undefined` there.
 - **Any other module:** nothing.
 
 ### Repair the files `setu.E021` and `setu.E022` name
@@ -237,10 +237,15 @@ first if that file is missing, then make the changes the finding prints.
 **Who:** workspaces made with `setu adopt` before 0.15 from a project with rules of its own in
 `.dockerignore` (`@setu-ts/cli`).
 
-Take the rules from git history. In `setu.workspace.json`, list them in the member's
-`deploy.dockerignore`, without a leading `/`. List those for a `libs/` folder in the top-level
-`libsDockerignore`, relative to `libs/`. Then run `setu sync`. Until then the images hold the files
-those rules kept out.
+Take your own rules from git history, without comments and the lines the CLI wrote. A `!` rule is
+refused: name what to leave out instead. In `setu.workspace.json`:
+
+- list them in the member's `deploy.dockerignore`, without a leading `/`;
+- when the root has a `libs/` folder, list each rule that can match inside it in the top-level
+  `libsDockerignore` too, relative to it: `libs/a.key` becomes `a.key`, and `**/*.key` stays.
+
+Then run `setu sync`, and use CLI 0.15 or later from then on: an older one drops these rules. Until
+then an image can hold files they kept out.
 
 ### Move Wrangler and `compatibility_date` together on Workers
 

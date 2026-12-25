@@ -317,7 +317,7 @@ function endpointOf(value: unknown): EndpointFact {
  */
 function isPlainAddress(address: string): boolean {
   const plain =
-    /^(?:[a-z][a-z\d+.-]*:\/\/)?(?:[\w.-]+|\[[\da-f:.]+\])(?::\d{1,5})?(?:\/[\w.%-]*)?$/i;
+    /^(?:[a-z][a-z\d+.-]*:\/\/)?(?:[\w.-]+|\[[\da-f:.]+\])(?::\d{1,5})?(?:\/[\w.%-]*)*$/i;
   return address.split(',').every((part) => plain.test(part.trim()));
 }
 
@@ -746,8 +746,21 @@ export function planAdoptedBus(
   const omitted = omittedCapabilities(parser, config, installed, spec, brokerUrl);
   for (const capability of ['messaging', 'queue'] as const) {
     const own = config[capability];
-    if (!present[capability] || own.kind !== 'named') continue;
+    if (own.kind !== 'named') continue;
     const { symbol: factory } = CAPABILITY_CALLS[capability];
+    if (
+      !omitted.has(capability) &&
+      spec.connection?.urlOverridable === true &&
+      own.endpoint.literal !== undefined &&
+      own.endpoint.literal !== '' &&
+      !isPlainAddress(own.endpoint.literal)
+    ) {
+      notes.push(
+        `${factory}'s address has more than a host, port and path, so it may hold a password and was not copied: ` +
+          `set ${spec.connection.variable} to it. Without that, the transport module uses ${spec.connection.localDefault}.`,
+      );
+    }
+    if (!present[capability]) continue;
     const { backend } = own;
     if (omitted.has(capability)) {
       if (backend !== 'memory' && backend !== 'custom')
@@ -782,17 +795,6 @@ export function planAdoptedBus(
     ) {
       notes.push(
         `${factory} builds its connection in code; the transport module reads one address from ${variable}, so set that variable.`,
-      );
-    }
-    if (
-      spec.connection?.urlOverridable === true &&
-      own.endpoint.literal !== undefined &&
-      own.endpoint.literal !== '' &&
-      !isPlainAddress(own.endpoint.literal)
-    ) {
-      notes.push(
-        `${factory}'s address has more than a host, port and path, so it may hold a password and was not copied: ` +
-          `set ${spec.connection.variable} to it. Without that, the transport module uses ${spec.connection.localDefault}.`,
       );
     }
     if (spec.connection?.urlOverridable === false && own.endpoint.literal !== undefined) {
