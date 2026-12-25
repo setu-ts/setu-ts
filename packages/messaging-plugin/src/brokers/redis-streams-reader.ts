@@ -134,7 +134,15 @@ async function openClient(client: IRedisStreamsClient): Promise<void> {
  * @returns The reader
  */
 export function createStreamReader(deps: StreamReaderDeps): StreamReader {
-  const { runtime, timing, main, onFailure, onRecovered } = deps;
+  const { runtime, timing, main } = deps;
+  /** Runs a report; a logger that throws must not cost the entries just read. */
+  const report = (say: () => void): void => {
+    try {
+      say();
+    } catch {
+      // Nothing to tell it to.
+    }
+  };
   const blockMs = deps.blockMs === 0 ? UNLIMITED_BLOCK_MS : deps.blockMs;
 
   const duplicate = (): IRedisStreamsClient => {
@@ -175,7 +183,7 @@ export function createStreamReader(deps: StreamReaderDeps): StreamReader {
     if (lost) drop();
     if (stopped || failing) return;
     failing = true;
-    onFailure(error, lost);
+    report(() => deps.onFailure(error, lost));
   };
 
   const readOwn = (issue: IssueRead, block: number): Promise<unknown[][] | null> =>
@@ -222,7 +230,7 @@ export function createStreamReader(deps: StreamReaderDeps): StreamReader {
       reopenMs = REOPEN_MIN_MS;
       if (failing) {
         failing = false;
-        if (!stopped) onRecovered();
+        if (!stopped) report(deps.onRecovered);
       }
       const entries = (streams ?? []).flatMap((stream) => stream[1] as [string, string[]][]);
       // An empty answer that came back early means the client did not wait:

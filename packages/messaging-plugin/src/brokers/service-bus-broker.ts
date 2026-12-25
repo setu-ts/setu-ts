@@ -470,8 +470,8 @@ export interface ServiceBusOptions {
   /**
    * How long a positive data-plane outcome stays authoritative, in ms.
    * Default `5000`. A negative data-plane outcome is retained until a
-   * successful publish, a delivery or a positive management probe contradicts it; elapsed
-   * time alone does not report a known outage as healthy.
+   * successful publish, a delivery, a positive management probe or a successful peek of an
+   * open subscription contradicts it; elapsed time alone does not report a known outage as healthy.
    *
    * Must be a positive integer; a non-finite, fractional, zero or negative
    * value is REFUSED at construction rather than accepted (M95b review).
@@ -1088,8 +1088,8 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
   #peekProbe: (() => Promise<boolean | undefined>) | null = null;
   /**
    * How long a positive data-plane outcome stays authoritative (M99a).
-   * A negative outcome stays authoritative until a successful publish, a delivery or a
-   * positive management probe contradicts it.
+   * A negative outcome stays authoritative until a successful publish, a delivery, a
+   * positive management probe or a successful peek contradicts it.
    */
   #evidenceMs: number;
   /**
@@ -1413,8 +1413,8 @@ export class ServiceBusBroker implements MessageBrokerAdapter {
 
   /**
    * Reads authoritative data-plane evidence. A negative result is retained
-   * until a successful publish, a delivery or a positive management probe contradicts
-   * it; elapsed time does not heal an outage. A positive result expires after
+   * until a successful publish, a delivery, a positive management probe or a
+   * successful peek contradicts it; elapsed time does not heal an outage. A positive result expires after
    * {@linkcode ServiceBusOptions.dataPlaneEvidenceMs}, then falls through to
    * the management probe.
    */

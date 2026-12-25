@@ -855,7 +855,14 @@ export class KafkaBroker implements MessageBrokerAdapter {
     // cannot hold a message back).
     refuseScheduledDelivery('kafka', validated);
     const wireHeaders = buildTransportHeaders(validated, headers);
-    const serialized = this.#serializer.serialize(message);
+    // JSON has no text for `undefined`, a function or a symbol. kafkajs refuses
+    // such a message only with every other one of its send.
+    const serialized = this.#serializer.serialize(message) as string | undefined;
+    if (serialized === undefined) {
+      throw new TypeError(
+        `The message published to ${JSON.stringify(topic)} has no serialized form (it is undefined, a function or a symbol)`,
+      );
+    }
 
     // Read again: `disconnect()` may have run while the options were checked.
     const orderedSender = this.#orderedSender;

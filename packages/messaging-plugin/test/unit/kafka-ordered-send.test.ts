@@ -54,9 +54,9 @@ async function setup(options: KafkaOptions = {}) {
   const broker = new KafkaBroker(runtime, new JsonSerializer(), { ...options, client: factory });
   await broker.connect();
   const outcomes: Record<string, unknown> = {};
-  /** Publishes without waiting and records how it ends. */
-  const publish = (value: string, key: string | undefined = 'k', topic = 't'): void => {
-    broker.publish(topic, value, key === undefined ? {} : { orderingKey: key }).then(
+  /** Publishes without waiting and records how it ends; `null` is no key. */
+  const publish = (value: string, key: string | null = 'k', topic = 't'): void => {
+    broker.publish(topic, value, key === null ? {} : { orderingKey: key }).then(
       () => (outcomes[value] = 'sent'),
       (error: unknown) => (outcomes[value] = error),
     );
@@ -99,8 +99,8 @@ describe('Kafka publishes with an ordering key', () => {
     publish('stuck');
     publish('other key', 'k2');
     publish('other topic', 'k', 't2');
-    publish('no key 1', undefined);
-    publish('no key 2', undefined);
+    publish('no key 1', null);
+    publish('no key 2', null);
     await flush();
     expect(sent.map(({ values, key, topic }) => [values, key, topic])).toEqual([
       [['stuck'], 'k', 't'],
@@ -153,6 +153,26 @@ describe('Kafka publishes with an ordering key', () => {
       expect(outcomes).toEqual({ 1: 'sent', good: 'sent', bad, 'good 2': 'sent' });
     });
   }
+
+  it('refuses a message with no serialized form alone, before it joins a group', async () => {
+    const { broker, sent, outcomes, publish } = await setup();
+    publish('1');
+    publish('2');
+    const refused = expect(broker.publish('t', undefined, { orderingKey: 'k' })).rejects.toThrow(
+      new TypeError(
+        'The message published to "t" has no serialized form (it is undefined, a function or a symbol)',
+      ),
+    );
+    publish('3');
+    await flush();
+    await refused;
+    sent[0]!.answer();
+    await flush();
+    sent[1]!.answer();
+    await flush();
+    expect(sent.map((send) => send.values)).toEqual([['1'], ['2', '3']]);
+    expect(outcomes).toEqual({ 1: 'sent', 2: 'sent', 3: 'sent' });
+  });
 
   it('gives any other failure to every caller of the group, and sends nothing again', async () => {
     const { sent, outcomes, publish } = await setup();

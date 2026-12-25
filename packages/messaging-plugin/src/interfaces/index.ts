@@ -524,7 +524,7 @@ export interface RedisStreamsMessagingOptions extends MessagingCommonOptions {
   pollIntervalMs?: number;
   /**
    * How long one read waits for a message, in ms (default 100; `0` is sent as
-   * 5000). A message ends the wait at once, so this does not delay delivery.
+   * 5000, or as `maxWaitMs` on a batch subscription). A message ends the wait at once, so this does not delay delivery.
    * Not used by an injected client without `duplicate()`.
    */
   blockSizeMs?: number;

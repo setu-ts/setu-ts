@@ -169,7 +169,8 @@ export class KafkaOrderedSender {
     if (timeoutMs > 0) {
       timer = timing.setTimer(() => {
         if (entry.state === 'waiting') {
-          lane.waiting = lane.waiting.filter((other) => other !== entry);
+          // Near the front: messages expire in the order they were published.
+          lane.waiting.splice(lane.waiting.indexOf(entry), 1);
           entry.reject(
             notSent(`An earlier message with its ordering key took more than ${timeoutMs} ms`),
           );

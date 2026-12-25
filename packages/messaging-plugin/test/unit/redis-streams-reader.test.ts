@@ -245,6 +245,26 @@ describe('a reader whose connection dies', () => {
     expect(clock.timerCount()).toBe(0);
   });
 
+  it('keeps reading, and loses no entry, when the logger throws', async () => {
+    const fail = vi.fn(() => {
+      throw new Error('log sink is down');
+    });
+    const { clock, main, broker } = await connected({
+      logger: { error: fail, warn: fail, info: fail },
+    });
+    const seen: unknown[] = [];
+    await broker.subscribe('t', (message) => void seen.push(message));
+    await clock.advance(100);
+    main.readers.at(-1)!.reads.at(-1)!.answer.reject(reset());
+    await clock.advance(2100);
+    main.readers.at(-1)!.reads.at(-1)!.answer.resolve(entry('1-0'));
+    await clock.advance(1);
+    expect(fail).toHaveBeenCalledTimes(2);
+    expect(seen).toEqual([1]);
+    main.readers.at(-1)!.reads.at(-1)!.answer.resolve(null);
+    await broker.disconnect();
+  });
+
   it('gives up a read that is never answered five seconds after its block time', async () => {
     const { clock, main, broker } = await connected({ blockSizeMs: 1000 });
     await broker.subscribe('t', () => {});
