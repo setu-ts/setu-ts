@@ -950,12 +950,15 @@ export class NodeHttpServerHandle {
         body,
         snapshot.trailers,
         outgoing.addTrailers.bind(outgoing),
-        (error) =>
+        (error) => {
+          // A request that was aborted has nobody left to read the trailers.
+          if (frameworkRequest.signal?.aborted === true) return;
           this.#reportError?.({
             level: 'error',
             msg: 'Response trailers failed',
             ...serializeError(error),
-          }),
+          });
+        },
       );
     }
     const end = failedBodyEnd(outgoing);

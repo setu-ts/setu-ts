@@ -41,6 +41,13 @@ cache's `delete()` in the method to keep the error.
 
 A 4xx no longer marks the span as an error. To count client errors, filter on `http.status_code`.
 
+### Watch `warn` for gRPC errors that callers cause
+
+**Who:** applications with alerts on `gRPC handler failed` at `error` (`@setu-ts/grpc-plugin`).
+
+Codes such as `NotFound` and `PermissionDenied`, and calls the client ended, are now logged at
+`warn`. `error` is left for faults of the server.
+
 ### Set the `service.name` of your traces and metrics
 
 **Who:** applications that export with neither `serviceName` nor `OTEL_SERVICE_NAME` set

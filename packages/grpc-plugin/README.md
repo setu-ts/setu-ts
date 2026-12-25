@@ -340,6 +340,22 @@ are left to Connect's automatic `unimplemented` responder.
 | `GrpcHeaderListTooLargeError` | The `cause` of a call over both the peer's advertised header-list limit and 8 KiB, or over the client's 65536-octet threshold when no header-list limit was known when the call started and the stream is refused on an open session (on Node, the client's HTTP/2 library refused to send it); carries `size` and `limit`; no report or resend. At or under 8 KiB, exceeding an advertised limit counts against the instance and is resent once |
 | `GrpcUnavailableError`        | **Deprecated — never thrown since M70a.** Retained as published surface only; gRPC dispatch no longer depends on any adapter capability, so `handleRequest` is always serviceable and `available` is always `true`                                                                                                                                                                                                                               |
 
+### What a failing handler logs
+
+A handler that throws is answered with Connect's masked error, and logged as `gRPC handler failed`
+with the procedure:
+
+| Level   | When                                                                                                                                                                                                            | Fields                    |
+| ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------- |
+| `warn`  | The handler threw a `ConnectError` with `Canceled`, `InvalidArgument`, `NotFound`, `AlreadyExists`, `PermissionDenied`, `Unauthenticated`, `ResourceExhausted`, `FailedPrecondition`, `Aborted` or `OutOfRange` | code, name and message    |
+| `warn`  | The client ended the call, by leaving or by its deadline, and the handler stopped because of it                                                                                                                 | name and message          |
+| `error` | Every other failure, also one after the client has left                                                                                                                                                         | the error, with its stack |
+
+The second row needs an error that names the cancellation. `context.signal.throwIfAborted()` throws
+one, and so do `fetch` and Node's own calls that take the signal. A library with an abort error of
+its own may use the same one for a lost connection, so it stays an `error`: rethrow
+`context.signal.reason` where you know the client left.
+
 ## Limitations
 
 - **Detection is prefix-only.** A request is RPC when its path starts with `basePath`. Content-type

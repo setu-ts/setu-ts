@@ -23,6 +23,8 @@ All notable changes to this project are documented here. The format follows
   and logs one `warn`, instead of failing a call whose write is stored.
 - **telemetry-plugin** (M152c) — A 4xx no longer marks the server span as an error or records an
   exception, and a thrown error records its status.
+- **grpc-plugin** (M152c) — A handler failure that is the caller's, such as `NotFound`, or that the
+  client caused by leaving, is logged at `warn` without a stack instead of `error`.
 - **telemetry-plugin, metrics-plugin** (M152c) — The default `service.name` is `OTEL_SERVICE_NAME`,
   else `unknown_service`, instead of `hono-app`; metrics use the telemetry plugin's name.
 - **kernel** (#648) — The "Server listening" log line names the bind address `host`, so it no longer
