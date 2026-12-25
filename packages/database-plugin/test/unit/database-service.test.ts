@@ -868,7 +868,7 @@ describe('refused MySQL values through Prisma', () => {
     };
   };
 
-  for (const originalCode of ['1366', '1292', '1525']) {
+  for (const originalCode of ['1265', '1366', '1292', '1525']) {
     it(`P2039 over mariadb ${originalCode} answers 400 invalid-field-value without the value`, async () => {
       const { InvalidFieldValueError } = await import('@setu-ts/common');
       const source = failingSource(prismaError('P2039', originalCode));

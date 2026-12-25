@@ -43,6 +43,8 @@ All notable changes to this project are documented here. The format follows
 - **database-plugin, common** (M152a) — A MongoDB write whose write concern was not met, or that a
   server shutdown interrupted, answers 504 `database-unconfirmed`, not a 503 saying it was not
   applied or a 500.
+- **database-plugin** (M152a) — A value too long for a MySQL column answers 400 through Prisma also
+  where MySQL reports it as truncated data (1265), for example an unknown `ENUM` value.
 - **auth-plugin** (M152a) — Each authentication-event listener has its own queue, so a slow or hung
   one no longer makes the audit trail lose sign-ins, and events are not skipped after a timeout.
 - **auth-plugin** (M152a) — `MemoryRefreshTokenStore.revokeFamily()` reads only its own family, so a

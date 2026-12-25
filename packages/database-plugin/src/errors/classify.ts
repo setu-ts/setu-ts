@@ -460,12 +460,13 @@ const VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set([
 
 /**
  * The numeric strings Prisma's MySQL adapter reports for a refused value
- * (`1366` wrong type for a column, `1292` truncated wrong value, `1525` wrong
+ * (`1265` data truncated, such as a value an `ENUM` lacks, `1366` wrong type
+ * for a column, `1292` truncated wrong value, `1525` wrong
  * value for a temporal column), read only from that adapter's cause
  * (`namespace === 'mysql-adapter'`): a bare numeric string is not a
  * value-refusal signal in any other namespace.
  */
-const MARIADB_VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set(['1366', '1292', '1525']);
+const MARIADB_VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set(['1265', '1366', '1292', '1525']);
 
 /** One value-refusal vocabulary for repositories and keyset cursors. */
 function isValueRefusal({ code, name, kind, namespace }: DriverErrorMembers): boolean {
@@ -508,7 +509,7 @@ export function isLockTimeout(
  * `22P02` invalid text representation, `22003` numeric value out of range,
  * `22007` invalid datetime format, `22008` datetime field overflow) anywhere
  * in the cause chain, Prisma's input errors and adapter kinds, or mysql2's
- * length, range, wrong-type and wrong-value codes (`1366`/`1292`/`1525` are
+ * length, range, wrong-type and wrong-value codes (`1265`/`1366`/`1292`/`1525` are
  * read only from Prisma's MySQL adapter cause). Prisma client validation runs
  * before any SQL. Other class 22 codes (division by zero, `22012`) are data
  * faults the server computes, not a refused input (M113g audit round 3, L5).

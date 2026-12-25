@@ -31,9 +31,10 @@ to 400 when the call names an entity. The same status can require different clie
 Numeric driver codes are read only in their backend's namespace. Prisma adapter kinds are read from
 `meta.driverAdapterError.cause`, even without `originalCode`. mariadb numeric strings are read only
 from that adapter cause with `kind: 'mysql'`; `45028` is an unavailable pool timeout, not pg-pool
-saturation, and `1366`/`1292`/`1525` there are refused values. MySQL raises 1525 when a filter
-compares a date column with a non-date string sent as text (`=` or `<`, but not an `IN` list);
-through `query()` the status is unchanged and only the value is dropped.
+saturation, and `1265`/`1366`/`1292`/`1525` there are refused values. `1265` is what an `ENUM`
+column answers for a value it lacks. MySQL raises 1525 when a filter compares a date column with a
+non-date string sent as text (`=` or `<`, but not an `IN` list); through `query()` the status is
+unchanged and only the value is dropped.
 
 Structured signals are checked before generic names. A bare `TimeoutError` maps to 504, and so does
 a `TimeoutError` whose own `code` is a connection errno such as `ETIMEDOUT`. The rule reads each

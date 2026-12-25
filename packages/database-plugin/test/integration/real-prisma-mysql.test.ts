@@ -14,6 +14,23 @@ it(
 );
 
 describe('Prisma real MySQL repository', { skip: !process.env['MYSQL_URL'] }, () => {
+  it('answers 400 for a value an ENUM column lacks', async () => {
+    const h = await mysqlHarness('prisma');
+    try {
+      await h.pool.query("ALTER TABLE `rows` MODIFY name ENUM('on', 'off')");
+      const repo = h.database.getRepository<Record<string, unknown>>('Row');
+      await repo.create({ id: 'enum', name: 'on', version: 1, balance: 1 });
+      const refused = await repo
+        .update('enum', { name: 'broken' })
+        .catch((error: unknown) => error);
+      expect(refused).toBeInstanceOf(InvalidFieldValueError);
+      expect(String(refused)).not.toContain('broken');
+      expect(await repo.findById('enum')).toMatchObject({ name: 'on' });
+    } finally {
+      await h.dispose();
+    }
+  });
+
   it('tells a missing row from a missing related row in a nested write', async () => {
     const h = await mysqlHarness('prisma');
     try {
