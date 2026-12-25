@@ -154,14 +154,18 @@ export function renderWorkersTestServerWithoutSecrets(): string {
 
 /** Renders the workerd-backed test server, with or without the `.env.test` read. */
 function renderWorkersTestServer(secrets: boolean): string {
-  return `${secrets ? "import { readFileSync } from 'node:fs';\nimport { parseEnv } from 'node:util';\n" : ''}import { createTestHarness } from 'wrangler';
+  return `${secrets ? "import { readFileSync } from 'node:fs';\nimport { fileURLToPath } from 'node:url';\nimport { parseEnv } from 'node:util';\n" : ''}import { createTestHarness } from 'wrangler';
 ${
   secrets
     ? `
 /** The secrets \`.env.test\` holds, when the project has that file. */
 function testSecrets(): Record<string, string> {
   try {
-    const text = readFileSync(new URL('../../.env.test', import.meta.url), 'utf8');
+    // A path, not the URL: with the Workers types loaded, the global URL is not Node's.
+    const text = readFileSync(
+      fileURLToPath(new URL('../../.env.test', import.meta.url).href),
+      'utf8',
+    );
     return Object.fromEntries(
       Object.entries(parseEnv(text)).map(([name, value]) => [name, value ?? '']),
     );
