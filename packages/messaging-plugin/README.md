@@ -194,7 +194,8 @@ the full arm list.
 
 Broker-specific `logger` options are string sinks (`{ error: (message: string) => void }`). Broker
 failures are rendered into that message with the error name, message, safe classifier fields, cause
-chain, and bounded aggregate members; the sink never receives a driver object directly.
+chain, and bounded aggregate members; the sink never receives a driver object directly. A logger
+that throws loses that line and nothing else.
 
 Declare subscriptions where the plugin is composed, instead of resolving the broker after `start()`:
 

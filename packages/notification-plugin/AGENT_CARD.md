@@ -40,7 +40,7 @@ await notifier.send({
 ## Behaviour the types do not show
 
 - Channel keys are your own names; `provider` selects the delivery. Unknown channels fail.
-- `send` waits for all channels, then throws an `AggregateError`; an outage answers 503 or 504.
+- `send` waits for all channels, then throws an `AggregateError`; only outages answer 503 or 504.
 - `sendSettled` returns results in requested channel order without rejecting. Retry only failed
   ones.
 - Email uses the mail capability, `to.email` and plain text `body`. `from: { email }` overrides the

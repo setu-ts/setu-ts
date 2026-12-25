@@ -9988,8 +9988,9 @@ expiry. Receive, redrive reads and health probes have the separate bounds below.
 is `BackendOutcomeUnknownError` (504); refused network, HTTP 5xx and throttling answers are 503,
 upgraded to 504 after more than one SDK attempt. In-flight connection loss is 504; other refusals
 pass through unchanged. Redrive reads always use a finite bound: `min(requestTimeoutMs, 10000)` ms,
-or 10000 ms when `requestTimeoutMs` is 0. SNS uses runtime timers when supplied and ambient deadline
-timers otherwise.
+or 10000 ms when `requestTimeoutMs` is 0. At 0, each call that `disconnect()` waits for (the return
+of a job a shutdown stopped, the retirement of an unreadable message) is also bounded by 10000 ms.
+SNS uses runtime timers when supplied and ambient deadline timers otherwise.
 
 `SqsQueueOptions.waitTimeSeconds?: number` defaults to 20, an integer 0–20, and reaches
 `ReceiveMessage.WaitTimeSeconds`. Receive's bound is
@@ -11375,10 +11376,10 @@ The plugin ships five named providers plus a first-class B2 preset that reuses S
 <!-- version:history -->
 
 Since 0.14.0 every cloud provider bounds each call with `requestTimeoutMs` (default `30000`; `0`
-disables; the SDK's own retries included; `getStream` up to the first chunk, and on `gcs` each later
-wait for a chunk too). A read that fails on the network, expires, or gets a `500`/`502`/`503`/`504`
-rejects with `BackendUnavailableError` (`503`); a `put` or `delete` rejects with
-`BackendUnavailableError` when refused before it was sent or answered `503` on the SDK's only
+disables; the SDK's own retries included; `getStream` up to the first chunk, and since 0.15.0 on
+`gcs` each later wait for a chunk too). A read that fails on the network, expires, or gets a
+`500`/`502`/`503`/`504` rejects with `BackendUnavailableError` (`503`); a `put` or `delete` rejects
+with `BackendUnavailableError` when refused before it was sent or answered `503` on the SDK's only
 attempt, and with `BackendOutcomeUnknownError` (`504`) when it may have been applied, including HTTP
 `500`/`502`/`504` and any refusal after the SDK retried, or from an injected client, whose attempts
 are unknown. Any other failure is an `Error` whose message starts

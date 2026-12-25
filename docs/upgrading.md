@@ -93,9 +93,10 @@ on `error.cause` for these two.
 (`@setu-ts/notification-plugin`).
 
 Expect `503` when an outage stopped every channel, and `504` when only outages failed but the
-notification may have gone out on some channel. A database error in a `store` channel still answers
-`500`. Neither says that repeating the request is safe: the handler may have done other work first.
-The `AggregateError` itself is unchanged.
+notification may have gone out on some channel. An error answer from Twilio, FCM or Slack, a `5xx`
+included, and a database error in a `store` channel still answer `500`. Neither says that repeating
+the request is safe: the handler may have done other work first. The `AggregateError` itself is
+unchanged.
 
 ### `requestTimeoutMs` bounds a notification send at 15 seconds
 

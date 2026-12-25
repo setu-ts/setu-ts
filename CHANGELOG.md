@@ -31,9 +31,10 @@ All notable changes to this project are documented here. The format follows
   ([upgrade step](docs/upgrading.md#imaileventsource-listeners-are-no-longer-skipped)).
 - **mail-plugin** (M152b) — A mail outage answers `503` when the message was not accepted and `504`
   when it may have gone out ([upgrade step](docs/upgrading.md#a-mail-outage-answers-503-or-504)).
-- **notification-plugin** (M152b) — An uncaught `notifier.send` failure answers `503` when an outage
-  stopped every channel, and `504` when only outages failed but the notification may have gone out,
-  instead of `500` ([upgrade step](docs/upgrading.md#an-outage-in-notifiersend-answers-503-or-504)).
+- **notification-plugin** (M152b) — An uncaught `notifier.send` failure answers `503` when every
+  channel failed with `BackendUnavailableError`, and `504` when only outages failed but the
+  notification may have gone out, instead of `500`
+  ([upgrade step](docs/upgrading.md#an-outage-in-notifiersend-answers-503-or-504)).
 - **queue-plugin** (M152b) — `SqsDeadLetterTargetMissingError` shows only the path of the queue URL.
 - **queue-plugin** (M152b) — `SqsQueue` refuses two job names on one queue URL, and `.fifo` queues
   and topics, at construction
@@ -62,6 +63,9 @@ All notable changes to this project are documented here. The format follows
 - **messaging-plugin** (M152b) — `ServiceBusBroker` refuses `subscribe` and `subscribeBatch` once
   `disconnect()` has begun, and a `subscribeBatch` that fails deletes the `fanOut` subscription it
   created.
+- **messaging-plugin** (M152b) — A logger that throws no longer stops a broker's dead-lettering,
+  recovery or shutdown, or ends the process. This needs a logger registered or passed in by hand:
+  `LoggerPlugin` already guards the one it is given.
 - **sse-plugin, cloudflare-plugin** (M152b) — On Workers each SSE stream has its own link to the
   hub, so streams keep receiving frames from other isolates and a publish no longer hangs.
 - **sse-plugin** (M152b) — Refused backplane messages are logged at most once a minute, with a
@@ -81,6 +85,8 @@ All notable changes to this project are documented here. The format follows
   unreadable redrive policy is read again.
 - **queue-plugin** (M152b) — On SQS and RabbitMQ, two messages with one job id settle apart. The
   first was refused with `StaleClaimError` and delivered again.
+- **queue-plugin** (M152b) — With `requestTimeoutMs: 0`, a shutdown no longer waits forever for SQS
+  to answer about an unreadable message: each call ends after 10 seconds.
 - **queue-plugin** (M152b) — Redis runs jobs added in the same millisecond in order, and the memory
   queue stays fast with a large backlog.
 - **storage-plugin** (M152b) — A Google Cloud Storage (`gcs`) download that answers late no longer
