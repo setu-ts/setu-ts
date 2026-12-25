@@ -7,6 +7,7 @@
 import type {
   CapabilityToken,
   HealthCheckResult,
+  ILogger,
   IPlugin,
   IPluginContext,
   IRedactionService,
@@ -62,7 +63,7 @@ const DEFAULT_AUDIT_TABLE = 'audit_logs';
  *
  * @param type - Storage backend id
  * @param options - Backend-specific options
- * @param ctx - Plugin context (for logger / fs resolution)
+ * @param ctx - Plugin context (for the logger and `runtime.fs`)
  * @returns The storage instance
  * @throws If an unknown storage id is provided
  */
@@ -79,8 +80,10 @@ export function createStorage(
       const storage = new LogAuditStorage();
       if (options.logger) {
         storage.setContextLogger(options.logger);
-      } else if (ctx.logger) {
-        storage.setContextLogger(ctx.logger);
+      } else if (ctx.services.has(CAPABILITIES.LOGGER)) {
+        // The registered logger itself: `ctx.logger` hides a logger's failure,
+        // and here that is a lost audit record the caller has to hear about.
+        storage.setContextLogger(ctx.services.get<ILogger>(CAPABILITIES.LOGGER));
       }
       if (!storage.isReady()) {
         throw new Error(
