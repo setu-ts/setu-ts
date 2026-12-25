@@ -130,7 +130,7 @@ describe('composition-specific rule blocks', () => {
         .filter((line) => line.includes('One module uses another'));
       expect(lines).toHaveLength(1);
       expect(lines[0]).toContain(form);
-      expect(lines[0]).toContain('never its store');
+      expect(lines[0]).toContain('not its store');
     }
   });
   it('gives Workers the dev script instead of the socket development entry', () => {

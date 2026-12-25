@@ -94,7 +94,7 @@ describe('a value on a flag that takes none', () => {
     expect(h.err.lines.join('\n')).toContain('--dry-run');
     expect(h.err.lines.join('\n')).not.toContain('takes no value');
     expect(await h.run(['new', 'shop', '--di=container'])).toBe(2);
-    expect(h.err.lines.join('\n')).toContain('--template class-based');
+    expect(h.err.lines.join('\n')).toContain('--style class-based');
   });
 });
 

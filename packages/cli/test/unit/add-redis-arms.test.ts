@@ -569,10 +569,10 @@ describe('the messaging shapes of the arm flags', () => {
         h.errors.join('\n'),
       ).toBe(0);
       const path = '/work/svc/setu.config.ts';
-      const written = flat(h.fs.read(path));
-      expect(written).toContain(flat(MESSAGING_BACKPLANE));
+      const written = h.fs.read(path);
+      expect(flat(written)).toContain(flat(MESSAGING_BACKPLANE));
       const existing = written.replace(
-        flat(MESSAGING_BACKPLANE),
+        /RealtimeBackplanePlugin\(\{[^}]*\}\)/,
         `RealtimeBackplanePlugin(${options})`,
       );
       await h.fs.writeFile(path, new TextEncoder().encode(existing));

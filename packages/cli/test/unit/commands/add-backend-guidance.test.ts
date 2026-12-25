@@ -812,8 +812,7 @@ describe('setu add backend guidance', () => {
     expect(p.out.text()).toContain('Each marked route also needs a security guard');
     (p.out.lines as string[]).length = 0;
     expect(await p.run(['add', 'di']), p.err.text()).toBe(0);
-    expect(p.out.text()).toContain('Register DiPlugin() in setu.config.ts.');
-    expect(p.out.text()).toContain("Import { DiPlugin } from '@setu-ts/di-plugin' for it.");
+    expect(p.out.text()).toContain('setu.config.ts now registers DiPlugin().');
     (p.out.lines as string[]).length = 0;
     expect(await p.run(['add', 'sdk']), p.err.text()).toBe(0);
     expect(p.out.text()).toContain('The client script boots the app and writes its typed client');

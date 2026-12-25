@@ -1520,13 +1520,12 @@ describe('M139d add request and backend contracts', () => {
     expect(await h.run(['database', '--type', 'mongodb']), h.err.join('\n')).toBe(0);
     expect(h.err.join('\n')).not.toContain('Cannot add database');
   });
-  it('writes both schema configs reading DATABASE_URL and leaving its check to the tool', async () => {
+  it('writes both schema configs reading DATABASE_URL, checked only when a command connects', async () => {
     const h = harness({ '/app/package.json': '{}' });
     expect(await h.run(['database', '--type', 'drizzle']), h.err.join('\n')).toBe(0);
     const drizzle = h.read('/app/drizzle.config.ts');
-    expect(drizzle).toContain("const url = process.env.DATABASE_URL ?? '';");
-    expect(drizzle).toContain('dbCredentials: { url }');
-    expect(drizzle).not.toContain('throw new Error');
+    expect(drizzle).toContain('get url() {');
+    expect(drizzle).toContain("'DATABASE_URL is not set: set it in .env");
     const p = harness({ '/app/package.json': '{}' });
     expect(await p.run(['database', '--type', 'prisma']), p.err.join('\n')).toBe(0);
     const prisma = p.read('/app/prisma.config.ts');
@@ -3628,8 +3627,8 @@ describe('runAddCommand', () => {
           expect(h.out.join('\n'), bare).toContain(`configure its ${arm} arm`);
         }
         // Scoped: a gated arm registers nothing until configured, so an
-        // unconditional "would fail" was false for it.
-        if (!['messaging', 'queue'].includes(arm))
+        // unconditional "would fail" was false for it. The mail arm is printed whole.
+        if (!['messaging', 'queue', 'mail'].includes(arm))
           expect(h.out.join('\n'), bare).toContain(
             'Once that arm is configured, registering a second instance with app.register fails',
           );
@@ -5243,6 +5242,8 @@ describe('starter handler-arm wiring', () => {
     'websocket-plugin': '{ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 }',
     'mail-plugin':
       "{ provider: 'log', defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }",
+    'di-plugin': '{}',
+    'feature-flags-plugin': "{ provider: 'memory' }",
   };
   const rules = Array.from(arms, ([bare, arm]) => {
     const seam = addSeam(bare, new Set([bare]));

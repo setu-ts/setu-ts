@@ -82,19 +82,19 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     id: 'cross-module-functional',
     packages: [],
     applies: (f) => f.style === 'functional' && !hasPackage(f, 'react-router-plugin'),
-    text: 'One module uses another through its service, never its store: import the function from `../<other>/<other>.service.ts`. Two that need each other: move the shared part to a third.',
+    text: 'Use another module through its service, not its store: import the function from `../<other>/<other>.service.ts`. If two need each other, move the shared part to a third.',
   },
   {
     id: 'cross-module-full-stack',
     packages: [],
     applies: (f) => f.style === 'functional' && hasPackage(f, 'react-router-plugin'),
-    text: 'One module uses another through its service, never its store: `resolveRequestService(ctx, OTHER)` from `@setu-ts/common` in the service factory, `OTHER` from `../<other>/<other>.token.ts`. Two that need each other: move the shared part to a third.',
+    text: 'Use another module through its service, not its store: `resolveRequestService(ctx, OTHER)` from `@setu-ts/common` in the service factory, `OTHER` from `../<other>/<other>.token.ts`. If two need each other, move the shared part to a third.',
   },
   {
     id: 'cross-module-class-based',
     packages: ['decorator-plugin'],
     applies: (f) => f.style === 'class-based',
-    text: 'One module uses another through its service, never its store: `@Inject("<other>-service")`. Two that need each other: move the shared part to a third.',
+    text: 'Use another module through its service, not its store: `@Inject("<other>-service")`. If two need each other, move the shared part to a third.',
   },
   {
     id: 'time',
@@ -162,12 +162,12 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     id: 'messaging',
     packages: ['messaging-plugin'],
     applies: (f) => hasPackage(f, 'messaging-plugin'),
-    text: 'Publish versioned integration-event topics via `CAPABILITIES.MESSAGING`. Consumers: `MessagingPlugin` options or the starter’s messaging option. setu add messaging --broker <name> edits setu.config.ts when it can, else prints the line.',
+    text: 'Publish versioned integration-event topics via `CAPABILITIES.MESSAGING`. Consumers: `MessagingPlugin` options or the starter’s messaging option. `setu add messaging --broker <name>` writes or prints the line.',
   },
   {
     id: 'workers',
     packages: [],
     applies: (f) => f.runtime === 'cloudflare-workers',
-    text: 'Cloudflare Workers: no file system, no timers outliving a request; bindings come from fetch. `setu add` refuses queue, scheduler, realtime-backplane, cache, storage and static: use CloudflarePlugin arms for Queues, Durable Objects, KV and R2, `[assets]` for static files, WorkersCron via createScheduledHandler, D1 for databases.',
+    text: 'Cloudflare Workers: no file system or timers outliving a request; bindings come from fetch. `setu add` refuses queue, scheduler, realtime-backplane, cache, storage, static: use CloudflarePlugin arms for Queues, Durable Objects, KV, R2; `[assets]` for static files; WorkersCron via createScheduledHandler; D1.',
   },
 ];

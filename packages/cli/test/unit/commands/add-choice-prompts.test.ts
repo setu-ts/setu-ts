@@ -455,7 +455,7 @@ describe('setu add choice prompts', () => {
     const stopped = deps(unreadable, prompt.ask);
     expect(await runCli(['add', ...batch], stopped.deps)).toBe(1);
     expect(prompt.asked).toEqual([]);
-    expect(stopped.err.join('\n')).toContain('Cannot read setu.config.ts: EACCES');
+    expect(stopped.err.join('\n')).toContain('Cannot read setu.config.ts: Error: EACCES');
     // An installed broker, or one the same batch adds, keeps it.
     expect(
       await offeredTo(batch, '{"dependencies":{"@setu-ts/messaging-plugin":"^0.14.0"}}'),
