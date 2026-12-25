@@ -18,6 +18,7 @@
     "drizzle-orm": "npm:drizzle-orm@^0.45.2",
     "drizzle-orm/node-postgres": "npm:drizzle-orm@^0.45.2/node-postgres",
     "drizzle-orm/pg-core": "npm:drizzle-orm@^0.45.2/pg-core",
+    "drizzle-orm/version": "npm:drizzle-orm@^0.45.2/version",
     "pg": "npm:pg@^8.0.0",
     "vitest": "npm:vitest@5.0.3"
   }
