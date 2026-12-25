@@ -527,8 +527,8 @@ A security audit runs in a fresh context on the exact commit to merge, over ever
 - `deno fmt` runs a program → fixed arguments, no shell, content on stdin, a time limit.
 - The compatibility date changes the behaviour of new Workers → the Workers boot and install tests
   run on it, and an existing `wrangler.toml` is not touched.
-- The Drizzle range (`src/templates/client-dependencies.ts:53`) and the preload shape come from
-  other branches → `develop` is merged in once, after they land.
+- The preload shape (M152c) and the account-mail sender (M152a) come from other branches → `develop`
+  is merged in once, after they land.
 
 ## 9. Out of scope
 
