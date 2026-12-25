@@ -1,0 +1,43 @@
+---
+import DocsLayout from '../../layouts/DocsLayout.astro';
+import {
+  PROBLEM_TYPE_NAVIGATION,
+  PROBLEM_TYPES,
+  type ProblemType,
+} from '../../lib/problem-types';
+
+export function getStaticPaths() {
+  return PROBLEM_TYPES.map((problem) => ({ params: { type: problem.slug }, props: { problem } }));
+}
+
+interface Props {
+  problem: ProblemType;
+}
+
+const { problem } = Astro.props;
+const heading = problem.slug === String(problem.status) ? `${problem.status} ${problem.title}` : problem.slug;
+---
+<DocsLayout
+  title={`${heading} — Setu-TS`}
+  description={problem.meaning}
+  breadcrumbs={[{ label: 'Error types', href: '/errors/' }]}
+  section={PROBLEM_TYPE_NAVIGATION}
+>
+  <article class="prose">
+    <h1>{heading}</h1>
+    <p>{problem.meaning}</p>
+    <h2>What to do</h2>
+    <p>{problem.action}</p>
+    <h2>In the response</h2>
+    <ul>
+      <li><code>type</code>: <code>{`https://setu-ts.dev/errors/${problem.slug}`}</code></li>
+      <li><code>title</code>: {problem.title}</li>
+      <li><code>status</code>: {problem.status}</li>
+    </ul>
+    {problem.note && <p>{problem.note}</p>}
+    <p>
+      The <code>detail</code> member, when there is one, says more about this occurrence, and
+      <code>instance</code> is the path of the request.
+    </p>
+  </article>
+</DocsLayout>

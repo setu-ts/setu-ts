@@ -1,0 +1,45 @@
+---
+import DocsLayout from '../../layouts/DocsLayout.astro';
+import {
+  NAMED_PROBLEM_TYPES,
+  PROBLEM_TYPE_NAVIGATION,
+  STATUS_PROBLEM_TYPES,
+} from '../../lib/problem-types';
+---
+<DocsLayout
+  title="Error types — Setu-TS"
+  description="What each https://setu-ts.dev/errors type in a Problem Details response means."
+  section={PROBLEM_TYPE_NAVIGATION}
+>
+  <article class="prose">
+    <h1>Error types</h1>
+    <p>
+      A service built with Setu-TS can answer an error with a Problem Details body, whose
+      <code>type</code> member names the kind of problem. Each address under
+      <code>https://setu-ts.dev/errors</code> is one of these types.
+    </p>
+    <h2>Problem types</h2>
+    <ul>
+      {NAMED_PROBLEM_TYPES.map(({ slug, meaning }) => (
+        <li><a href={`/errors/${slug}/`}>{slug}</a> — {meaning}</li>
+      ))}
+    </ul>
+    <h2>Types named after a status</h2>
+    <p>
+      The older <code>rfc7807</code> format writes the HTTP status as the type of every other error.
+    </p>
+    <ul>
+      {STATUS_PROBLEM_TYPES.map(({ slug, title }) => (
+        <li><a href={`/errors/${slug}/`}>{slug}</a> — {title}</li>
+      ))}
+    </ul>
+    <p>
+      A number that is not listed is a status that the service itself chose. It means what HTTP
+      says about that status, and nothing more.
+    </p>
+    <p>
+      For the errors of a database and how to handle them in a service, see
+      <a href="/docs/problem-types/">Database problem types</a>.
+    </p>
+  </article>
+</DocsLayout>

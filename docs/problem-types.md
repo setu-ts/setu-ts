@@ -6,9 +6,10 @@ Problem Details `type` to distinguish them. The `default` error format has no `t
 problem metadata.
 
 The base is `https://setu-ts.dev/errors`, exported as `ERROR_TYPE_BASE` from `@setu-ts/common`. Each
-slug below identifies `https://setu-ts.dev/errors/<slug>`. A type URI is an identifier; it need not
-resolve to a web page. `DATABASE_PROBLEM_TYPES` holds the eleven entries and their titles. The table
-and each entry are frozen at runtime.
+slug below identifies `https://setu-ts.dev/errors/<slug>`. That address is also a page, which says
+what the type means to a client; [the index](https://setu-ts.dev/errors/) lists them all. A type of
+your own is an identifier and need not resolve to a web page. `DATABASE_PROBLEM_TYPES` holds the
+eleven entries and their titles. The table and each entry are frozen at runtime.
 
 | Slug / Problem Details title                          | Status | Class and reason                                         | Meaning and client action                                                                                                                                                                                             |
 | ----------------------------------------------------- | ------ | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

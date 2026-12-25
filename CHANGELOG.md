@@ -20,6 +20,8 @@ All notable changes to this project are documented here. The format follows
 - **openapi-plugin, sdk, kernel, common** (M152c) — Documents name the version header or media type
   of each operation, and generated clients send it. `RouteInfo.versionSelector`, a
   `RouteVersionSelector`, says where it is read.
+- **website** (M152c) — Each problem type under `https://setu-ts.dev/errors` has a page that says
+  what it means and what a client can do.
 - **common** (M152c) — `TELEMETRY_SPAN_KEY` is exported here; `telemetry-plugin` still exports it.
 - **telemetry-plugin, metrics-plugin** (M152c) — An OTLP collector outage is logged as one `warn`
   and its end as one `info`.

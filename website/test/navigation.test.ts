@@ -35,6 +35,7 @@ describe('siteSection', () => {
     ['/docs/getting-started/', 'docs'],
     ['/docs/', 'docs'],
     ['/packages/kernel/', 'docs'],
+    ['/errors/duplicate-key/', 'docs'],
     ['/changelog/', 'docs'],
     ['/api/', 'api'],
     ['/', undefined],
