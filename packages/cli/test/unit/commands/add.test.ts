@@ -650,20 +650,75 @@ describe('M139d add request and backend contracts', () => {
     ).toBe(0);
     return h;
   }
-  it.each([{ flags: [] as string[] }, { flags: ['--redis-client', 'node-redis'] }])(
-    'H1 refuses factory transport insertion %j',
-    async ({ flags }) => {
+  /** The factory's part of a config, on one line, so a formatter's breaks do not matter. */
+  const oneLine = (source: string): string => source.replace(/\s+/g, ' ');
+  it.each([
+    { flags: [] as string[], value: "url: process.env.REDIS_URL || 'redis://127.0.0.1:6379'" },
+    {
+      flags: ['--redis-client', 'node-redis'],
+      value: "client: nodeRedisClient(process.env.REDIS_URL || 'redis://127.0.0.1:6379')",
+    },
+  ])(
+    'registers a plugin the full-stack starter has no arm for after the factory $flags',
+    async ({ flags, value }) => {
       const h = await stack();
-      const before = h.read('/app/shop/setu.config.ts');
+      const path = '/app/shop/setu.config.ts';
       expect(await h.run(['idempotency', '--store', 'redis', ...flags, '--dir', '/app/shop'])).toBe(
         0,
       );
-      expect(h.read('/app/shop/setu.config.ts')).toBe(before);
-      expect(h.out.join('\n')).toContain('where config is in scope');
-      expect(h.out.join('\n')).not.toContain('app.register(IdempotencyPlugin');
+      const wired = h.read(path);
+      // After the factory returns, where the callback's `config` is out of scope.
+      const at = wired.indexOf('app.register(\n    IdempotencyPlugin({');
+      expect(at).toBeGreaterThan(wired.indexOf('const app = await createFullStackAppFromConfig('));
+      expect(oneLine(wired.slice(at))).toContain(
+        `store: { type: 'redis', namespace: 'setu', ${value}, }, }), );`,
+      );
+      expect(wired.slice(at)).not.toContain('config.get');
+      expect(wired).toContain("import { IdempotencyPlugin } from '@setu-ts/idempotency-plugin';");
+      expect(h.fs.has('/app/shop/src/node-redis.ts')).toBe(flags.length > 0);
+      expect(wired.includes("import { nodeRedisClient } from './src/node-redis.ts';")).toBe(
+        flags.length > 0,
+      );
+      expect(h.out.join('\n')).not.toContain('Register ');
+      // The same command again finds its own call and writes nothing.
+      h.out.length = 0;
+      expect(await h.run(['idempotency', '--store', 'redis', ...flags, '--dir', '/app/shop'])).toBe(
+        0,
+      );
+      expect(h.read(path)).toBe(wired);
+      expect(h.out).toContain(
+        '  setu.config.ts already passes these options to IdempotencyPlugin.',
+      );
     },
   );
-  it('H1 refuses workspace-derived factory transport insertion', async () => {
+  it('gives the bare full-stack registration a store on a re-run, and keeps a configured one', async () => {
+    const h = await stack();
+    const path = '/app/shop/setu.config.ts';
+    expect(await h.run(['idempotency', '--dir', '/app/shop'])).toBe(0);
+    expect(h.read(path)).toContain('  app.register(IdempotencyPlugin());');
+    expect(await h.run(['idempotency', '--store', 'redis', '--dir', '/app/shop'])).toBe(0);
+    expect(h.read(path).split('IdempotencyPlugin(')).toHaveLength(2);
+    expect(oneLine(h.read(path))).toContain("IdempotencyPlugin({ store: { type: 'redis'");
+    const configured = h.read(path).replace("namespace: 'setu'", "namespace: 'mine'");
+    await h.fs.writeFile(path, new TextEncoder().encode(configured));
+    h.out.length = 0;
+    expect(await h.run(['idempotency', '--store', 'redis', '--dir', '/app/shop'])).toBe(0);
+    expect(h.read(path)).toBe(configured);
+    expect(h.out.join('\n')).toContain('the existing call was preserved.');
+  });
+  it('combines the transactional store with Redis beside agent-runs on full-stack', async () => {
+    const h = await stack();
+    const at = ['--dir', '/app/shop'];
+    expect(await h.run(['database', ...at])).toBe(0);
+    expect(await h.run(['agent-runs', ...at])).toBe(0);
+    expect(await h.run(['idempotency', '--store', 'redis', ...at]), h.err.join('\n')).toBe(0);
+    const wired = oneLine(h.read('/app/shop/setu.config.ts'));
+    expect(wired).toMatch(
+      /app\.register\( IdempotencyPlugin\(\{ store: \{ type: 'redis'.*?\}, transactional: \{ store: createDatabaseIdempotencyStore\(\)/,
+    );
+    expect(wired).toContain('createDatabaseIdempotencyStore } from');
+  });
+  it('registers the workspace store after the factory of a full-stack member', async () => {
     const h = harness();
     const deps = { fs: h.fs, cwd: '/app', now: () => 0, log: () => {}, error: () => {} };
     expect(await runCli(['new', 'ws', '--workspace', '--broker', 'redis'], deps)).toBe(0);
@@ -671,10 +726,10 @@ describe('M139d add request and backend contracts', () => {
       await runCli(['g', 'app', 'portal', '--template', 'full-stack', '--dir', '/app/ws'], deps),
     ).toBe(0);
     const path = '/app/ws/apps/portal/setu.config.ts';
-    const before = h.read(path);
     expect(await h.run(['idempotency', '--dir', '/app/ws/apps/portal'])).toBe(0);
-    expect(h.read(path)).toBe(before);
-    expect(h.out.join('\n')).toContain('where config is in scope');
+    expect(oneLine(h.read(path))).toMatch(
+      /app\.register\( IdempotencyPlugin\(\{ store: \{ type: 'redis', namespace: 'setu', url: process\.env/,
+    );
   });
   // Each add that wires a plugin extends the member's import of its transport
   // module. The three-name form still fits the generated width; the four-name

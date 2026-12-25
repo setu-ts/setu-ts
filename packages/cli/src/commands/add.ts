@@ -670,6 +670,38 @@ function escapeRegExp(name: string): string {
 }
 
 /**
+ * The body of the async `createApp` the full-stack template writes. Its header
+ * is presented to the strict factory recognizer as the synchronous one, padded
+ * so every offset still points into the source.
+ *
+ * @param source - The config source
+ * @returns The factory's scope, or `undefined` when it is not classified
+ */
+function asyncFactoryScope(source: string): ReturnType<typeof factoryScope> {
+  return factoryScope(
+    source
+      .replace(/^export async function createApp/m, 'export function createApp      ')
+      .replace(': Promise<IKernelApplication>', ': IKernelApplication         '),
+  );
+}
+
+/**
+ * The app factory's body in either form a template writes: the plugin list's
+ * synchronous factory, or the full-stack starter's async one.
+ *
+ * @param source - The config source
+ * @returns The factory's scope, or `undefined` when it is not classified
+ */
+function appFactoryScope(source: string): ReturnType<typeof factoryScope> {
+  return (
+    factoryScope(source) ??
+    (composingStarter(source)?.symbol === 'createFullStackAppFromConfig'
+      ? asyncFactoryScope(source)
+      : undefined)
+  );
+}
+
+/**
  * The source text of each call's arguments to a provider inside the app factory.
  *
  * Calls are found on masked code, so a mention in a comment or string is not a call, and
@@ -682,7 +714,7 @@ function escapeRegExp(name: string): string {
  */
 function providerCallArguments(source: string, bare: string, symbol: string): readonly string[] {
   const binding = providerBinding(source, bare, symbol);
-  const scope = factoryScope(source);
+  const scope = appFactoryScope(source);
   if (binding === undefined || scope === undefined) return [];
   const found: string[] = [];
   const call = new RegExp(`(?<![\\w$.])${escapeRegExp(binding)}\\s*\\(`, 'g');
@@ -784,7 +816,7 @@ function withBareCallArguments(source: string, bare: string, args: string): stri
   const symbol = ZERO_CONFIG_WIRINGS.get(bare)?.symbol;
   if (symbol === undefined) return undefined;
   const binding = providerBinding(source, bare, symbol);
-  const scope = factoryScope(source);
+  const scope = appFactoryScope(source);
   if (binding === undefined || scope === undefined) return undefined;
   const body = scope.code.slice(scope.start, scope.end);
   const bareCalls = [
@@ -866,7 +898,7 @@ function withCallArgumentEntries(
   const factory = symbol ?? ZERO_CONFIG_WIRINGS.get(bare)?.symbol;
   if (factory === undefined) return undefined;
   const binding = providerBinding(source, bare, factory);
-  const scope = factoryScope(source);
+  const scope = appFactoryScope(source);
   if (binding === undefined || scope === undefined) return undefined;
   const body = scope.code.slice(scope.start, scope.end);
   const calls = [...body.matchAll(new RegExp(`(?<![\\w$.])${escapeRegExp(binding)}\\s*\\(`, 'g'))];
@@ -1479,11 +1511,7 @@ function printWiringNote(
           bare === 'vector-store-plugin'
           ? `  Register it yourself; this is the one step left: ${call}`
           : `  Register ${call} in setu.config.ts.`
-        : transportArgs !== undefined && starter.symbol === 'createFullStackAppFromConfig'
-          ? // These options read the starter callback's `config`, which the code after
-            // the factory cannot see (M139d review H1).
-            `  Register ${call} where config is in scope; do not put it after the factory.`
-          : `  Register it after the factory returns: app.register(${call});`,
+        : `  Register it after the factory returns: app.register(${call});`,
     );
     for (const line of registrationImports(call, bare)) log(line);
     for (const item of seam?.imports ?? []) {
@@ -1548,7 +1576,7 @@ function seamGapLines(
   const provider = ZERO_CONFIG_WIRINGS.get(bare);
   if (provider === undefined) return [];
   const binding = providerBinding(source, bare, provider.symbol);
-  const scope = factoryScope(source);
+  const scope = appFactoryScope(source);
   if (binding === undefined || scope === undefined) return [];
   const calls = callArguments(scope.code.slice(scope.start, scope.end), binding);
   if (calls.length === 0) return [];
@@ -2365,15 +2393,7 @@ function withRegistration(
     : workersList
       ? '...GENERATED_PLUGINS'
       : '...(devtool?.plugins ?? [])';
-  // The full-stack scaffold is async. Preserve offsets while presenting its
-  // explicit Promise annotation to the existing strict factory recognizer.
-  const scope = factoryScope(
-    factoryMode
-      ? source
-          .replace(/^export async function createApp/m, 'export function createApp      ')
-          .replace(': Promise<IKernelApplication>', ': IKernelApplication         ')
-      : source,
-  );
+  const scope = factoryMode ? asyncFactoryScope(source) : factoryScope(source);
   const code = scope?.code.slice(scope.start, scope.end);
   // The spread as an ARRAY ELEMENT: followed by `,` or `]`, on its own line (the
   // CLI's Deno rendering) or inline (Prettier's rendering of a short array, which
@@ -2618,7 +2638,7 @@ function withStarterWiring(
  */
 function factoryCallsProvider(source: string, bare: string, symbol: string): boolean {
   const binding = providerBinding(source, bare, symbol);
-  const scope = factoryScope(source);
+  const scope = appFactoryScope(source);
   return (
     binding !== undefined &&
     scope !== undefined &&
@@ -4623,10 +4643,14 @@ async function addOne(
   const starter =
     initialConfig !== undefined &&
     composingStarter(initialConfig)?.symbol === 'createFullStackAppFromConfig';
+  // Only an arm's options are written inside the starter's callback, where its
+  // `config` is in scope. A package without an arm is registered after the
+  // factory, so its options read the process environment.
+  const starterArm = starter && composingStarter(initialConfig!)?.arms.has(bare) === true;
   const transport =
     selected === undefined
-      ? await workspaceAddArgs(deps, searchDirs, bare, runtime, starter, selectedArm)
-      : transportAddArgs(selected, bare, runtime, starter, undefined, selectedArm);
+      ? await workspaceAddArgs(deps, searchDirs, bare, runtime, starterArm, selectedArm)
+      : transportAddArgs(selected, bare, runtime, starterArm, undefined, selectedArm);
   const transportArgs = transport?.args;
   const bigtableTelemetry =
     bare === 'database-plugin' &&
@@ -5311,48 +5335,51 @@ async function addOne(
             ? withStarterWiring(config, bare, artifactSeam, transportArgs, armLiteral)
             : bare === 'cloudflare-plugin'
               ? withCloudflareWiring(config)
-              : starter
-                ? transportArgs === undefined
-                  ? withFactoryRegistration(config, bare, writtenArgs, extraConfigImports)
-                  : undefined
-                : (signedValuesEdit ??
-                  withPluginWiring(
-                    config,
-                    bare,
-                    seam,
-                    transportArgs === undefined ? writtenArgs : seam?.args,
-                    extraConfigImports,
-                  ) ??
-                  (transportArgs === undefined
-                    ? // §3.1: the bare MailPlugin() an earlier add wrote is upgraded to
-                      // the chosen provider; any other existing call, bare or not, is
-                      // reported under §3.20 instead. Beside agent-runs the
-                      // transactional option merges into the configured call's
-                      // literal; a spread or a computed key refuses, and the note
-                      // below reports the option by hand.
-                      writtenArgs === undefined
-                      ? undefined
-                      : (rewroteBareCall =
-                          withUpgradedCall(config, bare, writtenArgs, extraConfigImports) ??
-                          (transactionalWrite
-                            ? withCallImportsBefore(
-                                config,
-                                bare,
-                                { args: writtenArgs, imports: [], files: [] },
-                                extraConfigImports,
-                              )
-                            : undefined))
-                    : // §3.3: a transport merges into the existing call's object
-                      // literal; the printed guidance is the fallback. The imports
-                      // the merged text reads go in FIRST: a call rewritten to
-                      // reference them would make a later import merge see an
-                      // unimported reference and refuse.
-                      (rewroteBareCall = withCallImportsBefore(
-                        config,
-                        bare,
-                        seam!,
-                        extraConfigImports,
-                      ))));
+              : (signedValuesEdit ??
+                (starter
+                  ? withFactoryRegistration(
+                      config,
+                      bare,
+                      transportArgs === undefined ? writtenArgs : seam?.args,
+                      extraConfigImports,
+                    )
+                  : withPluginWiring(
+                      config,
+                      bare,
+                      seam,
+                      transportArgs === undefined ? writtenArgs : seam?.args,
+                      extraConfigImports,
+                    )) ??
+                (transportArgs === undefined
+                  ? // §3.1: the bare MailPlugin() an earlier add wrote is upgraded to
+                    // the chosen provider; any other existing call, bare or not, is
+                    // reported under §3.20 instead. Beside agent-runs the
+                    // transactional option merges into the configured call's
+                    // literal; a spread or a computed key refuses, and the note
+                    // below reports the option by hand.
+                    writtenArgs === undefined
+                    ? undefined
+                    : (rewroteBareCall =
+                        withUpgradedCall(config, bare, writtenArgs, extraConfigImports) ??
+                        (transactionalWrite
+                          ? withCallImportsBefore(
+                              config,
+                              bare,
+                              { args: writtenArgs, imports: [], files: [] },
+                              extraConfigImports,
+                            )
+                          : undefined))
+                  : // §3.3: a transport merges into the existing call's object
+                    // literal; the printed guidance is the fallback. The imports
+                    // the merged text reads go in FIRST: a call rewritten to
+                    // reference them would make a later import merge see an
+                    // unimported reference and refuse.
+                    (rewroteBareCall = withCallImportsBefore(
+                      config,
+                      bare,
+                      seam!,
+                      extraConfigImports,
+                    ))));
       // A member's options come from its transport module, which imports the
       // node-redis helper itself; the config only needs the module's export.
       const viaModule =
