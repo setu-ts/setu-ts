@@ -263,6 +263,8 @@ describe('a duplicate that has no disconnect()', () => {
     expect(main.readers).toHaveLength(2);
     main.readers[1]!.reads[0]!.answer.resolve(null);
     const closing = broker.disconnect();
+    // The first step lets the close set its timers; the second passes them.
+    await clock.advance(1);
     await clock.advance(5000);
     await closing;
   });

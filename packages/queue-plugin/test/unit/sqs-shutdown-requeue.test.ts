@@ -261,6 +261,8 @@ describe('a claim renewal that is never answered, with the request bound at 0', 
 
     const settled = h.queue.requeue('build', 'j1', h.runtime.now(), 1, job.claimToken!);
     const closing = h.queue.disconnect();
+    // The bound starts once the copy is sent, and the clock moves before that.
+    for (let i = 0; i < 100; i++) await Promise.resolve();
     await h.runtime.advanceMs(endsAfter - 100);
     expect(h.transport.closed).toBe(false);
     await h.runtime.advanceMs(100);
