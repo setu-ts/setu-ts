@@ -44,6 +44,7 @@ import { ReconnectSupervisor } from '@setu-ts/common';
 import type { IKafkaEventEmitter, IKafkaFactory, KafkaOptions } from '../interfaces/index.ts';
 import { KafkaTopicUnavailableError, PublishTimeoutError } from '../errors.ts';
 import { describeError } from './describe-error.ts';
+import { type KafkaMessage, KafkaOrderedSender } from './kafka-ordered-sender.ts';
 
 /** Reply topic used when {@link KafkaOptions.replyTopic} is omitted. */
 const DEFAULT_REPLY_TOPIC = 'messaging.replies';
@@ -256,6 +257,9 @@ const FIRST_JOIN_HEARTBEAT_MS = 1_000;
  * after the bound; see {@link KafkaBroker.disconnect}.
  */
 const PRODUCER_RELEASE_TIMEOUT_MS = 10_000;
+
+/** The part of that time messages waiting behind their ordering key may take. */
+const WAITING_SENDS_TIMEOUT_MS = PRODUCER_RELEASE_TIMEOUT_MS / 2;
 
 /**
  * kafkajs's consumer `retry` default (`kafkajs/src/index.js:149`), which any
@@ -493,6 +497,8 @@ export class KafkaBroker implements MessageBrokerAdapter {
   #producer: unknown | null = null;
   /** The underlying `producer.send()` calls not yet settled, bound or not. */
   #inFlightSends = new Set<Promise<unknown>>();
+  /** Keyed publishes; `null` while the broker takes no publish. */
+  #orderedSender: KafkaOrderedSender | null = null;
   #ready = false;
   #activeConsumers: Map<string, ActiveConsumer>;
   #rr: RequestReplyCore;
@@ -628,6 +634,12 @@ export class KafkaBroker implements MessageBrokerAdapter {
       });
     }
 
+    this.#orderedSender = new KafkaOrderedSender({
+      send: (topic, messages) => this.#sendMessages(topic, messages),
+      timeoutMs: this.#publishTimeoutMs,
+      sentTimeout: (topic) => this.#publishTimeout(topic),
+      timing: resolveProbeTiming(this.#runtime),
+    });
     this.#ready = true;
     this.#supervisor.start();
   }
@@ -672,10 +684,19 @@ export class KafkaBroker implements MessageBrokerAdapter {
     this.#groupAdmin = null;
     this.#groupAdminConnect = null;
 
+    // Only now: a handler finishing above may still publish. From here a new
+    // publish is refused, and the ones already waiting get a share of the bound.
+    const orderedSender = this.#orderedSender;
+    this.#orderedSender = null;
     if (this.#producer) {
-      await this.#releaseProducer(this.#producer as unknown as { disconnect(): Promise<void> }, [
-        ...this.#inFlightSends,
-      ]);
+      const started = this.#runtime.hrtime();
+      await orderedSender?.close(WAITING_SENDS_TIMEOUT_MS);
+      await this.#releaseProducer(
+        this.#producer as unknown as { disconnect(): Promise<void> },
+        // Read after the wait, which started sends of its own.
+        [...this.#inFlightSends],
+        Math.max(0, PRODUCER_RELEASE_TIMEOUT_MS - (this.#runtime.hrtime() - started)),
+      );
     }
     this.#producer = null;
     this.#factory = null;
@@ -697,7 +718,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
   }
 
   /**
-   * Closes the producer within {@link PRODUCER_RELEASE_TIMEOUT_MS}, and closes it
+   * Closes the producer within `timeoutMs`, and closes it
    * AGAIN once every send in flight at shutdown has settled.
    *
    * Two kafkajs behaviours, both measured against a paused Kafka 4.0: its
@@ -710,13 +731,14 @@ export class KafkaBroker implements MessageBrokerAdapter {
   async #releaseProducer(
     producer: { disconnect(): Promise<void> },
     inFlight: readonly Promise<unknown>[],
+    timeoutMs: number,
   ): Promise<void> {
     const release = producer.disconnect().catch(() => {});
     let timer: unknown;
     const released = await Promise.race([
       release.then(() => true),
       new Promise<false>((resolve) => {
-        timer = this.#runtime.setTimeout(() => resolve(false), PRODUCER_RELEASE_TIMEOUT_MS);
+        timer = this.#runtime.setTimeout(() => resolve(false), timeoutMs);
       }),
     ]);
     this.#runtime.clearTimeout(timer);
@@ -826,9 +848,7 @@ export class KafkaBroker implements MessageBrokerAdapter {
     headers: Readonly<Record<string, string>>,
     options?: PublishOptions,
   ): Promise<void> {
-    if (!this.#producer) {
-      throw new Error('KafkaBroker is not connected');
-    }
+    if (!this.#orderedSender) throw new Error('KafkaBroker is not connected');
     const validated = await validatePublishOptions(options);
     // M149 D7: Kafka has no native delayed delivery; a delay above 0 is
     // refused BEFORE anything is sent, never carried as a header (a header
@@ -837,35 +857,42 @@ export class KafkaBroker implements MessageBrokerAdapter {
     const wireHeaders = buildTransportHeaders(validated, headers);
     const serialized = this.#serializer.serialize(message);
 
-    const realProducer = this.#producer as unknown as {
-      send(options: { topic: string; messages: unknown }): Promise<void>;
-    };
-
+    // Read again: `disconnect()` may have run while the options were checked.
+    const orderedSender = this.#orderedSender;
+    if (!orderedSender) throw new Error('KafkaBroker is not connected');
+    const { orderingKey } = validated;
+    if (orderingKey !== undefined) {
+      // Kafka's native mapping: the message key decides the partition, so one
+      // ordering key reaches one partition, where the sender keeps publish order.
+      await orderedSender.publish(topic, orderingKey, {
+        value: serialized,
+        key: orderingKey,
+        headers: wireHeaders,
+      });
+      return;
+    }
     await withDeadline(
-      () =>
-        this.#trackSend(
-          realProducer.send({
-            topic,
-            messages: [
-              {
-                value: serialized,
-                // Kafka's native mapping: the message key decides the partition, so the
-                // same ordering key reaches one partition and stays in publish order.
-                ...(validated.orderingKey !== undefined ? { key: validated.orderingKey } : {}),
-                headers: wireHeaders,
-              },
-            ],
-          }),
-        ),
+      () => this.#sendMessages(topic, [{ value: serialized, headers: wireHeaders }]),
       {
         timeoutMs: this.#publishTimeoutMs,
-        onTimeout: () =>
-          new PublishTimeoutError(
-            `Kafka did not acknowledge the message published to ${JSON.stringify(topic)} within ${this.#publishTimeoutMs} ms (publishTimeoutMs); it may still be delivered`,
-            { topic, timeoutMs: this.#publishTimeoutMs },
-          ),
+        onTimeout: () => this.#publishTimeout(topic),
         timing: resolveProbeTiming(this.#runtime),
       },
+    );
+  }
+
+  /** Hands messages to the producer, and records the send until it settles. */
+  #sendMessages(topic: string, messages: readonly KafkaMessage[]): Promise<unknown> {
+    const producer = this.#producer as unknown as {
+      send(options: { topic: string; messages: unknown }): Promise<unknown>;
+    };
+    return this.#trackSend(producer.send({ topic, messages }));
+  }
+
+  #publishTimeout(topic: string): PublishTimeoutError {
+    return new PublishTimeoutError(
+      `Kafka did not acknowledge the message published to ${JSON.stringify(topic)} within ${this.#publishTimeoutMs} ms (publishTimeoutMs); it may still be delivered`,
+      { topic, timeoutMs: this.#publishTimeoutMs },
     );
   }
 
