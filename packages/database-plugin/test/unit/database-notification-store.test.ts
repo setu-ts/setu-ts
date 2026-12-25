@@ -261,6 +261,35 @@ describe('DatabaseNotificationStore.insert', () => {
     },
   );
 
+  it('refuses a recipient with an unpaired surrogate at every entry point, before any query', async () => {
+    // A driver that stores U+FFFD for the surrogate would match that recipient's rows.
+    const recipient = 'u\uD800';
+    const store = storeOver(noCallService(await memoryService()));
+    const results = await Promise.allSettled([
+      store.insert({ recipient, body: 'body' }),
+      store.list(recipient),
+      store.countUnread(recipient),
+      store.markRead(recipient, ['id']),
+      store.markAllRead(recipient),
+      store.delete(recipient, ['id']),
+    ]);
+    const messages = results.map((result) =>
+      result.status === 'rejected' && result.reason instanceof TypeError
+        ? result.reason.message
+        : result.status,
+    );
+    expect(messages).toEqual(
+      ['insert', 'list', 'countUnread', 'markRead', 'markAllRead', 'delete'].map(
+        (method) =>
+          `DatabaseNotificationStore.${method}: recipient must be well-formed text; it holds an unpaired surrogate`,
+      ),
+    );
+    // Whole characters outside the basic plane are pairs, and pass.
+    const open = storeOver(await memoryService());
+    await open.insert({ recipient: 'u\u{1F600}', body: 'body' });
+    expect((await open.list('u\u{1F600}')).items).toHaveLength(1);
+  });
+
   it('stores the row the port describes and list reads it back', async () => {
     const service = await memoryService();
     const store = storeOver(service);

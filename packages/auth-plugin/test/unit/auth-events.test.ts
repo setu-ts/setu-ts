@@ -682,7 +682,8 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
         maxPending: 1_000,
       });
       const setTimer = vi.spyOn(runtime, 'setTimeout');
-      source.subscribe(forever);
+      const { calls, listener } = gated();
+      source.subscribe(listener);
       for (let i = 0; i < 400; i++) {
         source.emit(failure());
         await advance(1);
@@ -692,7 +693,26 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
       // Unbounded, each of the 400 expiries woke every event still waiting: 80,000 timers.
       expect(setTimer.mock.calls.length).toBeLessThan(400 * REWAKES_PER_MS * 2);
       await Promise.all(handed);
-      expect(warnings.some((line) => line.includes('missed'))).toBe(true);
+      // The bound costs no event its turn: each hung call hands over in time.
+      expect(calls).toHaveLength(400);
+      expect(warnings.filter((line) => line.includes('missed'))).toEqual([]);
+    });
+
+    it('delivers a sign-in behind two hung calls although failures flood in after it', async () => {
+      const { source, advance } = setup({ requestsEnd: true, maxPending: 1_000 });
+      const { calls, listener } = gated();
+      source.subscribe(listener);
+      source.emit(signIn('hung 1'));
+      await advance(5);
+      source.emit(signIn('hung 2'));
+      await advance(45);
+      source.emit(signIn('real'));
+      for (let i = 0; i < 1_000; i++) source.emit(failure());
+      // Nothing further is emitted: only the waiting events' own timers run.
+      await advance(24_949);
+      expect(calls).toEqual(['hung 1']);
+      await advance(7);
+      expect(calls).toEqual(['hung 1', 'hung 2', 'real']);
     });
 
     it('drops the events whose requests ended, and only those', async () => {

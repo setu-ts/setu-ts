@@ -12,8 +12,9 @@
  * conjoins the recipient to its query, so an id that belongs to another
  * recipient is ignored and never read, changed or deleted — the port's
  * promise, kept in the query rather than in a post-filter.
- * A `recipient` that is not a non-empty string is refused with a `TypeError`
- * before any query, so an object from request input never reaches a `where`.
+ * A `recipient` that is not a non-empty, well-formed string is refused with a
+ * `TypeError` before any query, so an object from request input never reaches a
+ * `where`.
  *
  * **The cursor is opaque and bound to its recipient.** A page cursor carries an
  * unkeyed SHA-256 digest of the recipient plus the last row's `createdAt` and
@@ -171,19 +172,28 @@ function resolveListLimit(limit: number | undefined): number {
 }
 
 /**
- * The refusal for a `recipient` that is not a non-empty string, checked
- * before the recipient reaches a query: an object parsed from request input
- * (`{ "$ne": null }`) would otherwise reach a document store's `where` as an
- * operator and match every recipient. The refusal does not repeat the value.
+ * The refusal for a `recipient` that is not a non-empty, well-formed string,
+ * checked before the recipient reaches a query: an object parsed from request
+ * input (`{ "$ne": null }`) would otherwise reach a document store's `where` as
+ * an operator and match every recipient, and a driver that stores U+FFFD for an
+ * unpaired surrogate would match another recipient. The refusal does not repeat
+ * the value.
  *
  * @param recipient - The recipient the caller passed
  * @param method - The refusing method, named in the message
  * @returns The `TypeError` to reject with, or `undefined` when `recipient` is
- *   a non-empty string
+ *   a non-empty, well-formed string
  */
 function recipientRefusal(recipient: unknown, method: string): TypeError | undefined {
-  if (typeof recipient === 'string' && recipient !== '') return undefined;
-  return new TypeError(`DatabaseNotificationStore.${method}: recipient must be a non-empty string`);
+  if (typeof recipient !== 'string' || recipient === '') {
+    return new TypeError(
+      `DatabaseNotificationStore.${method}: recipient must be a non-empty string`,
+    );
+  }
+  if (recipient.isWellFormed()) return undefined;
+  return new TypeError(
+    `DatabaseNotificationStore.${method}: recipient must be well-formed text; it holds an unpaired surrogate`,
+  );
 }
 
 /**

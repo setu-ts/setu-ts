@@ -27,9 +27,10 @@ export type AuthEventListener = (event: AuthenticationEvent) => Promise<void>;
 export const PRIORITY_RUN = 10;
 
 /**
- * How many waiting events one listener's queue may wake again per millisecond.
- * Each expiry wakes every waiting event, so without this bound a full queue
- * behind a hung listener would spend its time setting timers.
+ * How many times per millisecond, on average, one listener's queue wakes
+ * waiting events again before their own expiry. Were every waiting event woken
+ * at every expiry, a full queue behind a hung listener would spend its time
+ * setting timers.
  */
 export const REWAKES_PER_MS = 10;
 
@@ -99,6 +100,8 @@ export class ListenerQueue {
   /** Sign-ins and sign-outs given a turn since the last failure. */
   #run = 0;
   #slowWarnedAt = -Infinity;
+  /** The last time slot given to a woken event, on `runtime.hrtime()`. */
+  #rewakeAt = -Infinity;
   readonly #dropped: { readonly priority: DropCount; readonly failures: DropCount } = {
     priority: { count: 0, warnedAt: -Infinity },
     failures: { count: 0, warnedAt: -Infinity },
@@ -252,9 +255,11 @@ export class ListenerQueue {
    * event is never stuck behind a call whose request has ended. The timer
    * belongs to the event's own request, like its call.
    *
-   * An event woken before its turn waits longer the more events wait with it,
-   * so all of them together wake at most {@linkcode REWAKES_PER_MS} times a
-   * millisecond, and never past its own expiry.
+   * An event woken before its turn takes the next free time slot, and sleeps
+   * until then or until the earliest expiry, whichever is later. The slots
+   * bound the timers that many waiting events set, and because every slot has
+   * its own event, one of them is awake soon after each expiry. An event whose
+   * own expiry comes before its slot wakes then, and leaves the slot free.
    */
   #armExpiry(delivery: Delivery, woken = false): void {
     if (delivery.state !== 'waiting' || delivery.expiresAt === Infinity) return;
@@ -265,8 +270,16 @@ export class ListenerQueue {
       this.#failures[0]?.expiresAt ?? Infinity,
     );
     const now = runtime.hrtime();
-    const share = woken ? (this.#priority.length + this.#failures.length) / REWAKES_PER_MS : 0;
-    const wait = Math.min(Math.max(earliest - now, share), delivery.expiresAt - now);
+    let wakeAt = earliest;
+    if (woken) {
+      const slot = Math.max(now, this.#rewakeAt) + 1 / REWAKES_PER_MS;
+      if (slot < delivery.expiresAt) {
+        this.#rewakeAt = slot;
+        wakeAt = Math.max(earliest, slot);
+      } else {
+        wakeAt = delivery.expiresAt;
+      }
+    }
     delivery.timer = runtime.setTimeout(
       () => {
         // Not stopped in time: `timer` may hold the slow-call timer by now.
@@ -275,7 +288,7 @@ export class ListenerQueue {
         this.#advance();
         this.#armExpiry(delivery, true);
       },
-      Math.max(1, Math.ceil(wait)),
+      Math.max(1, Math.ceil(wakeAt - now)),
     );
   }
 

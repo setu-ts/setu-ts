@@ -501,9 +501,9 @@ but whoever holds the cursor can test a guessed recipient against it. A cursor i
 
 **The recipient is the application's.** Every call is scoped by `recipient`: an id belonging to
 another recipient is ignored, never read, changed or deleted, and a recipient that is not a
-non-empty string is refused with `TypeError` before any query. Take the recipient from the
-authenticated principal — never from request input — and include the tenant id in it in a
-multi-tenant app.
+non-empty string, or that holds an unpaired surrogate, is refused with `TypeError` before any query.
+Take the recipient from the authenticated principal — never from request input — and include the
+tenant id in it in a multi-tenant app.
 
 **Retention is the app's.** The store never deletes or expires a row on its own; remove
 notifications that have outlived their use with `delete`, or your own sweep over the entity.

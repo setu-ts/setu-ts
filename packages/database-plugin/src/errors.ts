@@ -199,8 +199,8 @@ export class TenantIdRefusedError extends Error {
   override readonly name = 'TenantIdRefusedError';
 
   /**
-   * Creates the error, naming the grammar the refused id failed and never the
-   * id itself.
+   * Creates the error, naming the rule the refused id failed (the grammar, or
+   * well-formed text) and never the id itself.
    *
    * @param grammar - The tenant-id grammar the check tests against, as the
    *   regular expression source the refusal names. Without it, the id was not
