@@ -91,6 +91,10 @@ export interface IRedisStreamsClient {
    * its whole connection. Without this method a subscription checks for
    * messages once per `pollIntervalMs` on the publishing connection.
    *
+   * The duplicate should have a `disconnect()` that ends its connection at once,
+   * as the ioredis and `fromNodeRedis` clients do. Without one, a read that must
+   * be given up is ended with `quit()`, which a dead connection never answers.
+   *
    * @param override - Options to change; the broker asks for a client that does
    *   not connect by itself, and calls `connect()`
    * @returns A client of its own, never this one

@@ -1328,8 +1328,12 @@ export class RedisStreamsBroker implements MessageBrokerAdapter {
       const text =
         'RedisStreamsBroker: the injected client has no duplicate(), so its subscriptions ' +
         `check for messages every ${this.#pollIntervalMs} ms on the publishing connection`;
-      if (this.#logger?.warn !== undefined) this.#logger.warn(text);
-      else this.#logger?.error(text);
+      try {
+        if (this.#logger?.warn !== undefined) this.#logger.warn(text);
+        else this.#logger?.error(text);
+      } catch {
+        // A broken logger must not fail the subscription.
+      }
     }
     return createStreamReader({
       runtime: this.#runtime,

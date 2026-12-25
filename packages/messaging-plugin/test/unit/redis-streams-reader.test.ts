@@ -212,6 +212,84 @@ describe('a client without duplicate()', () => {
   );
 });
 
+describe('a client without duplicate() whose logger throws', () => {
+  it.each(Object.keys(SUBSCRIBE))('still subscribes: %s', async (kind) => {
+    for (const logger of [{ warn: true }, {}]) {
+      const main = new FakeRedisStreamsClient();
+      Object.defineProperty(main, 'duplicate', { value: undefined });
+      const fail = vi.fn(() => {
+        throw new Error('log sink is down');
+      });
+      const { broker } = await connected({
+        client: main,
+        logger: 'warn' in logger ? { error: () => {}, warn: fail } : { error: fail },
+      });
+
+      await SUBSCRIBE[kind]!(broker);
+
+      expect(fail).toHaveBeenCalledOnce();
+      await broker.disconnect();
+    }
+  });
+});
+
+describe('a duplicate that has no disconnect()', () => {
+  const quitOnly = (quit?: () => Promise<void>) => (reader: ReaderConnection) => {
+    Object.defineProperty(reader, 'disconnect', { value: undefined });
+    if (quit !== undefined) reader.quit.mockImplementation(quit);
+  };
+
+  it.each([
+    ['answers', undefined],
+    ['rejects', () => Promise.reject(new Error('EPIPE'))],
+    [
+      'throws',
+      () => {
+        throw new Error('closed');
+      },
+    ],
+    ['never answers', () => new Promise<void>(() => {})],
+  ])('is asked to quit when it is given up, and QUIT %s', async (_name, quit) => {
+    const { clock, main, broker } = await connected();
+    main.prepare = quitOnly(quit);
+    await broker.subscribe('t', () => {});
+    await clock.advance(100);
+    main.readers[0]!.reads[0]!.answer.reject(reset());
+    await clock.advance(1);
+
+    expect(main.readers[0]!.quit).toHaveBeenCalledOnce();
+
+    await clock.advance(200);
+    expect(main.readers).toHaveLength(2);
+    main.readers[1]!.reads[0]!.answer.resolve(null);
+    const closing = broker.disconnect();
+    await clock.advance(5000);
+    await closing;
+  });
+
+  it('is asked to quit when a read outlives the drain', async () => {
+    const { clock, main, broker } = await connected({ blockSizeMs: 60_000 });
+    main.prepare = quitOnly();
+    const subscription = await broker.subscribe('t', () => {});
+    await clock.advance(100);
+
+    const closing = subscription.unsubscribe();
+    await clock.advance(5000);
+    await closing;
+
+    expect(main.readers[0]!.closed).toEqual(['quit']);
+    await broker.disconnect();
+  });
+
+  it('is not connected only to quit it', async () => {
+    const { main, broker } = await connected();
+    main.prepare = quitOnly();
+    await broker.subscribe('t', () => {});
+    await broker.disconnect();
+    expect(main.readers[0]!.closed).toEqual([]);
+  });
+});
+
 describe('a reader whose connection dies', () => {
   it('replaces it, reports the outage once and its end once, and shows it in reachability', async () => {
     const { clock, main, broker, logger } = await connected();

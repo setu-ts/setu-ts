@@ -116,6 +116,20 @@ export async function quitOrForce(client: { quit(): Promise<unknown> }): Promise
   }
 }
 
+/**
+ * Lets go of a duplicate that may have a read in flight. One without
+ * `disconnect()` can only be asked to quit, which its server answers after the
+ * read; nothing waits for it.
+ */
+function release(client: IRedisStreamsClient): void {
+  if (typeof (client as { disconnect?: unknown }).disconnect === 'function') forceClose(client);
+  else {
+    void Promise.resolve()
+      .then(() => client.quit())
+      .catch(() => {});
+  }
+}
+
 /** Opens a lazy duplicate; a client that is already connecting is left to it. */
 async function openClient(client: IRedisStreamsClient): Promise<void> {
   if (typeof client.connect !== 'function') return;
@@ -163,7 +177,7 @@ export function createStreamReader(deps: StreamReaderDeps): StreamReader {
   let reopenTimer: TimerHandle | undefined;
 
   const drop = (): void => {
-    if (client !== undefined) forceClose(client);
+    if (client !== undefined) release(client);
     client = undefined;
     opened = false;
     if (stopped) return;
@@ -252,7 +266,7 @@ export function createStreamReader(deps: StreamReaderDeps): StreamReader {
       // QUIT would queue behind a read in flight, and a client that never
       // opened would connect only to quit.
       if (pending || !opened) {
-        forceClose(closing);
+        (pending ? release : forceClose)(closing);
         return;
       }
       try {

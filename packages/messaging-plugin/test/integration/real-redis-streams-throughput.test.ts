@@ -60,17 +60,18 @@ describe('Redis Streams with idle subscriptions', { skip: url === undefined }, (
         });
         await new Promise((resolve) => setTimeout(resolve, 300));
 
-        // Eight a second: the rate at which each publish used to meet a read.
+        // Eight a second: the rate at which each publish used to meet a read. Ten
+        // of them, so the p90 below allows one outlier and no more.
         const slow: number[] = [];
-        for (let n = 0; n < 8; n++) {
+        for (let n = 0; n < 10; n++) {
           const started = performance.now();
           await broker.publish(topic, started);
           slow.push(performance.now() - started);
           await new Promise((resolve) => setTimeout(resolve, 125));
         }
-        await untilReal(() => latencies.length === 8, 5000);
+        await untilReal(() => latencies.length === 10, 5000);
         const p90 = (values: number[]): number =>
-          [...values].sort((a, b) => a - b)[Math.floor(values.length * 0.9) - 1]!;
+          [...values].sort((a, b) => a - b)[Math.ceil(values.length * 0.9) - 1]!;
         expect(p90(slow)).toBeLessThan(20);
         expect(p90(latencies)).toBeLessThan(20);
 
@@ -82,7 +83,7 @@ describe('Redis Streams with idle subscriptions', { skip: url === undefined }, (
           await new Promise((resolve) => setTimeout(resolve, 1));
         }
         await Promise.all(sends);
-        await untilReal(() => latencies.length === 2008, 5000);
+        await untilReal(() => latencies.length === 2010, 5000);
 
         // Two seconds of sending; a backlog would still be draining after it.
         expect(performance.now() - started).toBeLessThan(4000);
