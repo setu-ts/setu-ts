@@ -18748,7 +18748,7 @@ A few rows need a small piece in another letter. The row is done when all its pi
 | V14-14  | M152a | the mail event source gets the same options (M152b), once M152a's plan has named them     |
 | V14-78  | M152c | only if the peer range cannot fix it: what `add database` installs (M152d)                |
 | V14-87  | M152c | the generated telemetry preload (M152d)                                                   |
-| V13-63  | M152c | exposing the configured API-key header, if `auth-plugin` has to change (M152a)            |
+| V13-63  | M152c | none: `auth-plugin` needs no code; M152c adds the README section                          |
 | V13-270 | M152d | the type parameter on `SubscriptionDefinition` (M152b), which merges before the generator |
 
 **Gates for the whole milestone.** Beside each letter's own gates:
@@ -18790,7 +18790,7 @@ have a named answer, and the docs match the adapters on MySQL.
 - V14-77: what `update()` on a missing key answers.
 - V14-176 (decided 2026-12-24): the Drizzle peer range is `^0.45.2`, tested at both ends; Drizzle
   1.0 is out of scope. The scaffold's own version is M152d's.
-- V14-177: whether `@prisma/client` becomes an optional peer.
+- V14-177: whether `prisma` and `@prisma/client` become optional peers.
 
 **The rows:**
 
