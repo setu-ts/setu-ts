@@ -1,13 +1,15 @@
 /**
- * Per-package JSR settings: the one-line description and the runtime-compat
- * flags shown on each package page and in search results.
+ * Per-package settings: the one-line description every package manifest
+ * carries (`scripts/node-manifests.ts` writes it into each package.json, and
+ * npm shows it), and the runtime-compat flags, which `scripts/check-docs.ts`
+ * checks the runtime table in `docs/runtime-deployment.md` against.
  *
  * WHY THIS IS DATA AND NOT DERIVED. The descriptions started as the README
  * feature-table cells, which are already reviewed prose, but they are frozen
  * here rather than scraped: a README cell is written for a table that names the
- * package in an adjacent column, while a JSR description is read standalone.
- * Scraping would also make a README formatting change silently rewrite 47 public
- * package pages.
+ * package in an adjacent column, while a package description is read standalone.
+ * Scraping would also make a README formatting change silently rewrite every
+ * package's npm description.
  *
  * WHAT THE COMPAT FLAGS CLAIM. A flag is `true` when the package is usable on
  * that runtime through its default, zero-dependency path — not when every
@@ -76,9 +78,9 @@ const NO_EDGE: RuntimeCompat = {
 /**
  * The settings applied to every published package.
  *
- * Keys are JSR package names within the `@setu-ts` scope, and
- * `set-jsr-metadata.ts` fails when this map and `PUBLISHED_PACKAGES` disagree,
- * so a new package cannot be published with an empty page by omission.
+ * Keys are package names within the `@setu-ts` scope, and
+ * `node-manifests.ts` fails when a published package has no entry, so a new
+ * package cannot be published without a description by omission.
  */
 export const PACKAGE_METADATA: Readonly<Record<string, PackageMetadata>> = {
   // ── Core ──────────────────────────────────────────────────────────────────

@@ -112,6 +112,7 @@ describe('application gate configuration', () => {
       'boundary-compatibility',
       'deploy',
       'publish-dry-run',
+      'jsr-dry-run',
       'deno-view-plugin-resolution',
       'audit',
     ]) {
@@ -869,10 +870,12 @@ describe('M111c npm workflow boundaries', () => {
     expect([...jobs.matchAll(/^ {2}([a-z-]+):$/gm)].map((m) => m[1])).toEqual([
       'gates',
       'publish',
+      'jsr',
       'release',
     ]);
-    const publish = jobs.split('\n  publish:')[1].split('\n  release:')[0];
-    expect(text.match(/id-token: write/g)).toHaveLength(1);
+    const publish = jobs.split('\n  publish:')[1].split('\n  jsr:')[0];
+    // One identity per registry: npm's `publish` and JSR's `jsr`.
+    expect(text.match(/id-token: write/g)).toHaveLength(2);
     for (const fragment of [
       // Every gate shard, so no partial run publishes.
       'needs: gates',
@@ -891,13 +894,80 @@ describe('M111c npm workflow boundaries', () => {
     expect(jobs.split('\n  gates:')[1].split('\n  publish:')[0]).not.toContain('id-token');
     expect(jobs.split('\n  release:')[1]).not.toContain('id-token');
   });
+  it('mirrors to JSR from a job that needs the gates but not the npm publish', async () => {
+    const text = await readFile('.github/workflows/release.yml', 'utf8');
+    const jsr = text.split('\n  jsr:')[1]!.split('\n  release:')[0]!;
+    for (const fragment of [
+      // The gates, not `publish`: an npm refusal cannot hold JSR back.
+      'needs: gates\n',
+      "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')",
+      'environment: jsr',
+      'contents: read',
+      'id-token: write',
+      'persist-credentials: false',
+      'deno-version: 2.9.6',
+      'run: node scripts/jsr-manifests.ts "${GITHUB_REF_NAME#v}"',
+      'run: node scripts/jsr-publish.ts "${GITHUB_REF_NAME#v}"',
+    ])
+      expect(jsr).toContain(fragment);
+    expect(jsr).not.toContain('secrets.');
+    expect(jsr).not.toContain('--dry-run');
+    expect(jsr).not.toContain('--no-check');
+    // The GitHub Release stays tied to the npm publish.
+    expect(text.split('\n  release:')[1]).toMatch(/^ {4}needs: publish$/m);
+  });
+  it('keeps JSR publishable on every PR with the same per-package flags', async () => {
+    const ci = await readFile('.github/workflows/ci.yml', 'utf8');
+    const job = ci.split('\n  jsr-dry-run:')[1]!.split(/\n {2}[a-z][\w-]*:\n/)[0]!;
+    expect(job).toContain(
+      'run: node scripts/jsr-manifests.ts "$(jq -r .version packages/kernel/package.json)"',
+    );
+    expect(job).toContain(
+      'run: node scripts/jsr-publish.ts "$(jq -r .version packages/kernel/package.json)" --dry-run',
+    );
+    expect(job).not.toContain('id-token');
+  });
+  it('backfills a reviewed tag to JSR only by hand, from main, with the JSR identity', async () => {
+    const text = await readFile('.github/workflows/jsr-backfill.yml', 'utf8');
+    const on = text.split('\non:\n')[1]!.split('\npermissions:')[0]!;
+    expect(on.trim().split('\n')[0]).toBe('workflow_dispatch:');
+    expect(on).not.toMatch(/\b(push|pull_request|schedule|workflow_run):/);
+    expect(text).toContain('permissions: {}');
+    for (const fragment of [
+      'environment: jsr',
+      'id-token: write',
+      'persist-credentials: false',
+      '[ "$GITHUB_REF" = refs/heads/main ]',
+      'git merge-base --is-ancestor',
+      'origin/main',
+      'run: node scripts/jsr-publish.ts "${TAG#v}"',
+      // Security audit (backfill tag): a strict release pattern, the tag
+      // echoed only after it matched, and the tree's version equal to the tag.
+      '[[ "$TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]',
+      '::error::the tag input is not a release tag (vX.Y.Z)',
+      '[ "v$version" = "$TAG" ]',
+    ])
+      expect(text).toContain(fragment);
+    expect(text).not.toContain("'$TAG' is not a release tag");
+    expect(text.match(/id-token: write/g)).toHaveLength(1);
+    // The same checks as the tag's own `jsr` job: no flag skips one.
+    expect(text).not.toContain('--no-check');
+    // The tag arrives as an input; it reaches the shell only through `env`.
+    expect(text).not.toMatch(/run:[^\n]*\$\{\{\s*inputs\./);
+    const uses = [...text.matchAll(/^\s*-?\s*uses:\s*(\S+)(.*)$/gm)];
+    expect(uses.length).toBeGreaterThanOrEqual(3);
+    for (const [, ref, comment] of uses) {
+      expect(ref).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
+      expect(comment).toMatch(/# v\d+\.\d+\.\d+/);
+    }
+  });
   it('publishes only from a pushed v* tag; a manual run rehearses without an identity', async () => {
     // Security audit F1: a manual dispatch with a false dry-run input once made a real
     // OIDC publish from any branch, skipping the tag-only release checks.
     const text = await readFile('.github/workflows/release.yml', 'utf8');
     const jobs = '\n' + text.split('\njobs:\n')[1];
     const gates = jobs.split('\n  gates:')[1].split('\n  publish:')[0];
-    const publish = jobs.split('\n  publish:')[1].split('\n  release:')[0];
+    const publish = jobs.split('\n  publish:')[1].split('\n  jsr:')[0];
     const release = jobs.split('\n  release:')[1];
     const tagOnly = "if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')";
     expect(publish).toContain(tagOnly);
@@ -1084,6 +1154,8 @@ describe('M111b workflow lanes', () => {
       'node',
       'deno-lane',
       'deploy',
+      // The JSR mirror's PR gate: `deno publish --dry-run` over the staged packages.
+      'jsr-dry-run',
       'deno-view-plugin-resolution',
     ]);
     // No job reaches the repository tooling through Deno any more.

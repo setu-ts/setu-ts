@@ -153,8 +153,31 @@ function isApplication(value: unknown): value is IApplication {
   );
 }
 
+/**
+ * When the CLI looks for an install at a workspace root, said once for both
+ * refusals: {@linkcode installSearchDirs} widens only for a listed `apps/<name>`.
+ */
+const ROOT_INSTALL_RULE =
+  "the CLI finds a workspace root's install only for a member at apps/<name> listed in that " +
+  "root's setu.workspace.json";
+
 /** The Deno manifests whose presence marks a project as a Deno target. */
 const DENO_MANIFESTS = ['deno.json', 'deno.jsonc'] as const;
+
+/**
+ * The Deno manifest Deno itself reads in a directory: the first of
+ * {@linkcode DENO_MANIFESTS} present, so `deno.json` wins over `deno.jsonc`.
+ *
+ * @param fs - The CLI's filesystem
+ * @param dir - The directory (absolute)
+ * @returns Its manifest path, or `undefined` when it has none
+ */
+async function denoManifestIn(fs: IFileSystem, dir: string): Promise<string | undefined> {
+  for (const name of DENO_MANIFESTS) {
+    if (await exists(fs, joinPath(dir, name))) return joinPath(dir, name);
+  }
+  return undefined;
+}
 
 /** Whether a path exists on the CLI's filesystem. */
 async function exists(fs: IFileSystem, path: string): Promise<boolean> {
@@ -383,10 +406,7 @@ export async function denoInstallRefusal(
   fs: IFileSystem,
   dir: string,
 ): Promise<string | undefined> {
-  let manifest: string | undefined;
-  for (const name of DENO_MANIFESTS) {
-    if (await exists(fs, joinPath(dir, name))) manifest = joinPath(dir, name);
-  }
+  const manifest = await denoManifestIn(fs, dir);
   if (manifest === undefined) return undefined;
 
   for (const current of await installSearchDirs(fs, dir)) {
@@ -397,14 +417,22 @@ export async function denoInstallRefusal(
 
   const text = new TextDecoder().decode(await fs.readFile(manifest));
   if (text.includes('jsr:@setu-ts/')) {
+    // Deno reads `nodeModulesDir` only from the workspace root's manifest, and
+    // finding that root is Deno's rule to apply (a `deno.json` `workspace` or a
+    // `package.json` `workspaces` list), so the root is described, not named.
     return (
       `${escapeName(manifest)} pins the framework from JSR, which this CLI cannot load. ` +
-      `Move the project to the npm packages first — see docs/upgrading.md.`
+      `Import each package from npm at the same version (npm:@setu-ts/<pkg>@<version>), set ` +
+      `"nodeModulesDir": "auto" in the deno.json or deno.jsonc at your Deno workspace root ` +
+      `(create a deno.json there only if it has neither), or in ${escapeName(manifest)} if this project is not in a Deno ` +
+      `workspace, and run \`deno install\` (${ROOT_INSTALL_RULE}); ` +
+      `for 0.8.0 and earlier, which are not on npm, follow docs/upgrading.md.`
     );
   }
   return (
     `This Deno project's packages are not installed where Node can import them. ` +
-    `Run \`deno install\` in ${escapeName(dir)} (its manifest sets nodeModulesDir: "auto"), ` +
+    `Run \`deno install\` in ${escapeName(dir)} with "nodeModulesDir": "auto" set in the Deno ` +
+    `workspace root's manifest, or in this project's own outside one (${ROOT_INSTALL_RULE}), ` +
     `then run this command again.`
   );
 }

@@ -50,6 +50,16 @@ export interface NodePortLike {
 }
 
 /**
+ * `parentPort` as {@link NodePortLike}. Under Node's types it already is one;
+ * under Deno's, `MessagePort.postMessage` carries the DOM overloads
+ * (`transfer: Transferable[]` required in one, an options bag in the other),
+ * which no single `transferList?` parameter matches, so JSR's publish-time
+ * type check refuses the plain assignment. The call shape at run time is
+ * Node's in both cases.
+ */
+const NODE_PARENT_PORT = parentPort as NodePortLike | null;
+
+/**
  * Resolves the channel to the host: the web dedicated-worker global scope
  * when it exposes `postMessage` (Deno/Bun), otherwise `parentPort` (Node).
  *
@@ -60,7 +70,7 @@ export interface NodePortLike {
  */
 export function resolveTaskPort(
   scope: WebScopeCandidate = globalThis as WebScopeCandidate,
-  nodePort: NodePortLike | null = parentPort,
+  nodePort: NodePortLike | null = NODE_PARENT_PORT,
 ): TaskPort {
   if (typeof scope.postMessage === 'function') {
     const web = scope as {
