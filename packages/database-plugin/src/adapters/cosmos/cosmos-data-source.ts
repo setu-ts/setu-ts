@@ -16,7 +16,11 @@ import { SerializationConflictError } from '../../errors.ts';
  *
  * @module
  */
-import { assertPrimaryKeyUnchanged, InvalidCursorError } from '@setu-ts/common';
+import {
+  assertPrimaryKeyUnchanged,
+  InvalidCursorError,
+  EntityNotFoundError,
+} from '@setu-ts/common';
 
 import type {
   CursorPayload,
@@ -508,7 +512,7 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
       assertPrimaryKeyUnchanged(target.container, [target.primaryKey], id, data);
       await assertScope(id);
       const address = await addressOf(id, 'update');
-      if (address === null) throw missingRow(target, id);
+      if (address === null) throw missingRow(target);
       const resolved = await partitionKeys.resolve(target);
 
       // The primary key never travels in an update payload: `id` already
@@ -527,7 +531,7 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
         // fields the payload names and two of them COMPOSE, which is why this
         // is the same operation the non-transactional path already uses.
         const existing = await readDocument(address);
-        if (existing === null) throw missingRow(target, id);
+        if (existing === null) throw missingRow(target);
         const merged = { ...existing, ...payload };
         const fields = Object.entries(payload);
         if (fields.length === 0) return fromDocument(existing, target);
@@ -560,11 +564,11 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
         // Nothing left to write. Read the row rather than sending an empty
         // patch, which is a write that changes nothing.
         const existing = await readDocument(address);
-        if (existing === null) throw missingRow(target, id);
+        if (existing === null) throw missingRow(target);
         return fromDocument(existing, target);
       }
       if (fields.length <= MAX_PATCH_OPERATIONS && isPatchable(fields)) {
-        const patched = await mapMissing(item.patch(patchOperations(fields)), target, id);
+        const patched = await mapMissing(item.patch(patchOperations(fields)), target);
         return fromDocument(patched.resource ?? {}, target);
       }
 
@@ -572,7 +576,7 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
       // conditionally on the `_etag` the read returned, so a concurrent writer
       // is reported rather than silently overwritten.
       const existing = await readDocument(address);
-      if (existing === null) throw missingRow(target, id);
+      if (existing === null) throw missingRow(target);
       const etag = existing[ETAG_PROPERTY];
       const merged = { ...existing, ...payload };
       const replaced = await item
@@ -588,7 +592,7 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
                 'patch request. Retry the update.',
             );
           }
-          if (statusOf(error) === 404) throw missingRow(target, id);
+          if (statusOf(error) === 404) throw missingRow(target);
           throw error;
         });
       return fromDocument(replaced.resource ?? merged, target);
@@ -840,14 +844,13 @@ export function statusOf(error: unknown): number | undefined {
  * The error `update` throws when no row carries the key.
  *
  * @param target - The resolved entity target
- * @param id - The key that matched nothing
  * @returns The error to throw
  * @since 0.2.0
  */
-export function missingRow(target: CosmosTarget, id: EntityKey): Error {
-  return new Error(
-    `CosmosAdapter: no ${target.container} row with ${target.primaryKey} ${JSON.stringify(id)}`,
-  );
+export function missingRow(target: CosmosTarget): Error {
+  return new EntityNotFoundError(`The '${target.entity}' record does not exist.`, {
+    entity: target.entity,
+  });
 }
 
 /**
@@ -855,19 +858,17 @@ export function missingRow(target: CosmosTarget, id: EntityKey): Error {
  *
  * @param pending - The in-flight SDK call
  * @param target - The resolved entity target
- * @param id - The key being written
  * @returns The response, when the write succeeded
  * @since 0.2.0
  */
 export async function mapMissing(
   pending: Promise<CosmosItemResponse<Record<string, unknown>>>,
   target: CosmosTarget,
-  id: EntityKey,
 ): Promise<CosmosItemResponse<Record<string, unknown>>> {
   try {
     return await pending;
   } catch (error) {
-    if (statusOf(error) === 404) throw missingRow(target, id);
+    if (statusOf(error) === 404) throw missingRow(target);
     throw error;
   }
 }

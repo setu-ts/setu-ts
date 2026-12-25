@@ -12,6 +12,14 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Import `EntityNotFoundError` from `@setu-ts/common`
+
+**Who:** applications that import `EntityNotFoundError` from `@setu-ts/database-plugin`, or expect
+`update()` of a missing record to fail with a 500.
+
+Change the import. `update()` of a missing record now throws this error, a 404, on every adapter;
+the tenant store answers `null` for it under every isolation strategy.
+
 ### Read `occurredAt` from authentication events
 
 **Who:** applications that subscribe to `CAPABILITIES.AUTH_EVENTS`, or build an

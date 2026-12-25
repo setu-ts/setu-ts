@@ -388,9 +388,8 @@ export class DatabaseNotificationStore implements INotificationStore {
       // recipient between this store's read and this write is not marked by
       // this call; the check still races the write, which no source without
       // conditional writes can prevent. A row deleted under the write counts
-      // as "not changed" too — confirmed with a second read, because the
-      // sources do not share one error class for a missing key (the contract
-      // says `Error`).
+      // as "not changed" too — confirmed with a second read, because a
+      // custom adapter may still throw a plain `Error` for a missing key.
       const current = await repo.findById(id);
       // A row another writer already marked keeps its first `readAt`.
       if (current === null || current.recipient !== recipient) continue;

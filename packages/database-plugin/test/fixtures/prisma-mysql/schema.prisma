@@ -164,5 +164,13 @@ model AgentRunApproval {
 model Business {
   id String @id @db.VarChar(191)
   name String? @db.VarChar(191)
+  members BusinessMember[]
   @@map("business")
+}
+
+model BusinessMember {
+  id String @id @db.VarChar(191)
+  businessId String? @db.VarChar(191) @map("business_id")
+  business Business? @relation(fields: [businessId], references: [id])
+  @@map("business_members")
 }

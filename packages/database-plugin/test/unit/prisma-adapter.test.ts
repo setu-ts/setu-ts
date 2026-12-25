@@ -352,7 +352,7 @@ describe('PrismaAdapter', () => {
     });
 
     it('maps a P2025 update error to a not-found error', async () => {
-      await expect(ds.update('missing', { name: 'X' })).rejects.toThrow('not found');
+      await expect(ds.update('missing', { name: 'X' })).rejects.toThrow('does not exist');
     });
 
     it('deletes a row and reports success', async () => {

@@ -14,7 +14,11 @@
  */
 
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
-import { assertPrimaryKeyUnchanged, InvalidCursorError } from '@setu-ts/common';
+import {
+  assertPrimaryKeyUnchanged,
+  InvalidCursorError,
+  EntityNotFoundError,
+} from '@setu-ts/common';
 
 import type {
   CursorPayload,
@@ -637,7 +641,9 @@ export class MemoryAdapter implements IDatabaseAdapter {
         const effective = effectiveRecords();
         const targetIndex = findRecordIndexForRecords(effective, store, id);
         if (targetIndex === -1) {
-          return Promise.reject(new Error(`Entity '${entity}' with id not found`));
+          return Promise.reject(
+            new EntityNotFoundError(`The '${entity}' record does not exist.`, { entity }),
+          );
         }
         const target = effective[targetIndex];
         const newRecord = { ...target, ...withoutKey(store, data) };
@@ -860,7 +866,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
    * @param id - Primary key value (scalar or composite record)
    * @param data - Fields to merge
    * @returns The updated entity
-   * @throws {Error} If the entity does not exist
+   * @throws {EntityNotFoundError} If the entity does not exist
    */
   // eslint-disable-next-line require-await -- atomic memory mutation; validation errors must reject.
   async updateEntity(
@@ -873,7 +879,9 @@ export class MemoryAdapter implements IDatabaseAdapter {
     assertPrimaryKeyUnchanged(entity, store.primaryKey, id, data);
     const index = findRecordIndex(store, id);
     if (index === -1) {
-      return Promise.reject(new Error(`Entity '${entity}' with id not found`));
+      return Promise.reject(
+        new EntityNotFoundError(`The '${entity}' record does not exist.`, { entity }),
+      );
     }
     store.records[index] = { ...store.records[index], ...withoutKey(store, data) };
     return Promise.resolve({ ...store.records[index] });

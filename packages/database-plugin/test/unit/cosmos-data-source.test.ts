@@ -570,9 +570,9 @@ describe('pure helpers', () => {
     expect(statusOf('error')).toBeUndefined();
   });
 
-  it('missingRow names the container and the key', () => {
-    expect(missingRow(resolveCosmosTarget('Order', undefined), 'o1').message).toContain(
-      'no Order row with id "o1"',
+  it('missingRow names the entity and never the key', () => {
+    expect(missingRow(resolveCosmosTarget('Order', undefined)).message).toContain(
+      "The 'Order' record does not exist.",
     );
   });
 });

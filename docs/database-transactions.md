@@ -73,9 +73,9 @@ export async function editArticle(
 
 - Outside a transaction, a stale version throws `VersionConflictError` (`409 Conflict`, "The record
   was changed after it was read. Reload it and try again."); a missing record throws
-  `EntityNotFoundError` (`404 Not Found`). With `errorHandler` registered both are served as Problem
-  Details, with no id or version in the body's `detail`. Pass `{ entity: 'Article' }` to have the
-  errors carry the entity for your logs.
+  `EntityNotFoundError` (`404 Not Found`, from `@setu-ts/common`), as a plain `update()` does. With
+  `errorHandler` registered both are served as Problem Details, with no id or version in the body's
+  `detail`. Pass `{ entity: 'Article' }` to have the errors carry the entity for your logs.
 - The helper owns the version field (default `version`, or `{ field: 'lockVersion' }`): `data` must
   not set it, the expected version must be a non-negative safe integer, and both are refused before
   any I/O. `create` does not stamp a first version — include `version: 1` yourself.

@@ -13,7 +13,11 @@
  */
 
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
-import { assertPrimaryKeyUnchanged, InvalidCursorError } from '@setu-ts/common';
+import {
+  assertPrimaryKeyUnchanged,
+  InvalidCursorError,
+  EntityNotFoundError,
+} from '@setu-ts/common';
 
 import type {
   CursorPayload,
@@ -271,11 +275,7 @@ export function createMongoDataSource(
       delete patch['_id'];
 
       const missing = (): Error =>
-        new Error(
-          `MongoAdapter: no ${target.collection} row with ${target.primaryKey.join(', ')} '${JSON.stringify(
-            id,
-          )}'`,
-        );
+        new EntityNotFoundError(`The '${entity}' record does not exist.`, { entity });
 
       // Stripping the key can leave nothing to set. Read the row instead of
       // sending `$set: {}` — it is a write that changes nothing, and server

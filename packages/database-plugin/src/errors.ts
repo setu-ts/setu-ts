@@ -180,11 +180,11 @@ export class TenantSchemaConflictError extends Error {
  * no LRU slot, no `onClose` call — and the message names the grammar and NEVER
  * contains the refused id.
  *
- * A caller-caused refusal like {@linkcode EntityNotFoundError}, it carries an
+ * A caller-caused refusal like `EntityNotFoundError`, it carries an
  * `HttpStatusHint` of `404 Not Found` — the same status the registry answers
  * `Unknown Tenant` with by default (`unknownTenantStatus` is configurable; this
  * error is always `404`): an id outside the grammar can never name a tenant, so
- * it is answered the way an unknown tenant is. Unlike {@linkcode EntityNotFoundError} it carries NO
+ * it is answered the way an unknown tenant is. Unlike `EntityNotFoundError` it carries NO
  * Problem Details type: `DATABASE_PROBLEM_TYPES` has no 404 row, and the one
  * sibling 404 sets none either.
  *
@@ -959,49 +959,6 @@ export class NotNullViolationError extends Error {
       title: 'Bad Request',
       detail: 'A required field has no value.',
       problem: DATABASE_PROBLEM_TYPES['not-null-violation'],
-    });
-  }
-}
-
-/**
- * Thrown by {@linkcode updateVersioned} and {@linkcode deleteVersioned} when
- * the record does not exist (M128). Nothing was written.
- *
- * The condition reaches the client as `404 Not Found`, with a fixed served
- * `detail`; the entity, when named, is on
- * {@linkcode EntityNotFoundError.entity} and in the logged `message`.
- *
- * @example
- * ```typescript
- * import { deleteVersioned, EntityNotFoundError } from '@setu-ts/database-plugin';
- * try {
- *   await deleteVersioned(repo, id, version);
- * } catch (err) {
- *   if (err instanceof EntityNotFoundError) {
- *     // Already gone.
- *   }
- * }
- * ```
- * @since 0.12.0
- */
-export class EntityNotFoundError extends Error {
-  /** Discriminant for consumers that cannot use `instanceof` across realms. */
-  override readonly name = 'EntityNotFoundError';
-
-  /** The entity the write targeted, when the caller named it. */
-  readonly entity: string | undefined;
-
-  /**
-   * @param message - The full diagnostic, safe to log, never served
-   * @param options - The entity the write targeted
-   */
-  constructor(message: string, options?: { entity?: string }) {
-    super(message);
-    this.entity = options?.entity;
-    withHttpStatusHint(this, {
-      status: 404,
-      title: 'Not Found',
-      detail: 'The record does not exist.',
     });
   }
 }

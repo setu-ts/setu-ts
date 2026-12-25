@@ -9,7 +9,11 @@
  */
 
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
-import { assertPrimaryKeyUnchanged, InvalidCursorError } from '@setu-ts/common';
+import {
+  assertPrimaryKeyUnchanged,
+  InvalidCursorError,
+  EntityNotFoundError,
+} from '@setu-ts/common';
 import type { SQL } from 'drizzle-orm';
 
 import type { DatabaseAdapterOptions, DrizzleAdapterOptions } from '../../interfaces/index.ts';
@@ -1672,7 +1676,7 @@ function oneReturnedRow(
   const row = rows[0];
   if (row !== undefined) return row;
   if (operation === 'update') {
-    throw new Error(`Entity '${entity}' not found`);
+    throw new EntityNotFoundError(`The '${entity}' record does not exist.`, { entity });
   }
   throw new Error(
     `Drizzle ${operation} for entity '${entity}' returned no row: RETURNING produced none, or on MySQL the read-back by key found none.`,

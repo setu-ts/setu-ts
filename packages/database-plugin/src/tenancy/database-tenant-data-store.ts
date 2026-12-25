@@ -82,7 +82,7 @@ import {
   TenantSchemaConflictError,
   UnsupportedQueryFeatureError,
 } from '../errors.ts';
-import { CAPABILITIES, checkWritePrecondition } from '@setu-ts/common';
+import { CAPABILITIES, checkWritePrecondition, EntityNotFoundError } from '@setu-ts/common';
 import { conditionalDelete, conditionalUpdate } from '../repositories/conditional-write.ts';
 import { runTransactionStatement } from '../query/transaction-statement.ts';
 import { adapterInfoOf } from '../services/database-service.ts';
@@ -271,6 +271,24 @@ function ownedRows(
   tenantId: string,
 ): readonly Record<string, unknown>[] {
   return rows.filter((row) => row[column] === tenantId);
+}
+
+/**
+ * A plain update that answers `null` for a row that does not exist, as
+ * `ITenantDataStore.update` says. The second read keeps an identical error
+ * about another record, such as one a data-change listener threw, an error.
+ */
+async function updateOrNull(
+  repo: TenantRepository,
+  id: EntityKey,
+  data: Readonly<Record<string, unknown>>,
+): Promise<Record<string, unknown> | null> {
+  try {
+    return await repo.update(id, data);
+  } catch (error) {
+    if (error instanceof EntityNotFoundError && (await repo.findById(id)) === null) return null;
+    throw error;
+  }
 }
 
 /**
@@ -660,7 +678,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
         tenantId,
         entity,
         isolation,
-        (repo) => repo.update(id as EntityKey, data) as unknown as Promise<E | null>,
+        (repo) => updateOrNull(repo, id as EntityKey, data) as unknown as Promise<E | null>,
       );
     }
     const col = this.#column(entity);
@@ -678,7 +696,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     }
     const result = await conditionalUpdate(repo, id as EntityKey, { [col]: tenantId }, stripped);
     if (result.outcome === 'not-matched') return null;
-    let updated: Record<string, unknown>;
+    let updated: Record<string, unknown> | null;
     if (result.outcome === 'unsupported') {
       const existing = await this.#ownedRow(tenantId, entity, id as EntityKey);
       if (existing === null) return null;

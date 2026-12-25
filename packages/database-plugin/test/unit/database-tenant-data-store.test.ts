@@ -9,7 +9,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { EntityKey, IServiceRegistry } from '@setu-ts/common';
-import { CAPABILITIES } from '@setu-ts/common';
+import { EntityNotFoundError, CAPABILITIES } from '@setu-ts/common';
 
 import type { IDatabaseService, IRepository } from '../../src/interfaces/index.ts';
 import {
@@ -383,6 +383,28 @@ describe('DatabaseTenantDataStore (M101c, V8-8)', () => {
     const { store, repo } = storeWith();
     expect(await store.delete('a', 'Patient', '1')).toBe(true);
     expect(repo().calls.map((c) => c.method)).toEqual(['findById', 'delete']);
+  });
+
+  it('answers null for a row deleted between the ownership read and the update', async () => {
+    const { store, repo } = storeWith();
+    const fake = repo();
+    const missing = new EntityNotFoundError("The 'Patient' record does not exist.");
+    fake.update = () => {
+      fake.rows.delete('1');
+      return Promise.reject(missing);
+    };
+    expect(await store.update('a', 'Patient', '1', { name: 'x' })).toBeNull();
+  });
+
+  it('keeps a not-found error about another record, and any other error, an error', async () => {
+    for (const error of [
+      new EntityNotFoundError("The 'Other' record does not exist."),
+      new Error('x'),
+    ]) {
+      const { store, repo } = storeWith();
+      repo().update = () => Promise.reject(error);
+      await expect(store.update('a', 'Patient', '1', { name: 'x' })).rejects.toBe(error);
+    }
   });
 
   it('refuses to return an update the race retargeted to another tenant', async () => {

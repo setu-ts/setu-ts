@@ -1,5 +1,5 @@
 import { conditionalWritesExclusive } from '../../src/encryption/key-columns.ts';
-import { PrimaryKeyChangeError } from '@setu-ts/common';
+import { EntityNotFoundError, httpStatusHintOf, PrimaryKeyChangeError } from '@setu-ts/common';
 import { describe, expect, it } from 'vitest';
 import type { WritePrecondition } from '@setu-ts/common';
 import { sources } from '../fixtures/conditional-sources.ts';
@@ -15,7 +15,6 @@ import { BaseRepository } from '../../src/repositories/base-repository.ts';
 import {
   BigtableTransactionScopeError,
   CosmosTransactionScopeError,
-  EntityNotFoundError,
   UnsupportedQueryFeatureError,
   VersionConflictError,
 } from '../../src/errors.ts';
@@ -149,6 +148,23 @@ describe('conditional writes conjoin key and predicate at every public data sour
       expect(await ds.findById('a')).toMatchObject({ name: 'new' });
       expect(await ds.deleteWhere!('a', { role: 'owner', name: 'new' })).toBe(true);
       expect(await ds.findById('a')).toBeNull();
+    });
+    it(`${name}: an update of a missing key answers 404 without quoting the key`, async () => {
+      const ds = make();
+      await ds.create({ id: 'a', role: 'owner', name: 'old' });
+      const error: unknown = await ds
+        .update('secret-key', { name: 'new' })
+        .catch((thrown: unknown) => thrown);
+      expect(error).toBeInstanceOf(EntityNotFoundError);
+      const { message, entity } = error as EntityNotFoundError;
+      expect(entity).toEqual(expect.any(String));
+      expect(message).toBe(`The '${entity}' record does not exist.`);
+      expect(httpStatusHintOf(error)).toEqual({
+        status: 404,
+        title: 'Not Found',
+        detail: 'The record does not exist.',
+      });
+      expect(await ds.findById('secret-key')).toBeNull();
     });
     it(`${name}: rejects the refused-input table directly, bypassing BaseRepository`, async () => {
       const ds = make();

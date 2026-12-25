@@ -1,6 +1,6 @@
 /** MYSQL_URL, like POSTGRES_URL, selects a shared backend and runs in isolation. */
 import { describe, expect, it } from 'vitest';
-import { DuplicateKeyError } from '@setu-ts/common';
+import { DuplicateKeyError, EntityNotFoundError, InvalidFieldValueError } from '@setu-ts/common';
 import type { EntityKey } from '@setu-ts/common';
 import { mysqlHarness } from '../fixtures/mysql-harness.ts';
 import { mysqlConditionCells } from '../fixtures/mysql-condition-cells.ts';
@@ -14,6 +14,23 @@ it(
 );
 
 describe('Prisma real MySQL repository', { skip: !process.env['MYSQL_URL'] }, () => {
+  it('tells a missing row from a missing related row in a nested write', async () => {
+    const h = await mysqlHarness('prisma');
+    try {
+      const repo = h.database.getRepository<Record<string, unknown>>('BusinessMember');
+      const connect = { business: { connect: { id: 'nowhere' } } };
+      await expect(repo.update('nobody', connect)).rejects.toBeInstanceOf(EntityNotFoundError);
+      await repo.create({ id: 'member' });
+      const related: unknown = await repo
+        .update('member', connect)
+        .catch((error: unknown) => error);
+      expect(related).not.toBeInstanceOf(EntityNotFoundError);
+      expect(related).toMatchObject({ code: 'P2025' });
+    } finally {
+      await h.dispose();
+    }
+  });
+
   it('conjoins composite keys and tenant predicates on root and transaction clients', async () => {
     const h = await mysqlHarness('prisma');
     try {

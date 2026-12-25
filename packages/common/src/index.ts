@@ -53,6 +53,7 @@ export type {
 export { MalformedRequestBodyError } from './errors/malformed-body.ts';
 // Duplicate key — the 409 every database backend's unique-violation maps onto
 export { DuplicateKeyError } from './errors/duplicate-key.ts';
+export { EntityNotFoundError } from './errors/entity-not-found.ts';
 export { PrimaryKeyChangeError, assertPrimaryKeyUnchanged } from './errors/primary-key-change.ts';
 export { UnknownPayloadFieldError } from './errors/unknown-payload-field.ts';
 export { InvalidFieldValueError } from './errors/invalid-field-value.ts';

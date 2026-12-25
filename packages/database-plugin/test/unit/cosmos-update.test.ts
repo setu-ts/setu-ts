@@ -93,7 +93,7 @@ describe('update — patch path', () => {
       containers: { Order: { partitionKeyPaths: ['/tenantId'] } },
     });
     await expect(source.update({ id: 'ghost', tenantId: 't1' }, { total: 1 })).rejects.toThrow(
-      /no Order row with id/,
+      /The 'Order' record does not exist/,
     );
   });
 
@@ -102,7 +102,9 @@ describe('update — patch path', () => {
       containers: { Order: { partitionKeyPaths: ['/tenantId'] } },
       queryResults: [[]],
     });
-    await expect(source.update('ghost', { total: 1 })).rejects.toThrow(/no Order row with id/);
+    await expect(source.update('ghost', { total: 1 })).rejects.toThrow(
+      /The 'Order' record does not exist/,
+    );
   });
 });
 
@@ -230,7 +232,7 @@ describe('update — the row disappears mid-operation', () => {
       byId,
     );
     await expect(source.update('gone', { id: 'gone' })).rejects.toThrow(
-      /no Order row with id "gone"/,
+      /The 'Order' record does not exist/,
     );
   });
 
@@ -243,7 +245,7 @@ describe('update — the row disappears mid-operation', () => {
       },
       byId,
     );
-    await expect(source.update('gone', wide)).rejects.toThrow(/no Order row with id "gone"/);
+    await expect(source.update('gone', wide)).rejects.toThrow(/The 'Order' record does not exist/);
   });
 
   it('reports a missing row when the conditional replace answers 404', async () => {
@@ -269,7 +271,9 @@ describe('update — the row disappears mid-operation', () => {
       byId,
     );
     holder.store = built.fake.documents;
-    await expect(built.source.update('o1', wide)).rejects.toThrow(/no Order row with id "o1"/);
+    await expect(built.source.update('o1', wide)).rejects.toThrow(
+      /The 'Order' record does not exist/,
+    );
   });
 });
 

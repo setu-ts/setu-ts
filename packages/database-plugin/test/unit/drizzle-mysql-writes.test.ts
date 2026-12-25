@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { EntityNotFoundError } from '@setu-ts/common';
 import { createDrizzleDataSource } from '../../src/adapters/drizzle/drizzle-adapter.ts';
 import { UnsupportedQueryFeatureError } from '../../src/errors.ts';
 import { mysqlDrizzle } from '../fixtures/mysql-drizzle.ts';
@@ -28,7 +29,7 @@ describe('Drizzle MySQL affected-row writes', () => {
       expect(await source.deleteWhere!('a', { version: 1 })).toBe(false);
       expect(await source.deleteWhere!('a', { version: 2 })).toBe(true);
       expect(await source.delete('a')).toBe(false);
-      await expect(source.update('a', { name: 'bad' })).rejects.toThrow(/not found/);
+      await expect(source.update('a', { name: 'bad' })).rejects.toBeInstanceOf(EntityNotFoundError);
       expect(fixture.transactions).toBe(5);
     });
   }

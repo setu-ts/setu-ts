@@ -17,6 +17,7 @@ afterAll(() => {
  */
 
 import { describe, expect, it } from 'vitest';
+import { EntityNotFoundError } from '@setu-ts/common';
 import type { NormalizedQuery } from '@setu-ts/common';
 import { encodeCursor, sortFingerprint } from '@setu-ts/common';
 
@@ -71,9 +72,7 @@ describe('createD1DataSource — writes', () => {
 
   it('throws when updating a row that does not exist', async () => {
     const { source } = seeded();
-    await expect(source.update('missing', { age: 1 })).rejects.toThrow(
-      /with id .*missing.* not found/,
-    );
+    await expect(source.update('missing', { age: 1 })).rejects.toThrow(EntityNotFoundError);
   });
 
   it('deletes a row, reports true, and removes it from the table', async () => {
@@ -244,7 +243,7 @@ describe('createD1DataSource — composite keys', () => {
     const db = await seededCompositeDb();
     const source = createD1DataSource(db, COMPOSITE_TARGET);
     await expect(source.update({ tenantId: 't9', orderId: 'o9' }, { status: 'x' })).rejects.toThrow(
-      /not found/,
+      EntityNotFoundError,
     );
   });
 

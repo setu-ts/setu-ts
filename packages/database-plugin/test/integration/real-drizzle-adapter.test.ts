@@ -210,7 +210,9 @@ describe('DrizzleAdapter with the real Drizzle SQL generator', () => {
     await expect(source.create({ id: 'u1', name: 'Ada', role: 'admin' })).rejects.toThrow(
       'returned no row',
     );
-    await expect(source.update('u1', { name: 'Ada Lovelace' })).rejects.toThrow('not found');
+    await expect(source.update('u1', { name: 'Ada Lovelace' })).rejects.toThrow(
+      'record does not exist',
+    );
     expect(await source.delete('u1')).toBe(false);
 
     expect(calls.map((call) => call.sql)).toEqual([

@@ -24,6 +24,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **database-plugin, cloudflare-plugin, common** (M152a) — `update()` of a missing record throws
+  `EntityNotFoundError` (404), not a plain error (500), on every adapter; the class is now exported
+  by `@setu-ts/common`, not `@setu-ts/database-plugin`.
 - **auth-plugin** (M152a) — `RefreshTokenOptions.accessToken.expiresIn` defaults to `'15m'`, and an
   empty value throws; without it, access tokens never expired.
 - **kernel** (#648) — The "Server listening" log line names the bind address `host`, so it no longer
@@ -33,6 +36,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **database-plugin** (M152a) — With schema or database isolation, updating an unknown id answers
+  `null`, as column isolation does, instead of throwing.
 - **auth-plugin** (M152a) — Each authentication-event listener has its own queue, so a slow or hung
   one no longer makes the audit trail lose sign-ins, and events are not skipped after a timeout.
 - **auth-plugin** (M152a) — `MemoryRefreshTokenStore.revokeFamily()` reads only its own family, so a

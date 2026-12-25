@@ -1,4 +1,8 @@
-import { InvalidFieldValueError, UnknownPayloadFieldError } from '@setu-ts/common';
+import {
+  InvalidFieldValueError,
+  UnknownPayloadFieldError,
+  EntityNotFoundError,
+} from '@setu-ts/common';
 /**
  * The two {@linkcode IDataSource} implementations over a D1 binding.
  *
@@ -324,7 +328,9 @@ export function createD1DataSource(db: ID1Database, target: D1Target): IDataSour
         prepareStatement(db, buildUpdate(target, id, data)).first(),
       );
       if (row === null) {
-        throw new Error(`Entity '${target.table}' with id '${JSON.stringify(id)}' not found`);
+        throw new EntityNotFoundError(`The '${target.entity}' record does not exist.`, {
+          entity: target.entity,
+        });
       }
       return row;
     },
@@ -504,7 +510,9 @@ export function createD1TransactionDataSource(
       buffer.assertOpen();
       const current = await committed.findById(id);
       if (current === null) {
-        throw new Error(`Entity '${target.table}' with id '${JSON.stringify(id)}' not found`);
+        throw new EntityNotFoundError(`The '${target.entity}' record does not exist.`, {
+          entity: target.entity,
+        });
       }
       buffer.add(buildUpdate(target, id, data), writeContext(target, data));
       return { ...current, ...data };

@@ -155,19 +155,19 @@ describes the port and `BaseRepository`; see the backend restrictions in
 [Database: backends](https://setu-ts.dev/docs/database-backends/) rather than assuming every backend
 supports every query.
 
-| Method                                                                  | Promise result / missing record / refusal                                                                            |
-| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `findById(id: Id)`                                                      | `Entity \| null`                                                                                                     |
-| `findAll(options?: FindOptions)`                                        | `Entity[]`; no matches gives `[]`                                                                                    |
-| `findOne(options?: FindOptions)`                                        | `Entity \| null`; applies a limit of one                                                                             |
-| `create(data: Partial<Entity>)`                                         | Persisted `Entity`, including generated fields                                                                       |
-| `update(id: Id, data: Partial<Entity>)`                                 | The row the adapter's update returned; missing record rejects                                                        |
-| `delete(id: Id)`                                                        | `boolean`; `false` when missing                                                                                      |
-| `updateWhere?(id: Id, where: WritePrecondition, data: Partial<Entity>)` | `Entity \| null`; `null` when missing or predicate mismatches                                                        |
-| `deleteWhere?(id: Id, where: WritePrecondition)`                        | `boolean`; `false` when missing or predicate mismatches                                                              |
-| `exists(id: Id)`                                                        | `boolean`; `false` when missing                                                                                      |
-| `count(options?: CountOptions)`                                         | `number`; zero when no matches                                                                                       |
-| `findPage(options: PageOptions)`                                        | `Page<Entity>`; `UnsupportedQueryFeatureError` for a custom source without `findPage` (every shipped adapter has it) |
+| Method                                                                  | Promise result / missing record / refusal                                                                                                                                     |
+| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `findById(id: Id)`                                                      | `Entity \| null`                                                                                                                                                              |
+| `findAll(options?: FindOptions)`                                        | `Entity[]`; no matches gives `[]`                                                                                                                                             |
+| `findOne(options?: FindOptions)`                                        | `Entity \| null`; applies a limit of one                                                                                                                                      |
+| `create(data: Partial<Entity>)`                                         | Persisted `Entity`, including generated fields                                                                                                                                |
+| `update(id: Id, data: Partial<Entity>)`                                 | The row the adapter's update returned (see [Transactions](https://setu-ts.dev/docs/database-transactions/#transaction-isolation) for Prisma on MySQL); missing record rejects |
+| `delete(id: Id)`                                                        | `boolean`; `false` when missing                                                                                                                                               |
+| `updateWhere?(id: Id, where: WritePrecondition, data: Partial<Entity>)` | `Entity \| null`; `null` when missing or predicate mismatches                                                                                                                 |
+| `deleteWhere?(id: Id, where: WritePrecondition)`                        | `boolean`; `false` when missing or predicate mismatches                                                                                                                       |
+| `exists(id: Id)`                                                        | `boolean`; `false` when missing                                                                                                                                               |
+| `count(options?: CountOptions)`                                         | `number`; zero when no matches                                                                                                                                                |
+| `findPage(options: PageOptions)`                                        | `Page<Entity>`; `UnsupportedQueryFeatureError` for a custom source without `findPage` (every shipped adapter has it)                                                          |
 
 The interface's `@since` annotations record introduction history:
 
@@ -698,7 +698,6 @@ The topics below each have a page of their own on the website.
 | `DrizzleRepository`                       | class     |
 | `DynamoAdapter`                           | class     |
 | `EncryptedFieldQueryError`                | class     |
-| `EntityNotFoundError`                     | class     |
 | `FieldDecryptionError`                    | class     |
 | `FieldEncryptionConfigError`              | class     |
 | `ForeignKeyViolationError`                | class     |

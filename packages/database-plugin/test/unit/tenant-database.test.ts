@@ -37,7 +37,7 @@ import type {
   ITenantUnitOfWork,
   TimerHandle,
 } from '@setu-ts/common';
-import { CAPABILITIES, httpStatusHintOf } from '@setu-ts/common';
+import { CAPABILITIES, EntityNotFoundError, httpStatusHintOf } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { TenantIdRefusedError, DatabaseUnavailableError } from '../../src/errors.ts';
@@ -155,7 +155,9 @@ class FakeTenantDataSource implements IDataSource {
     data: Partial<Record<string, unknown>>,
   ): Promise<Record<string, unknown>> {
     const existing = this.adapter.rows.get(String(id));
-    if (existing === undefined) throw new Error(`no row ${String(id)}`);
+    if (existing === undefined) {
+      throw new EntityNotFoundError("The 'Note' record does not exist.", { entity: 'Note' });
+    }
     const merged = { ...existing, ...data };
     this.adapter.rows.set(String(id), merged);
     return merged;
@@ -284,7 +286,7 @@ describe('tenant database arm — isolation', () => {
     // A foreign tenant's id simply does not exist in this tenant's database.
     expect(await store.findById('a', 'Note', '2')).toBeNull();
     expect(await store.findById('b', 'Note', '1')).toBeNull();
-    await expect(store.update('a', 'Note', '2', { body: 'x' })).rejects.toThrow('no row 2');
+    expect(await store.update('a', 'Note', '2', { body: 'x' })).toBeNull();
     expect(adapters.get('a')?.rows.has('2')).toBe(false);
     expect(adapters.get('b')?.rows.has('1')).toBe(false);
   });

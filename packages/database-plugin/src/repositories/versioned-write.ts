@@ -4,12 +4,9 @@
  *
  * @module
  */
+import { EntityNotFoundError } from '@setu-ts/common';
 import type { WritePrecondition } from '@setu-ts/common';
-import {
-  EntityNotFoundError,
-  UnsupportedQueryFeatureError,
-  VersionConflictError,
-} from '../errors.ts';
+import { UnsupportedQueryFeatureError, VersionConflictError } from '../errors.ts';
 
 /** The adapter named by this package's own caller-input refusals. */
 const ADAPTER = 'database-plugin';

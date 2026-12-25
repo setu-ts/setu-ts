@@ -512,7 +512,7 @@ describe('DrizzleAdapter', () => {
     });
 
     it('throws when updating an absent row', async () => {
-      await expect(ds.update('missing', { name: 'X' })).rejects.toThrow('not found');
+      await expect(ds.update('missing', { name: 'X' })).rejects.toThrow('record does not exist');
     });
 
     it('deletes a row and reports success', async () => {

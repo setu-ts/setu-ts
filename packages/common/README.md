@@ -583,6 +583,7 @@ allowlist for baggage before forwarding it.
 | `BackendUnavailableError`             | class     |
 | `BatchConsumptionUnsupportedError`    | class     |
 | `DuplicateKeyError`                   | class     |
+| `EntityNotFoundError`                 | class     |
 | `InvalidCursorError`                  | class     |
 | `InvalidFieldValueError`              | class     |
 | `JobPriorityUnsupportedError`         | class     |

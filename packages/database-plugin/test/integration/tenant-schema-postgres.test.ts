@@ -178,6 +178,26 @@ describe('tenant schema isolation over live PostgreSQL', () => {
   );
 
   it(
+    'answers null for an unknown id, and a transaction it joined still commits',
+    { skip: skipLivePg },
+    async () => {
+      const { store, service, close } = await tenantStack();
+      try {
+        await store.create('b', 'Note', { id: '2', note: 'B' });
+        expect(await store.update('a', 'Note', '2', { note: 'x' })).toBeNull();
+        await service.transaction(async () => {
+          await store.create('a', 'Note', { id: '1', note: 'A' });
+          expect(await store.update('a', 'Note', '2', { note: 'x' })).toBeNull();
+        });
+        expect(await store.findAll('a', 'Note')).toEqual([{ id: '1', note: 'A' }]);
+        expect(await store.findAll('b', 'Note')).toEqual([{ id: '2', note: 'B' }]);
+      } finally {
+        await close();
+      }
+    },
+  );
+
+  it(
     'leaves no search_path on any pooled connection after a tenant operation',
     { skip: skipLivePg },
     async () => {
