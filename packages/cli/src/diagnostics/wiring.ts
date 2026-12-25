@@ -12,6 +12,7 @@ import {
   STARTER_ARMS,
 } from '../utils/starter-arms.ts';
 import type { Finding } from './diagnose.ts';
+import { MESSAGE_HANDLERS_EXPORT, MESSAGING_BARREL } from '../seams/messaging.ts';
 import type { ConfigAst } from './config-ast.ts';
 import { withoutImports } from './modules.ts';
 
@@ -42,7 +43,10 @@ export function strictlyReferencedOutsideImports(
   return code === undefined ? undefined : new RegExp(`\\b${symbol}\\b`).test(code);
 }
 
-/** Wiring requires a value use outside imports; registerModules requires a call. */
+/** Exports that register nothing until the configuration calls them. */
+const CALLED_EXPORTS: ReadonlySet<string> = new Set(['registerModules', MESSAGE_HANDLERS_EXPORT]);
+
+/** Wiring requires a value use outside imports; an export that is a function requires a call. */
 export function classifyWiring(
   ast: ConfigAst,
   symbol: string,
@@ -50,7 +54,7 @@ export function classifyWiring(
   if (ast.undecidable !== undefined) return 'unclassifiable';
   const names = [symbol, ...(ast.importLocals.get(symbol) ?? [])];
   const used = names.some((name) =>
-    symbol === 'registerModules' ? ast.calls.has(name) : ast.references.has(name),
+    CALLED_EXPORTS.has(symbol) ? ast.calls.has(name) : ast.references.has(name),
   );
   return used ? 'wired' : 'unwired';
 }
@@ -59,11 +63,18 @@ export function classifyWiring(
 export function wiringSites(
   installed: ReadonlySet<string>,
   generate: boolean,
+  messaging = false,
 ): ReadonlyMap<string, { readonly symbols: readonly string[]; readonly site: string }> {
   const sites = new Map<string, { readonly symbols: readonly string[]; readonly site: string }>();
-  for (const spec of generate ? scanSeamSpecs(installed) : hostSeamSpecs(installed)) {
+  for (const spec of generate
+    ? scanSeamSpecs(installed, messaging)
+    : hostSeamSpecs(installed, messaging)) {
     if (sites.has(spec.barrel)) continue;
     const key = decoratorKeyFor(spec);
+    if (spec.barrel === MESSAGING_BARREL) {
+      sites.set(spec.barrel, { symbols: spec.exports, site: 'plugins' });
+      continue;
+    }
     const symbol = decoratorExportFor(spec);
     if (generate && spec.barrel !== 'src/jobs/index.ts' && symbol === undefined) continue;
     sites.set(spec.barrel, {

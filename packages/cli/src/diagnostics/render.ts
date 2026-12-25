@@ -4,6 +4,7 @@ import { blockingLegacyRegistrations } from './legacy-registrations.ts';
 import type { Finding, ProjectDiagnosis } from './diagnose.ts';
 import { findingId, findingPath } from './ids.ts';
 import { findingDocsUrl, findingRepairPath } from './pointers.ts';
+import { MESSAGING_BARREL } from '../seams/messaging.ts';
 import { STARTER_SEAMS, starterSeamLiteral } from '../templates/seam.ts';
 import { STARTER_ARMS } from '../utils/starter-arms.ts';
 import { deriveNames, escapeName } from '../utils/names.ts';
@@ -121,6 +122,14 @@ function lines(finding: Finding): readonly string[] {
           'setu.config.ts does not call registerModules; add:',
           "  import { registerModules } from './src/modules/index.ts';",
           '  registerModules(app.router, app.services);',
+        ];
+      if (f.barrel === MESSAGING_BARREL)
+        return [
+          `setu.config.ts does not register ${symbol}(), so no generated subscription or responder runs; add:`,
+          `  import { ${symbol} } from './${f.barrel}';`,
+          f.starter === undefined
+            ? `  ${symbol}(),  // in the plugins array`
+            : `  app.register(${symbol}());  // before createApp() returns app`,
         ];
       const seam = STARTER_SEAMS.find((entry) => entry.barrel === f.barrel);
       const owner = STARTER_ARMS.find((entry) => entry.symbol === f.starter);

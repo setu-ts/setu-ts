@@ -45,6 +45,7 @@ import type { IFileSystem } from '@setu-ts/common';
 import { workspaceMemberOf } from '../app-loader.ts';
 import { memberTransportModule } from '../workspace/rewire.ts';
 import { TRANSPORT_MODULE } from '../workspace/transport-module.ts';
+import { MESSAGING_BARREL, MESSAGING_BARREL_MARKER } from '../seams/messaging.ts';
 import { MODULE_INDEX_MARKER } from '../seams/modules.ts';
 
 /** A module's CLI-owned index, the one managed file that carries an ownership marker. */
@@ -324,9 +325,13 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
             path: joinPath(dir, path),
             contents,
             managed: true,
-            // Checked again just before the write (findExisting): an index that lost
+            // Checked again just before the write (findExisting): a file that lost
             // its marker since the diagnosis is the project's own, and is refused.
-            ...(MODULE_INDEX_PATH.test(path) ? { ownedMarker: MODULE_INDEX_MARKER } : {}),
+            ...(MODULE_INDEX_PATH.test(path)
+              ? { ownedMarker: MODULE_INDEX_MARKER }
+              : path === MESSAGING_BARREL
+                ? { ownedMarker: MESSAGING_BARREL_MARKER }
+                : {}),
           });
         };
         if (transportModule !== undefined) plan(TRANSPORT_MODULE, transportModule);
@@ -443,7 +448,7 @@ async function syncUnlocked(args: ParsedArgs, deps: ICheckDependencies): Promise
           if (code !== EXIT_OK) return code;
           return await reportRemaining(await plannedFileSystem(deps.fs, formatted));
         }
-        // A module index that lost its marker line since the diagnosis is the
+        // A module index or messaging barrel that lost its marker line since the diagnosis is the
         // project's own by now (D16): refuse the whole write, as a dry run would.
         const refused = await findExisting(deps.fs, formatted);
         if (refused.length > 0) {

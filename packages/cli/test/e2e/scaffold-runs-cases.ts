@@ -1596,6 +1596,9 @@ await app.stop();
             '--devtool',
           ]),
         ).toBe(0);
+        for (const kind of ['subscription', 'responder'])
+          for (const name of ['paid', 'customer-refund-confirmation-requested'])
+            expect(await run(['g', kind, name, '--dir', `${root}/bus`])).toBe(0);
         for (const project of [plain, classes, `${root}/bus`]) {
           const formatted = await denoRun(project, ['fmt', '--check']);
           expect(formatted.code, formatted.output).toBe(0);

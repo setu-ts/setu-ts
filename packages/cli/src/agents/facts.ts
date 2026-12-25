@@ -1,5 +1,4 @@
 /** Read-only project facts. Rendering never opens a project file. */
-import type { IFileSystem } from '@setu-ts/common';
 import type { TargetRuntime } from '../constants.ts';
 import { VERSION } from '../constants.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
@@ -7,10 +6,11 @@ import { generatorMode, type GeneratorMode } from '../utils/generator-mode.ts';
 import { detectTargetRuntime } from '../utils/runtime-detector.ts';
 import { detectProject } from '../utils/project-detector.ts';
 import { readJsonManifest } from '../utils/manifest-reader.ts';
-import { joinPath } from '../utils/file-writer.ts';
+import { joinPath, type ICliFileSystem } from '../utils/file-writer.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
 import { seamsFor } from '../templates/seam.ts';
 import { availableSchematics } from '../commands/generate.ts';
+import { detectMessagingHost, hasMessagingSeam } from '../diagnostics/messaging-host.ts';
 
 /** Everything needed to render one standalone or workspace-member brief. */
 export type ProjectFacts = {
@@ -27,13 +27,14 @@ export type ProjectFacts = {
 };
 
 /** Gather facts without importing or booting application code. */
-export async function gatherFacts(fs: IFileSystem, dir: string): Promise<ProjectFacts> {
+export async function gatherFacts(fs: ICliFileSystem, dir: string): Promise<ProjectFacts> {
   const project = await detectProject(fs, dir);
   if (project.kind === 'unreadable')
     throw new Error(`Cannot read ${project.path}: ${project.reason}`);
   if (project.kind !== 'project') throw new Error(`${dir}: not a project`);
   const runtime = await detectTargetRuntime(fs, dir);
   const installed = await detectPlugins(fs, dir);
+  const messaging = await detectMessagingHost(fs, dir, installed);
   const commandBodies: Record<string, string> = {};
   for (const manifest of project.manifests) {
     const read = await readJsonManifest(fs, manifest.path);
@@ -88,10 +89,12 @@ export async function gatherFacts(fs: IFileSystem, dir: string): Promise<Project
       'db:deploy',
     ].filter((key) => Object.hasOwn(commandBodies, key)),
     commandBodies,
-    schematics: availableSchematics(installed).map((entry) => entry.name),
+    schematics: availableSchematics(installed, messaging).map((entry) => entry.name),
     // A project with modules keeps its controllers and services there, so the
     // flat homes are not part of its map.
-    seams: [...new Set(seamsFor(installed).map((seam) => seam.dir))].filter(
+    seams: [
+      ...new Set(seamsFor(installed, hasMessagingSeam(messaging)).map((seam) => seam.dir)),
+    ].filter(
       (path) =>
         !directories.includes('src/modules') ||
         (path !== 'src/controllers' && path !== 'src/services'),

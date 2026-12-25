@@ -27,6 +27,8 @@ import { generateCommandHandler } from './command-handler.ts';
 import { generateQueryHandler } from './query-handler.ts';
 import { generateEventHandler } from './event-handler.ts';
 import { generateJob } from './job.ts';
+import { generateSubscription } from './subscription.ts';
+import { generateResponder } from './responder.ts';
 import { generateMigration } from './migration.ts';
 import { generateModule } from './module.ts';
 import { generateWsRoute } from './ws-route.ts';
@@ -125,6 +127,15 @@ export interface SchematicOptions {
    * for a newly required field.
    */
   readonly fields?: readonly Field[];
+  /**
+   * The service's name, which a generated subscription or responder puts in its
+   * queue name: the workspace member's, else the package's without its scope, else
+   * the project folder's. Read by those two schematics only, and optional on the
+   * same public-interface precedent as `modules`.
+   *
+   * @since 0.15.0
+   */
+  readonly service?: string;
 }
 
 /**
@@ -150,6 +161,11 @@ export interface SchematicMetadata {
   readonly requiresPlugin?: string;
   /** Conditional gate, evaluated against the project's installed packages. */
   readonly requiresPluginWhen?: (installed: ReadonlySet<string>) => string | undefined;
+  /**
+   * Whether the project has to have messaging. Not a package gate: a starter and a
+   * `CloudflarePlugin` call serve it too, so the command reads the configuration.
+   */
+  readonly requiresMessaging?: true;
 }
 
 /**
@@ -191,6 +207,8 @@ const REGISTRY: ReadonlyMap<string, SchematicMetadata> = new Map<string, Schemat
           : undefined,
     },
   ],
+  ['subscription', { factory: generateSubscription, requiresMessaging: true }],
+  ['responder', { factory: generateResponder, requiresMessaging: true }],
   [
     'migration',
     {
@@ -235,6 +253,7 @@ export function listSchematics(): readonly {
   readonly name: string;
   readonly requiresPlugin?: string;
   readonly requiresPluginWhen?: (installed: ReadonlySet<string>) => string | undefined;
+  readonly requiresMessaging?: true;
 }[] {
   return [...REGISTRY].map(([name, { factory: _factory, ...gates }]) => ({ name, ...gates }));
 }

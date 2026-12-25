@@ -134,6 +134,11 @@ export interface ConfigAst {
    */
   readonly cloudflareMessaging: boolean;
   /**
+   * Whether that `messaging` option has an `rpc` property: `unknown` when the
+   * option is not an object literal whose keys are all visible.
+   */
+  readonly cloudflareMessagingRpc: 'set' | 'absent' | 'unknown';
+  /**
    * Whether a `ServiceDiscoveryPlugin` call's argument is the microservice
    * template's own literal: `provider: 'static'` with an empty `services` map,
    * and nothing else.
@@ -1093,22 +1098,34 @@ function finalizeFactoryCalls(state: WalkState): FactoryCallFact[] {
 }
 
 /**
- * Whether a `CloudflarePlugin` factory call's first argument is an object
- * literal with a `messaging` property.
+ * The `messaging` property of a `CloudflarePlugin` factory call whose first
+ * argument is an object literal, or undefined when no call has one.
  *
  * Read from the walked objects, whose entries skip spread elements: the Workers
  * scaffold's call carries a conditional `waitUntil` spread, which a
  * literal-entries reader refuses and this walk reads past. A computed key never
  * reaches `properties`, so it does not count.
  */
-function hasCloudflareMessaging(state: WalkState): boolean {
-  return state.pendingFactoryCalls.some((call) => {
-    if (call.pkg !== 'cloudflare-plugin' || call.factory !== 'CloudflarePlugin') return false;
+function cloudflareMessagingOption(state: WalkState): AstNode | undefined {
+  for (const call of state.pendingFactoryCalls) {
+    if (call.pkg !== 'cloudflare-plugin' || call.factory !== 'CloudflarePlugin') continue;
     const argument = call.argument;
-    if (argument === undefined || argument.type !== 'ObjectExpression') return false;
-    const fact = state.objects.get(startOf(argument));
-    return fact !== undefined && fact.properties.has('messaging');
-  });
+    if (argument === undefined || argument.type !== 'ObjectExpression') continue;
+    const option = state.objects.get(startOf(argument))?.properties.get('messaging');
+    if (option !== undefined) return option;
+  }
+  return undefined;
+}
+
+/** Whether the Workers `messaging` option configures request/reply. */
+function cloudflareRpcFact(
+  option: AstNode | undefined,
+  state: WalkState,
+): ConfigAst['cloudflareMessagingRpc'] {
+  if (option === undefined) return 'absent';
+  const fact = option.type === 'ObjectExpression' ? state.objects.get(startOf(option)) : undefined;
+  if (fact?.properties.has('rpc') === true) return 'set';
+  return fact?.complete === true ? 'absent' : 'unknown';
 }
 
 /**
@@ -1195,6 +1212,7 @@ function failedAst(reason: string, line: number): ConfigAst {
     starterOwnedPackages: new Set(),
     workers: false,
     cloudflareMessaging: false,
+    cloudflareMessagingRpc: 'unknown',
     emptyStaticDiscovery: false,
     authSignedValues: 'unknown',
     authSignedValuesSource: 'unconfirmed',
@@ -1254,6 +1272,7 @@ export async function parseConfigAst(
     walkNode(program, ROOT_CONTEXT, state);
     const reexportedCreateApp = findReexportedCreateApp(program);
     const authSignedValues = authSignedValuesFact(state);
+    const cloudflareMessaging = cloudflareMessagingOption(state);
     return {
       references: state.references,
       calls: state.calls,
@@ -1263,7 +1282,8 @@ export async function parseConfigAst(
       starterCalls: finalizeStarterCalls(state),
       starterOwnedPackages: state.starterOwnedPackages,
       workers: state.workers,
-      cloudflareMessaging: hasCloudflareMessaging(state),
+      cloudflareMessaging: cloudflareMessaging !== undefined,
+      cloudflareMessagingRpc: cloudflareRpcFact(cloudflareMessaging, state),
       emptyStaticDiscovery: hasEmptyStaticDiscovery(state),
       authSignedValues: authSignedValues.state,
       authSignedValuesSource: authSignedValues.source,

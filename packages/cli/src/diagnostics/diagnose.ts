@@ -53,6 +53,7 @@ import {
 } from './legacy-registrations.ts';
 import { compareManagedFiles, heldSeamBarrels, rewriteLosses } from './managed-files.ts';
 import { workspaceMemberOf } from '../app-loader.ts';
+import { hasMessagingSeam, readMessagingHost, type MessagingHost } from './messaging-host.ts';
 import { memberTransportModule } from '../workspace/rewire.ts';
 import { TRANSPORT_MODULE } from '../workspace/transport-module.ts';
 import { findUnlistedRegistrars } from './unlisted-registrars.ts';
@@ -231,6 +232,8 @@ export interface ProjectDiagnosis {
   readonly moduleArtifacts: ReadonlyMap<string, ArtifactScanAll['artifacts']>;
   readonly presentBarrels: ReadonlySet<string>;
   readonly hasSeams: boolean;
+  /** Whether the project has messaging, and whether the CLI owns its barrel. */
+  readonly messaging: MessagingHost;
   /**
    * What `setu sync` writes, by project-relative path: each CLI-owned file the
    * check compares, rendered from this scan. A module index appears only when it
@@ -320,7 +323,16 @@ export async function diagnoseProject(
   const layout = await projectLayout(fs, dir, layoutModules);
   const diagnosticLayout =
     modules.indexMissing.length === 0 ? layout : await projectLayout(fs, dir, modules);
-  const specs = scanSeamSpecs(installed);
+  const messaging = await readMessagingHost(
+    fs,
+    dir,
+    installed,
+    configRead.kind === 'unreadable' ? undefined : configAst,
+  );
+  // A `src/messaging/index.ts` without the CLI's marker line is the project's own:
+  // it is neither compared nor called unwired, and nothing beside it is scanned.
+  const messagingSeam = hasMessagingSeam(messaging);
+  const specs = scanSeamSpecs(installed, messagingSeam);
   // M130: a full-stack module's request-bound service registers from its index.
   const moduleScanOptions = { moduleServices: installed.has('react-router-plugin') };
   const duplicates: Finding[] = [];
@@ -450,13 +462,13 @@ export async function diagnoseProject(
     }
   }
   const generateWiring: Finding[] = [];
-  for (const [barrel, site] of wiringSites(installed, true)) {
+  for (const [barrel, site] of wiringSites(installed, true, messagingSeam)) {
     if (config === '') continue;
     const finding = wiringFinding(config, configAst, barrel, site.symbols, site.site);
     if (finding !== undefined) generateWiring.push(finding);
   }
   const wiredBarrels: string[] = [];
-  for (const [barrel, site] of wiringSites(installed, false)) {
+  for (const [barrel, site] of wiringSites(installed, false, messagingSeam)) {
     if (!presentBarrels.has(barrel)) continue;
     wiredBarrels.push(barrel);
     if (config === '') continue;
@@ -895,6 +907,7 @@ export async function diagnoseProject(
     moduleArtifacts,
     presentBarrels,
     hasSeams,
+    messaging,
     managedRenders: new Map([...managed].map(([path, { expected }]) => [path, expected])),
     rewriteLosses: rewriteLossesByPath,
   };

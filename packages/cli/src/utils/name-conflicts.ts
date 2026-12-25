@@ -20,6 +20,7 @@
  *
  * @module
  */
+import { MESSAGE_HANDLERS_PLUGIN, MESSAGING_BARREL } from '../seams/messaging.ts';
 import type { SeamArtifacts } from '../seams/seam-spec.ts';
 import { artifactNames } from './artifact-path.ts';
 import { findPluginIndicatorClaim } from './plugin-claims.ts';
@@ -144,6 +145,14 @@ export function findNameConflict(
       };
     }
   }
+
+  if (schematic === 'plugin' && kebab === MESSAGE_HANDLERS_PLUGIN)
+    return {
+      claimedBy: `the plugin ${MESSAGING_BARREL} exports for \`setu g subscription\` and \`setu g responder\``,
+      resource: `the plugin name '${kebab}'`,
+      consequence: 'the kernel refuses a duplicate plugin name, so the application would not start',
+      remedy: 'keep that name for the generated message handlers',
+    };
 
   for (const group of CONFLICT_GROUPS) {
     if (group.requiresDecorators && !decorated) continue;
