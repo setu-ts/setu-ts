@@ -145,7 +145,7 @@ export async function withProjectLock<T>(
   }
   const cancelExitRelease = fs.releaseOnExit?.(lock);
   try {
-    return await runHoldingLock(fs, lock, command, fn, report, completed);
+    return await runHoldingLock(fs, lock, command, fn, report, completed, cancelExitRelease);
   } finally {
     cancelExitRelease?.();
   }
@@ -159,6 +159,7 @@ async function runHoldingLock<T>(
   fn: () => Promise<T>,
   report: ((message: string) => void) | undefined,
   completed: (result: T) => boolean,
+  removed: (() => void) | undefined,
 ): Promise<T> {
   let result: T;
   try {
@@ -176,7 +177,7 @@ async function runHoldingLock<T>(
   } catch (failure) {
     // The command's own failure wins; a release failure is still reported beside it.
     try {
-      await releaseProjectLock(fs, lock);
+      await releaseProjectLock(fs, lock, removed);
     } catch (release) {
       report?.((release as Error).message);
     }
@@ -185,12 +186,12 @@ async function runHoldingLock<T>(
   if (completed(result)) {
     // A lock left behind blocks the next command, so failing to release fails this one;
     // the message says the command's own work is done, so it is not run again.
-    await releaseProjectLock(fs, lock, true);
+    await releaseProjectLock(fs, lock, removed, true);
     return result;
   }
   // A refused or failed command keeps its own status; the release failure is reported beside it.
   try {
-    await releaseProjectLock(fs, lock);
+    await releaseProjectLock(fs, lock, removed);
   } catch (release) {
     report?.((release as Error).message);
   }
@@ -203,9 +204,15 @@ async function runHoldingLock<T>(
  *
  * @param fs - Filesystem holding the lock
  * @param lock - The lock directory
+ * @param removed - Called once the lock is gone, before another command can be mistaken for this one
  * @param completed - True when the command itself finished, so only cleanup failed
  */
-async function releaseProjectLock(fs: IFileSystem, lock: string, completed = false): Promise<void> {
+async function releaseProjectLock(
+  fs: IFileSystem,
+  lock: string,
+  removed: (() => void) | undefined,
+  completed = false,
+): Promise<void> {
   try {
     await fs.rm(lock, { recursive: true });
   } catch (cause) {
@@ -216,6 +223,7 @@ async function releaseProjectLock(fs: IFileSystem, lock: string, completed = fal
         : `Cannot release ${escapeName(lock)}: ${reason}`,
     );
   }
+  removed?.();
   // Not recursive: a folder that holds the project's own settings, or another command's lock, stays.
   // A linked folder stays too: removing the link would succeed whatever its target holds.
   const parent = dirName(lock);

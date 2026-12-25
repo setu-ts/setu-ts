@@ -289,8 +289,13 @@ describe('project write lock', () => {
 
   it('asks the host to release the lock on exit only while it holds it', async () => {
     const events: string[] = [];
+    const fake = createFakeFs();
     const fs = {
-      ...createFakeFs(),
+      ...fake,
+      rm: async (path: string, options?: { recursive?: boolean }) => {
+        await fake.rm(path, options);
+        events.push(`removed ${path}`);
+      },
       releaseOnExit: (path: string) => {
         events.push(`armed ${path}`);
         return () => events.push('cancelled');
@@ -302,7 +307,8 @@ describe('project write lock', () => {
         return Promise.reject(new Error('stop'));
       }),
     ).rejects.toThrow('stop');
-    expect(events).toEqual([`armed ${lock}`, 'ran', 'cancelled']);
+    // Cancelled as soon as the lock is gone: the next one there may be another command's.
+    expect(events.slice(0, 4)).toEqual([`armed ${lock}`, 'ran', `removed ${lock}`, 'cancelled']);
   });
 
   it.each([
