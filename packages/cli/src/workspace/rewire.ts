@@ -606,7 +606,7 @@ function fullStackDiscoveryLines(
   if (emptyMap) {
     return hasOption === true
       ? [
-          `// remove your own ${DISCOVERY_PLUGIN_SYMBOL} call, because the starter's serviceDiscovery option registers that plugin and a second one stops the app from starting; if the starter is not given that option yet, add serviceDiscovery: ${options}()`,
+          `// remove your own ${DISCOVERY_PLUGIN_SYMBOL} call, because the starter's serviceDiscovery option registers that plugin and a second one stops the app from starting; if the starter is not given that option yet, add serviceDiscovery: ${options}(), from ${DISCOVERY_SPECIFIER}`,
         ]
       : starterDiscoveryLines(options, true);
   }

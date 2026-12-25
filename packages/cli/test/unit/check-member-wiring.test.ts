@@ -169,7 +169,7 @@ describe('an adopted member', () => {
           /\n( +)return \{\n/,
           (line) => `${line}serviceDiscovery: { provider: 'consul' },\n`,
         ),
-      /^\/\/ remove your own ServiceDiscoveryPlugin call.* add serviceDiscovery: discoveryOptions\(\)$/,
+      /^\/\/ remove your own ServiceDiscoveryPlugin call.* add serviceDiscovery: discoveryOptions\(\), from \.\/src\/discovery\/services\.ts$/,
       false,
     ],
     [
