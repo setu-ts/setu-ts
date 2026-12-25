@@ -21,38 +21,38 @@ Close the 26 smoke rows ROADMAP gives this letter, two of them High. Each was re
 
 ## 1. Contracts verified from SOURCE (not names)
 
-| Reference                    | Source (file:line)                                                                   | Verified surface / fact                                                                                                                                                                    |
-| ---------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| OpenTelemetry peer ranges    | `scripts/node-dependency-ranges.ts:47-64`, `scripts/node-manifests.ts:742-745`       | one range per package feeds the optional peer, the devDependency and the `npm:` alias of the member's `deno.json`; Deno 2.9.6 refuses an alias with a comparator range                     |
-| `IRuntimeServices.waitUntil` | `packages/common/src/runtime.ts:726`                                                 | optional `(promise) => void`; present on Workers when `RuntimePlugin` was given one                                                                                                        |
-| HTTP metrics collector       | `packages/metrics-plugin/src/collectors/http-collector.ts:181,196`                   | observes the duration after `next()`, outside the request span                                                                                                                             |
-| Exemplar store               | `packages/metrics-plugin/src/services/exemplar-store.ts:10`                          | reads `activeSpanContext()` at each observation                                                                                                                                            |
-| Request span                 | `packages/telemetry-plugin/src/middleware/telemetry-middleware.ts:155`               | stored in `ctx.state` under `TELEMETRY_SPAN_KEY`, a constant of the plugin                                                                                                                 |
-| Span status                  | `packages/telemetry-plugin/src/middleware/telemetry-middleware.ts:212`               | `>= 400` is set to error, everything else to ok                                                                                                                                            |
-| Span processor factory       | `packages/telemetry-plugin/src/services/span-processor-factory.ts`                   | passes `{ exporter }` only                                                                                                                                                                 |
-| Version strategy             | `packages/kernel/src/router/versioning.ts:28-54`                                     | `uri`, `header` with a name, `media-type` with a parameter; exported by the kernel, unknown to plugins                                                                                     |
-| `RouteInfo`                  | `packages/common/src/plugin.ts:58`                                                   | `method`, `path`, `owner?`, `definition`; nothing on how a version is selected                                                                                                             |
-| Per-version document         | `packages/openapi-plugin/src/generators/documents.ts:296`                            | filters routes by `apiVersion`; writes nothing about the selector                                                                                                                          |
-| Definition delivery          | `packages/openapi-plugin/src/transformers/zod-to-openapi.ts` `#adaptDocument`        | looks for `#` in the root only, and rewrites `#/$defs/` references only                                                                                                                    |
-| `binaryField`                | `packages/openapi-plugin/src/generators/openapi-generator.ts:156,2127`               | takes the description, drops other annotations                                                                                                                                             |
-| `@CacheEvict`                | `packages/decorator-plugin/src/decorators/caching.ts:341`                            | awaits `delete` or `clear` after the method and lets a failure reject the call                                                                                                             |
-| Follow-up delete             | `packages/cache-plugin/src/services/cache-service.ts:712-722`                        | a failed after-commit delete is a `warn`, never thrown                                                                                                                                     |
-| Gateway errors               | `packages/websocket-plugin/src/services/websocket-service.ts:890`                    | returns when the route has no `onError`; decorated gateways never set one                                                                                                                  |
-| gRPC handler errors          | `packages/grpc-plugin/src/transports/connect-router-builder.ts` `reportAndRethrow`   | always `error`, always the full stack                                                                                                                                                      |
-| HTTP level rule              | `packages/exceptions/src/middleware/error-handler.ts:386`                            | below 500 is `warn`, else `error`                                                                                                                                                          |
-| gRPC resend                  | `packages/grpc-plugin/src/client/grpc-client.ts:768-774`                             | one resend of a unary call, only for a `RefusedStream`                                                                                                                                     |
-| Drain                        | `packages/kernel/src/application/application.ts:1252,1507,3317`                      | calls `adapter.beginDrain`, optional at `packages/common/src/runtime.ts:805`; only Node has it                                                                                             |
-| Upgrade router               | `packages/common/src/runtime.ts:829`                                                 | `setUpgradeRouter?(router)`; the plugin calls it from `register` (`websocket-plugin.ts:210`), before `listen`                                                                              |
-| Bun message ceiling          | `packages/runtime/src/adapters/bun/bun-ws-upgrader.ts:99`                            | constant 16 MiB from `shared/websocket-ceiling.ts:14`                                                                                                                                      |
-| Body cap                     | `packages/runtime/src/adapters/shared/fetch-mapping.ts:49,336`                       | `RequestBodyTooLargeError` (413) from buffered reads; `raw.body` has no cap                                                                                                                |
-| Refused request on Node      | `packages/runtime/src/adapters/node/refused-request.ts:17-54`                        | 400 with a body, and one log record                                                                                                                                                        |
-| `respondWithError`           | `packages/common/src/errors/error-responder.ts:245`                                  | writes the configured error format; used by the kernel's 404                                                                                                                               |
-| Preload in pool workers      | probe, Node 24.22.1, 400 workers                                                     | 52.9 ms and 1.63 KB heap a worker today; 22.0 ms and 0.48 KB with a main-thread check; 21.4 ms and 0.17 KB with no preload                                                                 |
-| npm resolution               | probe, npm of Node 24.22.1                                                           | today's ranges fail beside Bigtable 6; with §3.1 both plugins install beside Bigtable 6 and beside Sentry 10; a 2.x SDK beside our 0.302 exporters does not, because they need `api ^1.10` |
-| 2.x SDK                      | probe, `sdk-trace`, `resources` and `sdk-metrics` 2.12.2 with the 0.302 exporters    | traces and metrics both arrive at a collector, with the service name                                                                                                                       |
-| Recursive schemas            | probe, 260 documents (13 shapes, 10 uses, id and no id)                              | today 66 are broken; with §3.8 none, and none of the 194 correct ones changes                                                                                                              |
-| Component counting           | the 260 documents, and 3,000 random ones of the plan review, with the rule of V13-61 | none is broken; expanded, the 1,500 without recursion are the same as today                                                                                                                |
-| Bun `maxPayloadLength`       | probe, Bun 1.4.5                                                                     | honours up to `2^32 - 1`; `0` closes every message                                                                                                                                         |
+| Reference                    | Source (file:line)                                                                         | Verified surface / fact                                                                                                                                                                                                                                                                                                                                        |
+| ---------------------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| OpenTelemetry peer ranges    | `scripts/node-dependency-ranges.ts:47-64`, `scripts/node-manifests.ts:742-745`             | one range per package feeds the optional peer, the devDependency and the `npm:` alias of the member's `deno.json`; Deno 2.9.6 refuses an alias with a comparator range                                                                                                                                                                                         |
+| `IRuntimeServices.waitUntil` | `packages/common/src/runtime.ts:726`                                                       | optional `(promise) => void`; present on Workers when `RuntimePlugin` was given one                                                                                                                                                                                                                                                                            |
+| HTTP metrics collector       | `packages/metrics-plugin/src/collectors/http-collector.ts:181,196`                         | observes the duration after `next()`, outside the request span                                                                                                                                                                                                                                                                                                 |
+| Exemplar store               | `packages/metrics-plugin/src/services/exemplar-store.ts:10`                                | reads `activeSpanContext()` at each observation                                                                                                                                                                                                                                                                                                                |
+| Request span                 | `packages/telemetry-plugin/src/middleware/telemetry-middleware.ts:155`                     | stored in `ctx.state` under `TELEMETRY_SPAN_KEY`, a constant of the plugin                                                                                                                                                                                                                                                                                     |
+| Span status                  | `packages/telemetry-plugin/src/middleware/telemetry-middleware.ts:212`                     | `>= 400` is set to error, everything else to ok                                                                                                                                                                                                                                                                                                                |
+| Span processor factory       | `packages/telemetry-plugin/src/services/span-processor-factory.ts`                         | passes `{ exporter }` only                                                                                                                                                                                                                                                                                                                                     |
+| Version strategy             | `packages/kernel/src/router/versioning.ts:28-54`                                           | `uri`, `header` with a name, `media-type` with a parameter; exported by the kernel, unknown to plugins                                                                                                                                                                                                                                                         |
+| `RouteInfo`                  | `packages/common/src/plugin.ts:58`                                                         | `method`, `path`, `owner?`, `definition`; nothing on how a version is selected                                                                                                                                                                                                                                                                                 |
+| Per-version document         | `packages/openapi-plugin/src/generators/documents.ts:296`                                  | filters routes by `apiVersion`; writes nothing about the selector                                                                                                                                                                                                                                                                                              |
+| Definition delivery          | `packages/openapi-plugin/src/transformers/zod-to-openapi.ts` `#adaptDocument`              | looks for `#` in the root only, and rewrites `#/$defs/` references only                                                                                                                                                                                                                                                                                        |
+| `binaryField`                | `packages/openapi-plugin/src/generators/openapi-generator.ts:156,2127`                     | takes the description, drops other annotations                                                                                                                                                                                                                                                                                                                 |
+| `@CacheEvict`                | `packages/decorator-plugin/src/decorators/caching.ts:341`                                  | awaits `delete` or `clear` after the method and lets a failure reject the call                                                                                                                                                                                                                                                                                 |
+| Follow-up delete             | `packages/cache-plugin/src/services/cache-service.ts:712-722`                              | a failed after-commit delete is a `warn`, never thrown                                                                                                                                                                                                                                                                                                         |
+| Gateway errors               | `packages/websocket-plugin/src/services/websocket-service.ts:890`                          | returns when the route has no `onError`; decorated gateways never set one                                                                                                                                                                                                                                                                                      |
+| gRPC handler errors          | `packages/grpc-plugin/src/transports/connect-router-builder.ts` `reportAndRethrow`         | always `error`, always the full stack                                                                                                                                                                                                                                                                                                                          |
+| HTTP level rule              | `packages/exceptions/src/middleware/error-handler.ts:386`                                  | below 500 is `warn`, else `error`                                                                                                                                                                                                                                                                                                                              |
+| gRPC resend                  | `packages/grpc-plugin/src/client/grpc-client.ts:768-774`                                   | one resend of a unary call, only for a `RefusedStream`                                                                                                                                                                                                                                                                                                         |
+| Drain                        | `packages/kernel/src/application/application.ts:1252,1507,3317`                            | calls `adapter.beginDrain`, optional at `packages/common/src/runtime.ts:805`; only Node has it                                                                                                                                                                                                                                                                 |
+| Upgrade router               | `packages/common/src/runtime.ts:829`                                                       | `setUpgradeRouter?(router)`; the plugin calls it from `register` (`websocket-plugin.ts:210`), before `listen`                                                                                                                                                                                                                                                  |
+| Bun message ceiling          | `packages/runtime/src/adapters/bun/bun-ws-upgrader.ts:99`                                  | constant 16 MiB from `shared/websocket-ceiling.ts:14`                                                                                                                                                                                                                                                                                                          |
+| Body cap                     | `packages/runtime/src/adapters/shared/fetch-mapping.ts:49,336`                             | `RequestBodyTooLargeError` (413) from buffered reads; `raw.body` has no cap                                                                                                                                                                                                                                                                                    |
+| Refused request on Node      | `packages/runtime/src/adapters/node/refused-request.ts:17-54`                              | 400 with a body, and one log record                                                                                                                                                                                                                                                                                                                            |
+| `respondWithError`           | `packages/common/src/errors/error-responder.ts:245`                                        | writes the configured error format; used by the kernel's 404                                                                                                                                                                                                                                                                                                   |
+| Preload in pool workers      | probe, Node 24.22.1, 400 workers                                                           | 52.9 ms and 1.63 KB heap a worker today; 22.0 ms and 0.48 KB with a main-thread check; 21.4 ms and 0.17 KB with no preload                                                                                                                                                                                                                                     |
+| npm resolution               | probe, npm of Node 24.22.1                                                                 | today's ranges fail beside Bigtable 6; with §3.1 both plugins install beside Bigtable 6 and Sentry 10, on a fresh install or when those are added later; added to or upgraded in a lockfile that already holds them they fail, unless the app lists `@opentelemetry/api@~1.10.0`; a 2.x SDK beside our 0.302 exporters does not, because they need `api ^1.10` |
+| 2.x SDK                      | probe, `sdk-trace`, `resources` and `sdk-metrics` 2.12.2 with the 0.302 exporters          | traces and metrics both arrive at a collector, with the service name                                                                                                                                                                                                                                                                                           |
+| Recursive schemas            | probe, 260 documents (13 shapes, 10 uses, id and no id)                                    | today 66 are broken; with §3.8 none, and none of the 194 correct ones changes                                                                                                                                                                                                                                                                                  |
+| Component counting           | 6,000 random documents with the rules of V13-61, recursion, bodies and parameters included | none is broken; the 5,935 that are right today mean the same                                                                                                                                                                                                                                                                                                   |
+| Bun `maxPayloadLength`       | probe, Bun 1.4.5                                                                           | honours up to `2^32 - 1`; `0` closes every message                                                                                                                                                                                                                                                                                                             |
 
 ## 2. Committed-doc conflicts — resolved here, shipped as named doc deliverables
 
@@ -72,16 +72,22 @@ Close the 26 smoke rows ROADMAP gives this letter, two of them High. Each was re
 
 - **Decision:** Widen the optional peers: `resources` and `sdk-metrics` to `>=1.30.0 <4.0.0` in both
   plugins, `api` to `>=1.9.0 <1.11.0` and `sdk-trace` to `>=2.0.0 <4.0.0` in `telemetry-plugin`. A
-  2.x SDK exports as a 3.x one does. An export that loads 1.x is refused with an error naming the
-  package and `^3.1.2`, the version npm installs with the exporters: 1.x of `resources` has no
-  `resourceFromAttributes`, and 1.x of `sdk-metrics` no `AggregationType`; 2.x and 3.x have both.
-  The range table gains a separate peer range for these packages: the devDependency and the `npm:`
-  alias keep the single range of today, because Deno refuses a comparator range in an alias.
+  2.x SDK with API 1.10 exports as a 3.x one does, run through both plugins. An export that loads
+  1.x is refused with an error naming the package and `^3.1.2`, the version npm installs with the
+  exporters: 1.x of `resources` has no `resourceFromAttributes`, and 1.x of `sdk-metrics` no
+  `AggregationType`; 2.x and 3.x have both. The range table gains a separate peer range for these
+  packages: the devDependency and the `npm:` alias keep the single range of today, because Deno
+  refuses a comparator range in an alias.
 - **Why:** npm checks an optional peer against whatever it hoisted, even when nothing uses it. M152d
-  changes nothing in `add database`.
+  changes nothing in `add database`. One case stays, because npm also resolves absent optional peers
+  against the lockfile: a plugin added to, or upgraded in, a project that already has Bigtable 6 or
+  Sentry 10. Both READMEs and the upgrade guide give the way out,
+  `npm install @opentelemetry/api@~1.10.0`. `setu add telemetry` already installs it; M152d is told
+  that `setu add metrics` does not.
 - **Test home:** `test/node-dependency-ranges.test.ts` (new); `test/unit/node-manifests.test.ts`,
   which refuses an alias with a space or a comparator; `otlp-producer.test.ts` and `tracer.test.ts`
-  with a 1.x-shaped module; real installs beside Bigtable 6 and Sentry 10 recorded in the PR.
+  with a 1.x-shaped module; real installs beside Bigtable 6 and Sentry 10 recorded in the PR: fresh,
+  added before and after, and with the way out.
 
 ### 3.2 D2 — The telemetry preload and pool workers (V14-87)
 
@@ -160,19 +166,20 @@ Close the 26 smoke rows ROADMAP gives this letter, two of them High. Each was re
   `Aborted`, `OutOfRange`) log at `warn` with code and message, no stack. So does the cancellation
   itself, when the client ended the call by leaving or by its deadline: the call's signal is
   aborted, and the error, or a cause at any level, is that signal's own reason (compared by
-  identity; on Node it is a string), an error named `AbortError` (the AWS SDK throws one without a
-  cause), or a Connect error with `Canceled` or `DeadlineExceeded`. Every other failure logs at
-  `error` with the stack, as today, also after the client has left: a `TimeoutError` of the
-  handler's own is one. A call cut by the server's own drain bound has the same reason and logs at
-  `warn`; the drain line already says why. The Node adapter knows no gRPC code; it writes no
-  "Response trailers failed" line for a request that was aborted, because nobody is left to read
-  them.
+  identity; on Node it is a string), an `AbortError` with the reason as its message (the AWS SDK) or
+  with the platform's own `code` (20 or `ABORT_ERR`), or a Connect error with `Canceled` or
+  `DeadlineExceeded`. Every other failure logs at `error` with the stack, as today, also after the
+  client has left: a `TimeoutError` of the handler's own is one. A call cut by the server's own
+  drain bound has the same reason and logs at `warn`; the drain line already says why. The Node
+  adapter knows no gRPC code; it writes no "Response trailers failed" line for a request that was
+  aborted, because nobody is left to read them.
 - **Why:** It is the framework's HTTP rule. Probed: one client abort writes two `error` lines today.
 - **Test home:** `handler-error-logging.test.ts`, a table over all sixteen codes, and
   `grpc-log-levels-real.test.ts` (new, integration): a client abort and a client deadline, unary and
   streaming, over HTTP/2: at most one line, none at `error`; the handler's own timeout and a
-  `TypeError` after the client left: `error`; an error whose cause is the reason, and an
-  `AbortError` without one: `warn`.
+  `TypeError` after the client left, and the `AbortError` ioredis throws for a lost connection:
+  `error`; an error whose cause is the reason, and an `AbortError` as the AWS SDK and as the
+  platform throw it: `warn`.
 
 ### 3.7 D7 — One `Host` rule (V14-172, V14-173)
 
@@ -201,7 +208,7 @@ Close the 26 smoke rows ROADMAP gives this letter, two of them High. Each was re
   | `Host` with `"`, `{`, `}`, a backtick or a comma                           | Node and Deno serve; Bun 500, and serves the comma                                                                                             | 400                                                                   |
   | absolute target with a bad authority, good `Host`                          | Node 400 for `h:99999`, but serves `u@b.test` and `b,c`; Deno serves until something parses the URL; Bun drops the authority and serves `Host` | 400 on Node and Deno; Bun unchanged, as the application never sees it |
   | `CONNECT`                                                                  | Bun 500 for `1.2.3.4:80`, else 404                                                                                                             | 400 on Bun                                                            |
-  | HTTP/2, bad `:authority`                                                   | Node 400, or a stream reset for userinfo; Deno 500, or served with userinfo                                                                    | 400 on Deno; Node unchanged                                           |
+  | HTTP/2, bad `:authority`                                                   | Node 400 for `h:99999`, a stream reset for userinfo, but serves `a,b` and `web.1`; Deno 500, or served with userinfo                           | 400 on Deno, and on Node for those it serves                          |
   | HTTP/2, good `:authority`, bad `host`                                      | served, and `h:99999` or `a,b` is shown to the application; Node, and Bun with `http2`, hide a value with a `/`                                | 400 wherever the application would see the value                      |
   | absent on HTTP/1.1                                                         | Node and Bun 400, Bun with `http2` serves it, a Node upgrade reads `localhost`; Deno its listener's name                                       | unchanged; Deno cannot tell it from HTTP/1.0                          |
   | absent on HTTP/1.0                                                         | Node serves the listen hostname or answers 400; Deno its listener's name; Bun 500                                                              | 400 on Bun, which has no URL to serve                                 |
@@ -238,11 +245,15 @@ Close the 26 smoke rows ROADMAP gives this letter, two of them High. Each was re
   comparison is built, `packages/openapi-plugin/test/integration/random-schemas.test.ts` (new). It
   generates schemas with ids, clones, recursion and shared children, uses each at one to three
   sites, whole and nested, as a response, a request body and a parameter, and compares the document
-  of `develop` with the branch's. With every reference expanded, and an `allOf` of one member
-  merged, the two must be the same, save for what V14-175 adds and for documents that `develop`
-  writes with a broken reference. Checked on the prototypes: the same in 1,500 of 1,500. It runs
-  after each fix. The committed test keeps the generator and the rules that need no old output:
-  references resolve, no `#`, no self-reference, annotations kept.
+  of `develop` with the branch's. The two must mean the same: compared with references followed (a
+  pair already being compared counts as equal, for recursion), an `allOf` of one member merged, a
+  nested `anyOf` flattened and equal members merged, save for what V14-175 adds and for documents
+  that `develop` writes with a broken reference. Every name declared with `id` stays, too; the
+  generator uses a copy of a named schema on one route only, because on two it loses the name today
+  as well. Its schemas include unions, nullables of nullables, recursion, bodies and parameters.
+  Checked on the prototypes: the same in all 5,935 random documents that `develop` writes without a
+  broken reference. It runs after each fix. The committed test keeps the generator and the rules
+  that need no old output: references resolve, no `#`, no self-reference, annotations kept.
 
 ### 3.9 D9 — The service name on OTLP metrics (V14-35)
 
@@ -278,7 +289,8 @@ Close the 26 smoke rows ROADMAP gives this letter, two of them High. Each was re
   `RequestBodyTooLargeError` and `RequestBodyReadError` move to `common`, and `runtime` re-exports
   the same classes. The first takes an optional name for the limit, so its message names `maxBytes`
   when the call set the bound. The two background-jobs examples move to it and keep their byte
-  count; a missing body is an upload of zero bytes, which they delete and refuse with 400.
+  count; they read the first chunk with bytes before they call `putStream`, so a missing body is a
+  400 that leaves an object stored under the same key untouched.
 
   | Case                                                | Behaviour                                                                                               |
   | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -304,8 +316,8 @@ Close the 26 smoke rows ROADMAP gives this letter, two of them High. Each was re
 - **Test home:** `packages/runtime/test/unit/body-stream.test.ts` (new) with one row per case,
   `kernel/test/unit/inject-body-stream.test.ts` (new) for both kernel classes, `FormData` through
   `app.fetch` and `app.dispatch` included, `testing/test/unit/mock-context.test.ts`, the Deno and
-  Bun integration tests, and the examples' smoke scripts. The examples keep a byte count for their
-  reply.
+  Bun integration tests, and the examples' smoke scripts, with an empty `POST` on a used key: 400,
+  and the old object is still there. The examples keep a byte count for their reply.
 
 ### 3.12 D12 — The WebSocket limit on Bun (V13-41)
 
@@ -328,13 +340,15 @@ Each entry gives the cause, the fix and the test that fails without it.
   by the service: `warn` without a stack when `fallbackErrorStatus(error)` is below 500, else
   `error` with it, the HTTP rule, naming the route and event and adding no frame. A handler that
   fails and whose error reply also fails writes one line. A send on a connection that is no longer
-  open, by the handler or by the framework, throws a marked internal error, and that one logs at
-  `debug`: the client left. Any other failure after the client left keeps its level. An event name
-  is cut at `MAX_LOGGED_EVENT_LENGTH`. Socket and protocol errors reach the same function from the
-  adapters and any client can cause them, so they log at `debug`. A route with `onError` keeps
-  today's behaviour. Test: `gateway-events.test.ts`, a hand-registered route, an unmasked frame, a
-  client that leaves before the acknowledgement and one that leaves before the handler's own send:
-  none writes an `error`. A handler that fails otherwise after the client left still does.
+  open throws a marked internal error that names the connection. On the connection whose frame is
+  being handled it logs at `debug`: the client left. On another one it logs at `warn`: the caller is
+  still there and gets an error reply. Any other failure after the client left keeps its level. An
+  event name is cut at `MAX_LOGGED_EVENT_LENGTH`. Socket and protocol errors reach the same function
+  from the adapters and any client can cause them, so they log at `debug`. A route with `onError`
+  keeps today's behaviour. Test: `gateway-events.test.ts`, a hand-registered route, an unmasked
+  frame, a client that leaves before the acknowledgement and one that leaves before the handler's
+  own send: none writes an `error`. A handler that sends to another, closed connection writes a
+  `warn`, and one that fails otherwise after the client left an `error`.
 - **V14-32** — `http-collector.ts:181,196` observes after the telemetry middleware (priority 30,
   inside the collector's 20) has ended the span, so nothing is active. `TELEMETRY_SPAN_KEY` moves to
   `common`; the collector reads that span and records inside the exemplar store's new internal
@@ -370,8 +384,9 @@ Each entry gives the cause, the fix and the test that fails without it.
   `spanProcessor: 'batch'`, and with `tracerProviderFactory`, which brings its own processors. The
   README also lists `tracerProviderFactory`. Test: `span-processor-factory.test.ts` and a real-SDK
   run.
-- **V14-64** — `grpc-client.ts:298` resends only a `RefusedStream`. `markTransport` now also records
-  how each transport call ended. When every transport call of an attempt failed without a
+- **V14-64** — `grpc-client.ts:298` resends only a `RefusedStream`. The client now records how each
+  transport call ended: in `markTransport`, and for a client without interceptors, which does not
+  install it, from its one call. When every transport call of an attempt failed without a
   connection, none is pending, and the attempt's own error is one of theirs, the attempt is resent
   like a `RefusedStream`: once, unary only, within the call's deadline, and the instance still
   counts a failure. "Without a connection" means a system error with `syscall` `connect` or
@@ -395,12 +410,16 @@ Each entry gives the cause, the fix and the test that fails without it.
 - **V14-75** — `application.ts:1478` answers 503 on a kept-alive connection. The Deno and Bun
   adapters gain `beginDrain`; from then on their HTTP/1.1 responses carry `Connection: close`,
   except an upgrade response. Node sets `shouldKeepAlive = false` on an HTTP/1.1 response; HTTP/2
-  keeps its GOAWAY. On Node and Bun a request whose declared body was not read to its end keeps its
-  connection: they close at once, and a client that is still sending would lose the 503 (probed on
-  both: 40 of 40 at 8 MiB, none with this rule). Probed: Bun 1.4.5 closes the socket itself, Deno
-  2.9.6 sends the header and leaves closing to the client. Test:
-  `drain-unprocessed-marker-node.test.ts` and `runtime-edges-bun-deno.test.ts`, reading raw bytes; a
-  streamed 8 MiB `fetch` upload during the drain still gets its 503 on both;
+  keeps its GOAWAY. Node and Bun close at once, and a client that is still sending would lose the
+  503 (probed on both: 40 of 40 at 8 MiB). So when a declared body was not read to its end, a
+  `Content-Length` of at most 64 KiB is first read, for at most 250 ms, and the response closes the
+  connection; a larger, chunked or late body keeps its connection. Probed on both, 5 bytes to 8 MiB,
+  buffered, streamed and split: every 503 arrives, a client that sends small `POST`s gets one
+  connection per request, and one that never sends its body gets the 503 after 250 ms. Probed: Bun
+  1.4.5 closes the socket itself, Deno 2.9.6 sends the header and leaves closing to the client.
+  Test: `drain-unprocessed-marker-node.test.ts` and `runtime-edges-bun-deno.test.ts`, reading raw
+  bytes; during the drain a small JSON `POST` gets its 503 and a closed connection, a declared body
+  that never comes gets its 503, and a streamed 8 MiB `fetch` upload gets its own, on both;
   `deno-http-adapter.test.ts:382` is inverted.
 - **V14-88** — documentation, C2. The section says that each pool, unless given a `size`, takes the
   CPU count, and gives the example of modules that all have a size and sum to `maxWorkers`, with
@@ -411,12 +430,15 @@ Each entry gives the cause, the fix and the test that fails without it.
 - **V13-61** — in one conversion Zod visits children before their parent, so a second use of an
   already counted schema counts its children again. While counting, the transformer tags each node,
   then walks the converted result from the root through its `$defs`, asks the hook once for every
-  use, outermost first, and goes below a schema only at its first use on that side. An anonymous
-  schema is then a component when it is really used in two places, as the README says, however many
-  routes use its parent: `Money`, used by `Order` and by its `Line`, is one. Over 1,500 random
-  documents, components with a single reference fall from 1,151 to 154. A described copy still
-  counts as a schema of its own, as today. Test: `component-naming.test.ts`: the row's case, the
-  child outside before and after its parent in one response, and `/order` with `/lines`.
+  use, outermost first, and goes below a schema only at its first use on that side. An unnamed copy
+  of a schema with an `id` is asked for once per conversion, as today, so that the copy does not
+  take the component from the name. An anonymous schema is then a component when it is really used
+  in two places, as the README says, however many routes use its parent: `Money`, used by `Order`
+  and by its `Line`, is one. Over 1,500 random documents, components with a single reference fall
+  from 1,151 to 154. A described copy still counts as a schema of its own, as today. Test:
+  `component-naming.test.ts`: the row's case, the child outside before and after its parent in one
+  response, `/order` with `/lines`, and a refined, a described and a narrowed copy of a named schema
+  twice in one response and inside a recursive parent: the name stays.
 - **V14-23** — no page answers `https://setu-ts.dev/errors` or a type below it. An index page and a
   page for each type the framework writes, from one data file: the eleven of
   `DATABASE_PROBLEM_TYPES`, `validation`, `not-acceptable`, `unsupported-api-version`, and, for the
@@ -434,24 +456,24 @@ Each entry gives the cause, the fix and the test that fails without it.
 **Changes for applications,** shipped in minor 0.15.0. Each gets one CHANGELOG line and the JSDoc
 and README edits of its package; "step" means a short step in `docs/upgrading.md` too.
 
-| Change                                                                                                 | From            | Step                     |
-| ------------------------------------------------------------------------------------------------------ | --------------- | ------------------------ |
-| An export refuses a 1.x OpenTelemetry SDK                                                              | D1              | —                        |
-| A failed eviction no longer fails the call, nor rolls back an outer transaction                        | D3              | step                     |
-| Documents with versioned routes name the version; under `media-type` their media types change          | D5              | step: regenerate clients |
-| gRPC caller faults log at `warn`; an aborted call writes at most one line                              | D6              | step: alerts             |
-| Bad, empty and repeated `Host` answer 400                                                              | D7              | step                     |
-| Recursive schemas get valid references                                                                 | D8              | step: regenerate clients |
-| `hono-app` is gone as a service name                                                                   | D9              | step: dashboards         |
-| Bun refuses a message over the plugin's limit itself; `onClose` gets 1006                              | D12             | step                     |
-| New log lines: gateway errors, export outages                                                          | V14-24, V14-38  | —                        |
-| A 4xx no longer marks a server span as an error or records its exception; a throw records its status   | V14-36          | step: trace alerts       |
-| Static refusals carry the configured error body                                                        | V14-46          | —                        |
-| A gRPC call that never connected is resent once                                                        | V14-64          | —                        |
-| Connections close while draining, on every runtime                                                     | V14-75          | —                        |
-| Built-in HTTP metrics carry exemplars; Workers stay alive for exports                                  | V14-32, D4      | —                        |
-| Upload fields keep their annotations; the start warning skips description-only responses               | V14-175, V14-71 | —                        |
-| A schema is a component when it is really used twice; others are written inline, and some names change | V13-61          | step: regenerate clients |
+| Change                                                                                                 | From            | Step                              |
+| ------------------------------------------------------------------------------------------------------ | --------------- | --------------------------------- |
+| An export refuses a 1.x OpenTelemetry SDK; peers accept 1.30 to 3.x                                    | D1              | step: beside an existing Bigtable |
+| A failed eviction no longer fails the call, nor rolls back an outer transaction                        | D3              | step                              |
+| Documents with versioned routes name the version; under `media-type` their media types change          | D5              | step: regenerate clients          |
+| gRPC caller faults log at `warn`; an aborted call writes at most one line                              | D6              | step: alerts                      |
+| Bad, empty and repeated `Host` answer 400                                                              | D7              | step                              |
+| Recursive schemas get valid references                                                                 | D8              | step: regenerate clients          |
+| `hono-app` is gone as a service name                                                                   | D9              | step: dashboards                  |
+| Bun refuses a message over the plugin's limit itself; `onClose` gets 1006                              | D12             | step                              |
+| New log lines: gateway errors, export outages                                                          | V14-24, V14-38  | —                                 |
+| A 4xx no longer marks a server span as an error or records its exception; a throw records its status   | V14-36          | step: trace alerts                |
+| Static refusals carry the configured error body                                                        | V14-46          | —                                 |
+| A gRPC call that never connected is resent once                                                        | V14-64          | —                                 |
+| Connections close while draining, on every runtime                                                     | V14-75          | —                                 |
+| Built-in HTTP metrics carry exemplars; Workers stay alive for exports                                  | V14-32, D4      | —                                 |
+| Upload fields keep their annotations; the start warning skips description-only responses               | V14-175, V14-71 | —                                 |
+| A schema is a component when it is really used twice; others are written inline, and some names change | V13-61          | step: regenerate clients          |
 
 `PUBLIC_API.md` gets every symbol and option below, and the corrections of §2.
 
@@ -478,30 +500,30 @@ and README edits of its package; "step" means a short step in `docs/upgrading.md
 
 ## 5. Implementation files
 
-| File                                                                                                                                                                                                                                             | Purpose                                                    |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------- |
-| `common/src/{http,plugin,runtime,index}.ts`, `services/telemetry.ts`, `telemetry-span-key.ts` (new)                                                                                                                                              | the optional members and the moved key                     |
-| `common/src/body-stream.ts`, `errors/request-body.ts` (new), `common/deno.json`, `scripts/node-manifests.ts` (`sourcePaths`), `test/deno-lane/lane.config.json`, `test/api-docs-generation.test.ts`; the manifests and tsconfigs are regenerated | the bounded stream, its two errors and its subpath (§3.11) |
-| `scripts/{node-dependency-ranges,node-manifests}.ts`, two manifests, `pnpm-lock.yaml`                                                                                                                                                            | §3.1                                                       |
-| `runtime/src/adapters/shared/host-header.ts` (new)                                                                                                                                                                                               | the one `Host` check                                       |
-| `runtime/src/adapters/{node,deno,bun}/*-http-adapter.ts`, `node/node-ws-upgrader.ts`                                                                                                                                                             | `Host`, drain, message limit, trailers log                 |
-| `runtime/src/adapters/bun/bun-ws-upgrader.ts`, `shared/websocket-ceiling.ts`                                                                                                                                                                     | §3.12                                                      |
-| `runtime/src/adapters/shared/fetch-mapping.ts`                                                                                                                                                                                                   | `bodyStream`                                               |
-| `kernel/src/application/{inject-body,dispatched-request}.ts`, `testing/src/mock-context.ts`                                                                                                                                                      | `bodyStream`                                               |
-| `kernel/src/router/router.ts`, `application/response-schemas.ts`                                                                                                                                                                                 | version selector, start warning                            |
-| `telemetry-plugin/src/exporters/reporting-exporter.ts` (new)                                                                                                                                                                                     | failure reporting and `waitUntil`                          |
-| `telemetry-plugin/src/{middleware,services,tracing,plugin,interfaces}/*`                                                                                                                                                                         | status, batch options, flush, service name                 |
-| `metrics-plugin/src/export/{otlp-producer,push-report (new)}.ts`                                                                                                                                                                                 | service name, SDK refusal, reporting                       |
-| `metrics-plugin/src/plugin/metrics-plugin.ts`, `collectors/http-collector.ts`, `services/exemplar-store.ts`                                                                                                                                      | order, exemplars                                           |
-| `openapi-plugin/src/{transformers,generators,interfaces}/*`, `services/openapi-service.ts`, `plugin/openapi-plugin.ts`                                                                                                                           | §3.5, §3.8, §3.10, V14-175, V13-61                         |
-| `sdk/src/codegen/{openapi-codegen,openapi-types}.ts`                                                                                                                                                                                             | marked header, `x-setu-accept`                             |
-| `decorator-plugin/src/decorators/caching.ts`                                                                                                                                                                                                     | §3.3                                                       |
-| `websocket-plugin/src/services/websocket-service.ts`                                                                                                                                                                                             | V14-24                                                     |
-| `websocket-plugin/src/plugin/websocket-plugin.ts`                                                                                                                                                                                                | passes the limit of §3.12                                  |
-| `grpc-plugin/src/transports/connect-router-builder.ts`, `client/{grpc-client,call-outcome}.ts`                                                                                                                                                   | §3.6, V14-64                                               |
-| `static-plugin/src/handler/static-handler.ts`, `services/static-files-service.ts`                                                                                                                                                                | V14-46                                                     |
-| `apps/background-jobs`, `apps/background-jobs-decorators` upload routes                                                                                                                                                                          | §3.11                                                      |
-| `website/src/data/problem-types.ts`, `src/pages/errors/{index,[type]}.astro` (new), `scripts/check-links.mjs`                                                                                                                                    | V14-23                                                     |
+| File                                                                                                                                                                                                                                                                                     | Purpose                                                    |
+| ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `common/src/{http,plugin,runtime,index}.ts`, `services/telemetry.ts`, `telemetry-span-key.ts` (new)                                                                                                                                                                                      | the optional members and the moved key                     |
+| `common/src/body-stream.ts`, `errors/request-body.ts` (new), `common/deno.json`, `scripts/node-manifests.ts` (`sourcePaths`), `test/deno-lane/lane.config.json`, `test/api-docs-generation.test.ts`, `test/fixtures/snippets/tsconfig.json`; the manifests and tsconfigs are regenerated | the bounded stream, its two errors and its subpath (§3.11) |
+| `scripts/{node-dependency-ranges,node-manifests}.ts`, two manifests, `pnpm-lock.yaml`                                                                                                                                                                                                    | §3.1                                                       |
+| `runtime/src/adapters/shared/host-header.ts` (new)                                                                                                                                                                                                                                       | the one `Host` check                                       |
+| `runtime/src/adapters/{node,deno,bun}/*-http-adapter.ts`, `node/node-ws-upgrader.ts`                                                                                                                                                                                                     | `Host`, drain, message limit, trailers log                 |
+| `runtime/src/adapters/bun/bun-ws-upgrader.ts`, `shared/websocket-ceiling.ts`                                                                                                                                                                                                             | §3.12                                                      |
+| `runtime/src/adapters/shared/fetch-mapping.ts`                                                                                                                                                                                                                                           | `bodyStream`                                               |
+| `kernel/src/application/{inject-body,dispatched-request}.ts`, `testing/src/mock-context.ts`                                                                                                                                                                                              | `bodyStream`                                               |
+| `kernel/src/router/router.ts`, `application/response-schemas.ts`                                                                                                                                                                                                                         | version selector, start warning                            |
+| `telemetry-plugin/src/exporters/reporting-exporter.ts` (new)                                                                                                                                                                                                                             | failure reporting and `waitUntil`                          |
+| `telemetry-plugin/src/{middleware,services,tracing,plugin,interfaces}/*`                                                                                                                                                                                                                 | status, batch options, flush, service name                 |
+| `metrics-plugin/src/export/{otlp-producer,push-report (new)}.ts`                                                                                                                                                                                                                         | service name, SDK refusal, reporting                       |
+| `metrics-plugin/src/plugin/metrics-plugin.ts`, `collectors/http-collector.ts`, `services/exemplar-store.ts`                                                                                                                                                                              | order, exemplars                                           |
+| `openapi-plugin/src/{transformers,generators,interfaces}/*`, `services/openapi-service.ts`, `plugin/openapi-plugin.ts`                                                                                                                                                                   | §3.5, §3.8, §3.10, V14-175, V13-61                         |
+| `sdk/src/codegen/{openapi-codegen,openapi-types}.ts`                                                                                                                                                                                                                                     | marked header, `x-setu-accept`                             |
+| `decorator-plugin/src/decorators/caching.ts`                                                                                                                                                                                                                                             | §3.3                                                       |
+| `websocket-plugin/src/services/websocket-service.ts`                                                                                                                                                                                                                                     | V14-24                                                     |
+| `websocket-plugin/src/plugin/websocket-plugin.ts`                                                                                                                                                                                                                                        | passes the limit of §3.12                                  |
+| `grpc-plugin/src/transports/connect-router-builder.ts`, `client/{grpc-client,call-outcome}.ts`                                                                                                                                                                                           | §3.6, V14-64                                               |
+| `static-plugin/src/handler/static-handler.ts`, `services/static-files-service.ts`                                                                                                                                                                                                        | V14-46                                                     |
+| `apps/background-jobs`, `apps/background-jobs-decorators` upload routes                                                                                                                                                                                                                  | §3.11                                                      |
+| `website/src/data/problem-types.ts`, `src/pages/errors/{index,[type]}.astro` (new), `scripts/check-links.mjs`                                                                                                                                                                            | V14-23                                                     |
 
 ## 6. Test plan (every `src/` file mapped; per-file 90% bar)
 
@@ -566,7 +588,7 @@ Trust boundaries touched, and what the audit has to prove, each with a positive 
 | gRPC log level (§3.6)          | a real fault hidden as `warn`                                           | only the ten caller codes, and the cancellation of a call the client ended                                                                                   | an unknown error is still `error` with its stack, also after the client has left; so is a server code on a live call                                                                                                                                                                   |
 | gRPC resend (V14-64)           | a call run twice                                                        | only when every transport call failed without a connection; unary, once                                                                                      | neither a reset after connecting, nor an interceptor's own failed connection, nor an interceptor's fallback call, nor a second transport call, nor one still pending causes a resend; the README names the one case an interceptor must avoid, rethrowing the refusal after a fallback |
 | Cache eviction (§3.3)          | stale data served after a permission change                             | documented; the warning names the method; `cache.delete()` in the method still fails the call                                                                | the README says that a failed eviction leaves the old value until it expires                                                                                                                                                                                                           |
-| Drain (V14-75)                 | a header removed, a handshake broken, the 503 lost                      | only `Connection` is set, during drain, never on an upgrade, nor on Node or Bun over an unread body                                                          | no other header changes; a client that is still sending gets the 503                                                                                                                                                                                                                   |
+| Drain (V14-75)                 | a header removed, a handshake broken, the 503 lost                      | only `Connection` is set, during drain, never on an upgrade, nor on Node or Bun over a body that is still unread                                             | no other header changes; a client that reads while it sends gets the 503 (`@hono/node-server` ends an unread request after 500 ms); a declared body that never comes delays it by 250 ms at most, and does not hold the drain                                                          |
 | Workers flush (§3.4)           | a telemetry fault fails a request                                       | the promise never rejects; a throwing `waitUntil` is ignored                                                                                                 | with the collector down, every response is unchanged and nothing is uncaught                                                                                                                                                                                                           |
 | API-key header (§3.10)         | a key written into the document                                         | name only, never a value or an example                                                                                                                       | the document holds no key                                                                                                                                                                                                                                                              |
 
@@ -604,7 +626,8 @@ brings OpenTelemetry 1.x. Our optional peers ask for 3.x
 | **A (recommended)** | Accept 1.30 up to 4 for `resources` and `sdk-metrics`, 2.x or 3.x for `sdk-trace`, and API 1.9 or 1.10; refuse a loaded 1.x SDK with a named error | [Sentry](https://github.com/getsentry/sentry-javascript/blob/develop/packages/opentelemetry/package.json) and [@vercel/otel](https://www.npmjs.com/package/@vercel/otel) also accept API 1.9 and later | Nobody has to act; exporting with 1.x is refused, and the error names 3.x                | Small; fixes both plugins with no CLI change, also beside Sentry 10, which brings 2.x |
 | B                   | `setu add database` also installs the OpenTelemetry 3.x set                                                                                        | no analogue found                                                                                                                                                                                      | Every Bigtable project gets packages it may not use; adding Bigtable by hand still fails | Small, in M152d; fixes only the CLI path                                              |
 
-**Why A:** it fixes the cause for every way of installing.
+**Why A:** it fixes the cause; the one install it leaves, a plugin added to a project that already
+has Bigtable, has a one-line way out.
 
 **Decision D2 (V14-87):** what does the telemetry preload do in pool workers? **Context:** pool
 workers inherit `--import`, so each one registers a hook that nothing there uses. That costs 52.9 ms
