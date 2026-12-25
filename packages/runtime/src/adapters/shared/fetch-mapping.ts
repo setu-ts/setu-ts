@@ -28,7 +28,7 @@ import { RequestBodyTooLargeError } from '@setu-ts/common';
 const decoder = new TextDecoder();
 
 /** What `URL` may rewrite in a path: dot segments, a backslash, and the characters it encodes. */
-const REWRITTEN_BY_URL = /\/\.|%2e|[\\"<>^`{}\u007f-\uffff]/i;
+const REWRITTEN_BY_URL = /\/\.|%2e|[ \\"<>^`{}\u007f-\uffff]/i;
 
 /** Shared empty body — a bodyless request allocates nothing. */
 const EMPTY_BODY = new Uint8Array(0);
@@ -398,29 +398,28 @@ export function releasesOnRefusal(
  * `{` or `é`. It does NOT percent-decode and it does NOT collapse
  * empty segments — `/a%2Fb` and `//a` both survive verbatim.
  *
- * The slice is therefore returned as-is unless it contains `/.`, a backslash,
- * a percent-encoded dot (`%2e`/`%2E`) or a character `URL` encodes in a path,
- * where `URL` decides instead. Deno hands such a character over as sent, while
- * Node and Bun have it encoded already. The encoded dots are load-bearing
- * rather than defensive: WHATWG resolves `%2e%2e` as a dot-segment, so
- * `/%2e%2e/admin` normalizes to `/admin`, and a guard testing only literal dots
- * answered `/%2e%2e/admin` — a routing divergence, found by probing this function against `URL` over a corpus
- * rather than by reading it. The authority scan stops at the first `/`, `?`
- * or `#` for the same reason: scanning for `/` alone let a slash inside a
- * query pose as the path.
+ * The slice is therefore returned as-is unless it contains `/.`, a backslash, a
+ * percent-encoded dot (`%2e`/`%2E`) or a character `URL` encodes in a path, where
+ * `URL` decides instead. Deno hands such a character over as sent. The encoded
+ * dots are load-bearing rather than defensive: WHATWG resolves `%2e%2e` as a
+ * dot-segment, so `/%2e%2e/admin` normalizes to `/admin`, and a guard testing
+ * only literal dots answered `/%2e%2e/admin` — a routing divergence, found by
+ * probing this function against `URL` over a corpus rather than by reading it.
+ * The authority scan stops at the first `/`, `?` or `#` for the same reason:
+ * scanning for `/` alone let a slash inside a query pose as the path.
  *
- * With those guards this equals `new URL(url).pathname` for every input,
- * which is what separates it from the string-slicing `getPath` Hono uses:
- * that one stops normalizing dot-segments, so `/foo/../admin` would cease to
- * resolve to `/admin` and would route somewhere else. Nothing here changes
- * routing.
+ * With those guards this equals `new URL(url).pathname` for every input but a raw
+ * control character, which no server passes on, which is what separates it from
+ * the string-slicing `getPath` Hono uses: that one stops normalizing
+ * dot-segments, so `/foo/../admin` would cease to resolve to `/admin` and would
+ * route somewhere else. Nothing here changes routing.
  *
  * An encoded dot-segment (`/a/..%2fb`) trips the guard and takes the fallback
  * although the answer is unchanged — a wasted parse on a rare input, never a
  * wrong result.
  *
  * @param url - An absolute request URL
- * @returns The path, identical to `new URL(url).pathname`
+ * @returns The path, as `new URL(url).pathname` gives it
  */
 export function extractPath(url: string): string {
   const schemeEnd = url.indexOf('://');

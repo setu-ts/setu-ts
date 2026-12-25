@@ -44,6 +44,7 @@ const CASES: readonly string[] = [
   // Every other printable ASCII character; `URL` encodes some of them, and Deno
   // hands them over as sent.
   ...Array.from({ length: 94 }, (_, i) => `http://x/a${String.fromCharCode(33 + i)}b/c`),
+  'http://x/a b',
   'http://x/caf\u00e9',
   'http://x/\u65e5\u672c/a',
   'http://x/\u{1f600}',
