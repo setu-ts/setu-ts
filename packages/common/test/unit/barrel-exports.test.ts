@@ -38,7 +38,7 @@ it('exports audit scope options consumed by the shared audit writer', async () =
 
 it('exports the database problem identities and portable errors', () => {
   expect(common.ERROR_TYPE_BASE).toBe('https://setu-ts.dev/errors');
-  expect(Object.keys(common.DATABASE_PROBLEM_TYPES)).toHaveLength(11);
+  expect(Object.keys(common.DATABASE_PROBLEM_TYPES)).toHaveLength(12);
   expect(new common.DuplicateKeyError('duplicate')).toBeInstanceOf(Error);
   expect(new common.InvalidFieldValueError('Account')).toBeInstanceOf(Error);
 });

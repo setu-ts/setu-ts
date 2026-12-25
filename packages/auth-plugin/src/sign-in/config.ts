@@ -20,6 +20,7 @@ import {
 } from '../issuers/trusted-issuer.ts';
 import { AuthPluginConfigurationError } from '../errors.ts';
 import type {
+  AuthEventOptions,
   MfaOptions,
   OAuth2Provider,
   OidcProvider,
@@ -31,6 +32,7 @@ import type {
   TokenEndpointAuth,
 } from '../interfaces/index.ts';
 import type { IPrincipal } from '@setu-ts/common';
+import { DEFAULT_AUTH_EVENT_OPTIONS } from '../events/auth-events.ts';
 import { safeReturnTo } from './return-to.ts';
 import { compileSamlProvider } from '../saml/config.ts';
 import type { CompiledSamlProvider } from '../saml/config.ts';
@@ -128,6 +130,31 @@ export interface CompiledSignIn {
    * same construction-time refusals.
    */
   readonly passkeys: PasskeyOptions | null;
+  /** The event delivery limits, with every default applied. */
+  readonly events: Required<AuthEventOptions>;
+}
+
+/** The longest delay a timer honours: a larger one fires at once. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/** Applies the defaults of `signIn.events` and refuses a value no queue or timer can use. */
+function compileEvents(events: AuthEventOptions | undefined): Required<AuthEventOptions> {
+  if (events !== undefined && (typeof events !== 'object' || events === null)) {
+    throw new AuthPluginConfigurationError('auth-plugin: signIn.events must be an object');
+  }
+  const compiled = { ...DEFAULT_AUTH_EVENT_OPTIONS };
+  for (const name of ['maxPending', 'listenerTimeoutMs', 'drainTimeoutMs'] as const) {
+    const value: unknown = events?.[name];
+    if (value === undefined) continue;
+    const limit = name === 'maxPending' ? Number.MAX_SAFE_INTEGER : MAX_TIMER_MS;
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1 || value > limit) {
+      throw new AuthPluginConfigurationError(
+        `auth-plugin: signIn.events.${name} must be an integer from 1 to ${limit}`,
+      );
+    }
+    compiled[name] = value;
+  }
+  return compiled;
 }
 
 function refuse(name: string, reason: string): never {
@@ -329,8 +356,8 @@ function compileOAuth2(
  *   that does not end with the provider's callback path, a `failureRedirect` that is
  *   not same-origin, an `oidc` provider without the `openid` scope, an `oauth2`
  *   provider with `rpInitiatedLogout`, more than one provider configured for
- *   RP-initiated logout, a non-function `refreshPrincipal` or `sessionStamp`, or an
- *   invalid `mfa` option (see {@linkcode compileMfa})
+ *   RP-initiated logout, a non-function `refreshPrincipal` or `sessionStamp`, an
+ *   unusable `events` limit, or an invalid `mfa` option (see {@linkcode compileMfa})
  */
 export function compileSignIn(config: SignInConfig): CompiledSignIn {
   const configured = config.basePath ?? DEFAULT_SIGN_IN_BASE_PATH;
@@ -416,6 +443,7 @@ export function compileSignIn(config: SignInConfig): CompiledSignIn {
     sessionStamp: config.sessionStamp ?? null,
     mfa: compileMfa(config.mfa),
     passkeys: config.passkeys ?? null,
+    events: compileEvents(config.events),
   };
 }
 

@@ -47,7 +47,12 @@ function recordingApplication(
   return {
     app,
     signIn: async () => {
-      await listeners[0]({ type: 'signed-in', method: 'password', userId: 'alice' });
+      await listeners[0]({
+        type: 'signed-in',
+        method: 'password',
+        occurredAt: 1_798_000_000_000,
+        userId: 'alice',
+      });
     },
   };
 }

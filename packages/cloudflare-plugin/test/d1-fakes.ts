@@ -27,9 +27,17 @@ export interface RecordedStatement {
   readonly params: readonly unknown[];
 }
 
-/** SQLite returns null-prototype rows; D1 returns ordinary JSON objects. */
+/**
+ * SQLite returns null-prototype rows; D1 returns ordinary JSON objects, in
+ * which an integer above 2^53 arrives rounded.
+ */
 function toPlainRow(row: Record<string, unknown>): Record<string, unknown> {
-  return { ...row };
+  return Object.fromEntries(
+    Object.entries(row).map(([column, value]) => [
+      column,
+      typeof value === 'bigint' ? Number(value) : value,
+    ]),
+  );
 }
 
 /**
@@ -59,7 +67,9 @@ class SqliteStatement implements ID1PreparedStatement {
    */
   execSync<T = Record<string, unknown>>(): D1Result<T> {
     this.onExecute({ sql: this.sql, params: this.params });
-    const rows = this.db.prepare(this.sql).all(...(this.params as never[]));
+    const statement = this.db.prepare(this.sql);
+    statement.setReadBigInts(true);
+    const rows = statement.all(...(this.params as never[]));
     return {
       results: rows.map((r) => toPlainRow(r as Record<string, unknown>)) as T[],
       success: true,

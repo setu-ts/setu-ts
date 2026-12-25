@@ -1,32 +1,34 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { sweepExpired } from '../../src/stores/sweep-expired.ts';
 
+const expired = (value: number): boolean => value === 0;
+
 describe('sweepExpired', () => {
-  it('leaves entries and the threshold untouched below threshold without calling the predicate', () => {
-    const entries = new Map([
-      ['expired', 0],
-      ['live', 1],
+  it('hands every expired key to the delete callback and nothing else', () => {
+    const map = new Map([
+      ['a', 0],
+      ['b', 1],
+      ['c', 0],
     ]);
-    const before = new Map(entries);
-    const isExpired = vi.fn((entry: number) => entry === 0);
-
-    expect(sweepExpired(entries, 4_096, isExpired)).toBe(4_096);
-    expect(entries).toEqual(before);
-    expect(isExpired).not.toHaveBeenCalled();
+    const removed: string[] = [];
+    expect(
+      sweepExpired(map, 3, expired, (key) => {
+        removed.push(key);
+        map.delete(key);
+      }),
+    ).toBe(1_024);
+    expect(removed).toEqual(['a', 'c']);
+    expect([...map.keys()]).toEqual(['b']);
   });
 
-  it('removes only expired entries at threshold and doubles the surviving size', () => {
-    const entries = new Map(Array.from({ length: 2_048 }, (_, i) => [`key-${i}`, i] as const));
-    const survivors = new Map([...entries].filter(([, value]) => value >= 512));
-
-    expect(sweepExpired(entries, 2_048, (entry) => entry < 512)).toBe(3_072);
-    expect(entries).toEqual(survivors);
-  });
-
-  it.each([0, 1])('keeps the 1,024 floor with %i survivors', (survivors) => {
-    const entries = new Map(Array.from({ length: 1_024 }, (_, i) => [`key-${i}`, i] as const));
-
-    expect(sweepExpired(entries, 1_024, (entry) => entry >= survivors)).toBe(1_024);
-    expect(entries).toEqual(new Map(survivors === 0 ? [] : [['key-0', 0]]));
+  it('deletes from the map itself without a callback, and only at the threshold', () => {
+    const map = new Map([
+      ['a', 0],
+      ['b', 1],
+    ]);
+    expect(sweepExpired(map, 3, expired)).toBe(3);
+    expect(map.size).toBe(2);
+    sweepExpired(map, 2, expired);
+    expect([...map.keys()]).toEqual(['b']);
   });
 });

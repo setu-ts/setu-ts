@@ -137,11 +137,11 @@ when present, for the condition and its client action. Different conditions can 
 problem type identified by `https://setu-ts.dev/errors/validation` — the same URI
 `@setu-ts/validation-plugin` uses.
 
-Database errors carry eleven distinct types under the same base: `write-conflict`, `lock-timeout`,
+Database errors carry twelve distinct types under the same base: `write-conflict`, `lock-timeout`,
 `version-conflict`, `duplicate-key`, `foreign-key-violation`, `not-null-violation`,
-`invalid-field-value`, `database-unavailable`, `database-pool-saturated`, `database-timeout` and
-`database-connection-lost`. Their Problem Details titles identify the condition, not just the
-status. See
+`invalid-field-value`, `database-unavailable`, `database-pool-saturated`, `database-timeout`,
+`database-connection-lost` and `database-unconfirmed`. Their Problem Details titles identify the
+condition, not just the status. See
 [Database problem types](https://github.com/setu-ts/setu-ts/blob/main/docs/problem-types.md) for
 statuses and retry actions. `ERROR_TYPE_BASE` is defined in `@setu-ts/common` and re-exported here;
 its value remains `https://setu-ts.dev/errors`. Each framework type has a page there that says what

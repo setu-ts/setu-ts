@@ -168,6 +168,32 @@ describe('classifyMember — the committed overrides', () => {
       'override packages/validation-plugin → zod matches nothing',
     );
   });
+  it('states a peer range for the Prisma CLI and client, which no source imports', () => {
+    const input = member('packages/database-plugin', '@setu-ts/database-plugin', {
+      'test/a.test.ts': "import client from 'pg'; const prisma = await import('@prisma/client');",
+    });
+    const { classified, refusals } = classifyMember(input, new Map());
+    expect(refusals).toEqual([]);
+    const manifest = JSON.parse(renderPackageJson(input, classified));
+    for (const name of ['prisma', '@prisma/client']) {
+      expect(manifest.peerDependencies[name]).toBe('^7');
+      expect(manifest.peerDependenciesMeta[name].optional).toBe(true);
+    }
+    // The versions the repository itself tests with stay as they were.
+    expect(manifest.devDependencies['@prisma/client']).toBe(EXTERNAL_RANGES['@prisma/client']);
+    expect(manifest.devDependencies['prisma']).toMatch(/^7\./);
+  });
+  it('installs the lowest supported Drizzle beside the newest', () => {
+    const floor = EXTERNAL_RANGES['drizzle-orm']!.replace(/^\^/, 'npm:drizzle-orm@');
+    for (const name of ['database-plugin', 'vector-store-plugin']) {
+      const input = member(`packages/${name}`, `@setu-ts/${name}`, {
+        'src/a.ts': "const orm = await import('drizzle-orm');",
+        'test/a.test.ts': "import client from 'pg';",
+      });
+      const { classified } = classifyMember(input, new Map());
+      expect(classified.devDependencies.get('drizzle-orm-floor')).toBe(floor);
+    }
+  });
   it('adds declarations for packages used only by tests without creating a runtime dependency', () => {
     for (const [dir, name, dependency, types] of [
       ['packages/database-plugin', '@setu-ts/database-plugin', 'pg', '@types/pg'],

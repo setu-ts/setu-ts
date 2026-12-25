@@ -11,7 +11,11 @@
  */
 
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
-import { assertPrimaryKeyUnchanged, InvalidCursorError } from '@setu-ts/common';
+import {
+  assertPrimaryKeyUnchanged,
+  InvalidCursorError,
+  EntityNotFoundError,
+} from '@setu-ts/common';
 
 import type {
   DatabaseAdapterOptions,
@@ -1158,18 +1162,20 @@ function createPrismaDataSourceInner(
             `Pass entities.\`${entity}\`.compositeKeyName and entities.\`${entity}\`.keyColumns via PrismaAdapterOptions to enable.`,
         );
       }
-      return await delegate
-        .update({
-          where: buildKeyWhere(id, entity, keyColumns, compoundKeyField, 'update'),
-          data,
-        })
-        .catch((err: unknown) => {
-          const code = (err as { code?: string }).code;
-          if (code === 'P2025') {
-            throw new Error(`Entity '${entity}' with id '${String(id)}' not found`);
-          }
-          throw err;
-        });
+      const where = buildKeyWhere(id, entity, keyColumns, compoundKeyField, 'update');
+      return await delegate.update({ where, data }).catch(async (err: unknown) => {
+        // Prisma raises P2025 for a missing related row in a nested write too,
+        // so only a second read says which row was missing. When that read
+        // fails, Prisma's own error stands.
+        if ((err as { code?: string } | null)?.code !== 'P2025') throw err;
+        const missing = await delegate.findUnique({ where }).then(
+          (row) => row === null,
+          () => false,
+        );
+        throw missing
+          ? new EntityNotFoundError(`The '${entity}' record does not exist.`, { entity })
+          : err;
+      });
     },
 
     async delete(id) {

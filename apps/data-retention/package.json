@@ -28,7 +28,7 @@
   "devDependencies": {
     "@setu-ts/testing": "workspace:^",
     "@types/pg": "^8.23.1",
-    "drizzle-orm": "0.45.2",
+    "drizzle-orm": "^0.45.2",
     "pg": "^8.0.0"
   },
   "scripts": {

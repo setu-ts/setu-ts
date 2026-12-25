@@ -238,7 +238,7 @@ describe('BigtableTransaction', () => {
   it('refuses an update of an absent row at the write, not at commit', async () => {
     const { tx } = setup();
     await expect(tx.createDataSource('User').update('nope', { a: 1 })).rejects.toThrow(
-      /no row keyed 'nope'/,
+      /The 'User' record does not exist/,
     );
   });
 

@@ -22,6 +22,7 @@
  *
  * @module
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import type {
@@ -37,7 +38,7 @@ import type {
   ITenantUnitOfWork,
   TimerHandle,
 } from '@setu-ts/common';
-import { CAPABILITIES, httpStatusHintOf } from '@setu-ts/common';
+import { CAPABILITIES, EntityNotFoundError, httpStatusHintOf } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
 import { TenantIdRefusedError, DatabaseUnavailableError } from '../../src/errors.ts';
@@ -49,7 +50,11 @@ import {
 } from '../../src/tenancy/database-tenant-data-store.ts';
 import { DatabasePlugin } from '../../src/plugin/database-plugin.ts';
 import type { ConstructionLogger } from '../../src/plugin/database-plugin.ts';
-import { DEFAULT_ACQUIRE_TIMEOUT_MS, TenantDatabases } from '../../src/tenancy/tenant-databases.ts';
+import {
+  DEFAULT_ACQUIRE_TIMEOUT_MS,
+  DEFAULT_MIN_OPEN_MS,
+  TenantDatabases,
+} from '../../src/tenancy/tenant-databases.ts';
 import { createDrizzleDatabase } from '../../src/query/drizzle-database.ts';
 import { WriteStampConfigError } from '../../src/services/write-stamps.ts';
 import {
@@ -155,7 +160,9 @@ class FakeTenantDataSource implements IDataSource {
     data: Partial<Record<string, unknown>>,
   ): Promise<Record<string, unknown>> {
     const existing = this.adapter.rows.get(String(id));
-    if (existing === undefined) throw new Error(`no row ${String(id)}`);
+    if (existing === undefined) {
+      throw new EntityNotFoundError("The 'Note' record does not exist.", { entity: 'Note' });
+    }
     const merged = { ...existing, ...data };
     this.adapter.rows.set(String(id), merged);
     return merged;
@@ -198,8 +205,8 @@ function fakePrimaryService(): IDatabaseService {
 /** The runtime the per-tenant services' timers would ride; never detached. */
 function fakeRuntime(): IRuntimeServices {
   return {
-    hrtime: (): number => 0,
-    setTimeout: (fn: () => void): ReturnType<typeof setTimeout> => setTimeout(fn, 0),
+    hrtime: (): number => performance.now(),
+    setTimeout: (fn: () => void, ms: number): ReturnType<typeof setTimeout> => setTimeout(fn, ms),
     clearTimeout: (handle: ReturnType<typeof setTimeout>): void => clearTimeout(handle),
     env: {},
   } as unknown as IRuntimeServices;
@@ -241,6 +248,8 @@ interface ClosedEntry {
  */
 function databaseWorld(options?: {
   maxOpen?: number;
+  /** `0` unless a test is about the minimum open time; `'default'` leaves it out. */
+  minOpenMs?: number | 'default';
   logger?: ConstructionLogger;
   adapters?: Map<string, RecordingDatabaseAdapter>;
   onClose?: (tenantId: string, options: DatabasePluginOptions) => void | Promise<void>;
@@ -268,6 +277,7 @@ function databaseWorld(options?: {
   const store = createDatabaseTenantDataStore({
     databases,
     ...(options?.maxOpen === undefined ? {} : { maxOpen: options.maxOpen }),
+    ...(options?.minOpenMs === 'default' ? {} : { minOpenMs: options?.minOpenMs ?? 0 }),
     ...(options?.onClose === undefined ? {} : { onClose: options.onClose }),
   })(registryWith(options?.logger)) as DatabaseTenantDataStore;
   store.useIsolation(DATABASE_STRATEGY);
@@ -284,7 +294,7 @@ describe('tenant database arm — isolation', () => {
     // A foreign tenant's id simply does not exist in this tenant's database.
     expect(await store.findById('a', 'Note', '2')).toBeNull();
     expect(await store.findById('b', 'Note', '1')).toBeNull();
-    await expect(store.update('a', 'Note', '2', { body: 'x' })).rejects.toThrow('no row 2');
+    expect(await store.update('a', 'Note', '2', { body: 'x' })).toBeNull();
     expect(adapters.get('a')?.rows.has('2')).toBe(false);
     expect(adapters.get('b')?.rows.has('1')).toBe(false);
   });
@@ -759,6 +769,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
   function pool(options: {
     maxOpen: number;
     acquireTimeoutMs?: number;
+    minOpenMs?: number;
     databases: (tenantId: string) => DatabasePluginOptions;
     onClose: (tenantId: string, options: DatabasePluginOptions) => void | Promise<void>;
     logger?: ConstructionLogger;
@@ -768,6 +779,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
       databases: options.databases,
       maxOpen: options.maxOpen,
       acquireTimeoutMs: options.acquireTimeoutMs ?? DEFAULT_ACQUIRE_TIMEOUT_MS,
+      minOpenMs: options.minOpenMs ?? 0,
       runtime: options.runtime ?? createFakeRuntime(),
       logger: options.logger ?? undefined,
       hooks: undefined,
@@ -906,17 +918,26 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
    * many deadlines an acquire armed, fire exactly one of them, and check
    * which ones were cleared. Built over the fake by PROTOTYPE, never a
    * spread: the fake's `subtle` getter throws, and spreading would evaluate
-   * it.
+   * it. `armed` holds the acquires' deadlines, the timers of `deadlineMs`; the
+   * pool's own timer runs on `tick`, which moves the monotonic clock.
    */
-  function recordingTimerRuntime(): {
+  function recordingTimerRuntime(deadlineMs: number): {
     runtime: IRuntimeServices;
     armed: Array<{ fire(): void; fired: boolean; cleared: boolean }>;
+    tick(ms: number): void;
+    pending(): number;
   } {
     const base = createFakeRuntime();
     const armed: Array<{ fire(): void; fired: boolean; cleared: boolean }> = [];
+    let now = 1_000;
+    const own = new Set<{ due: number; callback: () => void }>();
     const runtime = Object.assign(Object.create(base) as IRuntimeServices, {
       setTimeout: (callback: () => void, ms: number): TimerHandle => {
-        void ms;
+        if (ms !== deadlineMs) {
+          const timer = { due: now + ms, callback };
+          own.add(timer);
+          return { own: timer } as unknown as TimerHandle;
+        }
         const entry = {
           fire: (): void => {
             entry.fired = true;
@@ -929,11 +950,29 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
         return { armed: entry } as unknown as TimerHandle;
       },
       clearTimeout: (handle: TimerHandle): void => {
-        const entry = (handle as { armed?: { cleared: boolean } }).armed;
+        const { armed: entry, own: timer } = handle as {
+          armed?: { cleared: boolean };
+          own?: { due: number; callback: () => void };
+        };
         if (entry !== undefined) entry.cleared = true;
+        if (timer !== undefined) own.delete(timer);
       },
+      hrtime: (): number => now,
     });
-    return { runtime, armed };
+    const tick = (ms: number): void => {
+      const end = now + ms;
+      for (;;) {
+        const [next] = [...own].filter(({ due }) => due <= end).sort((a, b) => a.due - b.due);
+        if (next === undefined) break;
+        now = next.due;
+        own.delete(next);
+        next.callback();
+      }
+      now = end;
+    };
+    const pending = (): number =>
+      own.size + armed.filter(({ fired, cleared }) => !fired && !cleared).length;
+    return { runtime, armed, tick, pending };
   }
 
   it('an entry still closing counts against maxOpen — acquire waits for the close before building', async () => {
@@ -1125,18 +1164,15 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     (await t.acquire('p')).release(); // p open idle
     const leaseL = await t.acquire('l'); // l open leased — the bound is full
     // The first `b` acquire is at capacity: it closes the idle `p` — whose
-    // onClose is gated — and waits inside the bounded wait.
+    // onClose is gated — and waits.
     const waited = t.acquire('b');
     await vi.waitFor(() => expect(built).toEqual(['p', 'l']));
     leaseL.release(); // l goes idle while the waiter is parked
-    // The second `b` acquire: it closes the idle `l` (ungated, fast), the
-    // count drops under the bound, and it builds and leases `b`.
-    const direct = await t.acquire('b');
-    expect(built).toEqual(['p', 'l', 'b']);
-    direct.release();
-    // The gate opens: the waiter resumes. `b` is now OPEN — it must lease
-    // that entry instead of building a second service.
+    // The second `b` acquire joins the first in line: one build serves both.
+    const joined = t.acquire('b');
     pGate.resolve();
+    const direct = await joined;
+    direct.release();
     const waitedLease = await waited;
     expect(waitedLease.service).toBe(direct.service);
     expect(built).toEqual(['p', 'l', 'b']);
@@ -1148,11 +1184,13 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     expect(closed).toEqual(expect.arrayContaining(['p', 'l', 'b']));
   });
 
-  it('builds count against maxOpen — concurrent first acquires never build more than one live service', async () => {
+  it('builds count against maxOpen — concurrent first acquires build one at a time', async () => {
     // The reviewer's probe order: maxOpen 1, four concurrent first acquires
     // for four different tenants, no lease held between them. Counting only
     // open and closing entries, every waiter resumed the moment the seed
     // tenant's close settled and all four built at once.
+    let building = 0;
+    let peakBuilding = 0;
     let live = 0;
     let peak = 0;
     const t = pool({
@@ -1160,7 +1198,16 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
       databases: () => {
         live++;
         peak = Math.max(peak, live);
-        return { type: 'custom', adapter: new RecordingDatabaseAdapter() };
+        building++;
+        peakBuilding = Math.max(peakBuilding, building);
+        const adapter = new RecordingDatabaseAdapter();
+        adapter.connectGate = new Promise((resolve) => {
+          globalThis.setTimeout(() => {
+            building--;
+            resolve();
+          }, 5);
+        });
+        return { type: 'custom', adapter };
       },
       onClose: async () => {
         await new Promise((resolve) => {
@@ -1176,9 +1223,11 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
         lease.release();
       }),
     );
-    // Each waiter saw the in-flight build of the tenant ahead of it and
-    // waited for that slot: never more than ONE built-and-not-ended service.
-    expect(peak).toBe(1);
+    // Each waiter waited for the build of the tenant ahead of it. The next
+    // build may start while that tenant still holds its lease: every open
+    // service is then in use, the one case that goes past the bound.
+    expect(peakBuilding).toBe(1);
+    expect(peak).toBeLessThanOrEqual(2);
     await t.close();
   });
 
@@ -1302,14 +1351,13 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
   });
 
   it('a closed pool refuses a waiter parked at capacity at once — the closed error, not pool-saturated', async () => {
-    // 8d63c1465: `#waitForCapacity` returns at once once the pool is closed.
     // A waiter parked at capacity wakes on the shutdown's notify and must
     // refuse with the CLOSED error — not park again on a signal that can
     // never resolve, and not wait for the deadline's 503.
     const neverSettling = Promise.withResolvers<void>();
     // RECORDING timers: the bound never fires on its own — only the closed
     // check can end this wait.
-    const { runtime, armed } = recordingTimerRuntime();
+    const { runtime, armed } = recordingTimerRuntime(60);
     const t = pool({
       maxOpen: 1,
       acquireTimeoutMs: 60,
@@ -1367,7 +1415,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     // RECORDING timers: the 60 ms bound never fires on its own, so it cannot
     // race the releases on a loaded machine — a missing wake fails this test
     // by timing out its `vi.waitFor`, never by a deadline reading "refused".
-    const { runtime, armed } = recordingTimerRuntime();
+    const { runtime, armed, tick } = recordingTimerRuntime(60);
     const t = pool({
       maxOpen: 2,
       acquireTimeoutMs: 60,
@@ -1404,9 +1452,10 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     // them (both fast), and take the freed slot — BEFORE its deadline.
     ly.release();
     lz.release();
-    // The releases woke it: y — the first idle entry its re-evaluation finds
-    // — is being closed.
+    // y — the least recently used idle entry — is being closed. x's close has
+    // hung for a second by then, so it no longer counts as a slot to wait for.
     await vi.waitFor(() => expect(adapters.get('y')?.disconnectAttempts).toBe(1));
+    tick(1_000);
     expect(await waiter).toBe('served');
     // The wake came from the younger capacity changes, not from x's close:
     // the oldest close is still hanging.
@@ -1425,7 +1474,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     const adapters = new Map<string, RecordingDatabaseAdapter>();
     // RECORDING timers: the 60 ms bound never fires on its own — the gated
     // closes settling below are the only thing that can move the waiter.
-    const { runtime, armed } = recordingTimerRuntime();
+    const { runtime, armed, tick } = recordingTimerRuntime(60);
     const t = pool({
       maxOpen: 2,
       acquireTimeoutMs: 60,
@@ -1460,11 +1509,10 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     // The waiter parks — its ONE deadline armed and uncleared (b's overshoot
     // arm was cleared when b was served) — while all three closes hang.
     await vi.waitFor(() => expect(armed.filter((entry) => !entry.cleared)).toHaveLength(1));
-    // The younger closes settle — a, then b — while x still hangs. The first
-    // settle wakes the waiter but the pool is still full: it re-evaluates and
-    // starts b's close; the second frees the slot. Either way the waiter must
-    // still be waiting to take the slot.
+    // The younger closes settle — a, then b — while x still hangs.
     gates.get('a')?.resolve();
+    await vi.waitFor(() => expect(adapters.get('a')?.disconnected).toBe(true));
+    tick(1_000); // x has hung for a second: b is closed instead of waiting for it
     await vi.waitFor(() => expect(adapters.get('b')?.disconnectAttempts).toBe(1));
     gates.get('b')?.resolve();
     expect(await waiter).toBe('served');
@@ -1483,7 +1531,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     const adapters = new Map<string, RecordingDatabaseAdapter>();
     // RECORDING timers: the 60 ms bound never fires on its own — the failing
     // build below is the only thing that can wake the waiter.
-    const { runtime, armed } = recordingTimerRuntime();
+    const { runtime, armed } = recordingTimerRuntime(60);
     const t = pool({
       maxOpen: 3,
       acquireTimeoutMs: 60,
@@ -1547,7 +1595,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     // wait — a SECOND round — and must not re-arm: the one deadline covers
     // the whole acquire. The runtime records every arm; firing the
     // loser's single timer refuses the whole acquire.
-    const { runtime, armed } = recordingTimerRuntime();
+    const { runtime, armed } = recordingTimerRuntime(5_000);
     const gateA = Promise.withResolvers<void>(); // a's onClose held
     const gateB = Promise.withResolvers<void>(); // b's connect held
     const adapters = new Map<string, RecordingDatabaseAdapter>();
@@ -1627,7 +1675,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     const { runInNewContext } = await import('node:vm');
     setFlagsFromString('--expose-gc');
     const gc = runInNewContext('gc') as () => void;
-    const { runtime, armed } = recordingTimerRuntime();
+    const { runtime, armed } = recordingTimerRuntime(5_000);
     const stuck = Promise.withResolvers<void>();
     const t = pool({
       maxOpen: 1,
@@ -1668,13 +1716,599 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     await t.close();
   });
 
+  /** A pool on a hand-moved clock that records its builds and closes in order. */
+  function clockedPool(
+    options: { maxOpen: number; minOpenMs?: number },
+    hooks: {
+      connect?: (tenantId: string) => Promise<void> | undefined;
+      onClose?: (tenantId: string) => void | Promise<void>;
+      onBuild?: (tenantId: string) => void;
+      logger?: ConstructionLogger;
+    } = {},
+  ) {
+    const built: string[] = [];
+    const closed: string[] = [];
+    const timers = recordingTimerRuntime(30_000);
+    const tenants = pool({
+      minOpenMs: 100,
+      ...options,
+      runtime: timers.runtime,
+      ...(hooks.logger === undefined ? {} : { logger: hooks.logger }),
+      databases: (tenantId) => {
+        built.push(tenantId);
+        hooks.onBuild?.(tenantId);
+        const adapter = new RecordingDatabaseAdapter();
+        adapter.connectGate = hooks.connect?.(tenantId);
+        return { type: 'custom', adapter };
+      },
+      onClose: async (tenantId) => {
+        closed.push(tenantId);
+        await hooks.onClose?.(tenantId);
+      },
+    });
+    return { tenants, built, closed, ...timers };
+  }
+
+  /** Lets every settled promise run its reactions; no timer is involved. */
+  const settled = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
+
+  it('keeps a service open for minOpenMs before another tenant may take its place', async () => {
+    const { tenants, built, closed, tick, pending } = clockedPool({ maxOpen: 1 });
+    (await tenants.acquire('a')).release();
+    const waiting = tenants.acquire('b');
+    tick(99);
+    await settled();
+    expect(closed).toEqual([]);
+    expect(built).toEqual(['a']);
+    // Nothing else happens in the pool: its own timer ends the wait.
+    tick(1);
+    (await waiting).release();
+    expect(closed).toEqual(['a']);
+    expect(built).toEqual(['a', 'b']);
+    await tenants.close();
+    expect(pending()).toBe(0);
+  });
+
+  it('waits for the least recently used service instead of closing a more recent one', async () => {
+    const { tenants, closed, tick } = clockedPool({ maxOpen: 2 });
+    (await tenants.acquire('older')).release();
+    tick(90);
+    (await tenants.acquire('young')).release();
+    (await tenants.acquire('older')).release(); // `older` is now the most recently used
+    const waiting = tenants.acquire('c');
+    tick(99); // `older` has been open for 189 ms, `young` for 99
+    await settled();
+    expect(closed).toEqual([]);
+    tick(1);
+    (await waiting).release();
+    expect(closed).toEqual(['young']);
+    await tenants.close();
+  });
+
+  it('builds past the bound when the last idle service is leased while a tenant waits', async () => {
+    const { tenants, built, closed } = clockedPool({ maxOpen: 1 });
+    (await tenants.acquire('a')).release();
+    const waiting = tenants.acquire('b');
+    const lease = await tenants.acquire('a'); // every service is in use from here
+    const waited = await waiting;
+    expect(built).toEqual(['a', 'b']);
+    expect(closed).toEqual([]);
+    waited.release();
+    lease.release();
+    await tenants.close();
+  });
+
+  it('returns to the bound after an overshoot, once the least recently used service is old enough', async () => {
+    const { tenants, closed, tick } = clockedPool({ maxOpen: 1 });
+    const a = await tenants.acquire('a');
+    const b = await tenants.acquire('b');
+    a.release();
+    b.release();
+    tick(99);
+    expect(closed).toEqual([]);
+    tick(1);
+    await settled();
+    expect(closed).toEqual(['a']);
+    tick(10_000);
+    await settled();
+    expect(closed).toEqual(['a']);
+    await tenants.close();
+  });
+
+  it('serves tenants in order of arrival, one group each, two slots at once', async () => {
+    // `d` connects last, so `c` is idle again by then and nobody overshoots.
+    const connected = Promise.withResolvers<void>();
+    const { tenants, built, tick } = clockedPool(
+      { maxOpen: 2 },
+      { connect: (tenantId) => (tenantId === 'd' ? connected.promise : undefined) },
+    );
+    (await tenants.acquire('a')).release();
+    (await tenants.acquire('b')).release();
+    const order: string[] = [];
+    const waits = ['c', 'd', 'e', 'c', 'f'].map(async (tenantId) => {
+      const lease = await tenants.acquire(tenantId);
+      order.push(tenantId);
+      lease.release();
+    });
+    tick(100);
+    await settled();
+    connected.resolve();
+    await settled();
+    expect(built).toEqual(['a', 'b', 'c', 'd']);
+    expect(order).toEqual(['c', 'c', 'd']);
+    tick(100);
+    await Promise.all(waits);
+    expect(built).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
+    await tenants.close();
+  });
+
+  it('serves every tenant in line while one tenant never goes idle for long', async () => {
+    const { tenants, built, tick } = clockedPool({ maxOpen: 2 });
+    let hot = await tenants.acquire('hot');
+    const others = Array.from({ length: 10 }, (_, index) => `t${String(index)}`);
+    const waits = others.map(async (tenantId) => (await tenants.acquire(tenantId)).release());
+    for (let step = 0; step < 200; step++) {
+      const next = await tenants.acquire('hot');
+      hot.release();
+      hot = next;
+      tick(10);
+      await settled();
+    }
+    await Promise.all(waits);
+    expect(built).toEqual(['hot', ...others]);
+    hot.release();
+    await tenants.close();
+  });
+
+  it('gives a slot to the next in line when the first tenant expires or its build fails', async () => {
+    const { tenants, built, armed, tick } = clockedPool(
+      { maxOpen: 1 },
+      {
+        connect: (tenantId) =>
+          tenantId === 'c' ? Promise.reject(new Error('refused')) : undefined,
+      },
+    );
+    (await tenants.acquire('a')).release();
+    const expired = tenants.acquire('b').catch((error: unknown) => error);
+    const failing = tenants.acquire('c').catch((error: unknown) => error);
+    const served = tenants.acquire('d');
+    armed[0]?.fire();
+    expect(await expired).toMatchObject({ reason: 'pool-saturated' });
+    tick(100);
+    expect(await failing).toMatchObject({ message: 'refused' });
+    (await served).release();
+    expect(built).toEqual(['a', 'c', 'd']);
+    await tenants.close();
+  });
+
+  it('keeps the slot with the tenant when its oldest waiter expires before it could build', async () => {
+    const { tenants, built, armed } = clockedPool({ maxOpen: 1 });
+    (await tenants.acquire('a')).release();
+    const first = tenants.acquire('b').catch((error: unknown) => error);
+    // Leasing the last idle service gives `b` a slot in this same step, before
+    // its first waiter has resumed; the second arrives in between.
+    const hold = tenants.acquire('a');
+    const second = tenants.acquire('b');
+    armed[0]?.fire();
+    expect(await first).toBeInstanceOf(DatabaseUnavailableError);
+    (await second).release();
+    expect(built).toEqual(['a', 'b']);
+    (await hold).release();
+    await tenants.close();
+  });
+
+  it('frees the slot when the only waiter that held it expires', async () => {
+    const { tenants, built, armed, pending } = clockedPool({ maxOpen: 1 });
+    (await tenants.acquire('a')).release();
+    const first = tenants.acquire('b').catch((error: unknown) => error);
+    const next = tenants.acquire('c');
+    const hold = tenants.acquire('a');
+    armed[0]?.fire();
+    expect(await first).toBeInstanceOf(DatabaseUnavailableError);
+    (await next).release();
+    expect(built).toEqual(['a', 'c']);
+    (await hold).release();
+    await tenants.close();
+    expect(pending()).toBe(0);
+  });
+
+  it('close() refuses every waiter, one that already holds a slot included, and builds nothing', async () => {
+    const { tenants, built, pending } = clockedPool({ maxOpen: 1 });
+    (await tenants.acquire('a')).release();
+    const waiters = ['b', 'b', 'c'].map((tenantId) =>
+      tenants.acquire(tenantId).catch((error: unknown) => (error as Error).message),
+    );
+    const hold = tenants.acquire('a'); // `b` holds a slot from here
+    const closing = tenants.close();
+    expect(await Promise.all(waiters)).toEqual(Array(3).fill('TenantDatabases is closed'));
+    (await hold).release();
+    await closing;
+    expect(built).toEqual(['a']);
+    expect(pending()).toBe(0);
+  });
+
+  it("builds a tenant's service in a request for that tenant, whoever freed the slot", async () => {
+    const request = new AsyncLocalStorage<string>();
+    const seen: string[] = [];
+    const { tenants } = clockedPool(
+      { maxOpen: 1, minOpenMs: 0 },
+      { onBuild: (tenantId) => seen.push(`${tenantId} in ${String(request.getStore())}`) },
+    );
+    const use = (tenantId: string) =>
+      request.run(tenantId, async () => (await tenants.acquire(tenantId)).release());
+    await use('a');
+    await Promise.all(['b', 'c', 'd'].map(use));
+    expect(seen).toEqual(['a in a', 'b in b', 'c in c', 'd in d']);
+    await tenants.close();
+  });
+
+  it('closes another idle service when a running close has hung for a second', async () => {
+    const stuck = Promise.withResolvers<void>();
+    const { tenants, closed, tick } = clockedPool(
+      { maxOpen: 2 },
+      { onClose: (tenantId) => (tenantId === 'a' ? stuck.promise : undefined) },
+    );
+    (await tenants.acquire('a')).release();
+    (await tenants.acquire('b')).release();
+    tick(100);
+    const waiting = tenants.acquire('c');
+    await vi.waitFor(() => expect(closed).toEqual(['a']));
+    tick(999);
+    await settled();
+    expect(closed).toEqual(['a']);
+    tick(1);
+    (await waiting).release();
+    expect(closed).toEqual(['a', 'b']);
+    stuck.resolve();
+    await tenants.close();
+  });
+
+  it('closes no more services after two closes in a row have hung', async () => {
+    const stuck = Promise.withResolvers<void>();
+    const { tenants, closed, tick, armed } = clockedPool(
+      { maxOpen: 4 },
+      { onClose: () => stuck.promise },
+    );
+    for (const id of ['a', 'b', 'c', 'd']) (await tenants.acquire(id)).release();
+    tick(100);
+    const waiting = tenants.acquire('e');
+    waiting.catch(() => undefined);
+    await settled();
+    const deadline = armed.at(-1);
+    for (let i = 0; i < 8; i++) {
+      tick(1_000);
+      await settled();
+    }
+    expect(closed).toEqual(['a', 'b']);
+    // The other two tenants are still served.
+    for (const id of ['c', 'd']) (await tenants.acquire(id)).release();
+    deadline?.fire();
+    await expect(waiting).rejects.toThrow();
+    stuck.resolve();
+    await settled();
+    (await tenants.acquire('f')).release();
+    await tenants.close();
+  });
+
+  it('closes a service again after a while when hung closes never finish', async () => {
+    const { tenants, closed, tick } = clockedPool(
+      { maxOpen: 4 },
+      {
+        onClose: (tenantId) => (['a', 'b'].includes(tenantId) ? new Promise(() => {}) : undefined),
+      },
+    );
+    for (const id of ['a', 'b', 'c', 'd']) (await tenants.acquire(id)).release();
+    tick(100);
+    const waiting = tenants.acquire('e');
+    await settled();
+    tick(1_000);
+    await settled();
+    tick(8_000);
+    await settled();
+    expect(closed).toEqual(['a', 'b']);
+    tick(1_000);
+    (await waiting).release();
+    tick(100);
+    // The next tenants arrive one at a time; `a` and `b` keep their two slots.
+    for (const id of ['f', 'g', 'h']) {
+      const lease = tenants.acquire(id);
+      await settled();
+      tick(2_000);
+      (await lease).release();
+      tick(100);
+    }
+    expect(closed).toEqual(['a', 'b', 'c', 'd', 'e', 'f']);
+  });
+
+  it('stops closing services for new tenants when no close ever finishes', async () => {
+    const warnings: string[] = [];
+    const logger = { warn: (message: string) => void warnings.push(message) } as ConstructionLogger;
+    const { tenants, closed, tick } = clockedPool(
+      { maxOpen: 8 },
+      { onClose: () => new Promise(() => {}), logger },
+    );
+    const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+    for (const id of ids) (await tenants.acquire(id)).release();
+    tick(100);
+    tenants.acquire('new').catch(() => undefined);
+    for (let i = 0; i < 600; i++) {
+      await settled();
+      tick(1_000);
+    }
+    // Four hold half the slots and are replaced once more; then the pool stops.
+    expect(closed).toEqual(['a', 'b', 'c', 'd', 'e']);
+    // Many tenants in line do not change that.
+    for (let i = 0; i < 8; i++) tenants.acquire(`more${i}`).catch(() => undefined);
+    for (let i = 0; i < 100; i++) {
+      await settled();
+      tick(1_000);
+    }
+    for (const id of ['f', 'g', 'h']) (await tenants.acquire(id)).release();
+    expect(closed).toHaveLength(5);
+    expect([...new Set(warnings)]).toEqual([
+      expect.stringContaining('5 of its closes have not finished (maxOpen 8)'),
+    ]);
+  });
+
+  it('tries one close at a time after a hang, however many tenants are in line', async () => {
+    const { tenants, closed, tick } = clockedPool(
+      { maxOpen: 16 },
+      { onClose: () => new Promise(() => {}) },
+    );
+    for (let i = 0; i < 16; i++) (await tenants.acquire(`t${i}`)).release();
+    tick(100);
+    for (let i = 0; i < 300; i++) {
+      // One tenant finds the pool full at first, ten more join around the retry.
+      if (i === 0 || (i >= 5 && i < 15)) tenants.acquire(`new${i}`).catch(() => undefined);
+      await settled();
+      tick(1_000);
+    }
+    expect(closed).toHaveLength(9);
+  });
+
+  it('starts no second close for tenants that join while one runs after a hang', async () => {
+    const { tenants, closed, tick } = clockedPool(
+      { maxOpen: 16 },
+      { onClose: () => new Promise(() => {}) },
+    );
+    for (let i = 0; i < 16; i++) (await tenants.acquire(`t${i}`)).release();
+    tick(100);
+    tenants.acquire('first').catch(() => undefined);
+    await settled();
+    tick(1_000);
+    for (let i = 0; i < 5; i++) {
+      tenants.acquire(`new${i}`).catch(() => undefined);
+      await settled();
+      tick(100);
+    }
+    expect(closed).toEqual(['t0', 't1']);
+  });
+
+  it('closes nothing for a new tenant while hung closes hold every slot', async () => {
+    const finish: (() => void)[] = [];
+    const { tenants, closed, tick } = clockedPool(
+      { maxOpen: 4 },
+      { onClose: () => new Promise((resolve) => void finish.push(resolve)) },
+    );
+    const ids = Array.from({ length: 9 }, (_, i) => `t${i}`);
+    const leases = await Promise.all(ids.map((id) => tenants.acquire(id)));
+    tick(100);
+    for (const lease of leases) lease.release();
+    await settled();
+    expect(closed).toHaveLength(5);
+    // The last one finishes; the other four hold the slots.
+    tick(500);
+    finish[4]();
+    await settled();
+    tick(500);
+    tenants.acquire('new').catch(() => undefined);
+    await settled();
+    expect(closed).toHaveLength(5);
+  });
+
+  it.each(['one by one', 'together'])(
+    'returns to maxOpen while closing does not work, released %s',
+    async (how) => {
+      const { tenants, closed, tick } = clockedPool(
+        { maxOpen: 4 },
+        { onClose: () => new Promise(() => {}) },
+      );
+      const ids = Array.from({ length: 10 }, (_, i) => `t${i}`);
+      const [first, ...others] = await Promise.all(ids.map((id) => tenants.acquire(id)));
+      tick(100);
+      first.release();
+      await settled();
+      tick(1_000);
+      for (const lease of others) {
+        lease.release();
+        if (how === 'together') continue;
+        await settled();
+        tick(1_000);
+        await settled();
+      }
+      // Six over the bound close at once; a tenant in line takes no further service.
+      await settled();
+      expect(closed).toHaveLength(6);
+      tenants.acquire('new').catch(() => undefined);
+      for (let i = 0; i < 100; i++) {
+        await settled();
+        tick(1_000);
+      }
+      expect(closed).toHaveLength(6);
+    },
+  );
+
+  it('warns once a minute that closing does not work', async () => {
+    const warnings: string[] = [];
+    const logger = { warn: (message: string) => void warnings.push(message) } as ConstructionLogger;
+    const finish: (() => void)[] = [];
+    const { tenants, tick } = clockedPool(
+      { maxOpen: 1 },
+      { onClose: () => new Promise((resolve) => void finish.push(resolve)), logger },
+    );
+    for (const id of ['a', 'b', 'c', 'd']) {
+      if (id === 'd') tick(60_000);
+      const lease = tenants.acquire(id);
+      await settled();
+      tick(1_000);
+      await settled();
+      finish.at(-1)?.();
+      (await lease).release();
+      tick(100);
+    }
+    // Each of the three evictions held the only slot for a second.
+    expect(warnings.filter((line) => line.includes('closes have not finished'))).toHaveLength(2);
+  });
+
+  it('keeps serving new tenants when a close hangs now and then', async () => {
+    let closes = 0;
+    let hung = 0;
+    const { tenants, tick } = clockedPool(
+      { maxOpen: 8 },
+      {
+        onClose: () => {
+          if (closes++ % 10 !== 0) return undefined;
+          hung++;
+          return new Promise(() => {});
+        },
+      },
+    );
+    for (let i = 0; i < 64; i++) {
+      const lease = tenants.acquire(`t${i}`);
+      await settled();
+      tick(1_000);
+      await settled();
+      (await lease).release();
+      tick(100);
+    }
+    // More than half the pool hangs for good, but other closes finished in between.
+    expect(hung).toBe(7);
+  });
+
+  it('replaces a hung close again once another close has finished', async () => {
+    const stuck = Promise.withResolvers<void>();
+    const { tenants, closed, tick } = clockedPool(
+      { maxOpen: 3 },
+      { onClose: (tenantId) => (['a', 'c'].includes(tenantId) ? stuck.promise : undefined) },
+    );
+    for (const id of ['a', 'b', 'c', 'd', 'e']) {
+      const lease = tenants.acquire(id);
+      for (let i = 0; i < 4; i++) {
+        await settled();
+        tick(1_000);
+      }
+      (await lease).release();
+    }
+    // a hung, b replaced it; c hung after b had finished, so d replaced c.
+    expect(closed).toEqual(['a', 'b', 'c', 'd']);
+    stuck.resolve();
+    await tenants.close();
+  });
+
+  it('warns once a minute that it closes more services than maxOpen, naming no tenant', async () => {
+    const warnings: string[] = [];
+    const { tenants, tick } = clockedPool(
+      { maxOpen: 2, minOpenMs: 0 },
+      { logger: { debug: () => {}, warn: (message) => warnings.push(message) } },
+    );
+    const churn = async (count: number): Promise<void> => {
+      for (let index = 0; index < count; index++) {
+        (await tenants.acquire(`tenant-${String(index % 5)}`)).release();
+        tick(10);
+      }
+    };
+    await churn(4); // two closes: within the bound
+    expect(warnings).toEqual([]);
+    await churn(40);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatch(/closed 3 services within \d+ ms.*raise maxOpen \(2\)/);
+    expect(warnings[0]).not.toContain('tenant-');
+    tick(60_000);
+    await churn(40);
+    expect(warnings).toHaveLength(2);
+    await tenants.close();
+  });
+
+  it('holds its rules over random schedules', async () => {
+    const overBuilt: number[] = [];
+    for (let seed = 1; seed <= 150; seed++) {
+      let state = seed;
+      const random = (below: number): number => {
+        state = (state * 48_271) % 2_147_483_647;
+        return state % below;
+      };
+      const maxOpen = 1 + random(4);
+      const minOpenMs = random(3) * 40;
+      const leases = new Map<string, number>();
+      const live = new Map<string, number>();
+      const { tenants, built, closed, tick, pending } = clockedPool(
+        { maxOpen, minOpenMs },
+        {
+          connect: () => {
+            if (random(12) === 0) return Promise.reject(new Error('refused'));
+            return random(2) === 0 ? settled() : undefined;
+          },
+          onBuild: (tenantId) => {
+            live.set(tenantId, (live.get(tenantId) ?? 0) + 1);
+            const total = [...live.values()].reduce((sum, count) => sum + count, 0);
+            if (total <= maxOpen) return;
+            // Past the bound only while every other service is in use. A lease is
+            // counted a few reactions after the pool grants it; none ends that soon.
+            void (async () => {
+              for (let hop = 0; hop < 12; hop++) await Promise.resolve();
+              const busy = [...leases.values()].filter((count) => count > 0).length;
+              if (busy < total - 1) overBuilt.push(seed);
+            })();
+          },
+          onClose: (tenantId) => {
+            const done = (): void => void live.set(tenantId, (live.get(tenantId) ?? 0) - 1);
+            return random(2) === 0 ? settled().then(done) : done();
+          },
+        },
+      );
+      const outcomes: Promise<string>[] = [];
+      for (let step = 0; step < 60; step++) {
+        const tenantId = `t${String(random(8))}`;
+        const holdFor = 1 + random(3);
+        outcomes.push(
+          tenants.acquire(tenantId).then(
+            async (lease) => {
+              leases.set(tenantId, (leases.get(tenantId) ?? 0) + 1);
+              for (let turn = 0; turn < holdFor; turn++) await settled();
+              leases.set(tenantId, (leases.get(tenantId) ?? 0) - 1);
+              lease.release();
+              return 'served';
+            },
+            (error: unknown) => (error as Error).message,
+          ),
+        );
+        if (random(3) === 0) await settled();
+        tick(random(30));
+      }
+      // Nobody is lost: with time passing, every acquire settles.
+      const all = Promise.all(outcomes);
+      let finished = false;
+      void all.then(() => (finished = true));
+      for (let turn = 0; turn < 2_000 && !finished; turn++) {
+        tick(10);
+        await settled();
+      }
+      expect(finished, `seed ${String(seed)}`).toBe(true);
+      expect((await all).filter((end) => end !== 'served' && end !== 'refused')).toEqual([]);
+      await tenants.close();
+      expect(closed.toSorted()).toEqual(built.toSorted());
+      expect(pending()).toBe(0);
+    }
+    expect(overBuilt).toEqual([]);
+  });
+
   it('the deadline timer is cleared on every exit of the acquire', async () => {
     // Four exits, one acquire each: served after waiting, refused by the
     // fired deadline, refused by close(), and the overshoot build. On every
     // one, every armed timer is cleared before the acquire settles.
     // 1. Served after waiting (the loser of round 1 is served in round 3).
     {
-      const { runtime, armed } = recordingTimerRuntime();
+      const { runtime, armed } = recordingTimerRuntime(5_000);
       const gateA = Promise.withResolvers<void>();
       const t = pool({
         maxOpen: 1,
@@ -1703,9 +2337,9 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
       await t.close();
     }
     // 2. Refused by the fired deadline: the close it watches hangs, so the
-    // one deadline fires and refuses the acquire — and is cleared.
+    // one deadline fires and refuses the acquire.
     {
-      const { runtime, armed } = recordingTimerRuntime();
+      const { runtime, armed } = recordingTimerRuntime(5_000);
       const gateA = Promise.withResolvers<void>();
       const t = pool({
         maxOpen: 1,
@@ -1728,7 +2362,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
       await vi.waitFor(() => expect(armed.length).toBe(1));
       armed[0]?.fire();
       expect(await refused).toBe('refused:pool-saturated');
-      expect(armed[0]?.cleared).toBe(true);
+      expect(armed).toHaveLength(1); // it fired, and nothing armed another
       // Cleanup: let the hanging close settle, then close the pool and wait
       // for its shutdown before the next case starts.
       gateA.resolve();
@@ -1736,7 +2370,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     }
     // 3. Refused by close() during the wait.
     {
-      const { runtime, armed } = recordingTimerRuntime();
+      const { runtime, armed } = recordingTimerRuntime(5_000);
       const disconnectGate = Promise.withResolvers<void>();
       const t = pool({
         maxOpen: 1,
@@ -1768,7 +2402,7 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     // closing or building, so the acquire builds past the bound at once —
     // it never waits, so it arms no deadline at all.
     {
-      const { runtime, armed } = recordingTimerRuntime();
+      const { runtime, armed } = recordingTimerRuntime(5_000);
       const t = pool({
         maxOpen: 1,
         acquireTimeoutMs: 5_000,
@@ -1783,6 +2417,18 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
       la.release();
       await t.close();
     }
+  });
+});
+
+describe('tenant database arm — minOpenMs through the factory', () => {
+  it('keeps an idle service open for 100 ms unless the option says otherwise', async () => {
+    const { store, adapters } = databaseWorld({ maxOpen: 1, minOpenMs: 'default' });
+    const started = performance.now();
+    await store.create('a', 'Note', { id: '1' });
+    await store.create('b', 'Note', { id: '1' });
+    expect(performance.now() - started).toBeGreaterThanOrEqual(DEFAULT_MIN_OPEN_MS - 1);
+    expect(adapters.get('a')?.disconnected).toBe(true);
+    await store.close();
   });
 });
 
@@ -2024,6 +2670,15 @@ describe('tenant database arm — option validation and refusals', () => {
   });
 
   it('throws TypeError when acquireTimeoutMs is given without databases', () => {
+    expect(() => createDatabaseTenantDataStore({ minOpenMs: 100 })).toThrow(
+      /minOpenMs.*databases option/,
+    );
+    for (const minOpenMs of [-1, 1.5, Number.NaN, 2147483648]) {
+      expect(() => createDatabaseTenantDataStore({ databases, minOpenMs })).toThrow(RangeError);
+    }
+    for (const minOpenMs of [0, 2147483647]) {
+      expect(() => createDatabaseTenantDataStore({ databases, minOpenMs })).not.toThrow();
+    }
     expect(() => createDatabaseTenantDataStore({ acquireTimeoutMs: 1000 })).toThrow(TypeError);
     expect(() => createDatabaseTenantDataStore({ acquireTimeoutMs: 1000 })).toThrow(
       /databases option/,

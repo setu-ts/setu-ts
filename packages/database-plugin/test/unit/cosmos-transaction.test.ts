@@ -246,7 +246,7 @@ describe('CosmosTransaction', () => {
     const { transaction } = makeTransaction();
     await expect(
       transaction.createDataSource('Order').update({ id: 'ghost', tenantId: 't1' }, { total: 1 }),
-    ).rejects.toThrow(/no orders row with id/);
+    ).rejects.toThrow(/record does not exist/);
     await transaction.rollback();
   });
 

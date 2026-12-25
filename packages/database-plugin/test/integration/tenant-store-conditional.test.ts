@@ -7,7 +7,7 @@
  * @module
  */
 import { describe, expect, it } from 'vitest';
-import { httpStatusHintOf } from '@setu-ts/common';
+import { httpStatusHintOf, EntityNotFoundError } from '@setu-ts/common';
 import type { ITenantIsolationStrategy, ITenantRepository } from '@setu-ts/common';
 import {
   DatabaseService,
@@ -15,7 +15,6 @@ import {
   MemoryAdapter,
   updateVersioned,
   VersionConflictError,
-  EntityNotFoundError,
   deleteVersioned,
 } from '../../src/index.ts';
 import type { DataSource } from '../../src/repositories/base-repository.ts';

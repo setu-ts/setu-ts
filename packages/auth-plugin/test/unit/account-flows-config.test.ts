@@ -36,6 +36,23 @@ describe('resolveAccountFlows', () => {
     ).toBe(own);
   });
 
+  it.each(['template', 'subject', 'from'] as const)(
+    'refuses an empty or non-string mail.%s by name',
+    (field) => {
+      for (const value of ['', 7, null]) {
+        expect(() =>
+          resolveAccountFlows({
+            ...base,
+            accounts: {
+              directory,
+              emailVerification: { link, mail: { [field]: value } as Record<string, never> },
+            },
+          }),
+        ).toThrow(`accounts.emailVerification.mail.${field} must be a non-empty string`);
+      }
+    },
+  );
+
   it('refuses two different stamp readers and accepts one function given to both', () => {
     const other = (): string => 'other';
     expect(() =>
@@ -109,7 +126,7 @@ describe('resolveAccountFlows', () => {
           ...base,
           accounts: { directory, emailVerification: { link, mail: { subject: 7 as never } } },
         },
-        /\.subject must be non-empty/,
+        /\.subject must be a non-empty/,
       ],
       [
         { ...base, accounts: { directory, sessionStamp: 'v1' as never } },

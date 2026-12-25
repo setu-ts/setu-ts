@@ -12,6 +12,108 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
+### Stay on `prisma` 7
+
+**Who:** applications with `@setu-ts/database-plugin` and Prisma.
+
+`npm install` now stops with `ERESOLVE` when `prisma` or `@prisma/client` is not version 7. Set both
+to `^7`, and the driver adapter with them.
+
+### Have the `fieldKeys` secrets ready at start
+
+**Who:** applications that set `SecretsPlugin({ fieldKeys })`.
+
+The start now reads every named secret and fails when one is missing or shorter than 32 bytes. With
+Vault, AWS, GCP or Azure it waits for the backend, up to `requestTimeoutMs` for each secret; do not
+set that to `0`.
+
+### Import `EntityNotFoundError` from `@setu-ts/common`
+
+**Who:** applications that import `EntityNotFoundError` from `@setu-ts/database-plugin`, or expect
+`update()` of a missing record to fail with a 500.
+
+Change the import. `update()` of a missing record now throws this error, a 404, on every adapter;
+the tenant store answers `null` for it under every isolation strategy.
+
+### Handle `database-unconfirmed` like a timeout
+
+**Who:** MongoDB applications that retry on a 503, or list the database problem types.
+
+An applied write whose write concern was not met, or one that the server interrupted (`11601`), now
+answers 504 with the type `database-unconfirmed`: it may have been stored, so check before you
+repeat it.
+
+### Handle a 409 at the commit (`SerializationConflictError`)
+
+**Who:** applications that use the tenant store or a conditional write inside a transaction on D1 or
+the memory adapter, or on an entity there with data-change listeners.
+
+The commit now throws `SerializationConflictError` (409) when a row such a write matched is gone, or
+no longer meets its condition, and nothing is saved: run the whole transaction again. On D1, make
+one versioned write per row and transaction.
+
+### Do not match the `detail` of a 409 or 503 (`DatabaseUnavailableError`)
+
+**Who:** clients that compare the `detail` of a 409 or 503 answer.
+
+Three texts changed: "The write conflicted with a concurrent transaction.", "The database is
+temporarily unavailable." (or "… connection pool is busy."), and "The backend is unavailable." Read
+the status instead, or with `format: 'rfc9457'` the problem `type`, which database errors have. What
+the request saved before the failure may stay, so repeat a request only when that is safe.
+
+### Size `maxOpen` for the tenants active together
+
+**Who:** applications with one database per tenant and more active tenants than `maxOpen`.
+
+A tenant's service now stays open at least 100 ms, so requests of other tenants can wait longer.
+Raise `maxOpen`, or set `minOpenMs: 0` for the earlier behavior.
+
+### Read `occurredAt` from authentication events
+
+**Who:** applications that subscribe to `CAPABILITIES.AUTH_EVENTS`, or build an
+`AuthenticationEvent` in a test.
+
+Events carry a required `occurredAt` (epoch milliseconds); add it to the ones you build. A listener
+gets its events one at a time, and a slow call no longer makes it miss the next ones: store
+`occurredAt`, not the time of the call.
+
+### End the access tokens issued without `accessToken.expiresIn`
+
+**Who:** applications that create `RefreshTokenService` (`@setu-ts/auth-plugin`) without
+`accessToken.expiresIn`.
+
+New access tokens last 15 minutes; set `accessToken: { expiresIn }` for another lifetime. Tokens
+already minted have no `exp` and stay valid until you rotate the JWT secret, so rotate it.
+
+### Return the previous record from a custom `revokeFamily`
+
+**Who:** applications with their own `RefreshTokenStore` (`@setu-ts/auth-plugin`).
+
+Refresh token ids are now `<familyId>.<random>`; widen a column that is shorter than 73 characters.
+`revokeFamily()` must return every member that is neither expired nor rotated and the most recently
+rotated one; older ancestors may be left out.
+
+### Read custom claims at the top level of `RefreshTokenService` tokens
+
+**Who:** code that reads `claims` inside a token `RefreshTokenService` minted
+(`@setu-ts/auth-plugin`).
+
+Read `payload.tenant` instead of `payload.claims.tenant`. `principal.claims` holds the custom claims
+directly, not under a nested `claims`.
+
+### State the `{ tenant }` in every account-flow call
+
+**Who:** applications that use `accounts` with multi-tenancy, or whose account records have a
+`tenant` field (`@setu-ts/auth-plugin`).
+
+Pass `{ tenant }` as the last argument of `requestPasswordReset`, `resetPassword`,
+`sendEmailVerification` and `verifyEmail`, or `{ tenant: null }` when all tenants share the
+accounts. With `MultiTenancyPlugin` registered, a call without it throws. Without that plugin such a
+call finds only records that name no tenant: for the others `sendEmailVerification` throws,
+`requestPasswordReset` logs a `warn` and sends nothing, and the other two answer `invalid`. Use the
+tenant your directory receives in every query, and return it as `tenant` on each record. Links
+mailed before the upgrade are `invalid` once a tenant is passed.
+
 ### The "Server listening" log line names the bind address `host`
 
 **Who:** log pipelines that read the bind address from that line (`@setu-ts/kernel`).
@@ -124,8 +226,9 @@ failure is dropped without a report. Read the logger itself with
 
 `audit.log()` now waits for that promise, and rejects when it does. Handle the rejection where you
 call it. A recorded sign-in still succeeds: a failure is logged as a warning, on standard error too
-(the log channel on Workers), and while one log call stays pending for more than 5 seconds, later
-sign-ins, failed sign-ins and sign-outs are not recorded until it settles.
+(the log channel on Workers). While one log call is pending, later sign-ins, failed sign-ins and
+sign-outs wait and are recorded once it settles. They are lost only when the listener's queue is
+full, on Workers about 25 seconds after they happened, or at shutdown.
 
 ### `setu check` reports a logger nothing registers
 
@@ -192,9 +295,10 @@ last drain at shutdown. A listener that never settles can hold a stop for two
 
 **Who:** clients and alerts that read a masked `500` as a mail outage (`@setu-ts/mail-plugin`).
 
-Expect `503` when the message was not accepted, and `504` when it may have gone out. Retry only the
-first without a duplicate check. Code that read an SMTP error's `code` or `responseCode` finds them
-on `error.cause` for these two.
+Expect `503` when the message was not accepted, and `504` when it may have gone out. A `503` means
+the message can be sent again, not that repeating the request is safe: the handler may have done
+other work first. Code that read an SMTP error's `code` or `responseCode` finds them on
+`error.cause` for these two.
 
 ### An outage in `notifier.send` answers `503` or `504`
 
@@ -1756,8 +1860,8 @@ are off whenever an endpoint is set: pass `clientOptions: { metricsEnabled: true
 **Who:** code catching database errors on MySQL or a NoSQL store (`@setu-ts/database-plugin`).
 
 A Prisma `P2010` carrying a duplicate key or write conflict through `query()` now answers 409 where
-it was 500, and a NoSQL commit that lost its precondition throws `SerializationConflictError` (409,
-safe to retry); catch `DuplicateKeyError`, `SerializationConflictError` or
+it was 500, and a NoSQL commit that lost its precondition throws `SerializationConflictError` (409:
+run the whole transaction again); catch `DuplicateKeyError`, `SerializationConflictError` or
 `DatabaseUnavailableError` instead of the old 500.
 
 ### `setu check` reports new findings

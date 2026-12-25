@@ -128,6 +128,13 @@ export const NAMED_PROBLEM_TYPES: readonly ProblemType[] = [
     meaning: 'The connection to the database closed before it answered.',
     action: CHECK_FIRST,
   },
+  {
+    slug: 'database-unconfirmed',
+    title: 'Database Unconfirmed',
+    status: 504,
+    meaning: 'The database did not confirm that it completed the call.',
+    action: CHECK_FIRST,
+  },
 ];
 
 const status = (code: number, title: string, meaning: string, action: string): ProblemType => ({

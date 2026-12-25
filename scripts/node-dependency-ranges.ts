@@ -91,7 +91,7 @@ export const EXTERNAL_RANGES: Readonly<Record<string, string>> = {
   '@types/swagger-ui-dist': '^3.30.6',
   '@prisma/client': '^7.10.0',
   amqplib: '0.10.x',
-  'drizzle-orm': '0.45.2',
+  'drizzle-orm': '^0.45.2',
   'drizzle-kit': '0.31.11',
   graphql: '^16.6.0',
   ioredis: '5.x',
@@ -148,12 +148,30 @@ export const PEER_RANGES: Readonly<Record<string, string>> = {
 export interface Override {
   readonly package: string;
   readonly dependency: string;
-  readonly kind: 'regular-dependency' | 'dev-dependency-types' | 'optional-peer';
+  readonly kind: 'regular-dependency' | 'dev-dependency-types' | 'optional-peer' | 'peer-only';
+  /** The peer range of a `peer-only` override; the other kinds take theirs from the scan. */
+  readonly range?: string;
   readonly reason: string;
 }
 
 /** The committed overrides (M111a plan §3.1), each with its reason. */
 export const OVERRIDES: readonly Override[] = [
+  {
+    package: 'packages/database-plugin',
+    dependency: 'prisma',
+    kind: 'peer-only',
+    range: '^7',
+    reason:
+      'no source imports the Prisma CLI, but the client it generates is what the adapter drives; ' +
+      'the range stops an install beside a major the adapter does not support',
+  },
+  {
+    package: 'packages/database-plugin',
+    dependency: '@prisma/client',
+    kind: 'peer-only',
+    range: '^7',
+    reason: 'the application generates and injects the client, so no source imports it',
+  },
   {
     package: 'packages/validation-plugin',
     dependency: 'zod',

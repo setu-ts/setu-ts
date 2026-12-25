@@ -5,6 +5,7 @@
  *
  * @module
  */
+import { renderKeyValue } from '../errors/diagnostic-name.ts';
 
 /**
  * The `encryption` option, or a data source it is applied to, cannot be
@@ -101,7 +102,8 @@ export type FieldDecryptionFailure = 'malformed' | 'unknown-key' | 'tampered' | 
 
 /**
  * A stored value of an encrypted field did not decrypt. The message names the
- * entity, the field and the reason, never the stored value.
+ * entity, the field, the row's primary key and the reason, never the stored
+ * value.
  *
  * @since 0.14.1
  */
@@ -115,6 +117,13 @@ export class FieldDecryptionError extends Error {
   readonly field: string;
   /** Why it did not decrypt. */
   readonly reason: FieldDecryptionFailure;
+  /**
+   * The row's primary-key values by column, or `undefined` when the row
+   * carried none.
+   *
+   * @since 0.15.0
+   */
+  readonly key: Readonly<Record<string, unknown>> | undefined;
 
   /**
    * Creates the error.
@@ -122,9 +131,21 @@ export class FieldDecryptionError extends Error {
    * @param entity - The entity
    * @param field - The field
    * @param reason - Why it did not decrypt
+   * @param key - The row's primary-key values by column
    */
-  constructor(entity: string, field: string, reason: FieldDecryptionFailure) {
-    super(`Encrypted field '${entity}.${field}' did not decrypt: ${reason}`);
+  constructor(
+    entity: string,
+    field: string,
+    reason: FieldDecryptionFailure,
+    key?: Readonly<Record<string, unknown>>,
+  ) {
+    const row = Object.entries(key ?? {})
+      .map(([column, value]) => `${column} ${renderKeyValue(value)}`)
+      .join(', ');
+    super(
+      `Encrypted field '${entity}.${field}'${row === '' ? '' : ` of the row with ${row}`} did not decrypt: ${reason}`,
+    );
+    this.key = key;
     this.entity = entity;
     this.field = field;
     this.reason = reason;

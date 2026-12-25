@@ -1061,11 +1061,17 @@ here.
   that name the queue, Workers realtime links that reopen and leave no socket behind, mail events
   with a queue per listener, a sender per email notification, and a guard around `ctx.logger` so a
   failing logger cannot stop the application, while `audit.log()` reports it; 27 V14/V13 rows) —
-  complete (PR pending).
+  complete (PR #652).
 - **JSR mirror** (`.github/workflows/` + `scripts/` + `runtime` + docs — every release also
   published to JSR by a `jsr` job beside npm's, staged from package.json, a PR dry-run gate and a
   manual backfill for a failed JSR job; off-roadmap, `chore/` approved 2026-12-22) — complete (PR
   #650).
+- **Milestone 152a** (`auth-plugin` + `audit-plugin` + `database-plugin` + `secrets-plugin` +
+  `cloudflare-plugin` + `vector-store-plugin` + `common` — accounts, tenants and database: account
+  flows bound to a tenant, refresh families in one record, audit rows that say when a sign-in
+  happened, one event queue per listener, tenant writes compared exactly, conditional writes checked
+  again at a memory or D1 commit, and error texts that say only what failed; security-audited) —
+  complete (PR pending).
 - **Milestone 152c** (`runtime`, `kernel`, `common`, `telemetry-plugin`, `metrics-plugin`,
   `openapi-plugin`, `sdk`, `grpc-plugin`, `websocket-plugin`, `decorator-plugin`, `static-plugin`,
   `testing` and the website — HTTP, observability and clients: OpenTelemetry peers that install
@@ -1075,7 +1081,7 @@ here.
   described copies that share their original's component, handler failures logged at the right
   level, and a page per problem type; 26 V14/V13 rows, V14-87 closing with the preload M152d
   generates; ships in `0.15.0`) — complete (PR pending).
-- **Next milestone** — not yet chosen.
+- **Next milestone** — M152d, the rest of the `v0.14.0` smoke closeout.
 
 ## Verification (run before declaring any work done)
 

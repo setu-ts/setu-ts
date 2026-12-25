@@ -64,7 +64,7 @@ describe('MemoryAdapter — composite keys', () => {
       await ds.create({ tenantId: 't1', userId: 'u1', name: 'Alice' });
 
       await expect(ds.update({ tenantId: 't2', userId: 'u9' }, { name: 'X' })).rejects.toThrow(
-        'not found',
+        'record does not exist',
       );
     });
 

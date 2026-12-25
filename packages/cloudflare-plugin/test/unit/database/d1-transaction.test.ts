@@ -17,6 +17,7 @@ afterAll(() => {
  */
 
 import { describe, expect, it } from 'vitest';
+import { EntityNotFoundError } from '@setu-ts/common';
 import { httpStatusHintOf } from '@setu-ts/common';
 
 import { CloudflareUnsupportedError, D1Adapter } from '../../../src/index.ts';
@@ -207,7 +208,7 @@ describe('D1Adapter transactions — update and delete read committed state firs
     const txn = await adapter.beginTransaction();
 
     await expect(txn.createDataSource('users').update('missing', { age: 1 })).rejects.toThrow(
-      /not found/,
+      EntityNotFoundError,
     );
 
     await txn.commit();

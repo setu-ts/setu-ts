@@ -54,6 +54,7 @@ if (principal === null) {
 - `requireScopes` is ALL-of; `definePolicy`/`requirePolicy` for policies; `scopedRbac` scopes.
 - `issuers` trusts external JWTs. `resourceServer` sets resourceHosts; top-level
   confineScopedTokens. `signIn` needs SessionPlugin and supplies `CAPABILITIES.AUTH_EVENTS`.
-- `RefreshTokenService` requires `resolvePrincipal`. Set sessionStamp for revocation and
-  refreshTokenFamilyMaxAge for lifetime.
-- Links: `signedValues`/`requireSignedUrl`, not JWTs; `accounts` reset/verify.
+- `RefreshTokenService` requires `resolvePrincipal`. Set sessionStamp for revocation,
+  refreshTokenFamilyMaxAge for lifetime. Production: `RedisRefreshTokenStore`.
+- Links: `signedValues`/`requireSignedUrl`, not JWTs; `accounts` reset/verify; pass `{ tenant }`
+  with tenants.

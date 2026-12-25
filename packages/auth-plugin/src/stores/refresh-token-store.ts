@@ -68,8 +68,8 @@ export type IRefreshTokenRotation =
  *
  * Implementations must track each jti so the service can rotate (revoke the
  * presented token, issue a new pair) and revoke (logout). All methods are
- * async so remote backends (e.g. a future Redis store) can implement the
- * interface without a breaking change.
+ * async so a remote backend such as {@linkcode RedisRefreshTokenStore} can
+ * implement the interface.
  */
 export interface RefreshTokenStore {
   /** Store or update a refresh token record. */
@@ -94,8 +94,15 @@ export interface RefreshTokenStore {
   /**
    * Revoke every refresh token in the requested token's family.
    *
-   * Returns the affected records so the caller can also revoke their paired
-   * access credentials through its separately configured store. Remote
+   * Returns the records whose paired access tokens may still be accepted, so
+   * the caller can revoke those through its separately configured store: every
+   * member that is neither expired nor rotated, already revoked ones included,
+   * and the one most recently rotated. An older ancestor may be left out: its
+   * access token was revoked when it was rotated. A repeated call returns them
+   * again, so a caller whose own revocation failed can retry. An unknown or
+   * expired token returns an empty list.
+   *
+   * The cost must not grow with the number of refreshes or of other families. Remote
    * implementations must serialize this operation with `rotate()` for the
    * same family: durably mark the family revoked and revoke current members in
    * one operation, while `rotate()` atomically rejects a marked family. A
@@ -105,20 +112,34 @@ export interface RefreshTokenStore {
   revokeFamily(jti: string): Promise<readonly RefreshTokenRecord[]>;
 }
 
+/** What the memory store keeps per family, so no operation reads another family's records. */
+interface FamilyEntry {
+  revoked: boolean;
+  /** Members neither rotated nor deleted, revoked ones included. */
+  readonly live: Set<string>;
+  /** The member most recently rotated, while its record exists. */
+  previous: string | undefined;
+  /** How many records of this family the store holds; the entry goes with the last one. */
+  members: number;
+}
+
 /**
  * In-memory implementation of RefreshTokenStore, for development, tests and a
  * single process: a second instance does not see its records, and a restart
- * loses them. A deployment implements RefreshTokenStore on a shared store.
+ * loses them. A deployment uses `RedisRefreshTokenStore`, or implements
+ * RefreshTokenStore on another shared store.
  *
  * Entries expire lazily on get() and through amortised sweeps on save() and rotate(),
  * deleting records whose expiresAt <= runtime.now(). Unexpired revoked records
  * remain available for rotation reuse detection. No background job is needed;
  * memory follows unexpired records plus the doubling-threshold sweep slack.
  * Every rotated record is kept until it expires — the refresh lifetime, 7 days
- * by default — so the heap grows with the refresh rate.
+ * by default — so the heap grows with the refresh rate. `revokeFamily()` reads
+ * only the requested family's own entry, however many records the store holds.
  */
 export class MemoryRefreshTokenStore implements RefreshTokenStore {
-  #map: Map<string, RefreshTokenRecord> = new Map();
+  #records: Map<string, RefreshTokenRecord> = new Map();
+  #families: Map<string, FamilyEntry> = new Map();
   #runtime: IRuntimeServices;
   #sweepAt = 1_024;
 
@@ -134,25 +155,57 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
   /** Every write path sweeps first, so a store that only rotates stays bounded too. */
   #write(record: RefreshTokenRecord): void {
     const now = this.#runtime.now();
-    this.#sweepAt = sweepExpired(this.#map, this.#sweepAt, (entry) => entry.expiresAt <= now);
-    this.#map.set(record.jti, record);
+    this.#sweepAt = sweepExpired(
+      this.#records,
+      this.#sweepAt,
+      (entry) => entry.expiresAt <= now,
+      (jti) => this.#delete(jti),
+    );
+    const familyId = familyOf(record);
+    const stored = this.#records.get(record.jti);
+    if (stored !== undefined && familyOf(stored) !== familyId) this.#delete(record.jti);
+    let family = this.#families.get(familyId);
+    if (family === undefined) {
+      family = { revoked: false, live: new Set(), previous: undefined, members: 0 };
+      this.#families.set(familyId, family);
+    }
+    if (!this.#records.has(record.jti)) family.members += 1;
+    family.live.add(record.jti);
+    this.#records.set(record.jti, record);
+  }
+
+  /** The only place a record is deleted, so the family index can never outlive it. */
+  #delete(jti: string): void {
+    const record = this.#records.get(jti);
+    if (record === undefined) return;
+    this.#records.delete(jti);
+    const familyId = familyOf(record);
+    const family = this.#families.get(familyId);
+    if (family === undefined) return;
+    family.live.delete(jti);
+    if (family.previous === jti) family.previous = undefined;
+    family.members -= 1;
+    if (family.members === 0) this.#families.delete(familyId);
+  }
+
+  /** The unexpired record, marked revoked when its family is; an expired one is deleted. */
+  #read(jti: string): RefreshTokenRecord | null {
+    const record = this.#records.get(jti);
+    if (record === undefined) return null;
+    if (this.#runtime.now() >= record.expiresAt) {
+      this.#delete(jti);
+      return null;
+    }
+    if (this.#families.get(familyOf(record))?.revoked === true) record.revoked = true;
+    return record;
   }
 
   get(jti: string): Promise<RefreshTokenRecord | null> {
-    const record = this.#map.get(jti);
-    if (record === undefined) {
-      return Promise.resolve(null);
-    }
-    // Lazy expiry check
-    if (this.#runtime.now() >= record.expiresAt) {
-      this.#map.delete(jti);
-      return Promise.resolve(null);
-    }
-    return Promise.resolve(record);
+    return Promise.resolve(this.#read(jti));
   }
 
   revoke(jti: string): Promise<void> {
-    const record = this.#map.get(jti);
+    const record = this.#records.get(jti);
     if (record !== undefined) {
       record.revoked = true;
     }
@@ -160,45 +213,42 @@ export class MemoryRefreshTokenStore implements RefreshTokenStore {
   }
 
   rotate(jti: string, successor: RefreshTokenRecord): Promise<IRefreshTokenRotation> {
-    const record = this.#map.get(jti);
-    if (record === undefined) {
-      return Promise.resolve<IRefreshTokenRotation>({ record: null, rotated: false });
-    }
-    if (this.#runtime.now() >= record.expiresAt) {
-      this.#map.delete(jti);
-      return Promise.resolve<IRefreshTokenRotation>({ record: null, rotated: false });
-    }
-    if (record.revoked) {
+    const record = this.#read(jti);
+    if (record === null || record.revoked) {
       return Promise.resolve<IRefreshTokenRotation>({ record, rotated: false });
     }
-
     record.revoked = true;
+    const family = this.#families.get(familyOf(record));
+    if (family !== undefined) {
+      family.live.delete(jti);
+      family.previous = jti;
+    }
     this.#write(successor);
     return Promise.resolve<IRefreshTokenRotation>({ record, rotated: true });
   }
 
   revokeFamily(jti: string): Promise<readonly RefreshTokenRecord[]> {
-    const requested = this.#map.get(jti);
-    if (requested === undefined) {
-      return Promise.resolve([]);
-    }
-    if (this.#runtime.now() >= requested.expiresAt) {
-      this.#map.delete(jti);
-      return Promise.resolve([]);
-    }
+    const requested = this.#read(jti);
+    const family = requested === null ? undefined : this.#families.get(familyOf(requested));
+    if (family === undefined) return Promise.resolve([]);
 
-    const familyId = requested.familyId ?? requested.jti;
-    const revoked: RefreshTokenRecord[] = [];
+    family.revoked = true;
+    const members = new Set([...family.live, jti]);
+    if (family.previous !== undefined) members.add(family.previous);
     const now = this.#runtime.now();
-    for (const [candidateJti, candidate] of this.#map) {
-      if ((candidate.familyId ?? candidate.jti) === familyId) {
-        candidate.revoked = true;
-        revoked.push(candidate);
-      }
-      if (now >= candidate.expiresAt) {
-        this.#map.delete(candidateJti);
-      }
+    const revoked: RefreshTokenRecord[] = [];
+    for (const member of members) {
+      const record = this.#records.get(member);
+      if (record === undefined) continue;
+      record.revoked = true;
+      revoked.push(record);
+      if (now >= record.expiresAt) this.#delete(member);
     }
     return Promise.resolve(revoked);
   }
+}
+
+/** The family a record belongs to; a record without one is its own family. */
+function familyOf(record: RefreshTokenRecord): string {
+  return record.familyId ?? record.jti;
 }

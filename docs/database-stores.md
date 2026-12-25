@@ -62,10 +62,12 @@ refuses ciphertext.
 
 **What a value is bound to.** The entity, the field, the key id and, with `tenantColumn`, the
 tenant. A value copied into another field, entity or tenant fails to decrypt
-(`FieldDecryptionError`, reason `tampered`). It is not bound to its row, because an auto-generated
-id is unknown when the row is created: a value copied between two rows of the same field and tenant
-still decrypts. A write that changes the tenant column of an encrypted row is refused, even with
-every field written again; to move a row, delete it and create it again under the new tenant.
+(`FieldDecryptionError`, reason `tampered`). One such row fails a whole list; the error's message
+and `key` name the row by its primary key, for the log, and the response stays a masked 500. A value
+is not bound to its row, because an auto-generated id is unknown when the row is created: a value
+copied between two rows of the same field and tenant still decrypts. A write that changes the tenant
+column of an encrypted row is refused, even with every field written again; to move a row, delete it
+and create it again under the new tenant.
 
 **Finding rows.** A field with `blindIndex` answers equality: a `where` entry, a filter `eq` or
 `in`, and a write precondition become an equality on its column, an HMAC of the normalized value.
@@ -162,19 +164,37 @@ MongoDB `primaryKey: 'user_id'`, a composite key) is addressed the way its adapt
 the tenant column is then checked on the row that comes back.
 
 `update` and `delete` guard the tenant column in the write itself through `updateWhere` /
-`deleteWhere`, which every built-in non-transactional data source offers. A custom data source
-without them falls back to an ownership read followed by a key-addressed write: if the row is
-deleted and a row from another tenant is created under the same caller-supplied key in between, the
-write lands on that row (a `delete` still reports `true`; an `update` refuses to return the foreign
-row, but has already written it). Generated keys never reuse a key, so let the backend generate
-them, or implement the two members.
+`deleteWhere`, which every built-in data source offers, inside a unit of work too. The write
+compares the stored tenant exactly, also on a column whose collation ignores case or trailing
+spaces, so `Acme` never changes a row of `acme`. On Prisma, D1 and a custom adapter, which cannot
+ask the database for an exact comparison, the store reads the row and compares the tenant first. Two
+limits follow there: a row that moves between two tenants the column calls equal, right after that
+read and before the write is checked, can still be written; and a read replica that lags answers a
+new row as unknown.
+
+Store tenant ids unchanged, and give the column a case-sensitive collation without padding where the
+database has one. A column encoder, an `ObjectId` mapping or a blind index's `normalize` that turns
+two ids into one stored value makes them one tenant. The store refuses a tenant id that holds an
+unpaired surrogate with `TenantIdRefusedError` (`404`): a database driver would store another
+character in its place, and so another tenant.
+
+Inside a unit of work on D1, the memory adapter, DynamoDB, Cosmos DB or Bigtable the write waits for
+the commit, which checks the tenant again. If the row is another tenant's by then, the commit throws
+`SerializationConflictError` (`409`) and nothing of the unit of work is saved. The same holds for a
+single write of an entity with data-change listeners.
+
+A custom data source without those two members is different: the store reads the row's tenant and
+then writes by key alone. If the row is deleted in between and another tenant's row takes its key,
+that row can be changed or deleted, and the call can still report success. Use keys that are never
+issued twice, such as UUIDs: SQLite and D1 reuse the key of a deleted last row unless the column is
+`AUTOINCREMENT`.
 
 The **schema and database arms** are served by the same factory through
 `DatabaseTenantDataStoreOptions` —
-`createDatabaseTenantDataStore({ databases, maxOpen, acquireTimeoutMs, onClose })` — and a unit of
-work that touches a second tenant's schema throws `TenantSchemaConflictError`. The database arm
-refuses a tenant id that is not a string matching `^[A-Za-z0-9_-]{1,128}$` with the exported
-`TenantIdRefusedError` — answered `404 Not Found`, the same status the registry answers
+`createDatabaseTenantDataStore({ databases, maxOpen, minOpenMs, acquireTimeoutMs, onClose })` — and
+a unit of work that touches a second tenant's schema throws `TenantSchemaConflictError`. The
+database arm refuses a tenant id that is not a string matching `^[A-Za-z0-9_-]{1,128}$` with the
+exported `TenantIdRefusedError` — answered `404 Not Found`, the same status the registry answers
 `Unknown Tenant` with by default — naming the grammar and never echoing the id, before
 `databases(tenantId)` runs, as the schema arm checks its names.
 
@@ -183,7 +203,12 @@ that failed once `databases(tenantId)` returned its options, the build error ret
 callback — with the options `databases(tenantId)` returned for it, so the application ends the pool
 it built — without it, a closed Drizzle service keeps its connections. `maxOpen` is not a connection
 bound: when every open service is leased and nothing is closing or building, the pool builds past
-it. Both arms, their refusals and their budgets are documented in the
+it. When more than `maxOpen` tenants are active together, the pool closes one tenant's service to
+serve the next, and each switch opens a new database connection. `minOpenMs` (default 100) keeps a
+service open at least that long, so the reconnects stay within what the database and the host can
+take and requests wait a little instead. Raise `maxOpen` when the log says the pool closed more than
+`maxOpen` services within a minute. Both arms, their refusals and their budgets are documented in
+the
 [multi-tenancy-plugin README](https://github.com/setu-ts/setu-ts/tree/main/packages/multi-tenancy-plugin#isolation-strategies).
 
 The bridge also implements the optional `updateWhere` / `deleteWhere` of `ITenantDataStore` (M128),
@@ -476,9 +501,9 @@ but whoever holds the cursor can test a guessed recipient against it. A cursor i
 
 **The recipient is the application's.** Every call is scoped by `recipient`: an id belonging to
 another recipient is ignored, never read, changed or deleted, and a recipient that is not a
-non-empty string is refused with `TypeError` before any query. Take the recipient from the
-authenticated principal — never from request input — and include the tenant id in it in a
-multi-tenant app.
+non-empty string, or that holds an unpaired surrogate, is refused with `TypeError` before any query.
+Take the recipient from the authenticated principal — never from request input — and include the
+tenant id in it in a multi-tenant app.
 
 **Retention is the app's.** The store never deletes or expires a row on its own; remove
 notifications that have outlived their use with `delete`, or your own sweep over the entity.

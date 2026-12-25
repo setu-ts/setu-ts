@@ -170,6 +170,9 @@ const MARIADB_SOCKET_CLOSED = '45009';
 /** MongoDB `NotWritablePrimary`: the server refused the write. */
 const MONGO_NOT_WRITABLE_PRIMARY = 10107;
 
+/** MongoDB `Interrupted`: the operation was stopped, for example by `killOp`. */
+const MONGO_INTERRUPTED = 11601;
+
 /**
  * A driver refuses a statement on a connection that already failed: node-postgres's two messages,
  * and mysql2's closed-connection message.
@@ -241,6 +244,9 @@ export function classifyDriverError(
   } catch {
     return null;
   }
+  // First of all: the code inside a write-concern error describes the concern,
+  // so `10107` there would read as "not applied" for a write that was.
+  if (isUnconfirmedCall(error, adapterType, site)) return 'timeout';
   const candidates = membersAtSite(error, site);
 
   // A code or label supplied by a driver is more authoritative than a
@@ -412,6 +418,29 @@ export function isConnectionLostMidCall(
 }
 
 /**
+ * Whether MongoDB left a call unconfirmed: it applied a write without meeting
+ * the write concern (`MongoWriteConcernError`), or interrupted the call
+ * (`11601`). A write may be stored either way.
+ *
+ * Internal.
+ *
+ * @param error - The thrown value
+ * @param adapterType - The adapter that threw; the number is read only for MongoDB
+ * @returns `true` when the outcome is unknown for one of these two reasons
+ */
+export function isUnconfirmedCall(
+  error: unknown,
+  adapterType?: DatabaseAdapterType,
+  site?: 'transaction-work',
+): boolean {
+  return membersAtSite(error, site).some(
+    ({ code, names }) =>
+      names?.includes('MongoWriteConcernError') === true ||
+      (adapterType === 'mongodb' && code === MONGO_INTERRUPTED),
+  );
+}
+
+/**
  * The class 22 codes and mysql2's length, range, wrong-type and wrong-value
  * code names a supplied value can cause; see {@linkcode isValueTypeRefusal}.
  */
@@ -431,12 +460,13 @@ const VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set([
 
 /**
  * The numeric strings Prisma's MySQL adapter reports for a refused value
- * (`1366` wrong type for a column, `1292` truncated wrong value, `1525` wrong
+ * (`1265` data truncated, such as a value an `ENUM` lacks, `1366` wrong type
+ * for a column, `1292` truncated wrong value, `1525` wrong
  * value for a temporal column), read only from that adapter's cause
  * (`namespace === 'mysql-adapter'`): a bare numeric string is not a
  * value-refusal signal in any other namespace.
  */
-const MARIADB_VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set(['1366', '1292', '1525']);
+const MARIADB_VALUE_REFUSAL_CODES: ReadonlySet<string> = new Set(['1265', '1366', '1292', '1525']);
 
 /** One value-refusal vocabulary for repositories and keyset cursors. */
 function isValueRefusal({ code, name, kind, namespace }: DriverErrorMembers): boolean {
@@ -479,7 +509,7 @@ export function isLockTimeout(
  * `22P02` invalid text representation, `22003` numeric value out of range,
  * `22007` invalid datetime format, `22008` datetime field overflow) anywhere
  * in the cause chain, Prisma's input errors and adapter kinds, or mysql2's
- * length, range, wrong-type and wrong-value codes (`1366`/`1292`/`1525` are
+ * length, range, wrong-type and wrong-value codes (`1265`/`1366`/`1292`/`1525` are
  * read only from Prisma's MySQL adapter cause). Prisma client validation runs
  * before any SQL. Other class 22 codes (division by zero, `22012`) are data
  * faults the server computes, not a refused input (M113g audit round 3, L5).
@@ -826,6 +856,11 @@ function safeMembers(value: object): DriverErrorMembers | undefined {
       errorLabels?: unknown;
     };
     const names = prototypeNames(value);
+    const refused = refusedMongoWrite(value, names);
+    // Nothing was stored, so the refusal is the answer, not the write concern.
+    if (refused !== undefined) {
+      return { code: refused, name: undefined, message: candidate.message, labels: undefined };
+    }
     return {
       code: candidate.code,
       name: names[0],
@@ -836,6 +871,17 @@ function safeMembers(value: object): DriverErrorMembers | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The code of a write MongoDB refused beside a missed write concern. The driver
+ * throws the write-concern error first and leaves the refusal in its `result`.
+ */
+function refusedMongoWrite(value: object, names: readonly string[]): number | undefined {
+  if (!names.includes('MongoWriteConcernError')) return undefined;
+  const { result } = value as { result?: { writeErrors?: readonly { code?: unknown }[] } | null };
+  const code = result?.writeErrors?.[0]?.code;
+  return typeof code === 'number' ? code : undefined;
 }
 
 /**

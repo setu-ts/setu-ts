@@ -26,24 +26,37 @@ All notable changes to this project are documented here. The format follows
 - **common** (M152c) — `TELEMETRY_SPAN_KEY` is exported here; `telemetry-plugin` still exports it.
 - **telemetry-plugin, metrics-plugin** (M152c) — An OTLP collector outage is logged as one `warn`
   and its end as one `info`.
-- **every package** (#650) — Each release is also published to JSR (`jsr:@setu-ts/*`) by a job
-  independent of the npm publish, with a pull-request dry-run gate and a manual backfill for a tag
-  whose JSR job failed (`docs/releasing.md`, "The JSR mirror").
+- **auth, common, audit** (M152a) — `AuthenticationEvent.occurredAt` says when an event happened,
+  also in audit metadata; `signIn.events` (`AuthEventOptions`) sets the delivery limits.
 - **exceptions** (#648) — `payloadTooLarge(message, details?)` returns a `413` and
   `unsupportedMediaType(message, details?)` a `415`, completing the factory set; both take optional
   details and carry the 4xx status hint like their neighbours.
-- **notification-plugin, common** (M152b) — A notification may carry `from: { email }`, the sender
-  of its email channel: exactly one address, with or without a display name.
-- **notification-plugin** (M152b) — `requestTimeoutMs` bounds a whole Twilio, FCM or Slack send
-  (default 15 seconds). A refused, lost or expired send fails with `BackendUnavailableError` or
+- **common, auth-plugin** (M152a) — Account flows take `{ tenant }` (`AccountFlowCallOptions`), bind
+  it into every reset and verification token, and hand it to the directory and `link` as an
+  `AccountScope`; required while multi-tenancy is registered.
+- **auth-plugin** (M152a) — `RedisRefreshTokenStore` (`RedisRefreshTokenStoreOptions`,
+  `IRefreshTokenRedisClient`) keeps refresh-token families in Redis, one constant-size key each; a
+  failed command is a 503 `RefreshTokenStoreUnavailableError`.
+- **database-plugin** (M152a) — `createDatabaseTenantDataStore({ databases, minOpenMs })` keeps a
+  tenant's service open at least that long (default 100 ms), so more active tenants than `maxOpen`
+  no longer reconnect until the host runs out of ports; one warning a minute says to raise it.
+- **auth-plugin** (M152a) — `accounts.<flow>.mail.from` sets the sender of reset and verification
+  mail.
+- **every package** (#650) — Each release is also published to JSR (`jsr:@setu-ts/*`) by a job
+  independent of the npm publish, with a pull-request dry-run gate and a manual backfill for a tag
+  whose JSR job failed (`docs/releasing.md`, "The JSR mirror").
+- **notification-plugin, common** (M152b, #652) — A notification may carry `from: { email }`, the
+  sender of its email channel: exactly one address, with or without a display name.
+- **notification-plugin** (M152b, #652) — `requestTimeoutMs` bounds a whole Twilio, FCM or Slack
+  send (default 15 seconds). A refused, lost or expired send fails with `BackendUnavailableError` or
   `BackendOutcomeUnknownError`
   ([upgrade step](docs/upgrading.md#requesttimeoutms-bounds-a-notification-send-at-15-seconds)).
-- **mail-plugin** (M152b) — `events` sets the limits of mail event delivery (`MailEventOptions`:
-  `maxPending`, `listenerTimeoutMs`, `drainTimeoutMs`).
-- **messaging-plugin** (M152b) — `SubscriptionDefinition<T>` types its handler's message, and the
-  handler is called on its definition.
-- **queue-plugin** (M152b) — `RabbitMqQueueRefusedError` names a queue RabbitMQ refuses to declare.
-  A processor in `processors` then fails the start; the publishing channel stays open.
+- **mail-plugin** (M152b, #652) — `events` sets the limits of mail event delivery
+  (`MailEventOptions`: `maxPending`, `listenerTimeoutMs`, `drainTimeoutMs`).
+- **messaging-plugin** (M152b, #652) — `SubscriptionDefinition<T>` types its handler's message, and
+  the handler is called on its definition.
+- **queue-plugin** (M152b, #652) — `RabbitMqQueueRefusedError` names a queue RabbitMQ refuses to
+  declare. A processor in `processors` then fails the start; the publishing channel stays open.
 - **every published package** (#651) — Manifests carry a `funding` link to the maintainer's GitHub
   Sponsors page, so `npm fund` lists it.
 
@@ -57,21 +70,37 @@ All notable changes to this project are documented here. The format follows
   client caused by leaving, is logged at `warn` without a stack instead of `error`.
 - **telemetry-plugin, metrics-plugin** (M152c) — The default `service.name` is `OTEL_SERVICE_NAME`,
   else `unknown_service`, instead of `hono-app`; metrics use the telemetry plugin's name.
-- **mail-plugin** (M152b) — Each `IMailEventSource` listener has its own queue of up to 10,000
+- **database-plugin, vector-store-plugin** (M152a) — The `drizzle-orm` peer range is `^0.45.2`, was
+  exactly `0.45.2`, and a scaffold installs that range.
+- **database-plugin** (M152a) — `prisma` and `@prisma/client` are optional peers at `^7`, so npm
+  refuses an install beside Prisma 8, which the plugin does not support.
+- **secrets-plugin** (M152a) — `SecretsPlugin({ fieldKeys })` reads the keys at start, so a missing
+  or short key stops the start with an error naming it, not the first encrypted request.
+- **database-plugin, cloudflare-plugin, common** (M152a) — `update()` of a missing record throws
+  `EntityNotFoundError` (404), not a plain error (500), on every adapter; the class is now exported
+  by `@setu-ts/common`, not `@setu-ts/database-plugin`.
+- **common, database-plugin** (M152a) — The `detail` of `SerializationConflictError`,
+  `DatabaseUnavailableError` and `BackendUnavailableError` says only what failed, no longer that the
+  request was not applied or is safe to retry; status and problem type stay.
+- **auth-plugin** (M152a) — `RefreshTokenOptions.accessToken.expiresIn` defaults to `'15m'`, and a
+  value that is empty or under one second throws; without it, access tokens never expired.
+- **mail-plugin** (M152b, #652) — Each `IMailEventSource` listener has its own queue of up to 10,000
   events. A slow one delays only itself and is no longer skipped
   ([upgrade step](docs/upgrading.md#imaileventsource-listeners-are-no-longer-skipped)).
-- **mail-plugin** (M152b) — A mail outage answers `503` when the message was not accepted and `504`
-  when it may have gone out ([upgrade step](docs/upgrading.md#a-mail-outage-answers-503-or-504)).
-- **notification-plugin** (M152b) — An uncaught `notifier.send` failure answers `503` when every
-  channel failed with `BackendUnavailableError`, and `504` when only outages failed but the
+- **mail-plugin** (M152b, #652) — A mail outage answers `503` when the message was not accepted and
+  `504` when it may have gone out
+  ([upgrade step](docs/upgrading.md#a-mail-outage-answers-503-or-504)).
+- **notification-plugin** (M152b, #652) — An uncaught `notifier.send` failure answers `503` when
+  every channel failed with `BackendUnavailableError`, and `504` when only outages failed but the
   notification may have gone out, instead of `500`
   ([upgrade step](docs/upgrading.md#an-outage-in-notifiersend-answers-503-or-504)).
-- **queue-plugin** (M152b) — `SqsDeadLetterTargetMissingError` shows only the path of the queue URL.
-- **queue-plugin** (M152b) — `SqsQueue` refuses two job names on one queue URL, and `.fifo` queues
-  and topics, at construction
+- **queue-plugin** (M152b, #652) — `SqsDeadLetterTargetMissingError` shows only the path of the
+  queue URL.
+- **queue-plugin** (M152b, #652) — `SqsQueue` refuses two job names on one queue URL, and `.fifo`
+  queues and topics, at construction
   ([upgrade step](docs/upgrading.md#give-each-sqsqueue-job-name-its-own-standard-queue)).
-- **cloudflare-plugin** (M152b) — `DurableObjectBackplane.publish()` never opens a socket; only
-  `connect()` does
+- **cloudflare-plugin** (M152b, #652) — `DurableObjectBackplane.publish()` never opens a socket;
+  only `connect()` does
   ([upgrade step](docs/upgrading.md#call-connect-before-subscribing-to-the-durable-object-backplane)).
 - **kernel** (#648) — The "Server listening" log line names the bind address `host`, so it no longer
   repeats the logger's own `hostname` field.
@@ -131,72 +160,112 @@ All notable changes to this project are documented here. The format follows
   ends, given `RuntimePlugin({ waitUntil })`.
 - **sdk** (M152c) — `generateOpenApiClient` refuses an operation whose parameters or body would
   share an argument name, instead of writing a client that does not compile.
-- **messaging-plugin, common** (M152b) — Each `redis-streams` subscription reads on its own
+- **database-plugin** (M152a) — A stored value that does not decrypt names its row:
+  `FieldDecryptionError` has `key`, the row's primary key, which the logged message includes.
+- **database-plugin** (M152a) — The logged `DatabaseUnavailableError` says whether the connection
+  pool was full or the database could not be reached; both read alike before.
+- **database-plugin** (M152a) — Under column isolation a write compares the tenant exactly, so
+  tenant `Acme` can no longer change or delete rows of `acme` on a column that ignores case.
+- **database-plugin** (M152a) — The tenant data store refuses a tenant id with an unpaired surrogate
+  (404 `TenantIdRefusedError`), which a database stores as another tenant's id. The database
+  notification store refuses a recipient that holds one with a `TypeError`.
+- **database-plugin, auth-plugin** (M152a) — A logger that throws or rejects no longer fails a
+  repository call or ends the process through the lines of `DatabasePlugin`, the tenant pool and the
+  account flows.
+- **cloudflare-plugin, database-plugin, common** (M152a) — `updateWhere` and `deleteWhere` work in
+  D1 and memory-adapter transactions. A row that is another tenant's by the commit is no longer
+  written: the commit throws `SerializationConflictError` (409) and saves nothing.
+- **database-plugin** (M152a) — A memory-adapter transaction writes only the columns it set, so it
+  no longer undoes another request's change to another column of the row.
+- **database-plugin** (M152a) — A memory-adapter transaction sees the row it created, not one that
+  another request stored under the same key meanwhile; the commit still refuses the duplicate.
+- **database-plugin** (M152a) — With schema or database isolation, updating an unknown id answers
+  `null`, as column isolation does, instead of throwing.
+- **database-plugin** (M152a) — A Cosmos DB 404 with a non-zero substatus, such as a missing
+  container (1003), throws on every call, instead of reading as a missing record.
+- **database-plugin, common** (M152a) — An applied MongoDB write whose write concern was not met, or
+  one that the server interrupted (`11601`, as `killOp` does), answers 504 `database-unconfirmed`,
+  not a 503 saying it was not applied or a 500.
+- **database-plugin** (M152a) — A value MySQL refuses as truncated data (1265), such as an unknown
+  `ENUM` value, answers 400 through Prisma too.
+- **database-plugin** (M152a) — On MySQL through Drizzle, `update()` returns the row's newest
+  committed values also when another transaction changed it first.
+- **database-plugin** (M152a) — A waiting tenant is served in order of arrival, and one stuck
+  `onClose` no longer blocks new tenants while another idle service can be closed.
+- **auth-plugin** (M152a) — Each authentication-event listener has its own queue, so a slow or hung
+  one no longer makes the audit trail lose sign-ins, and events are not skipped after a timeout.
+- **auth-plugin** (M152a) — `MemoryRefreshTokenStore.revokeFamily()` reads only its own family, so a
+  logout or a replayed token no longer blocks the process while a large store is scanned.
+- **auth-plugin** (M152a) — `RefreshTokenService` writes custom claims at the top level of the
+  access token, where `jwt.tenantClaim` and `requireMfa()` read them, not under `claims`.
+- **messaging-plugin, common** (M152b, #652) — Each `redis-streams` subscription reads on its own
   connection, so idle subscriptions no longer delay publishes and deliveries
   ([upgrade step](docs/upgrading.md#allow-one-redis-connection-per-redis-streams-subscription)).
-- **messaging-plugin, queue-plugin** (M152b) — RabbitMQ publishes no longer wait on packet batching
-  or declare the exchange with every message.
-- **messaging-plugin, realtime-backplane-plugin** (M152b) — Kafka keeps the call order of
+- **messaging-plugin, queue-plugin** (M152b, #652) — RabbitMQ publishes no longer wait on packet
+  batching or declare the exchange with every message.
+- **messaging-plugin, realtime-backplane-plugin** (M152b, #652) — Kafka keeps the call order of
   overlapping publishes with one `orderingKey`, and backplane frames carry one per instance
   ([upgrade step](docs/upgrading.md#pubsub-limits-one-backplane-orderingkey-to-1-mb-a-second)).
-- **messaging-plugin** (M152b) — A service that only consumes from Service Bus reports ready again
-  after an outage, without a delivery.
-- **messaging-plugin** (M152b) — `ServiceBusBroker` refuses `subscribe` and `subscribeBatch` once
-  `disconnect()` has begun, and a `subscribeBatch` that fails deletes the `fanOut` subscription it
-  created.
-- **messaging-plugin** (M152b) — A logger that throws or rejects no longer stops a broker's
+- **messaging-plugin** (M152b, #652) — A service that only consumes from Service Bus reports ready
+  again after an outage, without a delivery.
+- **messaging-plugin** (M152b, #652) — `ServiceBusBroker` refuses `subscribe` and `subscribeBatch`
+  once `disconnect()` has begun, and a `subscribeBatch` that fails deletes the `fanOut` subscription
+  it created.
+- **messaging-plugin** (M152b, #652) — A logger that throws or rejects no longer stops a broker's
   dead-lettering, recovery or shutdown, or ends the process. This covers a logger registered or
   passed in by hand.
-- **kernel, secrets-plugin, queue-plugin, logger-plugin, common** (M152b) — A logger that throws or
-  rejects no longer stops `start()` or ends the process through the kernel's own lines,
+- **kernel, secrets-plugin, queue-plugin, logger-plugin, common** (M152b, #652) — A logger that
+  throws or rejects no longer stops `start()` or ends the process through the kernel's own lines,
   `ctx.logger`, `SecretsPlugin`, `QueuePlugin`, `LoggerPlugin`'s custom transport or a
   connection-error report. `ctx.logger` is now a guard around the registered logger
   ([upgrade step](docs/upgrading.md#read-a-loggers-own-extra-members-from-the-registry-not-ctxlogger)).
-- **cache-plugin** (M152b) — A logger that throws or rejects no longer stops `CachePlugin` from
-  starting or ends the process.
-- **audit-plugin** (M152b) — With `storage: 'log'`, the warning about a sign-in record that could
-  not be written also goes to standard error, or the log channel on Workers.
-- **audit-plugin** (M152b) — With `storage: 'log'`, `audit.log()` waits for the logger and rejects
-  when its method rejects, as it does when it throws
+- **cache-plugin** (M152b, #652) — A logger that throws or rejects no longer stops `CachePlugin`
+  from starting or ends the process.
+- **audit-plugin** (M152b, #652) — With `storage: 'log'`, the warning about a sign-in record that
+  could not be written also goes to standard error, or the log channel on Workers.
+- **audit-plugin** (M152b, #652) — With `storage: 'log'`, `audit.log()` waits for the logger and
+  rejects when its method rejects, as it does when it throws
   ([upgrade step](docs/upgrading.md#auditlog-rejects-when-an-async-logger-fails)).
-- **messaging-plugin** (M152b) — `RedisStreamsBroker.disconnect()` always ends closed, so the broker
-  can connect again after a `QUIT` that failed. The failure is still thrown.
-- **sse-plugin, cloudflare-plugin** (M152b) — On Workers each SSE stream has its own link to the
-  hub, so streams keep receiving frames from other isolates and a publish no longer hangs.
-- **sse-plugin** (M152b) — Refused backplane messages are logged at most once a minute, with a
+- **messaging-plugin** (M152b, #652) — `RedisStreamsBroker.disconnect()` always ends closed, so the
+  broker can connect again after a `QUIT` that failed. The failure is still thrown.
+- **sse-plugin, cloudflare-plugin** (M152b, #652) — On Workers each SSE stream has its own link to
+  the hub, so streams keep receiving frames from other isolates and a publish no longer hangs.
+- **sse-plugin** (M152b, #652) — Refused backplane messages are logged at most once a minute, with a
   count.
-- **common** (M152b) — `toBackendFault` recognises a refused or lost connection of Deno's `fetch`,
-  so an outage there answers `503` or `504`.
-- **queue-plugin** (M152b) — A shutdown aborts running jobs one second before `drainTimeoutMs` ends,
-  so they can still be requeued
+- **common** (M152b, #652) — `toBackendFault` recognises a refused or lost connection of Deno's
+  `fetch`, so an outage there answers `503` or `504`.
+- **queue-plugin** (M152b, #652) — A shutdown aborts running jobs one second before `drainTimeoutMs`
+  ends, so they can still be requeued
   ([upgrade step](docs/upgrading.md#queue-jobs-are-aborted-before-draintimeoutms-ends)).
-- **queue-plugin, cloudflare-plugin** (M152b) — `add()` refuses a `delayMs` that is not a finite
-  number, such as `NaN` ([upgrade step](docs/upgrading.md#omit-delayms-instead-of-passing-nan)).
-- **queue-plugin** (M152b) — A worker takes the next job as soon as a slot is free, instead of one
-  job per poll interval.
-- **queue-plugin** (M152b) — An SQS job stopped by a shutdown keeps its attempt, which needs
+- **queue-plugin, cloudflare-plugin** (M152b, #652) — `add()` refuses a `delayMs` that is not a
+  finite number, such as `NaN`
+  ([upgrade step](docs/upgrading.md#omit-delayms-instead-of-passing-nan)).
+- **queue-plugin** (M152b, #652) — A worker takes the next job as soon as a slot is free, instead of
+  one job per poll interval.
+- **queue-plugin** (M152b, #652) — An SQS job stopped by a shutdown keeps its attempt, which needs
   `sqs:SendMessage` on the queue
   ([upgrade step](docs/upgrading.md#grant-an-sqs-consumer-sqssendmessage-on-its-own-queue)). An
   unreadable redrive policy is read again.
-- **queue-plugin** (M152b) — On SQS and RabbitMQ, two messages with one job id settle apart. The
-  first was refused with `StaleClaimError` and delivered again.
-- **queue-plugin** (M152b) — With `requestTimeoutMs: 0`, a shutdown no longer waits forever for SQS
-  to answer about an unreadable message: each call ends after 10 seconds.
-- **queue-plugin** (M152b) — `RabbitMqQueue` waits at most 5 seconds for each close at shutdown and
-  before a reconnect, then ends a connection it opened. A lost connection could hold both forever. A
-  `connect()` that a `disconnect()` overtakes now rejects.
-- **queue-plugin** (M152b) — A user name and password in an SQS queue URL no longer reach the AWS
-  SDK, which could print them.
-- **queue-plugin** (M152b) — `MemoryQueue.getDeadLetters` no longer stores an entry for a name it
-  does not know.
-- **queue-plugin** (M152b) — Redis runs jobs added in the same millisecond in order, and the memory
-  queue stays fast with a large backlog.
-- **storage-plugin** (M152b) — A Google Cloud Storage (`gcs`) download that answers late no longer
-  ends the process, and one cut or stalled mid-body ends with an error instead of hanging
+- **queue-plugin** (M152b, #652) — On SQS and RabbitMQ, two messages with one job id settle apart.
+  The first was refused with `StaleClaimError` and delivered again.
+- **queue-plugin** (M152b, #652) — With `requestTimeoutMs: 0`, a shutdown no longer waits forever
+  for SQS to answer about an unreadable message: each call ends after 10 seconds.
+- **queue-plugin** (M152b, #652) — `RabbitMqQueue` waits at most 5 seconds for each close at
+  shutdown and before a reconnect, then ends a connection it opened. A lost connection could hold
+  both forever. A `connect()` that a `disconnect()` overtakes now rejects.
+- **queue-plugin** (M152b, #652) — A user name and password in an SQS queue URL no longer reach the
+  AWS SDK, which could print them.
+- **queue-plugin** (M152b, #652) — `MemoryQueue.getDeadLetters` no longer stores an entry for a name
+  it does not know.
+- **queue-plugin** (M152b, #652) — Redis runs jobs added in the same millisecond in order, and the
+  memory queue stays fast with a large backlog.
+- **storage-plugin** (M152b, #652) — A Google Cloud Storage (`gcs`) download that answers late no
+  longer ends the process, and one cut or stalled mid-body ends with an error instead of hanging
   ([upgrade step](docs/upgrading.md#a-stalled-gcs-download-stream-now-ends)).
-- **storage-plugin** (M152b) — A connection lost during an Azure download answers `503`, and an
-  unclassified storage failure names the backend's status and code in the log.
-- **mail-plugin** (M152b) — The SMTP health probe tries the host's other addresses, as a send does.
+- **storage-plugin** (M152b, #652) — A connection lost during an Azure download answers `503`, and
+  an unclassified storage failure names the backend's status and code in the log.
+- **mail-plugin** (M152b, #652) — The SMTP health probe tries the host's other addresses, as a send
+  does.
 - **cli** (#650) — The refusal for a Deno project importing the framework from JSR says to import
   the same version from npm with `nodeModulesDir: "auto"`, instead of sending every such project to
   the 0.9.0 upgrade step.

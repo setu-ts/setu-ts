@@ -292,6 +292,13 @@ describe('AuditPlugin record.authentication — real kernel app', () => {
         'sign-out',
       ]);
       expect(entries.map((entry) => entry.result)).toEqual(['success', 'failure', 'success']);
+      // When it happened, beside the entry's own time of recording.
+      const occurred = entries.map((entry) => Number(entry.metadata?.['occurredAt']));
+      expect([...occurred].sort((a, b) => a - b)).toEqual(occurred);
+      for (const [i, entry] of entries.entries()) {
+        expect(occurred[i]).toBeGreaterThan(0);
+        expect(occurred[i]).toBeLessThanOrEqual(new Date(entry.timestamp).getTime());
+      }
       expect(entries[0]).toMatchObject({
         action: 'sign-in',
         resource: 'session',

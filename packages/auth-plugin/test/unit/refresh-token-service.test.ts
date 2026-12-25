@@ -428,23 +428,42 @@ describe('RefreshTokenService', () => {
       expect(await accessTokenRevocationStore?.isRevoked(accessJti)).toBe(true);
     });
 
-    it('requires a bounded access lifetime when access revocation is configured', () => {
+    it('ends every access token: 15 minutes by default, and never without an exp', async () => {
       const runtime = createFakeRuntime();
       const jwt = new JwtService(runtime, {
         algorithm: 'HS256',
         secret: 'test-secret-at-least-32-characters',
       });
-
-      expect(
-        () =>
-          new RefreshTokenService({
-            resolvePrincipal: (stored) => stored,
-            jwt,
-            store: new MemoryRefreshTokenStore(runtime),
-            runtime,
-            accessTokenRevocationStore: new MemoryAccessTokenRevocationStore(runtime),
-          }),
-      ).toThrow('accessToken.expiresIn');
+      const create = (accessToken?: { expiresIn?: string; audience?: string }) =>
+        new RefreshTokenService({
+          resolvePrincipal: (stored) => stored,
+          jwt,
+          store: new MemoryRefreshTokenStore(runtime),
+          runtime,
+          accessTokenRevocationStore: new MemoryAccessTokenRevocationStore(runtime),
+          ...(accessToken === undefined ? {} : { accessToken }),
+        });
+      for (const [options, lifetime] of [
+        [undefined, 900],
+        [{}, 900],
+        [{ audience: 'shop' }, 900],
+        [{ expiresIn: '30m' }, 1_800],
+      ] as const) {
+        const service = create(options);
+        const first = await service.issue({ id: 'u1' });
+        const second = await service.refresh(first.refreshToken);
+        for (const pair of [first, second!]) {
+          const claims = await jwt.verify<{ iat: number; exp: number }>(pair.accessToken);
+          expect(claims.exp - claims.iat).toBe(lifetime);
+        }
+      }
+      for (const expiresIn of ['', '   ', 'soon']) {
+        expect(() => create({ expiresIn })).toThrow(/[Dd]uration/);
+      }
+      // A zero, or a number from untyped code, would sign a token without `exp` or an expired one.
+      for (const expiresIn of ['0s', '0.5s', 0, NaN, Infinity] as string[]) {
+        expect(() => create({ expiresIn })).toThrow('accessToken.expiresIn must be at least 1s');
+      }
     });
 
     it('returns false when the record is already revoked', async () => {

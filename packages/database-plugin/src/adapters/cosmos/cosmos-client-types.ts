@@ -69,6 +69,8 @@ export interface CosmosItemResponse<T> {
   readonly statusCode: number;
   /** The resource, or `undefined` when none was returned. */
   readonly resource?: T;
+  /** The detailed status, which tells a missing item from a missing container. */
+  readonly substatus?: number | undefined;
 }
 
 /**

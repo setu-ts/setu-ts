@@ -14,7 +14,11 @@
  */
 
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
-import { assertPrimaryKeyUnchanged, InvalidCursorError } from '@setu-ts/common';
+import {
+  assertPrimaryKeyUnchanged,
+  InvalidCursorError,
+  EntityNotFoundError,
+} from '@setu-ts/common';
 
 import type {
   CursorPayload,
@@ -25,6 +29,7 @@ import type {
   PageResult,
   TransactionIsolationLevel,
   TransactionOptions,
+  WritePrecondition,
 } from '@setu-ts/common';
 import {
   checkWritePrecondition,
@@ -47,6 +52,7 @@ import {
 import { resolveKeyColumns } from '../../query/key-target.ts';
 import type { DataSource } from '../../repositories/base-repository.ts';
 import {
+  SerializationConflictError,
   UnsupportedIsolationLevelError,
   UnsupportedQueryFeatureError,
   UnsupportedRawQueryError,
@@ -73,20 +79,34 @@ interface EntityStore {
  *
  * - **Creates** are buffered in `creates` array.
  * - **Update shadows** (`shadows` Map) map primary-key → new row snapshot;
- *   reads see the shadow instead of the committed row.
- * - **Delete tombstones** (`tombstones` Set) mark primary-keys as deleted
+ *   reads see the shadow instead of the committed row. `base` is the stored row
+ *   as the transaction first found it, `written` only the columns it set.
+ * - **Delete tombstones** (`tombstones` Map) mark primary-keys as deleted
  *   within this transaction.
  *
- * `commit()` flushes all overlay data to the real stores (last-write-wins on
- * rows concurrently modified outside the transaction — acceptable for a test
- * adapter). `rollback()` discards the overlay entirely.
+ * Both keep in `expected` the columns that `updateWhere` and `deleteWhere` put
+ * a condition on, with the values first found there. `commit()` refuses the
+ * whole transaction when the stored row no longer holds one. Otherwise it writes the changed columns, so two transactions
+ * that set the same column without a condition are last-write-wins.
+ * `rollback()` discards the overlay entirely.
  *
  * @internal
  */
 interface TxOverlay {
   creates: Array<{ entity: string; record: Record<string, unknown> }>;
-  shadows: Map<string, { entity: string; id: EntityKey; record: Record<string, unknown> }>;
-  tombstones: Map<string, { entity: string; id: EntityKey }>;
+  shadows: Map<string, OverlayRow & { base: Readonly<Row>; record: Row; written: Row }>;
+  tombstones: Map<string, OverlayRow>;
+}
+
+/** One record of the store. */
+type Row = Record<string, unknown>;
+
+/** A stored row this transaction changes, and what it relies on. */
+interface OverlayRow {
+  readonly entity: string;
+  readonly id: EntityKey;
+  /** Values the stored row must hold at the commit; empty without a condition. */
+  readonly expected: Readonly<Row>;
 }
 
 /** One waiting transaction in the process-local admission queue. */
@@ -102,9 +122,10 @@ interface TransactionAdmission {
  *
  * The component is written `<tag><length>:<text>`, which is self-delimiting —
  * so no value can forge a component boundary and no separator character is
- * needed at all. The tag distinguishes a `string` from a `number`, because
- * record lookup compares with `===` and therefore treats `'42'` and `42` as
- * different rows; an overlay that conflated them would let one delete hide two
+ * needed at all. A date is `d<milliseconds>:`, with no length. The tag
+ * distinguishes a `string` from a `number`, because record lookup compares with
+ * `===` and therefore treats `'42'` and `42` as different rows; an overlay that
+ * conflated them would let one delete hide two
  * records.
  *
  * A length-prefixed encoding is used rather than an escaped separator
@@ -124,6 +145,8 @@ function overlayKeyPart(value: unknown): string {
   // A column absent from the caller's key object. Tagged distinctly so a
   // partial key can never encode to the same string as a complete one.
   if (value === undefined) return 'u0:';
+  // The text of a date stops at the second.
+  if (value instanceof Date) return `d${value.getTime()}:`;
   const text = String(value);
   return `x${text.length}:${text}`;
 }
@@ -135,7 +158,9 @@ function overlayKeyPart(value: unknown): string {
  * primary-key column with `===` in the mapping's declared order — so this reads
  * the same columns in the same order, and encodes each component with
  * {@linkcode overlayKeyPart} so that neither a type difference nor a delimiter
- * inside a value can collide.
+ * inside a value can collide. One exception: two `Date` objects with the same
+ * time are different rows to `===` but share one key here, so a transaction
+ * treats them as one row.
  *
  * The previous encoding (`entity::scalar`, or `col=value` joined with `|`) had
  * both collisions, and both let ONE delete hide TWO rows inside a transaction
@@ -146,8 +171,8 @@ function overlayKeyPart(value: unknown): string {
  * - `{ a: 'x|b=y', b: 'z' }` and `{ a: 'x', b: 'y|b=z' }` both encoded to
  *   `W::a=x|b=y|b=z`.
  *
- * A scalar and a single-column record naming the same value encode identically
- * — which is correct, because record lookup treats them as the same row.
+ * A single-column key is encoded as its value, whatever its type: `create`
+ * stores a `bigint` or a `boolean` key as given.
  *
  * @param entity - Entity name
  * @param id - Primary key value (scalar or composite record)
@@ -157,7 +182,7 @@ function overlayKeyPart(value: unknown): string {
  */
 function overlayKey(entity: string, id: EntityKey, keyColumns: readonly string[]): string {
   const head = overlayKeyPart(entity);
-  if (typeof id === 'string' || typeof id === 'number') {
+  if (keyColumns.length === 1) {
     return `${head}${overlayKeyPart(id)}`;
   }
   const record = id as Record<string, string | number>;
@@ -383,6 +408,30 @@ export class MemoryAdapter implements IDatabaseAdapter {
           throw new Error('Transaction already finalized');
         }
         assertActiveGeneration();
+        // A conditional write was checked against the row as it was then. The
+        // row may since have been changed, deleted, or re-created under the
+        // same key, by another tenant for example. Nothing has been written
+        // yet, so refusing here saves nothing of the transaction.
+        for (const row of [...overlay.shadows.values(), ...overlay.tombstones.values()]) {
+          const expected = Object.entries(row.expected);
+          if (expected.length === 0) continue;
+          const store = this.getStore(row.entity);
+          const stored = store.records[findRecordIndex(store, row.id)];
+          // `Object.is`, so that a stored `NaN` nobody changed still equals itself.
+          if (
+            stored === undefined ||
+            expected.some(([field, value]) => !Object.is(stored[field], value))
+          ) {
+            rolledBack = true;
+            releaseOnce();
+            return Promise.reject(
+              new SerializationConflictError(
+                `Entity '${row.entity}': a row changed after a conditional write of this ` +
+                  'transaction checked it; nothing of the transaction was saved.',
+              ),
+            );
+          }
+        }
         // A buffered create was checked against THIS transaction's view when it
         // was buffered; a row committed since — by another transaction or a
         // direct create — may now hold the same key. Re-check against the
@@ -411,7 +460,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
             const store = this.getStore(shadow.entity);
             const idx = findRecordIndex(store, shadow.id);
             if (idx !== -1) {
-              store.records[idx] = { ...shadow.record };
+              store.records[idx] = { ...store.records[idx], ...shadow.written };
             }
           }
           // Flush delete tombstones. The ORIGINAL key object is replayed, never
@@ -536,8 +585,8 @@ export class MemoryAdapter implements IDatabaseAdapter {
   ): DataSource {
     /**
      * Resolve the effective records for a transaction read: committed rows
-     * with update shadows applied, tombstoned rows removed, buffered creates
-     * appended.
+     * with update shadows applied, rows under a tombstoned or created key
+     * removed, buffered creates appended.
      */
     const effectiveRecords = (): Record<string, unknown>[] => {
       assertActiveGeneration();
@@ -553,15 +602,101 @@ export class MemoryAdapter implements IDatabaseAdapter {
       // as well, so after `delete(K)` every later `create(K)` passed the
       // duplicate check and one transaction could commit two rows keyed `K`
       // (M101c security audit R3-F1).
+      const created = overlay.creates.filter((c) => c.entity === entity).map((c) => c.record);
+      const createdKeys = new Set(created.map(keyOf));
       const applyOverlay = (row: Record<string, unknown>): Record<string, unknown> | null => {
         const key = keyOf(row);
         if (overlay.tombstones.has(key)) return null; // deleted
+        // Another request stored a row under a key this transaction created.
+        // The commit refuses that duplicate; until then the transaction sees
+        // its own row, so no condition is judged by the other one. The text
+        // key only narrows the search: two equal `Date` objects share it.
+        if (
+          createdKeys.has(key) &&
+          findRecordIndexForRecords(created, store, recordKey(store, row)) !== -1
+        )
+          return null;
         return overlay.shadows.get(key)?.record ?? row;
       };
       return store.records
         .map(applyOverlay)
         .filter((r): r is Record<string, unknown> => r !== null)
-        .concat(overlay.creates.filter((c) => c.entity === entity).map((c) => c.record));
+        .concat(created);
+    };
+
+    /**
+     * What the stored row must still hold at the commit: in every column a
+     * condition named, the value this transaction first found there. A later
+     * condition may name a value the transaction wrote itself, which the
+     * stored row never held. The stored row of now is no guide either: another
+     * request may have changed it.
+     */
+    const reliedOn = (
+      key: string,
+      target: Readonly<Row>,
+      where: WritePrecondition | undefined,
+    ): Pick<OverlayRow, 'expected'> & { readonly base: Readonly<Row> } => {
+      const shadow = overlay.shadows.get(key);
+      const base = shadow?.base ?? { ...target };
+      const found = Object.keys(where ?? {}).map((field) => [field, base[field]]);
+      return { base, expected: { ...shadow?.expected, ...Object.fromEntries(found) } };
+    };
+
+    /**
+     * A copy of a composite key: the commit reads it later, when the caller
+     * may have reused its object. A single-column key is the value itself.
+     */
+    const ownKey = (id: EntityKey): EntityKey =>
+      this.getStore(entity).primaryKey.length > 1 && typeof id === 'object' ? { ...id } : id;
+
+    /** Buffers one update; `null` when no visible row has the key and matches `where`. */
+    const bufferUpdate = (
+      id: EntityKey,
+      data: Partial<Row>,
+      where?: WritePrecondition,
+    ): Row | null => {
+      const store = this.getStore(entity);
+      const effective = effectiveRecords();
+      const target = effective[findRecordIndexForRecords(effective, store, id)];
+      if (target === undefined || (where !== undefined && !matchesWhere(target, where)))
+        return null;
+      const changes = withoutKey(store, data);
+      const record = { ...target, ...changes };
+      const buffered = bufferedCreateIndex(id);
+      if (buffered !== -1) {
+        // A row this transaction created is edited in place, never shadowed.
+        overlay.creates[buffered] = { entity, record };
+      } else {
+        const key = overlayKey(entity, id, store.primaryKey);
+        overlay.shadows.set(key, {
+          entity,
+          id: ownKey(id),
+          record,
+          ...reliedOn(key, target, where),
+          written: { ...overlay.shadows.get(key)?.written, ...changes },
+        });
+      }
+      return { ...record };
+    };
+
+    /** Buffers one delete; `false` when no visible row has the key and matches `where`. */
+    const bufferDelete = (id: EntityKey, where?: WritePrecondition): boolean => {
+      const store = this.getStore(entity);
+      const effective = effectiveRecords();
+      const target = effective[findRecordIndexForRecords(effective, store, id)];
+      if (target === undefined || (where !== undefined && !matchesWhere(target, where)))
+        return false;
+      const buffered = bufferedCreateIndex(id);
+      if (buffered !== -1) {
+        // A row this transaction created is simply dropped from the buffer.
+        overlay.creates.splice(buffered, 1);
+        return true;
+      }
+      const key = overlayKey(entity, id, store.primaryKey);
+      const { expected } = reliedOn(key, target, where);
+      overlay.tombstones.set(key, { entity, id: ownKey(id), expected });
+      overlay.shadows.delete(key);
+      return true;
     };
 
     /** The index in `overlay.creates` of this entity's buffered row keyed `id`, or `-1`. */
@@ -633,44 +768,37 @@ export class MemoryAdapter implements IDatabaseAdapter {
         const store = this.getStore(entity);
         data = { ...data };
         assertPrimaryKeyUnchanged(entity, store.primaryKey, id, data);
-        // Find in effective records
-        const effective = effectiveRecords();
-        const targetIndex = findRecordIndexForRecords(effective, store, id);
-        if (targetIndex === -1) {
-          return Promise.reject(new Error(`Entity '${entity}' with id not found`));
+        const updated = bufferUpdate(id, data);
+        if (updated === null) {
+          throw new EntityNotFoundError(`The '${entity}' record does not exist.`, { entity });
         }
-        const target = effective[targetIndex];
-        const newRecord = { ...target, ...withoutKey(store, data) };
-        const buffered = bufferedCreateIndex(id);
-        if (buffered !== -1) {
-          // A row this transaction created is edited in place, never shadowed.
-          overlay.creates[buffered] = { entity, record: newRecord };
-        } else {
-          overlay.shadows.set(overlayKey(entity, id, store.primaryKey), {
-            entity,
-            id,
-            record: newRecord,
-          });
-        }
-        return Promise.resolve({ ...newRecord });
+        return updated;
       },
 
       delete: (id) => {
         assertActiveGeneration();
-        const store = this.getStore(entity);
-        const effective = effectiveRecords();
-        const targetIndex = findRecordIndexForRecords(effective, store, id);
-        if (targetIndex === -1) return Promise.resolve(false);
-        const buffered = bufferedCreateIndex(id);
-        if (buffered !== -1) {
-          // A row this transaction created is simply dropped from the buffer.
-          overlay.creates.splice(buffered, 1);
-          return Promise.resolve(true);
+        return Promise.resolve(bufferDelete(id));
+      },
+
+      // eslint-disable-next-line require-await -- atomic memory mutation; errors must reject.
+      updateWhere: async (id, where, data) => {
+        const checked = checkWritePrecondition(where, data);
+        if (!checked.ok) {
+          throw new UnsupportedQueryFeatureError('write-precondition', 'memory', checked.problem);
         }
-        const key = overlayKey(entity, id, store.primaryKey);
-        overlay.shadows.delete(key);
-        overlay.tombstones.set(key, { entity, id });
-        return Promise.resolve(true);
+        assertActiveGeneration();
+        assertPrimaryKeyUnchanged(entity, this.getStore(entity).primaryKey, id, checked.data);
+        return bufferUpdate(id, checked.data, checked.where);
+      },
+
+      // eslint-disable-next-line require-await -- atomic memory mutation; errors must reject.
+      deleteWhere: async (id, where) => {
+        const checked = checkWritePrecondition(where);
+        if (!checked.ok) {
+          throw new UnsupportedQueryFeatureError('write-precondition', 'memory', checked.problem);
+        }
+        assertActiveGeneration();
+        return bufferDelete(id, checked.where);
       },
 
       count: (where, filter) => {
@@ -860,7 +988,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
    * @param id - Primary key value (scalar or composite record)
    * @param data - Fields to merge
    * @returns The updated entity
-   * @throws {Error} If the entity does not exist
+   * @throws {EntityNotFoundError} If the entity does not exist
    */
   // eslint-disable-next-line require-await -- atomic memory mutation; validation errors must reject.
   async updateEntity(
@@ -873,7 +1001,9 @@ export class MemoryAdapter implements IDatabaseAdapter {
     assertPrimaryKeyUnchanged(entity, store.primaryKey, id, data);
     const index = findRecordIndex(store, id);
     if (index === -1) {
-      return Promise.reject(new Error(`Entity '${entity}' with id not found`));
+      return Promise.reject(
+        new EntityNotFoundError(`The '${entity}' record does not exist.`, { entity }),
+      );
     }
     store.records[index] = { ...store.records[index], ...withoutKey(store, data) };
     return Promise.resolve({ ...store.records[index] });

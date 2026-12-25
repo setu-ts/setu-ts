@@ -868,7 +868,7 @@ describe('refused MySQL values through Prisma', () => {
     };
   };
 
-  for (const originalCode of ['1366', '1292', '1525']) {
+  for (const originalCode of ['1265', '1366', '1292', '1525']) {
     it(`P2039 over mariadb ${originalCode} answers 400 invalid-field-value without the value`, async () => {
       const { InvalidFieldValueError } = await import('@setu-ts/common');
       const source = failingSource(prismaError('P2039', originalCode));
@@ -914,6 +914,27 @@ describe('refused MySQL values through Prisma', () => {
 });
 
 describe('mysql2 pool refusals through the service', () => {
+  it('a refused connection does not read as a full pool', async () => {
+    const driver = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' });
+    const adapter: IDatabaseAdapter = {
+      connect: () => Promise.resolve(),
+      disconnect: () => Promise.resolve(),
+      isReady: () => true,
+      createDataSource: () => {
+        throw new Error('unused');
+      },
+      rawQuery: () => Promise.reject(driver),
+      beginTransaction: () => Promise.reject(new Error('unused')),
+    };
+    const service = new DatabaseService(adapter, adapter.createDataSource, 'drizzle');
+    await expect(service.query('select 1')).rejects.toMatchObject({
+      name: 'DatabaseUnavailableError',
+      reason: 'unreachable',
+      message: 'The database is temporarily unavailable or could not be reached.',
+      cause: driver,
+    });
+  });
+
   for (const [code, message] of [
     ['POOL_ENQUEUELIMIT', 'Queue limit reached.'],
     ['POOL_CONNLIMIT', 'No connections available.'],
@@ -947,10 +968,14 @@ describe('mysql2 pool refusals through the service', () => {
         const error: unknown = await call().catch((caught: unknown) => caught);
         expect(error).toBeInstanceOf(DatabaseUnavailableError);
         expect(error).toHaveProperty('reason', 'pool-saturated');
+        expect(error).toHaveProperty(
+          'message',
+          'The database connection pool had no free connection; nothing was sent.',
+        );
         expect(httpStatusHintOf(error)).toEqual({
           status: 503,
           title: 'Service Unavailable',
-          detail: 'The database connection pool is busy. The request was not applied.',
+          detail: 'The database connection pool is busy.',
           problem: {
             type: 'https://setu-ts.dev/errors/database-pool-saturated',
             title: 'Database Pool Saturated',

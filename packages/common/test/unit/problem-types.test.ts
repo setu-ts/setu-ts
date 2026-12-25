@@ -10,7 +10,7 @@ describe('database problem types', () => {
     }
     expect(Reflect.set(DATABASE_PROBLEM_TYPES, 'extra', {})).toBe(false);
   });
-  it('contains all eleven unique slugs beneath the canonical literal base', () => {
+  it('contains all twelve unique slugs beneath the canonical literal base', () => {
     const base: 'https://setu-ts.dev/errors' = ERROR_TYPE_BASE;
     expect(base).toBe('https://setu-ts.dev/errors');
     expect(Object.keys(DATABASE_PROBLEM_TYPES).sort()).toEqual(
@@ -26,10 +26,11 @@ describe('database problem types', () => {
         'database-pool-saturated',
         'database-timeout',
         'database-connection-lost',
+        'database-unconfirmed',
       ].sort(),
     );
     const uris = Object.values(DATABASE_PROBLEM_TYPES).map(({ type }) => type);
-    expect(new Set(uris).size).toBe(11);
+    expect(new Set(uris).size).toBe(12);
     for (const [slug, problem] of Object.entries(DATABASE_PROBLEM_TYPES)) {
       expect(problem.type).toBe(`${base}/${slug}`);
       expect(problem.title.length).toBeGreaterThan(0);

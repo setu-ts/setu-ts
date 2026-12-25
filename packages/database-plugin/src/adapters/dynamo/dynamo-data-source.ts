@@ -1,7 +1,11 @@
 /** DynamoDB implementation of the per-entity IDataSource port. @module */
 
 import { KEY_COLUMNS } from '../../encryption/key-columns.ts';
-import { assertPrimaryKeyUnchanged, InvalidCursorError } from '@setu-ts/common';
+import {
+  assertPrimaryKeyUnchanged,
+  InvalidCursorError,
+  EntityNotFoundError,
+} from '@setu-ts/common';
 
 import type { EntityKey, IDataSource, NormalizedQuery, PageResult } from '@setu-ts/common';
 import {
@@ -190,7 +194,7 @@ export function createDynamoDataSource(
           { entity, cause: error },
         );
       }
-      throw new Error(`DynamoDB entity '${entity}' update failed: the key does not exist.`);
+      throw new EntityNotFoundError(`The '${entity}' record does not exist.`, { entity });
     }
     throw error;
   };
@@ -284,7 +288,7 @@ export function createDynamoDataSource(
           ConsistentRead: true,
         });
         if (existing.Item === undefined) {
-          throw new Error(`DynamoDB entity '${entity}' update failed: the key does not exist.`);
+          throw new EntityNotFoundError(`The '${entity}' record does not exist.`, { entity });
         }
         transactionBuffer.add(write, identifier);
         // Round-trip the merged values through marshalling so the row this

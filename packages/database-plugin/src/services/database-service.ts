@@ -183,6 +183,7 @@ import {
   isConnectionLostMidCall,
   isLockTimeout,
   isPoolAcquireTimeout,
+  isUnconfirmedCall,
   hasUnknownCommitResult,
 } from '../errors/classify.ts';
 import { refusalErrorOf } from '../errors/refusal.ts';
@@ -256,6 +257,7 @@ function classifiedOrOriginal(
   const kind = classifyDriverError(error, adapterType, site);
   const refused = entity === undefined ? undefined : refusalErrorOf(error, entity);
   const lost = kind === 'timeout' && isConnectionLostMidCall(error, adapterType, site);
+  const unconfirmed = kind === 'timeout' && isUnconfirmedCall(error, adapterType, site);
   const lock = kind === 'conflict' && isLockTimeout(error, adapterType, site);
   const saturated = kind === 'unavailable' && isPoolAcquireTimeout(error, site);
   error = scrubDriverError(error);
@@ -268,6 +270,12 @@ function classifiedOrOriginal(
     });
   }
   if (kind === 'timeout') {
+    if (unconfirmed) {
+      return new DatabaseTimeoutError(
+        'The database did not confirm the call; the outcome is unknown.',
+        { cause: error, reason: 'unconfirmed' },
+      );
+    }
     // M139f V12-50: a connection lost under a statement is also outcome-unknown
     // (504), but no bound fired, so the log must not say one did.
     if (lost) {
@@ -288,7 +296,9 @@ function classifiedOrOriginal(
   }
   if (kind === 'unavailable') {
     return new DatabaseUnavailableError(
-      'The database or its connection pool is temporarily unavailable.',
+      saturated
+        ? 'The database connection pool had no free connection; nothing was sent.'
+        : 'The database is temporarily unavailable or could not be reached.',
       { cause: error, reason: saturated ? 'pool-saturated' : 'unreachable' },
     );
   }
@@ -325,6 +335,36 @@ export function adapterInfoOf(
   return ADAPTER_TYPES.get(service);
 }
 
+/** The service that opened each unit of work. */
+const UNIT_OF_WORK_SERVICES = new WeakMap<object, IDatabaseService>();
+
+/**
+ * Reports the adapter whose data sources serve the repositories of `target`.
+ *
+ * Internal — not exported from the package barrel.
+ *
+ * @internal
+ * @param target - The service itself, or a unit of work
+ * @param service - The service the caller was built with
+ * @returns The adapter, or `undefined` when nothing guarantees it: an
+ *   application's own service, a proxied one, an overridden `getRepository`,
+ *   or a unit of work `service` did not open
+ */
+export function repositoryAdapterOf(
+  target: object,
+  service: IDatabaseService,
+): { readonly type: DatabaseAdapterType; readonly adapter: IDatabaseAdapter } | undefined {
+  if (service.getRepository !== DatabaseService.prototype.getRepository) return undefined;
+  if (
+    target !== service &&
+    (UNIT_OF_WORK_SERVICES.get(target) !== service ||
+      (target as IUnitOfWork).getRepository !== UnitOfWork.prototype.getRepository)
+  ) {
+    return undefined;
+  }
+  return ADAPTER_TYPES.get(service);
+}
+
 /**
  * Builds the {@linkcode DuplicateKeyError} for a classified driver error,
  * naming the entity when the interception site knows it.
@@ -347,12 +387,15 @@ function duplicateKeyError(cause: unknown, entity: string | undefined): Duplicat
  * duplicate key, conflict, FK or NOT NULL verdict is the server's own refusal,
  * and the backends that detect it at commit (D1's atomic `batch()`, a Cosmos
  * transactional batch, the memory and Bigtable deferred writes) apply nothing
- * when they refuse.
+ * when they refuse. A MongoDB commit the server applied without meeting the
+ * write concern, or interrupted, is the one unknown outcome mapped here: its
+ * `504` says exactly that.
  */
 function verdictAtCommitOrOriginal(error: unknown, adapterType: DatabaseAdapterType): unknown {
   // Classify the raw driver error, then scrub it: a commit rejection can
   // carry a Drizzle statement's bound values just as a repository call can.
   const kind = classifyDriverError(error, adapterType);
+  if (isUnconfirmedCall(error, adapterType)) return classifiedOrOriginal(error, adapterType);
   if (
     !hasUnknownCommitResult(error) &&
     (kind === 'duplicate' || kind === 'conflict' || kind === 'foreign-key' || kind === 'not-null')
@@ -908,6 +951,7 @@ export class DatabaseService implements IDatabaseService {
       this._adapterType,
     );
     SCOPED_SOURCES.set(uow, registry);
+    UNIT_OF_WORK_SERVICES.set(uow, this);
     // The unit of work a nested call joins, installed in the ambient
     // context for the duration of `work` and everything it schedules.
     const state: TxState = {
@@ -1395,10 +1439,9 @@ export class DatabaseService implements IDatabaseService {
               // An outer write on a watched entity runs through its own
               // transaction — or is refused with `OuterWriteInTransactionError`
               // inside an open transaction — so the write and its
-              // listeners are atomic. The transaction-scoped source may not
-              // support conditional writes (memory and D1 defer them); one
-              // that cannot gets the same named refusal the repository gives,
-              // never a raw TypeError.
+              // listeners are atomic. A custom adapter's transaction source may
+              // lack conditional writes; it gets the same named refusal the
+              // repository gives, never a raw TypeError.
               if (
                 hooks !== undefined &&
                 emit.kind === 'outer' &&

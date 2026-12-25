@@ -17,7 +17,11 @@
  */
 
 import { CONDITIONAL_WRITES_EXCLUSIVE, KEY_COLUMNS } from '../../encryption/key-columns.ts';
-import { assertPrimaryKeyUnchanged, InvalidCursorError } from '@setu-ts/common';
+import {
+  assertPrimaryKeyUnchanged,
+  InvalidCursorError,
+  EntityNotFoundError,
+} from '@setu-ts/common';
 
 import type {
   EntityKey,
@@ -335,6 +339,10 @@ export function createBigtableDataSource(
       assertPrimaryKeyUnchanged(target.entity, target.keyFields, id, data);
       const cells = buildCells(target, index, data, 'update');
       const hasCells = Object.keys(cells).length > 0;
+      const missing = (): Error =>
+        new EntityNotFoundError(`The '${target.entity}' record does not exist.`, {
+          entity: target.entity,
+        });
 
       if (buffer !== undefined) {
         buffer.claim(target.table, rowKey, 'update');
@@ -343,9 +351,7 @@ export function createBigtableDataSource(
           // lands at commit, so the committed row is read and merged here.
           const committed = await readOne(rowKey);
           if (committed === null) {
-            throw new Error(
-              `Bigtable entity '${target.entity}' has no row keyed '${rowKey}' to update.`,
-            );
+            throw missing();
           }
           // Buffered even with no cell, so the commit still checks that the row
           // exists: a row deleted meanwhile answers 409, as with cells.
@@ -364,9 +370,7 @@ export function createBigtableDataSource(
       if (!hasCells) {
         const committed = await readOne(rowKey);
         if (committed === null) {
-          throw new Error(
-            `Bigtable entity '${target.entity}' has no row keyed '${rowKey}' to update.`,
-          );
+          throw missing();
         }
         return committed;
       }
@@ -374,9 +378,7 @@ export function createBigtableDataSource(
         onMatch: [{ method: 'insert', data: cells }],
       });
       if (!existed) {
-        throw new Error(
-          `Bigtable entity '${target.entity}' has no row keyed '${rowKey}' to update.`,
-        );
+        throw missing();
       }
       const updated = await readOne(rowKey);
       return (
