@@ -295,11 +295,12 @@ export class BunHttpServerHandle {
       server: BunServer,
     ): Response | undefined | Promise<Response | undefined> => {
       const refused = refuseWebHost(request);
-      // Bun gives a `GET` no body to read, so one that declares it is never seen to arrive.
+      // Bun gives some methods, such as `GET`, no body to read, so one they
+      // declare is never seen to arrive.
       const bodyOf = (received: () => boolean): DrainedBody => ({
         transferEncoding: request.headers.get('transfer-encoding'),
         contentLength: request.headers.get('content-length'),
-        received: () => request.method !== 'GET' && request.method !== 'HEAD' && received(),
+        received: () => request.body !== null && received(),
       });
       if (refused !== undefined) {
         const response = refuseRequest(this.#reportError, refused);

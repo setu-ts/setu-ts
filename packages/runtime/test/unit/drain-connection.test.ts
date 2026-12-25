@@ -145,9 +145,12 @@ describe('the adapters', () => {
     expect(await connection(post())).toBeNull();
     adapter.setHandler(respond(REFUSAL));
     expect(await connection(post())).toBe('close');
-    // Bun has no body to read for a GET that declares one.
+    // Bun has no body to read for some methods, such as GET, even when one is declared.
     const declared = { 'content-length': '5' };
-    expect(await connection(new Request('http://a.test/', { headers: declared }))).toBeNull();
+    for (const method of ['GET', 'HEAD', 'DELETE']) {
+      const request = new Request('http://a.test/', { method, headers: declared });
+      expect(await connection(request)).toBeNull();
+    }
     // A request refused for its host never reaches the handler.
     const bad = { host: 'a/b' };
     expect(await connection(new Request('http://a.test/', { headers: bad }))).toBe('close');
