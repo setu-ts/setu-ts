@@ -422,8 +422,9 @@ export async function planAdoption(
       ignoreRules.push(ENV_TEST_IGNORE_LINE);
     else if (kept && test !== undefined)
       notes.push(
-        `Git now ignores ${joinPath(memberRoot, ENV_TEST_FILE)}: to keep it committed, add ` +
-          `${ENV_TEST_IGNORE_LINE} to ${joinPath(memberRoot, '.gitignore')}.`,
+        `The root .gitignore line ${ENV_TEST_IGNORE_LINE} does not cover ` +
+          `${joinPath(memberRoot, ENV_TEST_FILE)}: to keep the file committed, add the line to ` +
+          `${joinPath(memberRoot, '.gitignore')}.`,
       );
   }
   const carried = await carriedIgnoreRules(
@@ -434,8 +435,9 @@ export async function planAdoption(
   if (!carried.ok) return carried;
   if (carried.hidesMembers !== undefined)
     notes.push(
-      `The rule ${escapeName(carried.hidesMembers)} in .gitignore makes Git ignore apps/, the moved ` +
-        'project included: add !/apps/ after it, and exceptions for the new root files you commit.',
+      `The rule ${escapeName(carried.hidesMembers)} in .gitignore makes Git ignore the moved project ` +
+        'under apps/. Change it before you commit: a list of exceptions starts with /* and needs ' +
+        '!/apps/ and the new root files.',
     );
   // In an ignore file the last match decides: the conversion's own rules come last,
   // and of a repeated rule the last copy is the one kept.
@@ -489,8 +491,8 @@ type IgnoreLines =
     }
   | { readonly ok: false; readonly message: string };
 
-/** A rule, or an exception, for every folder of the root or for `apps/` itself. */
-const MEMBERS_RULE = /^!?\/?(?:\*{1,2}|apps)\/?$/;
+/** A rule, or an exception, for every folder of the root, or for `apps/` or all it holds. */
+const MEMBERS_RULE = /^!?\/?(?:\*\*\/)?(?:\*{1,2}|apps)(?:\/\*{0,2})?$/;
 
 /**
  * The root `.gitignore` rules the moved files still need.

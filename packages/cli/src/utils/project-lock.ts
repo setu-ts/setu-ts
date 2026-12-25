@@ -204,7 +204,7 @@ async function runHoldingLock<T>(
  *
  * @param fs - Filesystem holding the lock
  * @param lock - The lock directory
- * @param removed - Called once the lock is gone, before another command can be mistaken for this one
+ * @param removed - Called as soon as the lock is gone; a lock found there later is another command's
  * @param completed - True when the command itself finished, so only cleanup failed
  */
 async function releaseProjectLock(

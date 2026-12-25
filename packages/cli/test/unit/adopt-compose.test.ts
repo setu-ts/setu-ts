@@ -410,7 +410,9 @@ describe('the broker the project already uses', () => {
     ['process.env.JOBS_URL', false],
     ["'redis://jobs:6379'", false],
     ['jobsUrl', false],
-    ["process.env.BUS_URL ?? 'redis://bus:6379'", true],
+    ["process.env.BUS_URL ?? 'redis://bus:6379'", false],
+    ["process.env.BUS_URL ?? 'redis://localhost:6379'", true],
+    ['process.env.BUS_URL ?? process.env.JOBS_URL', false],
     ['process.env.BUS_URL', true],
   ])('a queue reading %s beside a bus on BUS_URL gets the module’s line: %s', async (url, line) => {
     const { out } = await adopt({
@@ -426,7 +428,10 @@ describe('the broker the project already uses', () => {
     ["'redis://bus:6379'", undefined, false],
     [undefined, 'process.env.JOBS_URL', false],
     [undefined, undefined, true],
-    ["process.env.REDIS_URL ?? 'redis://localhost:6379'", undefined, true],
+    // Only one of the two follows the variable.
+    ["process.env.REDIS_URL ?? 'redis://localhost:6379'", undefined, false],
+    ["busUrl('REDIS', 0)", "busUrl('REDIS', 1)", false],
+    ["config.get('REDIS_URL')", 'process.env.REDIS_URL', true],
     ["'redis://localhost:6379'", "'redis://127.0.0.1:6379'", true],
     ['settings.bus.url', 'settings.jobs.url', false],
     ["settings.bus ?? 'redis://a:6379'", "settings.jobs ?? 'redis://a:6379'", false],
@@ -448,6 +453,11 @@ describe('the broker the project already uses', () => {
       [CONFIG]: config(BUS, "QueuePlugin({ adapter: 'redis', client: jobsClient })"),
     });
     expect(out).not.toContain(QUEUE_LINE);
+    const kept = await adopt({
+      [CONFIG]: config("MessagingPlugin({ broker: 'redis-streams', client: shared })"),
+    });
+    expect(kept.out).toContain('does not pass client');
+    expect(kept.out).not.toContain('builds its connection in code');
   });
 
   it.each([
@@ -562,10 +572,15 @@ describe('the ignore rules of files that move', () => {
     ['apps/\n', 'apps/'],
     ['/*\n!/apps/\n', undefined],
     ['*\n!*/\n', undefined],
+    ['/apps/*\n', '/apps/*'],
+    ['apps/**\n', 'apps/**'],
+    ['**/apps/\n', '**/apps/'],
+    ['**/*\n', '**/*'],
+    ['/apps/web/\n', undefined],
     ['*.db\n', undefined],
   ])('names the rule of %j that hides the moved project: %s', async (rules, rule) => {
     const { out } = await adopt({ '/work/shop/.gitignore': rules });
-    expect(out.includes('makes Git ignore apps/')).toBe(rule !== undefined);
+    expect(out.includes('makes Git ignore the moved project')).toBe(rule !== undefined);
     if (rule !== undefined) expect(out).toContain(`The rule ${rule} in .gitignore`);
   });
 
@@ -575,10 +590,10 @@ describe('the ignore rules of files that move', () => {
         '/work/shop/.gitignore': '.env.*\n!/.env.test\n',
         '/work/shop/.env.test': test,
       });
-    expect((await run('MINE=1\n')).out).toContain('Git now ignores apps/shop/.env.test');
+    expect((await run('MINE=1\n')).out).toContain('does not cover apps/shop/.env.test');
     expect(
       (await run(withTestSecrets(undefined, ['SESSION_SECRET'], () => 'x')!)).out,
-    ).not.toContain('Git now ignores');
+    ).not.toContain('does not cover');
   });
 
   it.each(['*.db', 'prisma/', '**/dev.db', '/tmp/cache', '# /prisma/dev.db'])(

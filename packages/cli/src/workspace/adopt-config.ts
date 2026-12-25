@@ -263,7 +263,7 @@ function readVariable(value: unknown): string | undefined {
       ? node.computed === true
         ? stringValue(node.property)
         : identifierName(node.property)
-      : node.type === 'CallExpression'
+      : node.type === 'CallExpression' && nodeList(node.arguments).length === 1
         ? stringValue(nodeList(node.arguments)[0])
         : undefined;
   return key !== undefined && VARIABLE_NAME.test(key) ? key : undefined;
@@ -283,7 +283,9 @@ function endpointOf(value: unknown): EndpointFact {
     const variable = readVariable(node.left);
     return {
       ...(fallback === undefined ? {} : { literal: fallback }),
-      ...(variable === undefined ? { computed: true } : { variable }),
+      // Neither an unnamed read nor a fallback that is code can be compared.
+      ...(variable === undefined ? {} : { variable }),
+      ...(variable === undefined || fallback === undefined ? { computed: true } : {}),
     };
   }
   const variable = readVariable(node);
@@ -296,8 +298,9 @@ function sameHost(address: string | undefined): string | undefined {
 }
 
 /**
- * Whether two registrations are on one server. A call that names no connection
- * is on the plugin's own default, which is `fallback`.
+ * Whether two registrations are on one server wherever the application runs: they
+ * are written alike, or read one variable and fall back to one address. A call
+ * that names no address falls back to the plugin's own default, `fallback`.
  */
 function shareConnection(
   first: EndpointFact,
@@ -306,19 +309,10 @@ function shareConnection(
 ): boolean {
   if (first.text === second.text) return true;
   if (first.computed === true || second.computed === true) return false;
-  const [a, b] = [first, second].map(({ text, variable, literal }) => ({
-    variable,
-    literal: sameHost(text === undefined ? fallback : literal),
-  })) as [EndpointFact, EndpointFact];
-  // Two variables can hold two addresses. One beside a bare literal is the same
-  // server only when it falls back to that literal.
-  if (a.variable !== b.variable)
-    return (
-      (a.variable === undefined || b.variable === undefined) &&
-      a.literal !== undefined &&
-      a.literal === b.literal
-    );
-  return a.literal === undefined || b.literal === undefined || a.literal === b.literal;
+  return (
+    first.variable === second.variable &&
+    sameHost(first.literal ?? fallback) === sameHost(second.literal ?? fallback)
+  );
 }
 
 /** The options that carry a connection, one per arm. */
@@ -725,7 +719,13 @@ export function planAdoptedBus(
         `${factory} reads ${escapeName(own.endpoint.variable)}; the transport module reads ${variable}, so set that variable too.`,
       );
     }
-    if (backend !== 'memory' && variable !== undefined && own.endpoint.computed === true) {
+    if (
+      backend !== 'memory' &&
+      variable !== undefined &&
+      own.endpoint.computed === true &&
+      // Kept beside the spread, an own client connects as it did.
+      !lost.includes('client')
+    ) {
       notes.push(
         `${factory} builds its connection in code; the transport module reads one address from ${variable}, so set that variable.`,
       );
