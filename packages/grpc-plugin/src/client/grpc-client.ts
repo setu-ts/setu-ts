@@ -717,6 +717,7 @@ export class GrpcClients {
         target,
         base,
         options,
+        unary,
         (transport, calls) => run(transport, timeoutMs, calls),
         signal,
       );
@@ -765,6 +766,7 @@ export class GrpcClients {
         target,
         base,
         options,
+        unary,
         (transport, calls) => {
           const left = deadline === undefined ? undefined : deadline - Math.ceil(now() - started);
           // Return the refusal as an unsent sentinel: #attempt must record no outcome.
@@ -792,6 +794,7 @@ export class GrpcClients {
     target: string,
     base: string | undefined,
     options: ResolvedClient,
+    unary: boolean,
     run: (transport: ClientTransportLike, calls?: TransportCalls) => Promise<unknown>,
     signal: AbortSignal | undefined,
     setup?: <T>(pending: Promise<T>) => Promise<T>,
@@ -847,7 +850,10 @@ export class GrpcClients {
         const calm = new GrpcExcessiveLoadError(error);
         throw runtime.resourceExhausted(calm.message, calm);
       }
+      // Unary only: a streaming call also rejects with the error of the caller's
+      // own input, whose failed connection to a database looks the same.
       if (
+        unary &&
         !signal?.aborted &&
         !runtime.isWireError(error) &&
         (calls === undefined ? isConnectFailure(error) : calls.neverConnected(error))

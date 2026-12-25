@@ -68,23 +68,28 @@ export function isCallerFailure(
   signal: AbortSignal | undefined,
   codeOf: (error: unknown) => number | undefined,
 ): boolean {
-  if (CALLER_CODES.has(codeOf(error))) return true;
-  if (signal?.aborted !== true) return false;
-  const reason: unknown = signal.reason;
-  let current = error;
-  for (let depth = 0; depth < MAX_CAUSES && current !== undefined; depth++) {
-    if (current === reason || CANCELLATION_CODES.has(codeOf(current))) return true;
-    if (typeof current !== 'object' || current === null) return false;
-    const { name, message, code, cause } = current as {
-      name?: unknown;
-      message?: unknown;
-      code?: unknown;
-      cause?: unknown;
-    };
-    if (name === 'AbortError' && (message === String(reason) || PLATFORM_ABORT_CODES.has(code))) {
-      return true;
+  try {
+    if (CALLER_CODES.has(codeOf(error))) return true;
+    if (signal?.aborted !== true) return false;
+    const reason: unknown = signal.reason;
+    let current = error;
+    for (let depth = 0; depth < MAX_CAUSES && current !== undefined; depth++) {
+      if (current === reason || CANCELLATION_CODES.has(codeOf(current))) return true;
+      if (typeof current !== 'object' || current === null) return false;
+      const { name, message, code, cause } = current as {
+        name?: unknown;
+        message?: unknown;
+        code?: unknown;
+        cause?: unknown;
+      };
+      if (name === 'AbortError' && (message === String(reason) || PLATFORM_ABORT_CODES.has(code))) {
+        return true;
+      }
+      current = cause;
     }
-    current = cause;
+  } catch {
+    // An error that cannot be read, such as a throwing getter, is nobody's
+    // refusal: it is logged as a fault rather than not at all.
   }
   return false;
 }
