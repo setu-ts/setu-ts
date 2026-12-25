@@ -914,7 +914,7 @@ export class GcsProvider implements StorageProvider {
       if (isGcsNotFound(error)) return null;
       throw toGcsReadError(error, 'getStream');
     }
-    return new ReadableStream<Uint8Array>({
+    const source: UnderlyingDefaultSource<Uint8Array> = {
       start(controller): void {
         if (first.done === true) controller.close();
         else controller.enqueue(toBytes(first.value));
@@ -941,7 +941,10 @@ export class GcsProvider implements StorageProvider {
         // that read settles, as `createReadStream()` documents.
         await iterator.return?.();
       },
-    });
+    };
+    // No read ahead: a chunk is asked for, and its bound starts, only when the
+    // consumer reads.
+    return new ReadableStream<Uint8Array>(source, { highWaterMark: 0 });
   }
 }
 

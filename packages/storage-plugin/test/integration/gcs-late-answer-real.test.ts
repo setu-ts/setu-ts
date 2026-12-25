@@ -25,8 +25,13 @@ const collect = (error: unknown): void => {
 };
 let server: Server | undefined;
 let requestsClosed = 0;
+// The SDK reads STORAGE_EMULATOR_HOST from the process itself: a developer's
+// setting would send these requests elsewhere, so each test runs without it.
+let emulatorHost: string | undefined;
 
 beforeEach(() => {
+  emulatorHost = process.env['STORAGE_EMULATOR_HOST'];
+  delete process.env['STORAGE_EMULATOR_HOST'];
   uncaught.length = 0;
   requestsClosed = 0;
   process.on('uncaughtException', collect);
@@ -41,6 +46,8 @@ afterEach(async () => {
   }
   process.off('uncaughtException', collect);
   process.off('unhandledRejection', collect);
+  if (emulatorHost === undefined) delete process.env['STORAGE_EMULATOR_HOST'];
+  else process.env['STORAGE_EMULATOR_HOST'] = emulatorHost;
 });
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -186,6 +193,21 @@ describe('a GCS body cut off half way', () => {
       expect(uncaught).toEqual([]);
     });
   }
+
+  it('does not count the time the consumer takes, with a chunk still on its way', async () => {
+    const provider = await connected((_req, res) => {
+      res.writeHead(200);
+      res.write(Buffer.alloc(10, 1));
+      setTimeout(() => res.end(Buffer.alloc(10, 2)), 450);
+    }, 200);
+    const reader = (await provider.getStream('k'))!.getReader();
+    expect((await reader.read()).value).toEqual(new Uint8Array(10).fill(1));
+
+    await sleep(600);
+
+    expect((await reader.read()).value).toEqual(new Uint8Array(10).fill(2));
+    expect((await reader.read()).done).toBe(true);
+  });
 
   it('does not count the time the consumer takes', async () => {
     const provider = await connected((_req, res) => {

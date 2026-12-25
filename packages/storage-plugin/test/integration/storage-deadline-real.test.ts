@@ -13,7 +13,7 @@ import { createServer as createHttpServer } from 'node:http';
 import type { Server as HttpServer } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import type { Server as NetServer, Socket } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import {
   BackendOutcomeUnknownError,
   BackendUnavailableError,
@@ -32,6 +32,18 @@ const sockets = new Set<Socket>();
 let failing: HttpServer;
 let failingPort = 0;
 let failingStatus = 503;
+
+// The SDK reads STORAGE_EMULATOR_HOST from the process itself: a developer's
+// setting would send these requests elsewhere, so each test runs without it.
+let emulatorHost: string | undefined;
+beforeEach(() => {
+  emulatorHost = process.env['STORAGE_EMULATOR_HOST'];
+  delete process.env['STORAGE_EMULATOR_HOST'];
+});
+afterEach(() => {
+  if (emulatorHost === undefined) delete process.env['STORAGE_EMULATOR_HOST'];
+  else process.env['STORAGE_EMULATOR_HOST'] = emulatorHost;
+});
 
 beforeAll(async () => {
   blackHole = createNetServer((socket) => {
