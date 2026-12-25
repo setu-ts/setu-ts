@@ -21,11 +21,14 @@ const PLAIN_HOST = /^(?!.*xn--)(?:[a-z0-9_-]+\.)*[a-z][a-z0-9_-]*(?::[0-9]{1,4})
 /** `uri-host [ ":" port ]` without userinfo, and without the comma that joins two lines. */
 const HOST_GRAMMAR = /^(?:\[[0-9a-f:.]+\]|[a-z0-9\-._~%!$&'()*+;=]+)(?::[0-9]*)?$/i;
 
-/** The authority of an absolute URL. */
-const AUTHORITY = /^[a-z][a-z0-9+.-]*:\/\/([^/?#\\]*)/i;
+/**
+ * The authority of an absolute URL. A backslash is kept in it, and so refused:
+ * `URL` reads one as the start of the path.
+ */
+const AUTHORITY = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i;
 
 /** The authority of the URL Bun and Deno build for a served request. */
-const HTTP_AUTHORITY = /^https?:\/\/([^/?#\\]*)/i;
+const HTTP_AUTHORITY = /^https?:\/\/([^/?#]*)/i;
 
 /**
  * Whether a value is a host, with an optional port, and nothing else.

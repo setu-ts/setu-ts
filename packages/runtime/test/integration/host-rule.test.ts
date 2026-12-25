@@ -127,10 +127,16 @@ describe.each(RUNTIMES)('the host rule on $name', (runtime) => {
     expect(reply).toContain(JSON.stringify({ host: seen, user: '', path: '/seen' }));
   });
 
-  it.runIf(runtime.name !== 'bun')('refuses a target with a bad authority', async () => {
-    // Bun drops the target's authority and serves the Host.
-    await refused(server, send(server.port, get(['a.test'], 'http://canary@b.test/seen')));
-  });
+  // Bun drops the target's authority and serves the Host. A backslash would start
+  // the path in `URL`, so a guard and a router could read two paths.
+  it
+    .runIf(runtime.name !== 'bun')
+    .each(['http://canary@b.test/seen', 'http://canary.test\\y/seen'])(
+    'refuses the target %s',
+    async (target) => {
+      await refused(server, send(server.port, get(['a.test'], target)));
+    },
+  );
 
   it.runIf(runtime.name === 'bun')('refuses a request that has no URL', async () => {
     await refused(server, send(server.port, get([], '/seen', '1.0')));

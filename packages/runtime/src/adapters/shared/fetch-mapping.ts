@@ -432,6 +432,10 @@ export function extractPath(url: string): string {
       start = i;
       break;
     }
+    // `URL` reads a backslash (92) here as the '/' that starts the path.
+    if (code === 92) {
+      return new URL(url).pathname;
+    }
     // '?' (63) or '#' (35) before any '/' means there is no path at all.
     if (code === 63 || code === 35) {
       return '/';

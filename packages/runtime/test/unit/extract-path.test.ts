@@ -36,6 +36,11 @@ const CASES: readonly string[] = [
   'http://x/..',
   'http://x/a/..',
   'http://x/a\\b',
+  // `URL` starts the path at a backslash after the host.
+  'http://x\\admin/feed',
+  'http://x\\admin',
+  'http://x\\',
+  'http://x?q=\\a/b',
   // Encoded dot-segment: trips the guard, answer unchanged.
   'http://x/a/..%2fb',
   // A slash INSIDE a query or fragment must not pose as the path. The corpus
