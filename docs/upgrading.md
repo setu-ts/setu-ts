@@ -75,14 +75,16 @@ OpenAPI document.
 
 ### Regenerate clients after the `openapi-plugin` component fixes
 
-**Who:** API clients generated from documents with shared or self-referring schemas.
+**Who:** API clients generated from documents with shared or self-referring schemas, or with an
+intersection as `params`, `query`, `headers` or an upload body.
 
-An anonymous object or array that two places use is now a component, one that a single place uses is
-inline, a described or refined copy of a schema with an id, in a body or response, refers to its
-component for the same side (request or response) instead of a second one (`Address2`), and a schema
-that refers to itself is written correctly. Regenerate the client, and rename the types your code
-imports. To keep a name fixed, give the schema `.meta({ id })`. An intersection with an id or a
-description now lists its fields as parameters, so a method can gain a required argument.
+Regenerate the client, then:
+
+- Rename the types your code imports. An anonymous object or array is now a component only when two
+  places use it, and a copy of a schema with an id refers to that component instead of getting a
+  second one (`Address2`). To keep a name fixed, give the schema `.meta({ id })`.
+- Pass the arguments and body fields that are new. An intersection now lists its fields also when
+  it, or a part, has an id, a description or a refinement.
 
 ### Set the `service.name` of your traces and metrics
 

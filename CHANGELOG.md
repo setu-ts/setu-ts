@@ -74,8 +74,8 @@ All notable changes to this project are documented here. The format follows
 - **openapi-plugin** (M152c) — An object schema given as `params`, `query`, `headers` or an upload
   body keeps its fields in the document when it is a copy with an id of its own.
 - **openapi-plugin** (M152c) — An intersection given as `params`, `query`, `headers` or an upload
-  body lists its fields when it, or a part, has an id or a description. A part, or a parameter
-  schema, that is not a plain object is reported through `onWarning`.
+  body lists its fields also when it, or a part, has an id, a description or a refinement. What
+  cannot be listed is reported through `onWarning`.
 - **decorator-plugin** (M152c) — The handler of a `@Subscription` definition is called on the
   definition, so a class instance can read its own fields.
 - **openapi-plugin** (M152c) — A `formFile()` field keeps its title, examples and other annotations.

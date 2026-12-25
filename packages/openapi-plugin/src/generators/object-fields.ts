@@ -2,100 +2,107 @@
  * Reads the fields of a parameter or upload body schema, an intersection
  * included.
  *
- * Zod writes an intersection of plain objects as one object, but keeps `allOf`
- * when the intersection or one of its parts has an id or a description. OpenAPI
- * lists parameters one by one and a multipart body is one flat object, so the
- * parts are merged here, by the rules Zod itself uses.
+ * Zod writes a plain intersection of objects as one object, but often keeps
+ * `allOf`: when the intersection or a part has metadata or a refinement, for
+ * example, or when a part is a record. OpenAPI lists parameters one by one and a
+ * multipart body is one flat object, so the parts are merged here, by the rules
+ * Zod validates with.
+ *
+ * What a part says can be left out of the merged schema, never added to: the
+ * document may say less than the route enforces, but does not refuse what the
+ * route accepts.
  *
  * Internal: not exported from the package barrel.
  *
  * @module
  * @since 0.15.0
  */
-import { ANNOTATION_KEYWORDS } from '../transformers/zod-to-openapi.ts';
 import type { OpenApiSchemaObject } from '../transformers/zod-to-openapi.ts';
 
-/** The keywords that have a merge rule of their own. */
-const MERGED: ReadonlySet<string> = new Set([
-  'type',
+/** The keywords, besides `type`, that say something about an object. */
+const OBJECT_KEYWORDS: ReadonlySet<string> = new Set([
   'properties',
   'required',
   'additionalProperties',
+  'propertyNames',
+  'patternProperties',
+  'minProperties',
+  'maxProperties',
+  'dependentRequired',
+  'dependentSchemas',
+  'unevaluatedProperties',
+]);
+
+/**
+ * The other keywords that can refuse a value. Any keyword in neither list, an
+ * author's own `x-…` included, only describes the schema.
+ */
+const OTHER_ASSERTIONS: ReadonlySet<string> = new Set([
+  '$ref',
+  'type',
   'allOf',
+  'anyOf',
+  'oneOf',
+  'not',
+  'if',
+  'then',
+  'else',
+  'enum',
+  'const',
+  'format',
+  'pattern',
+  'minLength',
+  'maxLength',
+  'minimum',
+  'maximum',
+  'exclusiveMinimum',
+  'exclusiveMaximum',
+  'multipleOf',
+  'items',
+  'prefixItems',
+  'contains',
+  'minItems',
+  'maxItems',
+  'uniqueItems',
+]);
+
+/** The keywords `mergeObjects` merges field by field. */
+const FIELD_KEYWORDS: ReadonlySet<string> = new Set([
+  'type',
+  'properties',
+  'patternProperties',
+  'required',
+  'additionalProperties',
 ]);
 
 /** What a schema's own fields come to. */
 export interface ObjectFields {
   /** One object schema, or the schema as it was when it is no object. */
   readonly schema: OpenApiSchemaObject;
-  /** `false` when a part is no plain object, so that its fields are missing. */
+  /** `false` when something a part says is left out. */
   readonly complete: boolean;
 }
 
-type AdditionalProperties = OpenApiSchemaObject['additionalProperties'];
-
-/** The schemas that one stands for: the members of a bare `allOf`, none for `{}`. */
-function members(schema: OpenApiSchemaObject): readonly OpenApiSchemaObject[] {
-  const keys = Object.keys(schema);
-  if (keys.length === 0) return [];
-  return keys.length === 1 && schema.allOf !== undefined ? schema.allOf : [schema];
+/** The keywords read here that {@linkcode OpenApiSchemaObject} does not declare. */
+interface ObjectPart extends OpenApiSchemaObject {
+  propertyNames?: OpenApiSchemaObject;
+  patternProperties?: Record<string, OpenApiSchemaObject>;
 }
 
-/** Both schemas at once: `allOf` of what each says, or one schema when that is all. */
-function both(a: OpenApiSchemaObject, b: OpenApiSchemaObject): OpenApiSchemaObject {
-  const distinct = new Map<string, OpenApiSchemaObject>();
-  for (const schema of [...members(a), ...members(b)]) distinct.set(JSON.stringify(schema), schema);
-  const allOf = [...distinct.values()];
-  return allOf.length > 1 ? { allOf } : (allOf[0] ?? {});
-}
-
-/** What a part says about a field: its own schema, or the one for every other field. */
-function ruleFor(part: OpenApiSchemaObject, name: string): OpenApiSchemaObject | undefined {
-  if (part.properties !== undefined && Object.hasOwn(part.properties, name)) {
-    return part.properties[name];
-  }
-  return typeof part.additionalProperties === 'object' ? part.additionalProperties : undefined;
+/** Whether a keyword can refuse a value. */
+function asserts(keyword: string): boolean {
+  return OBJECT_KEYWORDS.has(keyword) || OTHER_ASSERTIONS.has(keyword);
 }
 
 /**
- * The rule for the fields that no part names. As in Zod, an unknown field is
- * refused only when every part refuses it, so `false` gives way to the other.
+ * Whether a schema can refuse a value: it has more than annotations.
+ *
+ * @param schema - The schema
+ * @returns `false` for a schema that accepts every value
+ * @since 0.15.0
  */
-function bothClosures(a: AdditionalProperties, b: AdditionalProperties): AdditionalProperties {
-  if (a === false) return b;
-  if (b === false) return a;
-  if (typeof a === 'object') return typeof b === 'object' ? both(a, b) : a;
-  return b;
-}
-
-/** Merges two objects, or gives `undefined` when a keyword of one contradicts the other's. */
-function mergeTwo(a: OpenApiSchemaObject, b: OpenApiSchemaObject): OpenApiSchemaObject | undefined {
-  const merged: Record<string, unknown> = { type: 'object' };
-  for (const [key, value] of [...Object.entries(a), ...Object.entries(b)]) {
-    // An annotation of a part describes that part, not the whole.
-    if (MERGED.has(key) || ANNOTATION_KEYWORDS.has(key)) continue;
-    const known = merged[key];
-    if (known === undefined) merged[key] = value;
-    else if (key === 'propertyNames') {
-      merged[key] = both(known as OpenApiSchemaObject, value as OpenApiSchemaObject);
-    } else if (JSON.stringify(known) !== JSON.stringify(value)) return undefined;
-  }
-  const properties = new Map<string, OpenApiSchemaObject>();
-  for (const name of Object.keys({ ...a.properties, ...b.properties })) {
-    const [first, second] = [ruleFor(a, name), ruleFor(b, name)];
-    if (first !== undefined && second !== undefined) properties.set(name, both(first, second));
-    else properties.set(name, (first ?? second)!);
-  }
-  const required = [...new Set([...(a.required ?? []), ...(b.required ?? [])])];
-  const closure = bothClosures(a.additionalProperties, b.additionalProperties);
-  // `true` and `{}` accept any unknown field, which is what leaving it out means.
-  const open = closure === true || (typeof closure === 'object' && members(closure).length === 0);
-  return {
-    ...merged,
-    properties: Object.fromEntries(properties),
-    ...(required.length === 0 ? {} : { required }),
-    ...(closure === undefined || open ? {} : { additionalProperties: closure }),
-  };
+export function constrains(schema: OpenApiSchemaObject): boolean {
+  return Object.keys(schema).some(asserts);
 }
 
 /**
@@ -109,15 +116,151 @@ export function isObjectSchema(schema: OpenApiSchemaObject): boolean {
   return schema.$ref === undefined && (schema.type === 'object' || schema.properties !== undefined);
 }
 
+/** The schemas that one stands for: the members of a bare `allOf`, none for `{}`. */
+function members(schema: OpenApiSchemaObject): readonly OpenApiSchemaObject[] {
+  const keys = Object.keys(schema);
+  if (keys.length === 0) return [];
+  return keys.length === 1 && schema.allOf !== undefined ? schema.allOf : [schema];
+}
+
+/** Several schemas at once: `allOf` of what each says, or one schema when that is all. */
+function all(schemas: readonly OpenApiSchemaObject[]): OpenApiSchemaObject {
+  const distinct = new Map<string, OpenApiSchemaObject>();
+  for (const schema of schemas.flatMap(members)) distinct.set(JSON.stringify(schema), schema);
+  const allOf = [...distinct.values()];
+  return allOf.length > 1 ? { allOf } : (allOf[0] ?? {});
+}
+
+/** The keys a record lists by name, or `undefined` when it does not. */
+function listedKeys(names: OpenApiSchemaObject): readonly string[] | undefined {
+  if (names.const !== undefined) return [String(names.const)];
+  if (names.enum !== undefined) return names.enum.map(String);
+  const arms = names.anyOf?.map(listedKeys);
+  return arms?.every((arm) => arm !== undefined) === true ? arms.flat() : undefined;
+}
+
 /**
- * Whether a schema refuses anything: it has more than annotations.
+ * Writes a record's key schema as fields. Zod refuses a key outside it like an
+ * unknown field of a strict object, which `propertyNames` cannot say once the
+ * record is merged with other fields.
  *
- * @param schema - The schema
- * @returns `false` for a schema that accepts every value
- * @since 0.15.0
+ * @returns The part without `propertyNames`, or `undefined` when its key schema
+ * is neither a list of names nor one pattern
  */
-export function constrains(schema: OpenApiSchemaObject): boolean {
-  return Object.keys(schema).some((key) => !ANNOTATION_KEYWORDS.has(key));
+function withoutPropertyNames(part: ObjectPart): ObjectPart | undefined {
+  const { propertyNames: names, ...rest } = part;
+  if (names === undefined) return part;
+  const rules = Object.keys(names).filter((key) => asserts(key) && key !== 'type');
+  if (rules.length === 0) return rest;
+  if (rest.properties !== undefined || rest.patternProperties !== undefined) return undefined;
+  const { additionalProperties, ...other } = rest;
+  const value = typeof additionalProperties === 'object' ? additionalProperties : {};
+  const keys = listedKeys(names);
+  if (keys !== undefined) {
+    const properties = Object.fromEntries(keys.map((key) => [key, value]));
+    return { ...other, properties, additionalProperties: false };
+  }
+  if (rules.length === 1 && names.pattern !== undefined) {
+    const patternProperties = { [names.pattern]: value };
+    return { ...other, patternProperties, additionalProperties: false };
+  }
+  return undefined;
+}
+
+/** What a part says about a field: its own schema, or the one for every other field. */
+function rulesFor(part: ObjectPart, name: string): readonly OpenApiSchemaObject[] {
+  if (part.properties !== undefined && Object.hasOwn(part.properties, name)) {
+    return [part.properties[name]];
+  }
+  return typeof part.additionalProperties === 'object' ? [part.additionalProperties] : [];
+}
+
+/** Collects the schemas that every map holds under one name. */
+function mergeByName(
+  maps: readonly (Record<string, OpenApiSchemaObject> | undefined)[],
+  rules: (name: string) => readonly OpenApiSchemaObject[],
+): Record<string, OpenApiSchemaObject> {
+  const names = new Set(maps.flatMap((map) => Object.keys(map ?? {})));
+  return Object.fromEntries([...names].map((name) => [name, all(rules(name))]));
+}
+
+/**
+ * Whether a part refuses unknown fields, or `undefined` when it only adds a rule,
+ * such as `required`, and leaves them to the other parts.
+ */
+function closes(part: ObjectPart): boolean | undefined {
+  if (part.additionalProperties !== undefined) return part.additionalProperties === false;
+  return part.properties === undefined && part.patternProperties === undefined ? undefined : false;
+}
+
+/** Merges object parts into one schema. `open` means unknown fields are accepted. */
+function mergeObjects(parts: readonly ObjectPart[], open: boolean): ObjectFields {
+  const merged: Record<string, unknown> = { type: 'object' };
+  let complete = true;
+  for (const part of parts) {
+    for (const [key, value] of Object.entries(part)) {
+      // An annotation of a part describes that part, not the whole.
+      if (!asserts(key) || FIELD_KEYWORDS.has(key)) continue;
+      const known = merged[key];
+      if (known === undefined) merged[key] = value;
+      else if (key === 'minProperties') merged[key] = Math.max(known as number, value as number);
+      else if (key === 'maxProperties') merged[key] = Math.min(known as number, value as number);
+      // The first rule stays: the route enforces it whatever the second says.
+      else if (JSON.stringify(known) !== JSON.stringify(value)) complete = false;
+    }
+  }
+  const properties = mergeByName(
+    parts.map((part) => part.properties),
+    (name) => parts.flatMap((part) => rulesFor(part, name)),
+  );
+  const patterns = mergeByName(
+    parts.map((part) => part.patternProperties),
+    (name) => parts.flatMap((part) => part.patternProperties?.[name] ?? []),
+  );
+  const required = [...new Set(parts.flatMap((part) => part.required ?? []))];
+  // As in Zod, an unknown field is refused only when every part refuses it, and
+  // must otherwise satisfy each part that has a rule for it.
+  const others = all(
+    parts.flatMap(({ additionalProperties: rule }) => (typeof rule === 'object' ? [rule] : [])),
+  );
+  const closures = parts.map(closes);
+  const closed = !open && closures.includes(true) && !closures.includes(false);
+  return {
+    schema: {
+      ...merged,
+      properties,
+      ...(Object.keys(patterns).length === 0 ? {} : { patternProperties: patterns }),
+      ...(required.length === 0 ? {} : { required }),
+      ...(closed ? { additionalProperties: false } : {}),
+      ...(Object.keys(others).length === 0 ? {} : { additionalProperties: others }),
+    },
+    complete,
+  };
+}
+
+/**
+ * Lists the parts of an intersection, those of its own intersections included.
+ * One that is reached twice is listed once, which also ends a cycle.
+ */
+function partsOf(
+  schema: OpenApiSchemaObject,
+  resolve: (schema: OpenApiSchemaObject) => OpenApiSchemaObject,
+  seen: Set<unknown>,
+): readonly OpenApiSchemaObject[] {
+  const { allOf, ...own } = resolve(schema);
+  if (allOf === undefined) return [own];
+  const inner = seen.has(allOf) ? [] : allOf;
+  seen.add(allOf);
+  const parts = inner.flatMap((part) => partsOf(part, resolve, seen));
+  // What stands beside `allOf` is one more part.
+  return constrains(own) ? [...parts, own] : parts;
+}
+
+/** Whether a part speaks of objects only: `{ required: ['a'] }` needs no `type`. */
+function isObjectPart(part: OpenApiSchemaObject): boolean {
+  if (part.type !== undefined || part.$ref !== undefined) return isObjectSchema(part);
+  const asserted = Object.keys(part).filter(asserts);
+  return asserted.length > 0 && asserted.every((key) => OBJECT_KEYWORDS.has(key));
 }
 
 /**
@@ -125,51 +268,38 @@ export function constrains(schema: OpenApiSchemaObject): boolean {
  * as `resolve` gives it.
  *
  * A field that several parts have must satisfy all of them, and is required when
- * one of them requires it. A part that accepts anything adds nothing. A part
- * that is no object, or whose keywords contradict an earlier part's, is left out
- * and reported by `complete`.
+ * one of them requires it. A part that accepts anything adds no field. A part
+ * that is no object is left out.
  *
  * @param schema - The transformed schema
  * @param resolve - Follows a component reference to its definition
- * @param outer - The intersections being read, so that one inside itself ends
- * @returns The object's schema, and whether every part is in it
+ * @returns The object's schema, and whether it says all that the parts say
  * @since 0.15.0
  */
 export function objectFieldsOf(
   schema: OpenApiSchemaObject,
   resolve: (schema: OpenApiSchemaObject) => OpenApiSchemaObject,
-  outer: ReadonlySet<unknown> = new Set(),
 ): ObjectFields {
   const { allOf, ...own } = resolve(schema);
   if (allOf === undefined) return { schema: own, complete: true };
-  if (outer.has(allOf)) return { schema: {}, complete: true };
-  const inside = new Set(outer).add(allOf);
-  const annotations = Object.entries(own).filter(([key]) => ANNOTATION_KEYWORDS.has(key));
-  const asserted = Object.entries(own).filter(([key]) => !ANNOTATION_KEYWORDS.has(key));
-  const parts = [...allOf];
-  // What stands beside `allOf` is one more part. When it names no fields, it
-  // leaves the unknown ones to the other parts.
-  if (asserted.length > 0) {
-    const names = own.properties !== undefined || own.additionalProperties !== undefined;
-    parts.push({
-      type: 'object',
-      ...(names ? {} : { additionalProperties: false }),
-      ...Object.fromEntries(asserted),
-    });
-  }
+  const annotations = Object.fromEntries(Object.entries(own).filter(([key]) => !asserts(key)));
+  const parts = partsOf({ allOf, ...own }, resolve, new Set());
+  if (parts.length === 1) return { schema: { ...parts[0], ...annotations }, complete: true };
 
-  let merged: OpenApiSchemaObject | undefined;
+  const objects: ObjectPart[] = [];
+  let open = false;
   let complete = true;
   for (const part of parts) {
-    const fields = objectFieldsOf(part, resolve, inside);
-    complete &&= fields.complete;
-    const next: OpenApiSchemaObject = constrains(fields.schema)
-      ? fields.schema
-      : { type: 'object' };
-    const joined = isObjectSchema(next) ? mergeTwo(merged ?? next, next) : undefined;
-    if (joined === undefined) complete = false;
-    else merged = joined;
+    const object = isObjectPart(part) ? withoutPropertyNames(part) : undefined;
+    if (object !== undefined) {
+      objects.push(object);
+    } else {
+      // It accepts anything, or is left out and may accept unknown fields.
+      open = true;
+      if (constrains(part)) complete = false;
+    }
   }
-  if (merged === undefined) return { schema: { allOf, ...own }, complete: false };
-  return { schema: { ...merged, ...Object.fromEntries(annotations) }, complete };
+  if (objects.length === 0) return { schema: { allOf, ...own }, complete: false };
+  const merged = mergeObjects(objects, open);
+  return { schema: { ...merged.schema, ...annotations }, complete: complete && merged.complete };
 }

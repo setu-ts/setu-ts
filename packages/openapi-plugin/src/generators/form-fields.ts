@@ -84,6 +84,29 @@ function unwrap(schema: unknown): unknown {
 }
 
 /**
+ * Lists the object schemas of a Zod intersection, those of its own
+ * intersections included; any other schema is its own only part.
+ * @param bodySchema - Effective body schema
+ * @returns The parts, each once
+ * @since 0.15.0
+ */
+export function bodyPartsOf(bodySchema: unknown): readonly unknown[] {
+  const parts: unknown[] = [];
+  const pending = [bodySchema];
+  // Also ends an intersection inside itself.
+  const seen = new Set<unknown>();
+  while (pending.length > 0) {
+    const part = unwrap(pending.pop());
+    if (seen.has(part)) continue;
+    seen.add(part);
+    const def = record(internals(part)?.['def']);
+    if (def?.['type'] === 'intersection') pending.push(def['right'], def['left']);
+    else parts.push(part);
+  }
+  return parts;
+}
+
+/**
  * Finds top-level file fields (including arrays) in a Zod object request body.
  * @param bodySchema - Effective body schema
  * @returns Field names and their file constraints; empty for other bodies

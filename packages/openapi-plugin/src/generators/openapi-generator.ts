@@ -24,7 +24,7 @@ import {
   isRouteExcluded,
 } from './declared-operation-ids.ts';
 import { buildDocumentMetadata, validateDocumentMetadata } from './document-metadata.ts';
-import { fileMetadataOf, formFileFieldsOf, formJsonFieldsOf } from './form-fields.ts';
+import { bodyPartsOf, fileMetadataOf, formFileFieldsOf, formJsonFieldsOf } from './form-fields.ts';
 import {
   collectErrorFacts,
   deriveErrorStatuses,
@@ -1228,7 +1228,7 @@ export class OpenApiGenerator {
         }
         if (read?.complete === false && this.#pass === 'emit') {
           this.#warn(
-            `${route.method} ${route.path}: a part of the declared body is not a plain object, so the fields of that part are not in the document.`,
+            `${route.method} ${route.path}: a part of the declared body could not be merged into one object, so it is not in the document.`,
           );
         }
       } else if (inline !== undefined && this.#pass === 'emit') {
@@ -1276,17 +1276,17 @@ export class OpenApiGenerator {
       // upload fields' (a file field under an upload field's name is the
       // upload's own field, so the upload wins).
       if (schema?.body !== undefined) {
-        const declaredFiles = formFileFieldsOf(schema.body);
-        for (const [key, metadata] of declaredFiles) {
-          if (fileNames.has(key)) continue;
-          if (metadata.mimeTypes !== undefined) {
-            encoding[key] = { contentType: metadata.mimeTypes.join(', ') };
+        // A field of a part that is left out is not in the document.
+        const documented = (key: string) => !fileNames.has(key) && Object.hasOwn(properties, key);
+        for (const part of bodyPartsOf(schema.body)) {
+          for (const [key, metadata] of formFileFieldsOf(part)) {
+            if (documented(key) && metadata.mimeTypes !== undefined) {
+              encoding[key] = { contentType: metadata.mimeTypes.join(', ') };
+            }
           }
-        }
-        const declaredJsons = formJsonFieldsOf(schema.body);
-        for (const key of declaredJsons.keys()) {
-          if (fileNames.has(key)) continue;
-          encoding[key] = { contentType: 'application/json' };
+          for (const key of formJsonFieldsOf(part).keys()) {
+            if (documented(key)) encoding[key] = { contentType: 'application/json' };
+          }
         }
       }
       // D19: a validation body brand without `forms: true` no longer changes
@@ -2160,7 +2160,7 @@ export class OpenApiGenerator {
         );
       } else if (!fields.complete) {
         this.#warn(
-          `${where}a part of the declared ${site} schema is not a plain object, so the fields of that part are not in the document.`,
+          `${where}a part of the declared ${site} schema could not be merged into one object, so it is not in the document.`,
         );
       }
     }

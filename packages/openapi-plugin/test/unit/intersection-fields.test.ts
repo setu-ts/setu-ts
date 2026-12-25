@@ -1,8 +1,8 @@
 /**
  * The fields of an intersection reach the document at every place that lists
  * them one by one: path, query and header parameters and an upload body. Zod
- * writes an intersection as one object only while neither it nor a part has an
- * id or a description, so each of those forms is compared with the plain one.
+ * writes a plain intersection as one object, but not one with an id, a
+ * description or a refinement, so each of those forms is compared with it.
  *
  * @module
  */
@@ -16,7 +16,7 @@ import { OpenApiGenerator } from '../../src/index.ts';
 type Site = 'params' | 'query' | 'headers' | 'body';
 const SITES: readonly Site[] = ['params', 'query', 'headers', 'body'];
 const NOT_PLAIN = 'is not a plain object, so its fields are not in the document';
-const PART = 'is not a plain object, so the fields of that part are not in the document';
+const PART = 'could not be merged into one object, so it is not in the document';
 
 interface Documented {
   readonly fields: Record<string, unknown> | readonly unknown[] | undefined;
@@ -64,6 +64,9 @@ const FORMS: Readonly<Record<string, () => unknown>> = {
   'an id': () => plain().meta({ id: 'Both' }),
   'a description': () => plain().describe('Both of them'),
   'parts with ids': () => z.intersection(A().meta({ id: 'A' }), B().meta({ id: 'B' })),
+  'a refinement': () => plain().refine(() => true),
+  'parts with metadata of their own': () =>
+    z.intersection(A().meta({ 'x-owner': 'a' }), B().meta({ 'x-owner': 'b' })),
   'one described part': () => z.intersection(A().describe('The first'), B()),
   'a nested intersection with an id': () =>
     z.intersection(z.intersection(A(), z.object({})).meta({ id: 'Inner' }), B()).meta({
@@ -159,8 +162,16 @@ describe('fields that cannot be listed', () => {
     expect(warnings[0]).toContain(PART);
   });
 
+  it('does not refuse the fields of a part it leaves out', () => {
+    const closed = z.strictObject({ a: z.string() }).meta({ id: 'A' });
+    const { fields } = documented('body', z.intersection(closed, union().meta({ id: 'Either' })));
+    expect(fields).toHaveProperty('properties.a');
+    expect(fields).not.toHaveProperty('additionalProperties');
+  });
+
   it('does not warn for a schema that accepts anything', () => {
     expect(documented('query', z.any()).warnings).toEqual([]);
+    expect(documented('query', z.any().meta({ 'x-owner': 'a' })).warnings).toEqual([]);
   });
 
   it('does not warn for a component that two routes share', () => {

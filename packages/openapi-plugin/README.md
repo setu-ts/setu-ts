@@ -455,12 +455,18 @@ content type — beside the files.
 
 ## Parameters from a schema
 
-OpenAPI lists parameters one by one, so each field of a `params`, `query` or `headers` schema
-becomes one. An intersection is merged: a field is required when any part requires it, a field that
-several parts define must satisfy all of them, and unknown fields are refused only when every part
-refuses them. A part that is not a plain object, such as a union, is left out, and `onWarning` names
-the route once. A schema that is no plain object at all lists no fields, with the same warning; a
-path parameter is then a string.
+OpenAPI lists parameters one by one. Each field of a `query` or `headers` schema becomes one, except
+the header names that OpenAPI reserves, and each path parameter takes the field of its name from the
+`params` schema, or is a string.
+
+An intersection is merged. A field is required when any part requires it, and must satisfy every
+part that defines it. Unknown fields are refused only when every part refuses them. A part that
+cannot be merged, such as a union, is left out, and `onWarning` names the route, once for each
+schema. The document then says less than the route checks.
+
+A schema that is not a plain object lists no fields, and `onWarning` names the route. An
+intersection with a union can be such a schema, because Zod may write the whole of it as a union.
+`z.any()` and `z.record()` list no fields either, without a warning.
 
 ## Derived error responses
 

@@ -69,31 +69,109 @@ describe('objectFieldsOf', () => {
     );
   });
 
-  it('keeps other keywords, joins key patterns and reports a contradiction', () => {
-    const names = (pattern: string, minProperties: number) =>
-      ({
-        type: 'object',
-        propertyNames: { type: 'string', pattern },
-        minProperties,
-      }) as OpenApiSchemaObject;
-    expect(merge(names('^a', 1), names('b$', 1))).toEqual({
-      schema: {
-        type: 'object',
-        properties: {},
-        minProperties: 1,
-        propertyNames: {
-          allOf: [
-            { type: 'string', pattern: '^a' },
-            { type: 'string', pattern: 'b$' },
-          ],
-        },
-      },
-      complete: true,
+  /** A record with the given key schema, whose values are `short`. */
+  const record = (propertyNames: object, rest: object = {}) =>
+    ({
+      type: 'object',
+      propertyNames,
+      additionalProperties: short,
+      ...rest,
+    }) as OpenApiSchemaObject;
+
+  // [a record's key schema, what it adds to an object with a field `a`]
+  const keyed: readonly [object, object][] = [
+    [{ type: 'string', enum: ['x', 'y'] }, { properties: { a: text, x: short, y: short } }],
+    [{ type: 'string', const: 'x' }, { properties: { a: text, x: short } }],
+    [
+      { anyOf: [{ type: 'string', const: 'x' }, { enum: ['y'] }] },
+      { properties: { a: text, x: short, y: short } },
+    ],
+    [
+      { type: 'string', pattern: '^x' },
+      { properties: { a: text }, patternProperties: { '^x': short } },
+    ],
+    [
+      { type: 'string' },
+      { properties: { a: { allOf: [text, short] } }, additionalProperties: short },
+    ],
+  ];
+  it.each(keyed)('merges a record with the keys %j', (names, added) => {
+    const { schema, complete } = merge(object({ a: text }), record(names));
+    expect(schema).toEqual({ type: 'object', ...added });
+    expect(complete).toBe(true);
+  });
+
+  it('closes two records only to the keys that neither has', () => {
+    expect(merge(record({ pattern: '^a' }), record({ pattern: 'b$' })).schema).toEqual({
+      type: 'object',
+      properties: {},
+      patternProperties: { '^a': short, b$: short },
+      additionalProperties: false,
     });
-    expect(merge(names('^a', 1), names('^a', 2))).toEqual({
-      schema: { ...names('^a', 1), properties: {} },
+  });
+
+  it.each([
+    ['a length', record({ type: 'string', minLength: 2 })],
+    ['fields beside its keys', record({ enum: ['x'] }, { properties: { x: text } })],
+  ])('leaves out a record whose keys have %s', (_name, part) => {
+    expect(merge(object({ a: text }), part)).toEqual({
+      schema: object({ a: text }),
       complete: false,
     });
+  });
+
+  it('accepts unknown fields when a part that may accept them is left out', () => {
+    const closed = object({ a: text }, { additionalProperties: false });
+    expect(merge(closed, { anyOf: [object({ b: text })] })).toEqual({
+      schema: object({ a: text }),
+      complete: false,
+    });
+  });
+
+  it('merges what the parts say about the number of fields', () => {
+    const sized = (minProperties: number, maxProperties: number) =>
+      ({ type: 'object', properties: {}, minProperties, maxProperties }) as OpenApiSchemaObject;
+    expect(merge(sized(1, 5), sized(2, 9))).toEqual({
+      schema: { type: 'object', properties: {}, minProperties: 2, maxProperties: 5 },
+      complete: true,
+    });
+  });
+
+  it('keeps every field and the first rule when two rules cannot be one', () => {
+    const rule = (name: string, needs: string) =>
+      object({ [name]: text }, {
+        dependentRequired: { [name]: [needs] },
+      } as OpenApiSchemaObject);
+    expect(merge(rule('a', 'b'), rule('b', 'a'))).toEqual({
+      schema: { ...rule('a', 'b'), properties: { a: text, b: text } },
+      complete: false,
+    });
+  });
+
+  it("ignores an author's own keywords", () => {
+    const owned = (name: string) =>
+      ({ ...object({ [name]: text }), 'x-owner': name }) as OpenApiSchemaObject;
+    expect(merge(owned('a'), owned('b'))).toEqual({
+      schema: object({ a: text, b: text }),
+      complete: true,
+    });
+  });
+
+  it('merges a part that only adds a rule, and leaves unknown fields to the others', () => {
+    const closed = object({ a: text }, { additionalProperties: false });
+    expect(merge(closed, { required: ['a'] })).toEqual({
+      schema: { ...closed, required: ['a'] },
+      complete: true,
+    });
+    expect(merge({ required: ['a'] }, { required: ['b'] }).schema).toEqual(
+      object({}, { required: ['a', 'b'] }),
+    );
+  });
+
+  it('reads an intersection that is used many times once', () => {
+    let nested: OpenApiSchemaObject = { allOf: [object({ a: text }), object({ b: text })] };
+    for (let depth = 0; depth < 60; depth += 1) nested = { allOf: [nested, nested] };
+    expect(objectFieldsOf(nested, keep).schema).toEqual(object({ a: text, b: text }));
   });
 
   it('counts what stands beside `allOf` as a part', () => {
@@ -154,6 +232,7 @@ describe('isObjectSchema and constrains', () => {
   it.each([
     [{}, false],
     [{ default: 'd' }, false],
+    [{ 'x-owner': 'a' } as OpenApiSchemaObject, false],
     [{ default: 'd', type: 'string' }, true],
   ] as [OpenApiSchemaObject, boolean][])('%j refuses something: %s', (schema, expected) => {
     expect(constrains(schema)).toBe(expected);
