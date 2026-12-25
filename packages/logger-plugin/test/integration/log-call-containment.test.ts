@@ -70,9 +70,13 @@ function recordingSink(throwing: { log?: boolean; child?: boolean } = {}) {
 
 async function customLogger(
   sink: ILogger,
+  level?: LogLevel,
 ): Promise<{ logger: ILogger; stop: () => Promise<void> }> {
   const app = createApplication({
-    plugins: [RuntimePlugin(), LoggerPlugin({ transport: 'custom', logger: sink })],
+    plugins: [
+      RuntimePlugin(),
+      LoggerPlugin({ transport: 'custom', logger: sink, ...(level && { level }) }),
+    ],
   });
   await app.start();
   return { logger: app.services.get<ILogger>(CAPABILITIES.LOGGER), stop: () => app.stop() };
@@ -271,23 +275,30 @@ describe('log calls never throw to their caller', () => {
       lines.push(String(message));
       return Promise.reject(new TypeError('sink canary'));
     };
-    const { logger, stop } = await customLogger({
-      level: 'trace',
-      fatal: reject,
-      error: reject,
-      warn: reject,
-      info: reject,
-      debug: reject,
-      trace: reject,
-      child: reject,
-    } as unknown as ILogger);
+    const { logger, stop } = await customLogger(
+      {
+        level: 'trace',
+        fatal: reject,
+        error: reject,
+        warn: reject,
+        info: reject,
+        debug: reject,
+        trace: reject,
+        child: reject,
+      } as unknown as ILogger,
+      'trace',
+    );
     try {
       const unhandled = await unhandledDuring(() => {
-        for (const level of ['fatal', 'error', 'warn', 'info'] as const) logger[level](level);
+        for (const level of ['fatal', 'error', 'warn', 'info', 'debug', 'trace'] as const) {
+          logger[level](level);
+        }
         logger.child({ requestId: 'r1' }).info('from the child');
       });
       expect(unhandled).toEqual([]);
-      expect(lines).toEqual(expect.arrayContaining(['fatal', 'info', 'from the child']));
+      expect(lines).toEqual(
+        expect.arrayContaining(['fatal', 'info', 'debug', 'trace', 'from the child']),
+      );
       expect(stderr.mock.calls).toEqual([
         [
           '[@setu-ts/logger-plugin] custom logger sink threw TypeError; records it rejects are dropped (reported once)',

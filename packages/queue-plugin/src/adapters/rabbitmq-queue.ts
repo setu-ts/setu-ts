@@ -145,7 +145,8 @@ const CLOSE_TIMEOUT_MS = 5_000;
  * from the start: amqplib reports a lost socket there, not on the channel.
  *
  * A connection that did not answer has its socket ended. amqplib would keep it,
- * and the process, until its heartbeat gave up three minutes later.
+ * and the process, until its heartbeat gave up: up to three minutes later at
+ * RabbitMQ's default, and never where heartbeats are off.
  */
 async function closeWithin(
   runtime: IRuntimeServices,
@@ -196,7 +197,7 @@ function endSocket(connection: unknown): void {
   try {
     driver?.stream?.destroy?.(new Error('RabbitMQ did not answer the connection close'));
   } catch {
-    // Best effort; the heartbeat ends it later.
+    // Best effort; a heartbeat, where there is one, ends it later.
   }
 }
 
@@ -437,6 +438,8 @@ export class RabbitMqQueue implements QueueAdapter {
   #warnedUnconfirmed = false;
   #ready = false;
   #supervisor: ReconnectSupervisor;
+  /** The disconnect in progress, when there is one. */
+  #disconnecting: Promise<void> | undefined;
   #closing = false;
   #disposeConnectionFault: () => void = () => {};
   #disposeChannelFault: () => void = () => {};
@@ -664,10 +667,17 @@ export class RabbitMqQueue implements QueueAdapter {
     // host process — a defect a fake-based test can never construct (a fake
     // connection never emits).
     this.#installConnectionFaultListener();
-    this.#channel = await this.#openChannel(this.#connection);
+    try {
+      this.#channel = await this.#openChannel(this.#connection);
+    } catch (error) {
+      // Left running, this attempt's supervisor would replace the connection of
+      // a later `connect()`.
+      await this.disconnect();
+      throw error;
+    }
     this.#ready = true;
-    // Guard the channel the same way: amqplib emits `'error'` on every channel
-    // when the underlying connection resets.
+    // Guard the channel the same way: amqplib emits `'close'` on every channel
+    // when the connection resets, and `'error'` when RabbitMQ closes the channel.
     this.#installChannelFaultListener();
     // Expose the probe only once the lifecycle is ready. A connection without
     // an `on` surface is *unknown* reachability, not `false` (the indicator
@@ -799,10 +809,10 @@ export class RabbitMqQueue implements QueueAdapter {
   }
 
   #createSupervisor(): ReconnectSupervisor {
-    return new ReconnectSupervisor({
+    const supervisor: ReconnectSupervisor = new ReconnectSupervisor({
       runtime: this.#runtime,
       mode: 'drive',
-      reconnect: () => this.#reconnect(),
+      reconnect: () => this.#reconnect(supervisor),
       reassert: () => {
         this.#forgetDeclarations();
         return Promise.resolve();
@@ -820,6 +830,7 @@ export class RabbitMqQueue implements QueueAdapter {
         };
       },
     });
+    return supervisor;
   }
 
   /** New collections, so an old connection's late answer changes nothing. */
@@ -859,8 +870,7 @@ export class RabbitMqQueue implements QueueAdapter {
    * then have replaced the channel, the connection and the supervisor. Such an
    * attempt closes what it opened itself and changes nothing else.
    */
-  async #reconnect(): Promise<void> {
-    const supervisor = this.#supervisor;
+  async #reconnect(supervisor: ReconnectSupervisor): Promise<void> {
     const overtaken = (): boolean => this.#closing || this.#supervisor !== supervisor;
     const owned = this.#injectedClient === undefined;
     await closeWithin(this.#runtime, this.#channel, owned ? this.#connection : null);
@@ -885,7 +895,16 @@ export class RabbitMqQueue implements QueueAdapter {
     this.#processing.clear();
   }
 
-  async disconnect(): Promise<void> {
+  disconnect(): Promise<void> {
+    // Shared by overlapping calls: a second run of its own could finish first,
+    // and the one still waiting would then clear what a new `connect()` opened.
+    this.#disconnecting ??= this.#disconnect().finally(() => {
+      this.#disconnecting = undefined;
+    });
+    return this.#disconnecting;
+  }
+
+  async #disconnect(): Promise<void> {
     this.#supervisor.stop();
     this.#closing = true;
     this.#disposeConnectionFault();

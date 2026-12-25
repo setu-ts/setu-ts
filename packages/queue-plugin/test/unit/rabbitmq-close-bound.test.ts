@@ -154,6 +154,43 @@ describe('RabbitMQ queue closes that are never answered', () => {
     expect(current.closes).toBe(1);
   });
 
+  it('closes once for overlapping disconnects, and keeps the connection opened after them', async () => {
+    const first = new Connection(true);
+    const current = new Connection();
+    factory.connect.mockResolvedValueOnce(first).mockResolvedValueOnce(current);
+    const queue = new RabbitMqQueue(runtime);
+    await queue.connect();
+    const one = queue.disconnect();
+    const two = queue.disconnect().then(() => queue.connect());
+    await runtime.advanceMs(10_200);
+    await Promise.all([one, two]);
+    await runtime.advanceMs(20_000);
+    expect(first.closes).toBe(1);
+    expect(queue.isReady()).toBe(true);
+    await queue.disconnect();
+    expect(current.closes).toBe(1);
+  });
+
+  it('leaves nothing behind when the channel cannot be opened', async () => {
+    const failed = new Connection();
+    failed.createChannel = () => {
+      failed.emit('error', new Error('read ECONNRESET'));
+      return Promise.reject(new Error('Channel closed'));
+    };
+    const current = new Connection();
+    factory.connect.mockResolvedValueOnce(failed).mockResolvedValueOnce(current);
+    const queue = new RabbitMqQueue(runtime);
+    await expect(queue.connect()).rejects.toThrow('Channel closed');
+    expect(failed.closes).toBe(1);
+    await queue.connect();
+    // The first attempt's retry would replace this connection.
+    await runtime.advanceMs(20_000);
+    expect(factory.connect).toHaveBeenCalledTimes(2);
+    expect(current.closes).toBe(0);
+    await queue.disconnect();
+    expect(current.closes).toBe(1);
+  });
+
   it('closes only its own connection when a new connect() overtook the opening', async () => {
     const lost = new Connection();
     const late = new Connection();

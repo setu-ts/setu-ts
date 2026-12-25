@@ -115,6 +115,8 @@ describe('withoutUserinfo', () => {
     ['https://user:p/w@host/1/jobs', 'https://host/1/jobs'],
     ['https://user:1/w@host/1/jobs', 'https://host/1/jobs'],
     ['user:pw@host/1/jobs', 'host/1/jobs'],
+    // The URL parser drops the space, so the scheme still has to be kept.
+    [' https://user:pw@host/1/jobs', ' https://host/1/jobs'],
   ])('%s', (url, expected) => {
     expect(withoutUserinfo(url)).toBe(expected ?? url);
   });

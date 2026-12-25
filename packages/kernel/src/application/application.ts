@@ -3052,7 +3052,7 @@ class Application implements IKernelApplication {
         stack: err.stack,
       });
     } catch {
-      // The logger could not be resolved — no safe channel remains without
+      // The logger could not be resolved, or the error could not be read — no safe channel remains without
       // violating the no-console rule; degrade silently.
     }
   }

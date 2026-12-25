@@ -16,7 +16,7 @@ export function queuePath(url: string): string {
  * path. A queue URL has no `@` of its own, since queue names cannot contain one.
  */
 export function withoutUserinfo(url: string): string {
-  return url.replace(/^([a-z][a-z\d+.-]*:\/\/)?.*@/is, '$1');
+  return url.replace(/^(\s*[a-z][a-z\d+.-]*:\/\/)?.*@/is, '$1');
 }
 
 /** Whether a queue URL or topic ARN names a FIFO resource, whose names must end this way. */
