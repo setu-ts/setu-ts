@@ -27,6 +27,9 @@ import { RequestBodyTooLargeError } from '@setu-ts/common';
 // Hoisted TextDecoder — avoids per-call allocation (A1 — no slice needed).
 const decoder = new TextDecoder();
 
+/** What `URL` may rewrite in a path: dot segments, a backslash, and the characters it encodes. */
+const REWRITTEN_BY_URL = /\/\.|%2e|[\\"<>^`{}]/i;
+
 /** Shared empty body — a bodyless request allocates nothing. */
 const EMPTY_BODY = new Uint8Array(0);
 
@@ -395,8 +398,10 @@ export function releasesOnRefusal(
  * empty segments — `/a%2Fb` and `//a` both survive verbatim.
  *
  * The slice is therefore returned as-is unless it contains `/.`, a backslash,
- * or a percent-encoded dot (`%2e`/`%2E`), where `URL` decides instead. The
- * encoded forms are load-bearing rather than defensive: WHATWG resolves
+ * a percent-encoded dot (`%2e`/`%2E`) or a character `URL` encodes in a path,
+ * where `URL` decides instead. Deno hands such a character over as sent, while
+ * Node and Bun have it encoded already. The encoded dots are load-bearing
+ * rather than defensive: WHATWG resolves
  * `%2e%2e` as a dot-segment, so `/%2e%2e/admin` normalizes to `/admin`, and a
  * guard testing only literal dots answered `/%2e%2e/admin` — a routing
  * divergence, found by probing this function against `URL` over a corpus
@@ -454,7 +459,7 @@ export function extractPath(url: string): string {
     }
   }
   const path = url.slice(start, end);
-  if (path.includes('/.') || path.includes('\\') || path.includes('%2e') || path.includes('%2E')) {
+  if (REWRITTEN_BY_URL.test(path)) {
     return new URL(url).pathname;
   }
   return path;

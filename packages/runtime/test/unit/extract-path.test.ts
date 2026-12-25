@@ -41,6 +41,9 @@ const CASES: readonly string[] = [
   'http://x\\admin',
   'http://x\\',
   'http://x?q=\\a/b',
+  // Every other printable ASCII character; `URL` encodes some of them, and Deno
+  // hands them over as sent.
+  ...Array.from({ length: 94 }, (_, i) => `http://x/a${String.fromCharCode(33 + i)}b/c`),
   // Encoded dot-segment: trips the guard, answer unchanged.
   'http://x/a/..%2fb',
   // A slash INSIDE a query or fragment must not pose as the path. The corpus
