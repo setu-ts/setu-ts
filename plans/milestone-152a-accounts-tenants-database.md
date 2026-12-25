@@ -230,11 +230,11 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
     Each emission and each finished call first discards such events from the queue and counts them
     as dropped, by their own time and not by a timer of their request; one whose call was running
     gives up its turn, and a call frees a turn only while it still holds it. A waiting event also
-    arms one timer in its own `emit()` for the moment the running call expires, and runs the same
-    step then. If the event still waits, that callback arms the timer again for the call that now
-    holds the turn; it is cleared when the event gets its turn or is dropped. So a live event is not
-    lost behind a dead call. Expired means 25 s or more. That is the only case where two calls of
-    one listener can overlap.
+    arms one timer in its own `emit()` for the earliest expiry among the running call and the events
+    still waiting for that listener, and runs the same step then. If the event still waits, that
+    callback arms the timer again by the same rule; it is cleared when the event gets its turn or is
+    dropped. So a live event is not lost behind a dead call. Expired means 25 s or more. That is the
+    only case where two calls of one listener can overlap.
   - Workers without `waitUntil` passed to `RuntimePlugin` can lose a call with its request and stop
     that listener's queue; the docs say to pass it, as the generated entry does.
   - `drain()` runs at `onStopping` and again at `onShutdown`, each within `drainTimeoutMs`. What the
@@ -246,9 +246,10 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
 - **Test home:** `auth-events.test.ts` (new: the second event's call starts from its own
   continuation; several expired events ahead of a live sign-in do not delay it; one hung call, one
   waiting event and no further emission; a first call that finishes, a second that hangs and a third
-  event delivered; a late finish starts nothing; changed: the cases that assert the shared chain,
-  skipping, the old bound, one warning per run or a missing runtime),
-  `audit-plugin/test/integration/auto-record-auth.test.ts`; the smoke loss measurement is repeated.
+  event delivered; the same with a sign-in served between two hung failures; a late finish starts
+  nothing; changed: the cases that assert the shared chain, skipping, the old bound, one warning per
+  run or a missing runtime), `audit-plugin/test/integration/auto-record-auth.test.ts`; the smoke
+  loss measurement is repeated.
 
 ### 3.7 Column isolation writes compare the tenant exactly (V14-168)
 
@@ -276,9 +277,10 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
   index use. When the encoded value is a string or an SQL expression, whatever the column type, a
   fragment around the same encoded value is added: PostgreSQL `col::text COLLATE "C" = ($n)::text`;
   MySQL `CAST(CONVERT(col USING utf8mb4) AS BINARY) = CAST(CONVERT(? USING utf8mb4) AS BINARY)`;
-  SQLite `col COLLATE BINARY = ?`. A number, a bigint or bytes need none, nor does a MySQL `binary`,
-  `varbinary` or `blob` column, where plain equality is already exact and `CONVERT` would give
-  `NULL`. Any other encoded value refuses the write by name.
+  SQLite `col COLLATE BINARY = ?`. A number, a bigint or bytes need none, nor does a MySQL column
+  whose `getSQLType()` starts, in any case, with `binary`, `varbinary` or a `blob` type, where plain
+  equality is already exact and `CONVERT` would give `NULL`. Any other encoded value refuses the
+  write by name.
 - **MongoDB:** a value that is still a string after the id mapping becomes
   `{ $eq: v, $regex: '\A<escaped v>\z' }`, because a collection may have a case-insensitive default
   collation and a regular expression ignores it. For a part of a compound `_id`, the expression goes
@@ -386,10 +388,11 @@ reviews them, so each is built in its own commit. V14-176 was decided by the mai
   250 ms, 74 a second, none failed, p95 751 ms. At 50 ms none failed, but a minute of it uses about
   20,000 of 28,232 local ports. A simulation of the queue above, without a database, held rebuilds
   at 162 a second at 100 ms, with p95 193 ms.
-- **Limits, documented:** the cure for a sustained rebuild rate is a larger `maxOpen`; the option
-  keeps the database reachable until then, at the price of the added wait. A busy tenant can still
-  lose its slot when every other service is in use or already closing. A build that fails frees its
-  slot at once, so a tenant database that refuses connections is retried on each request.
+- **Limits, documented:** the pool is for long-running processes, not Workers; the cure for a
+  sustained rebuild rate is a larger `maxOpen`; the option keeps the database reachable until then,
+  at the price of the added wait. A busy tenant can still lose its slot when every other service is
+  in use or already closing. A build that fails frees its slot at once, so a tenant database that
+  refuses connections is retried on each request.
 - **Test home:** `tenant-database.test.ts` (quiet pool with a parked waiter, the last idle service
   leased while one waits, expired and failed first groups, an acquire between reservation and build,
   two slots at once, order of arrival, a hot tenant, overshoot ageing, `close()` with waiters, one
