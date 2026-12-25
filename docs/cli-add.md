@@ -123,8 +123,9 @@ schema yourself, at `src/database/schema.ts` or `prisma/schema.prisma`; see the
 [database setup](../packages/database-plugin/README.md#prisma-7-setup).
 
 On Deno the commands are printed instead, ready to run or to add as `deno.json` tasks. Drizzle's
-name the permissions they use. Prisma's take `-A`, because Prisma downloads and starts a native
-engine. Workers gets no commands and no config.
+name the permissions they use; the write one covers the config's `out` folder when `setu` can read
+it. Prisma's take `-A`, because Prisma downloads and starts a native engine. Workers gets no
+commands and no config.
 
 These are schema migrations. Data migrations come from `setu g migration` and live in
 `src/migrations/run.ts`.
@@ -294,7 +295,7 @@ These are schema migrations. Data migrations come from `setu g migration` and li
   (`generate`, `validate` and `format` for Prisma; `generate` and `check` for Drizzle), so a CI job
   that only generates need not set it.
 - A SQLite database file is added to `.gitignore` and `.dockerignore`, and Drizzle's `drizzle/`
-  output to `.prettierignore`.
+  output to `.prettierignore`, or to `fmt.exclude` in `deno.json`.
 - Without `--type`, a project that already has Drizzle or Prisma keeps it.
 - The generated `drizzle.config.ts` stops a connecting command that runs without `DATABASE_URL` and
   names the variable.

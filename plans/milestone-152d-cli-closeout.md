@@ -599,6 +599,12 @@ then "Yes, include it" for Drizzle).
   file was written, without which neither tool migrates. `denoCommand` prints a `deno run` line at
   the pinned release line, and the config is now written on Deno as on Node and Bun. The Drizzle one
   is a plain object there, because `drizzle-kit` is no dependency of the project.
+- **Which database:** Deno's `process.loadEnvFile` replaces variables that are already set, so the
+  Deno config parses the dotenv files itself and fills only what is unset. The shell's
+  `DATABASE_URL` wins there as it does on Node and Bun.
+- **Kept configs and formatting:** the write grant names the `out` folder a kept config sets, and
+  stays open when the folder cannot be read. The folder joins `fmt.exclude`, as it joins
+  `.prettierignore` elsewhere.
 - **Permissions**, measured with prompts off: drizzle-kit needs
   `--allow-env --allow-read --allow-sys`, plus `--allow-write=drizzle` to generate and `--allow-net`
   (PostgreSQL) or `--allow-ffi` (SQLite) to migrate. Prisma downloads and starts a native engine, so
