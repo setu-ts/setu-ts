@@ -196,7 +196,7 @@ request line, so `requestOriginOf` cannot be told a plain connection is secure.
 adapter calls it at most once per distinct message per handle when a server-side handshake fails —
 `ws` is missing or throws — before answering `500`; Deno, Workers and Bun ignore the option.
 Omitted, the refusal is silent as before. It also receives `warn` records, among them one for each
-request [Node refuses before routing](#requests-node-refuses-before-routing).
+request [refused before routing](#requests-refused-before-routing).
 
 `adapters` and `httpAdapters` are marked `@internal` — they exist so unit tests can run without OS
 permissions or real runtime globals, not as application configuration.
@@ -372,19 +372,26 @@ for the full API contract and
 [`ARCHITECTURE.md`](https://github.com/setu-ts/setu-ts/blob/main/ARCHITECTURE.md) for how this
 package fits the plugin architecture.
 
-## Requests Node refuses before routing
+## Requests refused before routing
 
-On Node the server library refuses a request it cannot turn into a URL before any middleware runs,
-for example an encoded dot segment (`%2e`) or a backslash in the path, an unreadable `Host` header,
-or a target such as `OPTIONS *`. The answer is a fixed `400` `application/problem+json` document
-with `cache-control: no-store` and `x-content-type-options: nosniff`, and one `warn` line,
-`Request refused before routing`, gives the reason. Neither repeats anything from the request. Your
-middleware does not run for it, so the request logger, metrics, CORS and your own security headers
-do not cover it.
+Some requests are answered before any middleware runs, with a fixed `400` `application/problem+json`
+document (`cache-control: no-store`, `x-content-type-options: nosniff`) and one `warn` line,
+`Request refused before routing`, that gives the reason. Neither repeats anything from the request.
+Your request logger, metrics, CORS and security headers do not cover it.
 
-Two cases differ. A request Node's own HTTP parser refuses, such as HTTP/1.1 without a `Host`, still
-gets Node's empty `400` with no log line. A WebSocket upgrade with such a path or `Host` gets an
-empty `400` too, with no log line, and your upgrade handling does not run.
+**A bad host, on Node, Deno and Bun.** The host becomes the URL that guards, tenant resolvers and
+links read, so a request is refused when its `Host` header is empty, sent twice, or anything but a
+name or an address with an optional port: a path, a query, `user@`, a space, a comma, a port over
+65535 or an address such as `web.1`. The same rule holds for an HTTP/2 `:authority` and for an
+absolute request target (Bun ignores the host of such a target and uses `Host`). To accept only your
+own names, check the host in a middleware or at the proxy: any well-formed name passes here.
+
+**A target Node cannot turn into a URL,** such as an encoded dot segment (`%2e`), a backslash in the
+path, or `OPTIONS *`.
+
+Some refusals come from the server underneath, with an empty `400` and no log line: HTTP/1.1 without
+a `Host` on Node and Bun, two `Host` lines on Deno, and on Node a WebSocket upgrade with a target it
+cannot read. Workers, `inject()` and in-process `fetch` do not go through this check.
 
 ## Bind failures and client body-read failures
 

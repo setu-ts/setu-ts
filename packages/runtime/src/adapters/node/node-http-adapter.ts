@@ -40,7 +40,13 @@ import {
 import type { HttpAdapterOptions, Http2TlsOptions } from '../shared/adapter-options.ts';
 import type { PEER_ADDRESS } from './node-peer.ts';
 import { peerAddressOf } from './node-peer.ts';
-import { createRefusalHandler, createServeErrorHandler } from './refused-request.ts';
+import {
+  createRefusalHandler,
+  createServeErrorHandler,
+  refusal,
+  refuseRequest,
+} from '../shared/refused-request.ts';
+import { refuseNodeHost } from '../shared/host-header.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
 import { ABNORMAL_CLOSURE } from '../shared/web-socket-transport.ts';
 import type { NodeIncomingMessage, RawUpgradeSocket, WsModuleLike } from './node-ws-upgrader.ts';
@@ -123,6 +129,14 @@ export interface NodeFetchEnv {
   readonly incoming?: {
     readonly socket?: { readonly remoteAddress?: string | undefined };
     readonly httpVersion?: string;
+    /** Every header as received, for the one `Host` rule. */
+    readonly rawHeaders?: readonly string[];
+    /** The request-target. */
+    readonly url?: string | undefined;
+    /** Lowercase-keyed headers, for the framing of a body during the drain. */
+    readonly headers?: Readonly<Record<string, string | string[] | undefined>>;
+    /** Whether the whole request, body included, has arrived. */
+    readonly complete?: boolean;
     /** Present on `node:http2`'s compatibility request only: its stream. */
     readonly stream?: unknown;
     readonly [PEER_ADDRESS]?: string | undefined;
@@ -718,6 +732,12 @@ export class NodeHttpServerHandle {
     socket: RawUpgradeSocket,
     head: unknown,
   ): Promise<void> {
+    const refused = refuseNodeHost(incoming);
+    if (refused !== undefined) {
+      const answer = refusal(this.#reportError, refused);
+      writeRawUpgradeResponse(socket, { streaming: false, ...answer });
+      return;
+    }
     let request: Request;
     try {
       request = createUpgradeRequest(incoming);
@@ -873,6 +893,8 @@ export class NodeHttpServerHandle {
     return (request: Request, env?: NodeFetchEnv): Response | Promise<Response> => {
       // Served requests only: an in-process `fetch` (no `env`) owns its URL
       // and has no connection to carry trailers.
+      const refused = env?.incoming === undefined ? undefined : refuseNodeHost(env.incoming);
+      if (refused !== undefined) return refuseRequest(this.#reportError, refused);
       const frameworkRequest =
         env === undefined
           ? mapWebRequestToFrameworkRequest(request, this.#maxBodyBytes)

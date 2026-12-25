@@ -890,7 +890,13 @@ The Node adapter reports
 distinct message per handle, then refuses the upgrade with the same `500` and no body as before.
 Deno, Workers and Bun ignore the option; omitted, the refusal is silent.
 
-### Requests refused before routing on Node
+### Requests refused before routing
+
+Since 0.15.0 Node, Deno and Bun answer a served request whose `Host`, HTTP/2 `:authority` or
+absolute target is not a host with an optional port, or that has two `Host` lines, with one fixed
+`400` `application/problem+json` document and one `warn` record. The application never sees it. Deno
+answers two `Host` lines itself, with an empty `400`; Bun ignores the host of an absolute target. A
+WebSocket upgrade follows the same rule. `inject()`, in-process `fetch` and Workers are not checked.
 
 <!-- version:history -->
 

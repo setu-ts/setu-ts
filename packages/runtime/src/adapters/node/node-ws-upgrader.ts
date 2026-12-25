@@ -363,6 +363,8 @@ export interface NodeIncomingMessage {
   readonly method?: string | undefined;
   /** Raw headers, as Node's lowercase-keyed object. */
   readonly headers: Record<string, string | string[] | undefined>;
+  /** Every header as received; both `Host` lines of a request that has two. */
+  readonly rawHeaders?: readonly string[];
 }
 
 /** A lowercase host name, with a port in the range the fast path accepts. */
@@ -442,8 +444,8 @@ function upgradeUrl(host: string, target: string): string {
  * the adapter refuses an upgrade that announces one. A missing `Host` reads as
  * `localhost`; an empty one is refused. The URL follows the plain HTTP path's
  * rules (`@hono/node-server` 2.1.13), so a `Host` that adds a path, query or
- * fragment cannot change the path. An absolute-form target is the URL, and
- * `Host` is ignored (RFC 9112 §3.2.2).
+ * fragment cannot change the path. An absolute-form target is the URL and
+ * replaces the `Host` (RFC 9112 §3.2.2), which the adapter has already checked.
  *
  * @param incoming - The Node request from the `upgrade` event
  * @returns The equivalent web-standard request

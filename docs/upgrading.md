@@ -48,6 +48,13 @@ A 4xx no longer marks the span as an error. To count client errors, filter on `h
 Codes such as `NotFound` and `PermissionDenied`, and calls the client ended, are now logged at
 `warn`. `error` is left for faults of the server.
 
+### Send one valid `Host` header
+
+**Who:** clients, probes and proxies that send an empty, repeated or malformed one
+(`@setu-ts/runtime`).
+
+Such a request now gets a `400` on Node, Deno and Bun. Send a name or address with an optional port.
+
 ### Set the `service.name` of your traces and metrics
 
 **Who:** applications that export with neither `serviceName` nor `OTEL_SERVICE_NAME` set

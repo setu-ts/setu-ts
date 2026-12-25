@@ -25,6 +25,8 @@ import {
   mapWebRequestToFrameworkRequest,
 } from '../shared/fetch-mapping.ts';
 import type { HttpAdapterOptions } from '../shared/adapter-options.ts';
+import { refuseWebHost } from '../shared/host-header.ts';
+import { refuseRequest } from '../shared/refused-request.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
 import { ABNORMAL_CLOSURE } from '../shared/web-socket-transport.ts';
 import type { BunSocketData, BunWebSocketHandlers } from './bun-ws-upgrader.ts';
@@ -271,6 +273,8 @@ export class BunHttpServerHandle {
       request: Request,
       server: BunServer,
     ): Response | undefined | Promise<Response | undefined> => {
+      const refused = refuseWebHost(request);
+      if (refused !== undefined) return refuseRequest(this.#reportError, refused);
       // `Bun.serve` is configured without TLS here, so a served request is
       // `http` whatever its request line claims (V12-51).
       const frameworkRequest = mapWebRequestToFrameworkRequest(

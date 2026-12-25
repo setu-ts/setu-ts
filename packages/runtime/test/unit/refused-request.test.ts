@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   createRefusalHandler,
   createServeErrorHandler,
-} from '../../src/adapters/node/refused-request.ts';
+} from '../../src/adapters/shared/refused-request.ts';
 
 type LogRecord = Readonly<Record<string, unknown>>;
 

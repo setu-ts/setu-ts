@@ -25,6 +25,8 @@ import {
   mapWebRequestToFrameworkRequest,
 } from '../shared/fetch-mapping.ts';
 import type { HttpAdapterOptions, Http2TlsOptions } from '../shared/adapter-options.ts';
+import { refuseWebHost } from '../shared/host-header.ts';
+import { refuseRequest } from '../shared/refused-request.ts';
 import { UpgradeRouterStore } from '../shared/upgrade-router-store.ts';
 import { ABNORMAL_CLOSURE } from '../shared/web-socket-transport.ts';
 import { refuseHandshakeHeaders, WS_VERSION_RULE } from '../shared/handshake-headers.ts';
@@ -204,6 +206,7 @@ export class DenoHttpServerHandle {
   readonly #scheme: 'http' | 'https';
 
   readonly #ceiling: WebSocketCeilingReport;
+  readonly #reportError: ((record: Readonly<Record<string, unknown>>) => void) | undefined;
 
   constructor(
     host: DenoServeHost,
@@ -214,6 +217,7 @@ export class DenoHttpServerHandle {
     this.#host = host;
     this.#maxBodyBytes = maxBodyBytes;
     this.#scheme = scheme;
+    this.#reportError = reportError;
     this.#ceiling = new WebSocketCeilingReport(DENO_WS_MAX_MESSAGE_BYTES, 'deno', reportError);
   }
 
@@ -274,6 +278,8 @@ export class DenoHttpServerHandle {
       // A served request (with `info`) takes the listener's scheme, never the
       // client's `:scheme` or absolute-form target (V12-51); an in-process
       // `fetch` owns its URL. Deno writes no trailers, so none are offered.
+      const refused = info === undefined ? undefined : refuseWebHost(request);
+      if (refused !== undefined) return refuseRequest(this.#reportError, refused);
       const frameworkRequest =
         info === undefined
           ? mapWebRequestToFrameworkRequest(request, this.#maxBodyBytes)
