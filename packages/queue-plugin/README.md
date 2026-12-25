@@ -683,25 +683,25 @@ when a shutdown put a job back (see [Shutdown and attempts](#shutdown-and-attemp
 `@aws-sdk/client-sqs` package at runtime (or an injected transport). The health probe reads each
 configured queue with `GetQueueAttributes` and reports a missing queue as down.
 
-| `sqs` option               | Default  | Meaning                                                                                                                                                                                                                                                                                                                                                         |
-| -------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `queues`                   | required | Job name to queue URL, for every name this process enqueues to or consumes; one standard queue per name                                                                                                                                                                                                                                                         |
-| `deadLetterQueues`         | `{}`     | Consumed job name to dead-letter queue URL, or `false` to discard exhausted jobs of that name                                                                                                                                                                                                                                                                   |
-| `visibilityTimeoutSeconds` | `30`     | Visibility timeout taken at each receive and renewed while the processor runs; an integer from 1 to 43,200, else a `RangeError`                                                                                                                                                                                                                                 |
-| `region`, `credentials`    | —        | Passed to the SDK client                                                                                                                                                                                                                                                                                                                                        |
-| `endpoint`                 | —        | Custom endpoint (ElasticMQ, LocalStack)                                                                                                                                                                                                                                                                                                                         |
-| `client`                   | —        | An injected `ISqsTransport`; the SDK is not loaded                                                                                                                                                                                                                                                                                                              |
-| `requestTimeoutMs`         | `15000`  | Whole command bound including SDK retries; `0` disables, except for the calls a shutdown waits for (10 seconds each, see Shutdown and attempts). Receive uses `min(2147483647, waitTimeSeconds * 1000 + requestTimeoutMs)` (0 remains unbounded). Redrive reads stay at `min(requestTimeoutMs, 10000)`, or 10000 at 0. The health probe has its own bound below |
-| `waitTimeSeconds`          | `20`     | Long poll duration, integer 0–20; 0 restores short polling                                                                                                                                                                                                                                                                                                      |
+| `sqs` option               | Default  | Meaning                                                                                                                                                                                                                                                                                                                              |
+| -------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `queues`                   | required | Job name to queue URL, for every name this process enqueues to or consumes; one standard queue per name                                                                                                                                                                                                                              |
+| `deadLetterQueues`         | `{}`     | Consumed job name to dead-letter queue URL, or `false` to discard exhausted jobs of that name                                                                                                                                                                                                                                        |
+| `visibilityTimeoutSeconds` | `30`     | Visibility timeout taken at each receive and renewed while the processor runs; an integer from 1 to 43,200, else a `RangeError`                                                                                                                                                                                                      |
+| `region`, `credentials`    | —        | Passed to the SDK client                                                                                                                                                                                                                                                                                                             |
+| `endpoint`                 | —        | Custom endpoint (ElasticMQ, LocalStack)                                                                                                                                                                                                                                                                                              |
+| `client`                   | —        | An injected `ISqsTransport`; the SDK is not loaded                                                                                                                                                                                                                                                                                   |
+| `requestTimeoutMs`         | `15000`  | Whole command bound including SDK retries; `0` disables, except for the calls a shutdown waits for (10 seconds each). Receive uses `min(2147483647, waitTimeSeconds * 1000 + requestTimeoutMs)` (0 remains unbounded). Redrive reads stay at `min(requestTimeoutMs, 10000)`, or 10000 at 0. The health probe has its own bound below |
+| `waitTimeSeconds`          | `20`     | Long poll duration, integer 0–20; 0 restores short polling                                                                                                                                                                                                                                                                           |
 
 SQS send, delete and visibility commands and `SnsPublisher.publish` / `publishJob` use
-`requestTimeoutMs` (15000 ms, 0 disables), including SDK retries. Receive uses the composed bound
-above; redrive reads and health probes retain their separate finite bounds. SNS uses ambient timers
-when no runtime is supplied. Expired operation calls abort their SDK signal and throw
-`BackendOutcomeUnknownError` (504). A refused connection, HTTP 5xx or throttling answer is 503,
-upgraded to 504 after multiple SDK attempts; connection loss in flight is 504. Other SDK refusals
-pass through unchanged. An injected transport is bounded even if it ignores the optional trailing
-`{ abortSignal }` on its methods.
+`requestTimeoutMs` (15000 ms; `0` disables, except for the calls a shutdown waits for), including
+SDK retries. Receive uses the composed bound above; redrive reads and health probes retain their
+separate finite bounds. SNS uses ambient timers when no runtime is supplied. Expired operation calls
+abort their SDK signal and throw `BackendOutcomeUnknownError` (504). A refused connection, HTTP 5xx
+or throttling answer is 503, upgraded to 504 after multiple SDK attempts; connection loss in flight
+is 504. Other SDK refusals pass through unchanged. An injected transport is bounded even if it
+ignores the optional trailing `{ abortSignal }` on its methods.
 
 Long polls run independently per consumed name, with at most one reserve per name. A message
 arriving during a wait is received immediately. Disconnect aborts in-flight receives, awaits the
@@ -831,8 +831,9 @@ without `onFailed`.
 invalid receive count) is sent unchanged to the same target with reason `unreadable` and deleted, or
 deleted when the name is `false`. A warning names the job name, the reason and the SQS message id,
 never the body. It runs no `onFailed` and is not counted. If the forward or the delete fails, the
-message is left for its visibility timeout and warned again on the next receive; after a failed
-delete its copy is already at the target. `disconnect()` waits for these calls too, each bounded by
+message is left for its visibility timeout and warned again on the next receive. Unless the name is
+`false`, a copy may then already be at the target: always after a failed delete, and possibly after
+a forward that timed out. `disconnect()` waits for these calls too, each bounded by
 `requestTimeoutMs` (10 seconds when that is `0`). An SNS `SubscriptionConfirmation` delivered to the
 queue is retired this way: confirm a subscription from the console or the CLI.
 

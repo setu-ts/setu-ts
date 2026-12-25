@@ -192,10 +192,11 @@ arms, an injected `ICustomMessageBroker` for `'custom'`. A missing per-arm field
 rather than a startup throw. See [Brokers](https://setu-ts.dev/docs/messaging-brokers/#brokers) for
 the full arm list.
 
-Broker-specific `logger` options are string sinks (`{ error: (message: string) => void }`). Broker
-failures are rendered into that message with the error name, message, safe classifier fields, cause
-chain, and bounded aggregate members; the sink never receives a driver object directly. A logger
-that throws loses that line and nothing else.
+Broker-specific `logger` options are string sinks: `error(message)`, and on some brokers an optional
+`warn` (else `error` is used) and `info`. Broker failures are rendered into that message with the
+error name, message, safe classifier fields, cause chain, and bounded aggregate members; the sink
+never receives a driver object directly. A logger that throws or rejects loses that line and nothing
+else.
 
 Declare subscriptions where the plugin is composed, instead of resolving the broker after `start()`:
 
