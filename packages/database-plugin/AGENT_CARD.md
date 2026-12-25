@@ -46,7 +46,7 @@ await db.transaction((uow) =>
   settlement.
 - `query` rejects on memory; `migrate` everywhere.
 - `updateVersioned` and `deleteVersioned` reject a stale version with `VersionConflictError`.
-  Conditional writes in DynamoDB, Cosmos and Bigtable transactions can reject with
+  Conditional writes in a transaction can reject, also at the commit, with
   `SerializationConflictError`.
 
 ## Other options

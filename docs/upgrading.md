@@ -48,18 +48,18 @@ repeat it.
 **Who:** applications that use the tenant store or a conditional write inside a transaction on D1 or
 the memory adapter, or on an entity there with data-change listeners.
 
-The commit now throws `SerializationConflictError` (409) when a row such a write matched has changed
-since, and nothing is saved: run the whole transaction again. On D1, make one versioned write per
-row and transaction.
+The commit now throws `SerializationConflictError` (409) when a row such a write matched is gone, or
+no longer meets its condition, and nothing is saved: run the whole transaction again. On D1, make
+one versioned write per row and transaction.
 
-### Match errors by `type`, not by `detail` (`BackendUnavailableError`)
+### Do not match the `detail` of a 409 or 503 (`DatabaseUnavailableError`)
 
 **Who:** clients that compare the `detail` of a 409 or 503 answer.
 
 Three texts changed: "The write conflicted with a concurrent transaction.", "The database is
 temporarily unavailable." (or "… connection pool is busy."), and "The backend is unavailable." Read
-the database problem `type` instead. What the request saved before the failure may stay, so repeat a
-request only when that is safe.
+the status instead, or with `format: 'rfc9457'` the problem `type`, which database errors have. What
+the request saved before the failure may stay, so repeat a request only when that is safe.
 
 ### Size `maxOpen` for the tenants active together
 
@@ -1653,8 +1653,8 @@ are off whenever an endpoint is set: pass `clientOptions: { metricsEnabled: true
 **Who:** code catching database errors on MySQL or a NoSQL store (`@setu-ts/database-plugin`).
 
 A Prisma `P2010` carrying a duplicate key or write conflict through `query()` now answers 409 where
-it was 500, and a NoSQL commit that lost its precondition throws `SerializationConflictError` (409,
-safe to retry); catch `DuplicateKeyError`, `SerializationConflictError` or
+it was 500, and a NoSQL commit that lost its precondition throws `SerializationConflictError` (409:
+run the whole transaction again); catch `DuplicateKeyError`, `SerializationConflictError` or
 `DatabaseUnavailableError` instead of the old 500.
 
 ### `setu check` reports new findings

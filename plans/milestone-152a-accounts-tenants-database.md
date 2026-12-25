@@ -534,12 +534,13 @@ built in its own commit. V14-176 was decided by the maintainer directly on 2026-
   deleted.
 - **Memory:** the overlay evaluates the condition on the transaction's own view, which includes its
   writes. Each buffered update or delete keeps the condition fields for the commit. It drops a field
-  only when the transaction wrote it and the stored row does not hold the condition's value, as in
-  versions 1 to 2 to 3: a full-row write that repeats `status: 'pending'` must not free the next
-  condition from its check. `commit()` checks them against the stored rows before it writes
-  anything, beside the duplicate-key check; a missing or different row refuses the whole commit and
-  releases a serializable slot. A plain write after a conditional one keeps the condition. A row
-  created in the transaction needs none.
+  only when the row, as the transaction first found it, does not hold the condition's value, as in
+  versions 1 to 2 to 3: the condition is then about the transaction's own write. The stored row at
+  the moment of the call is no guide, because another request may have changed it in between.
+  `commit()` checks them against the stored rows before it writes anything, beside the duplicate-key
+  check; a missing or different row refuses the whole commit and releases a serializable slot. A
+  plain write after a conditional one keeps the condition. A row created in the transaction needs
+  none.
 - **Memory, what a commit writes:** today a buffered update replaces the whole stored row with the
   copy taken at the call, so it silently undoes another request's change of another column. It now
   writes only the columns the transaction set, as every database does.

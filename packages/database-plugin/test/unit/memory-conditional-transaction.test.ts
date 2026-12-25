@@ -89,8 +89,10 @@ describe('memory transaction: conditional writes at the call', () => {
   });
 });
 
-/** Every way to write `n1` under a condition; each must lose to a re-created row. */
-const WRITES: Readonly<Record<string, (source: IDataSource) => Promise<unknown>>> = {
+type Write = (source: IDataSource) => Promise<unknown>;
+
+/** Every way to write `n1` under a condition; each must lose to a row re-created after it. */
+const WRITES: Readonly<Record<string, Write>> = {
   updateWhere: (source) => source.updateWhere!('n1', { tenant_id: 'a' }, { body: 'new' }),
   deleteWhere: (source) => source.deleteWhere!('n1', { tenant_id: 'a' }),
   'updateWhere, then a plain update': async (source) => {
@@ -126,7 +128,7 @@ describe('memory transaction: conditional writes at the commit', () => {
       expect(await all(stored)).toEqual([THEIRS]);
       expect(await all(adapter.createDataSource('Audit'))).toEqual([]);
       // The refused transaction is over: a second commit writes nothing.
-      await tx.commit().catch(() => undefined);
+      expect(() => tx.commit()).toThrow('already finalized');
       expect(await all(stored)).toEqual([THEIRS]);
     });
 
@@ -138,6 +140,65 @@ describe('memory transaction: conditional writes at the commit', () => {
       expect(await all(stored)).toEqual([]);
     });
   }
+
+  // The other request commits BETWEEN the calls: the last call sees a stored row that is
+  // no longer the one the transaction began with.
+  const LATER: Readonly<Record<string, readonly [Write, Write]>> = {
+    'a full-row update, then updateWhere': [
+      (source) => source.update('n1', { ...MINE, body: 'draft' }),
+      (source) => source.updateWhere!('n1', { tenant_id: 'a' }, { body: 'new' }),
+    ],
+    'a full-row update, then deleteWhere': [
+      (source) => source.update('n1', { ...MINE, body: 'draft' }),
+      (source) => source.deleteWhere!('n1', { tenant_id: 'a' }),
+    ],
+    'updateWhere twice': [
+      (source) => source.updateWhere!('n1', { tenant_id: 'a' }, { tenant_id: 'b', body: 'moved' }),
+      (source) => source.updateWhere!('n1', { tenant_id: 'b' }, { body: 'new' }),
+    ],
+    'updateWhere, then deleteWhere on the value it wrote': [
+      (source) => source.updateWhere!('n1', { tenant_id: 'a' }, { tenant_id: 'b' }),
+      (source) => source.deleteWhere!('n1', { tenant_id: 'b' }),
+    ],
+  };
+  for (const [name, [before, after]] of Object.entries(LATER)) {
+    it(`${name}: a row re-created between the two calls refuses the commit`, async () => {
+      const { stored, tx, source } = await open();
+      await before(source);
+      await recreate(stored);
+      expect(await after(source)).toBeTruthy();
+      await expect(tx.commit()).rejects.toBeInstanceOf(SerializationConflictError);
+      expect(await all(stored)).toEqual([THEIRS]);
+    });
+  }
+
+  it('refuses a second versioned write after another request took the version', async () => {
+    const { stored, tx, source } = await open({ id: 'n1', version: 1, balance: 100 });
+    await source.updateWhere!('n1', { version: 1 }, { version: 2, balance: 90 });
+    await stored.updateWhere!('n1', { version: 1 }, { version: 2, balance: 50 });
+    await source.updateWhere!('n1', { version: 2 }, { version: 3 });
+    await expect(tx.commit()).rejects.toBeInstanceOf(SerializationConflictError);
+    expect(await stored.findById('n1')).toEqual({ id: 'n1', version: 2, balance: 50 });
+  });
+
+  it('keeps the key of each write when the caller reuses its key object', async () => {
+    const adapter = new MemoryAdapter();
+    await adapter.connect();
+    const stored = adapter.createDataSource('Seat', ['row', 'no']);
+    for (const no of [1, 2, 3]) await stored.create({ row: 'A', no, holder: 'a' });
+    const tx = await adapter.beginTransaction();
+    const seats = tx.createDataSource('Seat');
+    const key = { row: 'A', no: 1 };
+    await seats.updateWhere!(key, { holder: 'a' }, { holder: 'b' });
+    key.no = 2;
+    await seats.deleteWhere!(key, { holder: 'a' });
+    key.no = 3;
+    await tx.commit();
+    expect(await all(stored)).toEqual([
+      { row: 'A', no: 1, holder: 'b' },
+      { row: 'A', no: 3, holder: 'a' },
+    ]);
+  });
 
   it('lets only one of two transactions consume a one-time row', async () => {
     const { adapter, stored, tx, source } = await open();

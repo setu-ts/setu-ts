@@ -389,9 +389,10 @@ plan around:
   you the real persisted row, generated columns included.
 - **A conditional write is checked twice.** `updateWhere`, `deleteWhere`, the versioned writes and
   the tenant store's writes check the committed row at the call, and the stored row again at the
-  commit. A row that changed in between fails the whole commit with `SerializationConflictError`
-  (`409`) from `@setu-ts/common`: run the transaction again. Make one versioned write per row and
-  transaction, because the second would be checked against the version before the first.
+  commit. When the row is gone by then, or a column the condition names has another value, the whole
+  commit fails with `SerializationConflictError` (`409`) from `@setu-ts/common`: run the transaction
+  again. Make one versioned write per row and transaction, because the second would be checked
+  against the version before the first.
 
 Values are always bound; table and column names are validated and quoted, and any statement that
 would exceed D1's 100-bound-parameter limit is refused with an error naming the count rather than

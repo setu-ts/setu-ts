@@ -57,8 +57,8 @@ All notable changes to this project are documented here. The format follows
 - **cloudflare-plugin, database-plugin, common** (M152a) — `updateWhere` and `deleteWhere` work in
   D1 and memory-adapter transactions. A row that is another tenant's by the commit is no longer
   written: the commit throws `SerializationConflictError` (409) and saves nothing.
-- **database-plugin** (M152a) — A memory-adapter transaction writes only the columns it changed, so
-  it no longer undoes another request's change to the same row.
+- **database-plugin** (M152a) — A memory-adapter transaction writes only the columns it set, so it
+  no longer undoes another request's change to another column of the row.
 - **database-plugin** (M152a) — With schema or database isolation, updating an unknown id answers
   `null`, as column isolation does, instead of throwing.
 - **database-plugin** (M152a) — A Cosmos DB 404 with a non-zero substatus, such as a missing

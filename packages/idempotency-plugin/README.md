@@ -333,9 +333,8 @@ so a retry of that request runs `fn` again. The purge re-reads each record insid
 transaction, which closes the window on MongoDB and narrows it elsewhere to about one round trip on
 PostgreSQL (READ COMMITTED) and to the commit of the deferred batch on DynamoDB and D1. The portable
 repository does offer a conditional delete (`deleteWhere(id, where)`, M105), but the purge does not
-use it: a record is two rows (`id` and `${id}.r`) that must go together, and deferred-write
-transaction sources omit conditional members. Run the scheduled purge on one replica if a key can be
-reused right after it expires.
+use it: a record is two rows (`id` and `${id}.r`) that must go together. Run the scheduled purge on
+one replica if a key can be reused right after it expires.
 
 ### Memory store capacity
 

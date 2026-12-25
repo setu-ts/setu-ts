@@ -2272,9 +2272,8 @@ in-transaction re-read still finds it expired. That re-read narrows but does not
 concurrent purges can delete a record a client re-created between them (closed on MongoDB; about one
 round trip on PostgreSQL READ COMMITTED; the deferred commit on DynamoDB and D1). The portable
 repository does offer a conditional delete (`deleteWhere(id, where)`, M105), but the purge does not
-use it: a record is two rows (`id` and `${id}.r`) that must go together, and deferred-write
-transaction sources omit conditional members. `verify` runs the two-create pattern and rolls it back
-before the first call.
+use it: a record is two rows (`id` and `${id}.r`) that must go together. `verify` runs the
+two-create pattern and rolls it back before the first call.
 
 `TransactionalStoreUnavailableError` carries `entity` and `reason`: `'cosmos-unsupported'`,
 `'bigtable-unsupported'`, `'mongodb-standalone'` or `'entity-unavailable'`. An adapter refusal can
@@ -2825,9 +2824,8 @@ because the read still sees the record. Both refuse before any I/O with
 `UnsupportedQueryFeatureError('write-precondition')` (`400`) for an expected version that is not a
 non-negative safe integer or a `data` that sets the version field (an empty `field` option is a
 configuration fault: a `TypeError`, served as a masked `500`), and with `'conditional-write'`
-(`501`) when the repository has no conditional member — which is also what a buffered transaction
-source answers (memory overlay and D1; Drizzle, Prisma, MongoDB, DynamoDB, Cosmos and Bigtable
-transactions apply it).
+(`501`) when the repository has no conditional member. Since 0.15.0 every built-in transaction
+source has them; a custom adapter's may not.
 
 | Symbol                                                                                                                                                             | Shape                                                                                                                                                                                                              |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -2904,28 +2902,29 @@ adapter built directly without one logs nothing.
 <!-- version:history -->
 
 Every built-in transaction source carries both members. Prisma, Drizzle and MongoDB run them at
-once, and since 0.14.0 so do the DynamoDB, Cosmos DB and Bigtable buffers: the predicate is
-evaluated against the committed row at the call (a miss returns `null` / `false` and buffers
-nothing), and a match buffers the write with its precondition — a `ConditionExpression`, an
-`ifMatch` on the row's `_etag` (the facade's batch operations gain an optional `ifMatch`), or the
-CheckAndMutateRow test. A precondition that fails at commit applies nothing and throws
-`SerializationConflictError` (`409`) with the driver failure as `cause`. A conditional write to a
-row the unit of work has already written, and any write to a row after a conditional write to it, is
-refused before it is buffered, and before any read when the calls run one after another
-(`CosmosTransactionScopeError`, `BigtableTransactionScopeError`, DynamoDB's one-write-per-key
-`UnsupportedQueryFeatureError`); a Bigtable conditional write must be its unit of work's only write.
-The tenant and inbox bridges use the conditional path when offered and fall back only on absence or
-that named refusal. The outbox requires native conditional writes and refuses unsupported sources at
-startup. Other errors propagate. Since 0.15.0 the D1 and memory transaction sources carry the
-members too, and before that they omitted them. Both check the condition at the call (D1 against the
-committed row, memory against the transaction's own view) and against the stored row at the commit,
-which throws `SerializationConflictError` and saves nothing when it no longer holds. They accept
-several writes to one row; on D1 a second condition on a column the transaction already changed
-misses at the call or fails the commit. On that fallback the tenant bridge reads ownership and then
-writes by key, so a delete-and-recreate under a reused key in between can move the write onto
-another tenant's row; only keys that are never issued twice, such as UUIDs, avoid it. Bigtable reads
-an updated row back separately; the tenant bridge checks the returned tenant on both paths before
-returning it.
+once. Since 0.14.0 the DynamoDB, Cosmos DB and Bigtable buffers have them too, and write at the
+commit: the predicate is evaluated against the committed row at the call (a miss returns `null` /
+`false` and buffers nothing), and a match buffers the write with its precondition — a
+`ConditionExpression`, an `ifMatch` on the row's `_etag` (the facade's batch operations gain an
+optional `ifMatch`), or the CheckAndMutateRow test. A precondition that fails at commit applies
+nothing and throws `SerializationConflictError` (`409`) with the driver failure as `cause`. A
+conditional write to a row the unit of work has already written, and any write to a row after a
+conditional write to it, is refused before it is buffered, and before any read when the calls run
+one after another (`CosmosTransactionScopeError`, `BigtableTransactionScopeError`, DynamoDB's
+one-write-per-key `UnsupportedQueryFeatureError`); a Bigtable conditional write must be its unit of
+work's only write. The tenant and inbox bridges use the conditional path when offered and fall back
+only on absence or that named refusal. The outbox requires native conditional writes and refuses
+unsupported sources at startup. Other errors propagate. Since 0.15.0 the D1 and memory transaction
+sources carry the members too, and before that they omitted them. Both check the condition at the
+call (D1 against the committed row, memory against the transaction's own view) and against the
+stored row at the commit, which throws `SerializationConflictError` and saves nothing when it no
+longer holds. Memory does not check a value there that only the transaction itself wrote. They
+accept several writes to one row; on D1 a second condition on a column the transaction already
+changed misses at the call or fails the commit. When a custom source lacks the members, the tenant
+bridge reads ownership and then writes by key, so a delete-and-recreate under a reused key in
+between can move the write onto another tenant's row; only keys that are never issued twice, such as
+UUIDs, avoid it. Bigtable reads an updated row back separately; the tenant bridge checks the
+returned tenant on both paths before returning it.
 
 <!-- version:history -->
 
@@ -20059,10 +20058,12 @@ app.register(
 **Transactions.** D1 has **no interactive transaction** — `BEGIN TRANSACTION` is rejected by the
 platform — and `batch()` is its only unit of atomicity. `beginTransaction()` therefore **buffers**
 every write and flushes the whole buffer as one `batch()` at `commit()`; `rollback()` discards the
-buffer and sends nothing. Two consequences, both deliberate:
+buffer and sends nothing. Three consequences, all deliberate:
 
 - **No read-your-own-writes inside a transaction.** Reads run immediately against committed state,
   so a row written earlier in the same transaction is not visible to a later read within it.
+- **A conditional write is checked at the call and again at the commit**, which throws
+  `SerializationConflictError` (`409`) and saves nothing when the condition no longer holds.
 - **`create()` inside a transaction requires an explicit primary key**, and throws
   `CloudflareUnsupportedError` naming the constraint when one is absent — a deferred `INSERT` cannot
   report a generated key to a caller that awaits `create()` before the flush. Outside a transaction

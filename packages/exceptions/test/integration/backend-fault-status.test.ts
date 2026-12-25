@@ -3,7 +3,7 @@
  * (M131a X88-5).
  *
  * `toBackendFault` (common) wraps a thrown driver error in
- * `BackendUnavailableError` (the request was not applied) or
+ * `BackendUnavailableError` (the call was not applied) or
  * `BackendOutcomeUnknownError` (it may have been). This drives each through
  * `errorHandler` and reads the SERVED body field by field under both formats:
  * the fixed `detail` is served, the driver error stays the `cause` for the log

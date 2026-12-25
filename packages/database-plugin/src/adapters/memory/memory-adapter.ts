@@ -79,8 +79,8 @@ interface EntityStore {
  *
  * - **Creates** are buffered in `creates` array.
  * - **Update shadows** (`shadows` Map) map primary-key → new row snapshot;
- *   reads see the shadow instead of the committed row. `written` holds only the
- *   columns this transaction set.
+ *   reads see the shadow instead of the committed row. `base` is the stored row
+ *   as the transaction first found it, `written` only the columns it set.
  * - **Delete tombstones** (`tombstones` Map) mark primary-keys as deleted
  *   within this transaction.
  *
@@ -94,7 +94,7 @@ interface EntityStore {
  */
 interface TxOverlay {
   creates: Array<{ entity: string; record: Record<string, unknown> }>;
-  shadows: Map<string, OverlayRow & { record: Row; written: Row }>;
+  shadows: Map<string, OverlayRow & { base: Readonly<Row>; record: Row; written: Row }>;
   tombstones: Map<string, OverlayRow>;
 }
 
@@ -604,26 +604,24 @@ export class MemoryAdapter implements IDatabaseAdapter {
     };
 
     /**
-     * What the stored row must still hold at the commit. A condition field is
-     * left out only when this transaction wrote it AND the stored row does not
-     * hold the value: the condition was then about the transaction's own write.
+     * What the stored row must still hold at the commit, judged by the row as
+     * this transaction first found it. A condition on a value the transaction
+     * wrote itself says nothing about the stored row, and is left out. The
+     * stored row of now is no guide: another request may have changed it.
      */
-    const expectedOf = (
+    const reliedOn = (
       key: string,
-      id: EntityKey,
+      target: Readonly<Row>,
       where: WritePrecondition | undefined,
-    ): Readonly<Row> => {
-      const store = this.getStore(entity);
-      const stored = store.records[findRecordIndex(store, id)];
+    ): Pick<OverlayRow, 'expected'> & { readonly base: Readonly<Row> } => {
       const shadow = overlay.shadows.get(key);
-      const kept = Object.entries(where ?? {}).filter(
-        ([field, value]) =>
-          stored?.[field] === value ||
-          shadow === undefined ||
-          !Object.hasOwn(shadow.written, field),
-      );
-      return { ...shadow?.expected, ...Object.fromEntries(kept) };
+      const base = shadow?.base ?? { ...target };
+      const kept = Object.entries(where ?? {}).filter(([field, value]) => base[field] === value);
+      return { base, expected: { ...shadow?.expected, ...Object.fromEntries(kept) } };
     };
+
+    /** A copy of the key: the commit reads it later, when the caller may have reused its object. */
+    const ownKey = (id: EntityKey): EntityKey => (typeof id === 'object' ? { ...id } : id);
 
     /** Buffers one update; `null` when no visible row has the key and matches `where`. */
     const bufferUpdate = (
@@ -646,9 +644,9 @@ export class MemoryAdapter implements IDatabaseAdapter {
         const key = overlayKey(entity, id, store.primaryKey);
         overlay.shadows.set(key, {
           entity,
-          id,
+          id: ownKey(id),
           record,
-          expected: expectedOf(key, id, where),
+          ...reliedOn(key, target, where),
           written: { ...overlay.shadows.get(key)?.written, ...changes },
         });
       }
@@ -669,7 +667,8 @@ export class MemoryAdapter implements IDatabaseAdapter {
         return true;
       }
       const key = overlayKey(entity, id, store.primaryKey);
-      overlay.tombstones.set(key, { entity, id, expected: expectedOf(key, id, where) });
+      const { expected } = reliedOn(key, target, where);
+      overlay.tombstones.set(key, { entity, id: ownKey(id), expected });
       overlay.shadows.delete(key);
       return true;
     };

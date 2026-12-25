@@ -73,7 +73,8 @@ by a create's guard, a buffered memory or Bigtable create) is mapped too.
 Since 0.14.0 a DynamoDB, Cosmos DB or Bigtable commit whose precondition failed (a conditional
 write, or a buffered plain update of a row deleted meanwhile) or that DynamoDB cancelled with a
 `TransactionConflict` reason is `SerializationConflictError` (`409`): each of those primitives
-applies nothing when it refuses. Commit also maps serialization and lock conflicts, foreign-key
+applies nothing when it refuses. Since 0.15.0 a memory or D1 commit whose conditional write no
+longer matches is the same error. Commit also maps serialization and lock conflicts, foreign-key
 violations, and NOT NULL violations: each is a server refusal. An `UnknownTransactionCommitResult`
 label passes through, as do unavailable and timeout failures, because their outcome can be unknown.
 Since 0.15.0 there is one exception: a MongoDB commit that failed its write concern

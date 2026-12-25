@@ -58,6 +58,7 @@ import {
   decodeCursor,
   encodeCursor,
   keysetPredicate,
+  SerializationConflictError,
 } from '@setu-ts/common';
 import type { IDatabaseService, IRepository } from '../interfaces/index.ts';
 import { conditionalUpdate } from '../repositories/conditional-write.ts';
@@ -345,7 +346,8 @@ export class DatabaseNotificationStore implements INotificationStore {
    * unread again on a later page is skipped by the id set, never counted or
    * re-stamped twice. A row deleted between this store's read and this write
    * counts as "not changed" instead of rejecting the call: the conditional
-   * write answers `null` for a missing key, and a source without conditional
+   * write answers `null` for a missing key, or, on an entity with data-change
+   * listeners, can fail at its own commit; and a source without conditional
    * writes takes the unconditional write, whose failure counts the same way
    * once a second read confirms the row is gone. A row moved to another
    * recipient between the read and the write is left alone on both paths — by
@@ -376,7 +378,13 @@ export class DatabaseNotificationStore implements INotificationStore {
       // An eventually consistent source can return a row this call already
       // marked on a later page; never write or count it twice.
       if (marked.has(id)) continue;
-      const result = await conditionalUpdate(repo, id, { recipient }, { readAt });
+      let result: Awaited<ReturnType<typeof conditionalUpdate<Row, EntityKey>>>;
+      try {
+        result = await conditionalUpdate(repo, id, { recipient }, { readAt });
+      } catch (error) {
+        if (await this.#lostRow(error, repo, id, recipient)) continue;
+        throw error;
+      }
       if (result.outcome === 'applied') {
         marked.add(id);
         changed += 1;
@@ -408,6 +416,26 @@ export class DatabaseNotificationStore implements INotificationStore {
       }
     }
     return changed;
+  }
+
+  /**
+   * Whether a refused write lost its row: a listener's transaction checks the
+   * recipient again at the commit, so a row that is gone, moved or marked by
+   * then fails there. Any other error, or a read that fails, is not that.
+   */
+  async #lostRow(
+    error: unknown,
+    repo: IRepository<Row, EntityKey>,
+    id: EntityKey,
+    recipient: string,
+  ): Promise<boolean> {
+    if (!(error instanceof SerializationConflictError)) return false;
+    try {
+      const row = await repo.findById(id);
+      return row === null || row.recipient !== recipient || (row.readAt ?? null) !== null;
+    } catch {
+      return false;
+    }
   }
 
   /** @inheritdoc */

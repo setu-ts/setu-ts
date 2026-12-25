@@ -7,7 +7,12 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { EntityKey, IRuntimeServices, NotificationPage } from '@setu-ts/common';
-import { CAPABILITIES, createCapabilityToken, encodeCursor } from '@setu-ts/common';
+import {
+  CAPABILITIES,
+  createCapabilityToken,
+  encodeCursor,
+  SerializationConflictError,
+} from '@setu-ts/common';
 import { MockServiceRegistry } from '@setu-ts/testing';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
 import type { IDatabaseService, IRepository } from '../../src/interfaces/index.ts';
@@ -596,6 +601,44 @@ describe('DatabaseNotificationStore read-then-write fault paths', () => {
     );
     expect(await racing.markAllRead('a')).toBe(1);
     expect((await store.list('a')).items.map((item) => item.id)).toEqual(['n-2']);
+  });
+
+  describe('a write whose own commit is refused, as on an entity with data-change listeners', () => {
+    type Repo = IRepository<Record<string, unknown>, EntityKey>;
+
+    /** Marks through a repository whose first conditional write fails after `meanwhile` ran. */
+    async function markAll(meanwhile: (repo: Repo) => Promise<unknown>, readable = true) {
+      const service = await memoryService();
+      const store = storeOver(service);
+      await store.insert({ recipient: 'a', body: 'one' });
+      await store.insert({ recipient: 'a', body: 'two' });
+      const repo: Repo = service.getRepository(ENTITY);
+      let refused = false;
+      const view: Repo = {
+        ...racingRepoView(repo, 'none', true),
+        ...(readable ? {} : { findById: () => Promise.reject(new Error('read failed')) }),
+        updateWhere: async (id, where, data) => {
+          if (refused) return await repo.updateWhere!(id, where, data);
+          refused = true;
+          await meanwhile(repo);
+          throw new SerializationConflictError('the commit was refused');
+        },
+      };
+      return await storeOver(serviceOver(service, view)).markAllRead('a');
+    }
+
+    it('counts a row that is gone, moved or marked by then as not changed', async () => {
+      expect(await markAll((repo) => repo.delete('n-1'))).toBe(1);
+      expect(await markAll((repo) => repo.update('n-1', { recipient: 'b' }))).toBe(1);
+      expect(await markAll((repo) => repo.update('n-1', { readAt: 'earlier' }))).toBe(1);
+    });
+
+    it('rejects when the row is still there to mark, or cannot be read', async () => {
+      await expect(markAll(() => Promise.resolve())).rejects.toThrow('the commit was refused');
+      await expect(markAll((repo) => repo.delete('n-1'), false)).rejects.toThrow(
+        'the commit was refused',
+      );
+    });
   });
 
   it('counts a row deleted between the read and the delete as not deleted', async () => {
