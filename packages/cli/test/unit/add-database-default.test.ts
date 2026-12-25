@@ -91,6 +91,44 @@ describe('setu add database without --type', () => {
     expect(p.out).toContain('db:deploy: deno run -A npm:prisma@7 migrate deploy');
   });
 
+  // drizzle-kit connects over the network, and opens a SQLite file with a native library.
+  it.each([
+    ['postgresql', '--allow-net'],
+    ['sqlite', '--allow-ffi'],
+  ])(
+    'prints Drizzle commands Deno can run for %s, and writes their config',
+    async (dialect, needs) => {
+      const p = await project({}, {}, { runtime: 'deno' });
+      const add = ['add', 'database', '--type', 'drizzle', '--dialect', dialect, '--yes'];
+      expect(await p.run(add), p.err.join('\n')).toBe(0);
+      const base = 'deno run --allow-env --allow-read --allow-sys';
+      expect(p.out.filter((line) => line.startsWith('db:'))).toEqual([
+        `db:generate: ${base} --allow-write=drizzle npm:drizzle-kit@0.31 generate`,
+        `db:migrate: ${base} ${needs} npm:drizzle-kit@0.31 migrate`,
+      ]);
+      // The tool is no dependency of a Deno project, so its config cannot import it.
+      const config = p.fs.read('/work/svc/drizzle.config.ts');
+      expect(config).toContain(`dialect: '${dialect}'`);
+      expect(config).not.toContain('drizzle-kit');
+      // A later run keeps the file, and follows the dialect it names.
+      await p.fs.writeFile(
+        '/work/svc/drizzle.config.ts',
+        new TextEncoder().encode(`// mine\n${config}`),
+      );
+      p.out.length = 0;
+      expect(await p.run(['add', 'database', '--yes']), p.err.join('\n')).toBe(0);
+      expect(p.fs.read('/work/svc/drizzle.config.ts')).toBe(`// mine\n${config}`);
+      expect(p.out).toContain('left drizzle.config.ts unchanged: already present.');
+      expect(p.out).toContain(`db:migrate: ${base} ${needs} npm:drizzle-kit@0.31 migrate`);
+    },
+  );
+
+  it('writes the Prisma config on Deno, which its migrate commands need', async () => {
+    const p = await project({}, {}, { runtime: 'deno' });
+    expect(await p.run(['add', 'database', '--type', 'prisma', '--yes'])).toBe(0);
+    expect(p.fs.read('/work/svc/prisma.config.ts')).toContain('datasource: { url }');
+  });
+
   // The latest `prisma` is a major ahead of the one the scripts pin.
   it.each([
     ['node', 'npm install @prisma/client@7 @prisma/adapter-pg@7 pg'],

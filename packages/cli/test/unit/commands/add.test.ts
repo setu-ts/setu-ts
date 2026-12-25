@@ -1564,7 +1564,9 @@ describe('M139d add request and backend contracts', () => {
     // Deno gets the printed scripts only: no manifest pin is written.
     const deno = harness({ '/app/deno.json': '{}' });
     expect(await deno.run(['database', '--type', 'drizzle']), deno.err.join('\n')).toBe(0);
-    expect(deno.out.join('\n')).toContain('db:generate: drizzle-kit generate');
+    expect(deno.out).toContain(
+      'db:generate: deno run --allow-env --allow-read --allow-sys --allow-write=drizzle npm:drizzle-kit@0.31 generate',
+    );
     expect(deno.fs.has('/app/package.json')).toBe(false);
     // A pin the project already holds is kept as it is, whatever its range.
     const pinned = harness({

@@ -1,7 +1,7 @@
 /** Additive schema-migration tooling; data migrations remain a separate CLI seam. @module */
 import type { IFileSystem } from '@setu-ts/common';
 import type { TargetRuntime } from '../constants.ts';
-import { CLIENT_RANGES } from '../templates/client-dependencies.ts';
+import { CLIENT_RANGES, type ClientPackage } from '../templates/client-dependencies.ts';
 import { joinPath, readExistingText } from '../utils/file-writer.ts';
 import { readJsonManifest } from '../utils/manifest-reader.ts';
 import { escapeName } from '../utils/names.ts';
@@ -25,12 +25,36 @@ const SCHEMA_TOOLS: Readonly<
 };
 
 /**
- * A Prisma package at the major version the generated scripts pin, for a line the user
- * runs: the tool, its client and its adapters must share one, and `latest` moves on. The
- * major alone holds no character a shell reads.
+ * A package at the release line a {@linkcode CLIENT_RANGES} entry pins, for a command the
+ * user runs: `@7` for `^7.10.0`, `@0.31` for `^0.31.11`. It holds no character a shell reads.
  */
+function atPinnedLine(name: string, pin: ClientPackage): string {
+  const [, major, minor] = /(\d+)\.(\d+)/.exec(CLIENT_RANGES[pin]!)!;
+  return `${name}@${major === '0' ? `0.${minor}` : major}`;
+}
+
+/** A Prisma package at the major of the tool: its client and adapters must share it. */
 export function prismaSpec(name: string): string {
-  return `${name}@${/\d+/.exec(CLIENT_RANGES['prisma']!)![0]}`;
+  return atPinnedLine(name, 'prisma');
+}
+
+/**
+ * A schema tool's command as Deno runs it, where nothing installs the tool.
+ *
+ * drizzle-kit gets the permissions it uses: it writes migrations to `drizzle/`, and
+ * migrates over the network, or through a native library for a SQLite file. Prisma
+ * downloads and starts a native engine, which named permissions would not contain.
+ */
+function denoCommand(command: string, dialect: string): string {
+  const [tool, ...rest] = command.split(' ');
+  if (tool === 'prisma') return `deno run -A npm:${prismaSpec('prisma')} ${rest.join(' ')}`;
+  const needs =
+    rest[0] === 'generate'
+      ? '--allow-write=drizzle'
+      : dialect === 'sqlite'
+        ? '--allow-ffi'
+        : '--allow-net';
+  return `deno run --allow-env --allow-read --allow-sys ${needs} npm:${atPinnedLine('drizzle-kit', 'drizzle-kit')} ${rest.join(' ')}`;
 }
 
 /** Manifest sections that can pin a package. */
@@ -365,11 +389,8 @@ export function withDatabaseScripts(
           'db:deploy': 'prisma migrate deploy',
         };
   if (runtime === 'deno') {
-    // Nothing installs the tool on Deno, so Prisma's lines run it by its own name.
     for (const [name, command] of Object.entries(commands))
-      log(
-        `${name}: ${type === 'prisma' ? command.replace(/^prisma/, `deno run -A npm:${prismaSpec('prisma')}`) : command}`,
-      );
+      log(`${name}: ${denoCommand(command, dialect)}`);
     return undefined;
   }
   const parsed = JSON.parse(source) as Record<string, unknown>;
@@ -423,11 +444,15 @@ export function withDatabaseScripts(
  * others itself. drizzle-kit 0.31 reads `dbCredentials.url` only for a command that connects and
  * names the option rather than the variable, so its config throws an error that names the variable.
  * `add-database-tools.test.ts` runs both installed tools to keep that true.
+ *
+ * On Deno the drizzle config is a plain object: `drizzle-kit` is no dependency there, so
+ * its `defineConfig` cannot be imported.
  */
 export function databaseConfig(
   type: string,
   dialect: string,
   envFiles: readonly string[] = ['.env'],
+  runtime: TargetRuntime = 'node',
 ):
   | {
       readonly path: string;
@@ -451,9 +476,8 @@ for (const file of ${JSON.stringify(envFiles)}) {
         dialect === 'sqlite'
           ? 'file:./local.db'
           : 'postgresql://postgres:postgres@127.0.0.1:5432/app',
-      contents: `import { defineConfig } from 'drizzle-kit';
-${loadEnv}
-export default defineConfig({
+      contents: `${runtime === 'deno' ? '' : "import { defineConfig } from 'drizzle-kit';\n"}${loadEnv}
+export default ${runtime === 'deno' ? '{' : 'defineConfig({'}
   dialect: '${dialect}',
   schema: './src/database/schema.ts',
   out: './drizzle',
@@ -465,7 +489,7 @@ export default defineConfig({
       throw new Error(${JSON.stringify(`DATABASE_URL is not set: set it in ${envFiles.join(' or ')} (.env.example shows it) or in the environment.`)});
     },
   },
-});
+${runtime === 'deno' ? '};' : '});'}
 `,
     };
   if (type === 'prisma')

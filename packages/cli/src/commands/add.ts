@@ -6140,6 +6140,7 @@ async function addOne(
             const declaration = envFileDeclaration(configText);
             return declaration.kind === 'paths' ? declaration.paths : ['.env'];
           })(),
+      runtime,
     );
     if (config !== undefined) {
       const env = await planAddEnvVariable(
@@ -6219,11 +6220,11 @@ async function addOne(
         `Schema migrations expect ${config.schema}; create it using ${siteUrl(`packages/database-plugin/#${backendArm === 'drizzle' ? 'drizzle-pool-setup' : 'prisma-7-setup'}`)} (${backendArm === 'drizzle' ? 'Drizzle pool setup' : 'Prisma 7 setup'}). Data migrations use setu g migration and src/migrations/run.ts.`,
       );
       const path = joinPath(dir, config.path);
-      const existingConfig = runtime === 'deno' ? undefined : await readExistingText(deps.fs, path);
-      if (runtime !== 'deno' && existingConfig === undefined) {
+      const existingConfig = await readExistingText(deps.fs, path);
+      if (existingConfig === undefined) {
         createOnlyPaths.add(path);
         edits.push({ path, contents: config.contents });
-      } else if (existingConfig !== undefined) {
+      } else {
         // Create-only, so a re-add never rewrites it; say so, and say when it
         // disagrees with this run's dialect, since the install line follows the run.
         const requested = typeof dialectFlag === 'string' ? dialectFlag : 'postgresql';

@@ -19,6 +19,11 @@ it('detects a db: script that names the schema tool as a whole word, however it 
     ['drizzle', 'bunx prisma generate', true],
     ['drizzle', 'deno run -A npm:prisma generate', true],
     ['drizzle', 'deno run -A npm:prisma@7 generate', true],
+    [
+      'prisma',
+      'deno run --allow-env --allow-read --allow-sys --allow-net npm:drizzle-kit@0.31 migrate',
+      true,
+    ],
     ['drizzle', 'FOO=1 prisma generate', true],
     ['prisma', 'pnpm exec drizzle-kit generate', true],
     ['prisma', 'pnpm dlx drizzle-kit generate', true],
