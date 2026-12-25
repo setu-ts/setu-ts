@@ -838,3 +838,24 @@ it.each([undefined, 100])(
     }
   },
 );
+
+it('refuses a chunk that is not bytes under a cap, instead of reading on', async () => {
+  const { RequestBodyReadError } = await import('../../src/index.ts');
+  let pulls = 0;
+  const body = new ReadableStream<unknown>(
+    {
+      pull(controller) {
+        controller.enqueue(pulls++ === 0 ? 'x'.repeat(50) : new Uint8Array(50));
+        if (pulls === 5) controller.close();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  const raw = new Request('http://test/', { method: 'POST', body, duplex: 'half' } as RequestInit);
+  const error = await mapWebRequestToFrameworkRequest(raw, 10)
+    .bytes()
+    .catch((reason: unknown) => reason);
+  expect(error).toBeInstanceOf(RequestBodyReadError);
+  expect((error as Error).cause).toBeInstanceOf(TypeError);
+  expect(pulls).toBe(1);
+});

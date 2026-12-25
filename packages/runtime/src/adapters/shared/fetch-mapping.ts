@@ -324,6 +324,10 @@ async function readBounded(
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
+      // An in-process request can hold a string, whose missing length would lift the cap.
+      if (!ArrayBuffer.isView(value)) {
+        throw new TypeError(`A request body stream must give bytes, got ${typeof value}.`);
+      }
       if (total + value.byteLength > maxBodyBytes) {
         throw new RequestBodyTooLargeError(maxBodyBytes);
       }
