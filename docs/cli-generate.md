@@ -25,8 +25,9 @@ setu g service billing --dry-run  # print the plan, write nothing
 ```
 
 - A file that registers something (a controller, a handler, a job) lands in a barrel
-  `setu.config.ts` already imports, so it is wired with no edit to a file you own. A functional
-  service or a schema registers nothing: import it where you use it.
+  `setu.config.ts` already imports, so it is wired with no edit to a file you own. The first
+  `subscription` or `responder` prints the `messageHandlers()` lines when the config lacks them. A
+  functional service or a schema registers nothing: import it where you use it.
 - Nothing is ever overwritten. If any planned file exists, the whole generate writes nothing.
 - Any casing of the name gives the same output: `user-profile` and `UserProfile` are one name.
 - A schematic that needs a plugin you don't have refuses and names the `setu add` command:

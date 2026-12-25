@@ -14087,12 +14087,13 @@ without changing the exit status; a project with no `node_modules` under Yarn Pl
 project without `nodeModulesDir` gets the setting to change instead. `cli` and `create` carry no
 card: they are run, never imported.
 
-`setu new --agents` runs the same writer after scaffolding. No other command adds a brief to a
-project that has none. `setu add`, `generate`, `sync`, `devtool enable`, `workspace broker`,
-`workspace rpc` and `workspace ports --reallocate` rewrite the section of an up-to-date brief in the
-same write as their own files, print it as `updated <path>`, and list it under `--dry-run`. A
-section that was out of date before the command ran, or that cannot be written, is left alone;
-`add`, `generate`, `sync` and `devtool enable` then name it with the reason and print
+`setu new --agents` runs the same writer after scaffolding, and `setu generate app` gives a new
+member a brief when the workspace root has one. No other command adds a brief to a project that has
+none. `setu add`, `generate`, `sync`, `devtool enable`, `workspace broker`, `workspace rpc` and
+`workspace ports --reallocate` rewrite the section of an up-to-date brief in the same write as their
+own files, print it as `updated <path>`, and list it under `--dry-run`. A section that was out of
+date before the command ran, or that cannot be written, is left alone; `add`, `generate`, `sync` and
+`devtool enable` then name it with the reason and print
 ``Run `npx @setu-ts/cli@<version> agents` to update AGENTS.md. Check freshness with `npx @setu-ts/cli@<version> agents --check`.``
 (the project's pinned CLI invocation for its runtime).
 
@@ -14606,7 +14607,9 @@ CLI-managed. No flag can make an arbitrary path managed.
 Every artifact below reaches its registration site with **no edit to a file you own**. A wired
 schematic emits its artifact plus its family's seam barrel; the barrel is regenerated from a scan of
 its directory, and the scaffolded `setu.config.ts` already imports it. Some artifacts have no
-registration site, and the reason is recorded rather than left to discovery.
+registration site, and the reason is recorded rather than left to discovery. `subscription` and
+`responder` need one edit where the configuration does not call `messageHandlers()` yet: the command
+prints the lines.
 
 | Schematic          | Emitted at                                                                                                                                                                                       | Registration site                                                                                                                                                               |
 | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

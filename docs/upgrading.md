@@ -52,8 +52,8 @@ your code imports.
 **Who:** projects with a `JWT_SECRET` or `SESSION_SECRET` made by an earlier CLI (`@setu-ts/cli`).
 
 Run `setu add auth` or `setu add session` again. It writes `.env.test` with test-only secrets,
-allows it in `.gitignore` and adds it to the generated test scripts; commit those files. A script
-you edited is named with the flag to add. A `.env.test` of your own is left alone.
+allows it in `.gitignore` and, on Node and Deno, adds it to the generated test scripts; commit those
+files. A script you edited is named with the flag to add. A `.env.test` of your own is left alone.
 
 ### Rename controllers that still end in `.routes.ts`
 
@@ -62,6 +62,14 @@ modules scaffolded before 0.11 (`@setu-ts/cli`).
 
 `setu sync` no longer drops them; it stops with `setu.E021` or `setu.E022`. Rename each file to
 `.controller.ts`, or delete the module's old `index.ts`, then run `setu sync`.
+
+### Register or rename your own `.subscription.ts` and `.responder.ts` files
+
+**Who:** projects with hand-written files of those names in `src/messaging/` (`@setu-ts/cli`).
+
+They are now generated artifacts, and without `src/messaging/index.ts` `setu check` fails with
+`setu.E001`. Run `setu sync` to list them, move them out of the folder, or keep an
+`src/messaging/index.ts` of your own.
 
 ### Write plain flags without a value
 
@@ -83,8 +91,10 @@ It is refused with exit `2`. Write `--dry-run`.
 broker (`@setu-ts/cli`).
 
 `adopt` replaced the files in `docker/` and recorded the `memory` broker. Take your own files back
-from git history into `apps/<member>/docker/`. Run `setu workspace broker <name>` after the member's
-config calls its transport module.
+from git history into `apps/<member>/docker/`, and give that `compose.yaml` a top-level `name:`
+other than the root one's, or Compose treats both stacks as one. Move ignore rules with a slash,
+such as `/prisma/dev.db`, into `apps/<member>/.gitignore`. Run `setu workspace broker <name>` after
+the member's config calls its transport module.
 
 ### Move a Workers project's Wrangler and date together
 
