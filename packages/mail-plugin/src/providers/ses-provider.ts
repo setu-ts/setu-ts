@@ -271,7 +271,8 @@ export class SesProvider implements MailProvider {
    * @throws {BackendUnavailableError} When SES refuses the connection, throttles
    *   the send or answers 503, on the SDK's first attempt
    * @throws {BackendOutcomeUnknownError} When the send does not settle within
-   *   `requestTimeoutMs`, SES answers 500, 502 or 504, or the SDK had retried
+   *   `requestTimeoutMs`, SES answers 500, 502 or 504, the connection is lost,
+   *   or one of the cases above follows an SDK retry
    */
   async send(message: OutgoingMail): Promise<void> {
     const client = this.#client;

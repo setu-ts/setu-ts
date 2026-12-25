@@ -130,6 +130,30 @@ describe('SMTP', () => {
     }
   });
 
+  it('a connection lost during the TLS handshake: 504; a port that is not one: masked 500', async () => {
+    const offersStartTls = (socket: Socket): void => {
+      socket.write('220 hi\r\n');
+      socket.on('data', (chunk) => {
+        if (chunk.toString().startsWith('EHLO')) socket.write('250-hi\r\n250 STARTTLS\r\n');
+        else if (chunk.toString().startsWith('STARTTLS')) {
+          socket.write('220 go\r\n');
+          socket.once('data', () => socket.end());
+        }
+      });
+    };
+    for (const [name, options, status] of [
+      ['closed', { port: await listen(createServer(close)), secure: true }, 504],
+      ['reset', { port: await listen(createServer(reset)), secure: true }, 504],
+      ['STARTTLS', { port: await listen(createServer(offersStartTls)) }, 504],
+      ['port 99999', { port: 99_999 }, MASKED],
+    ] as const) {
+      const provider = new SmtpProvider({ host: '127.0.0.1', ...options });
+      await provider.connect();
+      expect(await statusOf(provider.send(mail)), name).toBe(status);
+      await provider.disconnect();
+    }
+  });
+
   it('keeps the original as the cause, and wraps a transport that rejects with no Error', () => {
     const lost = Object.assign(new Error('gone'), { code: 'ECONNECTION', command: 'CONN' });
     expect(toSmtpError(lost, false).cause).toBe(lost);

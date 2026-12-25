@@ -11,8 +11,7 @@
  * and a running one gives up its turn. That is the only case in which two calls
  * of one listener can overlap.
  *
- * Internal: not exported from the package barrel. `auth-plugin` follows the same
- * rules for `signIn.events`.
+ * Internal: not exported from the package barrel.
  *
  * @module
  */
@@ -144,9 +143,10 @@ export class ListenerQueue {
     const current = this.#current;
     if (current !== undefined && current.expiresAt <= now) {
       // Its request has ended: the call, if there was one, may never settle.
-      if (current.state === 'turn') this.#drop();
+      const lost = current.state === 'turn';
       this.#finish(current);
       this.#current = undefined;
+      if (lost) this.#drop();
     }
     this.#reportDrops(false);
     if (this.#current !== undefined) return;
@@ -180,6 +180,8 @@ export class ListenerQueue {
   #watch(delivery: Delivery, delay: number): void {
     const { runtime, warn } = this.#options;
     delivery.timer = runtime.setTimeout(() => {
+      // A timer of another request cannot be stopped on every runtime.
+      if (delivery.state !== 'called') return;
       const now = runtime.hrtime();
       let next = this.#slowWarnedAt + WARNING_INTERVAL_MS - now;
       if (next <= 0) {
@@ -187,7 +189,8 @@ export class ListenerQueue {
         next = WARNING_INTERVAL_MS;
         warn(slowListenerWarning(this.#waiting.length));
       }
-      this.#watch(delivery, next);
+      // The logger may have sent mail, which can end this call's turn.
+      if (delivery.state === 'called') this.#watch(delivery, next);
     }, delay);
   }
 
@@ -202,6 +205,8 @@ export class ListenerQueue {
     const earliest = Math.min(this.#current?.expiresAt ?? Infinity, this.#waiting[0].expiresAt);
     delivery.timer = runtime.setTimeout(
       () => {
+        // Not stopped in time: `timer` may hold the slow-call timer by now.
+        if (delivery.state !== 'waiting') return;
         delivery.timer = undefined;
         this.#advance();
         this.#armExpiry(delivery);
@@ -233,8 +238,10 @@ export class ListenerQueue {
     const now = this.#options.runtime.hrtime();
     if (this.#dropped === 0) return;
     if (!all && now - this.#droppedWarnedAt < WARNING_INTERVAL_MS) return;
-    this.#options.warn(droppedWarning(this.#dropped));
+    const dropped = this.#dropped;
+    // Before the warning: a logger that sends mail comes back here.
     this.#dropped = 0;
     this.#droppedWarnedAt = now;
+    this.#options.warn(droppedWarning(dropped));
   }
 }

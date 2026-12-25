@@ -150,9 +150,10 @@ export function toAnsweredFault(
  * measured to give.
  *
  * nodemailer reports a connection lost after the message body the same way as
- * one lost before it, so every lost connection past the greeting is a `504`. A
- * TLS failure (`ESOCKET` without a `syscall`: an untrusted certificate, a plain
- * port) is a configuration mistake and stays as it is.
+ * one lost before it, so every lost connection is a `504`, one lost during the
+ * TLS handshake included. An untrusted certificate, a plain port or a port that
+ * is not one (`originalCode` says which) is a configuration mistake and stays
+ * as it is.
  *
  * @param error - The rejection
  * @param notSent - Whether it failed before the first command
@@ -164,6 +165,8 @@ export function toSmtpError(error: unknown, notSent: boolean): Error {
     readonly code?: unknown;
     readonly command?: unknown;
     readonly syscall?: unknown;
+    /** The code nodemailer replaced with its own `code`. */
+    readonly originalCode?: unknown;
     readonly responseCode?: unknown;
   };
   if (typeof shape.responseCode === 'number') {
@@ -176,8 +179,11 @@ export function toSmtpError(error: unknown, notSent: boolean): Error {
   }
   const lost =
     shape.command === 'CONN' &&
-    (shape.code === 'ECONNECTION' ||
-      (shape.code === 'ESOCKET' && typeof shape.syscall === 'string'));
+    ((shape.code === 'ECONNECTION' && shape.originalCode !== 'ERR_SOCKET_BAD_PORT') ||
+      (shape.code === 'ESOCKET' &&
+        (typeof shape.syscall === 'string' ||
+          shape.originalCode === 'ECONNRESET' ||
+          shape.originalCode === 'EPIPE')));
   if (lost) return new BackendOutcomeUnknownError(label, { cause: error });
   return toMailError(error, 'smtp');
 }

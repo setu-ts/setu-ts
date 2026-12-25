@@ -37,7 +37,11 @@ function event(subject: string): MailEvent {
 }
 
 /** A source on fake timers; `workers` gives it a recording `waitUntil`. */
-function setup(options: MailEventOptions = {}, workers = false) {
+function setup(
+  options: MailEventOptions = {},
+  workers = false,
+  onWarn: (source: MailEventSource) => void = () => {},
+) {
   const warnings: string[] = [];
   const kept: Promise<unknown>[] = [];
   const runtime = {
@@ -46,7 +50,12 @@ function setup(options: MailEventOptions = {}, workers = false) {
     clearTimeout: (handle: TimerHandle): void => clearTimeout(handle as number),
     ...(workers && { waitUntil: (task: Promise<unknown>): void => void kept.push(task) }),
   } as unknown as IRuntimeServices;
-  const logger = { warn: (message: string): void => void warnings.push(message) };
+  const logger = {
+    warn: (message: string): void => {
+      warnings.push(message);
+      onWarn(source);
+    },
+  };
   const source = new MailEventSource(
     runtime,
     logger as unknown as ILogger,
@@ -155,6 +164,23 @@ describe('mail event delivery', () => {
     await flush();
     expect(slow).toEqual(['1', '2', '3']);
     expect(warnings).toEqual([droppedWarning(1), droppedWarning(2)]);
+  });
+
+  it('counts and warns once when the logger itself sends mail', async () => {
+    const { source, warnings } = setup(
+      { maxPending: 1, listenerTimeoutMs: 1_000_000 },
+      false,
+      (self) => {
+        void self.dispatch(event('alert'));
+      },
+    );
+    source.subscribe(never);
+    for (const subject of ['called', 'waits', 'dropped']) await source.dispatch(event(subject));
+    expect(warnings).toEqual([droppedWarning(1)]);
+    // The alert of the first warning was dropped too.
+    await vi.advanceTimersByTimeAsync(WARNING_INTERVAL_MS);
+    await source.dispatch(event('dropped'));
+    expect(warnings.filter((text) => text === droppedWarning(2))).toHaveLength(1);
   });
 
   it('gives a function subscribed twice each event twice, still one call at a time', async () => {
@@ -278,6 +304,24 @@ describe('mail events where a request ends with its response', () => {
     expect(warnings).toEqual([droppedWarning(1)]);
     await Promise.all(kept);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('never reports a finished call when a timer of another request cannot be stopped', async () => {
+    const clear = vi.spyOn(globalThis, 'clearTimeout').mockImplementation(() => {});
+    const { source, warnings } = setup({ listenerTimeoutMs: 1_000 }, true);
+    const seen: string[] = [];
+    source.subscribe(async ({ envelope }) => {
+      seen.push(envelope.subject);
+      const ms = envelope.subject === 'long' ? DELIVERY_WINDOW_MS - 500 : 900;
+      await new Promise((resolve) => setTimeout(resolve, ms));
+    });
+    await source.dispatch(event('long'));
+    await source.dispatch(event('short'));
+    // `short` runs while its own expiry timer fires, then ends.
+    await vi.advanceTimersByTimeAsync(DELIVERY_WINDOW_MS + 5 * WARNING_INTERVAL_MS);
+    expect(seen).toEqual(['long', 'short']);
+    expect(warnings).toEqual([slowListenerWarning(1)]);
+    clear.mockRestore();
   });
 
   it('still delivers when waitUntil throws', async () => {

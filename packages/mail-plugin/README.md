@@ -116,16 +116,16 @@ release whose `SendEmailCommand` accepts `Content.Simple.Attachments`.
   means it was not accepted and can be sent again; a `504` (`BackendOutcomeUnknownError`) means it
   may have gone out:
 
-  | Provider   | Failure                                                                                 | Answer       |
-  | ---------- | --------------------------------------------------------------------------------------- | ------------ |
-  | `smtp`     | refused, unknown host, or a connect or greeting timeout                                 | `503`        |
-  | `smtp`     | a temporary refusal (a `4xx` reply, the greeting included)                              | `503`        |
-  | `smtp`     | any other lost or stalled connection                                                    | `504`        |
-  | `sendgrid` | refused, `429`, `503`                                                                   | `503`        |
-  | `sendgrid` | `500`, `502`, `504`                                                                     | `504`        |
-  | `ses`      | refused, `429`, `503`, or a throttling or limit error, on the SDK's only attempt        | `503`        |
-  | `ses`      | `500`, `502`, `504`, or any refusal after the SDK retried, since one may have delivered | `504`        |
-  | all        | any other refusal, such as a bad address or credential                                  | masked `500` |
+  | Provider   | Failure                                                                                                                                            | Answer       |
+  | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
+  | `smtp`     | refused, unknown host, or a connect or greeting timeout                                                                                            | `503`        |
+  | `smtp`     | a temporary refusal (a `4xx` reply, the greeting included)                                                                                         | `503`        |
+  | `smtp`     | any other lost or stalled connection                                                                                                               | `504`        |
+  | `sendgrid` | refused, unknown host, `429`, `503`                                                                                                                | `503`        |
+  | `sendgrid` | `500`, `502`, `504`, or a connection lost before the answer                                                                                        | `504`        |
+  | `ses`      | refused, unknown host, `429`, `503`, or a throttling or limit error, on the SDK's only attempt                                                     | `503`        |
+  | `ses`      | `500`, `502`, `504`, a connection lost before the answer, or a `503` case above after the SDK retried, since an earlier attempt may have delivered | `504`        |
+  | all        | any other refusal, such as a bad address or credential                                                                                             | masked `500` |
 
   The SES SDK retries throttling and limit errors by default, so those usually answer `504`.
 
@@ -133,7 +133,8 @@ release whose `SendEmailCommand` accepts `Content.Simple.Attachments`.
   addresses AWS. Its readiness probe is SES v2 `GetAccount` and reads reachable when SES answers
   below `500`.
 - A SendGrid refusal's message carries SendGrid's own first error text after the status, for the
-  log; the response stays a masked `500`.
+  log. For a status the table above answers `503` or `504`, that error is the thrown error's
+  `cause`; any other refusal is thrown as it is and answers a masked `500`.
 - `smtp` takes `connectionTimeoutMs`, `greetingTimeoutMs` and `socketTimeoutMs`, passed to
   nodemailer only when set; each must be a whole number of milliseconds from `1` to `2147483647`
   (`0` and anything else outside that throw `RangeError` at construction). nodemailer caches a
@@ -149,8 +150,9 @@ release whose `SendEmailCommand` accepts `Content.Simple.Attachments`.
   or stalled after that is never retried, since the server may have accepted the message. A send
   that fails over can take about `connectionTimeoutMs` (or `greetingTimeoutMs`) times the addresses
   tried, so set those timeouts with that in mind. The health probe moves on in the same way, so one
-  dead address does not read as an outage; a silent one can hold the probe for
-  `connectionTimeoutMs`, and the health indicator reads an answer later than 2 s as unreachable.
+  dead address does not read as an outage; each silent one can hold the probe for
+  `connectionTimeoutMs` (or `greetingTimeoutMs`), and the health indicator reads an answer later
+  than 2 s as unreachable.
 
 SES v2 has no local stand-in the project's runs could use (LocalStack community answers `501`), so
 the `ses` arm was proved only against an in-test capture server: what it sends and where, not that
@@ -316,14 +318,15 @@ const stop = events.subscribe((event) => {
 
 Each listener has its own queue and gets one event at a time, in emission order, so a slow listener
 delays only itself. A function subscribed twice shares one queue. A call still running at
-`listenerTimeoutMs` is reported and goes on, and that listener's next events wait for it; none is
-skipped. An event that arrives at a listener's full queue is dropped for that listener. Both
-warnings repeat at most once a minute, with a count. A rejecting listener logs a warning and
-delivery continues. An event emitted before a listener unsubscribed is still delivered to it, and
-the unsubscribe function is idempotent.
+`listenerTimeoutMs` is reported and goes on, and that listener's next events wait for it. An event
+that arrives at a listener's full queue is dropped for that listener. Both warnings repeat at most
+once a minute, with a count. A rejecting listener logs a warning and delivery continues. An event
+emitted before a listener unsubscribed is still delivered to it, and the unsubscribe function is
+idempotent.
 
 On Workers an event must be handled while its request is open: each one is handed to `waitUntil` and
-given up 25 seconds after it was emitted.
+given up 25 seconds after it was emitted. A waiting event is then dropped. A call still running
+gives up its turn, so the listener's next call can overlap it.
 
 Stop drains the source on `onStopping` and again on `onShutdown`, after the kernel's request drain,
 so it also waits for events emitted by in-flight requests. Each drain waits at most

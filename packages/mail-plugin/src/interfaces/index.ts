@@ -323,8 +323,7 @@ export interface MailPluginOptions {
 
 /**
  * Limits of the mail event delivery. Each listener has its own queue and gets
- * one event at a time. The same options, with the same defaults, are
- * `signIn.events` in `@setu-ts/auth-plugin`.
+ * one event at a time.
  *
  * @since 0.15.0
  */
