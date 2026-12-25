@@ -210,8 +210,8 @@ Each member may carry a `deploy` object in `setu.workspace.json`. An absent fiel
   folder. `setu adopt` fills it from the project's own file.
 - `libsDockerignore` is the same kind of list for the root `libs/` folder, which every member's
   image copies. It sits at the top level of `setu.workspace.json`, beside `members`. Run `setu sync`
-  after you change either list. Both refuse a `!` rule, a comment, a leading `/`, `..` and `.`; `**`
-  is accepted and leaves the whole folder out.
+  after you change either list. Both refuse a `!` rule, a comment, a leading `/`, `..`, `.` and a
+  rule over 4,096 characters; `**` is accepted and leaves the whole folder out.
 - An invalid known value refuses the whole manifest with `invalid-deploy-setting`, the exact field
   path and its requirement.
 - An unknown key, at any level, is ignored and kept in `setu.workspace.json` until you fix or remove
@@ -292,8 +292,8 @@ A real run prints the notes below. `--dry-run` lists only the files, and what st
 - What moves: source, tests, manifest and tool settings, plus `docker/`, `Dockerfile`,
   `.dockerignore`, `public/`, `.env.test`, `main.dev.ts`, the Drizzle and Prisma config and folders,
   `components.json` and the encrypted credentials file. A credentials file in a `.git`, `.setu-ts`
-  or `node_modules` folder stays where it is, and the run says so; one inside a folder that moves,
-  such as `src/`, goes with it.
+  or `node_modules` folder stays where it is, and so does a path that is itself a folder; the run
+  says so. One inside a folder that moves, such as `src/`, goes with it.
 - The workspace's broker is the one `MessagingPlugin` names in `setu.config.ts` (`QueuePlugin` when
   there is no messaging). When it cannot be read, or a workspace has no such broker, `memory` is
   recorded and the run says so. A capability on another backend, or a queue with another connection
@@ -309,11 +309,12 @@ A real run prints the notes below. `--dry-run` lists only the files, and what st
   of the project's own stays at the root, so the rules that reach into it are also recorded in
   `libsDockerignore`. When a rule leaves nothing in the folder, as `libs`, `libs/*` or `libs/**/*`
   do, the run says that no image gets it.
-- A `.dockerignore` with a `!` rule, a rule with `..`, or pattern syntax that cannot be carried to
+- A `.dockerignore` with a `!` rule, a rule with `..`, a rule over 4,096 characters, more than 64
+  KiB of rules for `libs/`, or a rule with a wildcard and pattern syntax that cannot be carried to
   another folder (a `^` outside a set; a set that is empty or holds a slash, a backslash or a class
   such as `[:alpha:]`; a backslash before a slash, a star, or a letter or digit other than `d`, `s`
-  and `w`; a `|`, `{` or `}`) is refused before the first move, and the line is named. So is a
-  `libs/` that is a link, when the project has rules of its own.
+  and `w`; a `|`, `{` or `}`) is refused before the first move. So is a `libs/` that is a link, when
+  the project has rules of its own. The refusal names the line, or the folder.
 - When `.gitignore` has a rule anchored to something that moves, such as `/prisma/dev.db`, the
   project's rules are repeated in `apps/<member>/.gitignore`. The root file is not changed.
 - A file of yours at a path the workspace writes, such as one under `k8s/`, is refused before the
@@ -322,7 +323,8 @@ A real run prints the notes below. `--dry-run` lists only the files, and what st
   service map, is reported by `setu check` as `setu.W009` until you make the printed changes.
 - `adopt` records whether the project's dependencies declare health and metrics support, and moves
   the configured dotenv pair when its path is a single segment. A multi-segment `envFilePath` is
-  left in place and the step to move it by hand is printed.
+  left in place and the step to move it by hand is printed. So is one in a `.git`, `.setu-ts` or
+  `node_modules` folder, or with such a name, and the run says so.
 - Before either a dry run or a real run changes anything, `adopt` refuses a move/write overlap: a
   planned write that would overwrite a file the conversion is about to move. It lists every
   collision first, exits 1, writing nothing, names the project's source file and its destination and

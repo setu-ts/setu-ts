@@ -283,6 +283,7 @@ describe('the credentials file', () => {
     });
     expect(fs.read('/work/shop/vendor/x/.git/config')).toBe('mine\n');
     expect(out).toContain('The credentials file "vendor" is a folder, so it was not moved');
+    expect(out).toContain('name the file, relative to apps/shop.');
   });
 
   it.each(['.git', '.GIT', 'node_modules', '.git/config'])(
@@ -511,7 +512,7 @@ describe('a rule for the libs/ folder that stays at the root', () => {
   it('refuses a short rule that would record too many', async () => {
     const { code, fs, err } = await adopt(project(`${'**/'.repeat(1000)}x\n`));
     expect(code).toBe(1);
-    expect(err).toContain('needs too many rules for libs/');
+    expect(err).toContain('needs more than 64 KiB of rules for libs/');
     expect(fs.projectWrites).toEqual([]);
     expect((await adopt(project(`${'**/'.repeat(20)}x\n`))).code).toBe(0);
   });
@@ -532,6 +533,7 @@ describe('a rule for the libs/ folder that stays at the root', () => {
     const refused = await linked('packages/secret.key\n');
     expect(refused.code).toBe(1);
     expect(refused.err).toContain('/work/shop/libs resolves to /work/shop/packages');
+    expect(refused.err).toContain('cannot be carried to a linked libs/');
     expect(refused.fs.projectWrites).toEqual([]);
     const plain = await linked('');
     expect(plain.code, plain.err).toBe(0);

@@ -838,6 +838,7 @@ describe('deploy settings', () => {
       ['.', 'names the whole folder'],
       ['././', 'names the whole folder'],
       ['# note', 'is a comment'],
+      ['x'.repeat(4097), 'is longer than 4096 characters'],
       ['', 'is empty or has spaces around it'],
       [' !dist', 'is empty or has spaces around it'],
       ['a\n!**/.env', 'holds a control character'],

@@ -14377,8 +14377,8 @@ Kubernetes renderers apply. An absent field keeps its existing default.
 
 `deploy.dockerignore` (relative to the member's folder) and the manifest's top-level
 `libsDockerignore` (relative to `libs/`), both since 0.15.0, are lists of rules added to the root
-`.dockerignore`. Both refuse a `!` rule, a comment, a leading `/`, `..` and `.`; `**` is accepted
-and leaves the whole folder out.
+`.dockerignore`. Both refuse a `!` rule, a comment, a leading `/`, `..`, `.` and a rule over 4,096
+characters; `**` is accepted and leaves the whole folder out.
 
 `periodSeconds` is at least 1, `initialDelaySeconds` is at least 0, and `retries` is at least 1. An
 invalid known value refuses the whole manifest with `invalid-deploy-setting`, the exact field path
@@ -14626,7 +14626,7 @@ and folders, `components.json`, the configured dotenv pair and the encrypted cre
 workspace has one lockfile and one history, both at the top, so `.git`, CI configuration,
 `deno.lock` and `node_modules` stay at the root. Anything else stays too, and the run lists it. A
 credentials file configured in a `.git`, `.setu-ts` or `node_modules` folder is not moved, unless a
-folder around it moves.
+folder around it moves; nor is a configured path that is itself a folder.
 
 The workspace records the broker the project's `MessagingPlugin` (or, without messaging,
 `QueuePlugin`) names, or `memory` with the reason. A broker address that is more than a host, port
@@ -14651,6 +14651,8 @@ the two lines to change are printed instead of guessed at.
 | A `--name` that cannot form an identifier                                                         | Exits `2`. The default comes from the directory name, so this is reachable without the flag.                                                                                               |
 | A file of yours at a path the workspace writes                                                    | Refused before the first move, naming it, for example a hand-written `k8s/README.md`. Exits `1`.                                                                                           |
 | A `.dockerignore` rule with `!`, `..` or syntax that cannot be carried, such as `^` outside a set | Refused before the first move, naming the line: rendered at the workspace root it could let a kept-out file into an image. Exits `1`.                                                      |
+| A `.dockerignore` rule over 4,096 characters, or more than 64 KiB of rules for `libs/`            | Refused before the first move, naming the line or the file. Exits `1`.                                                                                                                     |
+| A `libs/` that is a link, when the project's `.dockerignore` has rules of its own                 | Refused before the first move, naming the folder: the rules cannot be carried to it. Exits `1`.                                                                                            |
 | A planned write that overlaps a move destination                                                  | Refused before either a dry run or a real run changes anything: exit 1, writing nothing, naming the destination and saying `Move or rename the project's file, then run setu adopt again.` |
 
 ### Plugin gating

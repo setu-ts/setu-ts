@@ -191,12 +191,12 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
     only at the start of a rule, so `**.key` is rendered as `**/*.key` after `apps/<name>/` or
     `libs/`. Both rewrites were compared with `docker build` on 67 chosen and about 2,200 random
     rules. A rule that leaves nothing in the folder is kept, with a note, because a library added
-    later would be left out too. A rule whose rewrite the manifest reader would refuse, or whose
-    syntax changes meaning under a prefix (`^` outside a set; an empty set or one with a slash, a
-    backslash or a class; a backslash before a slash, a star, or a letter or digit other than `d`,
-    `s`, `w`; a `|`, `{` or `}`), refuses the adoption before the first move. So does one over 4,096
-    characters, one that needs more than 64 KiB of rules for `libs/`, and a linked `libs/`. A
-    project whose own file leaves `.env.example` out keeps it out.
+    later would be left out too. A rule whose rewrite the manifest reader would refuse, or a rule
+    with a wildcard whose syntax changes meaning under a prefix (`^` outside a set; an empty set or
+    one with a slash, a backslash or a class; a backslash before a slash, a star, or a letter or
+    digit other than `d`, `s`, `w`; a `|`, `{` or `}`), refuses the adoption before the first move.
+    So does a rule over 4,096 characters, more than 64 KiB of rules for `libs/` in all, and a linked
+    `libs/`. A project whose own file leaves `.env.example` out keeps it out.
   - A negated line of the project's own refuses the whole adoption before the first move and names
     the line: rendered at the root it could copy a secret into an image, and left out it would empty
     the image of a project that lists what to keep.

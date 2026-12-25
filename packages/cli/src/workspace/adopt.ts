@@ -343,7 +343,7 @@ export async function planAdoption(
     if (entry === credentials.path) {
       notes.push(
         `The credentials file "${escapeName(entry)}" is a folder, so it was not moved: ` +
-          `make its path in ${joinPath(memberRoot, CONFIG_MODULE)} name the file.`,
+          `make its path in ${joinPath(memberRoot, CONFIG_MODULE)} name the file, relative to ${memberRoot}.`,
       );
       continue;
     }
@@ -379,7 +379,8 @@ export async function planAdoption(
     if (configuredPath.split('/').some(isToolFolder)) {
       // `.git` is a file in a linked worktree, and moving it ends the repository.
       notes.push(
-        `The configured envFilePath "${escapeName(configuredPath)}" belongs to Git or a tool, so it was not moved.`,
+        `The configured envFilePath "${escapeName(configuredPath)}" belongs to Git or a tool, so it was not moved: ` +
+          `make its path in ${joinPath(memberRoot, CONFIG_MODULE)} relative to ${memberRoot}.`,
       );
     } else if (configuredPath.includes('/')) {
       // A `.gitignore` pattern WITH a slash is anchored to its directory, so the
@@ -493,7 +494,11 @@ export async function planAdoption(
     // Behind a link the rules name the folder it points at, and none of them would name libs/.
     if (ignored.lines.length > 0) await assertInsideProject(fs, project, libsPath);
   } catch (cause) {
-    return { ok: false, message: cause instanceof Error ? cause.message : String(cause) };
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    return {
+      ok: false,
+      message: `${reason} The rules of the project's ${DOCKERIGNORE} cannot be carried to a linked ${LIBS_DIR}/.`,
+    };
   }
   try {
     ownLibs = (await fs.stat(libsPath)).isDirectory;
@@ -512,7 +517,12 @@ export async function planAdoption(
       if (libsDockerignore.includes(rule)) continue;
       recorded += rule.length;
       if (recorded > MAX_RECORDED_LIBS_RULES) {
-        return dockerignoreLineRefusal(project, line, `needs too many rules for ${LIBS_DIR}/`);
+        return {
+          ok: false,
+          message:
+            `${escapeName(joinPath(project, DOCKERIGNORE))} needs more than ${MAX_RECORDED_LIBS_RULES / 1024} KiB of rules for ${LIBS_DIR}/. ` +
+            `Use fewer rules, or fewer ** in one rule, then run setu adopt again.`,
+        };
       }
       libsDockerignore.push(rule);
     }
