@@ -11,7 +11,7 @@
  *
  * Measured on Node 24 (x88-io, 2026-11-02): with this preload a bare
  * `await import('ioredis')` is instrumented; without it, it is not; with
- * `@opentelemetry/instrumentation` not installed, `register` throws, the
+ * `@opentelemetry/instrumentation` not installed, resolving the hook throws, the
  * `catch` swallows it, and the application starts with nothing wrapped. That
  * is what lets every Node project carry the preload, telemetry or not.
  *

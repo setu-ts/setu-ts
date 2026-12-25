@@ -155,20 +155,29 @@ console.log('started');
     }
   });
 
-  it('the generated preload starts cleanly without the instrumentation package', async () => {
+  it('starts cleanly without the instrumentation package, in worker threads too', async () => {
     const dir = await tempDir({ prefix: 'setu-preload-' });
     try {
       await nodeFs.writeFile(
         nodePath.join(dir, TELEMETRY_PRELOAD_PATH),
         TELEMETRY_PRELOAD_CONTENTS,
       );
-      await nodeFs.writeFile(nodePath.join(dir, 'main.mjs'), "console.log('started');\n");
-      const { stdout } = await run(
+      await nodeFs.writeFile(nodePath.join(dir, 'worker.mjs'), "console.log('worker');\n");
+      await nodeFs.writeFile(
+        nodePath.join(dir, 'main.mjs'),
+        `import { once } from 'node:events';
+import { Worker } from 'node:worker_threads';
+const [code] = await once(new Worker(new URL('./worker.mjs', import.meta.url)), 'exit');
+console.log('started', code);
+`,
+      );
+      const { stdout, stderr } = await run(
         process.execPath,
         ['--import', `./${TELEMETRY_PRELOAD_PATH}`, 'main.mjs'],
         { cwd: dir },
       );
-      expect(stdout.trim()).toBe('started');
+      expect(stdout.trim()).toBe('worker\nstarted 0');
+      expect(stderr).toBe('');
     } finally {
       await nodeFs.rm(dir, { recursive: true, force: true });
     }
