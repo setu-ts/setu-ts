@@ -42,6 +42,8 @@ const INVALID = [
   'a.test,b.test',
   '*',
   '*.a.test',
+  '%2A',
+  'a%2ab.test:80',
   'a"b',
   'a{b}',
   'a`b',

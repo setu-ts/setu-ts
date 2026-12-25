@@ -41,7 +41,10 @@ const HTTP_AUTHORITY = /^https?:\/\/([^/?#]*)/i;
  * @since 0.15.0
  */
 export function isValidHost(value: string): boolean {
-  return PLAIN_HOST.test(value) || (HOST_GRAMMAR.test(value) && URL.canParse(`http://${value}`));
+  if (PLAIN_HOST.test(value)) return true;
+  const url = `http://${value}`;
+  // `URL` decodes `%2A`, so the asterisk is looked for in the host it reads.
+  return HOST_GRAMMAR.test(value) && URL.canParse(url) && !new URL(url).hostname.includes('*');
 }
 
 /** The parts of a Node request the rule reads. */
