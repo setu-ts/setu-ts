@@ -197,6 +197,8 @@ export class TenantDatabases {
   /** Services closed to make room since `#churnSince`. */
   #churn = 0;
   #churnSince = 0;
+  /** When a close last finished; closes older than this are not hung in a row. */
+  #closeSettledAt = 0;
   #closed = false;
   /**
    * The one shutdown: `close()` memoises it, so a second call
@@ -545,6 +547,10 @@ export class TenantDatabases {
    * all be served within `maxOpen`; with nobody in line this is what brings the
    * pool back to its bound after an overshoot. A service younger than
    * `minOpenMs` is waited for, never passed over for a more recently used one.
+   *
+   * A close that has hung is replaced by closing one more service. Two hung in
+   * a row mean that closing does not work at the moment, so none is replaced:
+   * each would only take another tenant's service away.
    */
   #makeRoom(): void {
     this.#clearTimer();
@@ -552,11 +558,18 @@ export class TenantDatabases {
     if (excess <= 0 && this.#closing.size === 0) return;
     const now = this.#runtime.hrtime();
     let next = Infinity;
+    let hung = 0;
+    let hungInRow = 0;
     for (const startedAt of this.#closing.values()) {
       const left = startedAt + SLOW_CLOSE_MS - now;
-      if (left > 0) next = Math.min(next, left);
-      else excess++;
+      if (left > 0) {
+        next = Math.min(next, left);
+        continue;
+      }
+      hung++;
+      if (startedAt >= this.#closeSettledAt) hungInRow++;
     }
+    if (hungInRow < 2) excess += hung;
     for (const entry of this.#open.values()) {
       if (excess <= 0) break;
       if (entry.uses > 0) continue;
@@ -606,6 +619,7 @@ export class TenantDatabases {
     this.#closing.set(closing, now);
     void closing.then(() => {
       this.#closing.delete(closing);
+      this.#closeSettledAt = this.#runtime.hrtime();
       this.#serve();
     });
   }

@@ -1963,6 +1963,53 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     await tenants.close();
   });
 
+  it('closes no more services after two closes in a row have hung', async () => {
+    const stuck = Promise.withResolvers<void>();
+    const { tenants, closed, tick, armed } = clockedPool(
+      { maxOpen: 4 },
+      { onClose: () => stuck.promise },
+    );
+    for (const id of ['a', 'b', 'c', 'd']) (await tenants.acquire(id)).release();
+    tick(100);
+    const waiting = tenants.acquire('e');
+    waiting.catch(() => undefined);
+    await settled();
+    const deadline = armed.at(-1);
+    for (let i = 0; i < 20; i++) {
+      tick(1_000);
+      await settled();
+    }
+    expect(closed).toEqual(['a', 'b']);
+    // The other two tenants are still served.
+    for (const id of ['c', 'd']) (await tenants.acquire(id)).release();
+    deadline?.fire();
+    await expect(waiting).rejects.toThrow();
+    stuck.resolve();
+    await settled();
+    (await tenants.acquire('f')).release();
+    await tenants.close();
+  });
+
+  it('replaces a hung close again once another close has finished', async () => {
+    const stuck = Promise.withResolvers<void>();
+    const { tenants, closed, tick } = clockedPool(
+      { maxOpen: 3 },
+      { onClose: (tenantId) => (['a', 'c'].includes(tenantId) ? stuck.promise : undefined) },
+    );
+    for (const id of ['a', 'b', 'c', 'd', 'e']) {
+      const lease = tenants.acquire(id);
+      for (let i = 0; i < 4; i++) {
+        await settled();
+        tick(1_000);
+      }
+      (await lease).release();
+    }
+    // a hung, b replaced it; c hung after b had finished, so d replaced c.
+    expect(closed).toEqual(['a', 'b', 'c', 'd']);
+    stuck.resolve();
+    await tenants.close();
+  });
+
   it('warns once a minute that it closes more services than maxOpen, naming no tenant', async () => {
     const warnings: string[] = [];
     const { tenants, tick } = clockedPool(

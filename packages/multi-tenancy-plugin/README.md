@@ -283,7 +283,9 @@ tenant without a service arrives at the bound:
   2147483647). Past it the request gets `DatabaseUnavailableError` with `reason: 'pool-saturated'`,
   a 503 naming `maxOpen` and `acquireTimeoutMs`, never the tenant id.
 - A close that has run for a second no longer counts as a slot about to come free: the pool closes
-  another idle service instead, so one stuck `onClose` costs one slot, not every new tenant.
+  another idle service instead. So one stuck `onClose` costs one slot. When no idle service is left,
+  or two closes in a row have hung, the pool closes nothing more and new tenants wait until
+  `acquireTimeoutMs`.
 
 A number outside its range throws `RangeError` when `createDatabaseTenantDataStore` is called, and
 each option needs `databases`.
