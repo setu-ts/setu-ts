@@ -13,7 +13,7 @@ export const WHOLE_LIBS_RULE = '**';
 
 /** Whether a rule relative to `libs/` leaves nothing in the folder. */
 export function leavesNothing(rule: string): boolean {
-  return /^(?:\*\*\/)*(?:\*+|\?\*|\*\?)$/.test(rule);
+  return /^(?:\*\*\/)*(?:\*+|\*?\?\*+|\*\*+\?\*+|\*\?)$/.test(rule);
 }
 
 /**
@@ -21,7 +21,8 @@ export function leavesNothing(rule: string): boolean {
  *
  * Docker reads `^` as text in some rules and as an anchor in others, and a folder written before
  * the rule can change which. A slash inside a set or after a backslash hides where the first
- * folder ends, so `rulesInsideLibs` could miss a rule that reaches `libs/`.
+ * folder ends, and an escaped letter other than `\d`, `\s` and `\w` can be an anchor, so
+ * `rulesInsideLibs` could miss a rule that reaches `libs/`.
  *
  * @param rule - The rule, relative to the project
  * @returns Whether `setu adopt` has to refuse it
@@ -29,10 +30,26 @@ export function leavesNothing(rule: string): boolean {
 export function cannotBeCarried(rule: string): boolean {
   const outside = rule.replace(/\\([^])|\[\^?([^\]]*)\]/g, (_, escaped?: string, set?: string) => {
     const unclear =
-      escaped === undefined ? set === '' || /[\\/]|\[:/.test(set ?? '') : /[*/]/.test(escaped);
+      escaped === undefined
+        ? set === '' || /[\\/]|\[:/.test(set ?? '')
+        : /[^\W_dsw]|[*/]/.test(escaped);
     return unclear ? '^' : '';
   });
   return outside.includes('^');
+}
+
+/**
+ * Spells a rule so that it means the same once a folder is written before it.
+ *
+ * With nothing but text after it, a leading `**` means "ends with": `**.key` matches
+ * `config/tls.key`. After a folder, as in `apps/shop/**.key`, it is whole folders only and
+ * matches a file named `.key`.
+ *
+ * @param rule - The rule, relative to the folder it is written for
+ * @returns The rule to write after that folder
+ */
+export function spelledForFolder(rule: string): string {
+  return rule.replace(/^((?:\.?\/)*)\*\*([^*?[\]\\/][^*?[\]\\]*)$/, '$1**/*$2');
 }
 
 /** Every start of the folder's name, the empty one and the whole one included. */
@@ -59,8 +76,37 @@ function matches(pattern: string, text: string): boolean {
   }
 }
 
+/**
+ * The rules below `libs/` when a set stands for the slash after it.
+ *
+ * `*` and `?` stop at a slash in Docker, but a set does not: `libs[^a]x` matches `libs/x`.
+ */
+function acrossSets(rule: string): readonly string[] {
+  const [first] = rule.split(/\/|\*\*/, 1);
+  return [...first.matchAll(/\[\^?[^\]]+\]/g)].flatMap(({ 0: set, index }) => {
+    const rest = rule.slice(index + set.length);
+    // No file's path ends in a slash or holds two in a row.
+    if (rest === '' || rest.startsWith('/') || !setMatchesSlash(set)) return [];
+    return matches(first.slice(0, index), LIBS_DIR) ? [rest] : [];
+  });
+}
+
+/** Whether a set such as `[^a]` or `[+-9]` holds a slash. */
+function setMatchesSlash(set: string): boolean {
+  try {
+    return new RegExp(set.replace(/(?!^)\[/g, '\\[')).test('/');
+  } catch {
+    return false;
+  }
+}
+
 /** The rules below `libs/` for one rule; `''` stands for the whole folder. */
-function inside(rule: string, atStart: boolean): readonly string[] {
+function inside(rule: string): readonly string[] {
+  return [...acrossSets(rule), ...insideFolders(rule)];
+}
+
+/** `inside` for the slashes the rule writes. */
+function insideFolders(rule: string): readonly string[] {
   const stars = rule.indexOf('**');
   const slash = rule.indexOf('/');
   if (stars === -1 || (slash !== -1 && slash < stars)) {
@@ -71,14 +117,10 @@ function inside(rule: string, atStart: boolean): readonly string[] {
   const tail = rule.slice(stars + 2);
   const reaches = LIBS_STARTS.some((start) => matches(head, start));
   if (tail === '' || tail === '/') return reaches ? [''] : [];
-  if (atStart && head === '' && !/^\/|[*?[\]\\]/.test(tail)) {
-    // `**.key`: with nothing but text after it, a leading `**` means "ends with".
-    return [`**/*${tail}`, ...inside(`*${tail}`, false)];
-  }
-  // Anywhere else `**` is any number of whole folders, none included, whether or
+  // Here `**` is any number of whole folders, none included, whether or
   // not a slash follows it: `lib**s/x` matches `libs/s/x` and `libs/x`.
   const rest = tail.replace(/^\//, '');
-  return [...(reaches ? [`**/${rest}`] : []), ...inside(`${head}${rest}`, false)];
+  return [...(reaches ? [`**/${rest}`] : []), ...inside(`${head}${rest}`)];
 }
 
 /**
@@ -95,7 +137,8 @@ export function rulesInsideLibs(rule: string): readonly string[] {
     .split('/')
     .filter((segment) => segment !== '' && segment !== '.')
     .join('/');
-  const found = inside(clean, true);
+  // `**./x` can leave a `.` for a folder's name, which no file has and Docker would drop.
+  const found = inside(spelledForFolder(clean)).filter((line) => !line.split('/').includes('.'));
   if (found.includes('')) return [WHOLE_LIBS_RULE];
   return [...new Set(found)].map((line) =>
     // `libs/#x` is a rule, but on its own `#x` reads as a comment; Docker drops the `./`.

@@ -705,6 +705,8 @@ function credentialsEntry(
         `make its path in ${joinPath(memberRoot, CONFIG_MODULE)} relative to ${memberRoot}.`,
     };
   }
+  // Inside a folder that moves whole, the file goes along and its path still holds.
+  if (ADOPTED_DIRECTORIES.includes(segments[0] ?? '')) return {};
   if (segments.some(isToolFolder)) {
     return {
       note:

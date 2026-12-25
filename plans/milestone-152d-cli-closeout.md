@@ -187,12 +187,15 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
     recorded, relative to `libs/`, in the manifest's top-level `libsDockerignore` and rendered as
     `libs/<rule>` (audit finding F1, option A). `workspace/libs-ignore.ts` rewrites a rule by
     Docker's matching: a first segment that is a pattern, `**` at any depth, and a leading `**`
-    before plain text, which means "ends with". It was compared with `docker build` on 67 chosen and
-    700 random rules (199 of the random ones took a file of `libs/` out), with no difference. A rule
-    that leaves nothing in the folder is kept, with a note, because a library added later would be
-    left out too. A rule whose rewrite the manifest reader would refuse, or whose syntax changes
-    meaning under a prefix (`^` outside a set, a slash inside a set or after a backslash), refuses
-    the adoption before the first move.
+    before plain text, which means "ends with". A leading `**` before plain text means "ends with"
+    only at the start of a rule, so `**.key` is rendered as `**/*.key` after `apps/<name>/` or
+    `libs/`. Both rewrites were compared with `docker build` on 67 chosen and about 1,600 random
+    rules; the last runs found no file that a rule had kept out. A rule that leaves nothing in the
+    folder is kept, with a note, because a library added later would be left out too. A rule whose
+    rewrite the manifest reader would refuse, or whose syntax changes meaning under a prefix (`^`
+    outside a set; an empty set or one with a slash, a backslash or a class; a backslash before a
+    slash, a star, or a letter or digit other than `d`, `s`, `w`), refuses the adoption before the
+    first move.
   - A negated line of the project's own refuses the whole adoption before the first move and names
     the line: rendered at the root it could copy a secret into an image, and left out it would empty
     the image of a project that lists what to keep.

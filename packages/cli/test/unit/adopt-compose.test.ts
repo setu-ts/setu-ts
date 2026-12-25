@@ -276,6 +276,16 @@ describe('the credentials file', () => {
     expect(fs.read('/work/shop/apps/shop/secrets/prod.json')).toBe('the app\n');
   });
 
+  it('moves with a folder that moves, whatever folder it is in', async () => {
+    const path = 'src/node_modules/cred.json';
+    const { fs, out } = await adopt({
+      [CONFIG]: withPath(`'${path}'`),
+      [`/work/shop/${path}`]: 'mine\n',
+    });
+    expect(fs.read(`/work/shop/apps/shop/${path}`)).toBe('mine\n');
+    expect(out).not.toContain('was not moved');
+  });
+
   it.each([
     '.git/config',
     './.git/config',
@@ -430,6 +440,8 @@ describe('a rule for the libs/ folder that stays at the root', () => {
     ['libs/*', '*'],
     ['libs/**/*', '**/*'],
     ['libs/?*', '?*'],
+    ['libs/?**', '?**'],
+    ['libs/*?*', '*?*'],
   ])('says so when %s leaves nothing in the folder', async (rule, recorded) => {
     const { fs, out } = await adopt(project(`${rule}\n`));
     expect(rendered(fs)).toEqual([`libs/${recorded}`]);
@@ -454,6 +466,14 @@ describe('a rule for the libs/ folder that stays at the root', () => {
       expect(err).toContain(`has the line "${rule}", which ${problem}`);
       expect(fs.projectWrites).toEqual([]);
     }
+  });
+
+  it('keeps "ends with" for the member and for the folder', async () => {
+    const { fs } = await adopt(project('**.key\n'));
+    const lines = fs.read('/work/shop/.dockerignore').split('\n');
+    expect(lines).toContain('apps/shop/**/*.key');
+    expect(lines).toContain('libs/**/*.key');
+    expect(lines).not.toContain('apps/shop/**.key');
   });
 
   it('writes a manifest it can read back for a rule that needs `./`', async () => {
@@ -661,7 +681,7 @@ describe('the broker the project already uses', () => {
     expect(out).not.toContain('was not copied');
   });
 
-  it('names the variable for a microservice starter too', async () => {
+  it('says a microservice starter keeps its own address', async () => {
     const { code, fs, out, err } = await adopt({
       '/work/shop/package.json': '{"dependencies":{"@setu-ts/microservice-starter":"^0.14.0"}}\n',
       [CONFIG]: `import { createMicroserviceApp } from '@setu-ts/microservice-starter';
@@ -672,7 +692,22 @@ export const createApp = () =>
     expect(code, err).toBe(0);
     expect(manifestOf(fs).broker).toBe('redis');
     expect(manifestOf(fs).brokerUrl).toBeUndefined();
-    expect(out).toContain('was not copied: set REDIS_URL to it');
+    expect(out).toContain('was not copied: the service keeps its own');
+    expect(out).not.toContain('REDIS_URL to it');
+    expect(out).not.toContain('canary');
+  });
+
+  it('does not advise about the address of a starter queue on another backend', async () => {
+    const { out } = await adopt({
+      '/work/shop/package.json': '{"dependencies":{"@setu-ts/microservice-starter":"^0.14.0"}}\n',
+      [CONFIG]: `import { createMicroserviceApp } from '@setu-ts/microservice-starter';
+export const createApp = () => createMicroserviceApp({
+  messaging: { broker: 'redis-streams', url: 'redis://cache:6379' },
+  queue: { backend: 'rabbitmq', url: 'amqp://ada:canary@rabbit:5672' },
+});
+`,
+    });
+    expect(out).not.toContain('was not copied');
     expect(out).not.toContain('canary');
   });
 

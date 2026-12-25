@@ -14377,8 +14377,8 @@ Kubernetes renderers apply. An absent field keeps its existing default.
 
 `deploy.dockerignore` (relative to the member's folder) and the manifest's top-level
 `libsDockerignore` (relative to `libs/`), both since 0.15.0, are lists of rules added to the root
-`.dockerignore`. A `!` rule, a comment, a leading `/`, `..` or a rule naming the whole folder is
-refused; `libsDockerignore` alone accepts `**`.
+`.dockerignore`. Both refuse a `!` rule, a comment, a leading `/`, `..` and `.`; `**` is accepted
+and leaves the whole folder out.
 
 `periodSeconds` is at least 1, `initialDelaySeconds` is at least 0, and `retries` is at least 1. An
 invalid known value refuses the whole manifest with `invalid-deploy-setting`, the exact field path
@@ -14625,15 +14625,16 @@ manifests, entries, `setu.config.ts`, tool settings, `src/`, `app/`, `test/`, `d
 and folders, `components.json`, the configured dotenv pair and the encrypted credentials file. A
 workspace has one lockfile and one history, both at the top, so `.git`, CI configuration,
 `deno.lock` and `node_modules` stay at the root. Anything else stays too, and the run lists it. A
-credentials file configured under the root's `.git`, `.setu-ts` or `node_modules` is not moved.
+credentials file configured in a `.git`, `.setu-ts` or `node_modules` folder is not moved, unless a
+folder around it moves.
 
 The workspace records the broker the project's `MessagingPlugin` (or, without messaging,
 `QueuePlugin`) names, or `memory` with the reason. A broker address that is more than a host, port
-and path may hold a password, so it is not recorded; a real run names the variable to set. The
-project's `.dockerignore` rules become the member's `deploy.dockerignore`. Those that reach into the
-project's own `libs/` folder, which stays at the root, are also recorded as the manifest's
-`libsDockerignore` (since 0.15.0): rules relative to `libs/`, rendered into the root
-`.dockerignore`.
+and path may hold a password, so it is not recorded; a real run names the variable to set, or says
+that the service keeps its own. The project's `.dockerignore` rules become the member's
+`deploy.dockerignore`. Those that reach into the project's own `libs/` folder, which stays at the
+root, are also recorded as the manifest's `libsDockerignore` (since 0.15.0): rules relative to
+`libs/`, rendered into the root `.dockerignore`.
 
 <!-- version:history -->
 

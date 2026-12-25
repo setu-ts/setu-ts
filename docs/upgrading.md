@@ -181,7 +181,7 @@ named with what to add. A `.env.test` of your own is left alone.
 - **Full-stack:** a PATCH ignores `null`. Generate the same module in a scratch project and copy its
   `<name>.types.ts` and the `_apply` function of its `<name>.service.ts`. A blank value or `null` in
   a PATCH then clears the field. `form.get()` answers `null` for an input the form lacks, so pass
-  `form.get('note') ?? undefined` there.
+  `form.get('note') ?? undefined` there, or `?? 'false'` for a checkbox.
 - **Any other module:** nothing.
 
 ### Repair the files `setu.E021` and `setu.E022` name

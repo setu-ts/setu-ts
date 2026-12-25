@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { cannotBeCarried, rulesInsideLibs } from '../../../src/workspace/libs-ignore.ts';
+import {
+  cannotBeCarried,
+  rulesInsideLibs,
+  spelledForFolder,
+} from '../../../src/workspace/libs-ignore.ts';
 
 /**
  * Each row was checked against `docker build`: the project with the rule, and the
@@ -21,6 +25,15 @@ describe('a project rule rewritten for its libs/ folder', () => {
     ['lib[a-s]/ok.ts', ['ok.ts']],
     ['lib[^a]/ok.ts', ['ok.ts']],
     ['lib\\w/ok.ts', ['ok.ts']],
+    // A set can stand for a slash; `*` and `?` cannot.
+    ['libs[^a]secret.key', ['secret.key']],
+    ['li*[+-9]ok*', ['ok*']],
+    ['libs[a-z]ok.ts', []],
+    ['libs[^a]', []],
+    ['l**./ok.ts', []],
+    ['**./*', []],
+    ['l**s[^a]ok.ts', ['**/s[^a]ok.ts']],
+    ['libs[^a]/ok.ts', []],
     // `**` reaches any depth, the folder itself included.
     ['**/*.key', ['**/*.key']],
     ['**/libs/secret.key', ['**/libs/secret.key', 'secret.key']],
@@ -76,7 +89,7 @@ describe('a project rule rewritten for its libs/ folder', () => {
 describe('a rule that cannot be carried to another folder', () => {
   it.each([
     ['**/a^b', true],
-    ['^libs/x', true],
+    ['^libs/*.key', true],
     ['libs\\/x', true],
     ['l\\**ibs/x', true],
     ['libs[/]x', true],
@@ -85,10 +98,27 @@ describe('a rule that cannot be carried to another folder', () => {
     ['lib[]s]/x', true],
     ['lib[^a]/x', false],
     ['lib[a-s]/**/*.key', false],
+    ['\\Alibs/x', true],
     ['a\\^b', false],
     ['lib\\s/#x', false],
     ['**/*.key', false],
   ])('%s: %s', (rule, expected) => {
     expect(cannotBeCarried(rule)).toBe(expected);
+  });
+});
+
+/** Without the change, `docker build` puts the file back into the image. */
+describe('a rule written after a folder', () => {
+  it.each([
+    ['**.key', '**/*.key'],
+    ['./**.key', './**/*.key'],
+    ['**s/ok.ts', '**/*s/ok.ts'],
+    ['**/*.key', '**/*.key'],
+    ['**', '**'],
+    ['**/', '**/'],
+    ['**.k?y', '**.k?y'],
+    ['config/**.key', 'config/**.key'],
+  ])('%s is spelled %s', (rule, expected) => {
+    expect(spelledForFolder(rule)).toBe(expected);
   });
 });

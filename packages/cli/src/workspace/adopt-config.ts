@@ -15,6 +15,7 @@
  * @module
  */
 
+import { CONFIG_MODULE } from '../constants.ts';
 import { identifierName, isNode, nodeList, stringValue, type AstNode } from '../diagnostics/ast.ts';
 import { CONFIG_PARSER_OPTIONS, type ConfigParser } from '../diagnostics/config-ast.ts';
 import { NODE_REDIS_FACTORY } from '../templates/node-redis.ts';
@@ -748,19 +749,15 @@ export function planAdoptedBus(
     const own = config[capability];
     if (own.kind !== 'named') continue;
     const { symbol: factory } = CAPABILITY_CALLS[capability];
-    if (
-      !omitted.has(capability) &&
-      spec.connection?.urlOverridable === true &&
-      own.endpoint.literal !== undefined &&
-      own.endpoint.literal !== '' &&
-      !isPlainAddress(own.endpoint.literal)
-    ) {
-      notes.push(
-        `${factory}'s address has more than a host, port and path, so it may hold a password and was not copied: ` +
-          `set ${spec.connection.variable} to it. Without that, the transport module uses ${spec.connection.localDefault}.`,
-      );
+    if (!present[capability]) {
+      // Only a starter's own option: its call takes nothing from the transport module.
+      if (capability === deciding && own.endpoint.literal && !isPlainAddress(own.endpoint.literal))
+        notes.push(
+          `The address in ${CONFIG_MODULE} has more than a host, port and path, so it may hold a password and was not copied: ` +
+            'the service keeps its own, and the workspace runs its broker at the default address.',
+        );
+      continue;
     }
-    if (!present[capability]) continue;
     const { backend } = own;
     if (omitted.has(capability)) {
       if (backend !== 'memory' && backend !== 'custom')
@@ -795,6 +792,17 @@ export function planAdoptedBus(
     ) {
       notes.push(
         `${factory} builds its connection in code; the transport module reads one address from ${variable}, so set that variable.`,
+      );
+    }
+    if (
+      spec.connection?.urlOverridable === true &&
+      own.endpoint.literal !== undefined &&
+      own.endpoint.literal !== '' &&
+      !isPlainAddress(own.endpoint.literal)
+    ) {
+      notes.push(
+        `${factory}'s address has more than a host, port and path, so it may hold a password and was not copied: ` +
+          `set ${spec.connection.variable} to it. Without that, the transport module uses ${spec.connection.localDefault}.`,
       );
     }
     if (spec.connection?.urlOverridable === false && own.endpoint.literal !== undefined) {

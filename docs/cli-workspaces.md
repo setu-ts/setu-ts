@@ -210,8 +210,8 @@ Each member may carry a `deploy` object in `setu.workspace.json`. An absent fiel
   folder. `setu adopt` fills it from the project's own file.
 - `libsDockerignore` is the same kind of list for the root `libs/` folder, which every member's
   image copies. It sits at the top level of `setu.workspace.json`, beside `members`. Run `setu sync`
-  after you change either list. Both refuse a `!` rule, a comment, a leading `/`, `..` and a rule
-  that names the whole folder, except `**` in `libsDockerignore`.
+  after you change either list. Both refuse a `!` rule, a comment, a leading `/`, `..` and `.`; `**`
+  is accepted and leaves the whole folder out.
 - An invalid known value refuses the whole manifest with `invalid-deploy-setting`, the exact field
   path and its requirement.
 - An unknown key, at any level, is ignored and kept in `setu.workspace.json` until you fix or remove
@@ -291,8 +291,9 @@ A real run prints the notes below. `--dry-run` lists only the files, and what st
 
 - What moves: source, tests, manifest and tool settings, plus `docker/`, `Dockerfile`,
   `.dockerignore`, `public/`, `.env.test`, `main.dev.ts`, the Drizzle and Prisma config and folders,
-  `components.json` and the encrypted credentials file. A credentials file under the root's `.git`,
-  `.setu-ts` or `node_modules` stays where it is, and the run says so.
+  `components.json` and the encrypted credentials file. A credentials file in a `.git`, `.setu-ts`
+  or `node_modules` folder stays where it is, and the run says so; one inside a folder that moves,
+  such as `src/`, goes with it.
 - The workspace's broker is the one `MessagingPlugin` names in `setu.config.ts` (`QueuePlugin` when
   there is no messaging). When it cannot be read, or a workspace has no such broker, `memory` is
   recorded and the run says so. A capability on another backend, or a queue with another connection
@@ -300,17 +301,18 @@ A real run prints the notes below. `--dry-run` lists only the files, and what st
   RPC change leaves that queue where it is.
 - A broker address written in the config is recorded only when it is a plain host, port and path.
   With a user, a password or a query it is not copied into another file, and the run names the
-  variable to set.
+  variable to set, or says that the service keeps its own.
 - The project's own Compose file moves with it, and the workspace's own takes the name
   `<name>-workspace`, so the two stacks stay apart. A port both publish is named.
 - The rules of the project's `.dockerignore` are recorded in the member's `deploy.dockerignore` and
   rendered into the root's file, because a member's image is built from the root. A `libs/` folder
   of the project's own stays at the root, so the rules that reach into it are also recorded in
-  `libsDockerignore`. When a rule leaves nothing in the folder, as `libs` or `libs/*` do, the run
-  says that no image gets it.
+  `libsDockerignore`. When a rule leaves nothing in the folder, as `libs`, `libs/*` or `libs/**/*`
+  do, the run says that no image gets it.
 - A `.dockerignore` with a `!` rule, a rule with `..`, or pattern syntax that cannot be carried to
-  another folder (a `^` outside a set, a set with a slash or a class such as `[:alpha:]`, an escaped
-  slash or star) is refused before the first move, and the line is named.
+  another folder (a `^` outside a set; a set that is empty or holds a slash, a backslash or a class
+  such as `[:alpha:]`; a backslash before a slash, a star, or a letter or digit other than `d`, `s`
+  and `w`) is refused before the first move, and the line is named.
 - When `.gitignore` has a rule anchored to something that moves, such as `/prisma/dev.db`, the
   project's rules are repeated in `apps/<member>/.gitignore`. The root file is not changed.
 - A file of yours at a path the workspace writes, such as one under `k8s/`, is refused before the

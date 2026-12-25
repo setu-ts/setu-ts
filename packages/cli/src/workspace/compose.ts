@@ -42,6 +42,7 @@ import {
 import type { GeneratedFile, WriteOutcome } from '../utils/file-writer.ts';
 import { classifyFiles, formatDryRunOutcome } from '../utils/file-writer.ts';
 import { hostVariable } from './discovery-module.ts';
+import { spelledForFolder } from './libs-ignore.ts';
 import { LIBS_DIR } from './library.ts';
 import {
   MEMBERS_DIR,
@@ -796,11 +797,12 @@ secrets:
       path: DOCKERIGNORE,
       contents: renderDockerignore('workspace', [
         ...members.flatMap((member) =>
-          [...(member.envFilePaths ?? []), ...(member.deploy?.dockerignore ?? [])].map(
-            (path) => `${MEMBERS_DIR}/${member.name}/${path}`,
-          ),
+          [
+            ...(member.envFilePaths ?? []),
+            ...(member.deploy?.dockerignore ?? []).map(spelledForFolder),
+          ].map((path) => `${MEMBERS_DIR}/${member.name}/${path}`),
         ),
-        ...(manifest.libsDockerignore ?? []).map((path) => `${LIBS_DIR}/${path}`),
+        ...(manifest.libsDockerignore ?? []).map((rule) => `${LIBS_DIR}/${spelledForFolder(rule)}`),
       ]),
       managed: true,
     },
