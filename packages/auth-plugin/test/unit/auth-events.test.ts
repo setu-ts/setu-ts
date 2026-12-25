@@ -31,6 +31,7 @@ import type { ReportedAuthenticationEvent } from '../../src/events/auth-events.t
 import {
   droppedWarning,
   LISTENER_FAILED_WARNING,
+  REWAKES_PER_MS,
   slowListenerWarning,
 } from '../../src/events/listener-queue.ts';
 import type { AuthEventOptions } from '../../src/index.ts';
@@ -673,6 +674,26 @@ describe('AuthEventSource — the source behind CAPABILITIES.AUTH_EVENTS', () =>
       await settle();
       expect(warnings.filter((line) => line.includes('missed'))).toEqual([]);
       expect(timers.size).toBe(0);
+    });
+
+    it('wakes a full queue behind a hung listener a bounded number of times', async () => {
+      const { source, warnings, runtime, handed, advance } = setup({
+        requestsEnd: true,
+        maxPending: 1_000,
+      });
+      const setTimer = vi.spyOn(runtime, 'setTimeout');
+      source.subscribe(forever);
+      for (let i = 0; i < 400; i++) {
+        source.emit(failure());
+        await advance(1);
+      }
+      setTimer.mockClear();
+      await advance(24_600);
+      // Each expiry woke every waiting event: 400 a millisecond, 80,000 in all.
+      expect(setTimer.mock.calls.length).toBeLessThan(400 * REWAKES_PER_MS * 2);
+      await advance(1_000);
+      expect(await settled(Promise.all(handed))).toBe(true);
+      expect(warnings.some((line) => line.includes('missed'))).toBe(true);
     });
 
     it('drops the events whose requests ended, and only those', async () => {

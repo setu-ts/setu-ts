@@ -307,6 +307,28 @@ describe('password reset', () => {
     built = undefined;
   });
 
+  it('leaves no unhandled rejection when an async logger fails', async () => {
+    const logger = recordingLogger();
+    built = await buildAccountApp({ logger });
+    built.directory.findByEmail = () => Promise.reject(new Error('db down'));
+    let calls = 0;
+    logger.warn = (): Promise<void> => {
+      calls++;
+      return Promise.reject(new Error('log sink down'));
+    };
+    const unhandled: unknown[] = [];
+    const record = (reason: unknown): void => void unhandled.push(reason);
+    process.on('unhandledRejection', record);
+    try {
+      await flowsOf(built).requestPasswordReset('alice@example.com');
+      await vi.waitFor(() => expect(calls).toBe(1));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      process.off('unhandledRejection', record);
+    }
+    expect(unhandled).toEqual([]);
+  });
+
   it('mails through a template when one is named', async () => {
     built = await buildAccountApp({
       accounts: {

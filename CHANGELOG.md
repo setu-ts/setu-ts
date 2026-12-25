@@ -87,6 +87,11 @@ All notable changes to this project are documented here. The format follows
   pool was full or the database could not be reached; both read alike before.
 - **database-plugin** (M152a) — Under column isolation a write compares the tenant exactly, so
   tenant `Acme` can no longer change or delete rows of `acme` on a column that ignores case.
+- **database-plugin** (M152a) — The tenant data store refuses a tenant id with an unpaired surrogate
+  (404 `TenantIdRefusedError`), which a database stores as another tenant's id.
+- **database-plugin, auth-plugin** (M152a) — A logger that throws or rejects no longer fails a
+  repository call or ends the process through the lines of `DatabasePlugin`, the tenant pool and the
+  account flows.
 - **cloudflare-plugin, database-plugin, common** (M152a) — `updateWhere` and `deleteWhere` work in
   D1 and memory-adapter transactions. A row that is another tenant's by the commit is no longer
   written: the commit throws `SerializationConflictError` (409) and saves nothing.

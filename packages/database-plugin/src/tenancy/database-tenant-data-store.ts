@@ -89,6 +89,7 @@ import type {
 import { ENTITY_FIELD_RESOLVER } from '../adapters/drizzle/field-for-column.ts';
 import {
   TenantColumnUnresolvedError,
+  TenantIdRefusedError,
   TenantSchemaConflictError,
   UnsupportedQueryFeatureError,
 } from '../errors.ts';
@@ -413,6 +414,18 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
   }
 
   /**
+   * The isolation arm one tenant's call runs in.
+   *
+   * @throws {TenantIdRefusedError} When the id holds an unpaired surrogate:
+   *   database drivers store U+FFFD in its place, so such an id would read as
+   *   itself and write as another tenant
+   */
+  #isolationFor(tenantId: string): IsolationMode {
+    if (typeof tenantId === 'string' && !tenantId.isWellFormed()) throw new TenantIdRefusedError();
+    return this.#effectiveIsolation();
+  }
+
+  /**
    * The effective tenant column: a `'column'` strategy's column if one was
    * handed to {@linkcode useIsolation}, else the configured `tenantColumn`,
    * else `'tenant_id'`.
@@ -599,7 +612,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
   }
 
   async findAll<E>(tenantId: string, entity: string): Promise<readonly E[]> {
-    const isolation = this.#effectiveIsolation();
+    const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(
         tenantId,
@@ -631,7 +644,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
   }
 
   async findById<E, Id>(tenantId: string, entity: string, id: Id): Promise<E | null> {
-    const isolation = this.#effectiveIsolation();
+    const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(
         tenantId,
@@ -649,7 +662,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     entity: string,
     filter: Readonly<Record<string, unknown>>,
   ): Promise<readonly E[]> {
-    const isolation = this.#effectiveIsolation();
+    const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       assertEqualityFilter(filter);
       return this.#isolatedRun(
@@ -671,7 +684,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     entity: string,
     data: Readonly<Record<string, unknown>>,
   ): Promise<E> {
-    const isolation = this.#effectiveIsolation();
+    const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(
         tenantId,
@@ -692,7 +705,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     id: Id,
     data: Readonly<Record<string, unknown>>,
   ): Promise<E | null> {
-    const isolation = this.#effectiveIsolation();
+    const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(
         tenantId,
@@ -745,7 +758,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
   }
 
   async delete<Id>(tenantId: string, entity: string, id: Id): Promise<boolean> {
-    const isolation = this.#effectiveIsolation();
+    const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(tenantId, entity, isolation, (repo) => repo.delete(id as EntityKey));
     }
@@ -806,7 +819,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     where: WritePrecondition,
     data: Readonly<Record<string, unknown>>,
   ): Promise<E | null> {
-    const isolation = this.#effectiveIsolation();
+    const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(tenantId, entity, isolation, async (repo) => {
         if (repo.updateWhere === undefined) throw conditionalWriteRefusal('updateWhere');
@@ -851,7 +864,7 @@ export class DatabaseTenantDataStore implements ITenantDataStore {
     id: Id,
     where: WritePrecondition,
   ): Promise<boolean> {
-    const isolation = this.#effectiveIsolation();
+    const isolation = this.#isolationFor(tenantId);
     if (isolation.kind !== 'column') {
       return this.#isolatedRun(tenantId, entity, isolation, async (repo) => {
         if (repo.deleteWhere === undefined) throw conditionalWriteRefusal('deleteWhere');

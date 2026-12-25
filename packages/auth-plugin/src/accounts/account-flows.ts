@@ -4,7 +4,7 @@
  *
  * @module
  */
-import { CAPABILITIES } from '@setu-ts/common';
+import { CAPABILITIES, isPromiseLike } from '@setu-ts/common';
 import type {
   AccountFlowCallOptions,
   EmailVerificationOutcome,
@@ -409,11 +409,14 @@ export class AccountFlowsService implements IAccountFlows {
     );
   }
 
-  /** Logs a detached failure with no address or error text; a throwing logger cannot escape. */
+  /** Logs a detached failure with no address or error text; a logger that fails cannot escape. */
   #warn(message: string, metadata: { readonly stage: 'lookup' | 'send' | 'configuration' }): void {
     try {
       if (this.#deps.services.has(CAPABILITIES.LOGGER)) {
-        this.#deps.services.get(CAPABILITIES.LOGGER).warn(`account flows: ${message}`, metadata);
+        const logger = this.#deps.services.get(CAPABILITIES.LOGGER);
+        const result = logger.warn(`account flows: ${message}`, metadata) as unknown;
+        // An async logger can reject after this returns.
+        if (isPromiseLike(result)) Promise.resolve(result).catch(() => {});
       }
     } catch {
       // A failing logger must not turn a delivery failure into an unhandled rejection.

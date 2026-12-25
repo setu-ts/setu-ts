@@ -26,6 +26,13 @@ export type AuthEventListener = (event: AuthenticationEvent) => Promise<void>;
 /** How many sign-ins and sign-outs may go in a row while a failure waits. */
 export const PRIORITY_RUN = 10;
 
+/**
+ * How many waiting events one listener's queue may wake again per millisecond.
+ * Each expiry wakes every waiting event, so without this bound a full queue
+ * behind a hung listener would spend its time setting timers.
+ */
+export const REWAKES_PER_MS = 10;
+
 /** The least time between two warnings of one kind about one listener. */
 export const WARNING_INTERVAL_MS = 60_000;
 
@@ -244,8 +251,12 @@ export class ListenerQueue {
    * Wakes a waiting event at the earliest expiry before its own turn, so an
    * event is never stuck behind a call whose request has ended. The timer
    * belongs to the event's own request, like its call.
+   *
+   * An event woken before its turn waits longer the more events wait with it,
+   * so all of them together wake at most {@linkcode REWAKES_PER_MS} times a
+   * millisecond, and never past its own expiry.
    */
-  #armExpiry(delivery: Delivery): void {
+  #armExpiry(delivery: Delivery, woken = false): void {
     if (delivery.state !== 'waiting' || delivery.expiresAt === Infinity) return;
     const { runtime } = this.#options;
     const earliest = Math.min(
@@ -253,15 +264,18 @@ export class ListenerQueue {
       this.#priority[0]?.expiresAt ?? Infinity,
       this.#failures[0]?.expiresAt ?? Infinity,
     );
+    const now = runtime.hrtime();
+    const share = woken ? (this.#priority.length + this.#failures.length) / REWAKES_PER_MS : 0;
+    const wait = Math.min(Math.max(earliest - now, share), delivery.expiresAt - now);
     delivery.timer = runtime.setTimeout(
       () => {
         // Not stopped in time: `timer` may hold the slow-call timer by now.
         if (delivery.state !== 'waiting') return;
         delivery.timer = undefined;
         this.#advance();
-        this.#armExpiry(delivery);
+        this.#armExpiry(delivery, true);
       },
-      Math.max(1, Math.ceil(earliest - runtime.hrtime())),
+      Math.max(1, Math.ceil(wait)),
     );
   }
 

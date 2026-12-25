@@ -9,9 +9,10 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { EntityKey, IServiceRegistry } from '@setu-ts/common';
-import { EntityNotFoundError, CAPABILITIES } from '@setu-ts/common';
+import { EntityNotFoundError, CAPABILITIES, httpStatusHintOf } from '@setu-ts/common';
 
 import type { IDatabaseService, IRepository } from '../../src/interfaces/index.ts';
+import { TenantIdRefusedError } from '../../src/errors.ts';
 import {
   createDatabaseTenantDataStore,
   DatabaseTenantDataStore,
@@ -302,6 +303,39 @@ describe('DatabaseTenantDataStore (M101c, V8-8)', () => {
       expect(fake.calls.filter((call) => call.method !== 'findById')).toHaveLength(2);
     });
   }
+  it('refuses a tenant id with an unpaired surrogate before any database call', async () => {
+    // A driver stores U+FFFD for the surrogate, which is this row's tenant.
+    const { store: parent, repo } = storeWith([{ id: '1', name: 'alpha', tenant_id: 'x\uFFFD' }]);
+    for (const store of [parent, parent.withUnitOfWork({ getRepository: () => repo() })]) {
+      const calls = [
+        () => store.findAll('x\uD800', 'Patient'),
+        () => store.findById('x\uD800', 'Patient', '1'),
+        () => store.find('x\uD800', 'Patient', { name: 'alpha' }),
+        () => store.create('x\uD800', 'Patient', { name: 'new' }),
+        () => store.update('x\uD800', 'Patient', '1', { name: 'changed' }),
+        () => store.update('x\uD800', 'Patient', '1', {}),
+        () => store.delete('x\uDFFF', 'Patient', '1'),
+        () => store.updateWhere!('x\uD800', 'Patient', '1', { name: 'alpha' }, { name: 'b' }),
+        () => store.deleteWhere!('x\uD800', 'Patient', '1', { name: 'alpha' }),
+      ];
+      for (const call of calls) {
+        const error = await call().then(
+          () => undefined,
+          (reason: unknown) => reason,
+        );
+        expect(error).toBeInstanceOf(TenantIdRefusedError);
+        expect((error as Error).message).toMatch(/well-formed text/);
+        expect(httpStatusHintOf(error)?.status).toBe(404);
+      }
+    }
+    expect(repo().calls).toEqual([]);
+    // Whole characters outside the basic plane are pairs, and pass.
+    expect(await parent.findById('x\uFFFD', 'Patient', '1')).toMatchObject({ name: 'alpha' });
+    expect(await parent.create('t\u{1F600}', 'Patient', {})).toMatchObject({
+      tenant_id: 't\u{1F600}',
+    });
+  });
+
   it('findAll conjoins the tenant column to where', async () => {
     const { store, repo } = storeWith();
     await store.findAll('a', 'Patient');

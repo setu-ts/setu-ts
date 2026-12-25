@@ -172,7 +172,11 @@ export class TenantSchemaConflictError extends Error {
 }
 
 /**
- * Thrown by `TenantDatabases` when a tenant id
+ * Thrown by the tenant data store for a tenant id that is not well-formed text
+ * (since 0.15.0): a database driver stores U+FFFD for an unpaired surrogate, so
+ * the id would name another tenant's rows. No database call is made.
+ *
+ * Also thrown by `TenantDatabases` when a tenant id
  * does not match the tenant-id grammar `^[A-Za-z0-9_-]{1,128}$`: the id is the
  * key the application builds a database from, and one carrying a query
  * fragment, a path separator or a space is an injection attempt, not a
@@ -199,11 +203,14 @@ export class TenantIdRefusedError extends Error {
    * id itself.
    *
    * @param grammar - The tenant-id grammar the check tests against, as the
-   *   regular expression source the refusal names
+   *   regular expression source the refusal names. Without it, the id was not
+   *   well-formed text (since 0.15.0)
    */
-  constructor(grammar: string) {
+  constructor(grammar?: string) {
     super(
-      `TenantDatabases: the tenant id must be a string matching ${grammar}; an id is letters, digits, underscores and hyphens, 1 to 128 characters`,
+      grammar === undefined
+        ? 'DatabaseTenantDataStore: the tenant id must be well-formed text; it holds an unpaired surrogate'
+        : `TenantDatabases: the tenant id must be a string matching ${grammar}; an id is letters, digits, underscores and hyphens, 1 to 128 characters`,
     );
     withHttpStatusHint(this, {
       status: 404,

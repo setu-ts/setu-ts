@@ -174,7 +174,9 @@ new row as unknown.
 
 Store tenant ids unchanged, and give the column a case-sensitive collation without padding where the
 database has one. A column encoder, an `ObjectId` mapping or a blind index's `normalize` that turns
-two ids into one stored value makes them one tenant.
+two ids into one stored value makes them one tenant. The store refuses a tenant id that holds an
+unpaired surrogate with `TenantIdRefusedError` (`404`): a database driver would store another
+character in its place, and so another tenant.
 
 Inside a unit of work on D1, the memory adapter, DynamoDB, Cosmos DB or Bigtable the write waits for
 the commit, which checks the tenant again. If the row is another tenant's by then, the commit throws
