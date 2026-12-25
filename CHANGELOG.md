@@ -36,6 +36,8 @@ All notable changes to this project are documented here. The format follows
   versions `@google-cloud/bigtable` 6 and `@sentry/node` 10 bring, so `npm install` no longer fails
   beside them; exporting with a 1.x SDK is refused at start by name.
 - **metrics-plugin** (M152c) — The built-in HTTP metrics carry exemplars.
+- **websocket-plugin** (M152c) — A failing handler on a route or gateway without `onError` is
+  logged.
 - **static-plugin** (M152c) — A 404 carries the configured error body instead of an empty one.
 - **telemetry-plugin** (M152c) — On Workers a request's spans are exported before the invocation
   ends, given `RuntimePlugin({ waitUntil })`.

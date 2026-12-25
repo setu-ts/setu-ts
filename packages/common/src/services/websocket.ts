@@ -342,7 +342,7 @@ export type WebSocketEventHandler = (
  *
  * Every callback may be async; a rejected promise is routed to
  * {@linkcode WebSocketHandlers.onError} rather than becoming an unhandled
- * rejection.
+ * rejection. Without that callback the plugin logs the failure.
  *
  * @since 0.2.0
  */
@@ -425,8 +425,8 @@ export interface WebSocketHandlers {
    */
   onClose?(conn: IWebSocketConnection, event: WebSocketCloseEvent): void | Promise<void>;
   /**
-   * Called on a transport error, and on a rejected promise from any other
-   * callback.
+   * Called on a transport error, and on a throw or a rejected promise from any
+   * other callback. Declaring it replaces the plugin's own log line.
    *
    * @param conn - The affected connection
    * @param error - The error
