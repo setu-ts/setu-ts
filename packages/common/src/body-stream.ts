@@ -65,7 +65,7 @@ export function boundedBodyStream(
   return new ReadableStream<Uint8Array>(
     {
       async pull(controller) {
-        let next: ReadableStreamReadResult<Uint8Array>;
+        let next: BodyRead;
         try {
           next = await reader.read();
           // Cancelled meanwhile: the read ended because of that, not the body.
@@ -93,9 +93,12 @@ export function boundedBodyStream(
   );
 }
 
+/** One read, in the form that both Node's and Deno's own stream types fit. */
+type BodyRead = { readonly done: false; readonly value: Uint8Array } | { readonly done: true };
+
 /** The part of a stream reader the wrapper drives. */
 interface BodyReader {
-  read(): Promise<ReadableStreamReadResult<Uint8Array>>;
+  read(): Promise<BodyRead>;
   cancel(reason?: unknown): Promise<void>;
   releaseLock?(): void;
 }
@@ -108,9 +111,7 @@ function readerOf(source: ReadableStream<Uint8Array> | Promise<Uint8Array> | nul
     async read() {
       const value = await bytes;
       bytes = null;
-      return value === null || value.byteLength === 0
-        ? { done: true, value: undefined }
-        : { done: false, value };
+      return value === null || value.byteLength === 0 ? { done: true } : { done: false, value };
     },
     cancel: () => Promise.resolve(),
   };
