@@ -371,7 +371,8 @@ setu devtool enable                     # a standalone project that already exis
 - The project depends on `redis` rather than `ioredis`. `src/node-redis.ts` exports
   `nodeRedisClient(url)`, which passes `fromNodeRedis` from `@setu-ts/common` a factory that calls
   `createClient({ url })` on first connect, so the telemetry plugin's `redis` instrumentation loads
-  first. Each Redis-backed plugin gets its own client; the realtime backplane gets two.
+  first. Each Redis-backed plugin gets its own client; the realtime backplane gets two, and a Redis
+  Streams broker opens one more connection per subscription, responder and reply inbox.
 - `setu.config.ts` imports the helper rather than `redis`, so `setu check` and later `setu add` runs
   keep reading it.
 - A project importing `nodeRedisClient` is on node-redis; one depending on `ioredis` is on ioredis;

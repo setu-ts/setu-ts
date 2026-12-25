@@ -427,7 +427,7 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
   `MailPlugin()` of an earlier release, count as the CLI's own, so `add mail --provider smtp` still
   upgrades them. Any other call without a sender is left alone and the line is printed.
 - **Tests offline:** every printed override carries a sender too, because it replaces the one above.
-- **Why:** account and notification mail have no other sender.
+- **Why:** account mail, and a notification that names no `from`, have no other sender.
 
 ### 3.12 V14-120 — SES and the project's tests (D12)
 
@@ -653,6 +653,9 @@ for both"). It is no register row. Measured on the rendered `scripts/dev` with s
   Ctrl-C and `SIGTERM`, and a service that exits 0. The runner ends once the stopped services have
   ended. During a readiness wait the thrown timeout used to cut that short; now a service that
   ignores `SIGTERM` holds the runner until Ctrl-C, as it always did after startup.
+- **A command that cannot start**, as when a member's folder is missing, has no exit event. Its
+  `error` event takes the same path, with code 1; without a listener it ended the runner and left
+  the started members running. On Deno `spawn` throws, which already stopped them.
 - **Deno:** no change. Its handler calls `Deno.exit` at once; a test proves it.
 - **Existing workspaces** keep their file, because no command rewrites it. The upgrade guide says to
   copy the new one from a fresh workspace of the same runtime, when members have `start:dev` (0.11).

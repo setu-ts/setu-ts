@@ -28,7 +28,7 @@ export interface MemberUnwiredFinding {
   readonly transport: boolean;
   /** Whether the template's empty static service map is still registered. */
   readonly discovery: boolean;
-  /** The lines to add, as `setu adopt` prints them. */
+  /** The changes to make, as `setu adopt` prints them: lines to add, and comments naming what to replace. */
   readonly lines: readonly string[];
 }
 

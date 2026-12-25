@@ -1306,7 +1306,7 @@ async function adoptProject(
       ]);
     }
 
-    // A pre-0.9 project pins the framework through JSR or its npm alias, which
+    // A project may pin the framework through JSR or its npm alias, as the CLI did before 0.9, which
     // the workspace root no longer maps. Its manifest moves onto the npm names.
     const manifestKind = profile.manifestKind;
     // A Deno member's manifest is `deno.json` or `deno.jsonc` (both move), the

@@ -37,7 +37,7 @@ export const NODE_REDIS_IMPORT_LINE: string = `import { ${NODE_REDIS_FACTORY} } 
  * Renders a plugin's `client` value for the node-redis arm.
  *
  * @param connection - The rendered connection-URL expression
- * @returns The call expression, one connection per call
+ * @returns The call expression, one client per call
  */
 export function nodeRedisClientCall(connection: string): string {
   const lines = connection.split('\n');
@@ -77,8 +77,10 @@ export function nodeRedisModuleFile(): GeneratedFile {
     contents: `/**
  * node-redis connections for the Redis-backed plugins (\`--redis-client node-redis\`).
  *
- * One connection per plugin: each plugin closes its client when the application
+ * One client per plugin: each plugin closes its client when the application
  * stops, so a client shared between plugins would be closed under the others.
+ * On the \`redis-streams\` broker each subscription, responder and reply inbox
+ * opens a connection of its own through the same factory.
  * \`fromNodeRedis\` bounds every command (15 s by default) and keeps an
  * \`'error'\` listener attached, without which node-redis would crash the process
  * on a connection error.

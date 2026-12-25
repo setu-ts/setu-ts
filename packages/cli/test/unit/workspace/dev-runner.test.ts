@@ -41,7 +41,6 @@ describe('workspaceDevRunner', () => {
       expect(contents, runtime).toMatch(
         /if \(failed\) return;\n {2}throw new Error\(`Dependency "/,
       );
-      expect(contents, runtime).toContain('if (code === 0 || failed) return;');
     }
   });
 

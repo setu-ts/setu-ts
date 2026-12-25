@@ -234,7 +234,7 @@ export async function memberTransportModule(
  * @param member - The member to check
  * @param options - The capabilities whose line would change the backend they run
  * on, with the reason, and whether the config still registers the empty static map
- * @returns The lines to add, in order, comments included
+ * @returns The lines to add, in order, with comments that say what to replace or remove
  */
 export async function missingModuleCalls(
   fs: IFileSystem,

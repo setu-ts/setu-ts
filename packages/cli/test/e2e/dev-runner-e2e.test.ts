@@ -569,17 +569,20 @@ async function marked(name: string): Promise<boolean> {
  */
 async function launchMembers(
   runtime: 'node' | 'bun' | 'deno',
-  members: readonly (Member & { readonly body: string })[],
+  members: readonly (Member & { readonly body: string; readonly folderMissing?: boolean })[],
 ): Promise<ReturnType<typeof launchGroup>> {
   await nodeFs.writeFile(
     `${root}/setu.workspace.json`,
-    JSON.stringify({ members: members.map(({ body: _body, ...member }) => member) }),
+    JSON.stringify({
+      members: members.map(({ body: _body, folderMissing: _missing, ...member }) => member),
+    }),
   );
   const runner = workspaceDevRunner(workspaceProfile(runtime));
   await nodeFs.mkdir(`${root}/scripts`, { recursive: true });
   await nodeFs.writeFile(`${root}/${runner.path}`, runner.contents);
   const command = `"${process.execPath}" server.mjs`;
   for (const member of members) {
+    if (member.folderMissing === true) continue;
     const dir = `${root}/apps/${member.name}`;
     await nodeFs.mkdir(dir, { recursive: true });
     await (runtime === 'deno'
@@ -709,6 +712,56 @@ process.on('SIGTERM', async () => {
       ]);
       try {
         expect(await launched.status).toBe(7);
+        expect(await listening(api)).toBe(false);
+      } finally {
+        await launched.stop();
+      }
+    },
+  );
+
+  it.skipIf(!installed)(
+    'stops the services it started when another cannot start at all, and exits 1',
+    { timeout: 60_000 },
+    async () => {
+      const api = await unusedPort();
+      const launched = await launchMembers(runtime, [
+        { name: 'api', port: api, body: listeningBody(api, 'api-listening') },
+        {
+          name: 'worker',
+          port: await unusedPort(),
+          dependsOn: ['api'],
+          body: `mark('worker-started');`,
+          folderMissing: true,
+        },
+      ]);
+      try {
+        expect(await launched.status).toBe(1);
+        expect(await marked('api-listening')).toBe(true);
+        if (runtime !== 'deno') expect(launched.output()).toContain('failed in apps/worker');
+        expect(await listening(api)).toBe(false);
+      } finally {
+        await launched.stop();
+      }
+    },
+  );
+
+  // Deno's task runner turns the signal into a code of its own.
+  it.skipIf(!installed || runtime === 'deno')(
+    'exits 1 when a signal ended the first service to fail',
+    { timeout: 60_000 },
+    async () => {
+      const api = await unusedPort();
+      const launched = await launchMembers(runtime, [
+        { name: 'api', port: api, body: listeningBody(api, 'api-listening') },
+        {
+          name: 'worker',
+          port: await unusedPort(),
+          // The group is the command the runner started and everything under it.
+          body: `await until('api-listening');\nprocess.kill(0, 'SIGKILL');`,
+        },
+      ]);
+      try {
+        expect(await launched.status).toBe(1);
         expect(await listening(api)).toBe(false);
       } finally {
         await launched.stop();

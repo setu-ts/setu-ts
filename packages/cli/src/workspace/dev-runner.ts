@@ -307,13 +307,23 @@ async function start(member) {
   });
   children.push(child);
   started.add(member.name);
-  child.once('exit', (code) => {
-    // Only the first failure counts: the members \`shutdown\` stops exit too, and
-    // their codes must not replace the one that explains the run.
-    if (code === 0 || failed) return;
+  // Only the first failure counts: the members \`shutdown\` stops exit too, and
+  // their codes must not replace the one that explains the run.
+  const fail = (code) => {
+    if (failed) return;
     failed = true;
-    process.exitCode = code ?? 1;
+    process.exitCode = code;
     shutdown();
+  };
+  child.once('exit', (code) => {
+    if (code !== 0) fail(code ?? 1);
+  });
+  // A command that cannot start, as when the member's folder is missing, has no exit.
+  child.once('error', (error) => {
+    process.stderr.write(
+      \`Member "\${member.name}" failed in apps/\${member.name}: \${error.message}\\n\`,
+    );
+    fail(1);
   });
 }
 

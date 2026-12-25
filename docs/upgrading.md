@@ -201,9 +201,9 @@ real run: any value used to turn it off.
 
 **Who:** workspace members made before 0.12, or by `setu adopt` (`@setu-ts/cli`).
 
-`setu check` reports a member that imports nothing from `src/transport/index.ts` as `setu.W009`, and
-`setu check --strict` fails. Run `setu sync` first if that file is missing, then add the lines the
-finding prints.
+`setu check` reports a member that imports nothing from `src/transport/index.ts`, or that still
+registers the empty service map, as `setu.W009`, and `setu check --strict` fails. Run `setu sync`
+first if that file is missing, then make the changes the finding prints.
 
 ### Check a project `setu adopt` converted with 0.14
 
