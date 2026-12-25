@@ -238,6 +238,8 @@ export class ChannelRegistry {
   }
 
   #add(name: string, conn: ISseConnection, channel: SseChannelImpl): void {
+    // Its close already ran, so nothing would ever take it out again.
+    if (!conn.isOpen) return;
     let entry = this.#channels.get(name);
     if (entry === undefined) {
       entry = { channel, members: new Set() };

@@ -31,6 +31,16 @@ function makeFakeConn(id: string): ISseConnection {
   };
 }
 
+describe('a closed connection', () => {
+  it('is never added, since its close has already run', () => {
+    const registry = new ChannelRegistry();
+    const conn = makeFakeConn('1');
+    conn.close();
+    registry.get('news').add(conn);
+    expect(registry.peek('news')?.size ?? 0).toBe(0);
+  });
+});
+
 describe('SseChannelImpl', () => {
   it('should have size 0 initially', () => {
     const channel = new SseChannelImpl();

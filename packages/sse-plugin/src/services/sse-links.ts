@@ -49,8 +49,9 @@ export class SseLinks {
    * Opens a stream's link. Called from the request that opened the stream.
    *
    * @param conn - The stream
-   * @returns `false` when the link could not open; the caller closes the
-   *   stream, which would miss everything published elsewhere
+   * @returns `false` when the backplane threw instead of giving a link; the
+   *   caller closes the stream, which would miss everything published
+   *   elsewhere. A link whose socket fails to open reopens it itself.
    */
   open(conn: ISseConnection): boolean {
     try {

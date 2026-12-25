@@ -243,4 +243,21 @@ describe.skipIf(skip)('SSE channels on workerd across two Workers', () => {
     },
     CASE_TIMEOUT_MS,
   );
+
+  it(
+    'closes a hub socket that opens after its stream has ended',
+    async () => {
+      // The hub answers only once the stream, and the request that opened it, are gone.
+      await text('/hub-hold?ms=1500');
+      const s = await stream('a', 'held');
+      await text('/a/events/close?id=held', { method: 'POST' });
+      await until(() => s.ended(), 5000, 'the stream to end');
+      expect(await hubSockets()).toBe(0);
+
+      await sleep(3000);
+
+      expect(await hubSockets()).toBe(0);
+    },
+    CASE_TIMEOUT_MS,
+  );
 });

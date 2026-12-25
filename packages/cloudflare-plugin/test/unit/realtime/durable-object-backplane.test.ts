@@ -295,8 +295,12 @@ describe('DurableObjectBackplane.connect bound', () => {
 
     timers[0]!.fn();
     await refused;
-    // The open reached waitUntil, which must never see the rejection.
-    await expect(held[0]).resolves.toBeUndefined();
+    // The open itself and the bounded wait reached waitUntil. It must never see
+    // the rejection, and holds the open until its late socket is closed.
+    let opened = false;
+    void held[0]!.then(() => (opened = true));
+    await expect(held[1]).resolves.toBeUndefined();
+    expect(opened).toBe(false);
 
     const second = backplane.connect();
     await setImmediate();
@@ -308,8 +312,31 @@ describe('DurableObjectBackplane.connect bound', () => {
     answers[0]!(late);
     await setImmediate();
 
-    expect([late.closed, live.closed]).toEqual([true, false]);
+    expect([late.closed, live.closed, opened]).toEqual([true, false, true]);
     expect(timers.every((t, i) => i === 0 || t.cleared)).toBe(true);
+  });
+
+  it('delivers nothing from a socket it could not close once a newer one is open', async () => {
+    const { backplane, answers } = pendingHub();
+    const received: RealtimeFrame[] = [];
+    const old = linkedPair().client;
+    const live = linkedPair().client;
+    // As workerd refuses to close a socket that another request opened.
+    old.close = () => {
+      throw new Error('Cannot perform I/O on behalf of a different request');
+    };
+    for (const [index, socket] of [old, live].entries()) {
+      if (index > 0) await backplane.close();
+      await backplane.subscribe((frame) => void received.push(frame));
+      const connecting = backplane.connect();
+      await setImmediate();
+      answers[index]!(socket);
+      await connecting;
+    }
+    old.receive(JSON.stringify(FRAME));
+    expect(received).toEqual([]);
+    live.receive(JSON.stringify(FRAME));
+    expect(received).toEqual([FRAME]);
   });
 
   it('rejects a call that joined an attempt another call gave up on', async () => {

@@ -566,10 +566,9 @@ when that connection is a member of the room. Without the arm, `ws.room()` and `
 **SSE channels** work the same way: each stream opens its own link to the hub, from the request that
 serves the stream, and receives the frames of the channels it joined. A channel publish reaches this
 isolate's streams directly and is POSTed to the hub for the others, so it never opens a socket or
-touches one another request owns. A stream whose link cannot open is closed, and the browser
-reconnects. Set the Worker's `compatibility_date` to `2024-10-14` or later: closing a stream from
-another request signals the request that owns its socket, and earlier dates do not allow that
-signal. Four limits remain:
+touches one another request owns. A stream whose link cannot open, or is lost, stays open: the link
+keeps reopening, backing off to 30 s, and frames published by other isolates meanwhile do not reach
+that stream. Four limits remain:
 
 - A stream hears other isolates only once its link has joined the hub; frames published before that
   do not reach it.

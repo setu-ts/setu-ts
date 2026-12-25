@@ -256,8 +256,9 @@ export class SseService implements IService {
       attachRealtimeObserver(conn, observer);
       observer.observe('open', true);
     }
-    // A stream with no link would miss everything published elsewhere, so it is
-    // closed and the client reconnects, as WebSocket rooms do.
+    // A backplane that cannot give the stream a link at all: it would miss
+    // everything published elsewhere, so it is closed. A link that opens and
+    // fails is not this case; it reopens for as long as the stream is open.
     if (this.#links?.open(conn) === false) conn.close();
     return conn;
   }

@@ -79,10 +79,12 @@ export interface ConnectionLinkOptions {
   /** Logger accessor, read when something is reported. */
   readonly logger?: () => ILogger | undefined;
   /**
-   * Keeps an early close's work alive after its connection's request ends
-   * (the backplane's `waitUntil`): the flush of queued frames, or with none
-   * queued the open in flight, whose socket is then closed. Absent, both run
-   * unprotected, and on workerd the hub can keep that socket open.
+   * Keeps each open alive after its connection's request ends (the backplane's
+   * `waitUntil`), so a link closed while it opens still sends what it queued
+   * and closes the socket that arrives. Called when the open starts, in the
+   * request that owns the socket; a close can come from another request, whose
+   * `waitUntil` does not keep this one. Absent, workerd drops that work and the
+   * hub keeps the socket open.
    */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
   /**
@@ -119,8 +121,6 @@ export class ConnectionLink implements IRealtimeConnectionLink {
    * before its link opened does not lose what it already broadcast.
    */
   #flushing = false;
-  /** The open in flight, so an early close can hand it to `waitUntil`. */
-  #opening: Promise<void> | undefined;
   #reopens = 0;
   /** Set once an outage passed the routine reopens and was warned about. */
   #outageReported = false;
@@ -208,18 +208,9 @@ export class ConnectionLink implements IRealtimeConnectionLink {
     if (this.#closed) return;
     this.#closed = true;
     if (this.#socket === undefined && this.#queue.length > 0 && this.#timer === undefined) {
-      // Opening now: deliver nothing more, but send what was queued once open,
-      // kept alive past this connection's request where the platform allows.
+      // Opening now: deliver nothing more, but send what was queued once open.
       this.#flushing = true;
-      if (this.#opening !== undefined) keepAliveQuietly(this.#options.waitUntil, this.#opening);
       return;
-    }
-    if (this.#socket === undefined && this.#timer === undefined && this.#opening !== undefined) {
-      // An open is in flight with nothing to send: `#attach` closes its socket
-      // when it arrives. Kept alive past this connection's request, or a
-      // request that has ended takes that close with it and the hub keeps the
-      // socket open.
-      keepAliveQuietly(this.#options.waitUntil, this.#opening);
     }
     if (this.#queue.length > 0) {
       // Closed while waiting to reopen: nothing can carry these any more.
@@ -250,7 +241,7 @@ export class ConnectionLink implements IRealtimeConnectionLink {
       this.#lost();
       return;
     }
-    this.#opening = pending.then(
+    const opening = pending.then(
       (response) => {
         let socket: IDurableObjectClientSocket;
         try {
@@ -266,6 +257,7 @@ export class ConnectionLink implements IRealtimeConnectionLink {
         this.#lost();
       },
     );
+    keepAliveQuietly(this.#options.waitUntil, opening);
   }
 
   /** Publishes a live socket, or closes it when the link closed meanwhile. */

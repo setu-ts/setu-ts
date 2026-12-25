@@ -242,6 +242,12 @@ export class DurableObjectBackplane implements IRealtimeLinkBackplane {
     const { promise, resolve } = Promise.withResolvers<void>();
     const attempt: OpenAttempt = { done: promise, abandoned: false };
     resolve(this.#open(attempt));
+    // The open itself, not only the bounded wait: a socket that arrives after
+    // the bound is closed here, in the request that owns it.
+    keepAliveQuietly(
+      this.#options.waitUntil,
+      promise.catch(() => {}),
+    );
     return attempt;
   }
 
@@ -272,6 +278,9 @@ export class DurableObjectBackplane implements IRealtimeLinkBackplane {
     }
 
     socket.addEventListener('message', (event) => {
+      // A socket closed from another request can stay open on workerd; it must
+      // not deliver beside the one a later connect() opens.
+      if (this.#socket !== socket) return;
       this.#receive(event);
     });
     // A dropped socket must not leave the memo pointing at a resolved attempt,
@@ -421,8 +430,9 @@ export class DurableObjectBackplane implements IRealtimeLinkBackplane {
   }
 
   /**
-   * Closes the socket, drops every handler and stops publishing until the next
-   * `connect()`. Connection links are closed by their owners.
+   * Closes the socket, drops every handler, and makes `publish()` send nothing
+   * until the next `connect()`. Connection links are closed by their owners,
+   * and keep sending through the hub until then.
    */
   close(): Promise<void> {
     this.#closed = true;

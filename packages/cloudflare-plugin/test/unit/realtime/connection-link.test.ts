@@ -952,7 +952,7 @@ describe('ConnectionLink', () => {
     expect(namespace.clients[0]?.closed).toBe(true);
   });
 
-  it('hands an open in flight to waitUntil when closed with nothing queued, and closes its socket', async () => {
+  it('hands each open to waitUntil when it starts, and closes a socket that arrives late', async () => {
     const namespace = new FakeDurableObjectNamespace();
     const held: Promise<unknown>[] = [];
     const early = new ConnectionLink({
@@ -967,8 +967,9 @@ describe('ConnectionLink', () => {
       },
     });
 
-    // Closed before its socket arrives: the close of that socket must outlive
-    // this connection's request, or the hub keeps it open.
+    // Before any close, which can come from another request: that request's
+    // waitUntil would not keep this one, and the hub would keep the socket.
+    expect(held).toHaveLength(1);
     early.close();
     expect(held).toHaveLength(1);
     await held[0];
@@ -977,7 +978,7 @@ describe('ConnectionLink', () => {
     expect(namespace.state('chat').getWebSockets()).toHaveLength(0);
   });
 
-  it('hands an early close flush to waitUntil, and warns when a failed first open is closed while waiting', async () => {
+  it('flushes an early close inside the open it handed over, and warns when a failed first open is closed while waiting', async () => {
     const namespace = new FakeDurableObjectNamespace();
     const held: Promise<unknown>[] = [];
     const quick = new ConnectionLink({
