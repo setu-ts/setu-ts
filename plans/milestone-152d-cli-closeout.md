@@ -586,21 +586,33 @@ Each row's failing test is in §0.1; §6 maps every source file to its test file
   `absoluteSiteUrl`. `llms-full.txt` stays as it is.
 - **Why:** the brief's Rule 0 sends agents to that file.
 
-### 3.20 Two approved extras
+### 3.20 Three approved extras
 
-Found while building, no register row; the user approved both on 2026-12-25 ("Fix all seven").
+Found while building, no register row; the user approved all three on 2026-12-25 ("Fix all seven",
+then "Yes, include it" for Drizzle).
 
 - **Prisma's install line** names `@prisma/client@7 @prisma/adapter-pg@7`, from `prismaSpec` in
   `commands/add-database.ts`, which reads the major the scripts pin (`CLIENT_RANGES.prisma`). The
-  "App-owned clients" line and the `--dialect` refusals use it too. The tool's latest is 8.0.1, and
-  nothing installs it on Deno, so the commands printed there become
-  `deno run -A npm:prisma@7 generate`, `… migrate dev` and `… migrate deploy`.
+  "App-owned clients" line and the `--dialect` refusals use it too.
+- **Schema tools on Deno** (Drizzle, and the rest of Prisma's): nothing installs a tool there, so
+  the printed `drizzle-kit generate` and `prisma generate` were "command not found", and no config
+  file was written, without which neither tool migrates. `denoCommand` prints a `deno run` line at
+  the pinned release line, and the config is now written on Deno as on Node and Bun. The Drizzle one
+  is a plain object there, because `drizzle-kit` is no dependency of the project.
+- **Permissions**, measured with prompts off: drizzle-kit needs
+  `--allow-env --allow-read --allow-sys`, plus `--allow-write=drizzle` to generate and `--allow-net`
+  (PostgreSQL) or `--allow-ffi` (SQLite) to migrate. Prisma downloads and starts a native engine, so
+  it needs `--allow-run`, which contains nothing: its lines keep `-A`.
 - **Output that closes early:** `nodeProcess` in `main.ts` listens for errors on stdout and stderr.
   It drops `EPIPE`, and `EIO` on a stream that is a terminal, because a closed window reports that
-  one and the cancelled run must still end with 129. Any other error is thrown. A terminal run's
-  stdout stays with `watchTerminal`. `npm create @setu-ts` shares the host, so it gains the same.
-- **Tests:** `test/e2e/closed-output-e2e.test.ts`, `terminal-close-e2e.test.ts`,
-  `process-boundary.test.ts`, `add-database-default.test.ts`.
+  one and the cancelled run must still end with 129. Any other error is thrown. When stdin is a
+  terminal, stdout stays with `watchTerminal`, which as before drops every error and ends a question
+  with 129. `npm create @setu-ts` shares the host, so it gains the same.
+- **Left as it is:** `docker`, `kind` and `kubectl` write to the closed output themselves, so
+  `workspace build` and `workspace deploy` can still fail; `docs/cli.md` says so.
+- **Tests:** `test/e2e/deno-schema-tools-e2e.test.ts` runs the printed commands with the real tools;
+  `closed-output-e2e.test.ts`, `terminal-close-e2e.test.ts`, `process-boundary.test.ts`,
+  `add-database-default.test.ts`.
 
 ## 4. Exported surface — every symbol names its consumer
 

@@ -117,12 +117,14 @@ setu add database --type drizzle --dialect sqlite
 setu add database --type prisma
 ```
 
-On Node and Bun, Drizzle adds `db:generate` and `db:migrate` with drizzle-kit and
-`drizzle.config.ts`; Prisma adds `db:generate`, `db:migrate` and `db:deploy` with Prisma 7 and
-`prisma.config.ts`. You write the schema yourself, at `src/database/schema.ts` or
-`prisma/schema.prisma`; see the
-[database setup](../packages/database-plugin/README.md#prisma-7-setup). Deno prints the commands,
-Prisma's with the version of the tool to run; Workers adds no schema scripts.
+Drizzle adds `db:generate` and `db:migrate` with drizzle-kit, and `drizzle.config.ts`; Prisma adds
+`db:generate`, `db:migrate` and `db:deploy` with Prisma 7, and `prisma.config.ts`. You write the
+schema yourself, at `src/database/schema.ts` or `prisma/schema.prisma`; see the
+[database setup](../packages/database-plugin/README.md#prisma-7-setup).
+
+On Deno the commands are printed instead, ready to run or to add as `deno.json` tasks. Drizzle's
+name the permissions they use. Prisma's take `-A`, because Prisma downloads and starts a native
+engine. Workers gets no commands and no config.
 
 These are schema migrations. Data migrations come from `setu g migration` and live in
 `src/migrations/run.ts`.
