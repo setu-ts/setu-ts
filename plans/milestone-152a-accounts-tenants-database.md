@@ -1,8 +1,8 @@
 # Milestone 152a — Accounts, Tenants and Database
 
-> **Status:** Planning; the design decisions in §3 are recommendations awaiting the maintainer's
-> answers. Branch: `feat/152a-accounts-tenants-database`, targeting `develop`. All work (code and
-> fixes) stays on this one branch until it merges via a single PR.
+> **Status:** Planning; under plan review, no code before it is clean. Branch:
+> `feat/152a-accounts-tenants-database`, targeting `develop`. All work (code and fixes) stays on
+> this one branch until it merges via a single PR.
 
 ## 0. Objective & scope
 
@@ -68,6 +68,14 @@ unmet write concern each have a named answer.
 | C6  | V14-5 asks for the mysql2 release name; #648 already names 3.25.0 in the README and the refusal message           | Nothing left to change                                                         | None; the row is answered with the lines                  |
 
 ## 3. Design decisions
+
+**How they were taken.** Thirteen of these had alternatives, each put to the maintainer in a
+comparison table: V14-11 (§3.1), V14-12's sender (§3.2), V14-66 (§3.4), V14-67 (§3.5), V14-14 and
+V14-69 (§3.6), V14-168 (§3.7), V14-169 (§3.8), V14-77 (§3.10), V14-52 (§3.12), V14-44 (§3.13),
+V14-47 (§3.14), V13-50 (§3.15) and V14-177 (§3.16). For each: recommended option taken 2026-12-25
+under the user's delegation, as relayed by the coordinating session; the maintainer still reviews
+them, so each is built in its own commit. V14-176 was decided by the maintainer directly on
+2026-12-24.
 
 ### 3.1 Account flows belong to a tenant (V14-11)
 
