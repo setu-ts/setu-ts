@@ -148,12 +148,12 @@ import {
   findSecretCollision,
   manifestProblemDetail,
   renderWorkspaceManifest,
-  workspaceProjectSlugOf,
   workspaceSecretVariables,
   WORKSPACE_MANIFEST,
   type WorkspaceManifest,
   type WorkspaceMember,
 } from '../workspace/manifest.ts';
+import { projectComposeName } from '../workspace/compose-name.ts';
 import { memberTransportModule } from '../workspace/rewire.ts';
 import { renderTransportSection, replaceTransportSection } from '../workspace/root-files.ts';
 import { applyTransportChange } from './workspace.ts';
@@ -3013,7 +3013,7 @@ async function planComposeService(
   if (existing === null) return false;
   if (readme && !(await planLocalServicesReadme(deps, dir, edits, BACKING_SERVICES_LEAD)))
     return false;
-  const projectName = workspaceProjectSlugOf(dir);
+  const projectName = await projectComposeName(deps.fs, dir);
   if (existing === undefined) {
     for (const file of brokerComposeFiles([backing, ...(batchBackings ?? [])], projectName)) {
       const path = joinPath(dir, file.path);
@@ -5507,7 +5507,7 @@ async function addOne(
     // service it lacks is printed for the developer to add (PR #519 review). A
     // batch creates the one file from every selected backing (§3.15), so the
     // request that creates it also carries the later requests' services.
-    const projectName = workspaceProjectSlugOf(dir);
+    const projectName = await projectComposeName(deps.fs, dir);
     for (const file of brokerComposeFiles([selected, ...(batchBackings ?? [])], projectName)) {
       const path = joinPath(dir, file.path);
       if ((await findExisting(deps.fs, [{ ...file, path }])).length > 0) continue;

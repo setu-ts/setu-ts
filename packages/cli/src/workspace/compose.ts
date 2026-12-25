@@ -456,8 +456,9 @@ CMD ["run", "--frozen", "--allow-net", "--allow-env", "--allow-read", "--allow-s
  *
  * @param kind - The project kind: `'workspace'` (the build context is the workspace root) or
  *   `'standalone'` (the build context is this project's directory)
- * @param envFilePaths - Custom dotenv paths, relative to the build context, excluded beside
- *   `.env`: a single project's own path, or each member's `apps/<member>/<path>`
+ * @param envFilePaths - Paths and rules relative to the build context, excluded beside
+ *   `.env`: a single project's own dotenv path, or each member's dotenv paths and recorded
+ *   rules under `apps/<member>/`
  * @returns The ignore file's contents
  */
 export function renderDockerignore(
@@ -796,7 +797,9 @@ secrets:
       contents: renderDockerignore(
         'workspace',
         members.flatMap((member) =>
-          (member.envFilePaths ?? []).map((path) => `${MEMBERS_DIR}/${member.name}/${path}`),
+          [...(member.envFilePaths ?? []), ...(member.deploy?.dockerignore ?? [])].map(
+            (path) => `${MEMBERS_DIR}/${member.name}/${path}`,
+          ),
         ),
       ),
       managed: true,

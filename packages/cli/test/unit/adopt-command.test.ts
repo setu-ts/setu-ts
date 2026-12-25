@@ -2809,15 +2809,11 @@ describe('an inspection failure refuses the conversion', () => {
   // the gate classifies one file at a time: the line names the target rather
   // than the project the batch belongs to.
   it('names the target the CLI itself refuses, in both run modes', async () => {
-    const shapes: readonly (readonly [string, Readonly<Record<string, string>>, string])[] = [
-      ['a directory', { '/work/svc/.dockerignore/hold': '' }, 'is not a regular file'],
-      [
-        'over the read bound',
-        { '/work/svc/.dockerignore': 'x'.repeat(1_500_000) },
-        'is 1500000 bytes, larger than the 1 MiB',
-      ],
+    const shapes: readonly (readonly [string, Readonly<Record<string, string>>])[] = [
+      ['a directory', { '/work/svc/.dockerignore/hold': '' }],
+      ['over the read bound', { '/work/svc/.dockerignore': 'x'.repeat(1_500_000) }],
     ];
-    for (const [label, extra, reason] of shapes) {
+    for (const [label, extra] of shapes) {
       for (const argv of [[], ['--dry-run']]) {
         const h = harnessOver(createFakeFs({ ...NODE_PROJECT, ...extra }));
 
@@ -2826,7 +2822,7 @@ describe('an inspection failure refuses the conversion', () => {
           `${label} ${argv.join(' ')}: ${h.err.text()}`,
         ).toBe(1);
         expect(h.err.text()).toContain(
-          `Failed to inspect existing files: /work/svc/.dockerignore (/work/svc/.dockerignore ${reason}`,
+          'Failed to inspect existing files: /work/svc/.dockerignore (/work/svc/.dockerignore: expected a regular file at most 1 MiB)',
         );
         expect(h.out.text()).not.toContain('moved ');
         expect(h.fs.writes).toEqual([]);

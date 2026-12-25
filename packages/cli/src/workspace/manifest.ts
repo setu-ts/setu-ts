@@ -153,6 +153,12 @@ export interface WorkspaceDeploySettings {
   readonly liveness?: WorkspaceProbeSettings;
   /** The Compose healthcheck's settings. */
   readonly healthcheck?: WorkspaceHealthcheckSettings;
+  /**
+   * Rules the root `.dockerignore` adds for this member, relative to its folder.
+   * A rule can only leave something out of the image, so a negated one is refused.
+   * @since 0.15.0
+   */
+  readonly dockerignore?: readonly string[];
 }
 
 /** A Deployment's resource values. */
@@ -848,6 +854,27 @@ function readBoundedInteger(value: unknown, minimum: 0 | 1): number | undefined 
     : undefined;
 }
 
+/**
+ * Why a member's own `.dockerignore` rule cannot be rendered at the workspace root.
+ *
+ * The rule is written after `apps/<member>/`, so one that leaves that folder, or
+ * negates another rule, would change what other members' images hold. Shared by
+ * the manifest reader and by `adopt`, so what one records the other accepts.
+ *
+ * @param line - The rule, relative to the member's folder
+ * @returns What is wrong, or undefined when it can be rendered
+ */
+export function dockerignoreLineProblem(line: string): string | undefined {
+  if (line.trim() === '' || line.trim() !== line) return 'is empty or has spaces around it';
+  // eslint-disable-next-line no-control-regex -- a control character ends or forges a rule
+  if (/[\u0000-\u001f\u007f]/.test(line)) return 'holds a control character';
+  if (line.startsWith('!')) return 'keeps a file another rule leaves out';
+  if (line.startsWith('#')) return 'is a comment';
+  if (line.startsWith('/')) return 'is an absolute path';
+  if (line.split('/').includes('..')) return 'leaves the folder it is written for';
+  return undefined;
+}
+
 type DeployRead =
   | {
       readonly ok: true;
@@ -896,6 +923,7 @@ function readDeploy(value: unknown, member: string, index: number): DeployRead {
     readiness?: WorkspaceProbeSettings;
     liveness?: WorkspaceProbeSettings;
     healthcheck?: WorkspaceHealthcheckSettings;
+    dockerignore?: readonly string[];
   } = { ...value };
   for (const key of Object.keys(value)) {
     const child = value[key];
@@ -981,6 +1009,20 @@ function readDeploy(value: unknown, member: string, index: number): DeployRead {
         }
       }
       if (Object.keys(parsed).length > 0) deploy[key] = parsed;
+      continue;
+    }
+    if (key === 'dockerignore') {
+      if (!Array.isArray(child)) return refuse(`${base}.dockerignore`, 'must be a list of rules');
+      for (const [position, line] of child.entries()) {
+        const problem =
+          typeof line === 'string' ? dockerignoreLineProblem(line) : 'is not a string';
+        if (problem !== undefined)
+          return refuse(
+            `${base}.dockerignore[${position}]`,
+            `must be a path or pattern inside the member; it ${problem}`,
+          );
+      }
+      deploy.dockerignore = child as readonly string[];
       continue;
     }
     if (key === 'healthcheck') {

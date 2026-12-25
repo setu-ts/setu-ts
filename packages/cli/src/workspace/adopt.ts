@@ -27,21 +27,29 @@
 import type { IFileSystem, StatResult } from '@setu-ts/common';
 
 import { CONFIG_MODULE } from '../constants.ts';
+import { loadConfigParser } from '../diagnostics/config-ast.ts';
 import { configuredEnvFilePath, isCoveredDotenvName } from '../templates/env-file.ts';
 import {
   assertInsideProject,
   joinPath,
   MAX_EXISTING_FILE_BYTES,
+  readExistingText,
   type ICliFileSystem,
 } from '../utils/file-writer.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
 import { escapeName } from '../utils/names.ts';
+import { type AdoptedConfig, readAdoptedConfig } from './adopt-config.ts';
+import { DOCKERIGNORE, renderDockerignore } from './compose.ts';
+import { dockerignoreLineProblem } from './manifest.ts';
 
 /**
  * The files and directories a conversion relocates into the member.
  *
- * Every entry is one the CLI emits itself (`templates/project-files.ts` and the
- * seam barrels), plus `deno.jsonc`: Deno reads it as the project's manifest
+ * Every entry is one the CLI emits itself (`templates/project-files.ts`, the
+ * seam barrels and what `setu add` writes), or a file that belongs to the service
+ * rather than the repository, whoever wrote it: the workspace root writes its own
+ * `docker/` and `.dockerignore`, so the project's move out of the way whole.
+ * `deno.jsonc` is here because Deno reads it as the project's manifest
  * exactly as it reads `deno.json`, so a project that renamed its manifest still
  * has one, and leaving it at the root would put it beside the workspace's new
  * `deno.json` — two manifests in one directory, the project's own ignored —
@@ -49,6 +57,10 @@ import { escapeName } from '../utils/names.ts';
  * where it is, which is what keeps `.git`, `.github`, `deno.lock`, `node_modules`
  * and any file a developer added at the repository root — where they belong for
  * a workspace.
+ *
+ * The order is what an interrupted run depends on. While {@linkcode CONFIG_MODULE}
+ * is at the root, a second run finds every fact it records there too, so the
+ * entries those facts come from follow it.
  */
 export const ADOPTED_ENTRIES: readonly string[] = [
   'deno.json',
@@ -70,6 +82,18 @@ export const ADOPTED_ENTRIES: readonly string[] = [
   'src',
   'app',
   'test',
+  'docker',
+  'Dockerfile',
+  DOCKERIGNORE,
+  '.env.test',
+  'main.dev.ts',
+  'public',
+  'drizzle.config.ts',
+  'drizzle',
+  'prisma.config.ts',
+  'prisma',
+  'components.json',
+  '.setu-ts/check.json',
 ];
 
 /**
@@ -79,7 +103,18 @@ export const ADOPTED_ENTRIES: readonly string[] = [
  * then the directories are empty and a `stat` cannot tell which of them this
  * command was responsible for.
  */
-export const ADOPTED_DIRECTORIES: readonly string[] = ['src', 'app', 'test'];
+export const ADOPTED_DIRECTORIES: readonly string[] = [
+  'src',
+  'app',
+  'test',
+  'docker',
+  'public',
+  'drizzle',
+  'prisma',
+];
+
+/** Where the credentials file is when the configuration does not say. */
+const DEFAULT_CREDENTIALS_FILE = 'config/credentials.json';
 
 /**
  * Describes a path a conversion could not inspect, as the command reports it.
@@ -166,6 +201,12 @@ export type AdoptPlan =
        * it, recorded on the member so the managed root `.dockerignore` lists it.
        */
       readonly envFilePath?: string;
+      /** What the configuration registers, read before it moves. */
+      readonly config: AdoptedConfig;
+      /** The `.dockerignore` lines the project added, relative to the member. */
+      readonly dockerignore: readonly string[];
+      /** The credentials file's top-level folder, pruned once it is empty. */
+      readonly credentialsFolder?: string;
     }
   | { readonly ok: false; readonly message: string };
 
@@ -235,7 +276,26 @@ export async function planAdoption(
   }
 
   const files: AdoptedFile[] = [];
-  for (const entry of ADOPTED_ENTRIES) {
+  const notes: string[] = [];
+  let source: string;
+  try {
+    source = new TextDecoder().decode(await fs.readFile(configPath));
+  } catch (cause) {
+    // Raced away after the `stat`: the move reports it, and no fact is recorded.
+    if (!isMissingPath(cause)) {
+      return { ok: false, message: inspectionFailureMessage(configPath, cause) };
+    }
+    source = '';
+  }
+  const config = readAdoptedConfig(await loadConfigParser(), source);
+  const credentials = credentialsEntry(config, memberRoot);
+  if (credentials.note !== undefined) notes.push(credentials.note);
+  const entries =
+    credentials.path === undefined || ADOPTED_ENTRIES.includes(credentials.path)
+      ? ADOPTED_ENTRIES
+      : [...ADOPTED_ENTRIES, credentials.path];
+  for (const entry of entries) {
+    if (files.some((file) => file.from === entry)) continue;
     const entryPath = joinPath(project, entry);
     let isDirectory: boolean;
     try {
@@ -286,12 +346,9 @@ export async function planAdoption(
   // `envFilePath`. It moves with the member because each member runs in
   // `apps/<member>/`, where `envFilePath: '.env'` would otherwise read nothing —
   // and the miss is silent because the generated config sets `envFileOptional`.
-  const notes: string[] = [];
   let envFilePath: string | undefined;
   const creates: AdoptCreatedFile[] = [];
-  const configured = await readConfiguredEnvPath(fs, project);
-  if (!configured.ok) return { ok: false, message: configured.message };
-  const configuredPath = configured.path;
+  const configuredPath = configuredEnvFilePath(source);
   if (configuredPath !== undefined) {
     if (configuredPath.includes('/')) {
       // A `.gitignore` pattern WITH a slash is anchored to its directory, so the
@@ -346,9 +403,21 @@ export async function planAdoption(
     }
   }
 
+  const ignored = await projectDockerignoreLines(
+    fs,
+    project,
+    envFilePath === undefined ? [] : [envFilePath],
+  );
+  if (!ignored.ok) return ignored;
+
   return {
     ok: true,
     files,
+    config,
+    dockerignore: ignored.lines,
+    ...(credentials.path?.includes('/') === true
+      ? { credentialsFolder: credentials.path.slice(0, credentials.path.indexOf('/')) }
+      : {}),
     ...(envFilePath === undefined ? {} : { envFilePath }),
     ...(notes.length === 0 ? {} : { notes }),
     ...(creates.length === 0 ? {} : { creates }),
@@ -456,37 +525,99 @@ async function memberGitignore(
 }
 
 /**
- * What reading the config's dotenv declaration produced: a path, or a refusal.
+ * Where the credentials file is, as a path that can move with the member.
  *
- * A refusal is carried rather than thrown so `planAdoption` can report it on the
- * command's error sink like every other planning refusal.
+ * `SecretsPlugin` opens the path relative to the process's directory, which is the
+ * member's own once the project is one, so the file has to move with it.
+ *
+ * @param config - What the configuration says
+ * @param memberRoot - Where the member lands, relative to the workspace root
+ * @returns The path to move when it is there, or the step to take by hand
  */
-type ConfiguredEnvPath =
-  | { readonly ok: true; readonly path: string | undefined }
+function credentialsEntry(
+  config: AdoptedConfig,
+  memberRoot: string,
+): { readonly path?: string; readonly note?: string } {
+  const { credentials } = config;
+  if (credentials.kind === 'default') return { path: DEFAULT_CREDENTIALS_FILE };
+  if (credentials.kind === 'unreadable') {
+    return {
+      note:
+        `${CONFIG_MODULE} does not give credentialsFile.path in one literal, so no credentials file was moved: ` +
+        `move it under ${memberRoot} by hand if the path is relative.`,
+    };
+  }
+  // An absolute path names the same file wherever the process starts.
+  if (credentials.path.startsWith('/')) return {};
+  const segments = credentials.path.split('/').filter((segment) => segment !== '.');
+  if (segments.length === 0 || segments.some((segment) => segment === '..' || segment === '')) {
+    return {
+      note:
+        `The credentials file "${escapeName(credentials.path)}" is outside the project, so it was not moved: ` +
+        `make its path in ${joinPath(memberRoot, CONFIG_MODULE)} relative to ${memberRoot}.`,
+    };
+  }
+  return { path: segments.join('/') };
+}
+
+/** The lines a project added to its `.dockerignore`, or why it cannot be adopted. */
+type DockerignoreLines =
+  | { readonly ok: true; readonly lines: readonly string[] }
   | { readonly ok: false; readonly message: string };
 
 /**
- * Reads a project's configured dotenv path.
+ * Reads the lines a project added to its own `.dockerignore`.
  *
- * Only a missing config reads as "no configured dotenv path". Any other failure
- * refuses planning: the config is about to be read again by its own move, so a
- * plan that skipped the dotenv pair would be one the real run refuses.
+ * Docker reads only the ignore file at the root of the build context, which a
+ * workspace renders from its manifest, so the project's own lines have to be
+ * recorded there or the image would gain the files they keep out.
+ *
+ * A line that negates a rule is refused. Rendered at the root it could copy a
+ * secret back into an image, and dropped it would empty the image of a project
+ * that ignores everything and lists what to keep.
  *
  * @param fs - The filesystem to read through
- * @param project - The project directory
- * @returns The validated path, or the refusal to print
+ * @param project - The project directory (absolute)
+ * @param envFilePaths - Dotenv names the manifest already records
+ * @returns The lines, relative to the member, or the refusal to print
  */
-async function readConfiguredEnvPath(fs: IFileSystem, project: string): Promise<ConfiguredEnvPath> {
-  const path = joinPath(project, CONFIG_MODULE);
+async function projectDockerignoreLines(
+  fs: IFileSystem,
+  project: string,
+  envFilePaths: readonly string[],
+): Promise<DockerignoreLines> {
+  const path = joinPath(project, DOCKERIGNORE);
+  let text: string | undefined;
   try {
-    return {
-      ok: true,
-      path: configuredEnvFilePath(new TextDecoder().decode(await fs.readFile(path))),
-    };
+    text = await readExistingText(fs, path);
   } catch (cause) {
-    if (isMissingPath(cause)) return { ok: true, path: undefined };
     return { ok: false, message: inspectionFailureMessage(path, cause) };
   }
+  // Every release rendered these rules; only the comments between them changed.
+  const generated = new Set(
+    [renderDockerignore('standalone'), renderDockerignore('workspace')].flatMap((rendered) =>
+      rendered.split('\n'),
+    ),
+  );
+  const lines: string[] = [];
+  for (const raw of (text ?? '').replace(/^\uFEFF/, '').split('\n')) {
+    const line = raw.trim();
+    if (line === '' || line.startsWith('#') || generated.has(line)) continue;
+    const relative = line.replace(/^\/+/, '');
+    if (envFilePaths.includes(relative) || lines.includes(relative)) continue;
+    const problem = dockerignoreLineProblem(relative);
+    if (problem !== undefined) {
+      return {
+        ok: false,
+        message:
+          `${escapeName(path)} has the line "${escapeName(line)}", which ${problem}. ` +
+          `Docker reads only the workspace root's ${DOCKERIGNORE}, which this CLI writes, so adopt cannot carry that line there. ` +
+          `Rewrite it as plain rules naming what to leave out, then run setu adopt again.`,
+      };
+    }
+    lines.push(relative);
+  }
+  return { ok: true, lines };
 }
 
 /** What a single move did. */

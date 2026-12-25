@@ -488,6 +488,26 @@ describe('workspaceContainerFiles', () => {
         lines.filter((line) => line.startsWith('apps/') && !line.startsWith('apps/*')),
       ).toEqual(['apps/api/secrets.env']);
     });
+
+    it('renders each member’s own rules under its folder, after the generic ones', () => {
+      const lines = contentsOf(
+        workspaceContainerFiles(
+          {
+            ...manifestOf([]),
+            members: [
+              { name: 'api', port: 3000, deploy: { dockerignore: ['secrets/', '*.sqlite'] } },
+              { name: 'web', port: 3001 },
+            ],
+          },
+          brokerSpec('memory'),
+        ),
+        DOCKERIGNORE,
+      ).split('\n');
+      expect(
+        lines.filter((line) => line.startsWith('apps/') && !line.startsWith('apps/*')),
+      ).toEqual(['apps/api/secrets/', 'apps/api/*.sqlite']);
+      expect(lines.indexOf('apps/api/secrets/')).toBeGreaterThan(lines.indexOf('!**/.env.example'));
+    });
   });
 
   describe('deploy settings', () => {

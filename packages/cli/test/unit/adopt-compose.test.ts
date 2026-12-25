@@ -1,0 +1,517 @@
+import { describe, expect, it } from 'vitest';
+
+import { parseArgs } from '../../src/args.ts';
+import { runAdoptCommand } from '../../src/commands/adopt.ts';
+import { devEntryPort, renderDevEntry } from '../../src/devtool/dev-entry.ts';
+import { SERVICE_PORT_EXPORT } from '../../src/workspace/discovery-module.ts';
+import { ADOPTED_ENTRIES } from '../../src/workspace/adopt.ts';
+import {
+  composeFileName,
+  composeHostPorts,
+  projectComposeName,
+} from '../../src/workspace/compose-name.ts';
+import { renderDockerignore } from '../../src/workspace/compose.ts';
+import { readWorkspaceManifest } from '../../src/workspace/manifest.ts';
+import { createFakeFs, createRecorder, type FakeFs } from '../fixtures/fake-fs.ts';
+
+const CONFIG = '/work/shop/setu.config.ts';
+
+/** A plugin-list configuration registering the given messaging and queue calls. */
+function config(messaging: string, queue = 'QueuePlugin()'): string {
+  return [
+    "import { MessagingPlugin } from '@setu-ts/messaging-plugin';",
+    "import { QueuePlugin } from '@setu-ts/queue-plugin';",
+    "import { nodeRedisClient } from './src/node-redis.ts';",
+    'export function createApp() {',
+    `  return createApplication({ plugins: [${messaging}, ${queue}] });`,
+    '}',
+    '',
+  ].join('\n');
+}
+
+const PROJECT: Readonly<Record<string, string>> = {
+  '/work/shop/package.json': JSON.stringify({
+    scripts: { start: 'node dist/main.js' },
+    dependencies: { '@setu-ts/messaging-plugin': '^0.15.0', '@setu-ts/queue-plugin': '^0.15.0' },
+  }),
+  [CONFIG]: config('MessagingPlugin()'),
+  '/work/shop/src/index.ts': 'export {};\n',
+};
+
+async function adopt(
+  seed: Readonly<Record<string, string>>,
+  ...argv: string[]
+): Promise<{ code: number; fs: FakeFs; out: string; err: string }> {
+  const fs = createFakeFs({ ...PROJECT, ...seed });
+  const out = createRecorder();
+  const err = createRecorder();
+  const code = await runAdoptCommand(parseArgs(argv), {
+    fs,
+    cwd: '/work/shop',
+    log: out.sink,
+    error: err.sink,
+  });
+  return { code, fs, out: out.text(), err: err.text() };
+}
+
+interface RecordedManifest {
+  readonly name: string;
+  readonly broker: string;
+  readonly brokerUrl?: string;
+  readonly redisClient?: string;
+  readonly members: readonly {
+    readonly devtoolPort?: number;
+    readonly deploy?: { readonly dockerignore?: readonly string[] };
+  }[];
+}
+
+function manifestOf(fs: FakeFs): RecordedManifest {
+  return JSON.parse(fs.read('/work/shop/setu.workspace.json')) as RecordedManifest;
+}
+
+describe("the project's own deployment files", () => {
+  const OWN: Readonly<Record<string, string>> = {
+    '/work/shop/docker/compose.yaml': 'name: shop\nservices:\n  db:\n    image: postgres:17\n',
+    '/work/shop/docker/Dockerfile': 'FROM scratch\n',
+    '/work/shop/docker/init/01.sql': 'select 1;\n',
+    '/work/shop/Dockerfile': 'FROM node:24\n',
+    '/work/shop/.env.test': 'SESSION_SECRET=x\n',
+    '/work/shop/public/favicon.svg': '<svg/>\n',
+    '/work/shop/drizzle.config.ts': 'export default {};\n',
+    '/work/shop/drizzle/0000_init.sql': 'create table t();\n',
+    '/work/shop/prisma.config.ts': 'export default {};\n',
+    '/work/shop/prisma/schema.prisma': 'model T {}\n',
+    '/work/shop/components.json': '{}\n',
+    '/work/shop/.setu-ts/check.json': '{}\n',
+    '/work/shop/config/credentials.json': '{"v":1}\n',
+  };
+
+  it('moves every one of them with the member, byte for byte', async () => {
+    const { code, fs, err } = await adopt(OWN, '--name', 'web');
+    expect(code, err).toBe(0);
+    for (const [path, contents] of Object.entries(OWN)) {
+      expect(fs.read(path.replace('/work/shop/', '/work/shop/apps/web/')), path).toBe(contents);
+    }
+    // The workspace wrote its own beside them.
+    expect(fs.read('/work/shop/docker/compose.yaml')).toContain('dockerfile: docker/Dockerfile');
+    expect(fs.has('/work/shop/docker/init/01.sql')).toBe(false);
+    expect(fs.has('/work/shop/config/credentials.json')).toBe(false);
+  });
+
+  it('keeps its Compose name, so the workspace takes another', async () => {
+    const same = await adopt(OWN, '--name', 'web');
+    expect(manifestOf(same.fs).name).toBe('shop-workspace');
+    const other = await adopt({ '/work/shop/docker/compose.yaml': 'name: "legacy"\n' });
+    expect(manifestOf(other.fs).name).toBe('shop');
+    // A Compose file at the root stays there, and is named after the folder unless it says.
+    const root = await adopt({ '/work/shop/docker-compose.yml': 'services: {}\n' });
+    expect(manifestOf(root.fs).name).toBe('shop-workspace');
+    expect(root.fs.read('/work/shop/docker-compose.yml')).toBe('services: {}\n');
+  });
+
+  it.each(['k8s/README.md', 'k8s/members.yaml', 'scripts/dev.mjs', 'scripts/test.mjs'])(
+    'refuses before the first move when %s is the project’s',
+    async (path) => {
+      for (const argv of [[], ['--dry-run']]) {
+        const { code, fs, err } = await adopt({ [`/work/shop/${path}`]: 'mine\n' }, ...argv);
+        expect(code).toBe(1);
+        expect(err).toContain(`/work/shop/${path}`);
+        expect(fs.read(`/work/shop/${path}`)).toBe('mine\n');
+        expect(fs.writes).toEqual([]);
+        expect(fs.has(CONFIG)).toBe(true);
+      }
+    },
+  );
+
+  it('refuses a destination that already holds a file, in both run modes', async () => {
+    for (const argv of [[], ['--dry-run']]) {
+      const seed = { '/work/shop/apps/shop/src/index.ts': 'mine\n' };
+      const { code, fs, err } = await adopt(seed, ...argv);
+      expect(code).toBe(1);
+      expect(err).toContain('/work/shop/apps/shop/src/index.ts');
+      expect(fs.read('/work/shop/src/index.ts')).toBe('export {};\n');
+      expect(fs.has(CONFIG)).toBe(true);
+    }
+  });
+
+  it('lists what it leaves at the root, and names the brief’s command', async () => {
+    const seed = {
+      '/work/shop/AGENTS.md': '# brief\n',
+      '/work/shop/seeds/a.json': '{}\n',
+      '/work/shop/package-lock.json': '{}\n',
+    };
+    const real = await adopt(seed);
+    expect(real.out).toContain('Left at the root: AGENTS.md, package-lock.json, seeds');
+    expect(real.out).toMatch(/AGENTS\.md describes the project as it was: run `.* agents`/);
+    expect(real.fs.read('/work/shop/AGENTS.md')).toBe('# brief\n');
+    const dry = await adopt(seed, '--dry-run');
+    expect(dry.out).toContain('would leave at the root: AGENTS.md, package-lock.json, seeds');
+  });
+
+  // The state after any number of moves is one a stopped run can leave behind.
+  it('finishes a stopped run from every point before the configuration moved', async () => {
+    const whole = await adopt(OWN, '--name', 'web');
+    const moved = whole.out
+      .split('\n')
+      .flatMap((line) => /^moved (\S+) -> (\S+)$/.exec(line)?.slice(1, 3) ?? []);
+    const pairs: [string, string][] = [];
+    for (let index = 0; index < moved.length; index += 2)
+      pairs.push([moved[index]!, moved[index + 1]!]);
+    const at = pairs.findIndex(([from]) => from === 'setu.config.ts');
+    expect(at).toBeGreaterThan(0);
+    expect(pairs.length).toBeGreaterThan(at + 5);
+    const seed: Record<string, string> = { ...PROJECT, ...OWN };
+    for (let done = 0; done <= pairs.length; done++) {
+      const fs = createFakeFs(
+        Object.fromEntries(
+          Object.entries(seed).map(([path, contents]) => {
+            const pair = pairs.slice(0, done).find(([from]) => path === `/work/shop/${from}`);
+            return [pair === undefined ? path : `/work/shop/${pair[1]}`, contents];
+          }),
+        ),
+      );
+      const err = createRecorder();
+      const code = await runAdoptCommand(parseArgs(['--name', 'web']), {
+        fs,
+        cwd: '/work/shop',
+        log: () => undefined,
+        error: err.sink,
+      });
+      if (done <= at) {
+        expect(code, `${done} moved: ${err.text()}`).toBe(0);
+        for (const path of whole.fs.projectWrites)
+          expect(fs.read(path), `${done} moved: ${path}`).toBe(whole.fs.read(path));
+      } else {
+        // Nothing left at the root says what the project registered, so it stops.
+        expect(code, `${done} moved`).not.toBe(0);
+        expect(err.text()).toContain('No setu.config.ts');
+        expect(fs.projectWrites).toEqual([]);
+      }
+    }
+  });
+
+  it('moves the configuration before every entry whose facts it is read with', () => {
+    const at = ADOPTED_ENTRIES.indexOf('setu.config.ts');
+    for (const entry of ['docker', 'Dockerfile', '.dockerignore', 'main.dev.ts', 'prisma'])
+      expect(ADOPTED_ENTRIES.indexOf(entry), entry).toBeGreaterThan(at);
+  });
+});
+
+describe('the credentials file', () => {
+  const withPath = (path: string): string =>
+    `SecretsPlugin({ provider: 'credentials-file', options: { credentialsFile: { path: ${path} } } });\n`;
+
+  it('moves from the path the configuration names', async () => {
+    const { fs, out } = await adopt({
+      [CONFIG]: withPath("'./secrets/prod.json'"),
+      '/work/shop/secrets/prod.json': '{"v":1}\n',
+      '/work/shop/config/credentials.json': 'other\n',
+    });
+    expect(fs.read('/work/shop/apps/shop/secrets/prod.json')).toBe('{"v":1}\n');
+    expect(fs.read('/work/shop/config/credentials.json')).toBe('other\n');
+    expect(out).toContain('Left at the root: config');
+  });
+
+  it.each([
+    ['process.env.CREDENTIALS', 'does not give credentialsFile.path in one literal'],
+    ["'../shared/credentials.json'", 'is outside the project'],
+  ])('prints a step for %s', async (path, step) => {
+    const { code, out } = await adopt({ [CONFIG]: withPath(path) });
+    expect(code).toBe(0);
+    expect(out).toContain(step);
+  });
+
+  it('leaves an absolute path alone', async () => {
+    const { code, out } = await adopt({ [CONFIG]: withPath("'/run/secrets/credentials.json'") });
+    expect(code).toBe(0);
+    expect(out).not.toContain('credentials');
+  });
+});
+
+describe('the project’s .dockerignore', () => {
+  const ignore = (text: string): Record<string, string> => ({ '/work/shop/.dockerignore': text });
+
+  it('records the lines the project added and renders them under the member', async () => {
+    const { code, fs } = await adopt(
+      ignore(
+        `${renderDockerignore('standalone')}\n# mine\n/secrets/\r\n  notes.txt  \nnotes.txt\ndata/**\n`,
+      ),
+    );
+    expect(code).toBe(0);
+    expect(manifestOf(fs).members[0]?.deploy?.dockerignore).toEqual([
+      'secrets/',
+      'notes.txt',
+      'data/**',
+    ]);
+    const root = fs.read('/work/shop/.dockerignore').split('\n');
+    for (const line of ['secrets/', 'notes.txt', 'data/**'])
+      expect(root).toContain(`apps/shop/${line}`);
+    // What the CLI wrote is what its own reader accepts.
+    expect((await readWorkspaceManifest(fs, '/work/shop')).ok).toBe(true);
+  });
+
+  it('records nothing for a file an earlier release wrote', async () => {
+    // v0.11.0 to v0.14.1 differ only in their comments.
+    const released = [
+      '# Generated by `setu`. The build context is the workspace ROOT, so this is',
+      '# covered by these rules; add its path from here (apps/<member>/local.env).',
+      '.git',
+      '.gitignore',
+      'coverage',
+      '**/dist',
+      '**/build',
+      'main.dev.ts',
+      'apps/*/main.dev.ts',
+      '**/.env',
+      '**/.env.*',
+      '!**/.env.example',
+      '**/.npmrc',
+      'k8s',
+      '**/*.md',
+      'node_modules',
+      'apps/*/node_modules',
+      'libs/*/node_modules',
+    ];
+    const { fs } = await adopt(ignore(`\uFEFF${released.join('\n')}\n`));
+    expect(manifestOf(fs).members[0]?.deploy).toBeUndefined();
+  });
+
+  it('leaves a dotenv file the manifest already records to that record', async () => {
+    const { fs } = await adopt({
+      [CONFIG]: "ConfigPlugin({ envFilePath: 'local.vars' });\n",
+      '/work/shop/local.vars': 'A=1\n',
+      ...ignore('local.vars\nother.vars\n'),
+    });
+    expect(manifestOf(fs).members[0]?.deploy?.dockerignore).toEqual(['other.vars']);
+  });
+
+  it.each([
+    ['*\n!dist\n', '!dist'],
+    ['  !.env.test\n', '!.env.test'],
+    ['../shared\n', '../shared'],
+  ])('refuses %j before the first move, naming the line', async (text, line) => {
+    for (const argv of [[], ['--dry-run']]) {
+      const { code, fs, err } = await adopt(ignore(text), ...argv);
+      expect(code).toBe(1);
+      expect(err).toContain(`"${line}"`);
+      expect(fs.writes).toEqual([]);
+      expect(fs.read('/work/shop/.dockerignore')).toBe(text);
+    }
+  });
+});
+
+describe('the broker the project already uses', () => {
+  const REDIS_MESSAGING =
+    "MessagingPlugin({ broker: 'redis-streams', url: process.env.REDIS_URL })";
+  const MESSAGING_LINE = '  MessagingPlugin(messagingOptions()),';
+  const QUEUE_LINE = '  QueuePlugin({ processors: [...QUEUE_PROCESSORS], ...queueOptions() }),';
+
+  it.each([
+    ['MessagingPlugin()', 'memory'],
+    ["MessagingPlugin({ broker: 'memory' })", 'memory'],
+    [REDIS_MESSAGING, 'redis'],
+    ["MessagingPlugin({ broker: 'rabbitmq', url: process.env.RABBITMQ_URL })", 'rabbitmq'],
+    ["MessagingPlugin({ broker: 'nats', url: process.env.NATS_URL })", 'nats'],
+    ["MessagingPlugin({ broker: 'kafka', brokers: [process.env.KAFKA_BROKERS] })", 'kafka'],
+    ["MessagingPlugin({ broker: 'pubsub', projectId: process.env.PUBSUB_PROJECT_ID })", 'pubsub'],
+    ["MessagingPlugin({ broker: 'service-bus', connectionString: x() })", 'service-bus'],
+  ])('records %s as %s and prints its line', async (messaging, broker) => {
+    const { code, fs, out, err } = await adopt({ [CONFIG]: config(messaging) });
+    expect(code, err).toBe(0);
+    expect(manifestOf(fs).broker).toBe(broker);
+    expect(out).toContain(MESSAGING_LINE);
+  });
+
+  it.each([
+    // The queue follows the broker: its line keeps it where it is.
+    [REDIS_MESSAGING, "QueuePlugin({ adapter: 'redis' })", 'redis', undefined],
+    // A queue on memory beside a broker that backs one would be moved.
+    [REDIS_MESSAGING, 'QueuePlugin()', 'redis', 'the queue is memory'],
+    [REDIS_MESSAGING, "QueuePlugin({ adapter: 'rabbitmq' })", 'redis', 'the queue is rabbitmq'],
+    ['MessagingPlugin()', "QueuePlugin({ adapter: 'redis' })", 'memory', 'the queue is redis'],
+    // NATS backs no queue, so the module's queue stays in memory too.
+    ["MessagingPlugin({ broker: 'nats' })", 'QueuePlugin()', 'nats', undefined],
+  ])('%s with %s records %s', async (messaging, queue, broker, reason) => {
+    const { fs, out } = await adopt({ [CONFIG]: config(messaging, queue) });
+    expect(manifestOf(fs).broker).toBe(broker);
+    if (reason === undefined) expect(out).toContain(QUEUE_LINE);
+    else {
+      expect(out).not.toContain(QUEUE_LINE);
+      expect(out).toContain(`// queue: keep its own options; ${reason}`);
+      // The import names the printed lines only.
+      expect(out).toMatch(/import \{ runtimeOptions, messagingOptions, transportPlugins \}/);
+    }
+  });
+
+  it.each([
+    [
+      "process.env.X ? MessagingPlugin({ broker: 'redis-streams' }) : other()",
+      'registered under a condition',
+    ],
+    [`${REDIS_MESSAGING}, ${REDIS_MESSAGING}`, 'registered more than once'],
+    ['MessagingPlugin({ broker: process.env.BROKER })', 'does not name its broker in a literal'],
+    ['MessagingPlugin(options)', 'does not name its broker in a literal'],
+    [
+      "MessagingPlugin({ broker: 'redis-streams', ...options })",
+      'does not name its broker in a literal',
+    ],
+    ["MessagingPlugin({ broker: 'custom' })", 'uses "custom", which a workspace cannot record'],
+  ])('records memory for %s, says so, and leaves its line out', async (messaging, reason) => {
+    const { code, fs, out } = await adopt({ [CONFIG]: config(messaging) });
+    expect(code).toBe(0);
+    expect(manifestOf(fs).broker).toBe('memory');
+    expect(out).toContain(`Recorded broker "memory" in setu.workspace.json`);
+    expect(out).toContain(reason);
+    expect(out).not.toContain(MESSAGING_LINE);
+  });
+
+  it('records a literal endpoint, and node-redis with its helper', async () => {
+    const literal = await adopt({
+      [CONFIG]: config(
+        "MessagingPlugin({ broker: 'redis-streams', url: process.env.REDIS_URL || 'redis://cache:6379' })",
+      ),
+    });
+    expect(manifestOf(literal.fs).brokerUrl).toBe('redis://cache:6379');
+    const local = await adopt({
+      [CONFIG]: config(
+        "MessagingPlugin({ broker: 'redis-streams', url: 'redis://127.0.0.1:6379' })",
+      ),
+    });
+    expect(manifestOf(local.fs).brokerUrl).toBeUndefined();
+    const nodeRedis = await adopt({
+      [CONFIG]: config(
+        "MessagingPlugin({ broker: 'redis-streams', client: nodeRedisClient('redis://cache:6379') })",
+      ),
+    });
+    expect(manifestOf(nodeRedis.fs)).toMatchObject({
+      redisClient: 'node-redis',
+      brokerUrl: 'redis://cache:6379',
+    });
+    expect(nodeRedis.fs.has('/work/shop/apps/shop/src/node-redis.ts')).toBe(true);
+    expect(nodeRedis.out).not.toContain('does not pass');
+  });
+
+  it('names what the printed line would drop', async () => {
+    const { out } = await adopt({
+      [CONFIG]: config(
+        "MessagingPlugin({ broker: 'redis-streams', url: process.env.BUS_URL, consumerGroup: 'a' })",
+        "QueuePlugin({ adapter: 'redis', processors: [], prefix: 'q' })",
+      ),
+    });
+    expect(out).toContain('does not pass consumerGroup');
+    expect(out).toContain('does not pass prefix');
+    expect(out).toContain('MessagingPlugin reads BUS_URL; the transport module reads REDIS_URL');
+  });
+
+  it('reads a full-stack starter’s options', async () => {
+    const starter = (options: string): Record<string, string> => ({
+      '/work/shop/package.json': JSON.stringify({
+        scripts: { start: 'node dist/main.js' },
+        dependencies: { '@setu-ts/full-stack-starter': '^0.15.0' },
+      }),
+      [CONFIG]: `import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';
+export const createApp = () => createFullStackAppFromConfig((config) => { return { ${options} }; });
+`,
+    });
+    const both = await adopt(
+      starter(
+        "messaging: { broker: 'redis-streams', url: config.get<string>('REDIS_URL') || 'redis://127.0.0.1:6379' }, queue: { adapter: 'redis' }",
+      ),
+    );
+    expect(manifestOf(both.fs).broker).toBe('redis');
+    expect(both.out).toContain('messaging: messagingOptions(config),');
+    expect(both.out).toContain('queue: { ...queueOptions(config) },');
+    // The starter runs an unset queue in memory, and the module's line would move it.
+    const messagingOnly = await adopt(starter("messaging: { broker: 'redis-streams' }"));
+    expect(messagingOnly.out).not.toContain('queueOptions');
+    const queueOnly = await adopt(starter("queue: { adapter: 'redis' }"));
+    expect(manifestOf(queueOnly.fs).broker).toBe('redis');
+    expect(queueOnly.out).not.toContain('messagingOptions');
+  });
+
+  it('says when both stacks publish one port, and names both Service Bus topic files', async () => {
+    const { out } = await adopt({
+      [CONFIG]: config("MessagingPlugin({ broker: 'service-bus' })"),
+      '/work/shop/docker/compose.yaml':
+        "services:\n  bus:\n    ports:\n      - '127.0.0.1:${SERVICEBUS_PORT:-5672}:5672'\n",
+      '/work/shop/docker/servicebus-config.json': '{}\n',
+    });
+    expect(out).toContain('both publish port 5672');
+    expect(out).toContain('apps/shop/docker/servicebus-config.json');
+  });
+});
+
+describe('the development entry', () => {
+  const generated = renderDevEntry({ devtoolPort: 4919 }, 'node');
+
+  it('is rendered again for the member, on a port from the workspace’s range', async () => {
+    const { code, fs, err } = await adopt({ '/work/shop/main.dev.ts': generated });
+    expect(code, err).toBe(0);
+    const port = manifestOf(fs).members[0]?.devtoolPort;
+    expect(port).toBeTypeOf('number');
+    expect(devEntryPort(fs.read('/work/shop/apps/shop/main.dev.ts'), true)).toBe(port);
+    expect(fs.has('/work/shop/main.dev.ts')).toBe(false);
+  });
+
+  it('moves unchanged when it was edited, with the lines to change', async () => {
+    const edited = `${generated}\n// mine\n`;
+    const { fs, out } = await adopt({ '/work/shop/main.dev.ts': edited });
+    expect(fs.read('/work/shop/apps/shop/main.dev.ts')).toBe(edited);
+    expect(manifestOf(fs).members[0]?.devtoolPort).toBe(4919);
+    expect(out).toContain('main.dev.ts was edited, so it moved unchanged');
+    expect(out).toContain(`await app.start({ port: ${SERVICE_PORT_EXPORT} });`);
+  });
+
+  it.each([
+    ['taken by the member itself', 'port: 3000,'],
+    ['not a literal', 'port: Number(runtime.env.PORT),'],
+    ['not a usable port', 'port: 70000,'],
+  ])('records no port when the edited one is %s', async (_label, option) => {
+    const { fs, out } = await adopt({
+      '/work/shop/main.dev.ts': `${generated.replace('port: 4919,', option)}\n// mine\n`,
+    });
+    expect(manifestOf(fs).members[0]?.devtoolPort).toBeUndefined();
+    expect(out).toContain('Its diagnostics port is not recorded');
+  });
+
+  it('records no port for an entry that does not parse', async () => {
+    const { code, fs } = await adopt({ '/work/shop/main.dev.ts': 'const = ;\n' });
+    expect(code).toBe(0);
+    expect(manifestOf(fs).members[0]?.devtoolPort).toBeUndefined();
+  });
+});
+
+describe('Compose names', () => {
+  it.each([
+    ['name: shop\n', 'shop'],
+    ['services: {}\n\'name\' : "shop" # mine\n', 'shop'],
+    ['name: ${COMPOSE_PROJECT_NAME:-shop}\r\n', 'shop'],
+    ['services:\n  name: shop\n', undefined],
+    ['name:\n', undefined],
+  ])('reads %j as %s', (text, name) => {
+    expect(composeFileName(text)).toBe(name);
+  });
+
+  it('reads the published ports of short-form entries', () => {
+    const text = `ports:\n  - '127.0.0.1:\${P:-6379}:6379'\n  - 8080:80\n  - "9090:90"\n  - '\${ONLY}:1'\n`;
+    expect([...composeHostPorts(text)]).toEqual(['6379', '8080', '9090']);
+  });
+
+  it('gives a member that shares its workspace’s name a name of its own', async () => {
+    const workspace = (name: string): FakeFs =>
+      createFakeFs({
+        '/work/shop/setu.workspace.json': JSON.stringify({
+          version: 2,
+          name,
+          runtime: 'node',
+          basePort: 3000,
+          broker: 'memory',
+          members: [],
+        }),
+      });
+    expect(await projectComposeName(workspace('shop'), '/work/shop/apps/shop')).toBe('shop-shop');
+    expect(await projectComposeName(workspace('shop'), '/work/shop/apps/web')).toBe('web');
+    expect(await projectComposeName(workspace('shop'), '/work/shop')).toBe('shop');
+    expect(await projectComposeName(createFakeFs({}), '/work/shop/apps/shop')).toBe('shop');
+  });
+});

@@ -3742,6 +3742,13 @@ export default function RenderSyncSuspenseRoute() {
                   } else {
                     expect(body).toContain('"status":"up"');
                   }
+                  if (label === 'full-stack') {
+                    // Served from `public/`, which moved with the member.
+                    const icon = await fetch(`${origin}/favicon.svg`);
+                    const svg = await icon.text();
+                    expect(icon.status, svg).toBe(200);
+                    expect(svg).toContain('<svg');
+                  }
                 },
                 pollPath,
               );

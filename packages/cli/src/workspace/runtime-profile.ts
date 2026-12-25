@@ -32,7 +32,8 @@ import type { IFileSystem } from '@setu-ts/common';
 import type { TargetRuntime } from '../constants.ts';
 import { GENERATED_LINE_WIDTH } from '../templates/root-settings.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
-import { RuntimeMarkerUnreadableError } from '../utils/runtime-detector.ts';
+import { readJsonManifest } from '../utils/manifest-reader.ts';
+import { RuntimeMarkerUnreadableError, startScript } from '../utils/runtime-detector.ts';
 
 /** The root manifest shape a workspace is defined by. */
 export type WorkspaceManifestKind = 'deno' | 'npm';
@@ -394,11 +395,10 @@ export function isWorkspaceRuntime(runtime: TargetRuntime): boolean {
  * Node or Bun project, and wrapping it in a Deno workspace root would produce a
  * workspace whose only member its toolchain cannot install.
  *
- * Node and Bun are told apart by the LOCKFILE rather than by the manifest, which
- * is identical for both. With neither lockfile present the answer is `node`: its
- * root shape is what Bun reads too, so the workspace still installs and runs under
- * either — only the emitted commands differ, and `npm` is the safer default for a
- * project that has never been installed.
+ * Node and Bun are told apart by the LOCKFILE first, then by the `start` script,
+ * which a project that was never installed still has. With neither naming Bun the
+ * answer is `node`: its root shape is what Bun reads too, so the workspace still
+ * installs and runs under either, and only the emitted commands differ.
  *
  * A second directory is probed as well. An adoption interrupted after some moves
  * leaves the manifest under the planned member (`apps/<member>`); reading only the
@@ -443,7 +443,14 @@ export async function detectProjectRuntime(
 
   if ((await has('deno.json')) || (await has('deno.jsonc'))) return 'deno';
   if (!(await has('package.json'))) return 'node';
-  return (await has('bun.lock')) || (await has('bun.lockb')) ? 'bun' : 'node';
+  if ((await has('bun.lock')) || (await has('bun.lockb'))) return 'bun';
+  // A project that was never installed has no lockfile, and its start command is
+  // then the one thing that tells a Bun project from a Node one.
+  for (const dir of member === undefined ? [project] : [project, member]) {
+    const manifest = await readJsonManifest(fs, `${dir}/package.json`);
+    if (manifest.kind === 'ok' && startScript(manifest.value).startsWith('bun')) return 'bun';
+  }
+  return 'node';
 }
 
 /**

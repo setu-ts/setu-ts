@@ -823,6 +823,47 @@ describe('deploy settings', () => {
     }
   });
 
+  it('reads the .dockerignore rules a member adds', async () => {
+    const dockerignore = ['secrets/', 'data/**', 'notes..txt', 'a b'];
+    const result = await readWorkspaceManifest(workspace(withDeploy({ dockerignore })), '/ws');
+    expect(result.ok && result.manifest.members[0]?.deploy).toEqual({ dockerignore });
+  });
+
+  it('refuses a .dockerignore rule that would reach outside the member', async () => {
+    for (const [line, problem] of [
+      ['!dist', 'keeps a file another rule leaves out'],
+      ['../other/.env', 'leaves the folder it is written for'],
+      ['a/../../b', 'leaves the folder it is written for'],
+      ['/secrets', 'is an absolute path'],
+      ['# note', 'is a comment'],
+      ['', 'is empty or has spaces around it'],
+      [' !dist', 'is empty or has spaces around it'],
+      ['a\n!**/.env', 'holds a control character'],
+      [7, 'is not a string'],
+    ] as const) {
+      const result = await readWorkspaceManifest(
+        workspace(withDeploy({ dockerignore: ['ok', line] })),
+        '/ws',
+      );
+      expect(result, JSON.stringify(line)).toEqual({
+        ok: false,
+        problem: {
+          kind: 'invalid-deploy-setting',
+          field: 'members[0].deploy.dockerignore[1]',
+          requirement: `must be a path or pattern inside the member; it ${problem}`,
+        },
+      });
+    }
+    const result = await readWorkspaceManifest(
+      workspace(withDeploy({ dockerignore: 'secrets/' })),
+      '/ws',
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      problem: { requirement: 'must be a list of rules' },
+    });
+  });
+
   it('accepts the int32 replicas boundaries', async () => {
     for (const replicas of [1, 2_147_483_647]) {
       const result = await readWorkspaceManifest(workspace(withDeploy({ replicas })), '/ws');

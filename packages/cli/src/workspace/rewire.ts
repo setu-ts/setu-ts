@@ -44,6 +44,7 @@ import { escapeName } from '../utils/names.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
 import { walkProjectFiles } from './adopt.ts';
+import type { BusCapability } from './adopt-config.ts';
 import { lexImportSpecifiers, readValueImports } from '../utils/import-specifiers.ts';
 import { workspaceContainerFiles } from './compose.ts';
 import { workspaceK8sFiles } from './k8s.ts';
@@ -226,6 +227,7 @@ export async function memberTransportModule(
  * @param dir - The workspace root (absolute)
  * @param manifest - The workspace manifest
  * @param member - The member to check
+ * @param omitted - Capabilities whose line would change the backend they run on
  * @returns The lines to add, in order
  */
 export async function missingModuleCalls(
@@ -233,12 +235,13 @@ export async function missingModuleCalls(
   dir: string,
   manifest: WorkspaceManifest,
   member: WorkspaceMember,
+  omitted: ReadonlySet<BusCapability> = new Set(),
 ): Promise<readonly string[]> {
   const context = await memberContext(fs, dir, member);
   const config = await readText(fs, joinPath(dir, context.root, CONFIG_FILE));
   const input = moduleInput(manifest, context);
   const reach = await discoveryReach(fs, dir, joinPath(dir, context.root), config, input);
-  return missingCalls(config, input, reach).lines;
+  return missingCalls(config, input, reach, omitted).lines;
 }
 
 /**
@@ -395,6 +398,8 @@ async function discoveryReach(
  *
  * @param config - The member's `setu.config.ts`, or `undefined` when unreadable
  * @param input - The module's inputs
+ * @param reach - Whether the config's graph reaches the discovery plugin
+ * @param omitted - Capabilities to leave on their own call
  * @returns The lines to add, whether the transport half is among them, and why the
  * discovery registration could not be read, when it could not
  */
@@ -402,6 +407,7 @@ function missingCalls(
   config: string | undefined,
   input: TransportModuleInput,
   reach?: PluginReach,
+  omitted: ReadonlySet<BusCapability> = new Set(),
 ): {
   readonly lines: readonly string[];
   readonly transportMissing: boolean;
@@ -419,7 +425,7 @@ function missingCalls(
         ? 'runtime: runtimeOptions(),'
         : 'RuntimePlugin({ ...runtimeOptions(), <its existing options> }),',
     ],
-    ...(shape.messaging
+    ...(shape.messaging && !omitted.has('messaging')
       ? [
           [
             TRANSPORT_EXPORTS.messaging,
@@ -429,7 +435,7 @@ function missingCalls(
           ] as const,
         ]
       : []),
-    ...(shape.queue
+    ...(shape.queue && !omitted.has('queue')
       ? [
           [
             TRANSPORT_EXPORTS.queue,
@@ -452,15 +458,14 @@ function missingCalls(
   // An unreadable or unclassifiable config counts as missing every call: the
   // planner cannot show the module is read, and writing it anyway could leave a
   // member on the old broker with nothing saying so.
-  const transportMissing = wantedTransport
-    .filter(
-      ([symbol]) => config === undefined || strictlyCalledOutsideImports(config, symbol) !== true,
-    )
-    .map(([, line]) => line);
+  const uncalled = wantedTransport.filter(
+    ([symbol]) => config === undefined || strictlyCalledOutsideImports(config, symbol) !== true,
+  );
+  const transportMissing = uncalled.map(([, line]) => line);
   const importLine =
     transportMissing.length === 0
       ? undefined
-      : `import { ${wantedTransport.map(([symbol]) => symbol).join(', ')} } from '${TRANSPORT_SPECIFIER}';`;
+      : `import { ${uncalled.map(([symbol]) => symbol).join(', ')} } from '${TRANSPORT_SPECIFIER}';`;
 
   // A member with gRPC targets registers the discovery its callers need, the
   // way `withWorkspaceMember` wires it. A plugin-list member may register its

@@ -1,0 +1,638 @@
+/**
+ * What `setu adopt` reads from the project's own `setu.config.ts`, and what it
+ * records from it.
+ *
+ * A workspace manifest names one broker, and a member's generated transport
+ * module is rendered from it. A project being adopted already talks to a broker
+ * its configuration names, so the manifest has to record that one: the module's
+ * lines `adopt` prints would otherwise move the service to another backend.
+ *
+ * Read with the parser and never executed. Only what a reader can decide from
+ * the text is recorded: a call that is conditional, repeated, or names its
+ * backend in anything but a literal records the in-memory default, and the
+ * output says so.
+ *
+ * @module
+ */
+
+import { identifierName, isNode, nodeList, stringValue, type AstNode } from '../diagnostics/ast.ts';
+import { CONFIG_PARSER_OPTIONS, type ConfigParser } from '../diagnostics/config-ast.ts';
+import { NODE_REDIS_FACTORY } from '../templates/node-redis.ts';
+import { escapeName } from '../utils/names.ts';
+import { STARTER_ARMS } from '../utils/starter-arms.ts';
+import { BROKERS, brokerSpec, type BrokerName, type BrokerSpec } from './transport.ts';
+
+/** The two capabilities a workspace's broker backs. */
+export type BusCapability = 'messaging' | 'queue';
+
+/** How each capability is registered, and which option names its backend. */
+const CAPABILITY_CALLS: Readonly<
+  Record<
+    BusCapability,
+    { readonly symbol: string; readonly specifier: string; readonly backendKey: string }
+  >
+> = {
+  messaging: {
+    symbol: 'MessagingPlugin',
+    specifier: '@setu-ts/messaging-plugin',
+    backendKey: 'broker',
+  },
+  queue: { symbol: 'QueuePlugin', specifier: '@setu-ts/queue-plugin', backendKey: 'adapter' },
+};
+
+/** Where an option's connection value comes from. */
+interface EndpointFact {
+  /** The literal the option holds, or falls back to. */
+  readonly literal?: string;
+  /** The environment or configuration key it reads first. */
+  readonly variable?: string;
+}
+
+/** One capability's registration, as the configuration's text decides it. */
+export type CapabilityFact =
+  | { readonly kind: 'absent' }
+  | { readonly kind: 'undecided'; readonly reason: string }
+  | {
+      readonly kind: 'named';
+      /** The plugin's own backend value, such as `redis-streams`; `memory` when unset. */
+      readonly backend: string;
+      /** Every option the call passes, by name, as its source with whitespace removed. */
+      readonly options: ReadonlyMap<string, string>;
+      readonly endpoint: EndpointFact;
+      /** Whether the client is the CLI's node-redis helper. */
+      readonly nodeRedis: boolean;
+    };
+
+/** Where the project keeps its encrypted credentials file. */
+export type CredentialsFact =
+  | { readonly kind: 'default' }
+  | { readonly kind: 'path'; readonly path: string }
+  | { readonly kind: 'unreadable' };
+
+/** Everything `adopt` reads from one configuration. */
+export interface AdoptedConfig {
+  readonly messaging: CapabilityFact;
+  readonly queue: CapabilityFact;
+  readonly credentials: CredentialsFact;
+}
+
+/** The bus the manifest records, and what the output has to say about it. */
+export interface AdoptedBus {
+  readonly broker: BrokerName;
+  readonly redisClient?: 'node-redis';
+  readonly brokerUrl?: string;
+  /** Capabilities whose transport line would change the backend, with the reason. */
+  readonly omitted: ReadonlyMap<BusCapability, string>;
+  /** Lines for the developer, in order. */
+  readonly notes: readonly string[];
+}
+
+/** A visited node with the nodes above it, outermost first. */
+type Visit = (node: AstNode, ancestors: readonly AstNode[]) => void;
+
+/** Fields that hold positions, comments or tokens rather than syntax. */
+const NON_SYNTAX_FIELDS: ReadonlySet<string> = new Set([
+  'loc',
+  'leadingComments',
+  'trailingComments',
+  'innerComments',
+  'comments',
+  'tokens',
+  'errors',
+  'extra',
+]);
+
+/** Node kinds under which a registration may or may not run, or may run twice. */
+const CONDITIONAL_NODES: ReadonlySet<string> = new Set([
+  'ConditionalExpression',
+  'LogicalExpression',
+  'IfStatement',
+  'SwitchCase',
+  'ForStatement',
+  'ForInStatement',
+  'ForOfStatement',
+  'WhileStatement',
+  'DoWhileStatement',
+  'CatchClause',
+]);
+
+/** Visits every node, parents first, without recursion. */
+function walk(root: AstNode, visit: Visit): void {
+  const pending: { readonly node: AstNode; readonly ancestors: readonly AstNode[] }[] = [
+    { node: root, ancestors: [] },
+  ];
+  for (let entry = pending.pop(); entry !== undefined; entry = pending.pop()) {
+    const { node, ancestors } = entry;
+    visit(node, ancestors);
+    const below = [...ancestors, node];
+    for (const [key, value] of Object.entries(node)) {
+      if (NON_SYNTAX_FIELDS.has(key)) continue;
+      for (const child of Array.isArray(value) ? value : [value]) {
+        if (isNode(child)) pending.push({ node: child, ancestors: below });
+      }
+    }
+  }
+}
+
+/** The expression under the wrappers that change its type and not its value. */
+function unwrap(value: unknown): AstNode | undefined {
+  let node = isNode(value) ? value : undefined;
+  while (
+    node !== undefined &&
+    (node.type === 'TSAsExpression' ||
+      node.type === 'TSSatisfiesExpression' ||
+      node.type === 'TSNonNullExpression' ||
+      node.type === 'ParenthesizedExpression')
+  ) {
+    node = isNode(node.expression) ? node.expression : undefined;
+  }
+  return node;
+}
+
+/** A string the source states outright: a literal, or a template without substitutions. */
+function literalText(value: unknown): string | undefined {
+  const node = unwrap(value);
+  const plain = stringValue(node);
+  if (plain !== undefined || node?.type !== 'TemplateLiteral') return plain;
+  const [only, ...rest] = nodeList(node.quasis);
+  if (only === undefined || rest.length > 0) return undefined;
+  const text = only.value as { readonly cooked?: unknown } | undefined;
+  return typeof text?.cooked === 'string' ? text.cooked : undefined;
+}
+
+/** A property's name, when it is not computed. */
+function propertyName(node: AstNode): string | undefined {
+  return node.computed === true ? undefined : (identifierName(node.key) ?? stringValue(node.key));
+}
+
+/** A node's source with whitespace, trailing commas and quote style removed. */
+function compact(source: string, node: AstNode): string {
+  const end = typeof node.end === 'number' ? node.end : 0;
+  return compactText(source.slice(node.start ?? 0, end));
+}
+
+function compactText(text: string): string {
+  return text
+    .replace(/\s+/g, '')
+    .replace(/,(?=[\]})])/g, '')
+    .replaceAll('"', "'");
+}
+
+/** The local names a symbol is imported under, and its namespace imports. */
+function importedNames(
+  program: AstNode,
+  symbol: string,
+  specifier: string,
+): { readonly locals: ReadonlySet<string>; readonly namespaces: ReadonlySet<string> } {
+  const locals = new Set<string>();
+  const namespaces = new Set<string>();
+  for (const statement of nodeList(program.body)) {
+    if (statement.type !== 'ImportDeclaration' || stringValue(statement.source) !== specifier)
+      continue;
+    for (const entry of nodeList(statement.specifiers)) {
+      const local = identifierName(entry.local);
+      if (local === undefined) continue;
+      if (entry.type === 'ImportNamespaceSpecifier') namespaces.add(local);
+      const imported = identifierName(entry.imported) ?? stringValue(entry.imported);
+      if (imported === symbol) locals.add(local);
+    }
+  }
+  return { locals, namespaces };
+}
+
+/** Whether a call's callee is one of the imported names. */
+function callsImported(
+  call: AstNode,
+  symbol: string,
+  names: { readonly locals: ReadonlySet<string>; readonly namespaces: ReadonlySet<string> },
+): boolean {
+  if (call.type !== 'CallExpression') return false;
+  const direct = identifierName(call.callee);
+  if (direct !== undefined) return names.locals.has(direct);
+  const callee = call.callee;
+  if (!isNode(callee) || callee.type !== 'MemberExpression' || callee.computed === true)
+    return false;
+  const namespace = identifierName(callee.object);
+  return (
+    namespace !== undefined &&
+    names.namespaces.has(namespace) &&
+    identifierName(callee.property) === symbol
+  );
+}
+
+/** Whether a spread is the diagnostics parameter the CLI's own templates pass. */
+function isDiagnosticsSpread(node: AstNode | undefined): boolean {
+  return node?.type === 'MemberExpression' && identifierName(node.object) === 'sources';
+}
+
+/**
+ * The key a connection expression reads first: `process.env.X`,
+ * `Deno.env.get('X')`, `config.get('X')`.
+ */
+function readVariable(value: unknown): string | undefined {
+  const node = unwrap(value);
+  if (node === undefined) return undefined;
+  if (node.type === 'MemberExpression') {
+    return node.computed === true ? stringValue(node.property) : identifierName(node.property);
+  }
+  if (node.type !== 'CallExpression') return undefined;
+  return stringValue(nodeList(node.arguments)[0]);
+}
+
+/** Reads a connection option: a literal, a read, or a read with a literal fallback. */
+function endpointOf(value: unknown): EndpointFact {
+  const node = unwrap(value);
+  const literal = literalText(node);
+  if (literal !== undefined) return { literal };
+  if (node?.type === 'ArrayExpression') {
+    const elements = nodeList(node.elements);
+    return elements.length === 1 ? endpointOf(elements[0]) : {};
+  }
+  if (node?.type === 'LogicalExpression' && (node.operator === '||' || node.operator === '??')) {
+    const fallback = literalText(node.right);
+    const variable = readVariable(node.left);
+    return {
+      ...(fallback === undefined ? {} : { literal: fallback }),
+      ...(variable === undefined ? {} : { variable }),
+    };
+  }
+  const variable = readVariable(node);
+  return variable === undefined ? {} : { variable };
+}
+
+/** The options that carry a connection, one per arm. */
+const ENDPOINT_OPTIONS = ['url', 'brokers', 'projectId', 'connectionString'] as const;
+
+/** Reads one registration's options into a fact. */
+function readRegistration(
+  source: string,
+  argument: AstNode | undefined,
+  capability: BusCapability,
+): CapabilityFact {
+  const { backendKey, symbol } = CAPABILITY_CALLS[capability];
+  const options = new Map<string, AstNode>();
+  // Cleared by a value that can name the backend without the text saying which.
+  let decided = true;
+  const readInto = (object: AstNode): void => {
+    for (const entry of nodeList(object.properties)) {
+      if (entry.type === 'SpreadElement') {
+        const spread = unwrap(entry.argument);
+        if (spread?.type === 'ObjectExpression') readInto(spread);
+        else if (spread?.type === 'ConditionalExpression') {
+          for (const branch of [unwrap(spread.consequent), unwrap(spread.alternate)]) {
+            if (branch?.type !== 'ObjectExpression') {
+              decided = false;
+              continue;
+            }
+            for (const nested of nodeList(branch.properties)) {
+              const name = propertyName(nested);
+              if (name === undefined || name === backendKey) decided = false;
+              else options.set(name, spread);
+            }
+          }
+        } else if (!isDiagnosticsSpread(spread)) decided = false;
+        continue;
+      }
+      const name = propertyName(entry);
+      if (name === undefined) {
+        decided = false;
+        continue;
+      }
+      if (name === backendKey) decided = true;
+      options.set(name, isNode(entry.value) ? entry.value : entry);
+    }
+  };
+  const object = unwrap(argument);
+  if (object?.type === 'ObjectExpression') readInto(object);
+  else if (object !== undefined) decided = false;
+
+  const named = options.get(backendKey);
+  const backend = named === undefined ? 'memory' : literalText(named);
+  if (!decided || backend === undefined) {
+    return {
+      kind: 'undecided',
+      reason: `${symbol} does not name its ${backendKey} in a literal`,
+    };
+  }
+  options.delete(backendKey);
+
+  const client = unwrap(options.get('client'));
+  const nodeRedis =
+    client?.type === 'CallExpression' && identifierName(client.callee) === NODE_REDIS_FACTORY;
+  const connection = nodeRedis
+    ? nodeList(client.arguments)[0]
+    : options.get(ENDPOINT_OPTIONS.find((name) => options.has(name)) ?? '');
+  return {
+    kind: 'named',
+    backend,
+    options: new Map([...options].map(([name, node]) => [name, compact(source, node)])),
+    endpoint: endpointOf(connection),
+    nodeRedis,
+  };
+}
+
+/** The objects a starter's options argument can evaluate to. */
+function starterOptionObjects(argument: unknown): readonly AstNode[] {
+  const node = unwrap(argument);
+  if (node === undefined) return [];
+  if (node.type === 'ObjectExpression') return [node];
+  if (node.type !== 'ArrowFunctionExpression' && node.type !== 'FunctionExpression') return [];
+  const body = unwrap(node.body);
+  if (body?.type === 'ObjectExpression') return [body];
+  const returned: AstNode[] = [];
+  if (body !== undefined) {
+    walk(body, (child, ancestors) => {
+      if (child.type !== 'ReturnStatement') return;
+      if (ancestors.some((ancestor) => ancestor.type.includes('Function'))) return;
+      const value = unwrap(child.argument);
+      if (value?.type === 'ObjectExpression') returned.push(value);
+    });
+  }
+  return returned;
+}
+
+/** Reads how one capability is registered, through its plugin call or a starter's option. */
+function readCapability(
+  source: string,
+  program: AstNode,
+  capability: BusCapability,
+): CapabilityFact {
+  const { symbol, specifier } = CAPABILITY_CALLS[capability];
+  const names = importedNames(program, symbol, specifier);
+  const starters = STARTER_ARMS.filter(
+    ({ arms }) => arms.get(`${capability}-plugin`) === capability,
+  ).map((starter) => ({
+    symbol: starter.symbol,
+    names: importedNames(program, starter.symbol, `@setu-ts/${starter.pkg}`),
+  }));
+  const found: { readonly argument: AstNode | undefined; readonly conditional: boolean }[] = [];
+  walk(program, (node, ancestors) => {
+    const conditional = ancestors.some((ancestor) => CONDITIONAL_NODES.has(ancestor.type));
+    if (callsImported(node, symbol, names)) {
+      found.push({ argument: nodeList(node.arguments)[0], conditional });
+      return;
+    }
+    if (!starters.some((starter) => callsImported(node, starter.symbol, starter.names))) return;
+    const objects = starterOptionObjects(nodeList(node.arguments)[0]);
+    for (const object of objects) {
+      for (const entry of nodeList(object.properties)) {
+        if (propertyName(entry) !== capability) continue;
+        const value = isNode(entry.value) ? entry.value : entry;
+        // `messaging: undefined` leaves the starter on its own default.
+        if (identifierName(value) === 'undefined') continue;
+        found.push({ argument: value, conditional: conditional || objects.length > 1 });
+      }
+    }
+  });
+  const [only, ...others] = found;
+  if (only === undefined) return { kind: 'absent' };
+  if (others.length > 0)
+    return { kind: 'undecided', reason: `${symbol} is registered more than once` };
+  if (only.conditional)
+    return { kind: 'undecided', reason: `${symbol} is registered under a condition` };
+  return readRegistration(source, only.argument, capability);
+}
+
+/** Reads the credentials file's path: the one literal, the default, or neither. */
+function readCredentials(program: AstNode): CredentialsFact {
+  const paths: (string | undefined)[] = [];
+  walk(program, (node) => {
+    if (node.type !== 'ObjectProperty' || propertyName(node) !== 'credentialsFile') return;
+    const object = unwrap(node.value);
+    const path = nodeList(object?.properties).find((entry) => propertyName(entry) === 'path');
+    paths.push(path === undefined ? undefined : literalText(path.value));
+  });
+  if (paths.length === 0) return { kind: 'default' };
+  const [path] = paths;
+  return paths.length === 1 && path !== undefined ? { kind: 'path', path } : { kind: 'unreadable' };
+}
+
+/**
+ * Reads what `adopt` records from a project's configuration.
+ *
+ * @param parser - The parser, from `loadConfigParser`
+ * @param source - The `setu.config.ts` text
+ * @returns The two registrations and the credentials file's path
+ */
+export function readAdoptedConfig(parser: ConfigParser, source: string): AdoptedConfig {
+  let program: AstNode;
+  try {
+    program = parser.parse(source, CONFIG_PARSER_OPTIONS).program as unknown as AstNode;
+  } catch {
+    const reason = 'setu.config.ts could not be parsed';
+    return {
+      messaging: { kind: 'undecided', reason },
+      queue: { kind: 'undecided', reason },
+      credentials: { kind: 'default' },
+    };
+  }
+  return {
+    messaging: readCapability(source, program, 'messaging'),
+    queue: readCapability(source, program, 'queue'),
+    credentials: readCredentials(program),
+  };
+}
+
+/** What a broker's rendered options say: the backend value, and every option passed. */
+interface RenderedArm {
+  readonly backend: string;
+  readonly options: ReadonlyMap<string, string>;
+}
+
+/** Stands in for the connection expression, so a rendered arm can be read back. */
+const CONNECTION_PLACEHOLDER = 'CONNECTION';
+
+/** Reads the options a broker's generated line passes, from the renderer itself. */
+function renderedArm(
+  parser: ConfigParser,
+  spec: BrokerSpec,
+  capability: BusCapability,
+): RenderedArm {
+  const builder = capability === 'messaging' ? spec.messagingArgs : spec.queueArgs;
+  if (builder === undefined) return { backend: 'memory', options: new Map() };
+  const text = `(${builder(CONNECTION_PLACEHOLDER, `adminConnectionString: ${CONNECTION_PLACEHOLDER}`)})`;
+  const program = parser.parse(text, CONFIG_PARSER_OPTIONS).program as unknown as AstNode;
+  const object = unwrap(nodeList(program.body)[0]?.expression);
+  const { backendKey } = CAPABILITY_CALLS[capability];
+  let backend = 'memory';
+  const options = new Map<string, string>();
+  for (const entry of nodeList(object?.properties)) {
+    const name = propertyName(entry);
+    if (name === undefined || !isNode(entry.value)) continue;
+    if (name === backendKey) backend = literalText(entry.value) ?? backend;
+    else options.set(name, compact(text, entry.value));
+  }
+  return { backend, options };
+}
+
+/** The workspace broker whose arm names a plugin's backend value. */
+function brokerFor(
+  parser: ConfigParser,
+  capability: BusCapability,
+  backend: string,
+): BrokerName | undefined {
+  return BROKERS.find(
+    (name) => renderedArm(parser, brokerSpec(name), capability).backend === backend,
+  );
+}
+
+/** The options a printed transport line would drop or replace, in the call's order. */
+function lostOptions(
+  fact: Extract<CapabilityFact, { kind: 'named' }>,
+  rendered: RenderedArm,
+): readonly string[] {
+  return [...fact.options]
+    .filter(([name, value]) => {
+      // The queue's processors are part of the printed line itself.
+      if (name === 'processors') return false;
+      const generated = rendered.options.get(name);
+      if (generated === undefined) return true;
+      return !generated.includes(CONNECTION_PLACEHOLDER) && generated !== value;
+    })
+    .map(([name]) => name);
+}
+
+/**
+ * Decides the bus an adopted project's manifest records, and what to say about it.
+ *
+ * Messaging decides the broker, because it is what members share; the queue
+ * decides it only when nothing registers messaging. A capability on another
+ * backend than the recorded one keeps its own call: its transport line is left
+ * out, with the reason, because adding it would move the capability.
+ *
+ * @param parser - The parser the configuration was read with
+ * @param config - What the configuration says
+ * @param installed - The bare `@setu-ts` packages the project declares
+ * @returns The bus to record, the lines to leave out, and the notes to print
+ */
+export function planAdoptedBus(
+  parser: ConfigParser,
+  config: AdoptedConfig,
+  installed: ReadonlySet<string>,
+): AdoptedBus {
+  const starter = installed.has('full-stack-starter');
+  const present: Readonly<Record<BusCapability, boolean>> = {
+    messaging: starter || installed.has('messaging-plugin'),
+    queue: starter || installed.has('queue-plugin'),
+  };
+  const deciding: BusCapability =
+    config.messaging.kind === 'absent' && config.queue.kind !== 'absent' ? 'queue' : 'messaging';
+  const fact = config[deciding];
+  const { symbol } = CAPABILITY_CALLS[deciding];
+  const notes: string[] = [];
+
+  let broker: BrokerName = 'memory';
+  let redisClient: 'node-redis' | undefined;
+  let brokerUrl: string | undefined;
+  if (fact.kind === 'undecided') {
+    notes.push(
+      `Recorded broker "memory" in setu.workspace.json: ${fact.reason}. ` +
+        'If the project uses another, run `setu workspace broker <name>` once its config calls the transport module.',
+    );
+  } else if (fact.kind === 'named') {
+    const matched = brokerFor(parser, deciding, fact.backend);
+    if (matched === undefined) {
+      notes.push(
+        `Recorded broker "memory" in setu.workspace.json: ${symbol} uses "${escapeName(fact.backend)}", which a workspace cannot record.`,
+      );
+    } else {
+      broker = matched;
+      if (matched === 'redis' && fact.nodeRedis) redisClient = 'node-redis';
+      const connection = brokerSpec(matched).connection;
+      if (
+        connection?.urlOverridable === true &&
+        fact.endpoint.literal !== undefined &&
+        fact.endpoint.literal !== '' &&
+        fact.endpoint.literal !== connection.localDefault
+      )
+        brokerUrl = fact.endpoint.literal;
+      if (matched !== 'memory')
+        notes.push(`Recorded broker "${matched}" in setu.workspace.json, as ${symbol} names it.`);
+    }
+  }
+
+  const omitted = new Map<BusCapability, string>();
+  const spec = brokerSpec(broker, redisClient);
+  for (const capability of ['messaging', 'queue'] as const) {
+    const own = config[capability];
+    if (!present[capability]) continue;
+    const { symbol: factory } = CAPABILITY_CALLS[capability];
+    const rendered = renderedArm(parser, spec, capability);
+    if (own.kind === 'undecided') {
+      omitted.set(
+        capability,
+        `${own.reason}, and the transport module would use ${rendered.backend}`,
+      );
+      continue;
+    }
+    // A starter registers both capabilities itself, in memory unless told otherwise.
+    const backend = own.kind === 'named' ? own.backend : starter ? 'memory' : undefined;
+    if (backend !== undefined && backend !== rendered.backend) {
+      omitted.set(
+        capability,
+        `the ${capability === 'queue' ? 'queue' : 'broker'} is ${escapeName(backend)}, and the transport module would use ${rendered.backend}`,
+      );
+      continue;
+    }
+    if (own.kind !== 'named') continue;
+    const lost = lostOptions(own, rendered);
+    if (lost.length > 0) {
+      notes.push(
+        `The transport module does not pass ${lost.map((name) => escapeName(name)).join(', ')}: keep ${lost.length === 1 ? 'it' : 'them'} after its spread, as in ${factory}({ ...${capability === 'messaging' ? 'messagingOptions' : 'queueOptions'}(${starter ? 'config' : ''}), <your options> }).`,
+      );
+    }
+    const variable = spec.connection?.variable;
+    if (
+      backend !== 'memory' &&
+      variable !== undefined &&
+      own.endpoint.variable !== undefined &&
+      own.endpoint.variable !== variable
+    ) {
+      notes.push(
+        `${factory} reads ${escapeName(own.endpoint.variable)}; the transport module reads ${variable}, so set that variable too.`,
+      );
+    }
+    if (spec.connection?.urlOverridable === false && own.endpoint.literal !== undefined) {
+      const literal = own.endpoint.literal;
+      if (literal !== spec.connection.localDefault)
+        notes.push(
+          `The transport module does not carry ${factory}'s connection literal: set ${variable} to it.`,
+        );
+    }
+  }
+
+  return {
+    broker,
+    ...(redisClient === undefined ? {} : { redisClient }),
+    ...(brokerUrl === undefined ? {} : { brokerUrl }),
+    omitted,
+    notes,
+  };
+}
+
+/**
+ * The port an edited development entry binds its diagnostics listener to.
+ *
+ * @param parser - The parser, from `loadConfigParser`
+ * @param source - The `main.dev.ts` text
+ * @returns The literal port, or undefined when the entry does not state one
+ */
+export function readDevEntryPort(parser: ConfigParser, source: string): number | undefined {
+  let program: AstNode;
+  try {
+    program = parser.parse(source, CONFIG_PARSER_OPTIONS).program as unknown as AstNode;
+  } catch {
+    return undefined;
+  }
+  const names = importedNames(program, 'DiagnosticsPlugin', '@setu-ts/diagnostics-plugin');
+  let port: number | undefined;
+  walk(program, (node) => {
+    if (!callsImported(node, 'DiagnosticsPlugin', names)) return;
+    const options = unwrap(nodeList(node.arguments)[0]);
+    const value = nodeList(options?.properties).find((entry) => propertyName(entry) === 'port');
+    const literal = unwrap(value?.value);
+    if (literal?.type === 'NumericLiteral' && typeof literal.value === 'number')
+      port = literal.value;
+  });
+  return port;
+}
