@@ -150,7 +150,7 @@ async function onlyPlannedFiles(
  *
  * The folder is created and locked, then checked again: a run that finished in
  * between is refused rather than overwritten. The lock and an empty `.setu-ts/`
- * never stay in the project. A run that fails also removes the folders it
+ * never stay in the project. A run that fails removes the folders it
  * created, when nothing else was put in them.
  *
  * @param deps - Filesystem, owner probe and error sink
@@ -198,7 +198,7 @@ export async function withNewTarget(
     error(cause.message);
     return EXIT_ERROR;
   } finally {
-    await removeEmpty(fs, [...(status === EXIT_OK ? [] : created), joinPath(root, '.setu-ts')]);
+    if (status !== EXIT_OK) await removeEmpty(fs, created);
   }
 }
 

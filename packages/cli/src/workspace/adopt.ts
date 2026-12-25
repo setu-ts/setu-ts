@@ -741,7 +741,7 @@ export async function moveFile(
   } catch (cause) {
     return {
       ok: false,
-      message: `Failed to move ${escapeName(file.from)}: ${escapeName(
+      message: `Failed to move ${escapeName(file.from)} to ${escapeName(file.to)}: ${escapeName(
         cause instanceof Error ? cause.message : String(cause),
       )}`,
     };

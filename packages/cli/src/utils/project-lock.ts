@@ -2,7 +2,8 @@
 import type { IFileSystem } from '@setu-ts/common';
 import { workspaceMemberOf } from '../app-loader.ts';
 import { EXIT_ERROR, EXIT_OK } from '../constants.ts';
-import { joinPath, readExistingText } from './file-writer.ts';
+import { dirName, joinPath, readExistingText } from './file-writer.ts';
+import { failureText, isMissingPath } from './filesystem-errors.ts';
 import { detectProject } from './project-detector.ts';
 import { escapeName } from './names.ts';
 import { memberPath } from './member-path.ts';
@@ -29,6 +30,9 @@ export class ProjectLockError extends Error {
     this.name = 'ProjectLockError';
   }
 }
+
+/** How often a lock is asked for while commands that finish keep removing its empty parent. */
+const ACQUIRE_ATTEMPTS = 5;
 
 /** Reads owner metadata solely for a refusal; malformed metadata is unknown. */
 async function readOwner(
@@ -115,23 +119,23 @@ export async function withProjectLock<T>(
 ): Promise<T> {
   const parent = joinPath(lockRoot, '.setu-ts');
   const lock = joinPath(parent, 'write.lock');
-  try {
-    await fs.mkdir(parent, { recursive: true });
-  } catch (cause) {
-    // A file where `.setu-ts` belongs is not a held lock; name the real failure.
-    throw new ProjectLockError(
-      `Cannot acquire ${escapeName(lock)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-    );
-  }
-  try {
-    await fs.mkdir(lock);
-  } catch (cause) {
-    if (!(cause instanceof Error && 'code' in cause && cause.code === 'EEXIST')) {
-      throw new ProjectLockError(
-        `Cannot acquire ${escapeName(lock)}: ${escapeName(cause instanceof Error ? cause.message : String(cause))}`,
-      );
+  for (let attempt = 1; ; attempt++) {
+    try {
+      // A file where `.setu-ts` belongs is not a held lock; the failure is named as it is.
+      await fs.mkdir(parent, { recursive: true });
+    } catch (cause) {
+      throw new ProjectLockError(`Cannot acquire ${escapeName(lock)}: ${failureText(cause)}`);
     }
-    throw new ProjectLockError(await heldLockMessage(fs, lockRoot, isAlive));
+    try {
+      await fs.mkdir(lock);
+      break;
+    } catch (cause) {
+      // Another command released its lock between the two calls and took the folder with it.
+      if (isMissingPath(cause) && attempt < ACQUIRE_ATTEMPTS) continue;
+      if (cause instanceof Error && 'code' in cause && cause.code === 'EEXIST')
+        throw new ProjectLockError(await heldLockMessage(fs, lockRoot, isAlive));
+      throw new ProjectLockError(`Cannot acquire ${escapeName(lock)}: ${failureText(cause)}`);
+    }
   }
   let result: T;
   try {
@@ -171,7 +175,8 @@ export async function withProjectLock<T>(
 }
 
 /**
- * Removes the command's own lock and names any filesystem failure.
+ * Removes the command's own lock, and `.setu-ts/` when nothing else is in it, and names a failure
+ * to remove the lock.
  *
  * @param fs - Filesystem holding the lock
  * @param lock - The lock directory
@@ -188,6 +193,8 @@ async function releaseProjectLock(fs: IFileSystem, lock: string, completed = fal
         : `Cannot release ${escapeName(lock)}: ${reason}`,
     );
   }
+  // Not recursive: a folder that holds the project's own settings, or another command's lock, stays.
+  await fs.rm(dirName(lock)).catch(() => {});
 }
 
 /**
