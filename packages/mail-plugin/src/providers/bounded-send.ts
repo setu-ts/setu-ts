@@ -156,7 +156,7 @@ export function toAnsweredFault(
  * as it is.
  *
  * @param error - The rejection
- * @param notSent - Whether it failed before the first command
+ * @param notSent - Whether it is known to have failed before the first command
  * @returns The error to throw
  */
 export function toSmtpError(error: unknown, notSent: boolean): Error {

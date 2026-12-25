@@ -1055,10 +1055,11 @@ here.
 - **Milestone 152b** (`messaging-plugin` + `queue-plugin` + `realtime-backplane-plugin` +
   `sse-plugin` + `cloudflare-plugin` + `storage-plugin` + `mail-plugin` + `notification-plugin` +
   additive `common` — messaging, Workers and providers: Redis Streams subscriptions and RabbitMQ
-  publishes that keep up at 1,000 messages a second, mail, storage and notification outages answered
-  503/504, SQS and RabbitMQ start refusals that name the queue, Workers realtime links that reopen
-  and leave no socket behind, mail events with a queue per listener, and a sender per email
-  notification; 27 V14/V13 rows) — complete (PR pending).
+  publishes that keep up at 1,000 messages a second, mail and storage outages answered 503/504,
+  bounded notification sends that name an outage in each channel's cause, SQS and RabbitMQ start
+  refusals that name the queue, Workers realtime links that reopen and leave no socket behind, mail
+  events with a queue per listener, and a sender per email notification; 27 V14/V13 rows) — complete
+  (PR pending).
 - **Next milestone** — not yet chosen.
 
 ## Verification (run before declaring any work done)

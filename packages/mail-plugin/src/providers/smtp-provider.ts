@@ -558,11 +558,10 @@ export class SmtpProvider implements MailProvider {
    *
    * @param message - The outgoing mail
    * @throws {Error} If the provider is not connected or the server refuses the mail
-   * @throws {BackendUnavailableError} When no command was sent (the connection
-   *   could not be opened, the host is unknown, the greeting timed out), or on a
-   *   `4yz` reply
-   * @throws {BackendOutcomeUnknownError} When the connection was lost or stalled
-   *   after that: the server may have accepted the mail
+   * @throws {BackendUnavailableError} When the connection could not be opened,
+   *   the host is unknown, the greeting timed out, or on a `4yz` reply
+   * @throws {BackendOutcomeUnknownError} When an opened connection was otherwise
+   *   lost or stalled: the server may have accepted the mail
    */
   async send(message: OutgoingMail): Promise<void> {
     const mail = toNodemailerMessage(message);
