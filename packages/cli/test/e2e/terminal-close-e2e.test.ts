@@ -58,6 +58,13 @@ describe('a terminal that closes at a question', { skip: !pseudoTerminal }, () =
       expect(await nodeFs.readdir(root)).toEqual([]);
     }, 60_000);
 
+  it('ends the run with 129 when its errors went to that terminal too', async () => {
+    root = await tempDir({ prefix: 'terminal-close-' });
+    const text = closeAt(root, '❯', ['new', 'app'], { CLOSE_TERMINAL_ERRORS: 'terminal' });
+    expect(text).toContain('exit 129');
+    expect(await nodeFs.readdir(root)).toEqual([]);
+  }, 60_000);
+
   it('releases the project lock the command held while it asked', async () => {
     root = await tempDir({ prefix: 'terminal-close-' });
     await nodeFs.writeFile(`${root}/package.json`, '{"name":"app","type":"module"}\n');

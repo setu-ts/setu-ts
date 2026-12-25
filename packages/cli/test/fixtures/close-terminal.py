@@ -3,7 +3,8 @@
 Usage: python3 close-terminal.py <needle> <command> [args...]
 
 Prints `exit <status>` (128 plus the number for a signal death) or `hung`, then the
-command's standard error, which is a pipe and so outlives the terminal.
+command's standard error, which is a file and so outlives the terminal. With
+CLOSE_TERMINAL_ERRORS=terminal it is that terminal instead, as in a real window.
 """
 
 import os
@@ -17,7 +18,8 @@ needle, command = sys.argv[1].encode(), sys.argv[2:]
 with tempfile.TemporaryFile() as errors:
     pid, terminal = pty.fork()
     if pid == 0:
-        os.dup2(errors.fileno(), 2)
+        if os.environ.get("CLOSE_TERMINAL_ERRORS") != "terminal":
+            os.dup2(errors.fileno(), 2)
         os.execvp(command[0], command)
     shown, started = b"", time.monotonic()
     while needle not in shown and time.monotonic() - started < 30:

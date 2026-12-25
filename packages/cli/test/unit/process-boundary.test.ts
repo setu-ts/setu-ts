@@ -403,6 +403,22 @@ describe('the process boundary of packages/cli/src', () => {
     }
   });
 
+  it('drops the error of output nobody reads, and throws any other', () => {
+    nodeProcess(() => {});
+    const listeners = process.stderr.listeners('error');
+    nodeProcess(() => {});
+    // One listener serves every host built in the process.
+    expect(process.stderr.listeners('error')).toEqual(listeners);
+    const failWith = (code: string, isTTY: boolean) => () =>
+      listeners.at(-1)!.call({ isTTY }, Object.assign(new Error(code), { code }));
+    expect(failWith('EPIPE', false)).not.toThrow();
+    expect(failWith('EPIPE', true)).not.toThrow();
+    expect(failWith('EIO', true)).not.toThrow();
+    expect(failWith('EIO', false)).toThrow('EIO');
+    expect(failWith('ENOSPC', false)).toThrow('ENOSPC');
+    expect(failWith('ENOSPC', true)).toThrow('ENOSPC');
+  });
+
   it("routes the Node host's prompt through its reader, and releases it on dispose", async () => {
     const host = nodeProcess(() => {});
     const interrupted = new AbortController();

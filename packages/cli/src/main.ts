@@ -246,6 +246,9 @@ export function nodeProcess(
   const terminal = process.stdin.isTTY === true;
   // Only a terminal is watched: a pipe that ends is an answer that never came.
   const watch = terminal ? watchTerminal(process.stdin, process.stdout, onHangup) : undefined;
+  // The watch answers for a terminal run's output, and for the questions asked on it.
+  if (watch === undefined) outliveReader(process.stdout);
+  outliveReader(process.stderr);
   const reader = createLineReader({
     input: process.stdin,
     output: process.stdout,
@@ -288,6 +291,26 @@ export function nodeProcess(
     // 128+n status must land even if a pipe is still open.
     exit: (code) => process.exit(code),
   };
+}
+
+/**
+ * Lets a run finish when nothing reads its output any more, as in `setu adopt | head -1`.
+ *
+ * Every write to a closed pipe reports an error on the stream, and unhandled those errors
+ * end the process between two of a command's writes, with no rollback. The lines are lost;
+ * the work and its exit code are not.
+ */
+function outliveReader(stream: NodeJS.WriteStream): void {
+  if (!stream.listeners('error').includes(ignoreLostReader)) stream.on('error', ignoreLostReader);
+}
+
+/**
+ * Drops the error of a closed pipe, and of a terminal that hung up (`EIO`, which on any
+ * other stream is a failing device). Any other error is thrown, as an unhandled one is.
+ */
+function ignoreLostReader(this: NodeJS.WriteStream, error: NodeJS.ErrnoException): void {
+  if (error.code === 'EPIPE' || (error.code === 'EIO' && this.isTTY)) return;
+  throw error;
 }
 
 /** Probes without sending a signal; permission and unknown failures count as alive. */
