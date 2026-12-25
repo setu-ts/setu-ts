@@ -403,7 +403,8 @@ describe(
         await runProcess('docker', { args: ['start', containerId] });
         await app.stop().catch(() => {});
       }
-    });
+      // The steps above wait for up to about 90 s, beside the container's own stop and start.
+    }, 300_000);
 
     it('a service that only consumes: stop → 503; restart → 200 with nothing published', async () => {
       const containerId = (await docker(['ps', '-q', '--filter', `name=${container}`])).trim();
