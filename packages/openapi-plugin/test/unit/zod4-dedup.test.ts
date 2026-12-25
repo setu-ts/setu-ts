@@ -209,6 +209,52 @@ describe('OpenApiGenerator — zod v4 dedup', () => {
     });
   });
 
+  // Zod names one path per schema: the first use of `Address` below is through a
+  // described copy, which must not hide the later plain uses.
+  it.each(['Address', undefined])(
+    'gives a schema used beside its described copy one component (id %s)',
+    (id) => {
+      const plain = z4.object({ street: z4.string() });
+      const address = id === undefined ? plain : plain.meta({ id });
+      const order = z4.object({ shipTo: address.describe('Where it goes'), billTo: address });
+      const doc = generator().generate([
+        route('GET', '/orders', { response: { 200: order } }),
+        route('GET', '/orders/last', { response: { 200: order } }),
+        route('GET', '/address', { response: { 200: address } }),
+      ]);
+      const components = doc.components!.schemas!;
+      const copies = Object.entries(components).filter(([, s]) => s.properties?.street);
+      expect(copies).toHaveLength(1);
+      const $ref = `#/components/schemas/${copies[0]![0]}`;
+      if (id !== undefined) expect(copies[0]![0]).toBe(id);
+      expect(responseSchema(doc, '/address', '200')).toEqual({ $ref });
+      const [, parent] = Object.entries(components).find(([, s]) => s.properties?.shipTo)!;
+      expect(parent.properties).toEqual({
+        shipTo: { $ref, description: 'Where it goes' },
+        billTo: { $ref },
+      });
+    },
+  );
+
+  it('gives the schema a recursive parent holds, also as a described copy, one component', () => {
+    const address = z4.object({ street: z4.string() }).meta({ id: 'Address' });
+    const tree = z4.object({
+      home: address.describe('Home'),
+      get children() {
+        return z4.array(tree);
+      },
+    });
+    const doc = generator().generate([
+      route('GET', '/tree', { response: { 200: tree } }),
+      route('GET', '/address', { response: { 200: address } }),
+    ]);
+    expect(Object.keys(doc.components!.schemas!).sort()).toEqual(['Address', 'GetTreeResponse200']);
+    expect(doc.components!.schemas!.GetTreeResponse200!.properties!.home).toEqual({
+      $ref: '#/components/schemas/Address',
+      description: 'Home',
+    });
+  });
+
   it('drops a $def that a hook splice already turned into an alias', () => {
     // When the hook replaces a REUSED node, the splice lands INSIDE the
     // mechanical $def, turning it into a bare `$ref` to the hook's component.
