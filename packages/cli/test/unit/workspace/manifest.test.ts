@@ -756,7 +756,7 @@ describe('deploy settings', () => {
             resources: { cpuRequest: '500m', memoryRequest: '256Mi', memoryLimit: '1Gi' },
             readiness: { path: '/ready-check', initialDelaySeconds: 3, periodSeconds: 7 },
             liveness: { path: '/live-check', initialDelaySeconds: 12, periodSeconds: 14 },
-            healthcheck: { interval: '10s', retries: 20, startPeriod: '45s' },
+            healthcheck: { interval: '10s', timeout: '4s', retries: 20, startPeriod: '45s' },
           },
         },
       ],
@@ -1208,6 +1208,22 @@ describe('deploy settings', () => {
     },
   );
 
+  it.each(['3', 3, '', '3 s', '-1s', '9223372037s'])(
+    'refuses a healthcheck timeout that is not a duration: %j',
+    async (timeout) => {
+      expect(
+        await readWorkspaceManifest(workspace(withDeploy({ healthcheck: { timeout } })), '/ws'),
+      ).toMatchObject({
+        ok: false,
+        problem: {
+          kind: 'invalid-deploy-setting',
+          field: 'members[0].deploy.healthcheck.timeout',
+          requirement: 'must be a duration such as "5s"',
+        },
+      });
+    },
+  );
+
   it('refuses a healthcheck interval that is not a duration', async () => {
     const result = await readWorkspaceManifest(
       workspace(withDeploy({ healthcheck: { interval: '5' } })),
@@ -1560,7 +1576,7 @@ describe('renderWorkspaceManifest', () => {
             resources: { cpuRequest: '500m', memoryRequest: '256Mi', memoryLimit: '1Gi' },
             readiness: { path: '/ready', initialDelaySeconds: 3, periodSeconds: 7 },
             liveness: { path: '/live', initialDelaySeconds: 12, periodSeconds: 14 },
-            healthcheck: { interval: '10s', retries: 20, startPeriod: '45s' },
+            healthcheck: { interval: '10s', timeout: '4s', retries: 20, startPeriod: '45s' },
           },
         },
       ],
@@ -1594,6 +1610,7 @@ describe('renderWorkspaceManifest', () => {
         },
         "healthcheck": {
           "interval": "10s",
+          "timeout": "4s",
           "retries": 20,
           "startPeriod": "45s"
         }

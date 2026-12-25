@@ -521,7 +521,12 @@ describe('workspaceContainerFiles', () => {
         resources?: { cpuRequest?: string; memoryRequest?: string; memoryLimit?: string };
         readiness?: { path?: string; initialDelaySeconds?: number; periodSeconds?: number };
         liveness?: { path?: string; initialDelaySeconds?: number; periodSeconds?: number };
-        healthcheck?: { interval?: string; retries?: number; startPeriod?: string };
+        healthcheck?: {
+          interval?: string;
+          timeout?: string;
+          retries?: number;
+          startPeriod?: string;
+        };
       };
     }) => {
       const manifest: WorkspaceManifest = {
@@ -564,13 +569,13 @@ describe('workspaceContainerFiles', () => {
       );
     });
 
-    it('renders each healthcheck field: interval, retries, start period and URL path', () => {
+    it('renders each healthcheck field: interval, timeout, retries, start period and URL path', () => {
       const block = serviceFor({
         name: 'orders',
         port: 3000,
         healthProbes: true,
         deploy: {
-          healthcheck: { interval: '10s', retries: 20, startPeriod: '45s' },
+          healthcheck: { interval: '10s', timeout: '8s', retries: 20, startPeriod: '45s' },
           readiness: { path: '/ready-check' },
         },
       });
@@ -578,7 +583,7 @@ describe('workspaceContainerFiles', () => {
         "test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:3000/ready-check']",
       );
       expect(block).toContain('interval: 10s\n');
-      expect(block).toContain('timeout: 3s\n');
+      expect(block).toContain('timeout: 8s\n');
       expect(block).toContain('retries: 20\n');
       expect(block).toContain('start_period: 45s');
     });

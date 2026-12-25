@@ -185,6 +185,8 @@ export interface WorkspaceProbeSettings {
 export interface WorkspaceHealthcheckSettings {
   /** How often the healthcheck runs, as a duration such as `5s`. */
   readonly interval?: string;
+  /** How long one check may take before it counts as a failure, as a duration such as `3s`. */
+  readonly timeout?: string;
   /** How many failures the healthcheck tolerates. */
   readonly retries?: number;
   /** The grace period before the first check, as a duration such as `30s`. */
@@ -1029,13 +1031,14 @@ function readDeploy(value: unknown, member: string, index: number): DeployRead {
       if (!isObject(child)) return refuse(`${base}.healthcheck`, 'must be an object');
       const parsed: {
         interval?: string;
+        timeout?: string;
         retries?: number;
         startPeriod?: string;
       } = { ...child };
       for (const childKey of Object.keys(child)) {
         const childValue = child[childKey];
         const field = `${base}.healthcheck.${childKey}`;
-        if (childKey === 'interval' || childKey === 'startPeriod') {
+        if (childKey === 'interval' || childKey === 'timeout' || childKey === 'startPeriod') {
           if (typeof childValue !== 'string' || !isComposeDuration(childValue))
             return refuse(field, 'must be a duration such as "5s"');
           parsed[childKey] = childValue;

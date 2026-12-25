@@ -665,7 +665,7 @@ ${[...dependsOn]
     healthcheck:
       test: ['CMD', 'wget', '-q', '-O', '/dev/null', 'http://127.0.0.1:${port}${member.deploy?.readiness?.path ?? '/ready'}']
       interval: ${member.deploy?.healthcheck?.interval ?? '5s'}
-      timeout: 3s
+      timeout: ${member.deploy?.healthcheck?.timeout ?? '3s'}
       retries: ${member.deploy?.healthcheck?.retries ?? 10}
       start_period: ${member.deploy?.healthcheck?.startPeriod ?? '30s'}`
       : '';

@@ -67,6 +67,7 @@ describe('M143d workspace documentation claims', () => {
       'liveness.initialDelaySeconds',
       'liveness.periodSeconds',
       'healthcheck.interval',
+      'healthcheck.timeout',
       'healthcheck.retries',
       'healthcheck.startPeriod',
     ]) {
