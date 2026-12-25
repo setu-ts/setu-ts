@@ -99,10 +99,10 @@ finding prints.
   into `apps/<member>/docker/`, where `compose.yaml` needs a `name:` other than the root one's, and
   the `k8s/` ones under another name.
 - It left `public/`, `prisma/`, `drizzle/`, their config files and the credentials file at the root.
-  Move them into `apps/<member>/`, with the ignore rules for them, such as `/prisma/dev.db`.
-- It recorded the `memory` broker. Add the `setu.W009` lines, give the member's messaging call
-  `messagingOptions()` (full-stack: `messagingOptions(config)`), then run
-  `setu workspace broker <name>`.
+  Move them into `apps/<member>/` with their ignore rules, such as `/prisma/dev.db`.
+- It recorded the `memory` broker. Add the `setu.W009` lines, import `messagingOptions` from the
+  same module, pass `messagingOptions()` (full-stack: `messagingOptions(config)`) to the messaging
+  call, then run `setu workspace broker <name>`.
 
 ### Move Wrangler and `compatibility_date` together on Workers
 
