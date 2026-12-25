@@ -846,8 +846,12 @@ Kafka broker's former refusal and no broker throws it now.
 `MessagingPlugin` connects its broker at startup and closes it at shutdown. If you call the broker
 yourself, wait for `disconnect()` before you call `connect()` again. A broker that is still closing
 can count as connected: `connect()` then returns at once, and the broker is closed when
-`disconnect()` finishes. This holds for every built-in broker that keeps a connection, and for the
-in-memory one.
+`disconnect()` finishes. This holds for the Redis Streams, RabbitMQ, Kafka, NATS, Pub/Sub, Service
+Bus and in-memory brokers. `WorkersBroker` has nothing to reconnect.
+
+If `disconnect()` rejects on Pub/Sub, Service Bus or NATS, the broker can still count as connected:
+create a new one instead of connecting it again. Redis Streams always ends closed, even when it
+rejects.
 
 ## Writing a custom broker
 

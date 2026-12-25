@@ -20,11 +20,12 @@ Read `host` instead of `hostname`; `hostname` is now only the logger's machine n
 
 ### Read members beyond `ILogger` from the registry, not `ctx.logger`
 
-**Who:** plugins that use a registered logger's own extra members, or compare the object
-(`@setu-ts/kernel`).
+**Who:** plugins that use extra members of `ctx.logger` or of its `child()`, compare the object,
+await a log call, or rely on a throwing logger to stop `start()` (`@setu-ts/kernel`).
 
-`ctx.logger` in `register()` is now a guard with only `ILogger`'s members. Read the logger itself
-with `ctx.services.get(CAPABILITIES.LOGGER)`.
+`ctx.logger` and its children are now guards with only `ILogger`'s members, and a logger's own
+failure is dropped without a report. Read the logger itself with
+`ctx.services.get(CAPABILITIES.LOGGER)`.
 
 ### `setu check` reports a logger nothing registers
 

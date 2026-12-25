@@ -267,8 +267,10 @@ another, so the queue term is the sum of their bounds. The library default is **
 drain. On the manifests `setu new` generates — 30 s of grace and a 5 s pre-stop sleep, leaving 25 s
 — the generated entry passes **10 000 ms** for the kernel drain, so one queue fits the whole budget:
 queue 10 s + kernel 10 s + 5 s hooks = 25 s = grace − pre-stop, with or without `QueuePlugin`. With
-more queues, lower the queue bounds so their sum and the kernel drain still fit. Change any one of
-the grace period, the pre-stop sleep or either drain bound, and recheck the others.
+more queues, lower the queue bounds so their sum and the kernel drain still fit. When RabbitMQ does
+not answer, the RabbitMQ queue adapter adds up to 10 s in its close hook; count it under hooks.
+Change any one of the grace period, the pre-stop sleep or either drain bound, and recheck the
+others.
 
 The kernel's pre-pipeline drain answer sets `UNPROCESSED_HEADER: UNPROCESSED_SHUTDOWN`
 (`x-setu-unprocessed: shutdown`), after the error responder, independent of its status. The header
@@ -10287,7 +10289,8 @@ full-jitter backoff through the common supervisor. Readiness reports down during
 An injected connection receives only a new channel. Successful recovery clears local delivery
 bookkeeping and lazily re-declares queues. Unacked jobs return to the broker for at-least-once
 redelivery, possibly with the original attempt count. Disconnect stops scheduled retries and
-disposes listeners.
+disposes listeners. Since 0.15.0 it waits at most 5 s each for the channel's and the connection's
+close, then ends a connection the adapter opened; a reconnect closes the old pair the same way.
 
 <!-- version:history -->
 
@@ -10536,7 +10539,7 @@ console.log(dead.length, dead[0]?.attempts); // 1 3
 ```typescript
 // AddJobOptions
 interface AddJobOptions {
-  readonly delayMs?: number; // Delay before job becomes available (ms); QueuePlugin's queue throws a RangeError for a non-finite value
+  readonly delayMs?: number; // Delay before job becomes available (ms); QueuePlugin's queue and WorkersQueue throw a RangeError for a non-finite value
   readonly maxAttempts?: number; // Maximum retry attempts (default: 3)
   // Transport headers to carry with the job, delivered as `IJob.headers`.
   // Delivered whether or not telemetry is registered; with a telemetry
@@ -20344,12 +20347,12 @@ validates its binding too, where the adapter is built.
 - **Queues: `addRecurring` throws.** Cloudflare Queues has no recurring message. The error names
   Cron Triggers and `WorkersCron` as the platform's own mechanism. `add` and `process` map directly:
   `AddJobOptions.delayMs` is converted to the platform's whole-second `delaySeconds` **rounded up**
-  (so a job is never delivered early) and refused above `maxDelaySeconds`, while
-  `ProcessOptions.concurrency` bounds how many of one batch's messages for that name run at a time —
-  per name, so one processor's limit never throttles another's. `AddJobOptions.headers` travels in
-  the envelope and is delivered as `IJob.headers`, so a job enqueued on Workers joins a trace
-  exactly as one on the other adapters does; a malformed map is dropped and the job runs untraced
-  rather than being retried until the queue discards it.
+  (so a job is never delivered early) and refused above `maxDelaySeconds` or when it is not a finite
+  number, while `ProcessOptions.concurrency` bounds how many of one batch's messages for that name
+  run at a time — per name, so one processor's limit never throttles another's.
+  `AddJobOptions.headers` travels in the envelope and is delivered as `IJob.headers`, so a job
+  enqueued on Workers joins a trace exactly as one on the other adapters does; a malformed map is
+  dropped and the job runs untraced rather than being retried until the queue discards it.
 - **Queues: timeouts, progress and the `IJob` members (0.14.0).** `WorkersQueue` implements the M149
   `IJob`/`IQueue` surface: `job.signal` aborts at the attempt's timeout (`ProcessOptions` or
   `AddJobOptions.timeoutMs`, whole ms 1–2147483647, the job's own winning) with a `JobTimeoutError`
