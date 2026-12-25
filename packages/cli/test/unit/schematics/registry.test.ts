@@ -8,8 +8,8 @@ import { deriveNames } from '../../../src/utils/names.ts';
 import { options } from './_shared.ts';
 
 describe('schematic registry', () => {
-  it('registers exactly eighteen built-in schematics', () => {
-    expect(listSchematics()).toHaveLength(18);
+  it('registers exactly twenty built-in schematics', () => {
+    expect(listSchematics()).toHaveLength(20);
   });
 
   it('names the custom pseudo-schematic', () => {
@@ -131,6 +131,7 @@ describe('schematic registry', () => {
       ['src/plugins/index.ts', ['plugin', 'ws-route']],
       ['src/controllers/index.ts', ['controller', 'route', 'sse']],
       ['src/cqrs/index.ts', ['command-handler', 'query-handler']],
+      ['src/messaging/index.ts', ['responder', 'subscription']],
     ]);
   });
 

@@ -4602,6 +4602,9 @@ export default function IndexRoute() {
         try {
           const installed = await npmInstall(project, overlay);
           expect(installed.code, installed.output).toBe(0);
+          // The page host loads the server build when the application starts.
+          const built = await npmRun(project, 'build');
+          expect(built.code, built.output).toBe(0);
           await nodeFs.writeFile(
             `${project}/probe.ts`,
             `import { CAPABILITIES, type IMailer } from '@setu-ts/common';

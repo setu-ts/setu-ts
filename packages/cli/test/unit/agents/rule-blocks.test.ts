@@ -186,6 +186,8 @@ describe('composition-specific rule blocks', () => {
       // The Workers rule names a generated project helper, not a package export;
       // the socket test rules name the app-owned `createTestApplication`.
       if (rule.id === 'workers-tests') allowed.add('startTestServer');
+      // The other module's token constant, whatever that module is called.
+      if (rule.id === 'cross-module-full-stack') allowed.add('OTHER');
       if (rule.id === 'node-tests' || rule.id === 'bun-tests' || rule.id === 'deno-tests')
         allowed.add('createTestApplication');
       expect(identifierProblems(rule.text, allowed), rule.id).toEqual([]);

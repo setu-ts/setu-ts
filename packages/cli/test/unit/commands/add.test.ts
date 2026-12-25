@@ -710,7 +710,11 @@ describe('M139d add request and backend contracts', () => {
     const h = await stack();
     const at = ['--dir', '/app/shop'];
     expect(await h.run(['database', ...at])).toBe(0);
-    expect(await h.run(['agent-runs', ...at])).toBe(0);
+    // `setu add` does not carry agent-runs: the project installed it itself.
+    const manifestPath = '/app/shop/package.json';
+    const manifest = JSON.parse(h.read(manifestPath)) as { dependencies: Record<string, string> };
+    manifest.dependencies['@setu-ts/agent-runs-plugin'] = `^${VERSION}`;
+    await h.fs.writeFile(manifestPath, new TextEncoder().encode(JSON.stringify(manifest, null, 2)));
     expect(await h.run(['idempotency', '--store', 'redis', ...at]), h.err.join('\n')).toBe(0);
     const wired = oneLine(h.read('/app/shop/setu.config.ts'));
     expect(wired).toMatch(
@@ -2977,7 +2981,6 @@ describe('resolveAddablePackage', () => {
     ['secrets', 'SecretsPlugin'],
     ['storage', 'StoragePlugin'],
     ['audit', 'AuditPlugin'],
-    ['mail', 'MailPlugin'],
     ['resilience', 'ResiliencePlugin'],
     ['view', 'ViewPlugin'],
     ['idempotency', 'IdempotencyPlugin'],
@@ -2995,6 +2998,18 @@ describe('resolveAddablePackage', () => {
       expect(h.read('/app/setu.config.ts')).toBe(config);
     });
   }
+  it('inserts MailPlugin with a sender once and a second add is idempotent', async () => {
+    const h = harness({
+      '/app/deno.json': DENO_MANIFEST,
+      '/app/setu.config.ts': FUNCTIONAL_CONFIG,
+    });
+    expect(await h.run(['mail'])).toBe(0);
+    const config = h.read('/app/setu.config.ts');
+    expect(config.match(/MailPlugin\(\{/g)).toHaveLength(1);
+    expect(config).toContain("from: process.env.MAIL_FROM || 'no-reply@example.com'");
+    expect(await h.run(['mail'])).toBe(0);
+    expect(h.read('/app/setu.config.ts')).toBe(config);
+  });
   it('registers LoggerPlugin() and imports its package on add logger', async () => {
     const h = harness({
       '/app/deno.json': DENO_MANIFEST,
@@ -3598,6 +3613,11 @@ describe('runAddCommand', () => {
         const seam = addSeam(bare, new Set([bare]));
         if (bare === 'messaging-plugin' || bare === 'queue-plugin') {
           expect(h.out.join('\n'), bare).toContain('in memory by default');
+        } else if (bare === 'mail-plugin') {
+          // Written with a sender, so it is printed as the arm to add, not as a default.
+          expect(h.out.join('\n')).toContain(
+            "In setu.config.ts: mail: { provider: 'log', defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }",
+          );
         } else if (seam === undefined) {
           expect(h.out.join('\n'), bare).toContain(
             GATED_STARTER_ARMS.has(bare)
@@ -5221,6 +5241,8 @@ describe('starter handler-arm wiring', () => {
     'database-plugin': "{ type: 'memory' }",
     'auth-plugin': '{ jwt: {}, rbac: { roles: {} } }',
     'websocket-plugin': '{ maxConnections: 1_000, heartbeatMs: 30_000, idleTimeoutMs: 75_000 }',
+    'mail-plugin':
+      "{ provider: 'log', defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }",
   };
   const rules = Array.from(arms, ([bare, arm]) => {
     const seam = addSeam(bare, new Set([bare]));
@@ -5306,10 +5328,10 @@ describe('starter handler-arm wiring', () => {
       if (rule === 1) {
         const [parent, child] = arm.split('.');
         const value = literal ?? '{}';
-        // The websocket bounds render wrapped at the config's line width;
-        // whitespace and the trailing commas a wrapped literal carries removed.
+        // The websocket bounds and the mail sender render wrapped at the config's line
+        // width; whitespace and the trailing commas a wrapped literal carries removed.
         expect(
-          bare === 'websocket-plugin'
+          bare === 'websocket-plugin' || bare === 'mail-plugin'
             ? after.replace(/\s+/g, ' ').replace(/,(\s*})/g, '$1')
             : after,
         ).toContain(child === undefined ? `${arm}: ${value}` : `${parent}: { ${child}: ${value} }`);

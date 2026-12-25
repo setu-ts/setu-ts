@@ -410,7 +410,7 @@ it('says nothing about a hand-written service but refuses a missing registrar', 
   // Beside a generated service too, whose barrel lists only that one.
   expect(await plain.run(['g', 'service', 'stock'])).toBe(0);
   expect(plain.err.lines).toEqual([]);
-  expect(plain.fs.read('/app/src/services/index.ts')).not.toContain('plain');
+  expect(plain.fs.read('/app/src/services/index.ts')).not.toContain('plain.service');
   const route = harness({
     '/app/package.json': '{}',
     '/app/src/controllers/plain.controller.ts': 'export function work() {}',

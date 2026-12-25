@@ -223,7 +223,7 @@ describe('the broker registry', () => {
       expect(note).toContain('which `SERVICE_BUS_ADMIN_CONNECTION_STRING` points at');
       expect(note).toContain('`ReplyInboxUnavailableError`');
       expect(note).toContain(
-        "needs a `messaging-consumers` subscription there (the broker's default consumer group)",
+        'every topic a member consumes as a shared group needs a subscription there with the name of its queue',
       );
     });
 

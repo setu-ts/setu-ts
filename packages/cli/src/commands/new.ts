@@ -202,7 +202,7 @@ function readWorkspaceOptions(
 
   // The independent DI flag is no longer a valid composition choice. Refuse it
   // here too because a workspace root never reaches template resolution.
-  if (args.flags['di'] === true) {
+  if (args.flags['di'] !== undefined) {
     return {
       ok: false,
       message:

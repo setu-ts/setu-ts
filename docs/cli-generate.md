@@ -52,6 +52,8 @@ Run `setu add auth`, then this command again.
 | `command-handler`  | `cqrs-plugin`                                       | `src/cqrs/<name>.command-handler.ts`; class-based: `src/ingress/<name>-command-handler.ingress.ts` | `CqrsPlugin({ commandHandlers })`, or `DecoratorPlugin({ ingress })` in class mode                                                              |
 | `query-handler`    | `cqrs-plugin`                                       | `src/cqrs/<name>.query-handler.ts`; class-based: `src/ingress/<name>-query-handler.ingress.ts`     | `CqrsPlugin({ queryHandlers })`, or `DecoratorPlugin({ ingress })` in class mode                                                                |
 | `event-handler`    | `events-plugin`                                     | `src/events/<name>.event-handler.ts`; class-based: `src/ingress/<name>-event-handler.ingress.ts`   | `EventsPlugin({ handlers })`, or `DecoratorPlugin({ ingress })` in class mode                                                                   |
+| `subscription`     | `messaging-plugin`                                  | `src/messaging/<name>.subscription.ts`; class-based: `src/ingress/<name>-subscription.ingress.ts`  | The `messageHandlers()` plugin, or `DecoratorPlugin({ ingress })` in class mode                                                                 |
+| `responder`        | `messaging-plugin`                                  | `src/messaging/<name>.responder.ts`; class-based: `src/ingress/<name>-responder.ingress.ts`        | The `messageHandlers()` plugin, or `DecoratorPlugin({ ingress })` in class mode                                                                 |
 | `guard`            | `auth-plugin`                                       | `src/guards/`                                                                                      | Nothing — attach it per route                                                                                                                   |
 | `policy`           | —                                                   | `src/policies/`                                                                                    | Nothing — attach it per route or through `pagePolicies`                                                                                         |
 | `job`              | `queue-plugin` (class mode or queue-owning starter) | `src/jobs/<name>.job.ts`; class-based: `src/ingress/<name>-job.ingress.ts`                         | Functional + queue: `QueuePlugin({ processors: [...QUEUE_PROCESSORS] })`; standalone without queue; class-based: `DecoratorPlugin({ ingress })` |
@@ -109,8 +111,9 @@ setu g route summary --module invoices
 
 **A file that belongs to one feature goes in the feature; an app-wide file goes in its top-level
 folder.** The app-wide kinds — `middleware`, `plugin`, `health-indicator`, `metric`, `migration`,
-`guard`, `policy`, `command-handler`, `query-handler`, `event-handler`, `job`, `ws-route` — stay
-top-level, which is why they refuse `--module`. Code several modules use goes in `src/shared/`.
+`guard`, `policy`, `command-handler`, `query-handler`, `event-handler`, `subscription`, `responder`,
+`job`, `ws-route` — stay top-level, which is why they refuse `--module`. Code several modules use
+goes in `src/shared/`.
 
 | Layout              | Controllers and services                      | `setu.config.ts` registers                                                                      |
 | ------------------- | --------------------------------------------- | ----------------------------------------------------------------------------------------------- |

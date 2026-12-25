@@ -67,7 +67,6 @@ it('uses project-relative primary paths for path entries and ordering', () => {
     'src/controllers/a/orders.controller.ts',
     'app/routes/_app/products._index.tsx',
     'app/routes/broken.tsx',
-    'src/services/plain.service.ts',
     'setu.config.ts',
     'app/routes/_app/products._index.tsx',
     'setu.config.ts',

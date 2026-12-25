@@ -183,10 +183,15 @@ it('writes the complete registrations as full-stack arms', async () => {
     [
       'mail smtp',
       ['mail', '--provider', 'smtp'],
-      "{ provider: 'smtp', options: { host: process.env.SMTP_HOST || '127.0.0.1', port: Number(process.env.SMTP_PORT || '1025') } }",
+      "{ provider: 'smtp', options: { host: process.env.SMTP_HOST || '127.0.0.1', port: Number(process.env.SMTP_PORT || '1025') }, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }",
       'mail',
     ],
-    ['mail ses', ['mail', '--provider', 'ses'], "{ provider: 'ses', options: {} }", 'mail'],
+    [
+      'mail ses',
+      ['mail', '--provider', 'ses'],
+      "{ provider: 'ses', options: {}, defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' } }",
+      'mail',
+    ],
     ['database', ['database'], "{ type: 'memory' }", 'database'],
     ['auth', ['auth'], '{ jwt: {}, rbac: { roles: {} } }', 'auth'],
   ] as const) {
@@ -217,6 +222,7 @@ it('renders the SMTP mail arm across the lines the project formats at', async ()
       "            host: process.env.SMTP_HOST || '127.0.0.1',",
       "            port: Number(process.env.SMTP_PORT || '1025'),",
       '          },',
+      "          defaults: { from: process.env.MAIL_FROM || 'no-reply@example.com' },",
       '        },',
     ].join('\n'),
   );

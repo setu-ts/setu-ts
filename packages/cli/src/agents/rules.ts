@@ -94,7 +94,7 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     id: 'cross-module-class-based',
     packages: ['decorator-plugin'],
     applies: (f) => f.style === 'class-based',
-    text: 'One module uses another through its service, never its store: `@Inject("<other>-service")` and a constructor parameter. Two that need each other: move the shared part to a third.',
+    text: 'One module uses another through its service, never its store: `@Inject("<other>-service")`. Two that need each other: move the shared part to a third.',
   },
   {
     id: 'time',
@@ -168,6 +168,6 @@ export const RULE_BLOCKS: readonly IRuleBlock[] = [
     id: 'workers',
     packages: [],
     applies: (f) => f.runtime === 'cloudflare-workers',
-    text: 'Cloudflare Workers: no file system, no timers outliving a request; bindings come from fetch. `setu add` refuses queue, scheduler, realtime-backplane, cache, storage and static. Use CloudflarePlugin arms for Queues, Durable Objects, KV and R2, [assets] in wrangler.toml for static files, and WorkersCron via createScheduledHandler. Use D1 for databases.',
+    text: 'Cloudflare Workers: no file system, no timers outliving a request; bindings come from fetch. `setu add` refuses queue, scheduler, realtime-backplane, cache, storage and static: use CloudflarePlugin arms for Queues, Durable Objects, KV and R2, `[assets]` for static files, WorkersCron via createScheduledHandler, D1 for databases.',
   },
 ];

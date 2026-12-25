@@ -375,7 +375,9 @@ describe('the workspace README transport section', () => {
     expect(readmeFor('pubsub').replace(/\s+/g, ' ')).toContain('Topics are NOT');
     // The note now names the administration endpoint on 5300 and the failure a
     // developer meets without the admin variable.
-    expect(readmeFor('service-bus')).toContain('administration endpoint on 5300');
+    expect(readmeFor('service-bus').replace(/\s+/g, ' ')).toContain(
+      'administration endpoint on 5300',
+    );
     expect(readmeFor('service-bus')).toContain('ReplyInboxUnavailableError');
     // V9-17: the subject scope every member must use, stated where a workspace
     // developer will look before publishing.

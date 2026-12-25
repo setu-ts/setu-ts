@@ -79,9 +79,7 @@ describe('a project whose configuration already calls messageHandlers()', () => 
 
   it('names the queue after the workspace member, not the workspace', async () => {
     const h = harness();
-    expect(await h.run('/work', 'new', 'shop', '--workspace', '--transport', 'redis-streams')).toBe(
-      0,
-    );
+    expect(await h.run('/work', 'new', 'shop', '--workspace', '--broker', 'redis')).toBe(0);
     for (const member of ['billing', 'stock']) {
       expect(await h.run('/work/shop', 'g', 'app', member), h.out.join('\n')).toBe(0);
       const dir = `/work/shop/apps/${member}`;

@@ -158,7 +158,10 @@ describe('seam selection', () => {
   });
 
   it('spreads the generated plugins only when that seam is present', () => {
-    expect(seamPluginSpreads(listSeamSpecs())).toEqual(['...GENERATED_PLUGINS']);
+    expect(seamPluginSpreads(listSeamSpecs())).toEqual([
+      'messageHandlers()',
+      '...GENERATED_PLUGINS',
+    ]);
     expect(seamPluginSpreads([seamSpecFor('health-indicator')!])).toEqual([]);
   });
 
@@ -229,7 +232,7 @@ describe('seam hosts', () => {
     it(`${name} brings every pluginSpreads identifier into scope`, () => {
       const symbols = new Set((template.localImports ?? []).flatMap((l) => l.symbols));
       for (const spread of template.pluginSpreads ?? []) {
-        expect(symbols.has(spread.replace('...', ''))).toBe(true);
+        expect(symbols.has(spread.replace(/^\.\.\.|\(\)$/g, ''))).toBe(true);
       }
     });
   }
