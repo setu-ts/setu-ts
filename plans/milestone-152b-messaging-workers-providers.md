@@ -123,17 +123,24 @@ refused provider answer has a bound and a named status.
     request's trace covers it. On its own connection the loop then issues the next
     `BLOCK blockSizeMs` read at once, also after an empty one, until it stops or a read fails; the
     next tick starts it again. An empty answer that came back in less than half the block time ends
-    the loop too, so a client that ignores `BLOCK` cannot spin.
+    the loop too, so a client that ignores `BLOCK` cannot spin. `blockSizeMs: 0`, which Redis reads
+    as "forever", is sent as 5000.
+  - **Dead connection.** Nothing else travels on a reader, so a connection that dies silently would
+    leave its read pending for good. Each read is bounded at its block time plus 5 s; past that, or
+    after any connection fault, the reader is force-closed and the next tick makes a new duplicate.
   - **No `duplicate`.** The subscription reads on the main client without `BLOCK` on each
     `pollIntervalMs` tick, and one `warn` per broker says why.
   - **Errors.** Each reader has an `error` listener that logs nothing; the main client's watch
-    reports the outage. A subscription logs its first failed read and its recovery, not each tick.
+    reports the outage. A subscription logs its first failed read and its recovery, not each tick;
+    the broker's logger gains optional `warn` and `info`, and `error` is used when they are absent.
     While a reader's last read failed with a connection fault, `reachability()` is `false`; a read
     the server refuses is only logged.
   - **Closing.** Unsubscribing and `disconnect` wait for the current read inside the existing drain
-    bound, then close the reader with the broker's `quitOrForce`. The reader is made after the last
-    wait of `subscribe`, in the same step that registers the subscription, so a `disconnect` cannot
-    miss it.
+    bound, then close the reader with the broker's `quitOrForce`, or by force when a read is still
+    pending, because `QUIT` would queue behind it. The reader is made after the last wait of
+    `subscribe`, in the step that registers the subscription, and the group paths check the
+    disconnecting state and the generation again right before it, as fan-out does. Its first read
+    opens a lazy client.
   - **`fromNodeRedis`.** The adapter has `duplicate()` only when it was given a factory or a client
     that has one. It calls the factory again, or wraps the client's own duplicate with the same
     options, and refuses a factory that returns the client it returned before.
@@ -161,12 +168,13 @@ refused provider answer has a bound and a named status.
   - A publish declares its exchange once per channel instead of once per message. A failed
     declaration is not remembered, and a reopened channel starts with none. If an exchange is
     deleted while the application runs, RabbitMQ closes the channel: the publishes on it fail, and
-    the next one declares the exchange again. Today the first of them recreates it; the README says
-    so.
+    the next one declares the exchange again. Today the first of them recreates it. An injected
+    connection without confirm channels gets no error for the lost publishes; the README says both.
 - **Why:** Nagle's algorithm makes each round trip long, and one declaration per message turns the
   round trip into a rate cap. `noDelay` alone hides the second cause on a local broker only.
-- **Test home:** `rabbitmq-broker.test.ts` (declarations counted), `rabbitmq-reconnect.test.ts`
-  (connect options), `real-rabbitmq-publish-latency.test.ts` through a relay that adds 5 ms.
+- **Test home:** `rabbitmq-broker.test.ts` (declarations counted, connect options),
+  `rabbitmq-reconnect.test.ts` in the queue, `real-rabbitmq-publish-latency.test.ts` through a relay
+  that adds 5 ms.
 
 ### 3.5 Each SSE stream has its own hub link (V14-111, V14-112)
 
@@ -179,13 +187,14 @@ refused provider answer has a bound and a named status.
     stream's link joined the hub are missed; the README says so.
   - Closing a stream closes its link. A stream may be closed from another request (a backlog, or
     `close()`), which cannot close the socket, so `ConnectionLink.close()` also signals the request
-    that opened the socket, and that request closes it.
+    that opened the socket, and that request closes it. The signal is given before the stream's own
+    controller is closed, while the opener's request is alive.
   - A channel publish calls `publishViaHub`. A hub message `encodeSseMessage` refuses is logged at
     most once a minute per service, with a count.
   - `DurableObjectBackplane.publish` posts and never opens a socket; after `close()` it sends
-    nothing. Only `connect()` opens one: it is handed to `waitUntil`, and given `timers` it is
-    bounded at 10 s, after which the next call opens again. An application that subscribes itself
-    calls `connect()`; the upgrade guide says so.
+    nothing until `connect()` is called again. Only `connect()` opens one: it is handed to
+    `waitUntil`, and given `timers` it is bounded at 10 s, after which the next call opens again. An
+    application that subscribes itself calls `connect()`; the upgrade guide says so.
   - Other backplanes keep the shared subscription.
 - **Why:** workerd ties a socket to the request that opened it. Measured on workerd at the
   scaffold's date: a stream's own link got 10 of 10 hub frames, 10 of 10 again after its socket was
@@ -202,8 +211,9 @@ refused provider answer has a bound and a named status.
     `BackendUnavailableError` (503). Deno reports a refused connection only in its text
     (`client error (Connect)`), which the helper reads.
   - Runtimes put the full URL in that text, and a Slack webhook URL is a secret. The caught error is
-    replaced by one that keeps its name and code and says "request failed", before it becomes a
-    `cause`.
+    classified first, then replaced by one that says "request failed" and keeps only its name and
+    the code found in its cause chain, before it becomes a `cause`. Bun also puts the URL in a
+    `path` property.
   - FCM's token refresh is shared by senders, so it has its own bound, which also ends the shared
     attempt; each sender waits for it only within its own remaining time. A bound that ends before
     the message was posted is 503.
@@ -220,7 +230,8 @@ refused provider answer has a bound and a named status.
 - **Decision:** Redis Streams and Kafka keep delivering what one read returned. The JSDoc, the
   brokers page and `PUBLIC_API.md` say so, with a table in three kinds: gathers up to `maxWaitMs`;
   delivers one read; and Service Bus, which waits `maxWaitMs` for the first message and at most one
-  second more for others.
+  second more for others. It covers `messaging-plugin`; the Workers broker's own rule is already
+  documented.
 - **Why:** Under load a read already returns full batches; without it, waiting only adds delay.
 - **Test home:** `batch-gathering-conformance.test.ts` holds that table as data.
 
@@ -237,13 +248,17 @@ refused provider answer has a bound and a named status.
     taken out and fails with `BackendUnavailableError` (503, not sent); one already in a send fails
     with today's `PublishTimeoutError`. The next send waits until kafkajs has given up on the one
     before, so a partition without a leader holds back its own keys only.
-  - **Shutdown.** `disconnect` refuses new publishes, lets waiting ones go for up to
-    `PRODUCER_RELEASE_TIMEOUT_MS`, fails the rest as not sent, then closes the producer as today.
+  - **Shutdown.** `disconnect` first releases consumers and the reply inbox, so a handler can still
+    publish while it finishes. Then it refuses new publishes, lets waiting ones go for up to
+    `PRODUCER_RELEASE_TIMEOUT_MS` (10 s), fails the rest as not sent, and closes the producer within
+    the same bound as today: at most 20 s for the producer.
   - **Tracing.** The first waiting caller of a group performs its send, so with kafkajs
     instrumentation a shared send belongs to that caller's trace; the README says so.
   - **Backplane.** It publishes with the instance id the plugin generated as the ordering key, never
-    the configured `origin`, which may be text a key refuses. Pub/Sub then orders the frames too,
-    within its limit of 1 MB a second per key; the README says so.
+    the configured `origin`, which may be text a key refuses. Pub/Sub then limits one instance to 1
+    MB a second, and orders its frames when `enableMessageOrdering` is on; the README says both.
+    `MessagingBackplane` takes the key as a last, optional constructor parameter; without it a frame
+    has no key, as today.
 - **Why:** kafkajs reorders concurrent sends, which breaks the order `orderingKey` promises. Neither
   one request in flight nor its idempotent producer changed that.
 - **Limit:** kafkajs retries a send whose answer was lost, so a duplicate is still possible, and a
@@ -256,7 +271,8 @@ refused provider answer has a bound and a named status.
 - **Decision:** `runJob` already passes the unspent count when a drain ends an attempt
   (`job-processor.ts:268`). When that count is not above the delivery's own, the SQS adapter fences
   the claim, sends the unchanged body to the source queue with a `setu-spent-attempts` message
-  attribute holding `attempts - 1`, fences again and deletes the original.
+  attribute holding `attempts - 1`, then deletes the original even if the claim has just lapsed,
+  since the copy exists.
   - `reserve` asks for that attribute and adds it to SQS's receive count; a value that is not a
     whole number from 0 to 1000 is ignored. It is a new name because dead-letter forwards already
     write `setu-attempts`; a forward does not copy the new one, so a job moved back from a
@@ -264,10 +280,16 @@ refused provider answer has a bound and a named status.
   - If the send fails or times out, the original is released as today and one `warn` says an attempt
     was spent. `disconnect` waits for these sends, each bounded by `requestTimeoutMs`, or 10 s when
     that is 0.
-  - `SqsReceivedMessage` gains an optional member for the attribute. An injected transport that does
-    not fill it keeps today's behaviour, by the same `warn`.
-- **Limit:** A processor that ignores its signal keeps its message until the visibility timeout, and
-  that delivery still counts. A message SQS itself dead-letters keeps the attribute.
+  - `SqsReceivedMessage` gains `messageAttributes?: Readonly<Record<string, string>>`. The SDK
+    transport always sets it, to `{}` when there are none; absent means the transport does not
+    report attributes, and such a delivery is released as today, with the same `warn`. The receipt
+    entry keeps which of the two it was.
+  - After the drain aborts running jobs it waits up to 1 s more for them to settle, so a processor
+    that needs a moment to stop still gives its attempt back. A `drainTimeoutMs` of 0 still does not
+    wait.
+- **Limit:** A processor that ignores its signal, or takes longer than that second, keeps its
+  message until the visibility timeout, and that delivery still counts. A message SQS itself
+  dead-letters keeps the attribute.
 - **Why:** SQS counts receives, and its API has no call that takes one back.
 - **Test home:** `sqs-shutdown-requeue.test.ts`, `real-sqs-shutdown.test.ts`.
 
@@ -293,21 +315,23 @@ refused provider answer has a bound and a named status.
 
 - **Decision:** One table, in this order:
 
-  | Provider | Failure                                                                              | Answer     |
-  | -------- | ------------------------------------------------------------------------------------ | ---------- |
-  | SMTP     | Failed before the first command: refused, unknown host (`EDNS`), connect timeout     | 503        |
-  | SMTP     | A `4yz` reply, the greeting included                                                 | 503        |
-  | SMTP     | Any other lost connection or stall, since nodemailer does not say whether DATA ended | 504        |
-  | SendGrid | 429, 503                                                                             | 503        |
-  | SendGrid | 500, 502, 504                                                                        | 504        |
-  | SES      | 503, `TooManyRequestsException`, `ThrottlingException`, `LimitExceededException`     | 503        |
-  | SES      | 500, 502, 504, or any of the row above after the SDK retried                         | 504        |
-  | All      | Any other refusal                                                                    | masked 500 |
+  | Provider | Failure                                                                                      | Answer     |
+  | -------- | -------------------------------------------------------------------------------------------- | ---------- |
+  | SMTP     | Failed before the first command: refused, unknown host (`EDNS`), connect or greeting timeout | 503        |
+  | SMTP     | A `4yz` reply, the greeting included                                                         | 503        |
+  | SMTP     | Any other lost connection or stall, since nodemailer does not say whether DATA ended         | 504        |
+  | SendGrid | 429, 503                                                                                     | 503        |
+  | SendGrid | 500, 502, 504                                                                                | 504        |
+  | SES      | 429, 503, `TooManyRequestsException`, `ThrottlingException`, `LimitExceededException`        | 503        |
+  | SES      | 500, 502, 504, or any of the row above after the SDK retried                                 | 504        |
+  | All      | Any other refusal                                                                            | masked 500 |
 
 - **Why:** A caller can retry a 503 safely and must take care with a 504. The SES client retries on
-  its own, so a last refusal may follow an attempt that delivered; that rule exists today.
+  its own, so a last refusal may follow an attempt that delivered; that rule exists today. Its
+  status is read from `$metadata.httpStatusCode`, since a 429 may carry no known name. `EDNS` is
+  added to the status mapping only; which failures move to the next address stays as it is.
 - **Test home:** `mail-fault-status.test.ts` holds the table; SES runs the real SDK against a local
-  server.
+  server, with an untyped 429 among its answers.
 
 ### 3.13 `subject` on SMS (V14-166)
 
@@ -320,12 +344,16 @@ refused provider answer has a bound and a named status.
 
 - **Decision:** While the last evidence is an outage and the management probe settles without
   `true`, or there is none, the broker starts a second cached probe with its own 2 s bound: it peeks
-  one message on the receiver that recorded the outage, or on any open one if that is gone. A
+  one message on the subscription that recorded the outage, or on any open one if that is gone. A
   successful peek, empty or not, clears the outage under the rule that already keeps an older answer
   from erasing a newer failure. The read that starts it still answers `false`.
-  - `IServiceBusReceiver` gains an optional `peekMessages(maxMessageCount, options?)`. A receiver
-    without it, and a reply inbox alone, behave as today. `disconnect` drops the probe.
-  - The body of a peeked message is never read or logged.
+  - `IServiceBusSubscription` and `IServiceBusBatchReceiver`, which the broker holds, gain an
+    optional `peek(options?: { abortSignal?: AbortSignal }): Promise<void>`. The SDK adapter sets it
+    when its receiver has `peekMessages`, an optional member added to `IServiceBusReceiver`. Without
+    it, and with a reply inbox alone, health behaves as today. `disconnect` drops the probe.
+  - `reachability()` returns early today when there is no management probe; the peek starts there
+    too.
+  - The adapter discards the peeked message, so its body never reaches the broker.
 - **Why:** #648 made an outage visible to a consumer; nothing but a delivery then clears it where
   the management endpoint cannot answer. The SDK documents a peek as not modifying messages.
   Measured on the emulator: a peek on a subscribed receiver succeeds again 24 s after the restart
@@ -344,8 +372,8 @@ refused provider answer has a bound and a named status.
 ### 3.16 A typed `SubscriptionDefinition` (V13-270's piece)
 
 - **Decision:** `SubscriptionDefinition<T = unknown>`, with `handler(message: T, metadata)` declared
-  as a method and called on its definition, so a handler may use `this`. `SubscriptionEntry` stays
-  as it is.
+  as a method. `MessagingPlugin({ subscriptions })` calls it on its definition, so a handler there
+  may use `this`. `SubscriptionEntry` stays as it is.
 - **Why:** With a function-typed property, a typed definition does not fit the `subscriptions` list.
   This is `QueueProcessorDefinition`'s shape.
 - **Test home:** `subscription-definition.types.test.ts`, `messaging-plugin.test.ts`.
@@ -367,8 +395,10 @@ refused provider answer has a bound and a named status.
   limit is reported and only its own queue waits: nothing is skipped, which changes today's rule. An
   event is dropped only when that listener's queue is full. Drop and slow-listener warnings each
   repeat at most once a minute while the condition lasts, with the count. An event emitted before a
-  listener unsubscribed is still delivered to it. An out-of-range option throws `RangeError` at
-  construction.
+  listener unsubscribed is still delivered to it. Each emission hands one promise to `waitUntil`.
+  The drain runs at `onStopping` and again at `onShutdown`, each within `drainTimeoutMs`, and events
+  left after it are reported in one warning with their count. An out-of-range option throws
+  `RangeError` at construction.
 - **Why:** The same option means the same thing in both plugins.
 - **Test home:** `mail-events.test.ts`.
 
@@ -376,21 +406,25 @@ refused provider answer has a bound and a named status.
 
 - **Decision:** Each of these restores documented behaviour:
   - V14-160: when the bound expires, the GCS provider destroys the SDK's stream at once if the
-    answer is attached (`pipe` seen, or a chunk received), and otherwise keeps an error listener on
-    it and destroys it at `pipe`. Destroying it at `response` still crashes. `get` and `getStream`
-    share this; `destroyOnAbort` stays as it is for S3 and Azure. A request `timeout` through the
-    per-file interceptor ends the unanswered request itself.
+    answer is attached (`pipe` seen, or a chunk received), and otherwise, for the client the
+    provider built, keeps an error listener on it and destroys it at `pipe`. An injected client's
+    source is destroyed at once, as today. Destroying it at `response` still crashes. `get` and
+    `getStream` share this; `destroyOnAbort` stays as it is for S3 and Azure. A request `timeout`
+    through the per-file interceptor ends the unanswered request itself; it is set above the
+    provider's bound, so the bound always answers first.
   - V14-161, V14-165: the fault table also reads a numeric `status`, and the message of an
     unclassified failure ends with the status and a string `code`, placed so the length cut keeps
     them. It is built from those two values, not from `describeError`, which prints SDK text.
   - V14-164: an `AbortError` from Azure's download that the provider's own signal did not cause is a
     lost connection, in `get` and in a stream already handed over.
-  - V14-155: SQS receipts are keyed by job id and claim token, so two deliveries of one job settle
-    apart.
+  - V14-155: SQS receipts are keyed by job id and claim token, so two messages that carry one job id
+    settle apart. A redelivery of the same message (same `messageId`, or same job id where a
+    transport gives none) still replaces the older claim.
   - V14-157: a policy read that failed for a transient reason (a connection fault, a timeout, a
-    throttle or an answered 5xx) is repeated by the next `reserve` after 1, 2, 5, 10, then every 30
-    seconds, and the attempt limit applies once it is read. A refused read keeps today's fallback.
-    The first failure warns once, as today.
+    throttle or an answered 5xx) is repeated beside the next `reserve`, without delaying it, after
+    1, 2, 5, 10, then every 30 seconds, and the attempt limit applies once it is read. The read's
+    own timeout counts as transient. A refused read keeps today's fallback. The first failure warns
+    once, as today.
   - V14-41: the Redis scripts score a job one 1/4096 ms step after the highest score in its
     millisecond, so jobs added in the same millisecond keep their order. `reserve` reads below
     `nowMs + 1`. Past 4096 jobs in one millisecond, or after September 2039 when a double no longer
@@ -401,8 +435,10 @@ refused provider answer has a bound and a named status.
     channel of their own. A refusal that carries a queue method's reply code (406, 403) is
     `RabbitMqQueueRefusedError`, which stops the start for a declared processor and is reported once
     for one registered later; the message names the queue, and `x-max-priority` for a 406 on
-    `.ready`. Any other failure is transient and takes the existing backoff. `add` declares the same
-    way, so a refusal neither closes the publishing channel nor reads as an outage, and it is
+    `.ready`. Any other failure is a `BackendUnavailableError`, which `QueueService` treats as
+    transient, on the existing backoff. During the start any failure stops it, as on SQS today.
+    Every declaration goes this way, and a declared queue is remembered as today. `add` declares the
+    same way, so a refusal neither closes the publishing channel nor reads as an outage, and it is
     checked again on the next `add`.
   - V14-85: the SMTP health probe uses `send`'s address failover. A silent address takes up to
     `connectionTimeoutMs`; the README says so.
@@ -416,17 +452,20 @@ refused provider answer has a bound and a named status.
 two names on one URL and `.fifo`, `DurableObjectBackplane.publish` no longer opening a socket, and
 mail event listeners that are no longer skipped are behaviour changes, ship in minor 0.15.0.
 
-| Exported symbol                                | Kind             | Consumer / real code path that READS it            |
-| ---------------------------------------------- | ---------------- | -------------------------------------------------- |
-| `SubscriptionDefinition<T>`                    | type parameter   | Application definitions; M152d's generator         |
-| `NotificationMessage.from`                     | optional member  | `EmailChannel.send`                                |
-| `IRedisStreamsClient.duplicate`                | optional member  | The Redis Streams reader (§3.2)                    |
-| `NodeRedisClientLike.duplicate`, the adapter's | optional members | `fromNodeRedis(...).duplicate()` → §3.2            |
-| `INotificationHttp.post`'s fourth argument     | optional param   | The default HTTP implementation                    |
-| `IServiceBusReceiver.peekMessages`             | optional member  | The second health probe (§3.14)                    |
-| `SqsReceivedMessage`'s attribute member        | optional member  | `SqsQueue.reserve` (§3.9)                          |
-| `RabbitMqQueueRefusedError`                    | class            | `QueueService` preparation; an application's `add` |
-| `MailEventOptions`                             | interface        | `MailEventSource`                                  |
+| Exported symbol                                                 | Kind             | Consumer / real code path that READS it            |
+| --------------------------------------------------------------- | ---------------- | -------------------------------------------------- |
+| `SubscriptionDefinition<T>`                                     | type parameter   | Application definitions; M152d's generator         |
+| `NotificationMessage.from`                                      | optional member  | `EmailChannel.send`                                |
+| `IRedisStreamsClient.duplicate`                                 | optional member  | The Redis Streams reader (§3.2)                    |
+| `NodeRedisClientLike.duplicate`, the adapter's                  | optional members | `fromNodeRedis(...).duplicate()` → §3.2            |
+| `INotificationHttp.post`'s fourth argument                      | optional param   | The default HTTP implementation                    |
+| `IServiceBusSubscription.peek`, `IServiceBusBatchReceiver.peek` | optional members | The second health probe (§3.14)                    |
+| `IServiceBusReceiver.peekMessages`                              | optional member  | The SDK adapter's `peek`                           |
+| `MessagingBackplane`'s last constructor parameter               | optional param   | Its `publish`; passed by `createBackplane`         |
+| The Redis Streams logger's `warn` and `info`                    | optional members | §3.2's reports                                     |
+| `SqsReceivedMessage.messageAttributes`                          | optional member  | `SqsQueue.reserve` (§3.9)                          |
+| `RabbitMqQueueRefusedError`                                     | class            | `QueueService` preparation; an application's `add` |
+| `MailEventOptions`                                              | interface        | `MailEventSource`                                  |
 
 ### 4.1 Options — every option names its consumer
 
@@ -452,7 +491,7 @@ mail event listeners that are no longer skipped are behaviour changes, ship in m
 | `queue-plugin/src/adapters/memory-job-store.ts` (new), `memory-queue.ts`                                                                                                                      | V14-56                              |
 | `queue-plugin/src/adapters/rabbitmq-queue.ts`, `src/errors.ts`, `src/index.ts`                                                                                                                | §3.4, V14-72                        |
 | `sse-plugin/src/services/sse-service.ts`, `sse-links.ts` (new), `src/channels/channel-registry.ts`, `src/plugin/sse-plugin.ts`                                                                | §3.5                                |
-| `cloudflare-plugin/src/realtime/durable-object-backplane.ts`, `connection-link.ts`                                                                                                            | §3.5                                |
+| `cloudflare-plugin/src/realtime/durable-object-backplane.ts`, `connection-link.ts`; the comment at `src/plugin/cloudflare-plugin.ts:296`                                                      | §3.5                                |
 | `cloudflare-plugin/package.json` (`@setu-ts/sse-plugin`, development only), `pnpm-lock.yaml`, `test/e2e/fixtures/workerd-realtime/`                                                           | §3.5's test                         |
 | `realtime-backplane-plugin/src/transports/messaging-backplane.ts`, `backplane-factory.ts`                                                                                                     | §3.8                                |
 | `storage-plugin/src/providers/fault.ts`, `gcs-provider.ts`, `azure-provider.ts`                                                                                                               | §3.11, V14-160, 161, 164, 165       |
@@ -481,37 +520,37 @@ mail event listeners that are no longer skipped are behaviour changes, ship in m
 Each fix's test fails without it. A test named `real-*` or `*-real` runs against a real broker,
 emulator or SDK; one that needs a server is guarded by that backend's own variable.
 
-| Test file                                                                                                                                                      | src covered                                          | Key assertions (and the signature each call type-checks against)                                                                                                                                                                                     |
-| -------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `messaging-plugin/test/unit/redis-streams-reader.test.ts`                                                                                                      | `redis-streams-reader.ts`, `redis-streams-broker.ts` | A duplicate per subscription; blocking reads follow each other; no spin on a client that ignores `BLOCK`; the fallback; one log per outage; reachability; close on unsubscribe, on disconnect and on a disconnect racing `subscribe`                 |
-| `messaging-plugin/test/integration/real-redis-streams-throughput.test.ts`                                                                                      | the broker                                           | 1000 a second with four idle subscriptions is delivered, on ioredis and node-redis; p90 at 8 a second stays under 20 ms                                                                                                                              |
-| `messaging-plugin/test/unit/kafka-ordered-send.test.ts`                                                                                                        | `kafka-ordered-sender.ts`, `kafka-broker.ts`         | Call order per key; keys do not wait for each other; unkeyed sends unchanged; caps; one oversized message fails alone; an outage is not resent; expiry while waiting and while sent; whose async context sends; disconnect                           |
-| `realtime-backplane-plugin/test/unit/messaging-backplane.test.ts`                                                                                              | both backplane files                                 | The key is the generated id, also with an `origin` a key refuses                                                                                                                                                                                     |
-| `realtime-backplane-plugin/test/integration/real-kafka-backplane-order.test.ts`                                                                                | both                                                 | 2000 frames from one sender arrive in order on three partitions                                                                                                                                                                                      |
-| `messaging-plugin/test/unit/rabbitmq-broker.test.ts`, `rabbitmq-reconnect.test.ts`                                                                             | `rabbitmq-broker.ts`                                 | One declaration for 100 publishes; again on a new channel; not remembered when it failed; `noDelay`                                                                                                                                                  |
-| `messaging-plugin/test/integration/real-rabbitmq-publish-latency.test.ts`                                                                                      | `rabbitmq-broker.ts`                                 | Through a 5 ms relay, at least 900 of 1000 a second are delivered (221 with `noDelay` alone, 151 today without a relay)                                                                                                                              |
-| `messaging-plugin/test/unit/service-bus-consume-only-health.test.ts`; `integration/service-bus-outage-real.test.ts`                                            | `service-bus-broker.ts`                              | Recovery by peek after a hung and after an absent management probe; none while it answers; a newer failure wins; no `peekMessages`; bounded; dropped by disconnect                                                                                   |
-| `messaging-plugin/test/unit/service-bus-broker-batch.test.ts`                                                                                                  | `service-bus-broker.ts`                              | §3.15, for both calls                                                                                                                                                                                                                                |
-| `messaging-plugin/test/unit/batch-gathering-conformance.test.ts`                                                                                               | the brokers                                          | The table of §3.7                                                                                                                                                                                                                                    |
-| `messaging-plugin/test/unit/subscription-definition.types.test.ts`, `messaging-plugin.test.ts`                                                                 | `interfaces/index.ts`, `plugin/messaging-plugin.ts`  | `SubscriptionDefinition<Order>` and a factory of one fit `subscriptions`; a wrong second argument does not; a handler reads `this`                                                                                                                   |
-| `queue-plugin/test/unit/queue-service-continuation.test.ts`                                                                                                    | `queue-service.ts`                                   | Continues after one job; fills free slots; waits after none; limiter, refused names, drain (no timer left) and a timer elsewhere still firing                                                                                                        |
-| `queue-plugin/test/integration/real-redis-queue-throughput.test.ts`; `unit/redis-queue.test.ts`                                                                | the service, `redis-queue-scripts.ts`                | A backlog drains at job speed; same-millisecond jobs run in order, after some were taken too                                                                                                                                                         |
-| `queue-plugin/test/unit/sqs-queue.test.ts`, `sqs-shutdown-requeue.test.ts`                                                                                     | `sqs-queue.ts`                                       | One URL for two names refused; `.fifo` refused in both options; two deliveries of one id; the resend, its fallback and its timeout; a redriven job's full budget; a transport without attributes                                                     |
-| `queue-plugin/test/unit/sqs-consumer-preparation.test.ts`                                                                                                      | `sqs-redrive.ts`                                     | A table of transient and refused reads; the retry; the limit applies afterwards                                                                                                                                                                      |
-| `queue-plugin/test/integration/real-sqs-queue-names.test.ts`, `real-sqs-shutdown.test.ts`                                                                      | the SQS arm                                          | Two names on two queues lose nothing; a one-attempt job survives a timed-out drain                                                                                                                                                                   |
-| `queue-plugin/test/unit/memory-job-store.test.ts`, `memory-queue.test.ts`                                                                                      | `memory-job-store.ts`, `memory-queue.ts`             | Order by priority, time and insertion; pruning at 24 h and 7 days; counted comparisons grow with the logarithm of the backlog                                                                                                                        |
-| `queue-plugin/test/unit/rabbitmq-queue.test.ts`, `rabbitmq-enqueue-faults.test.ts`; `integration/real-rabbitmq-ready-queue.test.ts`                            | `rabbitmq-queue.ts`, `errors.ts`                     | An old `.ready` queue stops the start by name and leaves another name working; a flap during `process()` recovers; `add` reports the refusal and the next `add` works once the queue is gone                                                         |
-| `queue-plugin/test/unit/sns-publisher.test.ts`                                                                                                                 | `sns-publisher.ts`                                   | `.fifo` refused                                                                                                                                                                                                                                      |
-| `sse-plugin/test/unit/sse-link-delivery.test.ts`, `channel-registry.test.ts`, `sse-plugin.test.ts`                                                             | the four sse files                                   | One link per stream; membership; own-origin frames once; no shared subscription with links, also when the isolate socket is open; close; other backplanes unchanged; the refused-message limit                                                       |
-| `cloudflare-plugin/test/unit/realtime/durable-object-backplane.test.ts`, `connection-link.test.ts`                                                             | both realtime files                                  | Publish posts without a socket and not after close; the open reaches `waitUntil` and is retried after its bound; the opener closes the socket                                                                                                        |
-| `cloudflare-plugin/test/e2e/workerd-realtime-sse.test.ts`                                                                                                      | both plugins, on workerd                             | V14-111 and V14-112 as the smoke run drove them; the hub's socket count returns after a close from another request                                                                                                                                   |
-| `storage-plugin/test/integration/gcs-late-answer-real.test.ts`                                                                                                 | `gcs-provider.ts`                                    | Real SDK, local server: a late answer, 503 and bad gzip end nothing, for `get`, `getStream` and an injected stream; a body cut with and without a length errors as 503                                                                               |
-| `storage-plugin/test/unit/storage-fault.test.ts`, `azure-provider.test.ts`                                                                                     | `fault.ts`, `azure-provider.ts`                      | `status` alone; the reason text for the three SDK shapes, after the cut, with no SDK message; a cut body is 503 in both calls                                                                                                                        |
-| `mail-plugin/test/unit/mail-fault-status.test.ts`                                                                                                              | `bounded-send.ts`, the providers                     | The table of §3.12                                                                                                                                                                                                                                   |
-| `mail-plugin/test/unit/provider-health-and-dns-refresh.test.ts`, `mail-events.test.ts`, `mail-plugin.test.ts`                                                  | `smtp-provider.ts`, the event source, the plugin     | The probe moves past a refused and a silent address; the three options and their ranges; a hanging listener holds only its own queue; one function subscribed twice                                                                                  |
-| `notification-plugin/test/unit/notification-send-bound.test.ts`, `default-http.test.ts`, `service-account-token-source.test.ts`, `notification-plugin.test.ts` | the files of §3.6                                    | The bound over the three providers; FCM's shared refresh ends for all and the next send starts another; an `http` that ignores the signal; recorded refused shapes of Node, Deno and Bun; a secret planted in the URL appears in no serialized error |
-| `notification-plugin/test/unit/email-channel.test.ts`, `channel-subject.test.ts`                                                                               | the channels                                         | `from` passed, absent, empty and with a line break; the table of §3.13                                                                                                                                                                               |
-| `common/test/unit/node-redis-adapter.test.ts`                                                                                                                  | `node-redis-adapter.ts`                              | `duplicate()` from a client and from a factory, absent without one, and refused for a repeated client                                                                                                                                                |
+| Test file                                                                                                                                                         | src covered                                          | Key assertions (and the signature each call type-checks against)                                                                                                                                                                                                                                                                           |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `messaging-plugin/test/unit/redis-streams-reader.test.ts`                                                                                                         | `redis-streams-reader.ts`, `redis-streams-broker.ts` | A duplicate per subscription; blocking reads follow each other; no spin on a client that ignores `BLOCK`; a read that never settles is replaced, and reachability shows it; a forced close with a read pending; the fallback; one log per outage; reachability; close on unsubscribe, on disconnect and on a disconnect racing `subscribe` |
+| `messaging-plugin/test/integration/real-redis-streams-throughput.test.ts`                                                                                         | the broker                                           | 1000 a second with four idle subscriptions is delivered, on ioredis and node-redis; p90 at 8 a second stays under 20 ms                                                                                                                                                                                                                    |
+| `messaging-plugin/test/unit/kafka-ordered-send.test.ts`                                                                                                           | `kafka-ordered-sender.ts`, `kafka-broker.ts`         | Call order per key; keys do not wait for each other; unkeyed sends unchanged; caps; one oversized message fails alone; an outage is not resent; expiry while waiting and while sent; whose async context sends; disconnect, with a handler that publishes during it                                                                        |
+| `realtime-backplane-plugin/test/unit/messaging-backplane.test.ts`                                                                                                 | both backplane files                                 | The key is the generated id, also with an `origin` a key refuses                                                                                                                                                                                                                                                                           |
+| `realtime-backplane-plugin/test/integration/real-kafka-backplane-order.test.ts`                                                                                   | both                                                 | 2000 frames from one sender arrive in order on three partitions                                                                                                                                                                                                                                                                            |
+| `messaging-plugin/test/unit/rabbitmq-broker.test.ts`                                                                                                              | `rabbitmq-broker.ts`                                 | One declaration for 100 publishes; again on a new channel; not remembered when it failed; `noDelay`                                                                                                                                                                                                                                        |
+| `messaging-plugin/test/integration/real-rabbitmq-publish-latency.test.ts`                                                                                         | `rabbitmq-broker.ts`                                 | Through a 5 ms relay, at least 900 of 1000 a second are delivered (221 with `noDelay` alone, 151 today without a relay)                                                                                                                                                                                                                    |
+| `messaging-plugin/test/unit/service-bus-consume-only-health.test.ts`; `integration/service-bus-outage-real.test.ts`                                               | `service-bus-broker.ts`                              | Recovery by peek after a hung and after an absent management probe; none while it answers; a newer failure wins; no `peekMessages`; bounded; dropped by disconnect                                                                                                                                                                         |
+| `messaging-plugin/test/unit/service-bus-broker-batch.test.ts`                                                                                                     | `service-bus-broker.ts`                              | §3.15, for both calls                                                                                                                                                                                                                                                                                                                      |
+| `messaging-plugin/test/unit/batch-gathering-conformance.test.ts`                                                                                                  | the brokers                                          | The table of §3.7                                                                                                                                                                                                                                                                                                                          |
+| `messaging-plugin/test/unit/subscription-definition.types.test.ts`, `messaging-plugin.test.ts`                                                                    | `interfaces/index.ts`, `plugin/messaging-plugin.ts`  | `SubscriptionDefinition<Order>` and a factory of one fit `subscriptions`; a wrong second argument does not; a handler reads `this`                                                                                                                                                                                                         |
+| `queue-plugin/test/unit/queue-service-continuation.test.ts`                                                                                                       | `queue-service.ts`                                   | Continues after one job; fills free slots; waits after none; limiter, refused names, drain (no timer left) and a timer elsewhere still firing                                                                                                                                                                                              |
+| `queue-plugin/test/integration/real-redis-queue-throughput.test.ts`; `unit/redis-queue.test.ts`                                                                   | the service, `redis-queue-scripts.ts`                | A backlog drains at job speed; same-millisecond jobs run in order, after some were taken too                                                                                                                                                                                                                                               |
+| `queue-plugin/test/unit/sqs-queue.test.ts`, `sqs-shutdown-requeue.test.ts`                                                                                        | `sqs-queue.ts`                                       | One URL for two names refused; `.fifo` refused in both options; two deliveries of one id; the resend, its fallback and its timeout; a redriven job's full budget; a first delivery with `{}` and with no attributes member; a processor that stops 50 ms after its signal                                                                  |
+| `queue-plugin/test/unit/sqs-consumer-preparation.test.ts`                                                                                                         | `sqs-redrive.ts`                                     | A table of transient and refused reads; the retry; the limit applies afterwards                                                                                                                                                                                                                                                            |
+| `queue-plugin/test/integration/real-sqs-queue-names.test.ts`, `real-sqs-shutdown.test.ts`                                                                         | the SQS arm                                          | Two names on two queues lose nothing; a one-attempt job survives a timed-out drain                                                                                                                                                                                                                                                         |
+| `queue-plugin/test/unit/memory-job-store.test.ts`, `memory-queue.test.ts`                                                                                         | `memory-job-store.ts`, `memory-queue.ts`             | Order by priority, time and insertion; pruning at 24 h and 7 days; counted comparisons grow with the logarithm of the backlog                                                                                                                                                                                                              |
+| `queue-plugin/test/unit/rabbitmq-queue.test.ts`, `rabbitmq-enqueue-faults.test.ts`, `rabbitmq-reconnect.test.ts`; `integration/real-rabbitmq-ready-queue.test.ts` | `rabbitmq-queue.ts`, `errors.ts`                     | `noDelay` beside `timeout`; an old `.ready` queue stops the start by name and leaves another name working; a flap during `process()` recovers; `add` reports the refusal and the next `add` works once the queue is gone                                                                                                                   |
+| `queue-plugin/test/unit/sns-publisher.test.ts`                                                                                                                    | `sns-publisher.ts`                                   | `.fifo` refused                                                                                                                                                                                                                                                                                                                            |
+| `sse-plugin/test/unit/sse-link-delivery.test.ts`, `channel-registry.test.ts`, `sse-plugin.test.ts`                                                                | the four sse files                                   | One link per stream; membership; own-origin frames once; no shared subscription with links, also when the isolate socket is open; close; other backplanes unchanged; the refused-message limit                                                                                                                                             |
+| `cloudflare-plugin/test/unit/realtime/durable-object-backplane.test.ts`, `connection-link.test.ts`                                                                | both realtime files                                  | Publish posts without a socket and not after close; the open reaches `waitUntil` and is retried after its bound; the opener closes the socket                                                                                                                                                                                              |
+| `cloudflare-plugin/test/e2e/workerd-realtime-sse.test.ts`                                                                                                         | both plugins, on workerd                             | V14-111 and V14-112 as the smoke run drove them; the hub's socket count returns after a close from another request                                                                                                                                                                                                                         |
+| `storage-plugin/test/integration/gcs-late-answer-real.test.ts`                                                                                                    | `gcs-provider.ts`                                    | Real SDK, local server: a late answer, 503 and bad gzip end nothing, for `get`, `getStream` and an injected stream; a body cut with and without a length errors as 503                                                                                                                                                                     |
+| `storage-plugin/test/unit/storage-fault.test.ts`, `azure-provider.test.ts`                                                                                        | `fault.ts`, `azure-provider.ts`                      | `status` alone; the reason text for the three SDK shapes, after the cut, with no SDK message; a cut body is 503 in both calls                                                                                                                                                                                                              |
+| `mail-plugin/test/unit/mail-fault-status.test.ts`                                                                                                                 | `bounded-send.ts`, the providers                     | The table of §3.12                                                                                                                                                                                                                                                                                                                         |
+| `mail-plugin/test/unit/provider-health-and-dns-refresh.test.ts`, `mail-events.test.ts`, `mail-plugin.test.ts`                                                     | `smtp-provider.ts`, the event source, the plugin     | The probe moves past a refused and a silent address; the three options and their ranges; a hanging listener holds only its own queue; one function subscribed twice                                                                                                                                                                        |
+| `notification-plugin/test/unit/notification-send-bound.test.ts`, `default-http.test.ts`, `service-account-token-source.test.ts`, `notification-plugin.test.ts`    | the files of §3.6                                    | The bound over the three providers; FCM's shared refresh ends for all and the next send starts another; an `http` that ignores the signal; recorded refused shapes of Node, Deno and Bun; a secret planted in the URL appears in no serialized error                                                                                       |
+| `notification-plugin/test/unit/email-channel.test.ts`, `channel-subject.test.ts`                                                                                  | the channels                                         | `from` passed, absent, empty and with a line break; the table of §3.13                                                                                                                                                                                                                                                                     |
+| `common/test/unit/node-redis-adapter.test.ts`                                                                                                                     | `node-redis-adapter.ts`                              | `duplicate()` from a client and from a factory, absent without one, and refused for a repeated client                                                                                                                                                                                                                                      |
 
 ### 6.1 Existing tests that change on purpose
 
@@ -523,7 +562,9 @@ emulator or SDK; one that needs a server is guarded by that backend's own variab
 - Workers: `durable-object-backplane.test.ts:225,255,267,278,305,313`,
   `durable-object-plugin.test.ts:136` and `workerd-realtime-rooms.test.ts:535` assert that a publish
   opens a socket.
-- Mail: `mail-events.test.ts:577,645,761,932` assert the shared chain or skipping.
+- Mail: `mail-events.test.ts:577,645,697,761,932` assert the shared chain or skipping, and `:1019`
+  the old pending limit; `provider-health-and-dns-refresh.test.ts:422,438,470` expect the driver's
+  own message.
 
 ## 7. Verification gates
 
@@ -557,7 +598,7 @@ published packages.
 | Mail errors that now answer 503 or 504  | An SMTP reply or an address leaks through the response                                                  | The named errors answer with fixed text; the provider's text stays in `cause`, for logs                                                                                                                               | `mail-fault-status.test.ts`               |
 | Storage failure text (V14-165)          | A signed URL or key in the SDK's message                                                                | Only a numeric status and a string `code`, stripped of control characters, are added                                                                                                                                  | `storage-fault.test.ts`                   |
 | `NotificationMessage.from`              | Header injection, or an envelope sender changed by a line break                                         | The email channel refuses a line break and an empty value; the README says not to take it from a request                                                                                                              | `email-channel.test.ts`                   |
-| A Service Bus peek for health           | Message content reaches a log                                                                           | The result is awaited and discarded                                                                                                                                                                                   | `service-bus-consume-only-health.test.ts` |
+| A Service Bus peek for health           | Message content reaches a log                                                                           | The adapter discards it; `peek` answers nothing                                                                                                                                                                       | `service-bus-consume-only-health.test.ts` |
 | A duplicated Redis connection           | It loses the original's credentials, TLS or database number                                             | It is made by the client's own `duplicate()` or the application's factory, never rebuilt from options                                                                                                                 | `redis-streams-reader.test.ts`            |
 
 No row changes authentication, authorization or tenancy.
