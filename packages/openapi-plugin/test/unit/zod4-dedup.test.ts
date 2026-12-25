@@ -758,6 +758,22 @@ describe('OpenApiGenerator — zod v4 parameter sites (review round 2)', () => {
     ]);
   });
 
+  it.each([
+    ['params', 'path'],
+    ['query', 'query'],
+    ['headers', 'header'],
+  ])('keeps the fields of a %s schema that is a copy with an id of its own', (part, place) => {
+    const page = z4.object({ size: z4.string().max(3) }).meta({ id: 'Page' });
+    const doc = generator().generate([
+      route('GET', '/items/:size', { [part]: page.meta({ id: 'ItemPage' }) }),
+    ]);
+    const { parameters } = Object.values(doc.paths)[0]!.get!;
+    expect(parameters?.find((parameter) => parameter.in === place)).toMatchObject({
+      name: 'size',
+      schema: { type: 'string', maxLength: 3 },
+    });
+  });
+
   it('dedups a recursive root reused across two routes into ONE hoisted component', () => {
     interface Node {
       value: number;

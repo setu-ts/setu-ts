@@ -2114,21 +2114,30 @@ export class OpenApiGenerator {
   }
 
   /**
-   * Follows ONE level of `#/components/schemas/<name>` indirection.
+   * Follows `#/components/schemas/<name>` references to the schema they end at,
+   * and keeps what each step adds beside its `$ref`.
    *
    * A RECURSIVE parameter-site schema triggers the transformer's root-cycle
    * force-hoist, which hands back a bare `$ref` instead of an object — reading
    * `.properties` off THAT would silently drop every parameter. The delivered
    * component carries the actual object shape, so dereference it before
-   * destructuring.
+   * destructuring. A copy with an id of its own (`Address.meta({ id: 'Shipping' })`)
+   * is a component that only refers to the next one.
    *
    * @param schema - The transformed schema
    * @returns The dereferenced component, or the input unchanged
    */
   #unwrapComponentRef(schema: OpenApiSchemaObject): OpenApiSchemaObject {
-    const ref = typeof schema.$ref === 'string' ? schema.$ref : undefined;
-    if (ref === undefined || !ref.startsWith(COMPONENT_REF_PREFIX)) return schema;
-    return this.#componentSchemas.get(ref.slice(COMPONENT_REF_PREFIX.length)) ?? schema;
+    let current = schema;
+    const seen = new Set<string>();
+    while (current.$ref?.startsWith(COMPONENT_REF_PREFIX) === true && !seen.has(current.$ref)) {
+      seen.add(current.$ref);
+      const { $ref, ...added } = current;
+      const target = this.#componentSchemas.get($ref.slice(COMPONENT_REF_PREFIX.length));
+      if (target === undefined) break;
+      current = { ...target, ...added };
+    }
+    return current;
   }
 
   /**
