@@ -3,7 +3,6 @@
  * no guard of their own. Kafka's cases are in `kafka-broker.test.ts`.
  */
 import { EventEmitter } from 'node:events';
-import process from 'node:process';
 import { describe, expect, it, vi } from 'vitest';
 import type { ILogger } from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
@@ -28,6 +27,7 @@ import { FakeRedisStreamsClient } from '../fixtures/fake-ioredis-client.ts';
 import { FakeNatsConnection } from '../fixtures/fake-nats-client.ts';
 import { createFakeRuntime } from '../fixtures/fake-runtime.ts';
 import { outboxHarness } from '../fixtures/outbox.ts';
+import { rejectingLog, unhandledDuring } from '../fixtures/rejecting-log.ts';
 import { serviceBusSdk } from '../fixtures/service-bus-sdk.ts';
 
 /** Throws on every line, and counts them so a test can tell one was written. */
@@ -38,33 +38,16 @@ function throwingLogger() {
   return { error: write, warn: write, info: write, write };
 }
 
-/** Runs `work` and returns the rejections nothing handled. */
-async function unhandledDuring(work: () => Promise<void>): Promise<unknown[]> {
-  const unhandled: unknown[] = [];
-  const record = (reason: unknown): void => void unhandled.push(reason);
-  process.on('unhandledRejection', record);
-  try {
-    await work();
-    // Node reports one after the microtasks of the turn it happened in.
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  } finally {
-    process.off('unhandledRejection', record);
-  }
-  return unhandled;
-}
-
 describe('a log method that is async and rejects', () => {
-  const rejecting = () => vi.fn(() => Promise.reject(new Error('sink closed')));
-
   it("is contained for the in-memory broker's warning", async () => {
-    const warn = rejecting();
-    const broker = new InMemoryBroker(createFakeRuntime(), new JsonSerializer(), { warn });
+    const { lines, write } = rejectingLog();
+    const broker = new InMemoryBroker(createFakeRuntime(), new JsonSerializer(), { warn: write });
     await broker.connect();
     const unhandled = await unhandledDuring(async () => {
       await broker.respond('t', () => Promise.resolve(1), { fanOut: true });
     });
     await broker.disconnect();
-    expect(warn).toHaveBeenCalledOnce();
+    expect(lines).toHaveLength(1);
     expect(unhandled).toEqual([]);
   });
 
@@ -73,33 +56,35 @@ describe('a log method that is async and rejects', () => {
     const client = Object.assign(new FakeRedisStreamsClient(), {
       on: (event: string, listener: (...args: unknown[]) => void) => events.on(event, listener),
     });
-    const warn = rejecting();
-    const debug = rejecting();
-    const info = rejecting();
+    const { lines, write } = rejectingLog();
+    // The kernel's own start and stop lines go to `info` too, unguarded.
+    let broken = false;
+    const log = (message: string) => (broken ? write(message) : Promise.resolve());
     const app = createApplication({
       plugins: [
         RuntimePlugin(),
-        createMockPlugin({ name: 'logger', service: { warn, debug, info, error: warn } }),
+        createMockPlugin({
+          name: 'logger',
+          service: { error: log, warn: log, info: log, debug: log },
+        }),
         MessagingPlugin({ broker: 'redis-streams', client }),
       ],
     });
-    // The kernel's own `info` lines are not guarded here: only this window is.
-    info.mockImplementation(() => Promise.resolve() as Promise<never>);
     await app.start();
-    info.mockImplementation(() => Promise.reject(new Error('sink closed')));
     const unhandled = await unhandledDuring(() => {
+      broken = true;
       events.emit('error', new Error('refused'));
       events.emit('error', new Error('refused'));
       events.emit('ready');
+      broken = false;
       return Promise.resolve();
     });
-    info.mockImplementation(() => Promise.resolve() as Promise<never>);
     await app.stop();
-    expect(warn).toHaveBeenCalledWith(
+    expect(lines).toEqual([
       expect.stringContaining('connection error: '),
-      expect.anything(),
-    );
-    expect(debug).toHaveBeenCalledOnce();
+      expect.stringContaining('connection error repeated: '),
+      expect.stringContaining('connection recovered after 2 error(s)'),
+    ]);
     expect(unhandled).toEqual([]);
   });
 });
