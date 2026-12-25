@@ -1679,7 +1679,7 @@ describe('runNewCommand', () => {
       error: err.sink,
     });
     expect(code).toBe(1);
-    expect(err.text()).toContain('Failed to write: read-only fs');
+    expect(err.text()).toMatch(/^Failed to write .*owner\.json: read-only fs/);
   });
 
   it('reports a non-Error write failure', async () => {
@@ -1694,7 +1694,7 @@ describe('runNewCommand', () => {
       error: err.sink,
     });
     expect(code).toBe(1);
-    expect(err.text()).toContain('Failed to write: EROFS');
+    expect(err.text()).toMatch(/^Failed to write .*owner\.json: EROFS/);
   });
 
   it('prints next steps naming the created project', async () => {

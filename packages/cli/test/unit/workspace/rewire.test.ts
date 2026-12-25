@@ -1344,7 +1344,8 @@ describe('the NATS warning (§3.14)', () => {
 // §3.6: a member whose gRPC targets need a discovery nothing registers is told
 // the lines to add — and after they are added, the switch goes ahead.
 describe('a gRPC caller member — the discovery it needs', () => {
-  async function callerWithDiscovery(importLines: string, discoveryCall: string) {
+  /** A REST member that calls `billing`, with the discovery the CLI wrote taken out again. */
+  async function callerWithoutDiscovery() {
     const ws = await workspace({ members: [['billing', 'microservice']] });
     const added = await ws.run([
       'g',
@@ -1356,6 +1357,26 @@ describe('a gRPC caller member — the discovery it needs', () => {
       'billing',
     ]);
     expect(added.code, added.err).toBe(0);
+    const manifest = JSON.parse(ws.read('apps/orders/deno.json')) as {
+      imports: Record<string, string>;
+    };
+    delete manifest.imports['@setu-ts/service-discovery-plugin'];
+    await ws.write('apps/orders/deno.json', JSON.stringify(manifest));
+    let config = ws.read('apps/orders/setu.config.ts');
+    for (const line of [
+      "import { ServiceDiscoveryPlugin } from '@setu-ts/service-discovery-plugin';\n",
+      "import { discoveryOptions } from './src/discovery/services.ts';\n",
+      '      ServiceDiscoveryPlugin(discoveryOptions()),\n',
+    ]) {
+      expect(config).toContain(line);
+      config = config.replace(line, '');
+    }
+    await ws.write('apps/orders/setu.config.ts', config);
+    return ws;
+  }
+
+  async function callerWithDiscovery(importLines: string, discoveryCall: string) {
+    const ws = await callerWithoutDiscovery();
     const config = ws.read('apps/orders/setu.config.ts');
     await ws.write(
       'apps/orders/setu.config.ts',
@@ -1396,17 +1417,7 @@ describe('a gRPC caller member — the discovery it needs', () => {
   });
 
   it('refuses a rest member whose config does not register the discovery, naming the lines to add', async () => {
-    const ws = await workspace({ members: [['billing', 'microservice']] });
-    const added = await ws.run([
-      'g',
-      'app',
-      'orders',
-      '--template',
-      'rest',
-      '--depends-on',
-      'billing',
-    ]);
-    expect(added.code, added.err).toBe(0);
+    const ws = await callerWithoutDiscovery();
     expect(ws.read('apps/orders/setu.config.ts')).not.toContain('ServiceDiscoveryPlugin');
     const before = ws.fs.projectWrites.length;
     const refused = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
@@ -1442,17 +1453,7 @@ describe('a gRPC caller member — the discovery it needs', () => {
   });
 
   it('lets the same rest member through once it hand-wires the discovery', async () => {
-    const ws = await workspace({ members: [['billing', 'microservice']] });
-    const added = await ws.run([
-      'g',
-      'app',
-      'orders',
-      '--template',
-      'rest',
-      '--depends-on',
-      'billing',
-    ]);
-    expect(added.code, added.err).toBe(0);
+    const ws = await callerWithoutDiscovery();
     const config = ws.read('apps/orders/setu.config.ts');
     await ws.write(
       'apps/orders/setu.config.ts',
@@ -1480,17 +1481,7 @@ describe('a gRPC caller member — the discovery it needs', () => {
   });
 
   it('accepts an aliased ServiceDiscoveryPlugin registration', async () => {
-    const ws = await workspace({ members: [['billing', 'microservice']] });
-    const added = await ws.run([
-      'g',
-      'app',
-      'orders',
-      '--template',
-      'rest',
-      '--depends-on',
-      'billing',
-    ]);
-    expect(added.code, added.err).toBe(0);
+    const ws = await callerWithoutDiscovery();
     const config = ws.read('apps/orders/setu.config.ts');
     await ws.write(
       'apps/orders/setu.config.ts',
@@ -1977,17 +1968,7 @@ describe('a gRPC caller member — the discovery it needs', () => {
       'Discovery(discoveryOptions()),',
     ],
   ])('accepts discovery registered through %s', async (_label, importLine, call) => {
-    const ws = await workspace({ members: [['billing', 'microservice']] });
-    const added = await ws.run([
-      'g',
-      'app',
-      'orders',
-      '--template',
-      'rest',
-      '--depends-on',
-      'billing',
-    ]);
-    expect(added.code, added.err).toBe(0);
+    const ws = await callerWithoutDiscovery();
     const config = ws.read('apps/orders/setu.config.ts');
     await ws.write(
       'apps/orders/setu.config.ts',
@@ -2004,17 +1985,7 @@ describe('a gRPC caller member — the discovery it needs', () => {
   });
 
   it('does not mistake an unused namespace import for a discovery registration', async () => {
-    const ws = await workspace({ members: [['billing', 'microservice']] });
-    const added = await ws.run([
-      'g',
-      'app',
-      'orders',
-      '--template',
-      'rest',
-      '--depends-on',
-      'billing',
-    ]);
-    expect(added.code, added.err).toBe(0);
+    const ws = await callerWithoutDiscovery();
     const config = ws.read('apps/orders/setu.config.ts');
     await ws.write(
       'apps/orders/setu.config.ts',
@@ -2040,17 +2011,7 @@ describe('a gRPC caller member — the discovery it needs', () => {
     'import { type ServiceDiscoveryPlugin as Discovery }',
     'import type { ServiceDiscoveryPlugin as Discovery }',
   ])('does not count %s as a value import', async (importClause) => {
-    const ws = await workspace({ members: [['billing', 'microservice']] });
-    const added = await ws.run([
-      'g',
-      'app',
-      'orders',
-      '--template',
-      'rest',
-      '--depends-on',
-      'billing',
-    ]);
-    expect(added.code, added.err).toBe(0);
+    const ws = await callerWithoutDiscovery();
     const config = ws.read('apps/orders/setu.config.ts');
     await ws.write(
       'apps/orders/setu.config.ts',
@@ -2072,17 +2033,7 @@ describe('a gRPC caller member — the discovery it needs', () => {
   });
 
   it('accepts a member that registers its own consul discovery without discoveryOptions', async () => {
-    const ws = await workspace({ members: [['billing', 'microservice']] });
-    const added = await ws.run([
-      'g',
-      'app',
-      'orders',
-      '--template',
-      'rest',
-      '--depends-on',
-      'billing',
-    ]);
-    expect(added.code, added.err).toBe(0);
+    const ws = await callerWithoutDiscovery();
     const config = ws.read('apps/orders/setu.config.ts');
     await ws.write(
       'apps/orders/setu.config.ts',

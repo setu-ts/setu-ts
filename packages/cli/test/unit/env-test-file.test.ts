@@ -128,7 +128,7 @@ describe('a scaffold that declares a secret', () => {
         2,
       );
       expect(shop.out.join('\n')).toContain('--dotenv must not be .env.test');
-      expect(shop.fs.writes).toEqual([]);
+      expect(shop.fs.projectWrites).toEqual([]);
       expect(await shop.run(['new', 'shop', '--workspace'], '/work')).toBe(0);
       shop.out.length = 0;
       expect(await shop.run(['g', 'app', 'web', '--template', 'rest', '--dotenv', path])).toBe(2);
@@ -167,7 +167,9 @@ describe('a project that gains a secret', () => {
 
       const settled = fs.projectWrites.length;
       expect(await run(['add', 'session'])).toBe(0);
-      expect(fs.writes.slice(settled).filter((path) => !path.includes('write.lock'))).toEqual([]);
+      expect(
+        fs.projectWrites.slice(settled).filter((path) => !path.includes('write.lock')),
+      ).toEqual([]);
     },
   );
 

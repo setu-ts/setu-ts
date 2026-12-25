@@ -3,6 +3,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 const boundary = vi.hoisted(() => ({
   process: {
     exitCode: 0,
+    cwd: vi.fn(() => '/work'),
     versions: { node: '24.22.1' } as Record<string, string>,
     stderr: { write: vi.fn() },
   },
@@ -39,6 +40,16 @@ it('refuses below the floor without loading the command boundary', async () => {
   expect(boundary.process.stderr.write).toHaveBeenCalledExactlyOnceWith(
     'setu needs Node 22.15.0 or newer; this is Node 18.20.8. Supported: ^22.23.4 || ^24.22.1 || >=26.12.1.\n',
   );
+});
+
+it('refuses a deleted working directory without loading the command boundary', async () => {
+  boundary.process.cwd.mockImplementationOnce(() => {
+    throw Object.assign(new Error('ENOENT: no such file or directory, uv_cwd'), { code: 'ENOENT' });
+  });
+  await import('../../src/bin.ts');
+  expect(boundary.runMain).not.toHaveBeenCalled();
+  expect(boundary.process.exitCode).toBe(1);
+  expect(boundary.process.stderr.write).toHaveBeenCalledOnce();
 });
 
 it.each(['bun', 'deno'])('skips the Node floor on %s', async (runtime) => {

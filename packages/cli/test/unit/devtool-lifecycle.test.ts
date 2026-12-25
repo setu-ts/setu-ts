@@ -397,7 +397,7 @@ describe('M101f lifecycle refusals and allocation', () => {
         expect(error.text()).toContain(`@setu-ts/${name}`);
       }
       expect(error.text()).toContain('upgrade the project first');
-      expect(fs.writes).toEqual([]);
+      expect(fs.projectWrites).toEqual([]);
     }
   });
 
@@ -424,7 +424,7 @@ describe('M101f lifecycle refusals and allocation', () => {
         }),
       ).toBe(1);
       expect(error.text()).toContain(`a ${runtime} project`);
-      expect(fs.writes).toEqual([]);
+      expect(fs.projectWrites).toEqual([]);
     }
   });
 
@@ -589,7 +589,7 @@ describe('M101f lifecycle refusals and allocation', () => {
         source === undefined ? 'this entry is missing' : 'launcher accepts only',
       );
       expect(error.text().split('\n')).toHaveLength(1);
-      expect(fs.writes).toEqual([]);
+      expect(fs.projectWrites).toEqual([]);
     }
   });
 

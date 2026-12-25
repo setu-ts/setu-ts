@@ -109,7 +109,7 @@ describe('the devtool manifest merge', () => {
       expect(await runDevtoolCommand(parseArgs([...args, '--dry-run']), deps), error.text()).toBe(
         0,
       );
-      expect(fs.writes).toEqual([]);
+      expect(fs.projectWrites).toEqual([]);
       const planned = log.lines
         .filter((line) => /^would (create|update) /.test(line))
         .map((line) => line.replace(/^would (create|update) /, ''));
@@ -290,7 +290,7 @@ describe('the devtool manifest merge', () => {
     expect(h.err.text()).toContain('Framework pins in');
     expect(h.err.text()).toContain('npm:@setu-ts/diagnostics-plugin@^0.6.0');
     expect(h.err.text()).toContain(`npm:@setu-ts/diagnostics-plugin@^${VERSION}`);
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a conflicting npm executable alias before changing a member', async () => {

@@ -117,7 +117,7 @@ describe("the project's own deployment files", () => {
         expect(code).toBe(1);
         expect(err).toContain(`/work/shop/${path}`);
         expect(fs.read(`/work/shop/${path}`)).toBe('mine\n');
-        expect(fs.writes).toEqual([]);
+        expect(fs.projectWrites).toEqual([]);
         expect(fs.has(CONFIG)).toBe(true);
       }
     },
@@ -294,7 +294,7 @@ describe('the project’s .dockerignore', () => {
       const { code, fs, err } = await adopt(ignore(text), ...argv);
       expect(code).toBe(1);
       expect(err).toContain(`"${line}"`);
-      expect(fs.writes).toEqual([]);
+      expect(fs.projectWrites).toEqual([]);
       expect(fs.read('/work/shop/.dockerignore')).toBe(text);
     }
   });

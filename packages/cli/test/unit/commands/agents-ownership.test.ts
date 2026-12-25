@@ -77,7 +77,7 @@ describe('agents workspace ownership', () => {
     );
     expect(lookedUp).toBe(false);
   });
-  it('adopts an owned chain, checking every parent to / once', async () => {
+  it('adopts an owned chain, checking every parent to / before the lock and again under it', async () => {
     const h = harness();
     expect(await h.run()).toBe(0);
     expect(h.fs.projectWrites).toEqual([
@@ -88,7 +88,7 @@ describe('agents workspace ownership', () => {
     expect(new Set(h.seen)).toEqual(
       new Set(['/work', '/', '/work/apps', '/work/apps/a', '/work/apps/b']),
     );
-    expect(h.seen.length).toBe(5);
+    expect(h.seen.length).toBe(10);
   });
 
   it.each([
@@ -111,8 +111,8 @@ describe('agents workspace ownership', () => {
     async (path, override, reason, remedy) => {
       const h = harness({ [path]: override });
       expect(await h.run()).toBe(1);
-      expect(h.fs.writes).toEqual([]);
-      expect(h.fs.mkdirs).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
+      expect(h.fs.projectMkdirs).toEqual([]);
       expect(h.error.lines).toEqual([`${path}: ${reason}; ${remedy}`]);
       // A symlink is not about ownership, so its remedy must not send the
       // developer to "a workspace you own" — they are already in it.
@@ -158,8 +158,8 @@ describe('agents workspace ownership', () => {
   it('refuses a foreign-owned member from the direct workspace root', async () => {
     const h = harness({ '/work/apps/b': { uid: 456 } });
     expect(await h.run('/work')).toBe(1);
-    expect(h.fs.writes).toEqual([]);
-    expect(h.fs.mkdirs).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
+    expect(h.fs.projectMkdirs).toEqual([]);
     expect(h.seen).toContain('/work/apps/b');
     expect(h.error.lines).toEqual([
       '/work/apps/b: not owned by you; run `setu agents` in a workspace you own',
@@ -194,13 +194,15 @@ describe('agents workspace ownership', () => {
       const writesBefore = [...h.fs.projectWrites];
       expect(await h.run('/work')).toBe(1);
       expect(h.fs.projectWrites).toEqual(writesBefore);
-      expect(h.fs.mkdirs).toEqual([]);
+      expect(h.fs.projectMkdirs).toEqual([]);
       if (foreign) {
         expect(h.error.lines).toEqual([
           '/work/apps: not owned by you; run `setu agents` in a workspace you own',
         ]);
       } else {
-        expect(h.seen).toEqual(['/work', '/', '/work/apps/b', '/work/apps']);
+        // Once before the lock is taken, and once under it.
+        const checked = ['/work', '/', '/work/apps/b', '/work/apps'];
+        expect(h.seen).toEqual([...checked, ...checked]);
         expect(h.error.lines).toEqual(['/work/apps/b: not a project']);
         expect(h.error.lines.join('\n')).not.toMatch(
           /cannot check directory ownership|workspace you own|ENOENT/,
@@ -218,16 +220,10 @@ describe('agents workspace ownership', () => {
     await h.fs.rm('/work/apps/a/package.json');
     await h.fs.rm('/work/apps/b/package.json');
     expect(await h.run('/work')).toBe(1);
-    expect(h.seen).toEqual([
-      '/work',
-      '/',
-      '/work/apps/a',
-      '/work/apps',
-      '/work/apps/b',
-      '/work/apps',
-    ]);
-    expect(h.fs.writes).toEqual([]);
-    expect(h.fs.mkdirs).toEqual([]);
+    const checked = ['/work', '/', '/work/apps/a', '/work/apps', '/work/apps/b', '/work/apps'];
+    expect(h.seen).toEqual([...checked, ...checked]);
+    expect(h.fs.projectWrites).toEqual([]);
+    expect(h.fs.projectMkdirs).toEqual([]);
     expect(h.error.lines).toEqual(['/work/apps/a: not a project']);
     expect(h.error.lines.join('\n')).not.toMatch(
       /cannot check directory ownership|workspace you own|ENOENT/,
@@ -257,7 +253,7 @@ describe('agents workspace ownership', () => {
   it('refuses when even the filesystem root is missing from the seam', async () => {
     const h = harness({ '/': Object.assign(new Error('missing root'), { code: 'ENOENT' }) });
     expect(await h.run('/work')).toBe(1);
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
     expect(h.error.lines).toEqual([
       '/: cannot check directory ownership; run `setu agents` in a workspace you own',
     ]);
@@ -304,7 +300,7 @@ describe('agents workspace ownership', () => {
         error: error.sink,
       }),
     ).toBe(1);
-    expect(base.writes).toEqual([]);
+    expect(base.projectWrites).toEqual([]);
     expect(base.mkdirs).toEqual([]);
     expect(error.lines).toEqual([
       '/work\\u000a\\u001b[31m: cannot check directory ownership; run `setu agents` in a workspace you own',
@@ -332,6 +328,6 @@ describe('agents workspace ownership', () => {
       }),
     ).toBe(0);
     expect(seen).toEqual([]);
-    expect(base.writes).toEqual(['/project/AGENTS.md']);
+    expect(base.projectWrites).toEqual(['/project/AGENTS.md']);
   });
 });

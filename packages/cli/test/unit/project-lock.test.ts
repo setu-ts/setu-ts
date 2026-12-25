@@ -253,6 +253,37 @@ describe('project write lock', () => {
     ).rejects.toBe(error);
   });
 
+  it('removes the metadata folder it created, and keeps one that holds project settings', async () => {
+    const empty = createFakeFs();
+    await withProjectLock(empty, '/work', undefined, 'add', () => Promise.resolve());
+    await expect(empty.stat('/work/.setu-ts')).rejects.toMatchObject({ code: 'ENOENT' });
+    const settings = createFakeFs({ '/work/.setu-ts/check.json': '{}' });
+    await withProjectLock(settings, '/work', undefined, 'add', () => Promise.resolve());
+    expect(settings.read('/work/.setu-ts/check.json')).toBe('{}');
+    await expect(settings.stat(lock)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each([
+    [1, true],
+    [Infinity, false],
+  ])(
+    'asks again when a finishing command removes the metadata folder first (%s times)',
+    async (times, acquired) => {
+      const fs = createFakeFs();
+      let removed = 0;
+      const racing = {
+        ...fs,
+        mkdir: (path: string, options?: { readonly recursive?: boolean }) =>
+          path === lock && removed++ < times
+            ? Promise.reject(Object.assign(new Error('ENOENT: gone'), { code: 'ENOENT' }))
+            : fs.mkdir(path, options),
+      };
+      const run = withProjectLock(racing, '/work', undefined, 'add', () => Promise.resolve('ran'));
+      if (acquired) expect(await run).toBe('ran');
+      else await expect(run).rejects.toThrow(`Cannot acquire ${lock}: ENOENT: gone`);
+    },
+  );
+
   it('names a file where the lock parent belongs instead of reporting a held lock', async () => {
     const fs = createFakeFs({ '/work/.setu-ts': 'not a directory' });
     await expect(

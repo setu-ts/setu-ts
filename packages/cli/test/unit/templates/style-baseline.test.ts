@@ -29,7 +29,11 @@ import * as nodeFs from 'node:fs/promises';
  * migration and the queue consumer's dead-letter note, which change the three Workers
  * `wrangler.toml` hashes (the microservice Workers `README.md` hash changes with the one-inbox
  * `Calling another Worker` guidance); and the Deno image's removal of the CLI pin, which
- * changes only the Deno `Dockerfile` hash (reversing it reproduces the previous one):
+ * changes only the Deno `Dockerfile` hash (reversing it reproduces the previous one);
+ * and the message handlers' own `src/messaging/index.ts` with its `setu.config.ts` lines in the
+ * functional microservice projects, their two schematics in the class-based `src/ingress/index.ts`
+ * header, the OpenTelemetry preload that resolves its hook from the project and skips worker
+ * threads, and the Workers `wrangler` pin, compatibility settings and test secrets:
  *
  *   node packages/cli/test/fixtures/capture-template-baseline.ts
  *

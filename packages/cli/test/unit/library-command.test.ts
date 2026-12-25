@@ -347,7 +347,7 @@ it('rolls back a failed library write and reports scalar and Error failures', as
     const h = harness();
     h.fs.writeFile = () => Promise.reject(cause);
     expect(await h.run(['library', 'shared'])).toBe(1);
-    expect(h.err.text()).toContain('Failed to write: disk refused');
+    expect(h.err.text()).toMatch(/^Failed to write: \/acme\/libs\/shared\/\S+: disk refused/);
   }
 });
 

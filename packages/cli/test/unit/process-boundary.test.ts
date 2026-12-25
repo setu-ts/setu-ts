@@ -131,7 +131,7 @@ describe('the process boundary of packages/cli/src', () => {
       for (let turn = 0; turn < 5; turn++) await new Promise<void>((r) => setImmediate(r));
       expect(completed).toBe(false);
       expect(err.text()).toBe('');
-      expect(base.writes).toEqual([]);
+      expect(base.projectWrites).toEqual([]);
       release();
     });
   }
@@ -316,7 +316,7 @@ describe('the process boundary of packages/cli/src', () => {
       ),
     ).toBe(130);
     expect(handlers.has('SIGINT')).toBe(true);
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
     expect(err.text()).toContain('Cancelled; nothing was written.');
   });
 
@@ -597,7 +597,7 @@ describe('the shell logical working directory', () => {
       };
       expect(await runMain({ fs: linked, now: () => 0, hrtime: () => 0 }, host)).toBe(1);
       expect(errors.join('\n')).toContain('is a symlinked member of the workspace at');
-      expect(linked.writes).toEqual([]);
+      expect(linked.projectWrites).toEqual([]);
     } finally {
       if (previous === undefined) delete process.env['PWD'];
       else process.env['PWD'] = previous;

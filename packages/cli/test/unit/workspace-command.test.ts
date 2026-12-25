@@ -47,7 +47,7 @@ describe('runWorkspaceCommand', () => {
       expect(err.text()).toBe(
         `/ws${escaped}FORGED-PATH/apps/orders/main.dev.ts: the devtool launcher accepts only the CLI's rendering of this file, so an edited entry cannot be launched; restore it (delete it and run deno run -A --no-lock npm:@setu-ts/cli@${VERSION} devtool enable orders) or move the port literal yourself.`,
       );
-      expect(fs.writes).toEqual([]);
+      expect(fs.projectWrites).toEqual([]);
       await fs.writeFile(entryPath, new TextEncoder().encode(ownedEntry));
       expect(await runCli(['workspace', 'ports', '--reallocate'], deps)).toBe(0);
       expect(fs.read(entryPath)).toContain('port: 6001, // IPv4 loopback only');
@@ -131,7 +131,7 @@ describe('runWorkspaceCommand', () => {
     });
     expect(code).toBe(2);
     expect(err.text()).toContain('workspace ports --reallocate');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 
   it('rejects --dir without a path before it can target the current workspace', async () => {
@@ -157,7 +157,7 @@ describe('runWorkspaceCommand', () => {
 
     expect(code).toBe(2);
     expect(err.text()).toContain('--dir needs a path');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 
   it.each([
@@ -177,7 +177,7 @@ describe('runWorkspaceCommand', () => {
     );
     for (const operation of ['broker <name>', 'rpc <member> <style>', 'build', 'deploy'])
       expect(out.text()).toContain(`setu workspace ${operation} [--help]`);
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 
   it('prints help without reading a workspace', async () => {
@@ -205,7 +205,7 @@ describe('runWorkspaceCommand', () => {
       }),
     ).toBe(1);
     expect(err.text()).toContain('not a Setu workspace');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 
   it('reports exhaustion and leaves all managed files untouched', async () => {
@@ -231,7 +231,7 @@ describe('runWorkspaceCommand', () => {
       }),
     ).toBe(1);
     expect(err.text()).toContain('No bindable ports remain');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 
   it('prints the reallocation plan without writing under --dry-run', async () => {
@@ -257,7 +257,7 @@ describe('runWorkspaceCommand', () => {
       }),
     ).toBe(0);
     expect(out.text()).toContain('would update');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 
   // The reallocation plan is classified from the bytes it would write, so a
@@ -447,7 +447,7 @@ describe('runWorkspaceCommand', () => {
       }),
     ).toBe(1);
     expect(err.text()).toContain('apps/orders does not exist');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 
   it('reports an uninspectable member as an access problem, never as deleted', async () => {
@@ -483,7 +483,7 @@ describe('runWorkspaceCommand', () => {
     expect(err.text()).toContain('access permissions');
     expect(err.text()).not.toContain('does not exist');
     expect(err.text()).not.toContain('Remove its entry');
-    expect(base.writes).toEqual([]);
+    expect(base.projectWrites).toEqual([]);
   });
 
   it('returns 130 when interrupted before its write batch', async () => {

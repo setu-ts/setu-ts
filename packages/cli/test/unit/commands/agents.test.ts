@@ -189,7 +189,7 @@ describe('setu agents', () => {
     for (const args of [['--bogus'], ['extra'], ['--dir'], ['--check', '--dry-run'], ['--strict']])
       expect(await h.run(['agents', ...args])).toBe(2);
     expect(h.err.text()).toContain('--strict requires --check.');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
   it('refuses outside a project, bad manifests and unreadable runtime markers without writes', async () => {
     const none = harness({});
@@ -198,7 +198,7 @@ describe('setu agents', () => {
       const h = harness({ '/work/package.json': text });
       expect(await h.run(['agents'])).toBe(1);
       expect(h.err.text()).toContain('/work/package.json');
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     }
     const denied = harness(undefined, (fs) => ({
       ...fs,
@@ -212,7 +212,7 @@ describe('setu agents', () => {
     const h = harness({ '/work/app/package.json': '{}' });
     expect(await h.run(['agents', '--dir', 'app', '--dry-run'])).toBe(0);
     expect(h.out.text()).toContain('would create /work/app/AGENTS.md');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
   it('creates, preserves personal bytes, checks freshness and refuses malformed ownership', async () => {
     const h = harness({ '/work/package.json': '{}', '/work/AGENTS.md': 'personal\r\né' });
@@ -272,7 +272,7 @@ describe('setu agents', () => {
       const h = harness({ '/work/setu.workspace.json': text });
       expect(await h.run(['agents'])).toBe(1);
       expect(h.err.text()).toContain('setu.workspace.json');
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     }
     const h = harness({
       '/work/setu.workspace.json': JSON.stringify({
@@ -285,7 +285,7 @@ describe('setu agents', () => {
       '/work/apps/a/AGENTS.md': BRIEF_BEGIN,
     });
     expect(await h.run(['agents'])).toBe(1);
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
   it('rolls back an interrupted write and surfaces unreadable briefs', async () => {
     const controller = new AbortController();
@@ -332,7 +332,7 @@ describe('setu agents', () => {
       }));
       expect(await refused.run(['agents'])).toBe(1);
       expect(refused.err.text()).toContain('regular file at most 1 MiB');
-      expect(refused.fs.writes).toEqual([]);
+      expect(refused.fs.projectWrites).toEqual([]);
     }
   });
   it('names the pinned CLI invocation in the add hint', async () => {
@@ -385,12 +385,12 @@ describe('setu agents', () => {
     const create = harness({ '/work/package.json': '{}' });
     expect(await create.run(['agents', '--dry-run'])).toBe(0);
     expect(create.out.lines).toEqual(['would create /work/AGENTS.md']);
-    expect(create.fs.writes).toEqual([]);
+    expect(create.fs.projectWrites).toEqual([]);
 
     const update = harness({ '/work/package.json': '{}', '/work/AGENTS.md': 'personal\n' });
     expect(await update.run(['agents', '--dry-run'])).toBe(0);
     expect(update.out.lines).toEqual(['would update /work/AGENTS.md']);
-    expect(update.fs.writes).toEqual([]);
+    expect(update.fs.projectWrites).toEqual([]);
 
     expect(await create.run(['agents'])).toBe(0);
     const writes = create.fs.projectWrites.length;
@@ -411,7 +411,7 @@ describe('setu agents', () => {
       }));
       const args = ['agents', '--dir', 'app', ...(mode === undefined ? [] : [`--${mode}`])];
       expect(await h.run(args)).toBe(1);
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
       expect(h.err.lines).toEqual([
         mode === undefined
           ? '/work/app/AGENTS.md: not writable by you; nothing was written'
@@ -455,7 +455,7 @@ describe('setu agents', () => {
           'through links inside a workspace. Replace the link with the directory it points at, ' +
           'then run setu agents from /logical.',
       );
-      expect(fs.writes).toEqual([]);
+      expect(fs.projectWrites).toEqual([]);
     },
   );
 });

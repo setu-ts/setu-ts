@@ -100,9 +100,19 @@ describe('generated code and guidance', () => {
     const flags = ['--template', 'rest', '--dotenv', 'local.env', '--yes'];
     expect(await h.run(['new', 'svc', '--runtime', 'node', ...flags]), h.err.text()).toBe(0);
     expect(await h.run(['add', 'queue', '--queue', 'redis', '--dir', '/work/svc'])).toBe(0);
-    expect(await h.run(['new', 'other', '--broker', 'redis', '--runtime', 'node', ...flags])).toBe(
-      0,
-    );
+    expect(
+      await h.run([
+        'new',
+        'other',
+        '--broker',
+        'redis',
+        '--runtime',
+        'node',
+        ...flags,
+        '--template',
+        'microservice',
+      ]),
+    ).toBe(0);
     for (const project of ['svc', 'other']) {
       const readme = h.fs.read(`/work/${project}/README.md`).replace(/\s+/g, ' ');
       expect(readme).toContain(

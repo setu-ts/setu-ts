@@ -175,7 +175,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
             await h.run(['enable', ...(member ? ['a'] : []), ...(dry ? ['--dry-run'] : [])]),
           ).toBe(1);
           expect(h.err.text()).toContain(row.expected);
-          expect(h.fs.writes).toEqual([]);
+          expect(h.fs.projectWrites).toEqual([]);
         }
       });
     }
@@ -250,7 +250,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
         expect(h.err.text()).toContain('an env file is a relative path of letters');
         expect(h.err.text()).not.toContain('--dotenv');
         expect(h.err.text()).toContain('--env-file-if-exists={file} main.dev.ts');
-        expect(h.fs.writes).toEqual([]);
+        expect(h.fs.projectWrites).toEqual([]);
       }
     });
 
@@ -272,7 +272,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
         expect(h.err.text()).toContain('--env-file-if-exists={file} main.dev.ts');
         expect(h.err.text()).not.toContain('would write:');
         expect(h.err.text()).not.toContain('use instead:');
-        expect(h.fs.writes).toEqual([]);
+        expect(h.fs.projectWrites).toEqual([]);
       }
     });
 
@@ -288,7 +288,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
         'an earlier file win',
       ])
         expect(h.err.text()).toContain(expected);
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     });
 
     it(`a dev script written as the refusal prints lets enable finish (${member ? 'member' : 'standalone'})`, async () => {
@@ -354,7 +354,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     });
     expect(await h.run(['enable', 'a'])).toBe(1);
     expect(h.err.text()).toContain('Delete scripts/dev.mjs and run this again');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
   for (const runtime of ['bun', 'cloudflare-workers'] as const) {
     it(`uses enable context for ${runtime}`, () => {
@@ -378,7 +378,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     expect(await h.run(['enable'])).toBe(1);
     expect(h.err.text()).toContain('This project targets bun');
     expect(h.err.text().toLowerCase()).not.toContain('scaffold');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
   it('refuses a unsupported workspace runtime — the listener refuses every unsupported listen', async () => {
     const h = workspaceHarness({
@@ -396,7 +396,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     });
     expect(await h.run(['enable', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('requires Deno or Node');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('repairs an enabled member missing its entry, then becomes a no-op', async () => {
@@ -407,7 +407,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     expect(h.fs.read('/ws/apps/orders/main.dev.ts')).toContain('port: 4919,');
     (h.fs.projectWrites as string[]).length = 0;
     expect(await h.run(['enable', 'orders'])).toBe(0);
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a manifest that cannot be read, rather than guessing standalone', async () => {
@@ -416,7 +416,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     });
     expect(await h.run(['enable'])).toBe(1);
     expect(h.err.text()).toContain('cannot be read');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses an extra member name outside a workspace', async () => {
@@ -426,7 +426,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     });
     expect(await h.run(['enable', 'orders'])).toBe(2);
     expect(h.err.text()).toContain('takes no member name outside a workspace');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('reads deno.jsonc but refuses to rewrite away its comments', async () => {
@@ -440,7 +440,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     expect(await h.run(['enable'])).toBe(1);
     expect(h.err.text()).toContain('/ws/deno.jsonc is JSONC');
     expect(h.err.text()).toContain('"@setu-ts/diagnostics-plugin"');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('returns 130 without writes when already interrupted', async () => {
@@ -463,7 +463,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
         interrupt: controller.signal,
       }),
     ).toBe(130);
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
     expect(err.text()).toContain('Interrupted;');
   });
 
@@ -471,7 +471,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     const h = workspaceHarness(workspaceSeed([{ name: 'orders', port: 3000 }]));
     expect(await h.run(['enable', 'orders', '--devtool-port', '70000'])).toBe(2);
     expect(h.err.text()).toContain('Invalid --devtool-port');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a --devtool-port equal to a sibling application port', async () => {
@@ -483,7 +483,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     );
     expect(await h.run(['enable', 'orders', '--devtool-port', '4919'])).toBe(1);
     expect(h.err.text()).toContain('already used by the member "billing"');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a --devtool-port equal to a sibling devtool port', async () => {
@@ -495,7 +495,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     );
     expect(await h.run(['enable', 'orders', '--devtool-port', '4919'])).toBe(1);
     expect(h.err.text()).toContain('(its devtool port)');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a --port equal to a sibling devtool port — the widened check', async () => {
@@ -510,7 +510,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     });
     expect(code).toBe(1);
     expect(err.text()).toContain('already the devtool port of');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 
   it('refuses the pre-M98c zero-parameter factory by name, naming the fix', async () => {
@@ -520,7 +520,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     expect(await h.run(['enable', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('discarded in silence');
     expect(h.err.text()).toContain('SECOND parameter');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('proceeds on a factory the textual check cannot classify — the conservative half', async () => {
@@ -548,7 +548,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     expect(await h.run(['enable', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('Refusing to replace the existing "dev" task');
     expect(h.err.text()).toContain('deno run --allow-net main.dev.ts');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a hand-edited root dev task, quoting the current value', async () => {
@@ -558,7 +558,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     expect(await h.run(['enable', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('Refusing to replace the existing "dev" task');
     expect(h.err.text()).toContain('deno run -A scripts/dev.ts');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a starter-composed member — kernel diagnostics reach the constructor only', async () => {
@@ -576,7 +576,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     (h.fs.projectWrites as string[]).length = 0;
     expect(await h.run(['enable', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('starter');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   /**
@@ -607,7 +607,7 @@ describe('devtool enable refuses by name and writes nothing', () => {
     // The exact failure: the legacy remedy would tell a starter project to
     // declare the plugin-list signature, discarding its own composition.
     expect(message).not.toContain('): IApplication {');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 });
 
@@ -625,7 +625,7 @@ describe('the devtool opt-in refusals on the creating commands', () => {
     });
     expect(code).toBe(2);
     expect(err.text()).toContain('requires Deno or Node');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 
   it('refuses --devtool on a workspace root, naming the command that can', async () => {
@@ -642,7 +642,7 @@ describe('the devtool opt-in refusals on the creating commands', () => {
     expect(code).toBe(2);
     expect(err.text()).toContain('nothing for the devtool to');
     expect(err.text()).toContain('devtool enable');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 
   it('refuses --devtool-port without --devtool', async () => {
@@ -658,7 +658,7 @@ describe('the devtool opt-in refusals on the creating commands', () => {
     });
     expect(code).toBe(2);
     expect(err.text()).toContain('--devtool-port requires --devtool');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 
   it('refuses --devtool on a starter-composed member, before anything is written', async () => {
@@ -675,14 +675,14 @@ describe('the devtool opt-in refusals on the creating commands', () => {
     );
     expect(code).toBe(2);
     expect(err.text()).toContain('starter');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 
   it('refuses an unknown member and a member-name-free workspace call', async () => {
     const h = workspaceHarness(workspaceSeed([{ name: 'orders', port: 3000 }]));
     expect(await h.run(['enable', 'nope'])).toBe(1);
     expect(h.err.text()).toContain('is not in');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
     expect(await h.run(['enable'])).toBe(2);
     expect(h.err.text()).toContain('member name is required');
   });
@@ -722,7 +722,7 @@ describe('the workspace runner must honor the credential contract', () => {
     expect(message).toContain('Delete scripts/dev.ts and run this again');
     for (const name of DEVTOOL_ENV_NAMES) expect(message).toContain(name);
     // Nothing at all: no port recorded, no entry, no widened root task.
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses the same runner on `generate app --devtool`, creating no member', async () => {
@@ -739,7 +739,7 @@ describe('the workspace runner must honor the credential contract', () => {
     });
     expect(code).toBe(1);
     expect(err.text()).toContain('scripts/dev.ts predates the devtool');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 
   it('proceeds against a runner that already reads the three names', async () => {
@@ -783,7 +783,7 @@ describe('devtool enable branch coverage', () => {
     expect(await h.run(['enable', '--dry-run'])).toBe(0);
     expect(h.log.text()).toContain('would update /ws/deno.json');
     expect(h.log.text()).toContain('would create /ws/main.dev.ts');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('reports the exact dry-run plan and writes nothing (workspace)', async () => {
@@ -791,7 +791,7 @@ describe('devtool enable branch coverage', () => {
     expect(await h.run(['enable', 'orders', '--dry-run'])).toBe(0);
     expect(h.log.text()).toContain('would create /ws/apps/orders/main.dev.ts');
     expect(h.log.text()).toContain(`would update /ws/${WORKSPACE_MANIFEST}`);
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses an explicit devtool port another process holds outside the workspace', async () => {
@@ -811,7 +811,7 @@ describe('devtool enable branch coverage', () => {
       },
     );
     expect(code).toBe(1);
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 
   it('skips an occupied port during devtool allocation, exactly as for the application port', async () => {
@@ -848,7 +848,7 @@ describe('devtool enable branch coverage', () => {
     });
     expect(code).toBe(1);
     expect(errors.at(-1)).toContain('no port left to allocate');
-    expect(fs.writes).toEqual([]);
+    expect(fs.projectWrites).toEqual([]);
   });
 
   it('refuses a member project without its own deno.json', async () => {
@@ -857,7 +857,7 @@ describe('devtool enable branch coverage', () => {
     const h = workspaceHarness(seed);
     expect(await h.run(['enable', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('No deno.json in apps/orders');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a member deno.json that is not JSON', async () => {
@@ -866,7 +866,7 @@ describe('devtool enable branch coverage', () => {
     const h = workspaceHarness(seed);
     expect(await h.run(['enable', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('Cannot read /ws/apps/orders/deno.json as JSON');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a workspace root without the deno.json the widening targets', async () => {
@@ -875,7 +875,7 @@ describe('devtool enable branch coverage', () => {
     const h = workspaceHarness(seed);
     expect(await h.run(['enable', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('No deno.json in /ws');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a root deno.json that is not JSON', async () => {
@@ -884,7 +884,7 @@ describe('devtool enable branch coverage', () => {
     const h = workspaceHarness(seed);
     expect(await h.run(['enable', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('Cannot read /ws/deno.json as JSON');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses to overwrite a development entry it did not write', async () => {
@@ -893,7 +893,7 @@ describe('devtool enable branch coverage', () => {
     const h = workspaceHarness(seed);
     expect(await h.run(['enable', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('Refusing to overwrite');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a standalone project without deno.json or setu.config.ts', async () => {
@@ -914,7 +914,7 @@ describe('devtool enable branch coverage', () => {
       expect(await h.run(['enable'])).toBe(1);
       expect(h.err.text()).toContain('The devtool requires Deno or Node');
       expect(h.err.text()).toContain(`a ${runtime} project could never start`);
-      expect(h.fs.writes).toEqual([]);
+      expect(h.fs.projectWrites).toEqual([]);
     });
   }
 
@@ -948,7 +948,7 @@ describe('devtool enable branch coverage', () => {
     });
     expect(await h.run(['enable'])).toBe(1);
     expect(h.err.text()).toContain('Cannot read /ws/deno.json as JSON');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a standalone project without setu.config.ts', async () => {
@@ -957,7 +957,7 @@ describe('devtool enable branch coverage', () => {
     });
     expect(await h.run(['enable'])).toBe(1);
     expect(h.err.text()).toContain('No setu.config.ts in /ws');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a standalone import pin the developer rewrote, naming both values', async () => {
@@ -971,7 +971,7 @@ describe('devtool enable branch coverage', () => {
     expect(await h.run(['enable'])).toBe(1);
     expect(h.err.text()).toContain('Framework pins in');
     expect(h.err.text()).toContain('npm:@setu-ts/diagnostics-plugin@^0.6.0');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('adds the diagnostics-plugin pin to a standalone manifest with no imports map', async () => {
@@ -1125,7 +1125,7 @@ describe('devtool enable derives the dev task, refusing when it cannot', () => {
     const h = workspaceHarness(seed);
     expect(await h.run(['enable', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('No setu.config.ts in apps/orders');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a member whose deno.json has no start task to derive from', async () => {
@@ -1134,7 +1134,7 @@ describe('devtool enable derives the dev task, refusing when it cannot', () => {
     const h = workspaceHarness(seed);
     expect(await h.run(['enable', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('no "start" task');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a start task that does not run main.ts directly', async () => {
@@ -1146,7 +1146,7 @@ describe('devtool enable derives the dev task, refusing when it cannot', () => {
     expect(await h.run(['enable', 'orders'])).toBe(1);
     expect(h.err.text()).toContain('Cannot derive a "dev" task');
     expect(h.err.text()).toContain('deno task build && deno run --allow-net src/index.ts');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a standalone dev task that already holds a different value', async () => {
@@ -1161,7 +1161,7 @@ describe('devtool enable derives the dev task, refusing when it cannot', () => {
     });
     expect(await h.run(['enable'])).toBe(1);
     expect(h.err.text()).toContain('Refusing to replace the existing "dev" task');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a standalone check task that already holds a different value', async () => {
@@ -1176,7 +1176,7 @@ describe('devtool enable derives the dev task, refusing when it cannot', () => {
     });
     expect(await h.run(['enable'])).toBe(1);
     expect(h.err.text()).toContain('Refusing to replace the existing "check" task');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('refuses a standalone start task that cannot derive a dev task', async () => {
@@ -1186,7 +1186,7 @@ describe('devtool enable derives the dev task, refusing when it cannot', () => {
     });
     expect(await h.run(['enable'])).toBe(1);
     expect(h.err.text()).toContain('Cannot derive a "dev" task');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 
   it('reports a standalone project that is already enabled without writing', async () => {
@@ -1214,7 +1214,7 @@ describe('devtool enable derives the dev task, refusing when it cannot', () => {
     });
     expect(await h.run(['enable'])).toBe(0);
     expect(h.log.text()).toContain('already enabled');
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   });
 });
 
@@ -1236,7 +1236,7 @@ it('refuses absent root tasks, primitive member tasks, and conflicting member im
     seed[file] = JSON.stringify(value);
     const h = workspaceHarness(seed);
     expect(await h.run(['enable', 'orders'])).toBe(1);
-    expect(h.fs.writes).toEqual([]);
+    expect(h.fs.projectWrites).toEqual([]);
   }
 });
 

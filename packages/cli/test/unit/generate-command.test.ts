@@ -592,7 +592,7 @@ describe('runGenerateCommand', () => {
       error: err.sink,
     });
     expect(code).toBe(1);
-    expect(err.text()).toContain('Failed to write: read-only fs');
+    expect(err.text()).toMatch(/^Failed to write: \/app\/src\/services\/billing\S*: read-only fs/);
   });
 
   it('refuses with exit 1 and writes nothing when a runtime marker is unreadable', async () => {
@@ -734,7 +734,7 @@ describe('runGenerateCommand', () => {
       error: err.sink,
     });
     expect(code).toBe(1);
-    expect(err.text()).toContain('Failed to write: EROFS');
+    expect(err.text()).toMatch(/^Failed to write: \/app\/src\/services\/billing\S*: EROFS/);
   });
 
   // E8's migration path, found by review. A project predating the merge is

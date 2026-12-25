@@ -117,11 +117,10 @@ describe('setu add session and an unusable secret', () => {
     const h = await project('--runtime', 'node');
     await h.write(
       'setu.config.ts',
-      h
-        .config()
+      `import { SessionPlugin } from '@setu-ts/session-plugin';\n${h.config()}`
         .replace(
           'const app = createApplication({',
-          'const session = makeSession();\n  const app = createApplication({',
+          'const session = SessionPlugin();\n  const app = createApplication({',
         )
         .replace('...GENERATED_PLUGINS,', '...GENERATED_PLUGINS,\n      session,'),
     );
@@ -151,7 +150,7 @@ describe('setu add exceptions', () => {
       `import { NotFoundException } from '@setu-ts/exceptions';\n${h.config()}`,
     );
     expect(await h.run(['add', 'exceptions'])).toBe(0);
-    expect(h.config()).toMatch(/import \{ NotFoundException, errorHandler \} from/);
+    expect(h.config()).toMatch(/import \{ errorHandler, NotFoundException \} from/);
     expect(h.config().match(/from '@setu-ts\/exceptions'/g)).toHaveLength(1);
   });
 

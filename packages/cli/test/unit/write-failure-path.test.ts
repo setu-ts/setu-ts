@@ -71,7 +71,9 @@ describe('a write that fails on a full disk', () => {
     };
     expect(await runCli(argv, { ...h.deps, fs, cwd })).toBe(1);
     expect(denied).toHaveLength(1);
-    expect(h.err.text()).toContain(`${denied[0]}: ENOSPC: no space left on device, write`);
+    // `adopt` names a move by its two paths inside the project.
+    const named = argv[0] === 'adopt' ? denied[0].slice(cwd.length + 1) : denied[0];
+    expect(h.err.text()).toContain(`${named}: ENOSPC: no space left on device, write`);
     expect(snapshot()).toEqual(before);
   });
 });

@@ -127,7 +127,7 @@ describe('composition-specific rule blocks', () => {
     ] as const) {
       const lines = renderBrief(agentFacts({ style, installed: new Set(plugins) }))
         .split('\n')
-        .filter((line) => line.includes('One module uses another'));
+        .filter((line) => line.includes('Use another module through its service'));
       expect(lines).toHaveLength(1);
       expect(lines[0]).toContain(form);
       expect(lines[0]).toContain('not its store');
