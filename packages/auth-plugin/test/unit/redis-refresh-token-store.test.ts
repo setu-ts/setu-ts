@@ -49,6 +49,13 @@ describe('RedisRefreshTokenStore', () => {
     expect(calls).toHaveLength(5);
   });
 
+  it('answers 503, not a conflict, when save gets a reply that is no number', async () => {
+    for (const reply of ['1', '0', null, 2]) {
+      await expect(store(reply).save(record)).rejects.toThrow(RefreshTokenStoreUnavailableError);
+    }
+    await expect(store(0).save(record)).rejects.toThrow('already has another token');
+  });
+
   it('turns every client failure into a 503 whose log shows no command argument', async () => {
     const driver = Object.assign(new Error('EVALSHA failed'), {
       command: { args: [JSON.stringify(record.principal)] },

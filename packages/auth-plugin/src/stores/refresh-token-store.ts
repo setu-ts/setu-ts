@@ -68,8 +68,8 @@ export type IRefreshTokenRotation =
  *
  * Implementations must track each jti so the service can rotate (revoke the
  * presented token, issue a new pair) and revoke (logout). All methods are
- * async so remote backends (e.g. a future Redis store) can implement the
- * interface without a breaking change.
+ * async so a remote backend such as {@linkcode RedisRefreshTokenStore} can
+ * implement the interface.
  */
 export interface RefreshTokenStore {
   /** Store or update a refresh token record. */

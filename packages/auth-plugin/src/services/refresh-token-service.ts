@@ -206,6 +206,9 @@ export class RefreshTokenService {
       expiresIn: options.accessToken?.expiresIn ?? '15m',
     };
     this.accessTokenExpiresInMs = parseDuration(this.accessTokenOptions.expiresIn);
+    if (!(this.accessTokenExpiresInMs >= 1000 && this.accessTokenExpiresInMs < Infinity)) {
+      throw new TypeError('RefreshTokenService: accessToken.expiresIn must be at least 1s');
+    }
     this.refreshTokenExpiresIn = options.refreshTokenExpiresIn ?? '7d';
     this.refreshTokenExpiresInMs = parseDuration(this.refreshTokenExpiresIn);
     this.refreshTokenFamilyMaxAgeMs = parseDuration(options.refreshTokenFamilyMaxAge ?? '30d');

@@ -175,6 +175,8 @@ export class RedisRefreshTokenStore implements RefreshTokenStore {
    * @throws {TypeError} When the record cannot be stored as JSON, or its id
    *   does not belong to its family
    * @throws {Error} When the family already has a different token
+   * @throws {RefreshTokenStoreUnavailableError} When Redis fails or answers
+   *   with something other than a number
    */
   async save(record: RefreshTokenRecord): Promise<void> {
     const saved = await this.#run(
@@ -185,7 +187,10 @@ export class RedisRefreshTokenStore implements RefreshTokenStore {
       record.revoked ? '1' : '0',
       this.#runtime.now(),
     );
-    if (saved !== 1) {
+    if (saved !== 0 && saved !== 1) {
+      throw new RefreshTokenStoreUnavailableError(new TypeError('Unexpected reply from Redis'));
+    }
+    if (saved === 0) {
       throw new Error(
         'RedisRefreshTokenStore: this family already has another token; use rotate() to replace it',
       );

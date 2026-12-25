@@ -460,6 +460,10 @@ describe('RefreshTokenService', () => {
       for (const expiresIn of ['', '   ', 'soon']) {
         expect(() => create({ expiresIn })).toThrow(/[Dd]uration/);
       }
+      // A zero, or a number from untyped code, would sign a token without `exp` or an expired one.
+      for (const expiresIn of ['0s', '0.5s', 0, NaN, Infinity] as string[]) {
+        expect(() => create({ expiresIn })).toThrow('accessToken.expiresIn must be at least 1s');
+      }
     });
 
     it('returns false when the record is already revoked', async () => {
