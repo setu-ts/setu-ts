@@ -374,7 +374,8 @@ const store = new RedisRefreshTokenStore({
 - The principal must survive JSON. A `Date`, a `Map`, or a member that only the class's `toJSON()`
   adds throws a `TypeError` naming the member, before anything is consumed. So does a class getter
   for `id`, `roles`, `permissions`, `scopes`, `actor` or `claims` that JSON leaves out; any other
-  getter is dropped without an error. Records are not encrypted.
+  getter of the principal's class that JSON leaves out is dropped without an error. Records are not
+  encrypted.
 - A failover to a Redis replica can lose the last writes. A lost revocation reopens the family until
   a consumed token is presented again. After a lost rotation the client's newest token counts as
   reuse: the family is revoked and the newest access token lives to its own `exp`.

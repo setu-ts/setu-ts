@@ -178,10 +178,9 @@ two ids into one stored value makes them one tenant.
 Without those two members the store reads the row's tenant and then writes by key alone. That covers
 a custom data source that lacks them, and D1 and the memory adapter inside a unit of work or for an
 entity with data-change listeners. If the row is deleted in between and another tenant's row takes
-its key, the write lands on that row. A `delete` still reports `true`. An `update` refuses to return
-a foreign row it sees; D1 and the memory adapter write at commit, so a row replaced after the call
-goes unnoticed there. Use keys that are never issued twice, such as UUIDs: SQLite and D1 reuse the
-key of a deleted last row unless the column is `AUTOINCREMENT`.
+its key, that row can be changed or deleted, and the call can still report success. Use keys that
+are never issued twice, such as UUIDs: SQLite and D1 reuse the key of a deleted last row unless the
+column is `AUTOINCREMENT`.
 
 The **schema and database arms** are served by the same factory through
 `DatabaseTenantDataStoreOptions` —

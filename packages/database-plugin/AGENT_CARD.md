@@ -55,8 +55,8 @@ await db.transaction((uow) =>
 - Other types: prisma, drizzle, mongodb, dynamodb, cosmos, bigtable, custom.
 - Named instances suffix their capability tokens.
 - `createDatabaseTenantRegistry` feeds multi-tenancy.
-- `findPage` cursor-pages. Without `orderBy` it follows keys (DynamoDB, Bigtable: their own order):
-  order by a field you set, such as `createdAt`.
+- `findPage` cursor-pages. Without `orderBy` it follows keys: order by a field you set, such as
+  `createdAt` (DynamoDB: sort key; Bigtable: row key).
 - `encryption` encrypts fields; only `blindIndex` equality finds them; change events show
   `'[encrypted]'`.
 - `stamps` stamps `createdAt`/`updatedAt` (+`*By` with `actor`) per listed entity; create overwrites
