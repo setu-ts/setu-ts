@@ -764,7 +764,7 @@ async function subscribeDefinition(
 ): Promise<void> {
   const subscription = await broker.subscribe(
     definition.topic,
-    definition.handler,
+    (message, metadata) => definition.handler(message, metadata),
     definition.options,
   );
   if (definition.options?.fanOut === true && subscription.fanOut !== true) {

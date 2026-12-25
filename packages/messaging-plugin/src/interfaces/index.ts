@@ -421,13 +421,20 @@ export interface InMemoryBrokerOptions {
  * an application writes instead of calling `subscribe()` imperatively after
  * `start()`.
  *
+ * @typeParam T - The message type the handler takes
  * @since 0.3.0
  */
-export interface SubscriptionDefinition {
+export interface SubscriptionDefinition<T = unknown> {
   /** The topic to subscribe to (the `subscribe()` topic argument). */
   readonly topic: string;
-  /** Invoked per delivered message, exactly as the imperative `subscribe()` accepts. */
-  readonly handler: MessageHandler;
+  /**
+   * Invoked per delivered message, exactly as the imperative `subscribe()`
+   * accepts, on this definition: a handler written as a method may use `this`.
+   *
+   * @param message - The message
+   * @param metadata - Its topic, headers and identity
+   */
+  handler(message: T, metadata: MessageMetadata): ReturnType<MessageHandler>;
   /** Consumer-group configuration, exactly as the imperative `subscribe()` accepts. */
   readonly options?: SubscribeOptions;
 }
