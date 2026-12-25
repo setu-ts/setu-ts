@@ -708,7 +708,8 @@ export interface IRuntimeServices {
    * kernel hands it the `ctx.defer` cleanups that run after a response was
    * handed back (a client that left mid-stream, a late `defer`, a handler still
    * running after an early response); `@setu-ts/cloudflare-plugin` uses it when
-   * its own `waitUntil` option is omitted.
+   * its own `waitUntil` option is omitted, and plugins hand it work such as
+   * trace exports, mail events and stale cache refreshes.
    *
    * On Workers it is set only when the Worker entry passes `waitUntil` to
    * `RuntimePlugin`; pass the module import (`import { waitUntil } from

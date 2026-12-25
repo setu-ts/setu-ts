@@ -472,15 +472,16 @@ ran.
 
 What an interceptor of a unary call throws after such a failure decides too. Rethrowing the error it
 caught sends the call again. An error of its own ends the attempt and reaches the caller, even with
-the caught one as its `cause`, so an interceptor that calls a fallback service must throw its own
-error when it gives up. `retry` repeats that error too, whatever its code, unless it is a
-`ConnectError` marked with `withRetryHint(error, { retryable: false })`. A streaming call is never
-sent again. When its HTTP/2 stream is refused, its caller gets `Unavailable`; an interceptor's own
-error with the refusal as its `cause` becomes the `cause` of that `Unavailable`, unless it is
-`Unavailable` itself. On a refused HTTP/2 stream an interceptor sees connect-node's own error,
-usually `Internal`, because the plugin turns it into `Unavailable` after the interceptors have run,
-so only the caller sees `Unavailable`. To count or time a whole call, wrap the client method; do not
-read an interceptor's `Internal` as the server's answer.
+the caught one as its `cause` (one that is no `ConnectError` arrives as the `cause` of an `Unknown`
+one), so an interceptor that calls a fallback service must throw its own error when it gives up.
+`retry` repeats that error too, whatever its code, unless it is a `ConnectError` marked with
+`withRetryHint(error, { retryable: false })`. A streaming call is never sent again. When its HTTP/2
+stream is refused, its caller gets `Unavailable`. An interceptor's own error reaches the caller
+instead when it is `Unavailable` itself or does not have the refusal as its `cause`; otherwise it
+becomes the `cause` of that `Unavailable`. On a refused HTTP/2 stream an interceptor sees
+connect-node's own error, usually `Internal`, because the plugin turns it into `Unavailable` after
+the interceptors have run, so only the caller sees `Unavailable`. To count or time a whole call,
+wrap the client method; do not read an interceptor's `Internal` as the server's answer.
 
 ## Exports
 

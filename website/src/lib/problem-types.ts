@@ -240,7 +240,7 @@ export const STATUS_PROBLEM_TYPES: readonly ProblemType[] = [
   status(
     504,
     'Gateway Timeout',
-    'Something behind the service did not answer in time.',
+    'Something behind the service did not answer in time, or failed before it confirmed the request.',
     'A write may have been saved. Check the result before you send the request again.',
   ),
 ];
