@@ -10,6 +10,7 @@
  * @module
  */
 
+import type { Buffer } from 'node:buffer';
 import { createNodeServerDnsResolver } from '../shared/node-server-dns-resolver.ts';
 import { createGuardedFetch as createSharedGuardedFetch } from '../shared/guarded-fetch.ts';
 import type {

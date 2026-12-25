@@ -25,9 +25,14 @@ All notable changes to this project are documented here. The format follows
 - **common** (M152c) — `TELEMETRY_SPAN_KEY` is exported here; `telemetry-plugin` still exports it.
 - **telemetry-plugin, metrics-plugin** (M152c) — An OTLP collector outage is logged as one `warn`
   and its end as one `info`.
+- **every package** (#650) — Each release is also published to JSR (`jsr:@setu-ts/*`) by a job
+  independent of the npm publish, with a pull-request dry-run gate and a manual backfill for a tag
+  whose JSR job failed (`docs/releasing.md`, "The JSR mirror").
 - **exceptions** (#648) — `payloadTooLarge(message, details?)` returns a `413` and
   `unsupportedMediaType(message, details?)` a `415`, completing the factory set; both take optional
   details and carry the 4xx status hint like their neighbours.
+- **every published package** (#651) — Manifests carry a `funding` link to the maintainer's GitHub
+  Sponsors page, so `npm fund` lists it.
 
 ### Changed
 
@@ -92,6 +97,11 @@ All notable changes to this project are documented here. The format follows
   ends, given `RuntimePlugin({ waitUntil })`.
 - **sdk** (M152c) — `generateOpenApiClient` refuses an operation whose parameters or body would
   share an argument name, instead of writing a client that does not compile.
+- **cli** (#650) — The refusal for a Deno project importing the framework from JSR says to import
+  the same version from npm with `nodeModulesDir: "auto"`, instead of sending every such project to
+  the 0.9.0 upgrade step.
+- **runtime** (#650) — The Node adapter's and worker port's types also check under Deno's Node
+  types, which JSR's publish-time type check uses.
 - **kernel** (#646) — Finished requests are freed by V8's quick garbage collections again, as in
   0.13.0. In 0.14.0 and 0.14.1 they were not, which cost about 12% of the requests a second on a
   route with no database and about 4% on a 20-row database page.

@@ -1,6 +1,6 @@
 name: Release
 
-# Publishes the implemented workspace packages to npm.
+# Publishes the implemented workspace packages to npm, and mirrors them to JSR.
 #
 # Triggered by pushing a `v*` tag (e.g. `v0.9.0`). A manual workflow_dispatch is
 # a rehearsal only: it runs the gates and a publish DRY RUN inside the gates job,
@@ -542,6 +542,34 @@ jobs:
         run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Publish
         run: pnpm run release:publish
+
+  # The JSR mirror: the same reviewed tree, published to jsr:@setu-ts/* by a job
+  # that needs the gates but NOT `publish`, so an npm refusal (the 0.14.0 403)
+  # cannot hold JSR back, and a JSR failure cannot hold npm back. JSR's
+  # tokenless publish needs the OIDC permission below and each package linked to this
+  # repository on jsr.io (docs/releasing.md, "The JSR mirror").
+  jsr:
+    needs: gates
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    environment: jsr
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+        with:
+          deno-version: 2.9.6
+      - name: Stage the JSR tree
+        run: node scripts/jsr-manifests.ts "${GITHUB_REF_NAME#v}"
+      - name: Publish to JSR
+        run: node scripts/jsr-publish.ts "${GITHUB_REF_NAME#v}"
 
   release:
     needs: publish

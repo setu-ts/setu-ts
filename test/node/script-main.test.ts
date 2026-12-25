@@ -14,7 +14,9 @@ describe('real repository entry points without exiting the runner', () => {
   it('runs both API documentation modes through their real engines', async () => {
     expect(await runApiDocsMain(['--check'])).toBe(0);
     expect(await runApiDocsMain([])).toBe(0);
-  }, 120_000);
+    // Three full TypeDoc passes (`--check` lints, then generates). Passing CI runs took
+    // 59-118 s, and two slower ones hit the old 120 s limit.
+  }, 240_000);
   it('runs the prose entry point and reports a controlled false claim', async () => {
     await mkdir('.tmp', { recursive: true });
     const file = '.tmp/prose-main-proof.md';

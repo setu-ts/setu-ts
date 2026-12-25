@@ -113,8 +113,8 @@ Or use a starter bundle:
 npm install @setu-ts/rest-starter
 ```
 
-Earlier releases were published on JSR (`jsr:@setu-ts/…`) and stay there; nothing new is published
-to JSR.
+Earlier releases were published on JSR (`jsr:@setu-ts/…`) and stay there. New releases are mirrored
+to JSR as well; npm stays the primary registry.
 
 ---
 
@@ -13791,9 +13791,14 @@ target installs with its own package manager: `npm install` (Node, Workers), `bu
 
 The CLI loads a project's TypeScript — `setu.config.ts` for plugin commands, a custom schematic —
 through `tsx`, from the project's own `node_modules`. A Deno project sets `nodeModulesDir: "auto"`,
-so `deno install` creates that directory; until it has, plugin commands refuse by name and name the
-command that fixes it. A Deno project pinning the framework from JSR (`jsr:@setu-ts/…`, 0.8 and
-earlier) is refused the same way, pointing at the upgrade guide.
+so `deno install` creates that directory; until it has, plugin commands and `setu client` refuse by
+name, naming `deno install` and the `nodeModulesDir` setting it needs. A Deno project whose own
+manifest pins the framework from JSR (`jsr:@setu-ts/…`) with no `node_modules/@setu-ts/kernel` is
+refused the same way: the message says to import each package from `npm:` at the same version, set
+`"nodeModulesDir": "auto"` (in the Deno workspace root's `deno.json` or `deno.jsonc`, for a member
+of a Deno workspace) and run `deno install`, and points a pre-npm project at the upgrade guide. The
+CLI looks for the install at a workspace root only for a member at `apps/<name>` listed in that
+root's `setu.workspace.json`.
 
 ### `@setu-ts/cli/main` — the process boundary
 

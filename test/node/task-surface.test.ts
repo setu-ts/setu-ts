@@ -39,7 +39,8 @@ it('pins the package scripts that invoke deno directly', () => {
 });
 
 it('pins every repository script that launches a Deno subject', () => {
-  // The Deno lane and the deploy gate's Deno-target scaffold launch Deno.
+  // The Deno lane, the deploy gate's Deno-target scaffold and the JSR publisher
+  // (`deno publish`) launch Deno.
   // The diagnostics consumer now stays in the invoking runtime.
   const retained = readdirSync('scripts')
     .filter((file) => file.endsWith('.ts'))
@@ -48,7 +49,7 @@ it('pins every repository script that launches a Deno subject', () => {
       return /\b(?:runProcess|run|execute)\(\s*(?:'deno'|\[\s*'deno')/.test(source);
     })
     .sort();
-  expect(retained).toEqual(['check-deploy.ts', 'test-deno-lane.ts']);
+  expect(retained).toEqual(['check-deploy.ts', 'jsr-publish.ts', 'test-deno-lane.ts']);
 });
 
 it('keeps every root test fixture off Deno', () => {
