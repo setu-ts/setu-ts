@@ -74,6 +74,7 @@ export async function findUnwiredMember(
     readAdoptedConfig(parser, read.source),
     await detectPlugins(fs, dir),
     brokerSpec(manifest.broker, manifest.redisClient),
+    manifest.brokerUrl,
   );
   const lines = await missingModuleCalls(fs, root, manifest, member, {
     omitted,

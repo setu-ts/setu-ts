@@ -1001,6 +1001,47 @@ describe('every entry point renders the same module', () => {
   });
 });
 
+describe('a member whose queue is on a server of its own', () => {
+  const withQueue = async (options: string) => {
+    const ws = await workspace({ broker: 'redis' });
+    const path = 'apps/orders/setu.config.ts';
+    await ws.write(path, ws.read(path).replace('...queueOptions()', options));
+    return ws;
+  };
+
+  it('is left there by both switches', async () => {
+    const ws = await withQueue("adapter: 'redis', url: process.env.JOBS_URL");
+    const rpc = await ws.run(['workspace', 'rpc', 'orders', 'grpc']);
+    expect(rpc.code, rpc.err).toBe(0);
+    const broker = await ws.run(['workspace', 'broker', 'nats']);
+    expect(broker.code, broker.err).toBe(0);
+    expect(broker.out).toContain(
+      'apps/orders keeps its queue on its own options, so this change does not move it.',
+    );
+    expect(ws.read('apps/orders/setu.config.ts')).toContain('process.env.JOBS_URL');
+  });
+
+  it.each([
+    "adapter: 'redis', url: process.env.REDIS_URL",
+    "adapter: 'redis', url: 'redis://127.0.0.1:6379'",
+    'adapter: process.env.QUEUE',
+  ])('refuses a broker change for { %s }, which the module would serve', async (options) => {
+    const refused = await (await withQueue(options)).run(['workspace', 'broker', 'nats']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain('...queueOptions() }');
+  });
+
+  it('refuses a broker change while messaging names its own backend', async () => {
+    const ws = await workspace({ broker: 'redis' });
+    const path = 'apps/orders/setu.config.ts';
+    await ws.write(path, ws.read(path).replace('messagingOptions()', "{ broker: 'rabbitmq' }"));
+    expect((await ws.run(['workspace', 'rpc', 'orders', 'grpc'])).code).toBe(0);
+    const refused = await ws.run(['workspace', 'broker', 'nats']);
+    expect(refused.code).toBe(1);
+    expect(refused.err).toContain('MessagingPlugin(messagingOptions()),');
+  });
+});
+
 // M138 §3.10: a workspace made by 0.11.0 has a version-1 manifest and members
 // whose configs hold literal broker options.
 describe('a workspace made by 0.11.0', () => {
@@ -1013,7 +1054,7 @@ describe('a workspace made by 0.11.0', () => {
         "MessagingPlugin({ broker: 'redis-streams', url: 'redis://127.0.0.1:6379' })",
       )
       .replace(/\nimport \{[^}]*\} from '\.\/src\/transport\/index\.ts';/, '')
-      .replace(', ...queueOptions()', '')
+      .replace('...queueOptions()', "adapter: 'redis', url: 'redis://127.0.0.1:6379'")
       .replace('      ...transportPlugins(),\n', '')
       .replace('...runtimeOptions(), ', '');
     await ws.write('apps/orders/setu.config.ts', literal);
@@ -1053,7 +1094,7 @@ describe('a workspace made by 0.11.0', () => {
           'RuntimePlugin({ ...runtimeOptions(), maxBodyBytes:',
         )
         .replace(
-          'processors: [...QUEUE_PROCESSORS] }',
+          /processors: \[\.\.\.QUEUE_PROCESSORS\], adapter: 'redis', url: '[^']*',? \}/,
           'processors: [...QUEUE_PROCESSORS], ...queueOptions() }',
         )
         .replace(

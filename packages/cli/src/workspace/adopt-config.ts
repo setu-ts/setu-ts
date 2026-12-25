@@ -20,6 +20,7 @@ import { CONFIG_PARSER_OPTIONS, type ConfigParser } from '../diagnostics/config-
 import { NODE_REDIS_FACTORY } from '../templates/node-redis.ts';
 import { escapeName } from '../utils/names.ts';
 import { STARTER_ARMS } from '../utils/starter-arms.ts';
+import { TRANSPORT_EXPORTS } from './transport-module.ts';
 import { BROKERS, brokerSpec, type BrokerName, type BrokerSpec } from './transport.ts';
 
 /** The two capabilities a workspace's broker backs. */
@@ -29,15 +30,27 @@ export type BusCapability = 'messaging' | 'queue';
 const CAPABILITY_CALLS: Readonly<
   Record<
     BusCapability,
-    { readonly symbol: string; readonly specifier: string; readonly backendKey: string }
+    {
+      readonly symbol: string;
+      readonly specifier: string;
+      readonly backendKey: string;
+      /** The transport module's function that returns the capability's options. */
+      readonly moduleExport: string;
+    }
   >
 > = {
   messaging: {
     symbol: 'MessagingPlugin',
     specifier: '@setu-ts/messaging-plugin',
     backendKey: 'broker',
+    moduleExport: TRANSPORT_EXPORTS.messaging,
   },
-  queue: { symbol: 'QueuePlugin', specifier: '@setu-ts/queue-plugin', backendKey: 'adapter' },
+  queue: {
+    symbol: 'QueuePlugin',
+    specifier: '@setu-ts/queue-plugin',
+    backendKey: 'adapter',
+    moduleExport: TRANSPORT_EXPORTS.queue,
+  },
 };
 
 /** Where an option's connection value comes from. */
@@ -46,12 +59,19 @@ interface EndpointFact {
   readonly literal?: string;
   /** The environment or configuration key it reads first. */
   readonly variable?: string;
+  /** The option's own source, compacted; absent when the call names no connection. */
+  readonly text?: string;
 }
 
 /** One capability's registration, as the configuration's text decides it. */
 export type CapabilityFact =
   | { readonly kind: 'absent' }
-  | { readonly kind: 'undecided'; readonly reason: string }
+  | {
+      readonly kind: 'undecided';
+      readonly reason: string;
+      /** Whether the options come from the member's transport module. */
+      readonly module?: true;
+    }
   | {
       readonly kind: 'named';
       /** The plugin's own backend value, such as `redis-streams`; `memory` when unset. */
@@ -225,6 +245,9 @@ function isDiagnosticsSpread(node: AstNode | undefined): boolean {
   return node?.type === 'MemberExpression' && identifierName(node.object) === 'sources';
 }
 
+/** An environment variable's name, which is what a reader function is given. */
+const VARIABLE_NAME = /^[A-Z][A-Z0-9_]*$/;
+
 /**
  * The key a connection expression reads first: `process.env.X`,
  * `Deno.env.get('X')`, `config.get('X')`.
@@ -236,7 +259,9 @@ function readVariable(value: unknown): string | undefined {
     return node.computed === true ? stringValue(node.property) : identifierName(node.property);
   }
   if (node.type !== 'CallExpression') return undefined;
-  return stringValue(nodeList(node.arguments)[0]);
+  // `X.split(',')` is a call too, and its argument names nothing.
+  const key = stringValue(nodeList(node.arguments)[0]);
+  return key !== undefined && VARIABLE_NAME.test(key) ? key : undefined;
 }
 
 /** Reads a connection option: a literal, a read, or a read with a literal fallback. */
@@ -260,6 +285,31 @@ function endpointOf(value: unknown): EndpointFact {
   return variable === undefined ? {} : { variable };
 }
 
+/** Whether a call names a connection this reader cannot take a value from. */
+function isUnreadable(endpoint: EndpointFact): boolean {
+  return (
+    endpoint.text !== undefined && endpoint.literal === undefined && endpoint.variable === undefined
+  );
+}
+
+/**
+ * Whether two registrations may be given one connection. A call that names none
+ * takes whatever the module passes, so it never counts as another server.
+ */
+function shareConnection(a: EndpointFact, b: EndpointFact): boolean {
+  if (a.text === undefined || b.text === undefined || a.text === b.text) return true;
+  if (isUnreadable(a) || isUnreadable(b)) return false;
+  // Two variables can hold two addresses. One beside a bare literal is the same
+  // server only when it falls back to that literal.
+  if (a.variable !== b.variable)
+    return (
+      (a.variable === undefined || b.variable === undefined) &&
+      a.literal !== undefined &&
+      a.literal === b.literal
+    );
+  return a.literal === undefined || b.literal === undefined || a.literal === b.literal;
+}
+
 /** The options that carry a connection, one per arm. */
 const ENDPOINT_OPTIONS = ['url', 'brokers', 'projectId', 'connectionString'] as const;
 
@@ -269,10 +319,13 @@ function readRegistration(
   argument: AstNode | undefined,
   capability: BusCapability,
 ): CapabilityFact {
-  const { backendKey, symbol } = CAPABILITY_CALLS[capability];
+  const { backendKey, symbol, moduleExport } = CAPABILITY_CALLS[capability];
   const options = new Map<string, AstNode>();
   // Cleared by a value that can name the backend without the text saying which.
   let decided = true;
+  let module = false;
+  const readsModule = (node: AstNode | undefined): boolean =>
+    node?.type === 'CallExpression' && identifierName(node.callee) === moduleExport;
   const readInto = (object: AstNode): void => {
     for (const entry of nodeList(object.properties)) {
       if (entry.type === 'SpreadElement') {
@@ -290,7 +343,10 @@ function readRegistration(
               else options.set(name, spread);
             }
           }
-        } else if (!isDiagnosticsSpread(spread)) decided = false;
+        } else if (!isDiagnosticsSpread(spread)) {
+          decided = false;
+          module ||= readsModule(spread);
+        }
         continue;
       }
       const name = propertyName(entry);
@@ -304,7 +360,10 @@ function readRegistration(
   };
   const object = unwrap(argument);
   if (object?.type === 'ObjectExpression') readInto(object);
-  else if (object !== undefined) decided = false;
+  else if (object !== undefined) {
+    decided = false;
+    module = readsModule(object);
+  }
 
   const named = options.get(backendKey);
   const backend = named === undefined ? 'memory' : literalText(named);
@@ -312,6 +371,7 @@ function readRegistration(
     return {
       kind: 'undecided',
       reason: `${symbol} does not name its ${backendKey} in a literal`,
+      ...(module ? { module } : {}),
     };
   }
   options.delete(backendKey);
@@ -326,7 +386,10 @@ function readRegistration(
     kind: 'named',
     backend,
     options: new Map([...options].map(([name, node]) => [name, compact(source, node)])),
-    endpoint: endpointOf(connection),
+    endpoint:
+      connection === undefined
+        ? {}
+        : { ...endpointOf(connection), text: compact(source, connection) },
     nodeRedis,
   };
 }
@@ -476,6 +539,9 @@ function brokerFor(
   );
 }
 
+/** The processor lists the printed queue line passes as they are. */
+const PRINTED_PROCESSORS: ReadonlySet<string> = new Set(['[]', '[...QUEUE_PROCESSORS]']);
+
 /** The options a printed transport line would drop or replace, in the call's order. */
 function lostOptions(
   fact: Extract<CapabilityFact, { kind: 'named' }>,
@@ -483,8 +549,7 @@ function lostOptions(
 ): readonly string[] {
   return [...fact.options]
     .filter(([name, value]) => {
-      // The queue's processors are part of the printed line itself.
-      if (name === 'processors') return false;
+      if (name === 'processors') return !PRINTED_PROCESSORS.has(value);
       const generated = rendered.options.get(name);
       if (generated === undefined) return true;
       return !generated.includes(CONNECTION_PLACEHOLDER) && generated !== value;
@@ -499,6 +564,7 @@ function lostOptions(
  * @param config - What the configuration says
  * @param installed - The bare `@setu-ts` packages the project declares
  * @param spec - The broker the workspace records
+ * @param brokerUrl - The broker's address, when the workspace records one
  * @returns Each capability to leave on its own call, with the reason
  */
 export function omittedCapabilities(
@@ -506,6 +572,7 @@ export function omittedCapabilities(
   config: AdoptedConfig,
   installed: ReadonlySet<string>,
   spec: BrokerSpec,
+  brokerUrl?: string,
 ): ReadonlyMap<BusCapability, string> {
   const starter = installed.has('full-stack-starter');
   const omitted = new Map<BusCapability, string>();
@@ -514,6 +581,7 @@ export function omittedCapabilities(
     const own = config[capability];
     const { backend: generated } = renderedArm(parser, spec, capability);
     if (own.kind === 'undecided') {
+      if (own.module === true) continue;
       omitted.set(capability, `${own.reason}, and the transport module would use ${generated}`);
       continue;
     }
@@ -525,6 +593,32 @@ export function omittedCapabilities(
         `the ${capability === 'queue' ? 'queue' : 'broker'} is ${escapeName(backend)}, and the transport module would use ${generated}`,
       );
   }
+  // The module passes one connection to both, so a queue on another server than
+  // the bus would leave the jobs waiting there unread.
+  const { messaging, queue } = config;
+  const { connection } = spec;
+  const bus: EndpointFact | undefined =
+    messaging.kind === 'named'
+      ? messaging.endpoint
+      : messaging.kind === 'undecided' && messaging.module === true && connection !== undefined
+        ? {
+            variable: connection.variable,
+            literal: brokerUrl ?? connection.localDefault,
+            text: TRANSPORT_EXPORTS.messaging,
+          }
+        : undefined;
+  if (
+    bus !== undefined &&
+    queue.kind === 'named' &&
+    queue.backend !== 'memory' &&
+    !omitted.has('messaging') &&
+    !omitted.has('queue') &&
+    !shareConnection(bus, queue.endpoint)
+  )
+    omitted.set(
+      'queue',
+      "the queue has a connection of its own, and the transport module would use the broker's",
+    );
   return omitted;
 }
 
@@ -588,12 +682,19 @@ export function planAdoptedBus(
   }
 
   const spec = brokerSpec(broker, redisClient);
-  const omitted = omittedCapabilities(parser, config, installed, spec);
+  const omitted = omittedCapabilities(parser, config, installed, spec, brokerUrl);
   for (const capability of ['messaging', 'queue'] as const) {
     const own = config[capability];
-    if (!present[capability] || omitted.has(capability) || own.kind !== 'named') continue;
+    if (!present[capability] || own.kind !== 'named') continue;
     const { symbol: factory } = CAPABILITY_CALLS[capability];
     const { backend } = own;
+    if (omitted.has(capability)) {
+      if (backend !== 'memory' && backend !== 'custom')
+        notes.push(
+          `The workspace's Compose and Kubernetes files run no server for ${factory}, which keeps its own ${escapeName(backend)}: add one, or point ${own.endpoint.variable === undefined ? 'its connection' : escapeName(own.endpoint.variable)} at a server the member's container can reach.`,
+        );
+      continue;
+    }
     const lost = lostOptions(own, renderedArm(parser, spec, capability));
     if (lost.length > 0) {
       notes.push(
@@ -609,6 +710,11 @@ export function planAdoptedBus(
     ) {
       notes.push(
         `${factory} reads ${escapeName(own.endpoint.variable)}; the transport module reads ${variable}, so set that variable too.`,
+      );
+    }
+    if (backend !== 'memory' && variable !== undefined && isUnreadable(own.endpoint)) {
+      notes.push(
+        `${factory} builds its connection in code; the transport module reads one address from ${variable}, so set that variable.`,
       );
     }
     if (spec.connection?.urlOverridable === false && own.endpoint.literal !== undefined) {

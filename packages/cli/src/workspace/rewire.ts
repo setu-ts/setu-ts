@@ -35,6 +35,7 @@ import {
   DISCOVERY_OPTIONS_EXPORT,
   DISCOVERY_SPECIFIER,
 } from './discovery-module.ts';
+import { loadConfigParser } from '../diagnostics/config-ast.ts';
 import { maskComments, maskSourceDiagnosis, sourceLine } from '../devtool/sources.ts';
 import { CLIENT_RANGES } from '../templates/client-dependencies.ts';
 import { frameworkSpecifier } from '../templates/framework-specifier.ts';
@@ -44,7 +45,7 @@ import { escapeName } from '../utils/names.ts';
 import { isMissingPath } from '../utils/filesystem-errors.ts';
 import { detectPlugins } from '../utils/plugin-detector.ts';
 import { walkProjectFiles } from './adopt.ts';
-import type { BusCapability } from './adopt-config.ts';
+import { type BusCapability, omittedCapabilities, readAdoptedConfig } from './adopt-config.ts';
 import { lexImportSpecifiers, readValueImports } from '../utils/import-specifiers.ts';
 import { workspaceContainerFiles } from './compose.ts';
 import { workspaceK8sFiles } from './k8s.ts';
@@ -476,7 +477,9 @@ function missingCalls(
           [
             TRANSPORT_EXPORTS.queue,
             factory
-              ? 'queue: { ...queueOptions(config) },'
+              ? strictlyReferencedOutsideImports(config ?? '', 'QUEUE_PROCESSORS') === true
+                ? 'queue: { processors: [...QUEUE_PROCESSORS], ...queueOptions(config) },'
+                : 'queue: { ...queueOptions(config) },'
               : 'QueuePlugin({ processors: [...QUEUE_PROCESSORS], ...queueOptions() }),',
           ] as const,
         ]
@@ -1004,6 +1007,45 @@ function sameManifest(a: WorkspaceManifest, b: WorkspaceManifest): boolean {
 }
 
 /**
+ * The capabilities a change leaves on their own call instead of refusing.
+ *
+ * `setu adopt` tells a project to keep a capability that is on another backend
+ * than the workspace's broker, so asking for its line here would ask for the
+ * move `adopt` warned about. An RPC change touches neither capability. A broker
+ * change passes over the queue only when the file states another backend: members
+ * meet on messaging, so a member left behind there is still refused.
+ *
+ * @param config - The member's `setu.config.ts`, or `undefined` when unreadable
+ * @param installed - The bare `@setu-ts` packages the member declares
+ * @param manifest - The workspace manifest before the change
+ * @param change - The kind of change
+ * @returns The capabilities whose lines are not asked for
+ */
+async function keptCapabilities(
+  config: string | undefined,
+  installed: ReadonlySet<string>,
+  manifest: WorkspaceManifest,
+  change: TransportChange['kind'],
+): Promise<ReadonlySet<BusCapability>> {
+  if (config === undefined) return new Set();
+  const parser = await loadConfigParser();
+  const read = readAdoptedConfig(parser, config);
+  const omitted = omittedCapabilities(
+    parser,
+    read,
+    installed,
+    brokerSpec(manifest.broker, manifest.redisClient),
+    manifest.brokerUrl,
+  );
+  const own = [...omitted.keys()].filter(
+    (capability) =>
+      strictlyCalledOutsideImports(config, TRANSPORT_EXPORTS[capability]) !== true &&
+      (change === 'rpc' || (capability === 'queue' && read.queue.kind !== 'undecided')),
+  );
+  return new Set(own);
+}
+
+/**
  * Plans a change to the workspace broker or one member's RPC style.
  *
  * @param fs - The filesystem
@@ -1050,11 +1092,13 @@ export async function planTransportChange(
     const memberDir = joinPath(dir, context.root);
 
     const config = await readText(fs, joinPath(memberDir, CONFIG_FILE));
-    const missing = missingCalls(
-      config,
-      input,
-      await discoveryReach(fs, dir, memberDir, config, input),
-    );
+    const reach = await discoveryReach(fs, dir, memberDir, config, input);
+    const kept = await keptCapabilities(config, context.installed, manifest, change.kind);
+    const missing = missingCalls(config, input, reach, kept);
+    if (change.kind === 'broker' && kept.has('queue'))
+      notes.push(
+        `${escapeName(context.root)} keeps its queue on its own options, so this change does not move it.`,
+      );
     if (missing.discoveryUnreadable !== undefined) {
       refusals.push(
         `${escapeName(joinPath(context.root, CONFIG_FILE))} cannot be read to check its transport and discovery wiring (${escapeName(missing.discoveryUnreadable)}), so the change is refused for this member. Make sure it registers discovery exactly once, through ${missing.discoveryForm}, then rewrite or move that construct out of the file: the check reads the file again on every run and refuses until it can.`,

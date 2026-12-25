@@ -487,7 +487,8 @@ made before 0.12 lacks them too, so run `setu sync` first if `src/transport/inde
   other options.
 
 A comment line that says to keep a capability's own options means the member uses another backend
-than the workspace; leave that call as it is. Both workspace commands keep refusing while it stays.
+than the workspace; leave that call as it is. A change of broker or RPC style then leaves that queue
+where it is, and a change of broker still refuses while the messaging call keeps its own options.
 
 ## Pages under `app/`
 

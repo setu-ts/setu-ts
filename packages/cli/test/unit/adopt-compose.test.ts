@@ -403,6 +403,49 @@ describe('the broker the project already uses', () => {
     expect(out).toContain('MessagingPlugin reads BUS_URL; the transport module reads REDIS_URL');
   });
 
+  const BUS = "MessagingPlugin({ broker: 'redis-streams', url: process.env.BUS_URL })";
+
+  it.each([
+    ['process.env.JOBS_URL', false],
+    ["'redis://jobs:6379'", false],
+    ['jobsUrl', false],
+    ["process.env.BUS_URL ?? 'redis://bus:6379'", true],
+    ['process.env.BUS_URL', true],
+  ])('a queue reading %s beside a bus on BUS_URL gets the module’s line: %s', async (url, line) => {
+    const { out } = await adopt({
+      [CONFIG]: config(BUS, `QueuePlugin({ adapter: 'redis', url: ${url} })`),
+    });
+    expect(out.includes(QUEUE_LINE)).toBe(line);
+    expect(out.includes('// queue: keep its own options; the queue has a connection')).toBe(!line);
+    expect(out.includes('run no server for QueuePlugin, which keeps its own redis')).toBe(!line);
+  });
+
+  it.each([
+    ["{ broker: 'kafka', brokers: ['k1:9092', 'k2:9092'] }", 'KAFKA_BROKERS'],
+    ["{ broker: 'kafka', brokers: hosts.split(',') }", 'KAFKA_BROKERS'],
+    ["{ broker: 'redis-streams', url: busUrl }", 'REDIS_URL'],
+    ["{ broker: 'redis-streams', url: `redis://${host}:6379` }", 'REDIS_URL'],
+  ])('says the connection in %s is not carried', async (options, variable) => {
+    const { out } = await adopt({ [CONFIG]: config(`MessagingPlugin(${options})`) });
+    expect(out).toContain(
+      `MessagingPlugin builds its connection in code; the transport module reads one address from ${variable}, so set that variable.`,
+    );
+  });
+
+  it('names a processor list the printed line would replace', async () => {
+    const printed = async (processors: string): Promise<boolean> =>
+      (
+        await adopt({
+          [CONFIG]: config(
+            REDIS_MESSAGING,
+            `QueuePlugin({ adapter: 'redis', processors: ${processors} })`,
+          ),
+        })
+      ).out.includes('does not pass processors');
+    expect(await printed('[...QUEUE_PROCESSORS, auditJob]')).toBe(true);
+    expect(await printed('[...QUEUE_PROCESSORS]')).toBe(false);
+  });
+
   it('reads a full-stack starter’s options', async () => {
     const starter = (options: string): Record<string, string> => ({
       '/work/shop/package.json': JSON.stringify({
@@ -421,12 +464,27 @@ export const createApp = () => createFullStackAppFromConfig((config) => { return
     expect(manifestOf(both.fs).broker).toBe('redis');
     expect(both.out).toContain('messaging: messagingOptions(config),');
     expect(both.out).toContain('queue: { ...queueOptions(config) },');
+    const jobs = await adopt(
+      starter(
+        "messaging: { broker: 'redis-streams' }, queue: { adapter: 'redis', processors: [...QUEUE_PROCESSORS] }",
+      ),
+    );
+    expect(jobs.out).toContain(
+      'queue: { processors: [...QUEUE_PROCESSORS], ...queueOptions(config) },',
+    );
     // The starter runs an unset queue in memory, and the module's line would move it.
     const messagingOnly = await adopt(starter("messaging: { broker: 'redis-streams' }"));
     expect(messagingOnly.out).not.toContain('queueOptions');
     const queueOnly = await adopt(starter("queue: { adapter: 'redis' }"));
     expect(manifestOf(queueOnly.fs).broker).toBe('redis');
     expect(queueOnly.out).not.toContain('messagingOptions');
+  });
+
+  it('compares ports with the whole root stack, members included', async () => {
+    const { out } = await adopt({
+      '/work/shop/docker/compose.yaml': "services:\n  app:\n    ports:\n      - '3000:3000'\n",
+    });
+    expect(out).toContain('both publish port 3000');
   });
 
   it('says when both stacks publish one port, and names both Service Bus topic files', async () => {
@@ -439,6 +497,35 @@ export const createApp = () => createFullStackAppFromConfig((config) => { return
     expect(out).toContain('both publish port 5672');
     expect(out).toContain('apps/shop/docker/servicebus-config.json');
   });
+});
+
+describe('the ignore rules of files that move', () => {
+  const ignore = async (rules: string): Promise<string | undefined> => {
+    const { code, fs, err } = await adopt({
+      '/work/shop/.gitignore': rules,
+      '/work/shop/prisma/dev.db': 'data',
+    });
+    expect(code, err).toBe(0);
+    expect(fs.read('/work/shop/.gitignore')).toBe(rules);
+    const path = '/work/shop/apps/shop/.gitignore';
+    return fs.has(path) ? fs.read(path).split('\n').slice(1).join('\n') : undefined;
+  };
+
+  it.each(['/prisma/dev.db', 'prisma/*.db', '/prisma/', '/*.db', 'prisma/**/x'])(
+    'repeats every rule, in order, when %s would stop matching',
+    async (rule) => {
+      expect(await ignore(`# mine\r\nnode_modules/\r\n${rule}\r\n!/prisma/keep.db\r\n`)).toBe(
+        `node_modules/\n${rule}\n!/prisma/keep.db\n`,
+      );
+    },
+  );
+
+  it.each(['*.db', 'prisma/', '**/dev.db', '/tmp/cache', '# /prisma/dev.db'])(
+    'writes nothing for %s, which matches as before or names nothing that moves',
+    async (rule) => {
+      expect(await ignore(`node_modules/\n${rule}\n`)).toBeUndefined();
+    },
+  );
 });
 
 describe('the development entry', () => {

@@ -1376,7 +1376,9 @@ async function adoptProject(
     if (projectCompose !== undefined) {
       const own = joinPath(memberRoot, COMPOSE_FILE);
       const shared = [...composeHostPorts(projectCompose)].filter((candidate) =>
-        composeHostPorts(transport.compose?.services ?? '').has(candidate),
+        composeHostPorts(created.find((file) => file.path === COMPOSE_FILE)?.contents ?? '').has(
+          candidate,
+        ),
       );
       if (shared.length > 0)
         deps.log(

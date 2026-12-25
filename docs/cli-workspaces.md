@@ -288,11 +288,16 @@ Each member may carry a `deploy` object in `setu.workspace.json`. An absent fiel
   `components.json` and the encrypted credentials file.
 - The workspace's broker is the one `MessagingPlugin` names in `setu.config.ts` (`QueuePlugin` when
   there is no messaging). When it cannot be read, or a workspace has no such broker, `memory` is
-  recorded and the run says so.
+  recorded and the run says so. A capability on another backend, or a queue with another connection
+  than the broker's, keeps its own options: its line is left out with the reason. A later broker or
+  RPC change leaves that queue where it is.
 - The project's own Compose file moves with it, and the workspace's own takes the name
   `<name>-workspace`, so the two stacks stay apart. A port both publish is named.
 - The rules of the project's `.dockerignore` are recorded in the member's `deploy.dockerignore` and
   rendered into the root's file, because a member's image is built from the root.
+- When `.gitignore` has a rule with a slash that covers something that moves, such as
+  `/prisma/dev.db`, the project's rules are repeated in `apps/<member>/.gitignore`. The root file is
+  not changed.
 - A file of yours at a path the workspace writes, such as one under `k8s/`, is refused before the
   first move.
 - A member whose config takes nothing from its transport module is reported by `setu check` as
