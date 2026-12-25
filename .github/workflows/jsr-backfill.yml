@@ -19,6 +19,9 @@ name: JSR backfill
 # not from the tag: a package that stopped declaring an ambient module after
 # the tag would be published without the flag, and JSR would refuse it.
 #
+# The package list (PUBLISHED_PACKAGES) comes from this commit as well: a tag
+# older than a newly added package fails while staging and publishes nothing.
+#
 # Deno's type check is not skipped: it runs as it did in the tag's own `jsr`
 # job, but under this commit's Deno pin; the scripts and the slow-type list
 # are this commit's too.

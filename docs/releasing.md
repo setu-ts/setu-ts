@@ -576,9 +576,10 @@ arms the suite, and any other status fails.
 
 Every release tagged after the mirror merged is published to JSR as well as npm, under the same
 `@setu-ts` scope, from the same tagged tree. Earlier tags, `0.14.1` included, are not mirrored. npm
-stays the primary registry; JSR is the hedge for an npm outage or a refused upload (the npm 403 that
-stopped `0.14.0` after 12 packages). The `jsr` job needs the gates but not `publish`, so either
-registry can fail without holding the other back.
+stays the primary registry; JSR is the hedge for a refused npm upload (the 403 that stopped `0.14.0`
+after 12 packages). It is no hedge for an npm outage: third-party dependencies still come from npm.
+The `jsr` job needs the gates but not `publish`, so either registry can fail without holding the
+other back.
 
 The job runs two scripts. `scripts/jsr-manifests.ts <version>` copies each published package's
 `src/` and its other package.json `files` into `.tmp/jsr/`, which git ignores, and writes a
@@ -644,10 +645,11 @@ is published with the **JSR backfill** workflow: dispatch it by hand from `main`
 input. GitHub offers a manual run only for a workflow on the default branch, so it can run once a
 release has carried it to `main`. It refuses a dispatch from any other branch, a tag that is not in
 `main`'s history, runs no gates (the tag's own release gates already ran), and passes no
-`--no-check`, so Deno's type check runs as in the tag's `jsr` job. Its scripts, its Deno version and
-its `--allow-slow-types` list come from `main`, not from the tag. A JSR version can be deleted only
-within 24 hours, with fewer than 10 downloads, and while no published package depends on it; its
-number stays reserved afterwards. Otherwise yank it.
+`--no-check`, so Deno's type check runs as in the tag's `jsr` job. Its scripts, its Deno version,
+its package list and its `--allow-slow-types` list come from `main`, not from the tag, so a tag
+older than a newly added package fails while staging and publishes nothing. A JSR version can be
+deleted only within 24 hours, with fewer than 10 downloads, and while no published package depends
+on it; its number stays reserved afterwards. Otherwise yank it.
 
 ### Verifying the JSR release
 
