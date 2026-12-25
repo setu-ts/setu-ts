@@ -844,9 +844,15 @@ export class OpenApiGenerator {
         hint: string,
         path: readonly (string | number)[] = [],
         root = false,
+        whole = false,
       ): string => {
         if (this.#pass === 'count') return `\u0000count:${hint}`;
-        if (root && this.#pendingHoistName !== undefined) return this.#pendingHoistName;
+        // A use inside the component being built already refers to it by that
+        // name, so a definition that the root adds something to needs another.
+        const pending = this.#pendingHoistName;
+        if (root && pending !== undefined && (whole || !this.#selfReferenced.has(pending))) {
+          return pending;
+        }
         const explicit = !root && !/^__schema\d+$/.test(hint) && isComponentName(hint);
         return explicit
           ? this.#claimIdName(hint)
@@ -2290,7 +2296,13 @@ export class OpenApiGenerator {
     // is larger than the schema it replaces, and `components/schemas` is where
     // a reader looks for MODELS — a reused `z.string().uuid()` hoisted under a
     // name taken from whichever route happened to reach it first is noise.
-    if (!isStructuralShape(transformed) && !this.#mustExist(name)) {
+    // A schema with an id of its own keeps that name when all it holds is a
+    // reference to another component, as `Address.meta({ id: 'Shipping' })` does.
+    const isNamedReference =
+      id !== undefined &&
+      transformed.$ref !== undefined &&
+      transformed.$ref !== `${COMPONENT_REF_PREFIX}${name}`;
+    if (!isStructuralShape(transformed) && !isNamedReference && !this.#mustExist(name)) {
       if (!this.#componentSchemas.has(name)) this.#reservedNames.delete(name);
       return transformed;
     }

@@ -886,11 +886,15 @@ export class ZodToOpenApi {
    */
   readonly #channels:
     | {
-        /** Claims a unique component name for a surviving `$def`. */
+        /**
+         * Claims a unique component name for a surviving `$def`. `root`: the
+         * converted schema refers to it. `whole`: that schema adds nothing to it.
+         */
         readonly onDefinitionClaim?: (
           hint: string,
           path?: readonly (string | number)[],
           root?: boolean,
+          whole?: boolean,
         ) => string;
         /** Delivers an adapted `$def` under the name claimed for it. */
         readonly onDefinition?: (name: string, schema: OpenApiSchemaObject) => void;
@@ -937,6 +941,7 @@ export class ZodToOpenApi {
         hint: string,
         path?: readonly (string | number)[],
         root?: boolean,
+        whole?: boolean,
       ) => string;
       readonly onDefinition?: (name: string, schema: OpenApiSchemaObject) => void;
       readonly onUnrepresentable?: (diagnostic: { readonly reason: string }) => void;
@@ -1353,12 +1358,13 @@ export class ZodToOpenApi {
       if (aliases.has(key)) continue;
       const atRoot = root.$ref === DEFS_REF_PREFIX + key;
       const hint = atRoot && rootIsShape ? '__schema0' : key;
-      claimed.set(key, claim(hint, paths.get(key), atRoot && !rootIsShape));
+      const isWhole = Object.keys(root).length === 1;
+      claimed.set(key, claim(hint, paths.get(key), atRoot && !rootIsShape, isWhole));
     }
     // A root-cycle `'#'` pointer force-hoists the whole schema (R7): the name
     // is claimed first, since the definitions can hold that pointer too, and
     // the caller gets a `$ref` to the component instead.
-    const rootName = sawRootCycle ? claim('Schema', [], true) : undefined;
+    const rootName = sawRootCycle ? claim('Schema', [], true, true) : undefined;
     const targetOf = (ref: string): string => {
       if (ref === '#' && rootName !== undefined) return `${COMPONENT_REF_PREFIX}${rootName}`;
       if (!ref.startsWith(DEFS_REF_PREFIX)) return ref;
