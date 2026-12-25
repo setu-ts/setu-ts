@@ -452,10 +452,11 @@ RabbitMQ redeliver those jobs — after the visibility timeout or on the channel
 memory adapter loses them with the process, as it loses every queued job. Budget the queue drain
 with the kernel's own `drainTimeoutMs` and the shutdown hooks: queue + kernel + hooks must fit
 inside the orchestrator's grace period minus the pre-stop delay. When RabbitMQ does not answer, its
-adapter adds up to 10 seconds in the close hook; count it under hooks. Several named `QueuePlugin`
-instances drain one after another, so the queue term is the sum of their bounds (`PUBLIC_API.md`,
-"The two drain numbers, in one place" carries the arithmetic for the generated deployment
-manifests).
+adapter adds up to 10 seconds in the close hook for a connection it opened; count it under hooks. On
+a connection you pass as `client`, a poll RabbitMQ never answers can hold the hook until that
+connection ends. Several named `QueuePlugin` instances drain one after another, so the queue term is
+the sum of their bounds (`PUBLIC_API.md`, "The two drain numbers, in one place" carries the
+arithmetic for the generated deployment manifests).
 
 ## Queue observations (M98f)
 

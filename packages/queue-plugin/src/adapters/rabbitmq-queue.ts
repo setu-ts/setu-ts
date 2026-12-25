@@ -438,9 +438,11 @@ export class RabbitMqQueue implements QueueAdapter {
   #warnedUnconfirmed = false;
   #ready = false;
   #supervisor: ReconnectSupervisor;
-  /** The disconnect in progress, when there is one. */
+  /** The connect and the disconnect in progress, when there is one. */
+  #connecting: Promise<void> | undefined;
   #disconnecting: Promise<void> | undefined;
-  #closing = false;
+  /** Counts disconnects. Work that waited checks it, to see that one overtook it. */
+  #disconnects = 0;
   #disposeConnectionFault: () => void = () => {};
   #disposeChannelFault: () => void = () => {};
   /**
@@ -653,12 +655,31 @@ export class RabbitMqQueue implements QueueAdapter {
     }
   }
 
-  async connect(): Promise<void> {
-    if (this.#ready) {
-      return;
+  connect(): Promise<void> {
+    if (this.#connecting !== undefined) return this.#connecting;
+    const connecting = this.#connect(this.#untilDisconnect()).finally(() => {
+      if (this.#connecting === connecting) this.#connecting = undefined;
+    });
+    this.#connecting = connecting;
+    return connecting;
+  }
+
+  /** A check that turns true once `disconnect()` is called. */
+  #untilDisconnect(): () => boolean {
+    const now = this.#disconnects;
+    return () => this.#disconnects !== now;
+  }
+
+  async #connect(overtaken: () => boolean): Promise<void> {
+    if (this.#disconnecting !== undefined) await this.#disconnecting;
+    if (this.#ready) return;
+    const owned = this.#injectedClient === undefined;
+    const opened = await resolveClient(this.#url, this.#injectedClient, this.#runtime);
+    if (overtaken()) {
+      await closeWithin(this.#runtime, null, owned ? opened : null);
+      throw new Error('RabbitMqQueue was disconnected while it was connecting');
     }
-    this.#connection = await resolveClient(this.#url, this.#injectedClient, this.#runtime);
-    this.#closing = false;
+    this.#connection = opened;
     this.#supervisor = this.#createSupervisor();
     this.#supervisor.start();
     // Install the connection fault listener BEFORE `createChannel()`: the
@@ -667,14 +688,20 @@ export class RabbitMqQueue implements QueueAdapter {
     // host process — a defect a fake-based test can never construct (a fake
     // connection never emits).
     this.#installConnectionFaultListener();
+    let channel: IAmqpQueueChannel;
     try {
-      this.#channel = await this.#openChannel(this.#connection);
+      channel = await this.#openChannel(opened);
     } catch (error) {
       // Left running, this attempt's supervisor would replace the connection of
       // a later `connect()`.
-      await this.disconnect();
+      if (!overtaken()) await this.disconnect();
       throw error;
     }
+    if (overtaken()) {
+      await closeWithin(this.#runtime, channel, owned ? opened : null);
+      throw new Error('RabbitMqQueue was disconnected while it was connecting');
+    }
+    this.#channel = channel;
     this.#ready = true;
     // Guard the channel the same way: amqplib emits `'close'` on every channel
     // when the connection resets, and `'error'` when RabbitMQ closes the channel.
@@ -809,17 +836,18 @@ export class RabbitMqQueue implements QueueAdapter {
   }
 
   #createSupervisor(): ReconnectSupervisor {
-    const supervisor: ReconnectSupervisor = new ReconnectSupervisor({
+    const overtaken = this.#untilDisconnect();
+    return new ReconnectSupervisor({
       runtime: this.#runtime,
       mode: 'drive',
-      reconnect: () => this.#reconnect(supervisor),
+      reconnect: () => this.#reconnect(overtaken),
       reassert: () => {
         this.#forgetDeclarations();
         return Promise.resolve();
       },
       replay: () => Promise.resolve(),
       attachFaultListener: () => {
-        if (this.#closing) return () => {};
+        if (overtaken()) return () => {};
         this.#installConnectionFaultListener();
         this.#installChannelFaultListener();
         const connection = this.#disposeConnectionFault;
@@ -830,7 +858,6 @@ export class RabbitMqQueue implements QueueAdapter {
         };
       },
     });
-    return supervisor;
   }
 
   /** New collections, so an old connection's late answer changes nothing. */
@@ -870,8 +897,7 @@ export class RabbitMqQueue implements QueueAdapter {
    * then have replaced the channel, the connection and the supervisor. Such an
    * attempt closes what it opened itself and changes nothing else.
    */
-  async #reconnect(supervisor: ReconnectSupervisor): Promise<void> {
-    const overtaken = (): boolean => this.#closing || this.#supervisor !== supervisor;
+  async #reconnect(overtaken: () => boolean): Promise<void> {
     const owned = this.#injectedClient === undefined;
     await closeWithin(this.#runtime, this.#channel, owned ? this.#connection : null);
     if (overtaken()) return;
@@ -896,6 +922,8 @@ export class RabbitMqQueue implements QueueAdapter {
   }
 
   disconnect(): Promise<void> {
+    this.#disconnects++;
+    this.#connecting = undefined;
     // Shared by overlapping calls: a second run of its own could finish first,
     // and the one still waiting would then clear what a new `connect()` opened.
     this.#disconnecting ??= this.#disconnect().finally(() => {
@@ -906,7 +934,6 @@ export class RabbitMqQueue implements QueueAdapter {
 
   async #disconnect(): Promise<void> {
     this.#supervisor.stop();
-    this.#closing = true;
     this.#disposeConnectionFault();
     this.#disposeChannelFault();
     // Clear processing state

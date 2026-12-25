@@ -171,6 +171,89 @@ describe('RabbitMQ queue closes that are never answered', () => {
     expect(current.closes).toBe(1);
   });
 
+  it('opens one channel for overlapping connects', async () => {
+    const connection = new Connection();
+    // Injected, because two imports at once can get past the module mock.
+    const queue = new RabbitMqQueue(runtime, {
+      client: connection as unknown as IAmqpQueueConnection,
+    });
+    await Promise.all([queue.connect(), queue.connect()]);
+    expect(connection.channels).toHaveLength(1);
+    await queue.disconnect();
+  });
+
+  it('waits for a slow disconnect before it connects again', async () => {
+    const first = new Connection(true);
+    const current = new Connection();
+    factory.connect.mockResolvedValueOnce(first).mockResolvedValueOnce(current);
+    const queue = new RabbitMqQueue(runtime);
+    await queue.connect();
+    const closing = queue.disconnect();
+    const again = queue.connect();
+    await settled(Promise.resolve());
+    expect(factory.connect).toHaveBeenCalledTimes(1);
+    await runtime.advanceMs(10_200);
+    await Promise.all([closing, again]);
+    expect(queue.isReady()).toBe(true);
+    await queue.disconnect();
+    expect(current.closes).toBe(1);
+  });
+
+  it('keeps a newer connection when an abandoned one opens after it', async () => {
+    const opening = Promise.withResolvers<IAmqpQueueConnection>();
+    const late = new Connection();
+    const current = new Connection();
+    factory.connect.mockImplementationOnce(() => opening.promise).mockResolvedValueOnce(current);
+    const queue = new RabbitMqQueue(runtime);
+    const refused = expect(queue.connect()).rejects.toThrow('disconnected while it was connecting');
+    await settled(Promise.resolve());
+    await queue.disconnect();
+    await queue.connect();
+    opening.resolve(late);
+    await refused;
+    expect([late.closes, late.channels.length]).toEqual([1, 0]);
+    expect(await queue.isHealthy!()).toBe(true);
+    await queue.disconnect();
+    expect(current.closes).toBe(1);
+  });
+
+  it('stays disconnected when disconnect() is called while the connection opens', async () => {
+    const opening = Promise.withResolvers<IAmqpQueueConnection>();
+    const late = new Connection();
+    factory.connect.mockImplementationOnce(() => opening.promise);
+    const queue = new RabbitMqQueue(runtime);
+    const connecting = queue.connect();
+    const refused = expect(connecting).rejects.toThrow('disconnected while it was connecting');
+    await queue.disconnect();
+    opening.resolve(late);
+    await refused;
+    expect(queue.isReady()).toBe(false);
+    expect(late.closes).toBe(1);
+  });
+
+  it('stays disconnected when disconnect() is called while the channel opens', async () => {
+    const connection = new Connection();
+    const next = new Connection();
+    const opening = Promise.withResolvers<FakeAmqpQueueChannel>();
+    connection.createChannel = () => opening.promise;
+    factory.connect.mockResolvedValueOnce(connection).mockResolvedValueOnce(next);
+    const queue = new RabbitMqQueue(runtime);
+    const refused = expect(queue.connect()).rejects.toThrow('disconnected while it was connecting');
+    await settled(Promise.resolve());
+    // The connect() after the shutdown is a new attempt, not the abandoned one.
+    const closing = queue.disconnect();
+    const again = queue.connect();
+    const channel = new FakeAmqpQueueChannel();
+    opening.resolve(channel);
+    await Promise.all([refused, closing, again]);
+    expect(channel.calls.map((call) => call.method)).toContain('close');
+    expect(queue.isReady()).toBe(true);
+    await queue.enqueue(job);
+    expect(next.channels[0].calls.map((call) => call.method)).toContain('publish');
+    expect(next.closes).toBe(0);
+    await queue.disconnect();
+  });
+
   it('leaves nothing behind when the channel cannot be opened', async () => {
     const failed = new Connection();
     failed.createChannel = () => {
