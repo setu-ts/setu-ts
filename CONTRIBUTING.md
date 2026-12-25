@@ -10,15 +10,17 @@ changes on a repository branch.
 
 ## Choose the right channel
 
-| You have                             | Start here                                                                                                |
-| ------------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| A question or setup concern          | The [Q&A discussion category](https://github.com/setu-ts/setu-ts/discussions/categories/q-a)              |
-| Adoption experience or beta feedback | The [Beta feedback category](https://github.com/setu-ts/setu-ts/discussions/categories/beta-feedback)     |
-| A feature or API idea                | The [Ideas discussion category](https://github.com/setu-ts/setu-ts/discussions/categories/ideas)          |
-| A reproducible defect                | A [Bug Report](https://github.com/setu-ts/setu-ts/issues/new?template=bug-report.yml)                     |
-| A runtime compatibility problem      | A [Compatibility Report](https://github.com/setu-ts/setu-ts/issues/new?template=compatibility-report.yml) |
-| A security vulnerability             | [SECURITY.md](SECURITY.md) — do not create a public issue or discussion                                   |
-| Conduct concern                      | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)                                                                  |
+| You have                              | Start here                                                                                                                                     |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| A question or setup concern           | The [Q&A discussion category](https://github.com/setu-ts/setu-ts/discussions/categories/q-a)                                                   |
+| Adoption experience or beta feedback  | The [Beta feedback category](https://github.com/setu-ts/setu-ts/discussions/categories/beta-feedback)                                          |
+| A feature or API idea                 | The [Ideas discussion category](https://github.com/setu-ts/setu-ts/discussions/categories/ideas)                                               |
+| A reproducible defect                 | A [Bug Report](https://github.com/setu-ts/setu-ts/issues/new?template=bug-report.yml)                                                          |
+| A runtime compatibility problem       | A [Compatibility Report](https://github.com/setu-ts/setu-ts/issues/new?template=compatibility-report.yml)                                      |
+| A documentation problem or correction | A [Documentation issue](https://github.com/setu-ts/setu-ts/issues/new?template=documentation.yml)                                              |
+| A proposed patch                      | The issue it fixes, or the [Ideas discussion category](https://github.com/setu-ts/setu-ts/discussions/categories/ideas) when there is no issue |
+| A security vulnerability              | [SECURITY.md](SECURITY.md) — do not create a public issue or discussion                                                                        |
+| Conduct concern                       | [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)                                                                                                       |
 
 Search existing discussions and issues before opening a new one. Keep conversations constructive and
 focused on the behaviour, documentation, or proposal at hand.
@@ -40,8 +42,10 @@ Maintainers decide the public API, architecture, and release scope.
 
 ## Pull-request validation
 
-Maintainers run the full validation suite (`ci:local`) on repository branches and run CodeRabbit
-through its CLI where required by [CLAUDE.md](CLAUDE.md).
+Before pushing, maintainers run the [local CI runner](docs/local-ci.md) (`ci:local`), or the shards
+a change touches, on the repository branch. They run CodeRabbit through its CLI where required by
+[CLAUDE.md](CLAUDE.md). GitHub CI on the pull request runs the full set of jobs and is the merge
+gate.
 
 For work performed in a repository branch, install Node 24 and pnpm 12.11.2, then run
 `pnpm install --frozen-lockfile`. Deno is on `PATH` only where a Deno runtime is the subject:
@@ -66,8 +70,7 @@ failed targeted run is authoritative. Select members with `pnpm test:coverage cl
 `pnpm run test:coverage:pkg cli runtime`; use the member basename or its workspace path. Running
 without selections measures every member.
 
-The [local CI runner](docs/local-ci.md) requires Linux and Docker. Maintainers run it before
-pushing. See [CLAUDE.md](CLAUDE.md) for the GitHub CI requirements for merging.
+The local CI runner requires Linux and Docker.
 
 Changes to a published package also require its documented coverage and publish checks. See
 [AI_GUIDELINES.md](AI_GUIDELINES.md) for the complete engineering requirements that apply once a
@@ -88,6 +91,5 @@ maintainer has accepted implementation work.
 ## Maintainer triage
 
 Maintainers use this order: acknowledge the report, reproduce or clarify it, decide its scope, and
-then accept it for contribution, schedule it, or close it with a reason. Discussions that become
-actionable work are converted into or linked to an issue, so that the decision and acceptance
-criteria remain visible.
+then accept it, schedule it, or close it with a reason. Discussions that become actionable work are
+converted into or linked to an issue, so that the decision and acceptance criteria remain visible.

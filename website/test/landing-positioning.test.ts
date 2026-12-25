@@ -20,7 +20,7 @@ it('landing page counts its packages from the published list, never a literal', 
   expect(page).not.toMatch(/\b\d+ plugins\b/);
 });
 
-it('names every quick example package in both existing-app install commands', async () => {
+it('names every @setu-ts package of the quick example in both existing-app install commands', async () => {
   const pageUrl = new URL('../src/pages/index.astro', import.meta.url);
   const page = await readFile(pageUrl, 'utf8');
   const exampleMarkup = page.match(/<pre class="code-editor-code"><code>([\s\S]*?)<\/code>/)?.[1];
