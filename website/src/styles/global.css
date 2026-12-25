@@ -189,6 +189,7 @@ kbd {
   }
 
   .site-header .inner {
+    gap: 0.5rem;
     padding: 0.4rem 0.9rem;
   }
 
@@ -414,6 +415,10 @@ kbd {
   font-size: 0.875rem;
   max-width: 42rem;
   margin: 0.75rem auto 0;
+}
+
+.hero-status a {
+  text-decoration: underline;
 }
 
 .hero .install {
