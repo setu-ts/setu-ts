@@ -69,7 +69,9 @@ async function currentText(
  */
 function unignoredLast(text: string): boolean {
   const lines = text.split('\n').map((line) => line.trim());
-  const rule = lines.findLastIndex((line) => !/^[#!]/.test(line) && /env|\*/.test(line));
+  const rule = lines.findLastIndex(
+    (line) => !/^[#!]/.test(line) && !/^\/?\.env$/.test(line) && /env|\*/.test(line),
+  );
   return lines.lastIndexOf(ENV_TEST_IGNORE_LINE) > rule;
 }
 

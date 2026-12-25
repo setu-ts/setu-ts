@@ -807,7 +807,10 @@ export async function diagnoseProject(
       });
     const checked = new Set([
       ...configAst.factoryCalls.filter((call) => !call.discarded).map((call) => call.pkg),
-      ...[...configAst.starterOwnedPackages].filter((pkg) => !unsetArm(pkg)),
+      // An imported starter that this file never calls registers nothing.
+      ...(configAst.starterCalls.length === 0
+        ? []
+        : [...configAst.starterOwnedPackages].filter((pkg) => !unsetArm(pkg))),
     ]);
     const uncheckedProviders = installedProviderPackages(installed).filter(
       (name) => elsewhere.whole || !checked.has(name.slice('@setu-ts/'.length)),
