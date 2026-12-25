@@ -55,7 +55,8 @@ describe('RabbitMQ queue reconnect', () => {
           () => undefined,
           (error: unknown) => error,
         );
-        const channel = connection.channels.at(-1)!;
+        // The last channel declared the queues; the one before it is the processing channel.
+        const channel = connection.channels.at(-2)!;
         expect(channel.calls.filter((call) => call.method === 'ack')).toHaveLength(0);
         expect(lateError).toBeInstanceOf(StaleClaimError);
         expect(channel.calls.filter((call) => call.method === 'publish')).toHaveLength(1);
@@ -144,7 +145,7 @@ describe('RabbitMQ queue reconnect', () => {
     expect(connection.listenerCount('error')).toBe(0);
     expect(channel.listenerCount('error')).toBe(0);
     await runtime.advanceMs(60_000);
-    expect(connection.channels).toHaveLength(41);
+    expect(connection.channels).toHaveLength(43);
   });
 
   it('retries failed channel creation and cancels pending retries on disconnect', async () => {
