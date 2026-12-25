@@ -1054,12 +1054,14 @@ here.
   `plans/archive/`, `plans/evidence/` and `plans/reviews/` for good.
 - **Milestone 152b** (`messaging-plugin` + `queue-plugin` + `realtime-backplane-plugin` +
   `sse-plugin` + `cloudflare-plugin` + `storage-plugin` + `mail-plugin` + `notification-plugin` +
-  additive `common` — messaging, Workers and providers: Redis Streams subscriptions and RabbitMQ
-  publishes that keep up at 1,000 messages a second, mail and storage outages answered 503/504,
-  bounded notification sends that name an outage in each channel's cause, SQS and RabbitMQ start
-  refusals that name the queue, Workers realtime links that reopen and leave no socket behind, mail
-  events with a queue per listener, a sender per email notification, and `kernel`'s guard around
-  `ctx.logger`; 27 V14/V13 rows) — complete (PR pending).
+  `kernel` + `logger-plugin` + `secrets-plugin` + `cache-plugin` + `audit-plugin` + additive
+  `common` — messaging, Workers and providers: Redis Streams subscriptions and RabbitMQ publishes
+  that keep up at 1,000 messages a second, mail and storage outages answered 503/504, bounded
+  notification sends that name an outage in each channel's cause, SQS and RabbitMQ start refusals
+  that name the queue, Workers realtime links that reopen and leave no socket behind, mail events
+  with a queue per listener, a sender per email notification, and a guard around `ctx.logger` so a
+  failing logger cannot stop the application, while `audit.log()` reports it; 27 V14/V13 rows) —
+  complete (PR pending).
 - **JSR mirror** (`.github/workflows/` + `scripts/` + `runtime` + docs — every release also
   published to JSR by a `jsr` job beside npm's, staged from package.json, a PR dry-run gate and a
   manual backfill for a failed JSR job; off-roadmap, `chore/` approved 2026-12-22) — complete (PR
