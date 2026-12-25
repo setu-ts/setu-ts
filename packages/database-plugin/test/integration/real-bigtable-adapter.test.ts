@@ -549,7 +549,9 @@ describe('BigtableAdapter against a real Bigtable emulator (guarded)', () => {
         await users.create({ id: 'u1', name: 'ada' });
         await expect(users.create({ id: 'u1', name: 'bob' })).rejects.toThrow(/does not overwrite/);
         expect((await users.findById('u1'))?.name).toBe('ada');
-        await expect(users.update('nope', { name: 'x' })).rejects.toThrow(/no row keyed 'nope'/);
+        await expect(users.update('nope', { name: 'x' })).rejects.toThrow(
+          "The 'User' record does not exist.",
+        );
         expect(await users.findById('nope')).toBe(null);
       } finally {
         await adapter.disconnect();

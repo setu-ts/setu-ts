@@ -170,7 +170,7 @@ const MARIADB_SOCKET_CLOSED = '45009';
 /** MongoDB `NotWritablePrimary`: the server refused the write. */
 const MONGO_NOT_WRITABLE_PRIMARY = 10107;
 
-/** MongoDB `Interrupted`: an operator or the server stopped the operation. */
+/** MongoDB `Interrupted`: the operation was stopped, for example by `killOp`. */
 const MONGO_INTERRUPTED = 11601;
 
 /**
@@ -856,6 +856,11 @@ function safeMembers(value: object): DriverErrorMembers | undefined {
       errorLabels?: unknown;
     };
     const names = prototypeNames(value);
+    const refused = refusedMongoWrite(value, names);
+    // Nothing was stored, so the refusal is the answer, not the write concern.
+    if (refused !== undefined) {
+      return { code: refused, name: undefined, message: candidate.message, labels: undefined };
+    }
     return {
       code: candidate.code,
       name: names[0],
@@ -866,6 +871,17 @@ function safeMembers(value: object): DriverErrorMembers | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The code of a write MongoDB refused beside a missed write concern. The driver
+ * throws the write-concern error first and leaves the refusal in its `result`.
+ */
+function refusedMongoWrite(value: object, names: readonly string[]): number | undefined {
+  if (!names.includes('MongoWriteConcernError')) return undefined;
+  const { result } = value as { result?: { writeErrors?: readonly { code?: unknown }[] } | null };
+  const code = result?.writeErrors?.[0]?.code;
+  return typeof code === 'number' ? code : undefined;
 }
 
 /**

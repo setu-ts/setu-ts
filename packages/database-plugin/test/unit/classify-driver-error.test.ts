@@ -221,7 +221,8 @@ describe('driver condition signals', () => {
 });
 
 describe('MongoDB calls the server did not confirm', () => {
-  // A write-concern error names what went wrong with the CONCERN; the write is stored.
+  // A write-concern error names what went wrong with the CONCERN; the write was applied,
+  // unless its result also lists a write error.
   for (const code of [64, 79, 100, 10107, 11000, 11601, undefined]) {
     it(`a write-concern error with code ${code} is unconfirmed, whatever the code means alone`, async () => {
       const { MongoWriteConcernError } = await import('mongodb');
@@ -238,6 +239,24 @@ describe('MongoDB calls the server did not confirm', () => {
       expect(classifyDriverError(real, 'mongodb', 'transaction-work')).toBe('timeout');
     });
   }
+
+  it('reads a write refused beside a missed write concern as refused', async () => {
+    const { MongoWriteConcernError } = await import('mongodb');
+    const refusedWith = (code: number) =>
+      new MongoWriteConcernError({
+        ok: 1,
+        n: 0,
+        writeErrors: [{ index: 0, code, errmsg: 'x' }],
+        writeConcernError: { code: 100, errmsg: 'x' },
+      } as never);
+    for (const [code, kind] of [
+      [11000, 'duplicate'],
+      [121, null],
+    ] as const) {
+      expect(classifyDriverError(refusedWith(code), 'mongodb')).toBe(kind);
+      expect(isUnconfirmedCall(refusedWith(code), 'mongodb')).toBe(false);
+    }
+  });
 
   it('reads Interrupted (11601) only under the mongodb adapter', () => {
     expect(classifyDriverError({ code: 11601 }, 'mongodb')).toBe('timeout');

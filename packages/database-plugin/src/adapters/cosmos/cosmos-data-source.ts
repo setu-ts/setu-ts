@@ -592,7 +592,7 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
                 'patch request. Retry the update.',
             );
           }
-          if (statusOf(error) === 404) throw missingRow(target);
+          if (isMissingItem(error)) throw missingRow(target);
           throw error;
         });
       return fromDocument(replaced.resource ?? merged, target);
@@ -841,6 +841,20 @@ export function statusOf(error: unknown): number | undefined {
 }
 
 /**
+ * Whether a 404 is about the item. Cosmos also answers 404 with a non-zero
+ * `substatus`, for example for a container that was deleted (1003) or a read
+ * session a replica has not reached (1002); those are faults, not a missing row.
+ *
+ * @param error - The caught value
+ * @returns `true` when the item does not exist
+ */
+function isMissingItem(error: unknown): boolean {
+  if (statusOf(error) !== 404) return false;
+  const { substatus } = error as { substatus?: unknown };
+  return substatus === undefined || substatus === 0;
+}
+
+/**
  * The error `update` throws when no row carries the key.
  *
  * @param target - The resolved entity target
@@ -868,7 +882,7 @@ export async function mapMissing(
   try {
     return await pending;
   } catch (error) {
-    if (statusOf(error) === 404) throw missingRow(target);
+    if (isMissingItem(error)) throw missingRow(target);
     throw error;
   }
 }

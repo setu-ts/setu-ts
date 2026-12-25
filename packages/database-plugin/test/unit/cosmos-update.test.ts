@@ -5,10 +5,11 @@
  *
  * @module
  */
-import { PrimaryKeyChangeError } from '@setu-ts/common';
+import { EntityNotFoundError, PrimaryKeyChangeError } from '@setu-ts/common';
 import { describe, expect, it } from 'vitest';
 import {
   createCosmosDataSource,
+  mapMissing,
   MAX_PATCH_OPERATIONS,
 } from '../../src/adapters/cosmos/cosmos-data-source.ts';
 import type { CosmosEntityMapping } from '../../src/adapters/cosmos/cosmos-mapping.ts';
@@ -274,6 +275,26 @@ describe('update — the row disappears mid-operation', () => {
     await expect(built.source.update('o1', wide)).rejects.toThrow(
       /The 'Order' record does not exist/,
     );
+  });
+});
+
+describe('update — a 404 that is not about the row', () => {
+  it('keeps the fault of a deleted container or an unavailable session', async () => {
+    const target = { entity: 'Order', container: 'Order' } as never;
+    for (const [substatus, missing] of [
+      [undefined, true],
+      [0, true],
+      [1002, false],
+      [1003, false],
+    ] as const) {
+      const fault = Object.assign(new Error('x'), {
+        code: 404,
+        ...(substatus === undefined ? {} : { substatus }),
+      });
+      const outcome = await mapMissing(Promise.reject(fault), target).catch((e: unknown) => e);
+      expect(outcome instanceof EntityNotFoundError).toBe(missing);
+      if (!missing) expect(outcome).toBe(fault);
+    }
   });
 });
 
