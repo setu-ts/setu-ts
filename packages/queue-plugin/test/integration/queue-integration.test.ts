@@ -89,6 +89,11 @@ class FakeContext {
     this.lifecycle = new FakeLifecycleServices();
     this.runtime = runtime;
   }
+
+  /** The registered logger, as the kernel's `ctx.logger` finds it. */
+  get logger(): unknown {
+    return this.services.has('logger') ? this.services.get('logger') : undefined;
+  }
 }
 
 /** Poll interval used by every plugin instance under test. */
