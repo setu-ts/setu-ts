@@ -527,6 +527,46 @@ describeNode('grpcClient — a member calling another through the plugin', () =>
           expect(log).toEqual(['a refused', 'b ran']);
         });
 
+        it.each([
+          ['a second attempt', false, 2, ['a refused', 'b refused', 'b refused']],
+          ['a streaming call', true, 1, ['a refused', 'a refused']],
+        ] as const)('still sends a late call of %s', async (_name, streaming, last, expected) => {
+          const log: string[] = [];
+          const a = await refusing('a', version, 0, log);
+          const b = await refusing('b', version, 0, log);
+          let over = (): void => {};
+          const ended = new Promise<void>((resolve) => (over = resolve));
+          const late: Promise<unknown>[] = [];
+          let attempts = 0;
+          const background: Interceptor = (next) => (request) => {
+            if (++attempts === last) {
+              // Its own deadline, which the end of the attempt does not abort.
+              const signal = AbortSignal.timeout(5000);
+              const call = ended.then(() => next({ ...(request as object), signal }));
+              late.push(call.catch(() => {}));
+            }
+            return next(request);
+          };
+          if (streaming) {
+            const caller = await startCaller([a, b]);
+            const { stream } = await definitions();
+            const client = grpcClient(caller.services, stream as never, 'echo', {
+              httpVersion: version,
+              interceptors: [background],
+            }) as unknown as StreamClient;
+            const read = async (): Promise<void> => {
+              for await (const _message of client.serverStream({ prefix: 's' }));
+            };
+            await expect(read()).rejects.toMatchObject({ code: Code.Unavailable });
+          } else {
+            rejection(await call(version, [a, b], background));
+          }
+          over();
+          await Promise.all(late);
+          expect(late).toHaveLength(1);
+          expect(log).toEqual(expected);
+        });
+
         it("keeps an interceptor's own error whose cause is the refusal", async () => {
           const log: string[] = [];
           const a = await refusing('a', version, 0, log);
