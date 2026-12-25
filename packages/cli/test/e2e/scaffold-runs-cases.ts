@@ -4649,7 +4649,7 @@ try {
 
       it('a minimal project serves what the packages added to it register', async () => {
         const IMPORTS = `import { CAPABILITIES, type IConfig } from '@setu-ts/common';
-import { NotFoundException } from '@setu-ts/exceptions';
+import { notFound } from '@setu-ts/exceptions';
 `;
         const ROUTES = `  app.router.get('/probe', (ctx) =>
     ctx.response.json({
@@ -4660,7 +4660,7 @@ import { NotFoundException } from '@setu-ts/exceptions';
     }),
   );
   app.router.get('/missing', () => {
-    throw new NotFoundException('no such thing');
+    throw notFound('no such thing');
   });
 
 `;

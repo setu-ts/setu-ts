@@ -280,7 +280,7 @@ describe('interrupted scaffolding on the real filesystem', () => {
       expect(await failing.run(adopt)).toBe(1);
       expect(failing.err.text()).toContain('read-only barrel');
       expect(failing.err.text()).not.toContain('rollback incomplete');
-      expect(await snapshot(project)).toEqual({ ...before, '.setu-ts': null });
+      expect(await snapshot(project)).toEqual(before);
       await expect(fs.stat(`${project}/.setu-ts/write.lock`)).rejects.toMatchObject({
         code: 'ENOENT',
       });

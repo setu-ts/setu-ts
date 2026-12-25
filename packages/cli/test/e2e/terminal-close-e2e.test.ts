@@ -64,7 +64,7 @@ describe('a terminal that closes at a question', { skip: !pseudoTerminal }, () =
     const text = closeAt(root, '❯', ['add', 'database']);
     expect(text).toContain('exit 129');
     expect(text).not.toContain('EIO');
-    // No lock is left, so a second command is free to run.
-    expect(await nodeFs.readdir(`${root}/.setu-ts`)).toEqual([]);
+    // Neither the lock nor its folder is left, so a second command is free to run.
+    expect(await nodeFs.readdir(root)).toEqual(['package.json']);
   }, 60_000);
 });

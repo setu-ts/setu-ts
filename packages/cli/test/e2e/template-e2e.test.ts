@@ -371,7 +371,8 @@ describe('template scaffolding — end to end', () => {
     const workers = await nodeFs.readFile(`${root}/edge/setu.config.ts`, 'utf8');
 
     expect(deno).toContain("assetsDir: './build/client/assets'");
-    expect(workers).not.toContain('assetsDir');
+    // The development entry's type still names the option; no value is set.
+    expect(workers).not.toContain('assetsDir:');
     // The rest of the wiring is identical, so the difference is the asset
     // option and nothing else.
     expect(workers).toContain("new URL('./build/server/index.js', import.meta.url).href");

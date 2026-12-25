@@ -1,5 +1,5 @@
 /** Real registry-overlay installs of generated applications, without booting them. */
-import { mkdir, readFile, rm, stat } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createNodeRuntimeServices } from '@setu-ts/runtime';
@@ -64,13 +64,20 @@ async function verify(project: string, member = false): Promise<readonly string[
   expect(await run(['agents', '--check'], project)).toBe(0);
   expect(installed.has('audit-plugin')).toBe(false);
   expect(await run(['add', 'audit'], project)).toBe(0);
+  // `add` refreshed the brief in the same write.
+  expect(await readFile(`${project}/AGENTS.md`, 'utf8')).toContain('- @setu-ts/audit-plugin — ');
+  expect(await run(['agents', '--check'], project)).toBe(0);
+  // A package added by hand is the drift the check reports.
+  const manifest = JSON.parse(await readFile(`${project}/package.json`, 'utf8'));
+  manifest.dependencies['@setu-ts/mail-plugin'] = manifest.dependencies['@setu-ts/audit-plugin'];
+  await writeFile(`${project}/package.json`, JSON.stringify(manifest));
   expect(await run(['agents', '--check'], project)).toBe(1);
   return missing;
 }
 
 describe('agent briefs through packed installs', () => {
   for (const template of ['rest', 'class-based', 'microservice']) {
-    it(`${template}: installs cards, gathers real packages and detects add drift`, async () => {
+    it(`${template}: installs cards, gathers real packages and detects a hand-made change`, async () => {
       expect(await run(['new', template, '--template', template, '--runtime', 'node'])).toBe(0);
       const project = `${root}/${template}`;
       expect(await run(['add', 'cache'], project)).toBe(0);
