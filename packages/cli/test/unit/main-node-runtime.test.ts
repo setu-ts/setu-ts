@@ -324,23 +324,27 @@ it('rejects an invalid typed Workers name at the name question and accepts the r
   expect(fs.has('/work/good-name/wrangler.toml')).toBe(true);
 });
 
-it('refuses a Workers name as soon as that runtime is chosen', async () => {
+it('does not offer a runtime the given name rules out, and refuses it as a flag', async () => {
   const fs = createFakeFs();
+  const out = createRecorder();
   const err = createRecorder();
-  const prompt = vi.fn(() => Promise.resolve('cloudflare-workers'));
-  const host: MainProcess = {
-    args: ['new', 'bad.name'],
+  const answers = ['cloudflare-workers', 'bun'];
+  const host = (...args: readonly string[]): MainProcess => ({
+    args: ['new', 'bad.name', ...args],
     cwd: () => '/work',
     isTerminal: () => true,
-    prompt,
-    log: () => {},
+    prompt: () => Promise.resolve(answers.shift() ?? ''),
+    log: out.sink,
     error: err.sink,
     portAvailable: () => Promise.resolve(true),
-  };
-  expect(await runMain({ fs, now: () => 0, hrtime: () => 0 }, host)).toBe(2);
-  expect(prompt.mock.calls).toHaveLength(1);
+  });
+  const services = { fs, now: () => 0, hrtime: () => 0 };
+  expect(await runMain(services, host('--runtime', 'cloudflare-workers'))).toBe(2);
   expect(err.text()).toContain('Invalid Workers project name');
   expect(fs.writes).toEqual([]);
+  expect(await runMain(services, host())).toBe(0);
+  expect(out.text()).toContain('"cloudflare-workers" is not one of: node, deno, bun.');
+  expect(out.text()).toContain('Runtime? bun');
 });
 
 it('cancels an unanswered project name without asking later questions', async () => {

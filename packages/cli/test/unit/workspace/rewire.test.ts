@@ -1009,8 +1009,12 @@ describe('a member whose queue is on a server of its own', () => {
     return ws;
   };
 
-  it('is left there by both switches', async () => {
-    const ws = await withQueue("adapter: 'redis', url: process.env.JOBS_URL");
+  it.each([
+    'process.env.JOBS_URL',
+    // Fixed, while the module's address follows REDIS_URL.
+    "'redis://127.0.0.1:6379'",
+  ])('is left on %s by both switches', async (url) => {
+    const ws = await withQueue(`adapter: 'redis', url: ${url}`);
     const rpc = await ws.run(['workspace', 'rpc', 'orders', 'grpc']);
     expect(rpc.code, rpc.err).toBe(0);
     const broker = await ws.run(['workspace', 'broker', 'nats']);
@@ -1018,12 +1022,12 @@ describe('a member whose queue is on a server of its own', () => {
     expect(broker.out).toContain(
       'apps/orders keeps its queue on its own options, so this change does not move it.',
     );
-    expect(ws.read('apps/orders/setu.config.ts')).toContain('process.env.JOBS_URL');
+    expect(ws.read('apps/orders/setu.config.ts')).toContain(url);
   });
 
   it.each([
     "adapter: 'redis', url: process.env.REDIS_URL",
-    "adapter: 'redis', url: 'redis://127.0.0.1:6379'",
+    "adapter: 'redis', url: process.env.REDIS_URL ?? 'redis://localhost:6379'",
     'adapter: process.env.QUEUE',
   ])('refuses a broker change for { %s }, which the module would serve', async (options) => {
     const refused = await (await withQueue(options)).run(['workspace', 'broker', 'nats']);

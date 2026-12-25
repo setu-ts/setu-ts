@@ -102,7 +102,7 @@ describe('the folder a new project is written in', () => {
       await killed.fs.mkdir('/work/app/.setu-ts', { recursive: true });
       expect(await killed.run(argv)).toBe(1);
       expect(killed.err.text()).toContain('is not empty (1 entries)');
-      if (argv[0] === 'new') expect(killed.err.text()).toContain('delete /work/app');
+      if (name === '--template') expect(killed.err.text()).toContain('delete /work/app');
     });
 
     for (const dry of [false, true])

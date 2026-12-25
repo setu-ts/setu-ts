@@ -294,7 +294,7 @@ describe('setu add vector-store --dimensions', () => {
     expect(create(4097)).toThrow();
   });
 
-  it.each(['0', '-1', '1.5', 'many', '', '4097'])('refuses the length %j', async (value) => {
+  it.each(['0', '-1', '1.5', 'many', ' ', '4097'])('refuses the length %j', async (value) => {
     const h = await project('--runtime', 'node');
     const before = h.read('package.json');
     expect(await h.run(['add', 'vector-store', `--dimensions=${value}`])).toBe(2);

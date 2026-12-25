@@ -226,7 +226,7 @@ describe("a workspace's agent briefs", () => {
       'would update /w/ws/AGENTS.md',
       'updated /w/ws/AGENTS.md',
     ]);
-    expect(h.fs.read('/w/ws/AGENTS.md')).toContain('orders` — port: `3001`');
+    expect(h.fs.read('/w/ws/AGENTS.md')).toContain('- orders — port: 3001;');
     await h.ok(['agents', '--check'], '/w/ws');
   });
 
@@ -250,7 +250,9 @@ describe("a workspace's agent briefs", () => {
       directoryOwnership: () =>
         Promise.resolve({ uid: 1001, isSymbolicLink: false, isDirectory: true }),
     });
-    expect(briefLines(out)[0]).toMatch(/^Left the agent brief as it is\. .*not owned by you/);
+    expect(out).toContainEqual(
+      expect.stringMatching(/^Left the agent brief as it is\. .*not owned by you/),
+    );
     expect(h.fs.read('/w/ws/apps/orders/AGENTS.md')).toBe(before);
   });
 

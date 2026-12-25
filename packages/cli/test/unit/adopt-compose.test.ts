@@ -324,8 +324,13 @@ describe('the broker the project already uses', () => {
   });
 
   it.each([
-    // The queue follows the broker: its line keeps it where it is.
-    [REDIS_MESSAGING, "QueuePlugin({ adapter: 'redis' })", 'redis', undefined],
+    // The queue reads the broker's address: the module's line keeps it where it is.
+    [
+      REDIS_MESSAGING,
+      "QueuePlugin({ adapter: 'redis', url: process.env.REDIS_URL })",
+      'redis',
+      undefined,
+    ],
     // A queue on memory beside a broker that backs one would be moved.
     [REDIS_MESSAGING, 'QueuePlugin()', 'redis', 'the queue is memory'],
     [REDIS_MESSAGING, "QueuePlugin({ adapter: 'rabbitmq' })", 'redis', 'the queue is rabbitmq'],
@@ -478,7 +483,7 @@ describe('the broker the project already uses', () => {
         await adopt({
           [CONFIG]: config(
             REDIS_MESSAGING,
-            `QueuePlugin({ adapter: 'redis', processors: ${processors} })`,
+            `QueuePlugin({ adapter: 'redis', url: process.env.REDIS_URL, processors: ${processors} })`,
           ),
         })
       ).out.includes('does not pass processors');
@@ -498,7 +503,7 @@ export const createApp = () => createFullStackAppFromConfig((config) => { return
     });
     const both = await adopt(
       starter(
-        "messaging: { broker: 'redis-streams', url: config.get<string>('REDIS_URL') || 'redis://127.0.0.1:6379' }, queue: { adapter: 'redis' }",
+        "messaging: { broker: 'redis-streams', url: config.get<string>('REDIS_URL') || 'redis://127.0.0.1:6379' }, queue: { adapter: 'redis', url: config.get<string>('REDIS_URL') || 'redis://127.0.0.1:6379' }",
       ),
     );
     expect(manifestOf(both.fs).broker).toBe('redis');
