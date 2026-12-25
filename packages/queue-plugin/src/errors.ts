@@ -3,6 +3,7 @@
  *
  * @module
  */
+import { queuePath } from './adapters/sqs-layout.ts';
 
 /**
  * A settlement belongs to a delivery that no longer owns the job.
@@ -48,7 +49,7 @@ export class SqsDeadLetterTargetMissingError extends Error {
 
   /**
    * @param jobName - The consumed name
-   * @param queueUrl - Source queue URL
+   * @param queueUrl - Source queue URL; the message shows its path only
    * @param reason - Why no target could be proved (default `no-target`)
    * @param cause - The underlying read error, when one occurred
    * @returns The refusal error
@@ -62,7 +63,7 @@ export class SqsDeadLetterTargetMissingError extends Error {
     cause?: unknown,
   ) {
     super(
-      `SQS job "${jobName}" at "${queueUrl}" has no dead-letter target: ${TARGET_MISSING_TEXT[reason]}. ` +
+      `SQS job "${jobName}" at "${queuePath(queueUrl)}" has no dead-letter target: ${TARGET_MISSING_TEXT[reason]}. ` +
         `Add a deadLetterQueues entry, configure a redrive policy on the queue, or set deadLetterQueues: { '${jobName}': false } to discard exhausted jobs. ` +
         'Required IAM rights: sqs:GetQueueAttributes on the source, sqs:GetQueueUrl for a policy target, sqs:SendMessage on the target, and kms:GenerateDataKey and kms:Decrypt for a customer-managed encrypted target.',
       cause === undefined ? undefined : { cause },

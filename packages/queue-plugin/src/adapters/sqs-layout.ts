@@ -1,7 +1,7 @@
 /** Refusals of SQS and SNS targets the adapters cannot serve. Internal; never barrel-exported. */
 
 /** What an error shows of a queue URL: its path, never its userinfo or query. */
-function shown(url: string): string {
+export function queuePath(url: string): string {
   return URL.canParse(url) ? new URL(url).pathname : 'not a URL';
 }
 
@@ -37,7 +37,7 @@ export function assertSqsLayout(
     if (owner !== undefined) {
       throw new RangeError(
         `SQS queues: ${JSON.stringify(owner)} and ${JSON.stringify(name)} have the same queue ` +
-          `URL (${shown(url)}). SQS cannot deliver by job name, so each would take the other's jobs; ` +
+          `URL (${queuePath(url)}). SQS cannot deliver by job name, so each would take the other's jobs; ` +
           'give each name its own queue',
       );
     }
@@ -51,7 +51,7 @@ export function assertSqsLayout(
 function refuseFifo(option: string, name: string, url: string): void {
   if (!isFifo(url)) return;
   throw new RangeError(
-    `SQS ${option}[${JSON.stringify(name)}] is a FIFO queue (${shown(url)}); only standard queues are ` +
+    `SQS ${option}[${JSON.stringify(name)}] is a FIFO queue (${queuePath(url)}); only standard queues are ` +
       'supported, because FIFO queues refuse the per-message delays that delayed jobs and ' +
       'retries need',
   );
