@@ -76,22 +76,27 @@ describe('memory transaction: conditional writes at the call', () => {
     expect(await stored.findById('n1')).toEqual({ ...MINE, body: 'new', status: 'sent' });
   });
 
-  it('sees the stored row beside a created one, whatever the type of the key', async () => {
-    const keys: readonly (readonly [unknown, unknown])[] = [
-      ['1', 1],
-      [1n, 2n],
-      [true, false],
-      [null, 'n'],
-      [new Date(1000), new Date(1500)],
+  it('keeps rows apart whatever the type of the key', async () => {
+    const bodies = async (source: IDataSource) => (await all(source)).map((row) => row.body);
+    const keys: readonly (readonly [unknown, unknown, unknown])[] = [
+      ['1', 1, '2'],
+      [1n, 2n, 3n],
+      [true, false, 'true'],
+      [null, 'null', 0],
+      [new Date(1000), new Date(1500), new Date(1750)],
+      [new Date(1000), new Date(2000), new Date(1000)],
     ];
-    for (const [first, second] of keys) {
-      const { tx, source } = await open({ id: first, body: 'stored' });
-      await source.create({ id: second, body: 'created' });
-      expect((await all(source)).map((row) => row.body)).toEqual(['stored', 'created']);
-      expect(await source.findById(first as EntityKey)).toMatchObject({ body: 'stored' });
+    for (const [first, second, third] of keys) {
+      const { stored, tx, source } = await open({ id: first, body: 'first' });
+      await stored.create({ id: second, body: 'second' });
+      await source.create({ id: third, body: 'third' });
+      expect(await bodies(source)).toEqual(['first', 'second', 'third']);
       await source.update(first as EntityKey, { body: 'updated' });
+      expect(await bodies(source)).toEqual(['updated', 'second', 'third']);
+      expect(await source.delete(second as EntityKey)).toBe(true);
+      expect(await bodies(source)).toEqual(['updated', 'third']);
       await tx.commit();
-      expect(await source.findById(first as EntityKey)).toMatchObject({ body: 'updated' });
+      expect(await bodies(stored)).toEqual(['updated', 'third']);
     }
   });
 

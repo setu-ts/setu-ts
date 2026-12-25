@@ -144,6 +144,8 @@ function overlayKeyPart(value: unknown): string {
   // A column absent from the caller's key object. Tagged distinctly so a
   // partial key can never encode to the same string as a complete one.
   if (value === undefined) return 'u0:';
+  // The text of a date stops at the second.
+  if (value instanceof Date) return `d${value.getTime()}:`;
   const text = String(value);
   return `x${text.length}:${text}`;
 }
@@ -605,7 +607,7 @@ export class MemoryAdapter implements IDatabaseAdapter {
         // Another request stored a row under a key this transaction created.
         // The commit refuses that duplicate; until then the transaction sees
         // its own row, so no condition is judged by the other one. The text
-        // key only narrows the search: two dates in one second share it.
+        // key only narrows the search: two equal `Date` objects share it.
         if (
           createdKeys.has(key) &&
           findRecordIndexForRecords(created, store, recordKey(store, row)) !== -1
