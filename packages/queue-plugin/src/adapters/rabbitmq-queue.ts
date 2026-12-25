@@ -330,6 +330,12 @@ function refusalCode(error: unknown): number | null {
 /** The highest job priority the queue declares and forwards (plan M149 D4). */
 export const RABBITMQ_MAX_PRIORITY = 9;
 
+/** A reserved message not settled yet, and the job read from it. */
+interface HeldMessage {
+  readonly message: unknown;
+  readonly job: StoredJob<unknown>;
+}
+
 /**
  * RabbitMQ queue adapter implementation.
  *
@@ -382,11 +388,11 @@ export class RabbitMqQueue implements QueueAdapter {
    * @since 0.1.0
    */
   isHealthy?: () => Promise<boolean>;
-  // Per-name: processing jobs (reserved but not acked/dead-lettered)
-  #processing: Map<
-    string,
-    Map<string, { message: unknown; job: StoredJob<unknown>; token: string }>
-  >;
+  /**
+   * Unacknowledged messages by job name, then by claim token. Not by job id:
+   * two messages can carry one id, and each must be settled on its own.
+   */
+  #processing: Map<string, Map<string, HeldMessage>>;
   // Recurring jobs (in-memory, non-durable)
   #recurringJobs: Map<string, StoredRecurring>;
   /** Job names whose queues this connection has declared. */
@@ -940,7 +946,7 @@ export class RabbitMqQueue implements QueueAdapter {
       job.claimToken = token;
 
       // Claim the job
-      processing.set(job.id, { message: msg, job: job as StoredJob<unknown>, token });
+      processing.set(token, { message: msg, job: job as StoredJob<unknown> });
       result.push(job);
     }
 
@@ -972,15 +978,11 @@ export class RabbitMqQueue implements QueueAdapter {
       throw new Error('RabbitMqQueue is not connected');
     }
 
-    const processing = this.#getOrCreateProcessing(name);
-    const entry = processing.get(id);
-    if (!entry || entry.token !== claimToken) {
-      throw new StaleClaimError();
-    }
+    const { entry, release } = this.#heldMessage(name, id, claimToken);
 
     // Ack the message
     this.#channel.ack(entry.message);
-    processing.delete(id);
+    release();
   }
 
   async requeue<T>(
@@ -999,11 +1001,7 @@ export class RabbitMqQueue implements QueueAdapter {
     // reserved on (a closed one throws, leaving the job unacked for RabbitMQ to
     // redeliver — never lost).
     const channel = this.#channel;
-    const processing = this.#getOrCreateProcessing(name);
-    const entry = processing.get(id);
-    if (!entry || entry.token !== claimToken) {
-      throw new StaleClaimError();
-    }
+    const { entry, release } = this.#heldMessage(name, id, claimToken);
 
     // Update job
     const updated = { ...entry.job, availableAtMs, attempts } as StoredJob<T>;
@@ -1030,7 +1028,7 @@ export class RabbitMqQueue implements QueueAdapter {
     channel.ack(entry.message);
 
     // Remove from processing
-    processing.delete(id);
+    release();
   }
 
   async deadLetter(
@@ -1047,11 +1045,7 @@ export class RabbitMqQueue implements QueueAdapter {
 
     // Captured before any await, for the same reason as `requeue`.
     const channel = this.#channel;
-    const processing = this.#getOrCreateProcessing(name);
-    const entry = processing.get(id);
-    if (!entry || entry.token !== claimToken) {
-      throw new StaleClaimError();
-    }
+    const { entry, release } = this.#heldMessage(name, id, claimToken);
 
     // Publish to dead queue — accepted before the ack, as in `requeue`.
     const content = Buffer.from(JSON.stringify(entry.job), 'utf8');
@@ -1066,7 +1060,7 @@ export class RabbitMqQueue implements QueueAdapter {
     channel.ack(entry.message);
 
     // Remove from processing
-    processing.delete(id);
+    release();
   }
 
   // eslint-disable-next-line require-await
@@ -1107,11 +1101,30 @@ export class RabbitMqQueue implements QueueAdapter {
   }
 
   /**
+   * Finds the message a settlement names.
+   * @param name - Job name
+   * @param id - Job id the message must carry
+   * @param claimToken - Claim token `reserve` returned
+   * @returns The held message, and `release`, which forgets only that message
+   * @throws {StaleClaimError} When this channel does not hold that delivery
+   */
+  #heldMessage(
+    name: string,
+    id: string,
+    claimToken: string | undefined,
+  ): { readonly entry: HeldMessage; readonly release: () => void } {
+    const processing = this.#getOrCreateProcessing(name);
+    const entry = claimToken === undefined ? undefined : processing.get(claimToken);
+    if (claimToken === undefined || entry === undefined || entry.job.id !== id) {
+      throw new StaleClaimError();
+    }
+    return { entry, release: () => void processing.delete(claimToken) };
+  }
+
+  /**
    * Get or create the processing map for a job name.
    */
-  #getOrCreateProcessing(
-    name: string,
-  ): Map<string, { message: unknown; job: StoredJob<unknown>; token: string }> {
+  #getOrCreateProcessing(name: string): Map<string, HeldMessage> {
     if (!this.#processing.has(name)) {
       this.#processing.set(name, new Map());
     }
