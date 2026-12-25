@@ -212,7 +212,9 @@ export class MailEventSource implements IMailEventSource {
             eventType: event.type,
             error: describeError(error),
           }),
-        warn: (message) => this.#warn(message),
+        // Later, because a logger may send mail or unsubscribe a listener: that
+        // must not happen while `dispatch()` is still handing this event out.
+        warn: (message) => queueMicrotask(() => this.#warn(message)),
       });
       this.#queues.set(listener, queue);
     }

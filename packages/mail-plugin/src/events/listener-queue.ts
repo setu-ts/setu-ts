@@ -33,7 +33,7 @@ export interface ListenerQueueOptions {
   readonly listenerTimeoutMs: number;
   /** Reports a listener that threw or rejected; must not throw. */
   readonly failed: (event: MailEvent, error: unknown) => void;
-  /** Logs one line; must not throw. */
+  /** Logs one line; must not throw, and must not call back before it returns. */
   readonly warn: (message: string) => void;
 }
 
@@ -189,8 +189,7 @@ export class ListenerQueue {
         next = WARNING_INTERVAL_MS;
         warn(slowListenerWarning(this.#waiting.length));
       }
-      // The logger may have sent mail, which can end this call's turn.
-      if (delivery.state === 'called') this.#watch(delivery, next);
+      this.#watch(delivery, next);
     }, delay);
   }
 
@@ -238,10 +237,8 @@ export class ListenerQueue {
     const now = this.#options.runtime.hrtime();
     if (this.#dropped === 0) return;
     if (!all && now - this.#droppedWarnedAt < WARNING_INTERVAL_MS) return;
-    const dropped = this.#dropped;
-    // Before the warning: a logger that sends mail comes back here.
+    this.#options.warn(droppedWarning(this.#dropped));
     this.#dropped = 0;
     this.#droppedWarnedAt = now;
-    this.#options.warn(droppedWarning(dropped));
   }
 }

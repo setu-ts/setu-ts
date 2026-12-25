@@ -197,6 +197,81 @@ describe('mail event delivery', () => {
     expect(warnings).toEqual([droppedWarning(1), droppedWarning(1), droppedWarning(2)]);
   });
 
+  describe('a logger that reacts to the warning about a full queue', () => {
+    /** One full listener between the event and two quick ones. */
+    async function overflow(react: (source: MailEventSource, stops: (() => void)[]) => void) {
+      let reacted = false;
+      const stops: (() => void)[] = [];
+      const { source, warnings } = setup({ maxPending: 1 }, false, (self) => {
+        if (reacted) return;
+        reacted = true;
+        react(self, stops);
+      });
+      const seen: Record<string, string[]> = { a: [], b: [], late: [] };
+      stops.push(source.subscribe(never));
+      for (const name of ['a', 'b'])
+        stops.push(source.subscribe(({ envelope }) => void seen[name]!.push(envelope.subject)));
+      for (const subject of ['1', '2', '3']) {
+        await source.dispatch(event(subject));
+        await flush();
+      }
+      expect(warnings[0]).toBe(droppedWarning(1));
+      return { source, seen };
+    }
+
+    it.each([
+      ['removes the full listener', 0],
+      ['removes a listener behind it', 2],
+    ])('%s: every other listener still gets the event', async (_name, index) => {
+      const { seen } = await overflow((_source, stops) => stops[index]!());
+      expect(seen).toMatchObject({ a: ['1', '2', '3'], b: ['1', '2', '3'] });
+    });
+
+    it('adds a listener: it gets only later events', async () => {
+      const { source, seen } = await overflow((self) => {
+        self.subscribe(({ envelope }) => void seen.late!.push(envelope.subject));
+      });
+      expect(seen.late).toEqual([]);
+      await source.dispatch(event('4'));
+      await flush();
+      expect(seen.late).toEqual(['4']);
+    });
+
+    it('sends mail: its event comes after the one being dispatched', async () => {
+      const { seen } = await overflow((self) => void self.dispatch(event('alert')));
+      expect(seen).toMatchObject({ a: ['1', '2', '3', 'alert'], b: ['1', '2', '3', 'alert'] });
+    });
+  });
+
+  it('keeps the order for a listener whose held-back drops are reported as it gets an event', async () => {
+    let alerts = 0;
+    const { source, warnings } = setup({ maxPending: 1 }, false, (self) => {
+      if (++alerts === 3) void self.dispatch(event('alert'));
+    });
+    const gate = Promise.withResolvers<void>();
+    const seen: string[] = [];
+    source.subscribe(async ({ envelope }) => {
+      seen.push(envelope.subject);
+      if (envelope.subject === '1') await gate.promise;
+    });
+    for (const subject of ['1', '2', '3', '4']) {
+      await source.dispatch(event(subject));
+      await flush();
+    }
+    // `4` is counted but not reported yet; the slow call is.
+    await vi.advanceTimersByTimeAsync(WARNING_INTERVAL_MS - 1);
+    gate.resolve();
+    await flush();
+    expect(warnings).toEqual([droppedWarning(1), slowListenerWarning(1)]);
+    await vi.advanceTimersByTimeAsync(1);
+
+    await source.dispatch(event('5'));
+    await flush();
+
+    expect(warnings.at(-1)).toBe(droppedWarning(1));
+    expect(seen).toEqual(['1', '2', '5', 'alert']);
+  });
+
   it('gives a function subscribed twice each event twice, still one call at a time', async () => {
     const { source } = setup();
     let running = 0;
