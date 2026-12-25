@@ -7,31 +7,38 @@
  * @since 0.15.0
  */
 
-import { isConnectFailure } from './call-outcome.ts';
-
 /**
  * Watches every transport call one attempt makes: an interceptor may make none,
- * several, or one that it does not wait for. Only when none of them got a
- * connection is it known that no server saw the request.
+ * several, or one that it does not wait for. The attempt can be sent again only
+ * when no server processed any of them.
  *
  * @since 0.15.0
  */
 export class TransportCalls {
+  readonly #isUnprocessed: (error: unknown) => boolean;
   #pending = 0;
-  #connected = false;
-  readonly #failures = new Set<unknown>();
+  #processed = false;
+  readonly #errors = new Set<unknown>();
+
+  /**
+   * @param isUnprocessed - Whether a transport call's error proves that no
+   * server processed it: no connection was made, or the server refused it first
+   */
+  constructor(isUnprocessed: (error: unknown) => boolean) {
+    this.#isUnprocessed = isUnprocessed;
+  }
 
   /** Whether the attempt called the transport at all. */
   get reached(): boolean {
-    return this.#pending > 0 || this.#connected || this.#failures.size > 0;
+    return this.#pending > 0 || this.#processed || this.#errors.size > 0;
   }
 
   /**
    * Runs one transport call and records how it ended.
    *
    * A call whose signal is aborted rejects with the abort's reason, which can
-   * be the refusal of another call. That says nothing about its own
-   * connection, so it counts as one that got through.
+   * be the refusal of another call. That says nothing about the call itself, so
+   * it counts as one that a server may have processed.
    *
    * @typeParam T - What the call resolves with
    * @param call - Starts the call
@@ -42,11 +49,11 @@ export class TransportCalls {
     this.#pending++;
     try {
       const result = await call();
-      this.#connected = true;
+      this.#processed = true;
       return result;
     } catch (error) {
-      if (isConnectFailure(error) && !signal?.aborted) this.#failures.add(error);
-      else this.#connected = true;
+      this.#errors.add(error);
+      if (signal?.aborted || !this.#isUnprocessed(error)) this.#processed = true;
       throw error;
     } finally {
       this.#pending--;
@@ -54,14 +61,24 @@ export class TransportCalls {
   }
 
   /**
-   * Whether `error` ended an attempt that reached no server: every transport
-   * call failed to connect, none is still running, and `error` is one of
-   * theirs. An interceptor's own error never qualifies, whatever its cause.
+   * Whether a transport call of the attempt rejected with `error` itself. An
+   * error an interceptor made is not one, whatever its cause.
    *
    * @param error - What the attempt rejected with
-   * @returns `true` when the request was certainly not sent
+   * @returns `true` when the error is a transport call's
    */
-  neverConnected(error: unknown): boolean {
-    return this.#pending === 0 && !this.#connected && this.#failures.has(error);
+  raised(error: unknown): boolean {
+    return this.#errors.has(error);
+  }
+
+  /**
+   * Whether `error` ended an attempt that no server processed: every transport
+   * call has ended, each one unprocessed, and `error` is one of theirs.
+   *
+   * @param error - What the attempt rejected with
+   * @returns `true` when the attempt is safe to send again
+   */
+  unprocessed(error: unknown): boolean {
+    return this.#pending === 0 && !this.#processed && this.#errors.has(error);
   }
 }

@@ -625,6 +625,11 @@ Found in review, outside the 26 rows, and approved by the user on 2026-12-25 (op
   `generators/object-fields.ts`, which merges by the rules Zod validates with. A field is required
   when any part requires it, and must satisfy every part that defines it. What cannot be merged is
   left out and reported, and the document never refuses what the route accepts because of it.
+- **A gRPC attempt that may have run is not sent again.** When an interceptor made several requests
+  for one unary call, a refused stream or a marked shutdown `503` on the last one sent the whole
+  call again, although an earlier one had run. `TransportCalls` now counts all three unprocessed
+  endings, and an attempt is sent again only when every request ended in one. An interceptor's own
+  error is its answer, as it already was for a failed connection.
 
 ## 9. Out of scope
 

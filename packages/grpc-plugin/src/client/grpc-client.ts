@@ -696,7 +696,8 @@ export class GrpcClients {
   /**
    * Runs one call, resending a unary call once when the peer guarantees it
    * was not processed (a refused stream or marked shutdown Unavailable), or
-   * when no connection to it could be made.
+   * when no connection to it could be made. With interceptors, that must hold
+   * for every transport call of the attempt.
    */
   async #call(
     target: string,
@@ -835,7 +836,10 @@ export class GrpcClients {
           : pending;
     // Without interceptors the attempt is one transport call, so its own error
     // says all there is to know, and the call gains no extra layer.
-    const calls = options.interceptors.length === 0 ? undefined : new TransportCalls();
+    const calls =
+      options.interceptors.length === 0
+        ? undefined
+        : new TransportCalls((error) => this.#unprocessed(error) !== undefined);
     try {
       const result = await run(transport, calls);
       if (calls?.reached !== false && !(result instanceof RefusedStream))
@@ -851,15 +855,16 @@ export class GrpcClients {
         const calm = new GrpcExcessiveLoadError(error);
         throw runtime.resourceExhausted(calm.message, calm);
       }
-      // Unary only: a streaming call also rejects with the error of the caller's
-      // own input, whose failed connection to a database looks the same.
-      if (
-        unary &&
-        !signal?.aborted &&
-        !runtime.isWireError(error) &&
-        (calls === undefined ? isConnectFailure(error) : calls.neverConnected(error))
-      ) {
-        // No server ever saw it: the instance's fault, and safe to send again.
+      const unprocessed = signal?.aborted ? undefined : this.#unprocessed(error);
+      // An interceptor's own error is its answer, whatever caused it.
+      if (unprocessed === undefined || (unary && calls?.raised(error) === false)) throw error;
+      // One call an interceptor made may have run on a server although another
+      // was refused, so the attempt is sent again only when none did.
+      const safe = calls === undefined || calls.unprocessed(error);
+      if (unprocessed === 'unreached') {
+        // Unary only: a streaming call also rejects with the error of the caller's
+        // own input, whose failed connection to a database looks the same.
+        if (!unary || !safe) throw error;
         throw new RefusedStream(
           runtime.unavailable(
             `could not connect to "${displayName(target, base)}"`,
@@ -867,25 +872,33 @@ export class GrpcClients {
           ),
         );
       }
-      if (
-        !signal?.aborted &&
-        (isRefusedStream(error) ||
-          (runtime.isUnavailable(error) &&
-            runtime.errorMetadata(error)?.get(UNPROCESSED_HEADER) === UNPROCESSED_SHUTDOWN))
-      ) {
-        // The server never processed it: the instance's fault, and safe to send again.
-        throw new RefusedStream(
-          runtime.isUnavailable(error)
-            ? (error as Error)
-            : runtime.unavailable(
-                findPeerHeaderListLimitError(error)?.message ??
-                  `"${displayName(target, base)}" refused the call before processing it`,
-                error,
-              ),
-        );
-      }
-      throw error;
+      const refusal = runtime.isUnavailable(error)
+        ? (error as Error)
+        : runtime.unavailable(
+            findPeerHeaderListLimitError(error)?.message ??
+              `"${displayName(target, base)}" refused the call before processing it`,
+            error,
+          );
+      throw safe ? new RefusedStream(refusal) : refusal;
     }
+  }
+
+  /**
+   * How a call's error proves that no server processed it: `'unreached'` when
+   * no connection was made, `'refused'` when the server refused the stream or
+   * answered with the shutdown marker, `undefined` when nothing proves it.
+   */
+  #unprocessed(error: unknown): 'unreached' | 'refused' | undefined {
+    const { runtime } = this.#deps;
+    if (!runtime.isWireError(error) && isConnectFailure(error)) return 'unreached';
+    if (
+      isRefusedStream(error) ||
+      (runtime.isUnavailable(error) &&
+        runtime.errorMetadata(error)?.get(UNPROCESSED_HEADER) === UNPROCESSED_SHUTDOWN)
+    ) {
+      return 'refused';
+    }
+    return undefined;
   }
 
   /** Reports an outcome; a failing report never changes the call's. */

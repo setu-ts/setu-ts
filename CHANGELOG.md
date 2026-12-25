@@ -60,6 +60,9 @@ All notable changes to this project are documented here. The format follows
   logged.
 - **grpc-plugin** (M152c) — A unary call that cannot connect to an instance is tried once more, on
   another pick.
+- **grpc-plugin** (M152c) — When an interceptor makes several requests for one unary call, a refused
+  one no longer sends the whole call again if another may have run: the caller gets `Unavailable`.
+  An interceptor's own error is no longer replaced by a resend when its cause is the refusal.
 - **runtime** (M152c) — A request whose `Host`, HTTP/2 `:authority` or absolute target is not a
   valid host, or that has two `Host` lines, answers 400 on Node, Deno and Bun, instead of a 500 or
   another path or host. Bun ignores the host of an absolute target.

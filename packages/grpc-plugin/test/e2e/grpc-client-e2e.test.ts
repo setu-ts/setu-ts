@@ -9,6 +9,7 @@
  * @module
  */
 import { createServer } from 'node:http';
+import { constants, createServer as createHttp2Server } from 'node:http2';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Code, ConnectError } from '@connectrpc/connect';
@@ -365,6 +366,176 @@ describeNode('grpcClient — a member calling another through the plugin', () =>
       expect(String((rejected[0] as PromiseRejectedResult).reason)).toContain('billing is off');
       expect(seen).toHaveLength(1);
       expect(runs()).toBe(2);
+    });
+
+    describe('when a server refuses a call before processing it', () => {
+      const reply = Buffer.from([0x0a, 2, 0x6f, 0x6b]); // EchoResponse { response: "ok" }
+      const servers: { close(): unknown }[] = [];
+      const open = new Set<{ destroy(): unknown }>();
+      afterEach(() => {
+        for (const connection of open) connection.destroy();
+        open.clear();
+        for (const server of servers.splice(0)) server.close();
+      });
+
+      /**
+       * A server that runs its first `runs` calls and refuses every later one:
+       * with `REFUSED_STREAM` over HTTP/2, with the marked 503 over HTTP/1.1.
+       * With `onRun`, it tells that it runs a call and never answers it.
+       */
+      async function refusing(
+        id: string,
+        version: '1.1' | '2',
+        runs: number,
+        log: string[],
+        onRun?: () => void,
+      ): Promise<{ id: string; port: number }> {
+        let calls = 0;
+        const refuses = (): boolean => {
+          const refused = ++calls > runs;
+          log.push(`${id} ${refused ? 'refused' : 'ran'}`);
+          return refused;
+        };
+        const server =
+          version === '2'
+            ? createHttp2Server().on('stream', (stream) => {
+                stream.on('error', () => {});
+                stream.resume();
+                if (refuses()) stream.close(constants.NGHTTP2_REFUSED_STREAM);
+                else if (onRun !== undefined) onRun();
+                else {
+                  stream.respond({ ':status': 200, 'content-type': 'application/proto' });
+                  stream.end(reply);
+                }
+              })
+            : createServer((request, response) => {
+                request.resume();
+                if (refuses()) {
+                  response.writeHead(503, {
+                    'content-type': 'application/json',
+                    'x-setu-unprocessed': 'shutdown',
+                  });
+                  response.end('{"code":"unavailable","message":"stopping"}');
+                } else if (onRun !== undefined) onRun();
+                else {
+                  response.writeHead(200, { 'content-type': 'application/proto' });
+                  response.end(reply);
+                }
+              });
+        server.on('connection', (socket: { destroy(): unknown }) => open.add(socket));
+        await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+        servers.push(server);
+        return { id, port: (server.address() as AddressInfo).port };
+      }
+
+      /** Calls once through `interceptor`, on `a` and then `b`. */
+      async function call(
+        version: '1.1' | '2',
+        instances: { id: string; port: number }[],
+        interceptor: Interceptor,
+      ): Promise<PromiseSettledResult<{ response: string }>> {
+        const caller = await startCaller(instances);
+        const { echo } = await definitions();
+        const client = grpcClient(caller.services, echo as never, 'echo', {
+          httpVersion: version,
+          interceptors: [interceptor],
+        }) as unknown as EchoClient;
+        const [result] = await Promise.allSettled([client.echo({ message: 'pay' })]);
+        return result;
+      }
+      const rejection = (result: PromiseSettledResult<unknown>): ConnectError => {
+        expect(result.status).toBe('rejected');
+        return ConnectError.from((result as PromiseRejectedResult).reason);
+      };
+
+      const twice: Interceptor = (next) => async (request) => {
+        await next(request);
+        return next(request);
+      };
+      const again: Interceptor = (next) => (request) => next(request).catch(() => next(request));
+
+      describe.each(['1.1', '2'] as const)('over HTTP/%s', (version) => {
+        it('sends nothing again after an earlier call of the attempt ran', async () => {
+          const log: string[] = [];
+          const a = await refusing('a', version, 1, log);
+          const b = await refusing('b', version, 9, log);
+          const error = rejection(await call(version, [a, b], twice));
+          expect(Code[error.code]).toBe('Unavailable');
+          expect(log).toEqual(['a ran', 'a refused']);
+        });
+
+        it('sends nothing again while an overlapping call of the attempt runs', async () => {
+          const log: string[] = [];
+          let started = (): void => {};
+          const running = new Promise<void>((resolve) => (started = resolve));
+          const a = await refusing('a', version, 1, log, () => started());
+          const b = await refusing('b', version, 9, log);
+          const hedge: Interceptor = (next) => async (request) => {
+            const first = next(request);
+            first.catch(() => {});
+            await running;
+            return Promise.race([first, next(request)]);
+          };
+          const error = rejection(await call(version, [a, b], hedge));
+          expect(Code[error.code]).toBe('Unavailable');
+          expect(log).toEqual(['a ran', 'a refused']);
+        });
+
+        it.each([
+          ['its only call', (next: Next) => next, ['a refused', 'b ran']],
+          ['every call', again, ['a refused', 'a refused', 'b ran']],
+        ])('sends the attempt again when %s was refused', async (_name, interceptor, expected) => {
+          const log: string[] = [];
+          const a = await refusing('a', version, 0, log);
+          const b = await refusing('b', version, 9, log);
+          const result = await call(version, [a, b], interceptor);
+          expect(result).toMatchObject({ status: 'fulfilled', value: { response: 'ok' } });
+          expect(log).toEqual(expected);
+        });
+
+        it('sends the attempt once more only, and names the second refusal', async () => {
+          const log: string[] = [];
+          const a = await refusing('a', version, 0, log);
+          const b = await refusing('b', version, 0, log);
+          const error = rejection(await call(version, [a, b], (next) => next));
+          expect(Code[error.code]).toBe('Unavailable');
+          expect(log).toEqual(['a refused', 'b refused']);
+        });
+
+        it("keeps an interceptor's own error whose cause is the refusal", async () => {
+          const log: string[] = [];
+          const a = await refusing('a', version, 0, log);
+          const b = await refusing('b', version, 9, log);
+          const own: Interceptor = (next) => (request) =>
+            next(request).catch((cause: unknown) =>
+              Promise.reject(new ConnectError('no fallback', Code.NotFound, {}, [], cause)),
+            );
+          const error = rejection(await call(version, [a, b], own));
+          expect([Code[error.code], error.rawMessage]).toEqual(['NotFound', 'no fallback']);
+          expect(log).toEqual(['a refused']);
+        });
+      });
+
+      it('sends again an attempt whose calls were refused and then not connected', async () => {
+        const log: string[] = [];
+        const b = await refusing('b', '1.1', 9, log);
+        const stopping = createServer((request, response) => {
+          request.resume();
+          log.push('a refused');
+          stopping.close();
+          response.writeHead(503, {
+            'content-type': 'application/json',
+            'x-setu-unprocessed': 'shutdown',
+            connection: 'close',
+          });
+          response.end('{"code":"unavailable","message":"stopping"}');
+        });
+        await new Promise<void>((resolve) => stopping.listen(0, '127.0.0.1', resolve));
+        const a = { id: 'a', port: (stopping.address() as AddressInfo).port };
+        const result = await call('1.1', [a, b], again);
+        expect(result).toMatchObject({ status: 'fulfilled', value: { response: 'ok' } });
+        expect(log).toEqual(['a refused', 'b ran']);
+      });
     });
   });
 
