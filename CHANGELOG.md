@@ -53,9 +53,11 @@ All notable changes to this project are documented here. The format follows
   tenant `Acme` can no longer change or delete rows of `acme` on a column that ignores case.
 - **database-plugin** (M152a) — With schema or database isolation, updating an unknown id answers
   `null`, as column isolation does, instead of throwing.
-- **database-plugin, common** (M152a) — A MongoDB write whose write concern was not met, or that the
-  server interrupted (`11601`, as `killOp` does), answers 504 `database-unconfirmed`, not a 503
-  saying it was not applied or a 500.
+- **database-plugin** (M152a) — A Cosmos DB 404 about the container or the read session (substatus
+  1003, 1002) throws on every call, instead of reading as a missing record.
+- **database-plugin, common** (M152a) — An applied MongoDB write whose write concern was not met, or
+  one that the server interrupted (`11601`, as `killOp` does), answers 504 `database-unconfirmed`,
+  not a 503 saying it was not applied or a 500.
 - **database-plugin** (M152a) — A value MySQL refuses as truncated data (1265), such as an unknown
   `ENUM` value, answers 400 through Prisma too.
 - **database-plugin** (M152a) — On MySQL through Drizzle, `update()` returns the row's newest
