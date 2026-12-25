@@ -28,7 +28,7 @@ import { RequestBodyTooLargeError } from '@setu-ts/common';
 const decoder = new TextDecoder();
 
 /** What `URL` may rewrite in a path: dot segments, a backslash, and the characters it encodes. */
-const REWRITTEN_BY_URL = /\/\.|%2e|[\\"<>^`{}]/i;
+const REWRITTEN_BY_URL = /\/\.|%2e|[\\"<>^`{}\u007f-\uffff]/i;
 
 /** Shared empty body — a bodyless request allocates nothing. */
 const EMPTY_BODY = new Uint8Array(0);
@@ -393,18 +393,18 @@ export function releasesOnRefusal(
  * `new URL(u).pathname` was the last full URL parse left on the request path
  * (M87), and it is pure overhead for the overwhelming majority of traffic:
  * the only rewriting `URL` performs on a path is resolving dot-segments
- * (`/a/../b` becomes `/b`, `/a/./b` becomes `/a/b`) and turning backslashes
- * into forward slashes. It does NOT percent-decode and it does NOT collapse
+ * (`/a/../b` becomes `/b`, `/a/./b` becomes `/a/b`), turning backslashes into
+ * forward slashes, and encoding the characters a URL may not hold, such as
+ * `{` or `é`. It does NOT percent-decode and it does NOT collapse
  * empty segments — `/a%2Fb` and `//a` both survive verbatim.
  *
  * The slice is therefore returned as-is unless it contains `/.`, a backslash,
  * a percent-encoded dot (`%2e`/`%2E`) or a character `URL` encodes in a path,
  * where `URL` decides instead. Deno hands such a character over as sent, while
  * Node and Bun have it encoded already. The encoded dots are load-bearing
- * rather than defensive: WHATWG resolves
- * `%2e%2e` as a dot-segment, so `/%2e%2e/admin` normalizes to `/admin`, and a
- * guard testing only literal dots answered `/%2e%2e/admin` — a routing
- * divergence, found by probing this function against `URL` over a corpus
+ * rather than defensive: WHATWG resolves `%2e%2e` as a dot-segment, so
+ * `/%2e%2e/admin` normalizes to `/admin`, and a guard testing only literal dots
+ * answered `/%2e%2e/admin` — a routing divergence, found by probing this function against `URL` over a corpus
  * rather than by reading it. The authority scan stops at the first `/`, `?`
  * or `#` for the same reason: scanning for `/` alone let a slash inside a
  * query pose as the path.
