@@ -6,11 +6,10 @@ import { DENO_LANE_TESTS, DENO_ONLY_SOURCES, denoLaneGroup } from './test-lanes.
 import { belowThreshold, parseCoverageTable, validateTargetSet } from './deno-lane-coverage.ts';
 
 /**
- * Runs the native-runtime proofs in their owning members permission scopes.
+ * Runs the native-runtime proofs, one group per permission scope.
  *
  * `coverageDir` is deleted before the tests run. It has no default, so a unit
- * test has to name a folder of its own and cannot delete the data of a lane
- * running in the same checkout.
+ * test must name a folder and does not delete a running lane's data by default.
  */
 export async function runDenoLane(
   coverageDir: string,
