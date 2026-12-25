@@ -295,12 +295,11 @@ Each member may carry a `deploy` object in `setu.workspace.json`. An absent fiel
   `<name>-workspace`, so the two stacks stay apart. A port both publish is named.
 - The rules of the project's `.dockerignore` are recorded in the member's `deploy.dockerignore` and
   rendered into the root's file, because a member's image is built from the root.
-- When `.gitignore` has a rule with a slash that covers something that moves, such as
-  `/prisma/dev.db`, the project's rules are repeated in `apps/<member>/.gitignore`. The root file is
-  not changed.
+- When `.gitignore` has a rule anchored to a folder that moves, such as `/prisma/dev.db`, the
+  project's rules are repeated in `apps/<member>/.gitignore`. The root file is not changed.
 - A file of yours at a path the workspace writes, such as one under `k8s/`, is refused before the
   first move.
-- A member whose config takes nothing from its transport module is reported by `setu check` as
+- A member whose config imports nothing from its transport module is reported by `setu check` as
   `setu.W009` until you add the printed lines.
 - `adopt` records whether the project's dependencies declare health and metrics support, and moves
   the configured dotenv pair when its path is a single segment. A multi-segment `envFilePath` is

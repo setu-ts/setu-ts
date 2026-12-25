@@ -200,8 +200,9 @@ These are schema migrations. Data migrations come from `setu g migration` and li
 - `add config` on Deno also grants `--allow-read` to the generated start tasks, because
   `ConfigPlugin` treats a file it may not read as missing. An edited task is named instead.
 - `add telemetry` on Node lists each database driver the project declares (`pg`, `mysql2`,
-  `mongodb`) in `instrumentation.mjs`, so its queries record spans. An edited `instrumentation.mjs`
-  is left as it is, and the lines to add are printed.
+  `mongodb`) in `instrumentation.mjs`, so its queries record spans once `TelemetryPlugin`'s
+  `instrumentations` option names it. An edited `instrumentation.mjs` is left as it is, and the
+  lines to add are printed.
 - For generated projects in either style, `setu add` registers the 22 safe zero-configuration
   providers' defaults for validation, worker-pool, secrets, storage, audit, mail, resilience, view,
   idempotency, cqrs, events, messaging, queue, scheduler, websocket, cache, health, metrics,

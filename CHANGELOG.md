@@ -12,17 +12,18 @@ All notable changes to this project are documented here. The format follows
   `unsupportedMediaType(message, details?)` a `415`, completing the factory set; both take optional
   details and carry the 4xx status hint like their neighbours.
 - **cli** (M152d) — `setu generate subscription` and `setu generate responder` write a typed message
-  handler (`.subscription.ts`, `.responder.ts`) with its topic and a queue named after the service,
-  registered through a new `messageHandlers()` plugin.
+  handler with its topic and a queue named after the service: `.subscription.ts` and `.responder.ts`
+  files a new `messageHandlers()` plugin registers, or `.ingress.ts` classes in a class-based
+  project.
 - **cli** (M152d) — `setu add` writes the registration of http-security, config, exceptions,
   session, di and feature-flags instead of printing it, and of vector-store with the new
   `--dimensions <n>`.
 - **cli** (M152d) — A project with a signing secret gets a committed `.env.test` with test-only
   values, which only its tests load, so a fresh clone's tests run. `setu workspace deploy` refuses
   such a value.
-- **cli** (M152d) — `setu check` reports a workspace member that uses nothing from its transport
-  module (`setu.W009`), and a barrel that still registers an earlier layout's `.routes.ts` files
-  (`setu.E021`, `setu.E022`), which `setu sync` no longer drops.
+- **cli** (M152d) — `setu check` reports a workspace member that imports nothing from its transport
+  module (`setu.W009`), a barrel that registers an earlier layout's `.routes.ts` files (`setu.E021`)
+  and a class module's `index.ts` with no registrar (`setu.E022`); `setu sync` keeps those barrels.
 - **cli** (M152d) — `deploy.healthcheck.timeout` in `setu.workspace.json` sets a member's Compose
   healthcheck timeout, and `deploy.dockerignore` adds rules to the root `.dockerignore`.
 - **cli** (M152d) — `workingDirectoryRefusal` from `@setu-ts/cli/node-version` returns the message
@@ -171,8 +172,8 @@ All notable changes to this project are documented here. The format follows
 - **messaging-plugin** (#648) — The batch consumer span carries `messaging.batch.message_count`, the
   number of messages in the batch.
 - **cli** (M152d) — `setu adopt` moves the project's own Docker files, ORM folders, `public/` and
-  credentials file with the member, repeats its `.gitignore` rules there when one with a slash
-  covers what moves, records the broker its config names, and refuses to replace a file under
+  credentials file with the member, repeats its `.gitignore` rules there when one is anchored to a
+  folder that moves, records the broker its config names, and refuses to replace a file under
   `k8s/`.
 - **cli** (M152d) — `setu workspace broker` and `rpc` no longer refuse a member whose queue is on a
   backend or connection of its own; the queue stays there.
@@ -182,9 +183,9 @@ All notable changes to this project are documented here. The format follows
   file is formatted only when it already was.
 - **cli** (M152d) — `setu add idempotency` on full-stack registers the plugin with its store after
   the factory returns.
-- **cli** (M152d) — The Node OpenTelemetry preload, `instrumentation.mjs`, hooks each database
-  driver the project declares, resolves its hook from the project, and does nothing in worker
-  threads.
+- **cli** (M152d) — The Node OpenTelemetry preload, `instrumentation.mjs`, hooks the `pg`, `mysql2`
+  and `mongodb` drivers a project declares, resolves its hook from the project, and does nothing in
+  worker threads.
 - **cli** (M152d) — `setu add realtime-backplane --backplane messaging` writes the topic
   `app.realtime`, which NATS accepts.
 - **cli** (M152d) — `setu add static` is refused on Workers, naming `[assets]`, and `setu add` stops
@@ -193,7 +194,7 @@ All notable changes to this project are documented here. The format follows
   the starter or the application already uses.
 - **cli** (M152d) — The full-stack development server serves `public/`, as production does.
 - **cli** (M152d) — `setu check` no longer reports `setu.W005` for a function service without a
-  `describe` export, or `setu.E001` for a `createApp` another module builds.
+  `describe` export, or `setu.E006` and `setu.W006` for a `createApp` another module builds.
 - **cli** (M152d) — A terminal closed at a question ends the run with exit `129` after rolling back,
   and a repeated SIGHUP no longer cuts the rollback short.
 - **cli** (M152d) — A write that fails names its file, and a run of `setu new` that fails removes

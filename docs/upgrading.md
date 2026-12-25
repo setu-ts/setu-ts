@@ -53,20 +53,21 @@ your code imports.
 
 Run `setu add auth` or `setu add session` again. It writes `.env.test` with test-only secrets,
 allows it in `.gitignore` and, on Node and Deno, adds it to the generated test scripts; commit those
-files. A script you edited is named with the flag to add. A `.env.test` of your own is left alone.
+files. On Workers it updates `test/support/server.ts` instead. A script or server you edited is
+named with what to add. A `.env.test` of your own is left alone.
 
-### Rename the `.routes.ts` controllers `setu.E021` and `setu.E022` name
+### Repair the files `setu.E021` and `setu.E022` name
 
-**Who:** projects whose `src/controllers/index.ts` registers a `.routes.ts` file, and class-based
-modules scaffolded before 0.11 (`@setu-ts/cli`).
+**Who:** projects whose `src/controllers/index.ts` or a module's `index.ts` registers a `.routes.ts`
+file, and class-based modules scaffolded before 0.11 (`@setu-ts/cli`).
 
-`setu sync` no longer drops them; it stops with `setu.E021` or `setu.E022`. Rename each file to
-`.controller.ts`, or delete the module's old `index.ts`, then run `setu sync`.
+`setu sync` no longer drops their routes; it stops. For `setu.E021`, rename each `.routes.ts` file
+to `.controller.ts`. For `setu.E022`, delete the module's old `index.ts`. Then run `setu sync`.
 
 ### Register or rename your own `.subscription.ts` and `.responder.ts` files
 
-**Who:** projects with `@setu-ts/messaging-plugin` and hand-written files of those names in
-`src/messaging/` (`@setu-ts/cli`).
+**Who:** functional and full-stack projects that have messaging, and hand-written files of those
+names in `src/messaging/` (`@setu-ts/cli`).
 
 They are now generated artifacts, and `setu check` fails on them. Export
 `register<Name>Subscription` or `register<Name>Responder` from each, run `setu sync`, and add the
@@ -78,25 +79,29 @@ or keep an `src/messaging/index.ts` of your own.
 **Who:** scripts that pass `--dry-run=true` or another value to a flag that takes none
 (`@setu-ts/cli`).
 
-It is refused with exit `2`. Write `--dry-run`.
+It is refused with exit `2`. Write `--dry-run`, or leave the flag out where the script relied on a
+real run: any value used to turn it off.
 
 ### Call the transport module where `setu.W009` asks for it
 
 **Who:** workspace members made before 0.12, or by `setu adopt` (`@setu-ts/cli`).
 
-`setu check` reports a member that uses nothing from `src/transport/index.ts` as `setu.W009`, and
-`setu check --strict` fails. Add the lines it prints.
+`setu check` reports a member that imports nothing from `src/transport/index.ts` as `setu.W009`, and
+`setu check --strict` fails. Run `setu sync` first if that file is missing, then add the lines the
+finding prints.
 
 ### Check a project `setu adopt` converted with 0.14
 
-**Who:** workspaces made with `setu adopt` from a project that had its own `docker/` files or a
-broker (`@setu-ts/cli`).
+**Who:** workspaces made with `setu adopt` from a project with a broker, or with its own `docker/`,
+`k8s/`, `public/` or ORM files (`@setu-ts/cli`).
 
-`adopt` replaced the files in `docker/` and recorded the `memory` broker. Take your own files back
-from git history into `apps/<member>/docker/`, and give that `compose.yaml` a top-level `name:`
-other than the root one's, or Compose treats both stacks as one. Move ignore rules with a slash,
-such as `/prisma/dev.db`, into `apps/<member>/.gitignore`. Run `setu workspace broker <name>` after
-the member's config calls its transport module.
+- `adopt` replaced files in `docker/` and `k8s/`. Take yours back from git history: the Docker ones
+  into `apps/<member>/docker/`, where `compose.yaml` needs a `name:` other than the root one's, and
+  the `k8s/` ones under another name.
+- It left `public/`, `prisma/`, `drizzle/`, their config files and the credentials file at the root.
+  Move them into `apps/<member>/`, with the ignore rules for them, such as `/prisma/dev.db`.
+- It recorded the `memory` broker. Give the member's messaging call `messagingOptions()` from its
+  transport module, then run `setu workspace broker <name>`.
 
 ### Move Wrangler and `compatibility_date` together on Workers
 
@@ -114,7 +119,8 @@ Add `topic: 'app.realtime'` to `RealtimeBackplanePlugin`. NATS has no stream for
 
 ### Serve `public/` from the full-stack development server
 
-**Who:** full-stack projects with files in `public/`, such as a favicon (`@setu-ts/cli`).
+**Who:** full-stack projects on Node, Deno or Bun with files in `public/`, such as a favicon
+(`@setu-ts/cli`).
 
 In `dev.ts`, add `assetsDir: './public/assets'` beside `loadRequestHandler`. In `setu.config.ts`,
 add `'assetsDir'` to the `Pick<ReactRouterPluginOptions, …>` that `createApp` takes.
@@ -123,8 +129,10 @@ add `'assetsDir'` to the `Pick<ReactRouterPluginOptions, …>` that `createApp` 
 
 **Who:** Node projects with telemetry and a `pg`, `mysql2` or `mongodb` driver (`@setu-ts/cli`).
 
-Run `setu add telemetry` again, so queries record spans and worker threads start no extra loader. A
-file you edited is left alone and the lines to add are printed.
+Run `setu add telemetry` again. The file then hooks the driver and does nothing in worker threads;
+spans also need the `instrumentations` option the command names. In a file you edited, add the
+driver modules it prints and register the hook only when `isMainThread` from `node:worker_threads`
+is true.
 
 ## 0.14.1
 
