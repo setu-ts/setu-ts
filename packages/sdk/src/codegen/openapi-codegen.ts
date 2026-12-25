@@ -1167,6 +1167,26 @@ function buildOpShape(
 
   const hasArgs = queryParams.length > 0 || headerParams.length > 0 || bodyType !== undefined;
 
+  // Query parameters, headers and the body are members of one object.
+  const members = new Map<string, string>(bodyType === undefined ? [] : [['body', 'the body']]);
+  for (const [kind, params] of [
+    ['query parameter', queryParams],
+    ['header', headerParams],
+  ] as const) {
+    for (const { name, wireName } of params) {
+      const origin = `the ${kind} '${wireName}'`;
+      const previous = members.get(name);
+      if (previous !== undefined) {
+        throw new OpenApiCodegenError(
+          `${previous} and ${origin} would both be the argument '${name}'; rename one of them`,
+          path,
+          method,
+        );
+      }
+      members.set(name, origin);
+    }
+  }
+
   return {
     entry,
     pathParams,
