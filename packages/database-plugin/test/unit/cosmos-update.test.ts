@@ -279,7 +279,7 @@ describe('update — the row disappears mid-operation', () => {
 });
 
 describe('update — a 404 that is not about the row', () => {
-  it.each([1002, 1003])('keeps substatus %s on every read and write', async (substatus) => {
+  it.each([1002, 1003, 1013])('keeps substatus %s on every read and write', async (substatus) => {
     const fault = Object.assign(new Error('x'), { code: 404, substatus });
     const read = () => Promise.resolve({ statusCode: 404, substatus });
     const refused = () => Promise.reject(fault);

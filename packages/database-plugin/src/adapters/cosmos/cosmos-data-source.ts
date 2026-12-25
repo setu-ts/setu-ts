@@ -347,7 +347,7 @@ export function createCosmosDataSource(context: CosmosDataSourceContext): IDataS
     const response = await container().item(address.id, address.partitionKey).read();
     // The SDK returns a 404 of a point read instead of throwing it.
     const { substatus } = response;
-    if (response.statusCode === 404 && FAULT_SUBSTATUSES.has(substatus)) {
+    if (response.statusCode === 404 && !isAboutItem(substatus)) {
       throw Object.assign(new Error(`Cosmos DB answered 404 with substatus ${substatus}.`), {
         code: 404,
         substatus,
@@ -850,10 +850,13 @@ export function statusOf(error: unknown): number | undefined {
 }
 
 /**
- * The `substatus` of a 404 that is not about the item: a read session the
- * replica has not reached (1002) and a container that does not exist (1003).
+ * Whether the `substatus` of a 404 says that the item is missing. Any other one
+ * names a fault, such as a read session the replica has not reached (1002) or a
+ * container that does not exist (1003).
  */
-const FAULT_SUBSTATUSES: ReadonlySet<unknown> = new Set([1002, 1003]);
+function isAboutItem(substatus: unknown): boolean {
+  return substatus === undefined || substatus === 0;
+}
 
 /**
  * Whether a 404 is about the item, and not a fault that must reach the caller.
@@ -863,7 +866,7 @@ const FAULT_SUBSTATUSES: ReadonlySet<unknown> = new Set([1002, 1003]);
  */
 function isMissingItem(error: unknown): boolean {
   if (statusOf(error) !== 404) return false;
-  return !FAULT_SUBSTATUSES.has((error as { substatus?: unknown }).substatus);
+  return isAboutItem((error as { substatus?: unknown }).substatus);
 }
 
 /**
