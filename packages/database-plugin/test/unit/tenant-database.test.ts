@@ -2020,6 +2020,25 @@ describe('tenant database arm — the pool under churn and shutdown', () => {
     expect(closed).toEqual(['a', 'b', 'c', 'd', 'f']);
   });
 
+  it('leaves half the pool open when no close ever finishes', async () => {
+    const { tenants, closed, tick } = clockedPool(
+      { maxOpen: 8 },
+      { onClose: () => new Promise(() => {}) },
+    );
+    const ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+    for (const id of ids) (await tenants.acquire(id)).release();
+    tick(100);
+    tenants.acquire('new').catch(() => undefined);
+    for (let i = 0; i < 600; i++) {
+      await settled();
+      tick(1_000);
+    }
+    // Four hold half the slots and are replaced once more; then the pool stops.
+    expect(closed).toEqual(['a', 'b', 'c', 'd', 'e']);
+    for (const id of ['f', 'g', 'h']) (await tenants.acquire(id)).release();
+    expect(closed).toHaveLength(5);
+  });
+
   it('replaces a hung close again once another close has finished', async () => {
     const stuck = Promise.withResolvers<void>();
     const { tenants, closed, tick } = clockedPool(

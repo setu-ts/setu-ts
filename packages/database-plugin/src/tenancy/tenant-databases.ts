@@ -554,7 +554,8 @@ export class TenantDatabases {
    * A close that has hung is replaced by closing one more service. Two hung in
    * a row mean that closing does not work at the moment: replacing them would
    * only take more tenants' services away, so the pool tries again when the
-   * older one is `HUNG_CLOSE_WINDOW_MS` old.
+   * older one is `HUNG_CLOSE_WINDOW_MS` old. It stops for good once hung closes
+   * hold more than half the slots: the tenants still open keep theirs.
    */
   #makeRoom(): void {
     this.#clearTimer();
@@ -576,7 +577,7 @@ export class TenantDatabases {
       hungInRow++;
       next = Math.min(next, retry);
     }
-    if (hungInRow < 2) excess += hung;
+    if (hungInRow < 2 && hung <= Math.ceil(this.#maxOpen / 2)) excess += hung;
     for (const entry of this.#open.values()) {
       if (excess <= 0) break;
       if (entry.uses > 0) continue;

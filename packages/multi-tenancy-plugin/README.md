@@ -287,7 +287,7 @@ tenant without a service arrives at the bound:
   new tenants wait until `acquireTimeoutMs`. After two closes in a row have hung, the pool closes no
   further service in their place until the older one has run for 30 seconds or another close
   finishes; new tenants can wait until `acquireTimeoutMs` meanwhile, although idle services are
-  open.
+  open. Once hung closes hold more than half of `maxOpen`, they are no longer replaced at all.
 
 A number outside its range throws `RangeError` when `createDatabaseTenantDataStore` is called, and
 each option needs `databases`.
