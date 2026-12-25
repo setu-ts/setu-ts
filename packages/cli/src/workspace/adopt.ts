@@ -661,8 +661,8 @@ function credentialsEntry(
   if (credentials.kind === 'unreadable') {
     return {
       note:
-        `${CONFIG_MODULE} does not give credentialsFile.path in one literal, so no credentials file was moved: ` +
-        `move it under ${memberRoot} by hand if the path is relative.`,
+        `setu could not tell from ${CONFIG_MODULE} which credentials file the app reads, so none was moved: ` +
+        `move it under ${memberRoot} by hand if its path is relative.`,
     };
   }
   // An absolute path names the same file wherever the process starts.

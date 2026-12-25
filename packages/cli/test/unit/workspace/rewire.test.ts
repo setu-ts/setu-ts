@@ -2126,7 +2126,21 @@ describe('a gRPC caller member — the discovery it needs', () => {
     expect(refused.err).not.toContain('import { ServiceDiscoveryPlugin }');
     // The map import is already in the config, so it is not reprinted.
     expect(refused.err).not.toContain('import { discoveryOptions }');
-    expect(ws.fs.projectWrites).toHaveLength(before);
+    // The option beside a call of its own would register the plugin twice.
+    const without = ws.read('apps/web/setu.config.ts');
+    await ws.write(
+      'apps/web/setu.config.ts',
+      "import { ServiceDiscoveryPlugin as Own } from '@setu-ts/service-discovery-plugin';\n" +
+        `${without}\nexport const own = Own({ provider: 'static', services: {} });\n`,
+    );
+    const doubled = await ws.run(['workspace', 'rpc', 'billing', 'grpc']);
+    expect(doubled.code).toBe(1);
+    expect(doubled.err).toMatch(
+      /in place of your own ServiceDiscoveryPlugin call.*\n\s*serviceDiscovery: discoveryOptions\(\),/,
+    );
+    expect(refused.err).not.toContain('in place of');
+    await ws.write('apps/web/setu.config.ts', without);
+    expect(ws.fs.projectWrites).toHaveLength(before + 2);
     // Hand-wire it back: the switch proceeds and the manifest gains the package.
     const restored = ws
       .read('apps/web/setu.config.ts')

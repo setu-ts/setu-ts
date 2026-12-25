@@ -215,7 +215,7 @@ describe('the credentials file', () => {
   });
 
   it.each([
-    ['process.env.CREDENTIALS', 'does not give credentialsFile.path in one literal'],
+    ['process.env.CREDENTIALS', 'which credentials file the app reads, so none was moved'],
     ["'../shared/credentials.json'", 'is outside the project'],
   ])('prints a step for %s', async (path, step) => {
     const { code, out } = await adopt({ [CONFIG]: withPath(path) });
@@ -223,29 +223,47 @@ describe('the credentials file', () => {
     expect(out).toContain(step);
   });
 
-  it('is not taken from an option that belongs to something else', async () => {
-    const files = {
-      '/work/shop/secrets/prod.json': 'the app\n',
-      '/work/shop/vendor/credentials.json': 'a tool\n',
-    };
-    const vendor =
-      "export const tool = { credentialsFile: { path: 'vendor/credentials.json' } };\n";
-    const both = await adopt({ [CONFIG]: withPath("'secrets/prod.json'") + vendor, ...files });
-    expect(both.fs.read('/work/shop/apps/shop/secrets/prod.json')).toBe('the app\n');
-    expect(both.fs.read('/work/shop/vendor/credentials.json')).toBe('a tool\n');
-
-    // Alone it may still reach SecretsPlugin through a name, so nothing is guessed.
-    const alone = await adopt({ [CONFIG]: vendor, ...files });
-    expect(alone.fs.read('/work/shop/vendor/credentials.json')).toBe('a tool\n');
-    expect(alone.out).toContain('does not give credentialsFile.path in one literal');
+  it.each([
+    [
+      'only something else sets it',
+      "export const tool = { credentialsFile: { path: 'vendor/credentials.json' } };\n",
+    ],
+    [
+      'something else sets it too',
+      withPath("'secrets/prod.json'") +
+        "export const tool = { credentialsFile: { path: 'vendor/credentials.json' } };\n",
+    ],
+    [
+      'the app chooses between two',
+      `${SECRETS}const prod = { credentialsFile: { path: 'secrets/prod.json' } };\n` +
+        "SecretsPlugin({ provider: 'credentials-file', options: process.env.CI ? prod : " +
+        "{ credentialsFile: { path: 'vendor/credentials.json' } } });\n",
+    ],
+  ])('is not guessed when %s', async (_, source) => {
+    const { code, fs, out } = await adopt({
+      [CONFIG]: source,
+      '/work/shop/secrets/prod.json': 'one\n',
+      '/work/shop/vendor/credentials.json': 'two\n',
+    });
+    expect(code).toBe(0);
+    expect(fs.read('/work/shop/secrets/prod.json')).toBe('one\n');
+    expect(fs.read('/work/shop/vendor/credentials.json')).toBe('two\n');
+    expect(out).toContain('which credentials file the app reads, so none was moved');
   });
 
-  it('is read from the option a starter takes', async () => {
+  it.each([
+    [
+      'createFullStackAppFromConfig',
+      '@setu-ts/full-stack-starter',
+      '{ app: () => ({ secrets: SECRETS }) }',
+    ],
+    ['createFullStackApp', '@setu-ts/full-stack-starter', '{ secrets: SECRETS }'],
+    ['SecretsPlugin', 'npm:@setu-ts/secrets-plugin@^0.14', 'SECRETS'],
+  ])('is read from what %s of %s is given', async (name, from, argument) => {
+    const secrets =
+      "{ provider: 'credentials-file', options: { credentialsFile: { path: 'secrets/prod.json' } } }";
     const { fs } = await adopt({
-      [CONFIG]:
-        "import { createFullStackAppFromConfig } from '@setu-ts/full-stack-starter';\n" +
-        "createFullStackAppFromConfig({ app: () => ({ secrets: { provider: 'credentials-file', " +
-        "options: { credentialsFile: { path: 'secrets/prod.json' } } } }) });\n",
+      [CONFIG]: `import { ${name} } from '${from}';\n${name}(${argument.replace('SECRETS', secrets)});\n`,
       '/work/shop/secrets/prod.json': 'the app\n',
     });
     expect(fs.read('/work/shop/apps/shop/secrets/prod.json')).toBe('the app\n');

@@ -485,34 +485,37 @@ function readCapability(
 /**
  * Reads the credentials file's path: the one literal, the default, or neither.
  *
- * Only an option written in a `SecretsPlugin` or starter call is known to be the
- * application's. One written anywhere else may be passed to such a call or be another
- * tool's, so on its own it makes the path unreadable rather than wrong.
+ * The path is known when `credentialsFile` is written once, in a call of something a
+ * `@setu-ts` package exports: `SecretsPlugin`, or a starter that takes its options. A
+ * second one, or one written anywhere else, may or may not be the one in use, so the
+ * path is unreadable then rather than guessed.
  */
 function readCredentials(program: AstNode): CredentialsFact {
-  const calls = [
-    { symbol: 'SecretsPlugin', pkg: 'secrets-plugin' },
-    ...STARTER_ARMS.map(({ symbol, pkg }) => ({ symbol, pkg })),
-  ].map(({ symbol, pkg }) => ({
-    symbol,
-    names: importedNames(program, symbol, `@setu-ts/${pkg}`),
-  }));
+  const imported = new Set<string>();
+  for (const statement of nodeList(program.body)) {
+    if (statement.type !== 'ImportDeclaration') continue;
+    if (!/^(?:npm:)?@setu-ts\//.test(stringValue(statement.source) ?? '')) continue;
+    for (const entry of nodeList(statement.specifiers)) {
+      const local = identifierName(entry.local);
+      if (local !== undefined) imported.add(local);
+    }
+  }
+  const configures = (node: AstNode): boolean => {
+    if (node.type !== 'CallExpression' || !isNode(node.callee)) return false;
+    const callee = node.callee;
+    const root = callee.type === 'MemberExpression' ? callee.object : callee;
+    return imported.has(identifierName(root) ?? '');
+  };
   const paths: (string | undefined)[] = [];
-  let elsewhere = false;
   walk(program, (node, ancestors) => {
     if (node.type !== 'ObjectProperty' || propertyName(node) !== 'credentialsFile') return;
-    const configured = ancestors.some((ancestor) =>
-      calls.some((call) => callsImported(ancestor, call.symbol, call.names)),
-    );
-    if (!configured) {
-      elsewhere = true;
-      return;
-    }
     const object = unwrap(node.value);
     const path = nodeList(object?.properties).find((entry) => propertyName(entry) === 'path');
-    paths.push(path === undefined ? undefined : literalText(path.value));
+    paths.push(
+      path === undefined || !ancestors.some(configures) ? undefined : literalText(path.value),
+    );
   });
-  if (paths.length === 0) return { kind: elsewhere ? 'unreadable' : 'default' };
+  if (paths.length === 0) return { kind: 'default' };
   const [path] = paths;
   return paths.length === 1 && path !== undefined ? { kind: 'path', path } : { kind: 'unreadable' };
 }

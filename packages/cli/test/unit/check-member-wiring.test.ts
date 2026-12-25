@@ -144,7 +144,7 @@ describe('an adopted member', () => {
   it.each([
     ['an empty map', '{}', true],
     ['a map of its own', "{ billing: [{ host: 'b', port: 1 }] }", false],
-  ])('is not offered a second discovery beside %s it registers', async (_, services, replaced) => {
+  ])('is told to replace %s it registers, or nothing', async (_, services, replaced) => {
     const h = await adopted('full-stack', '--runtime', 'node');
     await h.edit(
       CONFIG,
@@ -154,8 +154,11 @@ describe('an adopted member', () => {
     );
     expect(await h.run(MEMBER, 'check')).toBe(0);
     const lines = printed(h.out, /setu\.W009|src\/transport\/index\.ts, so/, '    ');
-    expect(lines).not.toContain('serviceDiscovery: discoveryOptions(),');
-    expect(lines.includes('Discovery(discoveryOptions()),')).toBe(replaced);
+    const at = lines.indexOf('serviceDiscovery: discoveryOptions(),');
+    expect(at >= 0).toBe(replaced);
+    if (replaced)
+      expect(lines[at - 1]).toContain('in place of your own ServiceDiscoveryPlugin call');
+    expect(lines.join('\n')).not.toContain('Discovery(discoveryOptions())');
   });
 
   it('is not told to move a broker of its own', async () => {
