@@ -450,10 +450,10 @@ opaque 500/error fallback. The body cap's omission does not remove a native runt
 
 While the application drains, a client with a kept-alive connection is told to close it with its
 next response, so it moves to another instance instead of collecting `503`s. On Node and Bun a
-connection stays open where closing it could cost the client its response: while the body of its
-request is still arriving. A refused request with a declared body of at most 64 KiB is read first,
-for at most 250 ms, so that its connection can close too. On Node a request that `@hono/node-server`
-refuses itself may keep its connection.
+connection stays open where closing it could cost the client its response: when the body of its
+request may still be arriving, because nothing has read it to its end. Of a request refused with the
+drain's `503`, a declared body of at most 64 KiB is read for at most 250 ms, so that its connection
+can close too. On Node a request that `@hono/node-server` refuses itself may keep its connection.
 
 On Cloudflare Workers an invocation may end with its response, and work still pending is cancelled.
 `runtime.waitUntil` (present only when `RuntimePlugin({ waitUntil })` was given the module import)

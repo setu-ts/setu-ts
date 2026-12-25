@@ -79,8 +79,8 @@ to 20 seconds; `OTEL_EXPORTER_OTLP_TIMEOUT` (milliseconds) shortens each of the 
 
 The optional peers also accept 1.30 and 2.x, so the plugin installs beside libraries that bring
 them, such as `@google-cloud/bigtable` 6. Exporting with 1.x loaded is refused at start with an
-error naming the package. When npm refuses to add this plugin to a project that already has such a
-library, run `npm install @opentelemetry/api@~1.10.0` first.
+error naming the package. When npm refuses to add or upgrade this plugin in a project that already
+has such a library, run `npm install @opentelemetry/api@~1.10.0` first.
 
 OTLP omits non-finite points. A non-finite observation that leaves a counter total or histogram
 aggregate non-finite keeps that series out of later OTLP exports. A gauge can reappear after a

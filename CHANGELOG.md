@@ -18,8 +18,8 @@ All notable changes to this project are documented here. The format follows
 - **common** (M152c) — `@setu-ts/common/body-stream`, for a custom `IRequest`: `boundedBodyStream`
   with `BodyStreamOptions`, `asBodyReadFailure`, `bodyTakenError` and `isInProcessFormData`.
 - **openapi-plugin, sdk, kernel, common** (M152c) — Documents name the version header or media type
-  of each operation whose version is known, and generated clients send it.
-  `RouteInfo.versionSelector`, a `RouteVersionSelector`, says where it is read.
+  of each operation whose version is known, and generated clients send it, unless the route declares
+  that header itself. `RouteInfo.versionSelector`, a `RouteVersionSelector`, says where it is read.
 - **website** (M152c) — Each problem type under `https://setu-ts.dev/errors` has a page that says
   what it means and what a client can do.
 - **common** (M152c) — `TELEMETRY_SPAN_KEY` is exported here; `telemetry-plugin` still exports it.
@@ -67,7 +67,8 @@ All notable changes to this project are documented here. The format follows
 - **openapi-plugin** (M152c) — A document no longer holds a `$ref` to `#` when a schema that refers
   to itself is reached through a list or a second schema.
 - **openapi-plugin** (M152c) — An anonymous object or array schema is a component when two places
-  use it and inline when one does. Some component names change.
+  use it and inline when one does, and a copy of a schema with an id no longer gets a second
+  component. Some component names change.
 - **openapi-plugin** (M152c) — A `formFile()` field keeps its title, examples and other annotations.
 - **kernel** (M152c) — The start warning about response schemas that cannot be enforced leaves out
   responses that declare no schema.

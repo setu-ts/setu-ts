@@ -12834,8 +12834,8 @@ without `spanProcessor: 'batch'` or with `tracerProviderFactory`.
 
 With the built-in exporter, an OTLP export that fails is logged as one `warn`, and its recovery as
 one `info` once an export succeeds and none has failed for 60 seconds. Where the runtime has
-`waitUntil`, each export is handed to it, and the batch processor is flushed at the end of every
-sampled span without a local parent.
+`waitUntil`, that exporter hands each export to it, and the batch processor is flushed at the end of
+every sampled span without a local parent.
 
 ### Registration
 
@@ -17077,11 +17077,11 @@ Contract notes:
 - `IHttpAdapter.beginDrain?(handle)` (0.14.0) starts the drain while in-flight requests continue:
   the Node adapter sends HTTP/2 `GOAWAY` to every session (and to any that opens later) and closes
   idle HTTP/1.1 connections. Since 0.15.0 an HTTP/1.1 response during the drain closes its
-  connection: on Node and Bun the server closes it, except while the request body is still arriving
-  or, on Node, when `@hono/node-server` refused the request itself; on Deno the response carries
-  `Connection: close` and the client closes. Deno sends no `GOAWAY` (`Deno.serve` has no session
-  control) and says so once at `listen` when HTTP/2 is configured; Bun serves HTTP/2 through the
-  Node adapter. Workers omits the method.
+  connection: on Node and Bun the server closes it, except while the request body may still be
+  arriving or, on Node, when `@hono/node-server` refused the request itself; on Deno the response
+  carries `Connection: close` and the client closes. Deno sends no `GOAWAY` (`Deno.serve` has no
+  session control) and says so once at `listen` when HTTP/2 is configured; Bun serves HTTP/2 through
+  the Node adapter. Workers omits the method.
 - `IHttpAdapter.close(handle)` stops accepting requests at once and resolves when the adapter has
   finished closing: the promise settles when the adapter finished closing, or when its bound is
   reached. On Node and Bun, connections still open after 1 000 ms are ended — Node also ends the

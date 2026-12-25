@@ -292,7 +292,7 @@ Google's default stays.
 
 **With `@setu-ts/telemetry-plugin`.** `@google-cloud/bigtable` 6 depends on
 `@opentelemetry/resources` 1. The telemetry and metrics plugins install beside it, except that npm
-can refuse to add one to a project that already has Bigtable: run
+can refuse to add or upgrade one in a project that already has Bigtable: run
 `npm install @opentelemetry/api@~1.10.0` first. Exporting needs a later version, so an application
 that exports lists `@opentelemetry/resources@^3.1.2` and the plugin's other OpenTelemetry peers in
 its own `package.json`; for the telemetry plugin `setu new --template microservice` and `setu add`

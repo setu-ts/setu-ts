@@ -27,8 +27,8 @@ The optional peers also accept the older versions that other libraries bring, so
 beside `@google-cloud/bigtable` 6 and `@sentry/node` 10. Exporting needs 2.x or later: with
 `@opentelemetry/resources` 1.x loaded, `app.start()` rejects and names `^3.1.2`. An application that
 exports beside Bigtable therefore lists `@opentelemetry/resources@^3.1.2` itself; the CLI writes it.
-When npm refuses to add this plugin to a project that already has one of the two libraries, run
-`npm install @opentelemetry/api@~1.10.0` first.
+When npm refuses to add or upgrade this plugin in a project that already has one of the two
+libraries, run `npm install @opentelemetry/api@~1.10.0` first.
 
 ## Installation
 
@@ -137,8 +137,8 @@ not answer. Set `OTEL_EXPORTER_OTLP_TIMEOUT` (milliseconds) to shorten that.
 
 ## Cloudflare Workers
 
-A Worker may stop once its response is sent. Pass `waitUntil` to `RuntimePlugin`, and the plugin
-keeps the invocation alive until its spans are out:
+A Worker may stop once its response is sent. Pass `waitUntil` to `RuntimePlugin`, and with the
+built-in exporter the plugin keeps the invocation alive until its spans are out:
 
 ```ts
 import { waitUntil } from 'cloudflare:workers';

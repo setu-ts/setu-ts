@@ -373,10 +373,10 @@ ws.route('/ws', handlers, { protocols: ['chat', 'json'] });
 - **A route with no `onError` logs its failures.** That includes every decorated gateway. An error
   that maps to a 4xx status is a `warn`, any other an `error` with its stack; the line names the
   route and the event, and carries the error's own message. The plugin adds nothing of the frame,
-  but a message your code builds from the input is logged as written, so keep secrets out of it. A
-  write to another connection that has closed is a `warn`. Two kinds are logged at `debug` only,
-  because any client can cause them: a socket error, and a write to the handler's own connection
-  after its client left.
+  but the message, and the stack of an `error`, are logged as thrown and can quote the input: a
+  `JSON.parse` error quotes the frame. A write to another connection that has closed is a `warn`.
+  Two kinds are logged at `debug` only, because any client can cause them: a socket error, and a
+  write to the handler's own connection after its client left.
 - **Backpressure is not managed for you.** `send` hands the frame to the platform socket. A slow
   consumer with a fast producer will buffer in the runtime; throttle at the application level.
 - **Shutdown.** `onClose` closes every live connection with `1001` (going away) and stops the

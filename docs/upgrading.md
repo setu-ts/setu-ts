@@ -65,8 +65,9 @@ on Node. The client still sees close code `1009`, but the route's `onClose` gets
 **Who:** applications whose `versioning` strategy is `header` or `media-type`, and that publish an
 OpenAPI document.
 
-- Regenerate each client. A generated `@setu-ts/sdk` client then sends its version by itself; until
-  then it reaches the default version, as before.
+- Regenerate each client. A generated `@setu-ts/sdk` client then sends its version by itself, unless
+  your route declares the version header, which stays an argument. Until then it reaches the default
+  version, as before.
 - With another generator under `header`, pass the new required header parameter. It is absent when
   your route declares that header itself, and when the header is `Accept`, `Content-Type` or
   `Authorization`.
@@ -77,8 +78,10 @@ OpenAPI document.
 **Who:** API clients generated from documents with shared or self-referring schemas.
 
 An anonymous object or array that two places use is now a component, one that a single place uses is
-inline, and a schema that refers to itself is written correctly. Regenerate the client, and rename
-the types your code imports. To keep a name fixed, give the schema `.meta({ id })`.
+inline, a described or refined copy of a schema with an id refers to that component instead of a
+second one (`Address2`), and a schema that refers to itself is written correctly. Regenerate the
+client, and rename the types your code imports. To keep a name fixed, give the schema
+`.meta({ id })`.
 
 ### Set the `service.name` of your traces and metrics
 

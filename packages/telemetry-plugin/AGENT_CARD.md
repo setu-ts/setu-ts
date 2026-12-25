@@ -41,13 +41,13 @@ export function registerOrderRoutes(router: IRouterApi): void {
 ## Behaviour the types do not show
 
 - Sampling honors the parent by default. `sampling.parentBased: false` uses the bare sampler.
-  Allowlist it with `baggage.keys`. Read with `telemetry.activeBaggage?.()`. `copyToSpans` needs
-  redaction.
+  Allowlist baggage with `baggage.keys`. Read with `telemetry.activeBaggage?.()`. `copyToSpans`
+  needs redaction.
 - No exporter: no SDK loads; callbacks run.
 - `withSpan` always ends its span and marks thrown errors before rethrowing.
 - `serviceName` defaults to `process.env.OTEL_SERVICE_NAME`, else `unknown_service`; OTLP needs
   `endpoint`.
-- Server spans are errors from 500 up. An OTLP (built-in) outage logs one `warn`, one `info`.
+- Server spans are errors from 500 up. A built-in OTLP outage logs one `warn`, one `info`.
 - On Workers pass `RuntimePlugin({ waitUntil })`, or spans die with the response.
 - Pass `links` to `withSpan` for fan-in, such as a broker batch.
 - Request middleware runs at priority 30, propagates W3C traceparent and names server spans
