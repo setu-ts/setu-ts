@@ -247,9 +247,8 @@ export class FakeAmqpQueueChannel implements IAmqpQueueChannel {
   }
 
   close(): Promise<void> {
+    // The messages belong to the broker, so closing a channel keeps them.
     this.#record('close', []);
-    this.#readyBuffers.clear();
-    this.#delayBuffers.clear();
     return Promise.resolve();
   }
 }

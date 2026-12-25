@@ -25,6 +25,7 @@ import {
 } from '@setu-ts/common';
 import type { ISerializer } from '../serializers/serializer.ts';
 import type { MessageBrokerAdapter } from './message-broker.ts';
+import { type GuardedLogger, guardLogger } from './broker-logger.ts';
 import { describeError, describeLogText } from './describe-error.ts';
 import { IntegrationEventRejectedError, PublishTimeoutError } from '../errors.ts';
 import { normalizeTransportHeaders, type TransportHeaderValue } from './header-normalize.ts';
@@ -503,7 +504,9 @@ async function resolveClient(
     return injectedClient;
   }
   const amqplib = await loadAmqplib();
-  const connection = await amqplib.connect(url);
+  // Without `noDelay` the socket holds a small frame back until the previous one
+  // is acknowledged, up to 40 ms, and a publish is several small frames.
+  const connection = await amqplib.connect(url, { noDelay: true });
   return connection as unknown as IAmqpConnection;
 }
 
@@ -624,11 +627,13 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
   #persistentMessages: boolean;
   #publishTimeoutMs: number;
   #consumerOptions: ConsumerOptions;
-  #logger?: { error: (msg: string) => void; warn?: (msg: string) => void };
+  #logger: GuardedLogger | undefined;
   #connection: IAmqpConnection | null = null;
   #channel: unknown | null = null;
   /** The channels this broker opened that have emitted `close`. */
   readonly #closedChannels = new WeakSet<object>();
+  /** Exchanges declared for publishing, per channel: a reopened channel has none. */
+  readonly #declaredExchanges = new WeakMap<object, Map<string, Promise<void>>>();
   /**
    * Whether `#channel` is a confirm channel. Set by the ONE channel factory,
    * {@linkcode RabbitMqBroker.#createChannel}, so the drive-mode reconnect
@@ -700,15 +705,10 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     this.#persistentMessages = options?.persistentMessages ?? true;
     this.#publishTimeoutMs = resolvePublishTimeoutMs(options?.publishTimeoutMs);
     this.#consumerOptions = resolveConsumerOptions(options);
-    if (options?.logger) {
-      this.#logger = options.logger;
-    }
+    this.#logger = guardLogger(options?.logger);
     this.#activeConsumers = new Map();
     this.#rr = new RequestReplyCore({
-      warn: (message) => {
-        const logger = this.#logger;
-        (logger?.warn ?? logger?.error)?.call(logger, message);
-      },
+      warn: (message) => this.#logger?.warn(message),
       publish: (topic, message, headers) => this.publishWithHeaders(topic, message, headers ?? {}),
       subscribe: (topic, handler, options) => this.subscribe(topic, handler, options),
       uuid: () => this.#runtime.uuid(),
@@ -1056,9 +1056,7 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     await withDeadline(
       async (signal) => {
         // The default exchange already exists and cannot be declared.
-        if (exchange !== '') {
-          await channel.assertExchange(exchange, 'topic', { durable: true });
-        }
+        if (exchange !== '') await this.#declareExchange(channel, exchange);
         if (!confirmed) {
           channel.publish(exchange, routingKey, content, outgoing);
           return;
@@ -1420,17 +1418,11 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
     await this.#applyPrefetch(channel, prefetch);
     if (!this.#warnedUnconfirmed) {
       this.#warnedUnconfirmed = true;
-      const message =
+      this.#logger?.warn(
         'RabbitMqBroker: the injected AMQP connection has no ' +
-        'createConfirmChannel(), so publishes are NOT confirmed: publish() resolves ' +
-        'before RabbitMQ has stored the message, and a broker failure can lose it';
-      // Called as a method, never detached: a logger may keep its state in
-      // private fields (the M52c `logQueries` defect).
-      if (this.#logger?.warn !== undefined) {
-        this.#logger.warn(message);
-      } else {
-        this.#logger?.error(message);
-      }
+          'createConfirmChannel(), so publishes are NOT confirmed: publish() resolves ' +
+          'before RabbitMQ has stored the message, and a broker failure can lose it',
+      );
     }
     return channel;
   }
@@ -1504,6 +1496,33 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
       assertExchange(exchange: string, type: string, options?: unknown): Promise<void>;
     };
     await realChannel.assertExchange(this.#exchangeName, 'topic', { durable: true });
+  }
+
+  /**
+   * Declares a publish's exchange once per channel: a declaration per message
+   * costs every message a round trip to the broker. A declaration that failed is
+   * not remembered. When an exchange is deleted while the application runs,
+   * RabbitMQ closes the channel at the next publish, and the channel that
+   * replaces it declares the exchange again.
+   */
+  #declareExchange(
+    channel: { assertExchange(exchange: string, type: string, options?: unknown): Promise<void> },
+    exchange: string,
+  ): Promise<void> {
+    let declared = this.#declaredExchanges.get(channel);
+    if (declared === undefined) {
+      declared = new Map();
+      this.#declaredExchanges.set(channel, declared);
+    }
+    const known = declared.get(exchange);
+    if (known !== undefined) return known;
+    const declaration = (async (): Promise<void> => {
+      await channel.assertExchange(exchange, 'topic', { durable: true });
+    })();
+    declared.set(exchange, declaration);
+    const names = declared;
+    declaration.catch(() => names.delete(exchange));
+    return declaration;
   }
 
   /**
@@ -1773,23 +1792,14 @@ export class RabbitMqBroker implements MessageBrokerAdapter {
   }
 
   /**
-   * Reports one failure line through the logger without letting a throwing
-   * reporter change the delivery's outcome. The reporter is an
-   * application-supplied callback with no non-throwing contract, and
-   * {@linkcode RabbitMqBroker.#disposeDelivery} treats ANY throw inside it as
-   * a failed disposition that starts recovery — so a logger that threw while
-   * reporting a handler failure would cost the message its ack, and one that
-   * threw from the `catch` would stop the recovery it reports. Called as a
-   * method, never detached: a logger may keep its state in private fields.
+   * Reports one failure line. {@linkcode RabbitMqBroker.#disposeDelivery} treats
+   * any throw inside it as a failed disposition that starts recovery, which is
+   * why the logger is guarded where the broker takes it.
    *
    * @param line - The complete diagnostic; never a message body
    */
   #reportFailure(line: string): void {
-    try {
-      this.#logger?.error(line);
-    } catch {
-      // Swallowed deliberately — see above, and the NATS adapter's `fail`.
-    }
+    this.#logger?.error(line);
   }
 
   /**

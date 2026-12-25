@@ -111,6 +111,14 @@ describe('QueueService - coverage', () => {
       await service.connect();
     });
 
+    it('refuses a delay that is not a finite number, which would hold back other jobs', async () => {
+      for (const delayMs of [NaN, Infinity, -Infinity]) {
+        await expect(service.add('delayed-test', {}, { delayMs })).rejects.toThrow(
+          new RangeError('queue-plugin: options.delayMs must be a finite number of milliseconds'),
+        );
+      }
+    });
+
     it('add with delayMs schedules job for future', async () => {
       const id = await service.add('delayed-test', {}, { delayMs: 5000 });
       expect(id).toBeTruthy();

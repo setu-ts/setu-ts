@@ -83,15 +83,17 @@ M95b §3.3) drives the broker through a real `docker stop`/`start` and asserts t
 health claim turned on: `up` while running, `down` while stopped, `up` again after restart — and
 that the two states get DIFFERENT answers. Its publishes are load-bearing, not setup: against this
 emulator the management probe resolves `unknown` in both states, so the data-plane evidence window
-is the only signal, and each health answer is preceded by the publish that populates it. Unlike the
-e2e suite, this one restarts `he-sb` itself and leaves it running, so **it is repeatable** —
-measured, two consecutive runs against a 21-minute-old container both pass with no restart between
-them. That is the difference from the e2e suite below, whose RPC step is what fails on a second run
-against a persistent emulator. This suite is deliberately **local-only** for the two reasons that do
-apply: the image is large, and a management probe that falls back to the data connection string
-addresses the AMQP data endpoint, which cannot answer administration calls (see the health-indicator
-note below) — and `test/apps-gate.test.ts` asserts that local-only decision so it reads as a
-recorded choice rather than a gap.
+is the only signal, and each health answer is preceded by the publish that populates it. A second
+case publishes nothing: a service that only consumes goes `down` when its receive fails and `up`
+again when its subscription can be peeked. Unlike the e2e suite, this one restarts the emulator
+container itself (`he-sb`, or the name in `SERVICE_BUS_EMULATOR_CONTAINER`) and leaves it running,
+so **it is repeatable** — measured, two consecutive runs against a 21-minute-old container both pass
+with no restart between them. That is the difference from the e2e suite below, whose RPC step is
+what fails on a second run against a persistent emulator. This suite is deliberately **local-only**
+for the two reasons that do apply: the image is large, and a management probe that falls back to the
+data connection string addresses the AMQP data endpoint, which cannot answer administration calls
+(see the health-indicator note below) — and `test/apps-gate.test.ts` asserts that local-only
+decision so it reads as a recorded choice rather than a gap.
 
 **What it proves that a fake cannot:** that `createReceiver(topicName, subscriptionName)` with
 `autoCompleteMessages: false` really hands settlement to the receiver, that `completeMessage` and
@@ -159,11 +161,12 @@ broker records the outcome of every real publish — the data plane — in an ev
 `reachability()` consults before the management probe, so a stopped emulator resolves `false` and
 `/ready` answers `503`. This paragraph previously ended "do not use the emulator to exercise health
 transitions"; that was true of the management probe alone and is now false of the indicator, so the
-guidance is: **drive health transitions through real publishes, never by polling `/health` alone.**
-A poll-only test learns nothing here, because with an empty evidence window every answer still falls
-through to the management probe — which is exactly why the outage suite's publishes are
-load-bearing. A publish against a stopped broker also holds the request for the SDK's full retry
-budget — shorten it with `retryOptions` (X28-6) if a test needs to fail fast.
+guidance is: **drive health transitions through real publishes or an open subscription, never by
+polling `/health` alone.** A test that does neither learns nothing here, because with an empty
+evidence window every answer still falls through to the management probe — which is exactly why the
+outage suite's publishes are load-bearing. A publish against a stopped broker also holds the request
+for the SDK's full retry budget — shorten it with `retryOptions` (X28-6) if a test needs to fail
+fast.
 
 ## AWS SQS
 

@@ -122,9 +122,10 @@ interface TransactionAdmission {
  *
  * The component is written `<tag><length>:<text>`, which is self-delimiting —
  * so no value can forge a component boundary and no separator character is
- * needed at all. The tag distinguishes a `string` from a `number`, because
- * record lookup compares with `===` and therefore treats `'42'` and `42` as
- * different rows; an overlay that conflated them would let one delete hide two
+ * needed at all. A date is `d<milliseconds>:`, with no length. The tag
+ * distinguishes a `string` from a `number`, because record lookup compares with
+ * `===` and therefore treats `'42'` and `42` as different rows; an overlay that
+ * conflated them would let one delete hide two
  * records.
  *
  * A length-prefixed encoding is used rather than an escaped separator

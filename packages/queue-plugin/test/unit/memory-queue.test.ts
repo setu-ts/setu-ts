@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryQueue } from '../../src/adapters/memory-queue.ts';
 
 describe('MemoryQueue', () => {
@@ -340,6 +340,20 @@ describe('MemoryQueue', () => {
       expect(() => notConnectedQueue.getDeadLetters('test')).toThrow(
         'MemoryQueue is not connected',
       );
+    });
+
+    it('reads of an unknown name answer empty and store nothing', async () => {
+      const queue = new MemoryQueue({ now: () => 0 });
+      await queue.connect();
+      const stored = vi.spyOn(Map.prototype, 'set');
+      try {
+        expect(queue.getDeadLetters('unknown')).toEqual([]);
+        expect(await queue.depths('unknown')).toMatchObject({ dead: 0, processing: 0 });
+        expect(await queue.getJobRecord('unknown', 'id')).toBeNull();
+        expect(stored).not.toHaveBeenCalled();
+      } finally {
+        stored.mockRestore();
+      }
     });
 
     it('throws again after disconnect', async () => {

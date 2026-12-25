@@ -17,6 +17,7 @@ import {
 } from '@setu-ts/common';
 import type { IRuntimeServices, ITelemetryService } from '@setu-ts/common';
 import { encodeSqsEnvelope } from '../adapters/sqs-envelope.ts';
+import { isFifo } from '../adapters/sqs-layout.ts';
 import { resolveSqsRequestTimeout, toSqsFault } from '../adapters/sqs-faults.ts';
 
 /**
@@ -58,7 +59,7 @@ export interface SnsPublisherOptions {
   runtime?: IRuntimeServices;
   /** Producer spans and envelope traceparent for publishJob; publish ignores it. @since 0.14.0 */
   telemetry?: ITelemetryService;
-  /** Target SNS topic ARN. */
+  /** Target SNS topic ARN. A FIFO topic (`.fifo`) throws at construction. */
   topicArn: string;
   /** AWS region (for lazy SDK load). */
   region?: string;
@@ -148,8 +149,18 @@ export class SnsPublisher {
   }
   readonly #requestTimeoutMs: number;
 
+  /**
+   * @param options - Topic and connection options
+   * @throws {RangeError} For a FIFO topic, or a `requestTimeoutMs` outside the timer range
+   */
   constructor(options: SnsPublisherOptions) {
     this.#requestTimeoutMs = resolveSqsRequestTimeout(options.requestTimeoutMs);
+    if (isFifo(options.topicArn)) {
+      throw new RangeError(
+        `SnsPublisher topicArn is a FIFO topic (${options.topicArn}); only standard topics are ` +
+          'supported, because a FIFO topic refuses a message without a message group',
+      );
+    }
     this.#runtime = options.runtime;
     this.#telemetry = options.telemetry;
     this.#topicArn = options.topicArn;

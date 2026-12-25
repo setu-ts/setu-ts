@@ -124,6 +124,35 @@ const TABLE: ReadonlyArray<readonly [label: string, shape: unknown, expected: Ou
     }),
     U,
   ],
+  // Deno 2.8's `fetch`: no `code`, the failed step in the text of its cause.
+  [
+    'Deno fetch: refused or unknown host',
+    err('TypeError', 'fetch failed', {
+      cause: err(
+        'Error',
+        'error sending request for url (http://nope.invalid/x): client error (Connect): dns error: failed to lookup address information: Name or service not known',
+      ),
+    }),
+    U,
+  ],
+  [
+    'Deno fetch: closed before the answer',
+    err('TypeError', 'fetch failed', {
+      cause: err(
+        'Error',
+        'error sending request from 127.0.0.1:58590 for http://127.0.0.1:34057/x (127.0.0.1:34057): client error (SendRequest): connection closed before message completed',
+      ),
+    }),
+    O,
+  ],
+  [
+    'Deno fetch: reset before the answer',
+    err('TypeError', 'fetch failed', {
+      cause: err('Error', 'Connection reset by peer (os error 104)'),
+    }),
+    O,
+  ],
+  ['another error that quotes the text', err('Error', 'said: client error (Connect)'), 'pass'],
   ['qdrant client timeout', err('QdrantClientTimeoutError', 'This operation was aborted'), O],
   [
     'pg connect timeout as measured (wrapping a termination)',

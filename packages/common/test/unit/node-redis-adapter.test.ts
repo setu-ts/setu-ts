@@ -539,3 +539,47 @@ describe('fromNodeRedis', () => {
     });
   });
 });
+
+describe('fromNodeRedis duplicate()', () => {
+  it('wraps the duplicate of a client that has one, with the same options', async () => {
+    const second = nodeRedisFake();
+    second.sendCommand.mockReturnValue(new Promise(() => {}));
+    const first = Object.assign(nodeRedisFake(), { duplicate: () => second });
+    const onError = vi.fn();
+    const copy = fromNodeRedis(first, { commandTimeoutMs: 20, onError }).duplicate!();
+
+    await expect(copy.ping()).rejects.toThrow('Command timed out');
+
+    expect(second.connect).toHaveBeenCalledOnce();
+    expect(first.connect).not.toHaveBeenCalled();
+    const reported = second.on.mock.calls.find(([event]) => event === 'error')![1];
+    (reported as (error: unknown) => void)('lost');
+    expect(onError).toHaveBeenCalledExactlyOnceWith('lost');
+  });
+
+  it('calls a factory again, for a duplicate of a duplicate too', async () => {
+    const clients = [nodeRedisFake(), nodeRedisFake(), nodeRedisFake()];
+    let created = 0;
+    const adapter = fromNodeRedis(() => clients[created++]!);
+
+    const copy = adapter.duplicate!();
+    await adapter.connect();
+    await copy.connect();
+    await copy.duplicate!().connect();
+
+    expect(created).toBe(3);
+    for (const client of clients) expect(client.connect).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a factory that returns the same client again', async () => {
+    const only = nodeRedisFake();
+    const adapter = fromNodeRedis(() => only);
+    await adapter.connect();
+
+    await expect(adapter.duplicate!().connect()).rejects.toThrow('returned the same client twice');
+  });
+
+  it('is absent when the client cannot make another connection', () => {
+    expect(fromNodeRedis(nodeRedisFake()).duplicate).toBeUndefined();
+  });
+});

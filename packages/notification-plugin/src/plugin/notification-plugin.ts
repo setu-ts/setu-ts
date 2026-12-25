@@ -340,11 +340,11 @@ export function createChannel(
     case 'mail':
       return new EmailChannel(name, createProvider(config, ctx));
     case 'twilio':
-      return new SmsChannel(name, createProvider(config));
+      return new SmsChannel(name, createProvider(config, ctx));
     case 'fcm':
       return new PushChannel(name, createProvider(config, ctx));
     case 'slack':
-      return new SlackChannel(name, createProvider(config));
+      return new SlackChannel(name, createProvider(config, ctx));
     case 'store':
       return new StoreChannel(name, createProvider(config, ctx));
     default:
@@ -368,21 +368,23 @@ export function createChannel(
  * caller never has to narrow or cast the result.
  *
  * @param config - The channel configuration
- * @param ctx - The plugin context (for resolving `IMailer` when `provider` is `'mail'`)
+ * @param ctx - The plugin context, which resolves `IMailer` for `'mail'` and
+ *   supplies the timers of the HTTP providers' `requestTimeoutMs`
  * @returns The transport for this configuration
  * @throws {Error} If the provider type is unsupported, required options are missing, `mail` is configured without MailPlugin, or a factory store has no context or throws
  * @since 0.1.0
  */
 export function createProvider(config: MailChannelConfig, ctx?: IPluginContext): IMailer;
-export function createProvider(config: TwilioChannelConfig): SmsTransport;
+export function createProvider(config: TwilioChannelConfig, ctx?: IPluginContext): SmsTransport;
 export function createProvider(config: FcmChannelConfig, ctx?: IPluginContext): PushTransport;
-export function createProvider(config: SlackChannelConfig): SlackTransport;
+export function createProvider(config: SlackChannelConfig, ctx?: IPluginContext): SlackTransport;
 export function createProvider(
   config: StoreChannelConfig,
   ctx?: IPluginContext,
 ): INotificationStore;
 export function createProvider(config: ChannelConfig, ctx?: IPluginContext): NotificationTransport;
 export function createProvider(config: ChannelConfig, ctx?: IPluginContext): NotificationTransport {
+  const timing = ctx === undefined ? undefined : resolveProbeTiming(ctx.runtime);
   switch (config.provider) {
     case 'mail': {
       if (!ctx || !ctx.services.has(CAPABILITIES.MAIL)) {
@@ -393,7 +395,7 @@ export function createProvider(config: ChannelConfig, ctx?: IPluginContext): Not
       return ctx.services.get<IMailer>(CAPABILITIES.MAIL);
     }
     case 'twilio':
-      return new TwilioProvider(config.options);
+      return new TwilioProvider(config.options, timing);
     case 'fcm': {
       // A caller-supplied tokenSource carries its own credentials, so the
       // runtime is only needed for the default service-account signer.
@@ -403,15 +405,18 @@ export function createProvider(config: ChannelConfig, ctx?: IPluginContext): Not
             'Notification "push" channel requires the runtime capability (CAPABILITIES.RUNTIME) to sign FCM service-account tokens; register RuntimePlugin, or supply an explicit "tokenSource"',
           );
         }
-        return new FcmProvider({
-          ...config.options,
-          runtime: ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME),
-        });
+        return new FcmProvider(
+          {
+            ...config.options,
+            runtime: ctx.services.get<IRuntimeServices>(CAPABILITIES.RUNTIME),
+          },
+          timing,
+        );
       }
-      return new FcmProvider(config.options);
+      return new FcmProvider(config.options, timing);
     }
     case 'slack':
-      return new SlackProvider(config.options);
+      return new SlackProvider(config.options, timing);
     case 'store': {
       const entry = config.store;
       if (typeof entry !== 'function') return entry;

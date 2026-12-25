@@ -358,6 +358,28 @@ describe('EventsMessagingBridge', () => {
     expect(logger.errorCalls[0]).toContain('Default handler test');
   });
 
+  it('default error handler contains a logger that throws', async () => {
+    const { ctx } = createFakeContext();
+    const eventBus = new FakeEventBus();
+    const broker = new FakeMessageBroker();
+    const lines: string[] = [];
+    ctx.services.register(CAPABILITIES.EVENTS, eventBus);
+    ctx.services.register(CAPABILITIES.MESSAGING, broker);
+    ctx.services.register('logger', {
+      error: (message: string) => {
+        lines.push(message);
+        throw new Error('sink closed');
+      },
+    });
+    broker.publish = () => Promise.reject(new Error('Publish failed'));
+    EventsMessagingBridge({ eventTypes: ['user.created'] }).register(ctx);
+
+    await expect(
+      eventBus.publish('user.created', { type: 'user.created', data: {} }),
+    ).resolves.toBeUndefined();
+    expect(lines).toHaveLength(1);
+  });
+
   it('default error handler swallows error when no logger', () => {
     const { ctx } = createFakeContext();
     const eventBus = new FakeEventBus();

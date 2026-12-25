@@ -230,10 +230,14 @@ export type EagerIterableSource = AsyncIterable<Uint8Array> & {
  *
  * @param source - The SDK's iterable body (Azure `readableStreamBody`);
  *                 `destroy` is optional and used when present
+ * @param toError - Names a failure of the source before the reader sees it
  * @returns An eager, cancellation-safe stream of the object's chunks
  * @since 0.8.0
  */
-export function createEagerIterableStream(source: EagerIterableSource): ReadableStream<Uint8Array> {
+export function createEagerIterableStream(
+  source: EagerIterableSource,
+  toError: (error: unknown) => unknown = (error) => error,
+): ReadableStream<Uint8Array> {
   let closed = false;
   let iterator: AsyncIterator<Uint8Array> | null = null;
   return new ReadableStream<Uint8Array>({
@@ -252,7 +256,8 @@ export function createEagerIterableStream(source: EagerIterableSource): Readable
           }
         } catch (error) {
           if (!closed) {
-            controller.error(error instanceof Error ? error : new Error(String(error)));
+            const reported = toError(error);
+            controller.error(reported instanceof Error ? reported : new Error(String(reported)));
           }
         }
       })();

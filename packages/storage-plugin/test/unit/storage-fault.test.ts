@@ -103,6 +103,43 @@ describe('toStorageError (V13-217)', () => {
   });
 });
 
+describe('an SDK error whose status is a separate field', () => {
+  // A Google client error: a string code beside a numeric status.
+  const google = (status: number): Error =>
+    Object.assign(new Error('Request failed'), { code: 'ERR_BAD_RESPONSE', status });
+
+  it('is classified by that status', () => {
+    const [down, bad] = [google(503), google(502)];
+    check(toStorageError(down, 'gcs', 'get'), 503, 'get', down);
+    check(toStorageError(bad, 'gcs', 'put'), 504, 'put', bad);
+    expect(answeredStatus(google(404))).toBe(404);
+    // AWS and Azure say `status` for other things; the known fields win.
+    expect(answeredStatus(Object.assign(awsStatus(403), { status: 500 }))).toBe(403);
+    expect(answeredStatus({ status: 'enabled' })).toBeUndefined();
+  });
+});
+
+describe('the end of a named failure', () => {
+  const messageOf = (members: object, text = 'UnknownError'): string =>
+    toStorageError(Object.assign(new Error(text), members), 's3', 'exists').message;
+
+  it.each([
+    [{ $metadata: { httpStatusCode: 403 } }, ' (status 403)'],
+    [{ statusCode: 403, code: 'AuthorizationFailure' }, ' (status 403, code AuthorizationFailure)'],
+    [{ code: 'ERR_STREAM_DESTROYED' }, ' (code ERR_STREAM_DESTROYED)'],
+    [{ code: 'a\r\nb' }, ' (code a  b)'],
+    [{ code: 'x'.repeat(100) }, ` (code ${'x'.repeat(64)})`],
+    [{ code: '' }, ''],
+    [{ url: 'https://bucket/key?X-Amz-Signature=canary' }, ''],
+  ])('for %o is "%s"', (members, end) => {
+    expect(messageOf(members)).toBe(`storage-plugin (s3): exists failed: UnknownError${end}`);
+  });
+
+  it('survives the cut of a long message', () => {
+    expect(messageOf({ statusCode: 401 }, 'x'.repeat(1000))).toMatch(/x{300} \(status 401\)$/);
+  });
+});
+
 describe('answeredStatus / answeredBelow500', () => {
   it('reads the three SDK shapes and ignores anything else', () => {
     expect(answeredStatus(awsStatus(404))).toBe(404);

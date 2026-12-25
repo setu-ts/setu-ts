@@ -271,7 +271,7 @@ async function quitOrForce(client: { quit(): Promise<unknown> }): Promise<void> 
  * pattern to prevent double-dispatch.
  *
  * Key structure per job name:
- * - `queue:<name>:ready` - ZSET (score = availableAtMs) — priority level 0
+ * - `queue:<name>:ready` - ZSET (score = availableAtMs, plus a step per job of one ms) — priority level 0
  * - `queue:<name>:ready:<p>` - ZSET per priority level 1–9 (same score)
  * - `queue:<name>:processing` - ZSET (score = lease deadline on the Redis clock)
  * - `queue:<name>:claims` / `stalls` - HASH (delivery tokens / abandoned attempts)

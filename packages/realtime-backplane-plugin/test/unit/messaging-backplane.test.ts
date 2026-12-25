@@ -6,7 +6,13 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { setImmediate } from 'node:timers/promises';
-import type { IMessageBroker, ISubscription, MessageHandler, RealtimeFrame } from '@setu-ts/common';
+import type {
+  IMessageBroker,
+  ISubscription,
+  MessageHandler,
+  PublishOptions,
+  RealtimeFrame,
+} from '@setu-ts/common';
 import { BackendOutcomeUnknownError, REALTIME_FRAME_EXCEPT_IDS_LIMIT } from '@setu-ts/common';
 import { isRealtimeFrame, MessagingBackplane } from '../../src/transports/messaging-backplane.ts';
 
@@ -16,7 +22,7 @@ import { isRealtimeFrame, MessagingBackplane } from '../../src/transports/messag
  * `unsubscribe` is also async.
  */
 class FakeBroker implements IMessageBroker {
-  readonly published: Array<{ topic: string; message: unknown }> = [];
+  readonly published: Array<{ topic: string; message: unknown; options?: PublishOptions }> = [];
   readonly subscribedTopics: string[] = [];
   unsubscribeCount = 0;
   #handler: MessageHandler<unknown> | undefined;
@@ -27,8 +33,8 @@ class FakeBroker implements IMessageBroker {
   disconnect(): Promise<void> {
     return Promise.resolve();
   }
-  publish<T>(topic: string, message: T): Promise<void> {
-    this.published.push({ topic, message });
+  publish<T>(topic: string, message: T, options?: PublishOptions): Promise<void> {
+    this.published.push({ topic, message, ...(options !== undefined && { options }) });
     return Promise.resolve();
   }
   subscribe<T>(topic: string, handler: MessageHandler<T>): Promise<ISubscription> {
@@ -141,6 +147,23 @@ describe('MessagingBackplane', () => {
     await backplane.connect();
     expect(broker.subscribedTopics).toEqual(['realtime']);
     await backplane.close();
+  });
+
+  it('publishes every frame with the ordering key it was given', async () => {
+    const broker = new FakeBroker();
+    const backplane = new MessagingBackplane(
+      broker,
+      'node-a',
+      'realtime',
+      undefined,
+      undefined,
+      0,
+      'instance-1',
+    );
+    await backplane.publish(FRAME);
+    expect(broker.published).toEqual([
+      { topic: 'realtime', message: FRAME, options: { orderingKey: 'instance-1' } },
+    ]);
   });
 
   it('publishes the frame on the configured topic', async () => {

@@ -6,15 +6,15 @@
  * this class owns:
  *
  * - the `AbortSignal` the processor receives on `IJob.signal`, aborted at the
- *   deadline with a `JobTimeoutError` reason (or at the shutdown drain's
- *   bound, with a `QueueShutdownError` reason — plan M149 R4);
+ *   deadline with a `JobTimeoutError` reason (or shortly before the shutdown
+ *   drain's bound, with a `QueueShutdownError` reason — plan M149 R4);
  * - the race that rejects the attempt at the deadline even though the
  *   processor never settles;
  * - the inertness of the attempt after the deadline: a late resolve or reject
  *   runs no handler, writes no record and settles nothing;
  * - one warning per ATTEMPT, naming a processor that is STILL running a
  *   full `timeoutMs` after the abort;
- * - the shutdown abort the drain uses when its bound elapses.
+ * - the shutdown abort the drain uses shortly before its bound elapses.
  *
  * Internal — never barrel-exported.
  *

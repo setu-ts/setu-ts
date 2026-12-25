@@ -18,6 +18,7 @@ import {
   createRealtimeHandlerErrorReporter,
   describeError,
   dispatchRealtimeFrame,
+  withDeadline,
 } from '@setu-ts/common';
 
 import type { IDurableObjectNamespace } from '../bindings/facades.ts';
@@ -34,6 +35,16 @@ const CONNECT_URL = 'https://realtime-backplane.internal/connect';
 
 /** The synthetic URL a frame is POSTed to for fan-out without a socket. */
 const PUBLISH_URL = 'https://realtime-backplane.internal/publish';
+
+/** How long one `connect()` call waits for the socket to open. */
+const CONNECT_TIMEOUT_MS = 10_000;
+
+/** One open attempt, shared by the calls that arrive while it runs. */
+interface OpenAttempt {
+  readonly done: Promise<void>;
+  /** Set when a caller's bound ran out: a socket that still arrives is closed. */
+  abandoned: boolean;
+}
 
 /**
  * Options for {@linkcode DurableObjectBackplane}.
@@ -77,13 +88,15 @@ export interface DurableObjectBackplaneOptions {
    * Keeps a {@linkcode DurableObjectBackplane.publishViaHub} POST alive after
    * the response it was issued from has been sent, and a connection link's
    * open alive when its connection closes first, so the socket that arrives is
-   * still closed at the hub. Absent, the POST is awaited by its caller's
-   * promise only, and on workerd the hub can keep such a socket open.
+   * still closed at the hub, and a {@linkcode DurableObjectBackplane.connect}
+   * open that its request does not wait for. Absent, the POST is awaited by its
+   * caller's promise only, and on workerd the hub can keep such a socket open.
    * @since 0.14.0
    */
   readonly waitUntil?: (promise: Promise<unknown>) => void;
   /**
-   * Timers for a connection link's reopen delays. Required to open links.
+   * Timers for a connection link's reopen delays, required to open links, and
+   * for the 10 second bound on {@linkcode DurableObjectBackplane.connect}.
    * @since 0.14.0
    */
   readonly timers?: Pick<IRuntimeServices, 'setTimeout' | 'clearTimeout'>;
@@ -98,17 +111,16 @@ export interface DurableObjectBackplaneOptions {
  *
  * - **Per-connection links** ({@linkcode DurableObjectBackplane.openConnectionLink},
  *   {@linkcode DurableObjectBackplane.publishViaHub}) are what WebSocket rooms
- *   use on Workers. Each client connection opens its own link from its own
+ *   and SSE streams use on Workers. Each client connection opens its own link from its own
  *   request, so every frame for it is delivered in the request that owns its
- *   socket; a broadcast from any other request is POSTed to the hub, which
+ *   connection; a broadcast from any other request is POSTed to the hub, which
  *   needs no socket. Client sockets are request-bound, never isolate-wide, so
  *   a room cannot write to all its members from one request.
- * - **The isolate socket** (`connect`/`subscribe`) receives frames for
- *   consumers that hold one isolate-level subscription (`sse-plugin`). It is
- *   opened lazily by `connect` or the first `publish`, and retired when it
- *   reports a close or an error, so the next call reopens it. `publish`
- *   sends through the hub's HTTP publish rather than this socket, so
- *   publishes from different requests never touch a socket another request
+ * - **The isolate socket** (`connect`/`subscribe`) receives frames for an
+ *   application that subscribes itself. Only `connect` opens it, and it is
+ *   retired when it reports a close or an error, so the next `connect` reopens
+ *   it. `publish` sends through the hub's HTTP publish rather than this socket,
+ *   so publishes from different requests never touch a socket another request
  *   owns; the frame's `origin` is what drops this replica's own echo. The
  *   socket itself still belongs to the request that opened it. On local
  *   workerd it keeps receiving after that request has answered; on the
@@ -140,9 +152,11 @@ export class DurableObjectBackplane implements IRealtimeLinkBackplane {
   /**
    * The in-flight (or settled) open, so overlapping calls join one attempt
    * instead of each opening its own socket. Cleared on failure, on close, and
-   * whenever the socket drops, so the next publish genuinely reopens.
+   * whenever the socket drops, so the next `connect()` genuinely reopens.
    */
-  #opening: Promise<void> | undefined;
+  #opening: OpenAttempt | undefined;
+  /** Set by `close()`, cleared by `connect()`; nothing is published while set. */
+  #closed = false;
   /**
    * Bumped by `close()`. An attempt captures this on entry and compares before
    * publishing its socket, so a close landing mid-attempt retires the socket
@@ -169,31 +183,81 @@ export class DurableObjectBackplane implements IRealtimeLinkBackplane {
   }
 
   /**
-   * Opens the socket to the Durable Object. Idempotent and concurrency-safe.
+   * Opens the socket to the Durable Object, for an application that calls
+   * {@linkcode DurableObjectBackplane.subscribe} itself. Idempotent and
+   * concurrency-safe. With `timers` it waits 10 seconds, then rejects, and the
+   * next call opens again: an open whose request ended never settles, and
+   * joining it would wait forever.
    *
    * @throws {CloudflareUnsupportedError} When the object answers an upgrade
    * with no `webSocket` member
+   * @throws {Error} When the hub does not answer within 10 seconds
    */
   async connect(): Promise<void> {
-    const attempt = (this.#opening ??= this.#open());
+    this.#closed = false;
+    let attempt = this.#opening;
+    if (attempt === undefined) {
+      attempt = this.#startOpen();
+      this.#opening = attempt;
+    }
+    const joined = attempt;
+    const waited = this.#withinBound(joined);
+    keepAliveQuietly(
+      this.#options.waitUntil,
+      waited.catch(() => {}),
+    );
     try {
-      await attempt;
+      await waited;
     } catch (error) {
       // Only retract the attempt this call awaited; clearing unconditionally
       // would let a late waiter on an old failure wipe a newer attempt's memo.
-      if (this.#opening === attempt) {
+      if (this.#opening === joined) {
         this.#opening = undefined;
       }
       throw error;
     }
   }
 
+  /** Waits for an attempt, abandoning it once this call's own bound runs out. */
+  #withinBound(attempt: OpenAttempt): Promise<void> {
+    const timers = this.#options.timers;
+    if (timers === undefined) return attempt.done;
+    return withDeadline(() => attempt.done, {
+      timeoutMs: CONNECT_TIMEOUT_MS,
+      onTimeout: () => {
+        attempt.abandoned = true;
+        return openTimeout(this.#options.binding);
+      },
+      timing: {
+        setTimer: (fn, ms) => timers.setTimeout(fn, ms),
+        clearTimer: (handle) => {
+          timers.clearTimeout(handle);
+        },
+      },
+    });
+  }
+
+  /** Starts one attempt; the caller shares it through the memo. */
+  #startOpen(): OpenAttempt {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const attempt: OpenAttempt = { done: promise, abandoned: false };
+    resolve(this.#open(attempt));
+    // The open itself, not only the bounded wait: a socket that arrives after
+    // the bound is closed here, in the request that owns it.
+    keepAliveQuietly(
+      this.#options.waitUntil,
+      promise.catch(() => {}),
+    );
+    return attempt;
+  }
+
   /**
    * Performs one open attempt, publishing the socket only once it is live.
    *
+   * @param attempt - This attempt, read after the socket arrives
    * @throws {CloudflareUnsupportedError} When the upgrade carries no socket
    */
-  async #open(): Promise<void> {
+  async #open(attempt: OpenAttempt): Promise<void> {
     const generation = this.#generation;
     const stub = this.#namespace.get(this.#namespace.idFromName(this.#options.topic));
     const response = await stub.fetch(CONNECT_URL, {
@@ -202,18 +266,25 @@ export class DurableObjectBackplane implements IRealtimeLinkBackplane {
     const socket = asUpgradeResponse(response, this.#options.binding).webSocket;
     socket.accept();
 
-    if (generation !== this.#generation) {
-      // A close() landed mid-attempt. Publishing now would hand a live socket
-      // to a closed backplane, where nothing holds a reference to shut it down.
+    if (generation !== this.#generation || attempt.abandoned) {
+      // A close() landed mid-attempt, or its caller stopped waiting. Publishing
+      // now would hand a live socket to a closed backplane, or beside a newer
+      // attempt's, where nothing holds a reference to shut it down.
       this.#closeQuietly(socket);
+      // Another call may still be waiting on this attempt; it must not take an
+      // attempt that kept no socket for an open one.
+      if (attempt.abandoned) throw openTimeout(this.#options.binding);
       return;
     }
 
     socket.addEventListener('message', (event) => {
+      // A socket closed from another request can stay open on workerd; it must
+      // not deliver beside the one a later connect() opens.
+      if (this.#socket !== socket) return;
       this.#receive(event);
     });
     // A dropped socket must not leave the memo pointing at a resolved attempt,
-    // or every later publish would write into a dead connection in silence.
+    // or a later connect() would join it and open nothing.
     socket.addEventListener('close', () => {
       this.#retire(socket);
     });
@@ -226,27 +297,20 @@ export class DurableObjectBackplane implements IRealtimeLinkBackplane {
 
   /**
    * Publishes a frame to every other subscribed replica, through the hub's
-   * HTTP publish. Opens the receiving socket first when none is open. A failed
-   * POST is logged, never thrown.
+   * HTTP publish. Never opens or uses a socket, so it works from any request;
+   * call {@linkcode DurableObjectBackplane.connect} to receive. A failed POST is
+   * logged, never thrown. After {@linkcode DurableObjectBackplane.close} it
+   * sends nothing until `connect()` is called again.
    *
    * @param frame - The frame to publish
-   * @throws {CloudflareUnsupportedError} When the receiving socket cannot be
-   * opened
    */
-  async publish(frame: RealtimeFrame): Promise<void> {
-    // The socket is opened (or kept) for receiving only. Sending on it would
-    // fail from every request but the one that opened it, since workerd ties
-    // the socket to that request: concurrent publishes from different requests
-    // retired and reopened it in turn. The hub's HTTP publish needs no socket.
-    // It fans out to every socket, this replica's own included, and the
-    // origin check in #receive drops that echo.
-    await this.connect();
-    if (this.#socket === undefined) {
-      // Only reachable when a close() raced this publish, in which case there
-      // is deliberately nothing to send.
-      return;
-    }
-    await this.publishViaHub(frame);
+  publish(frame: RealtimeFrame): Promise<void> {
+    // An open here once held every publish back: a socket belongs to the
+    // request that opened it, and an open cancelled with its request never
+    // settles (V14-111). The hub fans a POST out to every socket, this
+    // replica's own included, and the origin check in #receive drops that echo.
+    if (this.#closed) return Promise.resolve();
+    return this.publishViaHub(frame);
   }
 
   /**
@@ -366,9 +430,12 @@ export class DurableObjectBackplane implements IRealtimeLinkBackplane {
   }
 
   /**
-   * Closes the socket and drops every handler.
+   * Closes the socket, drops every handler, and makes `publish()` send nothing
+   * until the next `connect()`. Connection links are closed by their owners,
+   * and keep sending through the hub until then.
    */
   close(): Promise<void> {
+    this.#closed = true;
     // Invalidate any open still in flight before reading the field below: it
     // has not published its socket yet, so this is what tells it to retire.
     this.#generation++;
@@ -383,7 +450,7 @@ export class DurableObjectBackplane implements IRealtimeLinkBackplane {
   }
 
   /**
-   * Drops a socket that is no longer usable, so the next publish reopens.
+   * Drops a socket that is no longer usable, so the next `connect()` reopens.
    *
    * Guarded on identity: a late `close` event from an already-replaced socket
    * must not retire the live one.
@@ -439,6 +506,13 @@ export class DurableObjectBackplane implements IRealtimeLinkBackplane {
     }
     dispatchRealtimeFrame(this.#handlers, parsed, this.#handlerReporter);
   }
+}
+
+/** The rejection of a `connect()` whose bound ran out. */
+function openTimeout(binding: string): Error {
+  return new Error(
+    `cloudflare: backplane did not open within ${CONNECT_TIMEOUT_MS} ms (binding ${binding})`,
+  );
 }
 
 /**

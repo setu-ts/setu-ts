@@ -19,8 +19,12 @@
  *   `quiet` member is kept as the exclusion; a `send` member broadcasts one
  *   frame above its opening link's byte budget from its `onOpen`, excluding
  *   the `quiet` member. `GET /except/size` is that room's size.
+ * - `GET /events?id=<id>`: an SSE stream in the `news` channel.
+ * - `POST /events/publish`: publishes the body to `news` from a route.
+ * - `POST /events/close?id=<id>`: closes that stream from another request.
+ * - `GET /events/count`: this isolate's open streams.
  * - `POST /iso/publish?id=<id>`: publishes one frame on this isolate's own
- *   `DurableObjectBackplane` (the isolate-level path `sse-plugin` uses).
+ *   `DurableObjectBackplane` (the path of an application that subscribes itself).
  * - `GET /iso/stats`: that backplane's socket opens, hub POSTs, warnings, and
  *   the ids it received from other isolates.
  *
@@ -29,9 +33,16 @@
 import { env, waitUntil } from 'cloudflare:workers';
 import { CAPABILITIES } from '@setu-ts/common';
 import type { IKernelApplication } from '@setu-ts/kernel';
-import type { IWebSocketConnection, IWebSocketService, WebSocketRoom } from '@setu-ts/common';
+import type {
+  ISseConnection,
+  ISseService,
+  IWebSocketConnection,
+  IWebSocketService,
+  WebSocketRoom,
+} from '@setu-ts/common';
 import { createApplication } from '@setu-ts/kernel';
 import { RuntimePlugin } from '@setu-ts/runtime';
+import { SsePlugin } from '@setu-ts/sse-plugin';
 import { WebSocketPlugin } from '@setu-ts/websocket-plugin';
 import { CloudflarePlugin, DurableObjectBackplane } from '@setu-ts/cloudflare-plugin';
 import type { IDurableObjectNamespace } from '@setu-ts/cloudflare-plugin';
@@ -50,6 +61,8 @@ function build(withArm: boolean): Promise<IKernelApplication> {
         ...(withArm ? { durableObject: { binding: 'REALTIME', topic: 'chat' } } : {}),
       }),
       WebSocketPlugin({ heartbeatMs: 0 }),
+      // workerd tells a stream that its client left only when something is written.
+      SsePlugin({ heartbeatMs: 250 }),
     ],
   });
   const ws = (): IWebSocketService => app.services.get<IWebSocketService>(CAPABILITIES.WEBSOCKET);
@@ -124,6 +137,33 @@ function build(withArm: boolean): Promise<IKernelApplication> {
     app.router.get('/kept/size', {
       handler: (ctx) => ctx.response.text(String(ws().room('kept').size)),
     });
+    const sse = (): ISseService => app.services.get<ISseService>(CAPABILITIES.SSE);
+    app.router.get('/events', {
+      handler: (ctx) => {
+        const stream = sse().open(ctx);
+        streams.set(ctx.query['id'] ?? '', stream);
+        sse().channel('news').add(stream);
+        stream.comment('joined');
+        return stream.result;
+      },
+    });
+    app.router.post('/events/publish', {
+      handler: async (ctx) => {
+        sse()
+          .channel('news')
+          .publish({ data: await ctx.request.text() });
+        return ctx.response.status(204).send();
+      },
+    });
+    app.router.post('/events/close', {
+      handler: (ctx) => {
+        streams.get(ctx.query['id'] ?? '')?.close();
+        return ctx.response.status(204).send();
+      },
+    });
+    app.router.get('/events/count', {
+      handler: (ctx) => ctx.response.text(String(sse().connectionCount)),
+    });
     app.router.post('/broadcast', {
       handler: async (ctx) => {
         ws()
@@ -148,6 +188,9 @@ function build(withArm: boolean): Promise<IKernelApplication> {
 
 /** `/chat` connections this isolate has opened, for the handshake e2e. */
 let opens = 0;
+
+/** Open streams by the id their client gave, for a close from another request. */
+const streams = new Map<string, ISseConnection>();
 
 /** The member a `send` broadcast excludes, for the sender-copy e2e. */
 let excluded: IWebSocketConnection | undefined;
@@ -206,6 +249,8 @@ function isolateBackplane(): DurableObjectBackplane {
   void isoBackplane.subscribe((frame) => {
     iso.received.push(frame.data);
   });
+  // Only connect() opens the receiving socket.
+  void isoBackplane.connect();
   return isoBackplane;
 }
 

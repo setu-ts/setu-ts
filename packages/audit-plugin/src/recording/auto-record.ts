@@ -327,6 +327,8 @@ export function dataChangeResourceId(id: EntityKey | undefined): string | undefi
  *
  * @param ctx - The plugin context, for the service registry and the warn line
  * @param logger - The audit service the plugin registered
+ * @param storedInLog - Whether the records go to the logger, which then may be
+ *   unable to take the warning about a lost one
  * @returns The unsubscribe function, called on the plugin's shutdown
  * @throws {AuditRecordingUnavailableError} When `CAPABILITIES.AUTH_EVENTS`
  *   has no provider
@@ -335,6 +337,7 @@ export function dataChangeResourceId(id: EntityKey | undefined): string | undefi
 export function subscribeToAuthenticationEvents(
   ctx: IPluginContext,
   logger: IAuditLogger,
+  storedInLog: boolean,
 ): () => void {
   if (!ctx.services.has(CAPABILITIES.AUTH_EVENTS)) {
     throw new AuditRecordingUnavailableError(
@@ -342,7 +345,7 @@ export function subscribeToAuthenticationEvents(
     );
   }
   const source = ctx.services.get(CAPABILITIES.AUTH_EVENTS);
-  return source.subscribe((event) => recordAuthenticationEvent(event, logger, ctx));
+  return source.subscribe((event) => recordAuthenticationEvent(event, logger, ctx, storedInLog));
 }
 
 /**
@@ -357,15 +360,20 @@ export function subscribeToAuthenticationEvents(
  * this resolves, so the sign-in proceeds unchanged and the event source's
  * own listener guard never fires for a sink that is down.
  *
+ * With `storage: 'log'` the same message also goes to `runtime.reportError`:
+ * the logger that lost the record may lose the warning too.
+ *
  * @param event - The sign-in event to record
  * @param logger - The audit service the plugin registered
- * @param ctx - The plugin context, for the warn line
+ * @param ctx - The plugin context, for the warn line and the runtime
+ * @param storedInLog - Whether the records go to the logger
  * @since 0.14.0
  */
 async function recordAuthenticationEvent(
   event: AuthenticationEvent,
   logger: IAuditLogger,
   ctx: IPluginContext,
+  storedInLog: boolean,
 ): Promise<void> {
   const entry: { -readonly [Key in keyof AuditEntry]: AuditEntry[Key] } = {
     action: authenticationAction(event.type),
@@ -389,6 +397,12 @@ async function recordAuthenticationEvent(
       ctx.logger?.warn(AUTHENTICATION_RECORD_WARNING);
     } catch {
       // A throwing logger must not abort the listener either.
+    }
+    if (!storedInLog) return;
+    try {
+      ctx.runtime.reportError?.({ level: 'warn', msg: AUTHENTICATION_RECORD_WARNING });
+    } catch {
+      // Nor may an application's own runtime.
     }
   }
 }

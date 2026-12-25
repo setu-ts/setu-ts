@@ -7,6 +7,7 @@ import {
   withDeadline,
 } from '@setu-ts/common';
 import type { ILogger, IRuntimeServices, IServiceRegistry } from '@setu-ts/common';
+import { guardLogger } from './guarded-logger.ts';
 
 /** Fixed bound for one asynchronous cleanup. @since 0.11.0 */
 const DEFERRED_CLEANUP_TIMEOUT_MS = 5000;
@@ -76,12 +77,13 @@ export function keepAlive(registry: IServiceRegistry, promise: Promise<unknown>)
 function report(registry: IServiceRegistry, error: unknown): void {
   try {
     if (registry.has(CAPABILITIES.LOGGER)) {
-      registry
-        .get<ILogger>(CAPABILITIES.LOGGER)
-        .warn('Deferred request cleanup failed', { error: describeError(error) });
+      guardLogger(registry.get<ILogger>(CAPABILITIES.LOGGER)).warn(
+        'Deferred request cleanup failed',
+        { error: describeError(error) },
+      );
     }
   } catch {
-    // The logger itself is unavailable or broken; no safe reporting channel remains.
+    // The logger cannot be resolved; no safe reporting channel remains.
   }
 }
 

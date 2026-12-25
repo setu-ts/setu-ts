@@ -25,6 +25,7 @@
  * @since 0.8.0
  */
 import { describeError } from '../errors/describe-error.ts';
+import { isPromiseLike } from '../http.ts';
 import type { ILogger } from '../services/logger.ts';
 
 /**
@@ -61,7 +62,8 @@ export interface ConnectionErrorReporterOptions {
  *
  * Neither method throws, whatever the logger or the reported value does: both
  * are invoked from an event-emitter listener, where a throw is an uncaught
- * exception.
+ * exception. A promise the logger returns is handled too, so an `async` logger
+ * that rejects leaves nothing unhandled.
  *
  * @since 0.8.0
  */
@@ -117,11 +119,13 @@ export function createConnectionErrorReporter(
   let repeats = 0;
   let total = 0;
 
-  const write = (action: (logger: ConnectionErrorLogger) => void): void => {
+  const write = (action: (logger: ConnectionErrorLogger) => unknown): void => {
     try {
       const logger = options.logger();
       if (logger !== undefined) {
-        action(logger);
+        const result = action(logger);
+        // An `async` log method fails by rejecting, which nobody else sees.
+        if (isPromiseLike(result)) Promise.resolve(result).catch(() => {});
       }
     } catch {
       // A failing log sink must never become an uncaught exception inside the

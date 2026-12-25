@@ -102,6 +102,9 @@ describe('CachePlugin', () => {
       app: null as unknown as IPluginContext['app'],
     };
 
+    // The kernel's `ctx.logger` reads the registry at each access too.
+    Object.defineProperty(ctx, 'logger', { get: () => registered.get('logger') });
+
     return { ctx, registered, healthIndicators, onCloseHandlers };
   }
 
@@ -188,7 +191,7 @@ describe('CachePlugin', () => {
     });
   });
 
-  describe('resolveLogger', () => {
+  describe('the registration log line', () => {
     it('does not crash when logger is absent', async () => {
       const plugin = CachePlugin();
       const { ctx } = createFakeContext();

@@ -71,7 +71,9 @@ the two can run a job twice but cannot lose it. `publishTimeoutMs` (default `150
 publish, queue declarations included, so a paused broker rejects `add()` rather than leaving it
 pending; a rejection is not proof the job was dropped. `persistentMessages: false` restores the
 transient publishes. An injected `client` without `createConfirmChannel()` keeps a plain channel and
-the adapter logs one warning saying its publishes are unconfirmed.
+the adapter logs one warning saying its publishes are unconfirmed. The adapter opens its own
+connection with `noDelay: true`; set the same amqplib socket option on a connection you inject, or
+TCP packet batching can hold back each small publish.
 
 <!-- version:history -->
 
@@ -108,6 +110,12 @@ app.register(
 
 A name this process consumes must have a dead-letter target, or the queue refuses to start (see
 [SQS Retry and DLQ](#sqs-retry-and-dlq)). A name it only enqueues to needs none.
+
+**One queue per job name.** SQS cannot receive only one name's jobs, so two names on one queue would
+each take and retire the other's. Two names with the same URL are refused at construction, and so is
+a `.fifo` URL, in `queues` or `deadLetterQueues`: FIFO queues refuse the per-message delays that
+retries and `delayMs` need. The check sees one adapter only: do not point two named instances, or
+two applications, at one queue for different names.
 
 ### Named Instances
 
@@ -191,9 +199,11 @@ queue.process<SendEmail>(
 the last attempt — while the concurrency slot stays held until the processor returns, so a processor
 that ignores the signal cannot multiply. Pass `job.signal` to `fetch`, drivers and loops so the work
 actually stops. A processor still running a full `timeoutMs` after the abort logs one warning per
-attempt. A shutdown drain that elapses (`drainTimeoutMs`) aborts every running job with a
-`QueueShutdownError` reason; such an attempt is requeued without spending an attempt and without
-`onFailed`. There is no default timeout.
+attempt. A shutdown drain about to elapse aborts every running job with a `QueueShutdownError`
+reason, one second before `drainTimeoutMs` ends (halfway through a bound under two seconds). A job
+that stops before the bound is requeued without spending an attempt and without `onFailed`; one that
+ignores its signal is redelivered by the backend, which can count that delivery; the memory adapter
+loses it with the process. There is no default timeout.
 
 ```typescript
 import { CAPABILITIES } from '@setu-ts/common';
@@ -255,12 +265,14 @@ already is.
 Priority is strict: while higher-priority jobs keep arriving, lower levels do not run — they wait,
 and nothing is lost. The default 0 is the LOWEST level, so a job added without a priority waits
 behind every prioritised job. Priority orders jobs that are due; a delayed job joins its priority
-level when it becomes due. Memory sorts by priority then due time. Redis keeps one ready set per
-level with `eval`. Without `eval`, Redis refuses priorities above 0 with
-`JobPriorityUnsupportedError`. RabbitMQ declares the `.ready` queue with `x-max-priority: 9` — an
-existing non-priority `.ready` queue fails to redeclare, so delete it before upgrading (the upgrade
-guide carries the step). SQS and Workers refuse a priority above 0 with
-`JobPriorityUnsupportedError`; on SQS, use one queue name per priority level.
+level when it becomes due. Memory sorts by priority, then due time, then the order jobs were added.
+Redis keeps one ready set per level with `eval`, ordered by due time and then by the order jobs were
+added, also within one millisecond. Without `eval`, Redis refuses priorities above 0 with
+`JobPriorityUnsupportedError`, and jobs added in the same millisecond can run in any order. RabbitMQ
+declares the `.ready` queue with `x-max-priority: 9`; an existing `.ready` queue without it is
+refused by name (see [RabbitMqQueue](#rabbitmqqueue)), so delete it before upgrading. SQS and
+Workers refuse a priority above 0 with `JobPriorityUnsupportedError`; on SQS, use one queue name per
+priority level.
 
 ### Rate limits
 
@@ -318,7 +330,7 @@ await queue.addRecurring('cleanup', {}, { cron: '0 0 * * *' }); // Daily at midn
 | `prefix`             | `string`                                                             | `'he.queue'`               | Queue-name prefix (RabbitMQ)                                                                                                                                                                                                                                                                                                          |
 | `sqs`                | `SqsQueueOptions`                                                    | —                          | SQS configuration; required when `adapter: 'sqs'`                                                                                                                                                                                                                                                                                     |
 | `defaultMaxAttempts` | `number`                                                             | `3`                        | Default retry attempts                                                                                                                                                                                                                                                                                                                |
-| `pollIntervalMs`     | `number`                                                             | `1000`                     | Worker poll interval                                                                                                                                                                                                                                                                                                                  |
+| `pollIntervalMs`     | `number`                                                             | `1000`                     | How often an empty queue is polled; while jobs are waiting, the next one starts as soon as a slot frees                                                                                                                                                                                                                               |
 | `drainTimeoutMs`     | `number`                                                             | `10000`                    | The longest `stop()` waits for running jobs before the adapter disconnects: a whole number from 0 to 2147483647; `0` does not wait. Anything else is a `RangeError` from `QueuePlugin(...)`                                                                                                                                           |
 | `deadLetterTtlMs`    | `number`                                                             | — (retained forever)       | Retention for a dead-lettered payload (Redis only)                                                                                                                                                                                                                                                                                    |
 | `keyPrefix`          | `string`                                                             | `'queue:'`                 | Redis namespace for every key, including recurring keys; non-empty, at most 128 characters, no control characters                                                                                                                                                                                                                     |
@@ -431,15 +443,20 @@ processors, together, up to `drainTimeoutMs` (default `10000`; a whole number fr
 disconnects at `onClose`, after the drain; `add()` keeps working throughout, because the service
 stays connected until `onClose`. Stopping hooks run in reverse registration order, so a plugin
 registered before the queue stops after this wait. An idle SQS long poll is cancelled when the drain
-starts rather than waited out, so it neither holds the drain nor receives a message after intake
-stops. Past the bound the queue logs one `queue drain timed out` warning with the number of running
-processors and the bound: Redis, SQS and RabbitMQ redeliver those jobs — after the visibility
-timeout or on the channel close — and the memory adapter loses them with the process, as it loses
-every queued job. Budget the queue drain with the kernel's own `drainTimeoutMs` and the shutdown
-hooks: queue + kernel + hooks must fit inside the orchestrator's grace period minus the pre-stop
-delay. Several named `QueuePlugin` instances drain one after another, so the queue term is the sum
-of their bounds (`PUBLIC_API.md`, "The two drain numbers, in one place" carries the arithmetic for
-the generated deployment manifests).
+starts rather than waited out, so it does not hold the drain. Cancelling cannot recall a message SQS
+is already handing over: that message becomes visible again after its visibility timeout, and the
+receive counts. Jobs still running are aborted one second before the bound ends, or halfway through
+a bound under two seconds; `0` aborts them at once. Past the bound the queue logs one
+`queue drain timed out` warning with the number of running processors and the bound: Redis, SQS and
+RabbitMQ redeliver those jobs — after the visibility timeout or on the channel close — and the
+memory adapter loses them with the process, as it loses every queued job. Budget the queue drain
+with the kernel's own `drainTimeoutMs` and the shutdown hooks: queue + kernel + hooks must fit
+inside the orchestrator's grace period minus the pre-stop delay. When RabbitMQ does not answer, its
+adapter adds up to 10 seconds in the close hook for a connection it opened; count it under hooks. On
+a connection you pass as `client`, a poll RabbitMQ never answers can hold the hook until that
+connection ends. Several named `QueuePlugin` instances drain one after another, so the queue term is
+the sum of their bounds (`PUBLIC_API.md`, "The two drain numbers, in one place" carries the
+arithmetic for the generated deployment manifests).
 
 ## Queue observations (M98f)
 
@@ -556,6 +573,10 @@ discard work that was only waiting to run.
 
 In-memory queue for testing and local development. Jobs are lost on restart.
 
+If you call `MemoryQueue` directly, give every job of a name its own id. Two running jobs with one
+id share one entry, so when both are retried only one comes back. `QueuePlugin` gives every job a
+new UUID.
+
 ### Redis key namespaces
 
 Set `keyPrefix` on `QueuePlugin({ adapter: 'redis', keyPrefix: 'orders:' })` or
@@ -579,9 +600,11 @@ during the fault window. An injected connection receives a fresh channel only; t
 reconnecting that connection. Queues are re-declared lazily after recovery. RabbitMQ returns unacked
 jobs for at-least-once redelivery: a job can run twice across an outage, and its redelivery can
 carry the original attempt count. Make processors idempotent. Disconnect stops scheduled reconnects
-and removes listeners. Each delivery has a fresh claim token; a pre-outage delivery cannot settle
-the redelivered message. A late ack, retry or dead-letter rejects with the internal
-`StaleClaimError`, reported by the service as a failed settlement.
+and removes listeners. It waits at most 5 seconds each for RabbitMQ to answer the channel's and the
+connection's close, then ends a connection the adapter opened; a reconnect closes the old pair the
+same way. Each delivery has a fresh claim token: two messages with one job id settle apart, and a
+pre-outage delivery cannot settle the redelivered message. A late ack, retry or dead-letter rejects
+with the internal `StaleClaimError`, reported by the service as a failed settlement.
 
 ### RedisQueue
 
@@ -646,35 +669,48 @@ blocked broker past `publishTimeoutMs`), the warning says so, the jobs already c
 are returned, fetching stops, and the message stays unacknowledged until the channel closes, when
 RabbitMQ redelivers it and the move is tried again.
 
+The adapter declares a name's queues before it consumes from it. When RabbitMQ refuses one, because
+it exists with other settings or the server's default queue type does not support them (406), or the
+user may not declare it (403), the adapter throws `RabbitMqQueueRefusedError`, whose `queue` and
+`code` say which and why. A processor in `QueuePlugin({ processors })` makes `app.start()` fail with
+it; one registered later is reported once and its name is not polled until the application restarts,
+while other names keep working. `add()` throws it too, and checks again on the next call. Any other
+failure to declare is treated as an outage and tried again. On a 406 for an existing queue, let the
+version that declared it, or another consumer, finish the waiting jobs, then delete the queue and
+restart; this process cannot empty it. On a 403, grant the user the permission.
+
 ### SqsQueue
 
 AWS SQS-backed queue using the AWS SDK `@aws-sdk/client-sqs`. The adapter never creates queues:
 create every queue this process enqueues to or consumes, and any dead-letter queues and their
-redrive policies, before starting — `queues` and `deadLetterQueues` name existing queues by URL.
-Supports visibility timeouts, delayed jobs (up to 15 minutes via `DelaySeconds`), claim renewal and
-dead-letter forwarding. Attempts are SQS's own `ApproximateReceiveCount`. Requires the
-`@aws-sdk/client-sqs` package at runtime (or an injected transport). The health probe reads each
-configured queue with `GetQueueAttributes` and reports a missing queue as down.
+redrive policies, before starting — `queues` and `deadLetterQueues` name existing queues by URL. A
+user name or password in a queue URL is removed before the SDK sees it: SQS does not use them, and
+the SDK can print the URL. Pass `credentials` instead. Supports visibility timeouts, delayed jobs
+(up to 15 minutes via `DelaySeconds`), claim renewal and dead-letter forwarding. Attempts are SQS's
+own `ApproximateReceiveCount`, plus the attempts recorded when a shutdown put a job back (see
+[Shutdown and attempts](#shutdown-and-attempts)). Requires the `@aws-sdk/client-sqs` package at
+runtime (or an injected transport). The health probe reads each configured queue with
+`GetQueueAttributes` and reports a missing queue as down.
 
-| `sqs` option               | Default  | Meaning                                                                                                                                                                                                                                                                 |
-| -------------------------- | -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `queues`                   | required | Job name to queue URL, for every name this process enqueues to or consumes                                                                                                                                                                                              |
-| `deadLetterQueues`         | `{}`     | Consumed job name to dead-letter queue URL, or `false` to discard exhausted jobs of that name                                                                                                                                                                           |
-| `visibilityTimeoutSeconds` | `30`     | Visibility timeout taken at each receive and renewed while the processor runs; an integer from 1 to 43,200, else a `RangeError`                                                                                                                                         |
-| `region`, `credentials`    | —        | Passed to the SDK client                                                                                                                                                                                                                                                |
-| `endpoint`                 | —        | Custom endpoint (ElasticMQ, LocalStack)                                                                                                                                                                                                                                 |
-| `client`                   | —        | An injected `ISqsTransport`; the SDK is not loaded                                                                                                                                                                                                                      |
-| `requestTimeoutMs`         | `15000`  | Whole command bound including SDK retries; `0` disables. Receive uses `min(2147483647, waitTimeSeconds * 1000 + requestTimeoutMs)` (0 remains unbounded). Redrive reads stay at `min(requestTimeoutMs, 10000)`, or 10000 at 0. The health probe has its own bound below |
-| `waitTimeSeconds`          | `20`     | Long poll duration, integer 0–20; 0 restores short polling                                                                                                                                                                                                              |
+| `sqs` option               | Default  | Meaning                                                                                                                                                                                                                                                                                                                              |
+| -------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `queues`                   | required | Job name to queue URL, for every name this process enqueues to or consumes; one standard queue per name                                                                                                                                                                                                                              |
+| `deadLetterQueues`         | `{}`     | Consumed job name to dead-letter queue URL, or `false` to discard exhausted jobs of that name                                                                                                                                                                                                                                        |
+| `visibilityTimeoutSeconds` | `30`     | Visibility timeout taken at each receive and renewed while the processor runs; an integer from 1 to 43,200, else a `RangeError`                                                                                                                                                                                                      |
+| `region`, `credentials`    | —        | Passed to the SDK client                                                                                                                                                                                                                                                                                                             |
+| `endpoint`                 | —        | Custom endpoint (ElasticMQ, LocalStack)                                                                                                                                                                                                                                                                                              |
+| `client`                   | —        | An injected `ISqsTransport`; the SDK is not loaded                                                                                                                                                                                                                                                                                   |
+| `requestTimeoutMs`         | `15000`  | Whole command bound including SDK retries; `0` disables, except for the calls a shutdown waits for (10 seconds each). Receive uses `min(2147483647, waitTimeSeconds * 1000 + requestTimeoutMs)` (0 remains unbounded). Redrive reads stay at `min(requestTimeoutMs, 10000)`, or 10000 at 0. The health probe has its own bound below |
+| `waitTimeSeconds`          | `20`     | Long poll duration, integer 0–20; 0 restores short polling                                                                                                                                                                                                                                                                           |
 
 SQS send, delete and visibility commands and `SnsPublisher.publish` / `publishJob` use
-`requestTimeoutMs` (15000 ms, 0 disables), including SDK retries. Receive uses the composed bound
-above; redrive reads and health probes retain their separate finite bounds. SNS uses ambient timers
-when no runtime is supplied. Expired operation calls abort their SDK signal and throw
-`BackendOutcomeUnknownError` (504). A refused connection, HTTP 5xx or throttling answer is 503,
-upgraded to 504 after multiple SDK attempts; connection loss in flight is 504. Other SDK refusals
-pass through unchanged. An injected transport is bounded even if it ignores the optional trailing
-`{ abortSignal }` on its methods.
+`requestTimeoutMs` (15000 ms; `0` disables, except for the calls a shutdown waits for), including
+SDK retries. Receive uses the composed bound above; redrive reads and health probes retain their
+separate finite bounds. SNS uses ambient timers when no runtime is supplied. Expired operation calls
+abort their SDK signal and throw `BackendOutcomeUnknownError` (504). A refused connection, HTTP 5xx
+or throttling answer is 503, upgraded to 504 after multiple SDK attempts; connection loss in flight
+is 504. Other SDK refusals pass through unchanged. An injected transport is bounded even if it
+ignores the optional trailing `{ abortSignal }` on its methods.
 
 Long polls run independently per consumed name, with at most one reserve per name. A message
 arriving during a wait is received immediately. Disconnect aborts in-flight receives, awaits the
@@ -738,6 +774,19 @@ dead letter's copy has reached its target, the source delete is always attempted
 counts; if the claim lapsed during the forward, a warning says the source may be delivered and
 dead-lettered again (SQS ignores a delete through a superseded receipt handle).
 
+#### Shutdown and attempts
+
+SQS counts every receive and cannot take one back, so a job stopped by a shutdown would lose an
+attempt. The adapter instead sends an unchanged copy to the same queue with a `setu-spent-attempts`
+attribute holding the attempts really spent, then deletes the original. The next delivery adds that
+number to SQS's own count. `disconnect()` waits for the send, a claim renewal still in flight and
+the delete, each bounded by `requestTimeoutMs` (10 seconds when that is `0`).
+
+If the copy cannot be sent, the original is released, that delivery counts as an attempt, and one
+warning says so. The same happens with an injected transport whose `receive` does not report
+`messageAttributes`, and to a job that has spent more than 1000 attempts. A processor that ignores
+its signal keeps its message until the visibility timeout, and that delivery counts too.
+
 #### SQS Retry and DLQ
 
 Every name this process consumes needs a dead-letter target. Before its first poll the adapter reads
@@ -790,21 +839,40 @@ without `onFailed`.
 **A message the adapter cannot read** (not JSON, not the job envelope, a different job name, or an
 invalid receive count) is sent unchanged to the same target with reason `unreadable` and deleted, or
 deleted when the name is `false`. A warning names the job name, the reason and the SQS message id,
-never the body. It runs no `onFailed` and is not counted. If the forward fails, the message is left
-for its visibility timeout and warned again on the next receive. An SNS `SubscriptionConfirmation`
-delivered to the queue is retired this way: confirm a subscription from the console or the CLI.
+never the body. It runs no `onFailed` and is not counted. If the forward or the delete fails, the
+message is left for its visibility timeout and warned again on the next receive. Unless the name is
+`false`, a copy may then already be at the target: always after a failed delete, and possibly after
+a forward that timed out. `disconnect()` waits for these calls too, each bounded by
+`requestTimeoutMs` (10 seconds when that is `0`). An SNS `SubscriptionConfirmation` delivered to the
+queue is retired this way: confirm a subscription from the console or the CLI.
 
-**AWS rights a consumer needs:** `sqs:GetQueueAttributes` on the source queue (not for a name set to
-`false`), `sqs:GetQueueUrl` when the redrive policy names the target, `sqs:SendMessage` on the
-target, and `kms:GenerateDataKey` and `kms:Decrypt` when the target uses a customer-managed KMS key.
-With `deadLetterQueues[name]` a URL and the attribute read refused, the adapter warns once and
-continues without lowering attempts.
+**AWS rights a consumer needs:** `sqs:ReceiveMessage`, `sqs:DeleteMessage` and
+`sqs:ChangeMessageVisibility` on the source queue; `sqs:SendMessage` on it too, to give an attempt
+back at shutdown; `sqs:GetQueueAttributes` on it (not for a name set to `false`); `sqs:GetQueueUrl`
+when the redrive policy names the target; `sqs:SendMessage` on the target; and `kms:GenerateDataKey`
+and `kms:Decrypt` for each of the two queues that uses a customer-managed KMS key. With
+`deadLetterQueues[name]` a URL and the attribute read refused, the adapter warns once and continues
+without lowering attempts. A read that failed for a passing reason (a connection fault, a timeout,
+throttling or a 5xx answer) also warns once, and is repeated beside later polls, after 1, 2, 5, 10,
+then every 30 seconds; the attempts are lowered once it succeeds.
 
 #### SNS to SQS
 
 `SnsPublisher.publishJob(name, data, options?)` publishes the job envelope `SqsQueue` reads, so one
 publish reaches every SQS queue subscribed to the topic whose processor consumes `name`. Both raw
-and wrapped (non-raw) subscriptions are read: the adapter unwraps an SNS `Notification`.
+and wrapped (non-raw) subscriptions are read: the adapter unwraps an SNS `Notification`. A `.fifo`
+topic is refused at construction.
+
+When one topic carries several job names, filter each subscription, or a queue retires the names it
+does not consume as unreadable. The name is in the message body, so the filter needs the
+`MessageBody` scope:
+
+```json
+{
+  "FilterPolicyScope": "MessageBody",
+  "FilterPolicy": { "name": ["report.build"] }
+}
+```
 
 ```typescript
 import { SnsPublisher } from '@setu-ts/queue-plugin';
@@ -940,6 +1008,7 @@ default; the health plugin's `readiness` option overrides it by name.
 | `MemoryQueue`                      | class     |
 | `QueueBackendUnavailableError`     | class     |
 | `RabbitMqQueue`                    | class     |
+| `RabbitMqQueueRefusedError`        | class     |
 | `RedisQueue`                       | class     |
 | `SnsPublisher`                     | class     |
 | `SqsDeadLetterTargetMissingError`  | class     |

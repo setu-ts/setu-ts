@@ -68,6 +68,7 @@ export type { SqsDeadLetterTargetMissingReason } from './errors.ts';
 export {
   SqsDeadLetterTargetMissingError,
   QueueBackendUnavailableError,
+  RabbitMqQueueRefusedError,
   SqsDelayTooLongError,
   SqsQueueNotConfiguredError,
 } from './errors.ts';

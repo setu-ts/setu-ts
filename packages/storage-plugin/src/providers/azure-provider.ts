@@ -369,6 +369,22 @@ export async function loadAzureModule(): Promise<AzureSdkModule> {
 }
 
 /**
+ * The SDK reports a connection that closes in the middle of a download as an
+ * `AbortError`, as if the caller had cancelled it. When this provider's own
+ * signal did not, it is a lost connection.
+ *
+ * @param error - The body's failure
+ * @param signal - The provider's own signal
+ * @returns A connection fault with the original as `cause`, or `error` unchanged
+ */
+function lostConnection(error: unknown, signal: AbortSignal): unknown {
+  if (signal.aborted || !(error instanceof Error) || error.name !== 'AbortError') return error;
+  return Object.assign(new Error('the connection closed during the download', { cause: error }), {
+    code: 'ECONNRESET',
+  });
+}
+
+/**
  * Azure Blob storage provider.
  *
  * Supports native streaming via `download().readableStreamBody` async-iterated
@@ -552,8 +568,12 @@ export class AzureBlobProvider implements StorageProvider {
         destroyOnAbort(result.readableStreamBody, signal);
         // Adapt Node Readable to Uint8Array via async iteration.
         const chunks: Uint8Array[] = [];
-        for await (const chunk of result.readableStreamBody as AsyncIterable<Uint8Array>) {
-          chunks.push(chunk);
+        try {
+          for await (const chunk of result.readableStreamBody as AsyncIterable<Uint8Array>) {
+            chunks.push(chunk);
+          }
+        } catch (error) {
+          throw lostConnection(error, signal);
         }
         return concatChunks(chunks);
       },
@@ -698,7 +718,11 @@ export class AzureBlobProvider implements StorageProvider {
         if (result.readableStreamBody === undefined || result.readableStreamBody === null)
           throw new Error('AzureBlobProvider: unsupported download result (no readableStreamBody)');
         const readable = result.readableStreamBody as unknown as AsyncIterable<Uint8Array>;
-        return createEagerIterableStream(readable);
+        // Handed over: a failure from here on reaches the reader, not this call.
+        return createEagerIterableStream(readable, (error) => {
+          const lost = lostConnection(error, abortSignal);
+          return lost === error ? error : toStorageError(lost, 'azure', 'getStream');
+        });
       },
       { value: null },
     );

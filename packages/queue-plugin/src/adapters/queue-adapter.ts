@@ -124,9 +124,9 @@ export interface QueueAdapter {
    * reserve calls answer no jobs until the next `connect()`. Optional: only a
    * backend whose `reserve` blocks — SQS's long poll — needs it. `QueueService`
    * calls it when its drain starts, so an idle long poll does not hold the
-   * drain to its bound or take a job after intake has stopped. A cancelled
-   * reserve rejects; the service does not report that rejection. Not
-   * barrel-exported.
+   * drain to its bound. The backend may still have handed over a job; that job
+   * comes back as a redelivery. A cancelled reserve rejects; the service does
+   * not report that rejection. Not barrel-exported.
    *
    * @since 0.14.0
    */

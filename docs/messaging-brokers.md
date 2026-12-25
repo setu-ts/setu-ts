@@ -35,11 +35,8 @@ recovery at `info` — instead of `ioredis` printing every reconnect failure to 
 
 **node-redis.** To use node-redis instead of ioredis, pass
 `{ broker: 'redis-streams', client: fromNodeRedis(createClient({ url })) }` (`fromNodeRedis` from
-`@setu-ts/common`, `createClient` from `redis`, installed in your application). The broker's
-blocking read (`XREADGROUP … BLOCK blockSizeMs`, default 100 ms) shares that connection, as it does
-with ioredis, so keep the adapter's `commandTimeoutMs` above `blockSizeMs`, and keep `blockSizeMs`
-positive: `0` blocks indefinitely, and a read the adapter abandoned would stay open and could still
-take a message. See
+`@setu-ts/common`, `createClient` from `redis`, installed in your application). Keep the adapter's
+`commandTimeoutMs` above `blockSizeMs`, or it ends each blocking read early. See
 [Using node-redis](https://github.com/setu-ts/setu-ts/blob/main/packages/common/README.md#using-node-redis-0110).
 
 ### RabbitMQ durability
@@ -59,6 +56,13 @@ be stored). A server that closes the channel for a protocol reason (`PRECONDITIO
 error unchanged. A close that answers a message is a `504` for every message waiting on its confirm,
 because RabbitMQ does not say which one it refused, and a `503` for one not sent yet. See
 [What the client receives](#publish-bounds).
+
+The broker declares a topic's exchange once per channel, not with every message, and opens its own
+connection with `noDelay: true`. On a connection you inject, set the same amqplib socket option, or
+TCP packet batching can hold back each small publish. If an exchange is deleted while the
+application runs, RabbitMQ closes the channel: the publishes on it fail, and the next one declares
+the exchange again. On an injected connection without confirm channels those lost publishes report
+no error.
 
 Each `publish()` is bounded by `publishTimeoutMs` (default `15000`, `0` unbounded; the Pub/Sub
 terminal dead-letter forward is the one exception, always bounded at 15,000 ms). The bound covers
@@ -180,6 +184,28 @@ their latency and reduce fairness across replicas. Handlers may run concurrently
 Local RabbitMQ 4 measurement (2,000 persistent messages, 2 ms async handler): prefetch 1/8/32/128
 took 6554/813/209/65 ms. Default 32 bounds local backlog while reaching about 9,570 messages/s in
 this probe; these numbers describe this machine, not a throughput guarantee.
+
+### Redis Streams connections
+
+A blocking read holds its whole connection, so each subscription reads on a connection of its own,
+made with the client's `duplicate()`; publishing, claims and acknowledgements stay on the main one.
+Count one connection per replica for the broker, one for every subscription (a `respond()` is one),
+one for the reply inbox once `request()` is used, and one for the realtime backplane when it runs
+over this broker. Set the server's `maxclients` and any proxy limit to fit.
+
+- `blockSizeMs` (default 100) is how long one read waits for a message. The next read starts at
+  once, so a message is delivered when it arrives, not on the next tick. `0` means 5 seconds, or
+  `maxWaitMs` on a batch subscription.
+- `pollIntervalMs` (default 100) starts a stopped reader again: after a failed read, or on a client
+  that does not block.
+- A read that does not answer within its wait plus 5 seconds, or whose connection fails, closes that
+  reader; a new one opens after a pause that grows from 100 ms to 2 seconds. Meanwhile
+  `reachability()` answers `false`. The first failed read and the recovery are logged, not each try.
+  Give a client of your own a `disconnect()` on its duplicates: without one the reader can only be
+  asked to `quit()`, which a dead connection never answers.
+- An injected client without `duplicate()` is read without blocking on each `pollIntervalMs`, and
+  one warning says so. `fromNodeRedis` has it when it is given a factory, or a client with a
+  `duplicate()` of its own.
 
 ### Redis Streams recovery
 
@@ -411,8 +437,9 @@ their original error.
 
 A receive-side transport outage makes a consume-only service not-ready. Only outages with source
 `receive` count; settlement errors do not. A successful publish, a delivered application or
-reply-inbox message, or a positive management probe restores reachability. To keep this dependency
-out of readiness, use `HealthPlugin({ readiness: { exclude: ['messaging'] } })`.
+reply-inbox message, a positive management probe, or a successful peek of an open subscription
+restores reachability. To keep this dependency out of readiness, use
+`HealthPlugin({ readiness: { exclude: ['messaging'] } })`.
 
 Send outages throw `BackendOutcomeUnknownError` (504), because a retried send may already have
 arrived. Classification checks refusal codes `UnauthorizedAccess`, `MessagingEntityNotFound`,
@@ -577,6 +604,25 @@ metadata failures warn once per subscription with topic and group (falling back 
 bad member metadata is skipped individually while other usable snapshots still contribute to the
 minimum. Admin or seek failures leave affected partitions with latest-offset behavior.
 
+### Kafka order within a key
+
+Messages published with the same `orderingKey` to one topic reach the partition in the order of the
+`publish()` calls, also when the calls overlap. The broker keeps one send in flight per topic and
+key. Messages published meanwhile go together in the next send, up to 500 messages or 512 KiB; a
+larger message goes alone. Publishes without a key, and other keys, do not wait.
+
+- `publishTimeoutMs` runs from the call. A message whose time ends while it waits is not sent and
+  rejects with `BackendUnavailableError` (`503`); one already in a send rejects with
+  `PublishTimeoutError` (`504`).
+- When Kafka refuses a send because of a message in it (too large, or invalid), the messages are
+  sent again one at a time, so only the bad one fails. Any other failure rejects every caller in
+  that send; messages still waiting go in the next one.
+- `disconnect()` first stops consuming, then refuses new publishes with "KafkaBroker is not
+  connected" and sends the waiting ones; those that cannot go in time reject as not sent.
+- A shared send runs in the trace of its first waiting caller.
+
+kafkajs repeats a send whose answer was lost, so a duplicate is still possible.
+
 ### Kafka topics
 
 The broker creates no topic. On a broker with `auto.create.topics.enable` (Kafka's default), the
@@ -704,8 +750,18 @@ Every built-in broker implements it — natively where the client batches (Kafka
 Streams `XREADGROUP COUNT`, NATS `fetch`, Service Bus `receiveMessages`, the Workers platform batch)
 and by accumulation under `maxWaitMs` for RabbitMQ (its batch subscription gets its own channel with
 prefetch `maxSize`, leaving other consumers' prefetch untouched), Pub/Sub (a serial flush; batches
-carry no per-key ordering) and memory. These accumulators make a full batch ready immediately and a
-partial batch ready when the wait bound passes.
+carry no per-key ordering) and memory. A full batch is always delivered at once. What happens to a
+partial one depends on the broker:
+
+| Broker                          | A partial batch is delivered                                             |
+| ------------------------------- | ------------------------------------------------------------------------ |
+| memory, RabbitMQ, Pub/Sub, NATS | when `maxWaitMs` has passed, with everything that arrived meanwhile      |
+| Service Bus                     | at most one second after its first message, waited for up to `maxWaitMs` |
+| Redis Streams                   | as soon as one read returns; `maxWaitMs` only bounds the wait of a read  |
+| Kafka                           | as soon as one read returns; `maxWaitMs` is not used                     |
+
+On Redis Streams and Kafka, messages that arrive slowly therefore come in small batches. Under load
+a read already returns full ones.
 
 Handlers on the same subscription run serially. NATS and Service Bus batch receive loops retry after
 transient errors. NATS recreates its consumer. Service Bus retries on the same receiver. On the
@@ -785,6 +841,18 @@ later is still closed. Transient receive errors retain the inbox, and clean shut
 it. `MessagingNotSupportedError` is also still exported but **deprecated** — it existed for the
 Kafka broker's former refusal and no broker throws it now.
 
+## Closing and connecting again
+
+`MessagingPlugin` connects its broker at startup and closes it at shutdown. If you call the broker
+yourself, wait for `disconnect()` before you call `connect()` again. A broker that is still closing
+can count as connected: `connect()` then returns at once, and the broker is closed when
+`disconnect()` finishes. This holds for the Redis Streams, RabbitMQ, Kafka, NATS, Pub/Sub, Service
+Bus and in-memory brokers. `WorkersBroker` has nothing to reconnect.
+
+If `disconnect()` rejects on Pub/Sub, Service Bus or NATS, the broker can still count as connected:
+create a new one instead of connecting it again. Redis Streams always ends closed, even when it
+rejects.
+
 ## Writing a custom broker
 
 `CustomMessagingOptions.instance` accepts `ICustomMessageBroker`, extending `IMessageBroker` with
@@ -833,17 +901,17 @@ records real publish outcomes (including timeouts), receive outages only from so
 delivered application and reply-inbox messages as **data-plane** evidence. `reachability()` consults
 it FIRST: a successful publish or delivery resolves `true` for
 `ServiceBusOptions.dataPlaneEvidenceMs` (default `5000`); a publish outage or deadline, or a receive
-outage, resolves `false` until a successful publish, delivery or positive management probe
-contradicts it. Refusal codes take precedence over `retryable`.
+outage, resolves `false` until a successful publish, delivery, positive management probe or peek of
+an open subscription contradicts it. Refusal codes take precedence over `retryable`.
 
 An `AggregateError` stays a refusal only when its last inner error has a refusal code; every other
 aggregate is an outage. See [Service Bus retries](#service-bus-retries) for the full classification.
 Refusals stay unchanged and do not mark the data plane down. **Since M101a** that retained failure
-is answered at once: the management probe runs in the background, and only a `true` answer clears
-the outcome, for the NEXT read — before, `reachability()` awaited the probe, whose own 2 s bound
-tied the indicator's, so the indicator's bound fired first and a recorded outage was reported `up`.
-A failure inside a window the indicator has already cached as `up` is reported at the first poll
-after that 5 s cache expires.
+is answered at once: the management probe runs in the background, and a `true` answer (or, when it
+does not, the peek described below) clears the outcome for the NEXT read — before, `reachability()`
+awaited the probe, whose own 2 s bound tied the indicator's, so the indicator's bound fired first
+and a recorded outage was reported `up`. A failure inside a window the indicator has already cached
+as `up` is reported at the first poll after that 5 s cache expires.
 
 The plane distinction is the substance: the management round trip proves the **management** plane is
 reachable — evidence about the data plane, never proof of it — and that gap is what let a stopped
@@ -862,6 +930,12 @@ never trips. Residual exposure, stated rather than implied: a deployment whose S
 management plane is unreachable and that has no publish outcome, receive outage or delivery keeps
 reporting `reachable: 'unknown'` with status `up` — an operator who needs the signal can publish
 synthetically.
+
+A service that only consumes also learns that Service Bus is back. While the last evidence is an
+outage and the management probe does not answer `true`, the broker peeks one message on the
+subscription that failed (or another open one), within 2 seconds. A peek neither locks nor changes a
+message, and its body is discarded. When it succeeds, the outage is cleared for the next read. A
+reply inbox alone is not peeked, nor is an injected transport without `peek`.
 
 A Kafka publish bound covers everything `send()` waits for, including leader election for a topic
 the broker auto-creates on first use — measured at over 2 s right after a broker restart — so keep

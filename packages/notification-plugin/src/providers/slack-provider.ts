@@ -4,6 +4,8 @@
  * @module
  */
 
+import type { NotificationDeadline } from '../http/bounded-http.ts';
+import { boundedExchange, resolveNotificationDeadline } from '../http/bounded-http.ts';
 import { createDefaultNotificationHttp } from '../http/default-http.ts';
 import type { INotificationHttp } from '../interfaces/index.ts';
 import type { SlackMessage, SlackProviderOptions, SlackTransport } from '../interfaces/index.ts';
@@ -16,19 +18,23 @@ import type { SlackMessage, SlackProviderOptions, SlackTransport } from '../inte
 export class SlackProvider implements SlackTransport {
   private readonly webhookUrl: string;
   private readonly http: INotificationHttp;
+  private readonly deadline: NotificationDeadline;
 
   /**
    * Creates a `SlackProvider`.
    *
    * @param options - Provider configuration
+   * @param timing - The runtime timer surface for the bound (ambient timers when absent)
    * @throws {Error} If `webhookUrl` is missing
+   * @throws {RangeError} When `requestTimeoutMs` is out of range
    */
-  constructor(options: SlackProviderOptions) {
+  constructor(options: SlackProviderOptions, timing?: NotificationDeadline['timing']) {
     if (!options.webhookUrl) {
       throw new Error('SlackProvider requires "webhookUrl"');
     }
     this.webhookUrl = options.webhookUrl;
     this.http = options.http ?? createDefaultNotificationHttp();
+    this.deadline = resolveNotificationDeadline(options.requestTimeoutMs, timing);
   }
 
   /**
@@ -40,6 +46,8 @@ export class SlackProvider implements SlackTransport {
    *
    * @param message - The Slack message
    * @throws {Error} If the response fails either the OK flag or the body check
+   * @throws {BackendUnavailableError} If Slack could not be reached
+   * @throws {BackendOutcomeUnknownError} If it did not answer within `requestTimeoutMs`
    */
   async send(message: SlackMessage): Promise<void> {
     const payload: { text: string; channel?: string } = { text: message.text };
@@ -47,9 +55,12 @@ export class SlackProvider implements SlackTransport {
       payload.channel = message.channel;
     }
     const body = JSON.stringify(payload);
-    const response = await this.http.post(this.webhookUrl, body, {
-      'Content-Type': 'application/json',
-    });
+    const response = await boundedExchange(
+      this.deadline,
+      'notification-plugin (slack): send',
+      this.http,
+      (post) => post(this.webhookUrl, body, { 'Content-Type': 'application/json' }),
+    );
     if (!response.ok || response.text !== 'ok') {
       const reason = !response.ok
         ? `Slack webhook error (${response.status})`

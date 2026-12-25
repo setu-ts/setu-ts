@@ -23,13 +23,36 @@
  */
 
 /**
+ * Scores a waiting job. Redis sorts equal scores by member, which is a random
+ * id, so each job takes one step of 1/4096 ms after the last one of its
+ * millisecond and jobs added together run in the order they were added. When no
+ * step is left (4096 jobs in one millisecond, or a clock past September 2039,
+ * where a double no longer holds the step) the id decides again.
+ *
+ * A number is written with `%.17g`: Lua's own conversion drops the fraction.
+ */
+const WAITING_SCORE = `
+local function waitingScore(key, availableAtMs)
+  local ms = math.ceil(tonumber(availableAtMs))
+  local last = redis.call('ZREVRANGEBYSCORE', key, '(' .. string.format('%.17g', ms + 1),
+    string.format('%.17g', ms), 'WITHSCORES', 'LIMIT', 0, 1)
+  local score = ms
+  if last[2] then
+    score = tonumber(last[2]) + 1 / 4096
+    if score >= ms + 1 then score = tonumber(last[2]) end
+  end
+  return string.format('%.17g', score)
+end
+`;
+
+/**
  * `enqueue`: store the payload, make the job due at its priority level, and
  * create the job's record.
  *
  * KEYS: jobs, ready levels 0–9 (level `p` at index `2 + p`), record prefix.
  * ARGV: id, payload, availableAtMs, priority, recordsEnabled, name.
  */
-export const ENQUEUE_SCRIPT = `
+export const ENQUEUE_SCRIPT: string = `${WAITING_SCORE}
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 local prio = tonumber(ARGV[4]) or 0
@@ -37,7 +60,7 @@ if prio < 0 or prio > 9 then prio = 0 end
 local state = 'waiting'
 if tonumber(ARGV[3]) > now then state = 'delayed' end
 redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
-redis.call('ZADD', KEYS[2 + prio], ARGV[3], ARGV[1])
+redis.call('ZADD', KEYS[2 + prio], waitingScore(KEYS[2 + prio], ARGV[3]), ARGV[1])
 if ARGV[5] == '1' then
   redis.call('HSET', KEYS[12] .. ARGV[1], 'id', ARGV[1], 'name', ARGV[6], 'state', state, 'attempts', '0', 'enqueuedAt', tostring(now))
 end
@@ -74,7 +97,7 @@ return 1
  * caller's values, the string `RATE_CONFIG_CONFLICT` precedes the rows and
  * the caller warns once per differing value.
  */
-export const RESERVE_SCRIPT = `
+export const RESERVE_SCRIPT: string = `${WAITING_SCORE}
 local clock = redis.call('TIME')
 local now = tonumber(clock[1]) * 1000 + math.floor(tonumber(clock[2]) / 1000)
 local expired = redis.call('ZRANGEBYSCORE', KEYS[11], '-inf', now, 'LIMIT', 0, ARGV[1])
@@ -89,7 +112,7 @@ for _, id in ipairs(expired) do
       if n >= 0 and n <= 9 then prio = math.floor(n) end
     end
     redis.call('HINCRBY', KEYS[14], id, 1)
-    redis.call('ZADD', KEYS[1 + prio], ARGV[3], id)
+    redis.call('ZADD', KEYS[1 + prio], waitingScore(KEYS[1 + prio], ARGV[3]), id)
   else
     for p = 0, 9 do redis.call('ZREM', KEYS[1 + p], id) end
     redis.call('HDEL', KEYS[14], id)
@@ -124,9 +147,11 @@ local out = {}
 if conflict then table.insert(out, conflict) end
 if budget > 0 then
   local remaining = budget
+  -- Every step of this millisecond is due.
+  local past = '(' .. string.format('%.17g', math.floor(tonumber(ARGV[3])) + 1)
   for p = 9, 0, -1 do
     if remaining <= 0 then break end
-    local ids = redis.call('ZRANGEBYSCORE', KEYS[1 + p], '-inf', ARGV[3], 'LIMIT', 0, remaining)
+    local ids = redis.call('ZRANGEBYSCORE', KEYS[1 + p], '-inf', past, 'LIMIT', 0, remaining)
     for _, id in ipairs(ids) do
       redis.call('ZREM', KEYS[1 + p], id)
       local raw = redis.call('HGET', KEYS[12], id)
@@ -203,7 +228,7 @@ return 1
  * claims, stalls, record prefix.
  * ARGV: id, payload, availableAtMs, token, recordsEnabled, attempts.
  */
-export const REQUEUE_SCRIPT = `
+export const REQUEUE_SCRIPT: string = `${WAITING_SCORE}
 if redis.call('HGET', KEYS[13], ARGV[1]) ~= ARGV[4] then return 0 end
 local prio = 0
 local ok, decoded = pcall(cjson.decode, ARGV[2])
@@ -213,7 +238,7 @@ if ok and type(decoded) == 'table' and decoded['priority'] ~= nil then
 end
 redis.call('HSET', KEYS[1], ARGV[1], ARGV[2])
 redis.call('ZREM', KEYS[2], ARGV[1])
-redis.call('ZADD', KEYS[3 + prio], ARGV[3], ARGV[1])
+redis.call('ZADD', KEYS[3 + prio], waitingScore(KEYS[3 + prio], ARGV[3]), ARGV[1])
 redis.call('HDEL', KEYS[13], ARGV[1])
 redis.call('HDEL', KEYS[14], ARGV[1])
 if ARGV[5] == '1' then

@@ -4,6 +4,8 @@
  * @module
  */
 
+import type { NotificationDeadline } from '../http/bounded-http.ts';
+import { boundedExchange, resolveNotificationDeadline } from '../http/bounded-http.ts';
 import { createDefaultNotificationHttp } from '../http/default-http.ts';
 import type {
   INotificationHttp,
@@ -22,14 +24,17 @@ export class TwilioProvider implements SmsTransport {
   private readonly authToken: string;
   private readonly from: string;
   private readonly http: INotificationHttp;
+  private readonly deadline: NotificationDeadline;
 
   /**
    * Creates a `TwilioProvider`.
    *
    * @param options - Provider configuration
+   * @param timing - The runtime timer surface for the bound (ambient timers when absent)
    * @throws {Error} If `accountSid`, `authToken`, or `from` is missing
+   * @throws {RangeError} When `requestTimeoutMs` is out of range
    */
-  constructor(options: TwilioProviderOptions) {
+  constructor(options: TwilioProviderOptions, timing?: NotificationDeadline['timing']) {
     if (!options.accountSid) {
       throw new Error('TwilioProvider requires "accountSid"');
     }
@@ -43,6 +48,7 @@ export class TwilioProvider implements SmsTransport {
     this.authToken = options.authToken;
     this.from = options.from;
     this.http = options.http ?? createDefaultNotificationHttp();
+    this.deadline = resolveNotificationDeadline(options.requestTimeoutMs, timing);
   }
 
   /**
@@ -50,6 +56,8 @@ export class TwilioProvider implements SmsTransport {
    *
    * @param message - The SMS message
    * @throws {Error} If the response is not OK
+   * @throws {BackendUnavailableError} If Twilio could not be reached
+   * @throws {BackendOutcomeUnknownError} If it did not answer within `requestTimeoutMs`
    */
   async send(message: SmsMessage): Promise<void> {
     const auth = btoa(`${this.accountSid}:${this.authToken}`);
@@ -59,10 +67,16 @@ export class TwilioProvider implements SmsTransport {
       Body: message.body,
     }).toString();
     const url = `https://api.twilio.com/2010-04-01/Accounts/${this.accountSid}/Messages.json`;
-    const response = await this.http.post(url, body, {
-      Authorization: `Basic ${auth}`,
-      'Content-Type': 'application/x-www-form-urlencoded',
-    });
+    const response = await boundedExchange(
+      this.deadline,
+      'notification-plugin (twilio): send',
+      this.http,
+      (post) =>
+        post(url, body, {
+          Authorization: `Basic ${auth}`,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        }),
+    );
     if (!response.ok) {
       throw new Error(`Twilio API error (${response.status}): ${response.text}`);
     }

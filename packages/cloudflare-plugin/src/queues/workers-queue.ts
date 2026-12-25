@@ -403,7 +403,7 @@ export class WorkersQueue implements IQueue {
    * @returns The job id
    * @throws {CloudflareUnsupportedError} When `delayMs` exceeds the configured
    * cap
-   * @throws {RangeError} When `timeoutMs` is not a whole number from 1 to
+   * @throws {RangeError} When `delayMs` is not finite, `timeoutMs` is not a whole number from 1 to
    * 2147483647, or `priority` is not a whole number from 0 to 9
    * @throws {JobPriorityUnsupportedError} When `priority` is above 0 — the
    * platform has no message priority; use one job name per priority
@@ -1043,10 +1043,14 @@ export class WorkersQueue implements IQueue {
    *
    * Rounded **up**, so a caller asking for 1500 ms never has the job delivered
    * early; clamped at zero, so a negative delay is "now" rather than a value
-   * the platform rejects.
+   * the platform rejects. A value that is not finite is refused, as
+   * `QueueService` refuses it.
    */
   #sendOptions(name: string, delayMs: number | undefined): { readonly delaySeconds?: number } {
     if (delayMs === undefined) return {};
+    if (!Number.isFinite(delayMs)) {
+      throw new RangeError('add(): options.delayMs must be a finite number of milliseconds');
+    }
 
     const delaySeconds = Math.max(0, Math.ceil(delayMs / 1000));
     if (delaySeconds > this.#maxDelaySeconds) {
