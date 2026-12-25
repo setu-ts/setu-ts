@@ -2,7 +2,7 @@
 
 > **Status:** Built; revised after a four-part plan review, before implementation. The options in
 > §3.1 to §3.14 and §3.16 to §3.18 are the recommended ones; the maintainer confirmed them as built
-> on 2026-12-25. §3.15 and §3.20 to §3.32 are added scope, approved by the maintainer the same day.
+> on 2026-12-25. §3.15 and §3.20 to §3.34 are added scope, approved by the maintainer the same day.
 > Branch: `feat/152b-messaging-workers-providers`, targeting `develop`. All work (code and fixes)
 > stays on this one branch until it merges via a single PR.
 
@@ -639,6 +639,27 @@ refused provider answer has a bound and a named status.
 - **Why:** `vi.fn()` subscribes to the promise it returns, which marks a rejection handled.
 - **Test home:** the two files.
 
+### 3.33 `CachePlugin`'s registration log line (added scope, maintainer 2026-12-25)
+
+- **Decision:** `CachePlugin` logs through `ctx.logger` and drops its own registry read, like
+  `SecretsPlugin` in §3.28.
+- **Why:** Of 19 plugins driven with a throwing and a rejecting logger, it was the only one a
+  throwing logger still stopped, and the only one that left a rejection unhandled.
+- **Test home:** `cache-plugin/test/integration/logger-binding-regression.test.ts`.
+
+### 3.34 Audit records and a logger that fails (added scope, maintainer 2026-12-25)
+
+- **Decision:** `storage: 'log'` writes to the registered logger itself, not to the guard of §3.28,
+  and waits for what the log method returns. `audit.log()` rejects when the logger throws, as before
+  the guard, and now also when it rejects. `options.logger` takes the same path.
+- **Automatic records:** a recorded sign-in already catches a storage failure and logs one fixed
+  warning, so the sign-in is unchanged. Recorded data changes need a storage that can join the
+  transaction, so `log` is refused for them at start.
+- **Not covered:** a logger that hides its own write errors, as those of `LoggerPlugin` do. The
+  README says so.
+- **Why:** The log line is the record. Behind the guard it was lost while the call succeeded.
+- **Test home:** `audit-plugin/test/integration/log-storage-failure.test.ts`.
+
 ## 4. Exported surface — every symbol names its consumer
 
 **Breaking for implementors:** none; every new member of a published interface is optional. Refusing
@@ -699,6 +720,7 @@ mail event listeners that are no longer skipped are behaviour changes, ship in m
 | `cloudflare-plugin/src/queues/workers-queue.ts`                                                                                                                                                              | §3.25                               |
 | `logger-plugin/src/loggers/custom-logger.ts`, `common/src/health/connection-errors.ts`                                                                                                                       | §3.27                               |
 | `kernel/src/context/guarded-logger.ts` (new), `application.ts`, `context/deferred.ts`; `secrets-plugin/src/plugin/secrets-plugin.ts`; JSDoc of `IPluginContext.logger` in `common/src/plugin.ts`             | §3.28                               |
+| `cache-plugin/src/plugin/cache-plugin.ts`; `audit-plugin/src/plugin/audit-plugin.ts`, `storage/log-audit.ts`                                                                                                 | §3.33, §3.34                        |
 | `messaging-plugin/src/brokers/redis-streams-broker.ts`; JSDoc in `common/src/services/messaging.ts`                                                                                                          | §3.29, §3.31                        |
 | `common/src/redis/node-redis-adapter.ts`, `services/notification.ts`; JSDoc in `services/messaging.ts`, `services/realtime-links.ts`                                                                         | §3.2, §3.17, C6, §3.5               |
 
@@ -749,6 +771,7 @@ emulator or SDK; one that needs a server is guarded by that backend's own variab
 | `cloudflare-plugin/test/unit/queues/workers-queue.test.ts`                                                                                                                                                       | `workers-queue.ts`                                                        | §3.25: `NaN` and both infinities, with nothing sent and no id used                                                                                                                                                                                                                                                                                                                       |
 | `logger-plugin/test/integration/log-call-containment.test.ts`, `common/test/unit/connection-errors.test.ts`                                                                                                      | `custom-logger.ts`, `connection-errors.ts`                                | §3.27: a rejecting method at each level, `child()`, and one stderr line                                                                                                                                                                                                                                                                                                                  |
 | `kernel/test/unit/guarded-logger.test.ts`, `test/integration/broken-logger-startup.test.ts`, `secrets-plugin/test/integration/secrets-integration.test.ts`                                                       | `guarded-logger.ts`, `application.ts`, `deferred.ts`, `secrets-plugin.ts` | §3.28: throwing and rejecting methods, `child()`, `level`, one wrapper per logger, a logger registered later or replaced; a real process that listens with a rejecting logger; a documentation-only response schema and `SecretsPlugin` with a throwing one                                                                                                                              |
+| `cache-plugin/test/integration/logger-binding-regression.test.ts`, `audit-plugin/test/integration/log-storage-failure.test.ts`                                                                                   | `cache-plugin.ts`, `audit-plugin.ts`, `log-audit.ts`                      | §3.33: a throwing and a rejecting logger at start; §3.34: both, through the registry and through `options.logger`, and a recorded sign-in                                                                                                                                                                                                                                                |
 | `messaging-plugin/test/unit/redis-streams-broker.test.ts`, `batch-accumulator.test.ts`, `storage-plugin/test/unit/provider-fault-boundaries.test.ts`                                                             | `redis-streams-broker.ts`                                                 | §3.29: a failed `QUIT`, then `connect()` and a subscribe; §3.32                                                                                                                                                                                                                                                                                                                          |
 | `messaging-plugin/test/integration/batch-gathering-conformance.test.ts`                                                                                                                                          | the brokers                                                               | The table of §3.7                                                                                                                                                                                                                                                                                                                                                                        |
 | `messaging-plugin/test/unit/subscription-definition.types.test.ts`, `messaging-plugin.test.ts`                                                                                                                   | `interfaces/index.ts`, `plugin/messaging-plugin.ts`                       | `SubscriptionDefinition<Order>` and a factory of one fit `subscriptions`; a wrong second argument does not; a handler reads `this`                                                                                                                                                                                                                                                       |

@@ -27,6 +27,14 @@ await a log call, or rely on a throwing logger to stop `start()` (`@setu-ts/kern
 failure is dropped without a report. Read the logger itself with
 `ctx.services.get(CAPABILITIES.LOGGER)`.
 
+### `audit.log()` rejects when an async logger fails
+
+**Who:** `AuditPlugin({ storage: 'log' })` with a logger whose methods return a promise
+(`@setu-ts/audit-plugin`).
+
+`audit.log()` now waits for that promise, and rejects when it does. Handle the rejection where you
+call it. Recorded sign-ins are unchanged: a failure is logged as a warning.
+
 ### `setu check` reports a logger nothing registers
 
 **Who:** projects that ran `setu add logger` without registering `LoggerPlugin()` (`@setu-ts/cli`).

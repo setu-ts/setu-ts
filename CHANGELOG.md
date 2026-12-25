@@ -71,6 +71,11 @@ All notable changes to this project are documented here. The format follows
   `SecretsPlugin`, `LoggerPlugin`'s custom transport or a connection-error report. `ctx.logger` is
   now a guard around the registered logger
   ([upgrade step](docs/upgrading.md#read-members-beyond-ilogger-from-the-registry-not-ctxlogger)).
+- **cache-plugin** (M152b) — A logger that throws or rejects no longer stops `CachePlugin` from
+  starting or ends the process.
+- **audit-plugin** (M152b) — With `storage: 'log'`, `audit.log()` waits for the logger and rejects
+  when its method rejects, as it does when it throws
+  ([upgrade step](docs/upgrading.md#auditlog-rejects-when-an-async-logger-fails)).
 - **messaging-plugin** (M152b) — `RedisStreamsBroker.disconnect()` always ends closed, so the broker
   can connect again after a `QUIT` that failed. The failure is still thrown.
 - **sse-plugin, cloudflare-plugin** (M152b) — On Workers each SSE stream has its own link to the

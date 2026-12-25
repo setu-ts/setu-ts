@@ -117,14 +117,18 @@ AuditPlugin({ storage: 'database', options: { client: myDbClient, table: 'audit_
 AuditPlugin({ storage: 'file', options: { path: './audit.log' } });
 ```
 
-| Option           | Backend    | Default         | Notes                                                                 |
-| ---------------- | ---------- | --------------- | --------------------------------------------------------------------- |
-| `storage`        | —          | `'memory'`      | `'memory'` \| `'log'` \| `'database'` \| `'file'`. Unknown ids throw. |
-| `options.level`  | `log`      | `'info'`        | `'info'` \| `'warn'` \| `'error'`.                                    |
-| `options.logger` | `log`      | `ctx.logger`    | Injected `ILogger`; throws at registration when neither is present.   |
-| `options.client` | `database` | —               | Injected `IAuditDbClient`; required (throws when absent).             |
-| `options.table`  | `database` | `'audit_logs'`  | Table for `insert`/`select`, and the entity name for a scoped write.  |
-| `options.path`   | `file`     | `'./audit.log'` | Throws at registration when `runtime.fs` is absent (Workers/edge).    |
+| Option           | Backend    | Default               | Notes                                                                 |
+| ---------------- | ---------- | --------------------- | --------------------------------------------------------------------- |
+| `storage`        | —          | `'memory'`            | `'memory'` \| `'log'` \| `'database'` \| `'file'`. Unknown ids throw. |
+| `options.level`  | `log`      | `'info'`              | `'info'` \| `'warn'` \| `'error'`.                                    |
+| `options.logger` | `log`      | the registered logger | Injected `ILogger`; throws at registration when neither is present.   |
+| `options.client` | `database` | —                     | Injected `IAuditDbClient`; required (throws when absent).             |
+| `options.table`  | `database` | `'audit_logs'`        | Table for `insert`/`select`, and the entity name for a scoped write.  |
+| `options.path`   | `file`     | `'./audit.log'`       | Throws at registration when `runtime.fs` is absent (Workers/edge).    |
+
+With `log`, `audit.log()` waits for the logger and rejects when it throws or rejects. A logger that
+hides its write errors, as those of `LoggerPlugin` do, cannot report a lost record: use `database`
+or `file` where that matters.
 
 ## Database row shape
 
