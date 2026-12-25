@@ -12,14 +12,14 @@ cutting a release renames that heading to the version and is a rename, not a rec
 
 ## Unreleased
 
-### Stay on Prisma 7
+### Stay on `prisma` 7
 
 **Who:** applications with `@setu-ts/database-plugin` and Prisma.
 
 `npm install` now stops with `ERESOLVE` when `prisma` or `@prisma/client` is not version 7. Set both
 to `^7`, and the driver adapter with them.
 
-### Have the field-encryption keys ready at start
+### Have the `fieldKeys` secrets ready at start
 
 **Who:** applications that set `SecretsPlugin({ fieldKeys })`.
 
@@ -59,7 +59,7 @@ Events carry a required `occurredAt` (epoch milliseconds); add it to the ones yo
 gets its events one at a time, and a slow call no longer makes it miss the next ones: store
 `occurredAt`, not the time of the call.
 
-### End the access tokens that never expire
+### End the access tokens issued without `accessToken.expiresIn`
 
 **Who:** applications that create `RefreshTokenService` (`@setu-ts/auth-plugin`) without
 `accessToken.expiresIn`.
@@ -75,7 +75,7 @@ Refresh token ids are now `<familyId>.<random>`; widen a column that is shorter 
 `revokeFamily()` must return every member that is neither expired nor rotated and the most recently
 rotated one; older ancestors may be left out.
 
-### Read custom claims at the top level of access tokens
+### Read custom claims at the top level of `RefreshTokenService` tokens
 
 **Who:** code that reads `claims` inside a token `RefreshTokenService` minted
 (`@setu-ts/auth-plugin`).
@@ -83,7 +83,7 @@ rotated one; older ancestors may be left out.
 Read `payload.tenant` instead of `payload.claims.tenant`. `principal.claims` holds the custom claims
 directly, not under a nested `claims`.
 
-### State the tenant in every account-flow call
+### State the `{ tenant }` in every account-flow call
 
 **Who:** applications that use `accounts` with multi-tenancy, or whose account records have a
 `tenant` field (`@setu-ts/auth-plugin`).
